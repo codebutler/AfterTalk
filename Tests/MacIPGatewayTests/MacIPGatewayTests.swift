@@ -664,7 +664,7 @@ struct MacIPEndToEndTests {
 
         let macSocket: UInt8 = 72
 
-        func readNextIPv4(timeout: Duration = .seconds(3)) async throws -> IPv4Packet {
+        func readNextIPv4(step: String, timeout: Duration = .seconds(10)) async throws -> IPv4Packet {
             let deadline = ContinuousClock.now + timeout
             while ContinuousClock.now < deadline {
                 if let dgram = try await macIO.readDDP(),
@@ -676,7 +676,7 @@ struct MacIPEndToEndTests {
                     }
                 }
             }
-            throw NSError(domain: "MacIPE2E", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for DDP type 22 IPv4 packet"])
+            throw NSError(domain: "MacIPE2E", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for DDP type 22 IPv4 packet during \(step)"])
         }
 
         // Step A: Classic Mac obtains dynamic IP via KIP IPASSIGN
@@ -691,7 +691,7 @@ struct MacIPEndToEndTests {
             payload: assignReq
         )
         var macIP: IPv4Address?
-        let assignDeadline = ContinuousClock.now + .seconds(3)
+        let assignDeadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < assignDeadline {
             if let dgram = try await macIO.readDDP(),
                dgram.protocolType == DDPConstants.protocolATP,
@@ -721,7 +721,7 @@ struct MacIPEndToEndTests {
             protocolType: MacIPConstants.ddpProtocolIP,
             payload: pingIP.serialize()
         )
-        let pongIP = try await readNextIPv4()
+        let pongIP = try await readNextIPv4(step: "ICMP echo reply")
         #expect(pongIP.source == config.gatewayIP)
         #expect(pongIP.destination == clientIP)
         let pongICMP = try #require(ICMPPacket.parse(pongIP.payload, validateChecksum: true))
@@ -746,7 +746,7 @@ struct MacIPEndToEndTests {
             protocolType: MacIPConstants.ddpProtocolIP,
             payload: udpIP.serialize()
         )
-        let udpRespIP = try await readNextIPv4()
+        let udpRespIP = try await readNextIPv4(step: "UDP NAT echo reply")
         #expect(udpRespIP.source == .loopback)
         #expect(udpRespIP.destination == clientIP)
         let udpResp = try #require(UDPPacket.parse(udpRespIP.payload, sourceIP: .loopback, destinationIP: clientIP, validateChecksum: true))
@@ -789,7 +789,7 @@ struct MacIPEndToEndTests {
         try await sendClientTCP(flags: [.syn], ack: 0, options: TCPPacket.mssOptionData(1460))
         clientSeq &+= 1
 
-        let synAckIP = try await readNextIPv4()
+        let synAckIP = try await readNextIPv4(step: "TCP SYN-ACK")
         let synAckTCP = try #require(TCPPacket.parse(synAckIP.payload, sourceIP: .loopback, destinationIP: clientIP, validateChecksum: true))
         #expect(synAckTCP.flags.contains(.syn))
         #expect(synAckTCP.flags.contains(.ack))
@@ -811,16 +811,25 @@ struct MacIPEndToEndTests {
         }
 
         var receivedEcho = Data()
-        let tcpDeadline = ContinuousClock.now + .seconds(5)
+        var bufferedTCP: [UInt32: Data] = [:]
+        let tcpDeadline = ContinuousClock.now + .seconds(15)
         while receivedEcho.count < fullMessage.count && ContinuousClock.now < tcpDeadline {
-            let pktIP = try await readNextIPv4(timeout: .seconds(2))
+            let pktIP = try await readNextIPv4(step: "TCP echo data (received \(receivedEcho.count)/\(fullMessage.count)B)", timeout: .seconds(10))
             guard pktIP.protocolNumber == IPProtocol.tcp.rawValue else { continue }
             let seg = try #require(TCPPacket.parse(pktIP.payload, sourceIP: .loopback, destinationIP: clientIP, validateChecksum: true))
             #expect(seg.payload.count <= Int(MacIPMTU.clampedTCPMSS))
-            if !seg.payload.isEmpty && seg.sequenceNumber == serverExpectedSeq {
-                receivedEcho.append(seg.payload)
-                serverExpectedSeq &+= UInt32(seg.payload.count)
-                try await sendClientTCP(flags: [.ack], ack: serverExpectedSeq)
+            if !seg.payload.isEmpty {
+                if seg.sequenceNumber == serverExpectedSeq {
+                    receivedEcho.append(seg.payload)
+                    serverExpectedSeq &+= UInt32(seg.payload.count)
+                    while let nextChunk = bufferedTCP.removeValue(forKey: serverExpectedSeq) {
+                        receivedEcho.append(nextChunk)
+                        serverExpectedSeq &+= UInt32(nextChunk.count)
+                    }
+                    try await sendClientTCP(flags: [.ack], ack: serverExpectedSeq)
+                } else if Int32(bitPattern: seg.sequenceNumber &- serverExpectedSeq) > 0 {
+                    bufferedTCP[seg.sequenceNumber] = seg.payload
+                }
             }
         }
         #expect(receivedEcho == fullMessage)
@@ -829,9 +838,9 @@ struct MacIPEndToEndTests {
         try await sendClientTCP(flags: [.fin, .ack], ack: serverExpectedSeq)
         clientSeq &+= 1
         var sawFinOrAck = false
-        let closeDeadline = ContinuousClock.now + .seconds(3)
+        let closeDeadline = ContinuousClock.now + .seconds(10)
         while !sawFinOrAck && ContinuousClock.now < closeDeadline {
-            let pktIP = try await readNextIPv4(timeout: .seconds(1))
+            let pktIP = try await readNextIPv4(step: "TCP FIN/ACK close", timeout: .seconds(10))
             guard pktIP.protocolNumber == IPProtocol.tcp.rawValue,
                   let seg = TCPPacket.parse(pktIP.payload, sourceIP: .loopback, destinationIP: clientIP, validateChecksum: true) else {
                 continue

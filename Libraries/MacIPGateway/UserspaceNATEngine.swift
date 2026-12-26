@@ -257,7 +257,17 @@ public actor UserspaceNATEngine {
     private var udpPacketsForwarded: UInt64 = 0
     private var tcpSegmentsForwarded: UInt64 = 0
 
+    private enum TCPHostEvent: Sendable {
+        case data(NATFlowKey, Data)
+        case eof(NATFlowKey)
+        case error(NATFlowKey)
+    }
+
     private var maintenanceTask: Task<Void, Never>?
+    private var tcpEventContinuation: AsyncStream<TCPHostEvent>.Continuation?
+    private var tcpEventTask: Task<Void, Never>?
+    private var outboundContinuation: AsyncStream<Data>.Continuation?
+    private var outboundTask: Task<Void, Never>?
     private var isStopped = false
 
     private static let udpIdleTimeout: TimeInterval = 60
@@ -285,6 +295,7 @@ public actor UserspaceNATEngine {
     public func start() {
         guard maintenanceTask == nil else { return }
         isStopped = false
+        ensureStreamsStarted()
         maintenanceTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(200))
@@ -294,11 +305,61 @@ public actor UserspaceNATEngine {
         }
     }
 
+    /// Lazily initializes the FIFO TCP host event loop and FIFO outbound IPv4 emitter so
+    /// NIO `channelRead`/`EOF` callbacks and multi-segment TCP bursts never reorder under load.
+    private func ensureStreamsStarted() {
+        if tcpEventTask == nil {
+            var cont: AsyncStream<TCPHostEvent>.Continuation!
+            let stream = AsyncStream<TCPHostEvent> { cont = $0 }
+            tcpEventContinuation = cont
+            tcpEventTask = Task { [weak self] in
+                for await event in stream {
+                    guard let self else { break }
+                    switch event {
+                    case .data(let key, let data):
+                        await self.handleTCPHostData(key: key, data: data)
+                    case .eof(let key):
+                        await self.handleTCPHostEOF(key: key)
+                    case .error(let key):
+                        await self.teardownTCPFlow(key: key, sendRSTToMac: true)
+                    }
+                }
+            }
+        }
+        if outboundTask == nil {
+            var cont: AsyncStream<Data>.Continuation!
+            let stream = AsyncStream<Data> { cont = $0 }
+            outboundContinuation = cont
+            let emit = self.emitIPv4
+            outboundTask = Task {
+                for await packet in stream {
+                    await emit(packet)
+                }
+            }
+        }
+    }
+
+    /// Enqueues an IPv4 packet synchronously onto the FIFO outbound emitter without suspending
+    /// the actor, preventing reentrant `flushTCPSendQueue` calls from interleaving TCP segments.
+    private func enqueueOutboundIPv4(_ data: Data) {
+        guard !isStopped else { return }
+        ensureStreamsStarted()
+        outboundContinuation?.yield(data)
+    }
+
     public func stop() async {
         guard !isStopped else { return }
         isStopped = true
         maintenanceTask?.cancel()
         maintenanceTask = nil
+        tcpEventContinuation?.finish()
+        tcpEventContinuation = nil
+        tcpEventTask?.cancel()
+        tcpEventTask = nil
+        outboundContinuation?.finish()
+        outboundContinuation = nil
+        outboundTask?.cancel()
+        outboundTask = nil
 
         let udpChannels = udpFlows.values.map(\.channel)
         udpFlows.removeAll()
@@ -852,16 +913,18 @@ public actor UserspaceNATEngine {
         )
         tcpFlows[key] = flow
 
+        ensureStreamsStarted()
+        let eventCont = tcpEventContinuation
         let handler = NATTCPInboundHandler(
             key: key,
-            onData: { [weak self] flowKey, data in
-                Task { await self?.handleTCPHostData(key: flowKey, data: data) }
+            onData: { flowKey, data in
+                eventCont?.yield(.data(flowKey, data))
             },
-            onEOF: { [weak self] flowKey in
-                Task { await self?.handleTCPHostEOF(key: flowKey) }
+            onEOF: { flowKey in
+                eventCont?.yield(.eof(flowKey))
             },
-            onError: { [weak self] flowKey, _ in
-                Task { await self?.teardownTCPFlow(key: flowKey, sendRSTToMac: true) }
+            onError: { flowKey, _ in
+                eventCont?.yield(.error(flowKey))
             }
         )
 
@@ -1008,7 +1071,7 @@ public actor UserspaceNATEngine {
 
         for pkt in packetsToEmit {
             tcpSegmentsForwarded &+= 1
-            await emitTCPPacket(
+            emitTCPPacketSync(
                 key: key,
                 sequence: pkt.seq,
                 acknowledgment: pkt.ack,
@@ -1041,7 +1104,7 @@ public actor UserspaceNATEngine {
         channel.writeAndFlush(buf, promise: nil)
     }
 
-    private func emitTCPPacket(
+    private func emitTCPPacketSync(
         key: NATFlowKey,
         sequence: UInt32,
         acknowledgment: UInt32,
@@ -1049,7 +1112,7 @@ public actor UserspaceNATEngine {
         window: UInt16,
         options: Data = Data(),
         payload: Data = Data()
-    ) async {
+    ) {
         let tcp = TCPPacket(
             sourcePort: key.remotePort,
             destinationPort: key.clientPort,
@@ -1069,7 +1132,27 @@ public actor UserspaceNATEngine {
             destination: key.clientIP,
             payload: tcpData
         )
-        await emitIPv4(ipPacket.serialize())
+        enqueueOutboundIPv4(ipPacket.serialize())
+    }
+
+    private func emitTCPPacket(
+        key: NATFlowKey,
+        sequence: UInt32,
+        acknowledgment: UInt32,
+        flags: TCPFlags,
+        window: UInt16,
+        options: Data = Data(),
+        payload: Data = Data()
+    ) async {
+        emitTCPPacketSync(
+            key: key,
+            sequence: sequence,
+            acknowledgment: acknowledgment,
+            flags: flags,
+            window: window,
+            options: options,
+            payload: payload
+        )
     }
 
     // MARK: - Maintenance (UDP Idle Expiry + TCP Retransmission)
