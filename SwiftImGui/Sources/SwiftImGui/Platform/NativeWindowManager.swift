@@ -256,6 +256,10 @@ public final class NativeWindowManager {
     private var windows: [String: ManagedWindow] = [:]
     private var overlays: [String: ManagedWindow] = [:]
     private var activePopups: [String: ActivePopupState] = [:]
+    /// Popup keys dismissed by a mouse-down outside the popup window, used by toggleable
+    /// buttons (such as `PlatinumBevelButton`) so clicking an already-open button cleanly
+    /// closes its popup instead of dismissing on mouse-down and immediately reopening on mouse-up.
+    private var dismissedPopupKeysOnMouseDown: Set<String> = []
     private var openModals: [String: String] = [:] // modalKey -> parentKey
     private var queuedOverlays: [QueuedOverlay] = []
     private var activeTooltipThisFrame: Bool = false
@@ -300,6 +304,7 @@ public final class NativeWindowManager {
         windows.removeAll()
         windowOrder.removeAll()
         activePopups.removeAll()
+        dismissedPopupKeysOnMouseDown.removeAll()
         openModals.removeAll()
         queuedOverlays.removeAll()
         pendingFocusKey = nil
@@ -820,6 +825,7 @@ public final class NativeWindowManager {
         let popupKey = makePopupKey(parentKey: parentKey, rawId: rawId)
         // Close any other menu/combo popups before opening this one.
         activePopups.removeAll()
+        dismissedPopupKeysOnMouseDown.removeAll()
         let resolvedAnchor = anchor ?? ImGui.GetMousePos()
         activePopups[popupKey] = ActivePopupState(
             popupKey: popupKey,
@@ -831,6 +837,21 @@ public final class NativeWindowManager {
             minWidth: 0,
             maxHeight: 600
         )
+    }
+
+    /// Consumes and returns `true` if `rawId` was dismissed by the mouse-down that started
+    /// the current click, preventing a click-again toggle button from reopening immediately.
+    public func consumePopupDismissedOnMouseDown(id rawId: String) -> Bool {
+        guard isEnabled, let parentKey = currentRenderingWindowKey else { return false }
+        let popupKey = makePopupKey(parentKey: parentKey, rawId: rawId)
+        return dismissedPopupKeysOnMouseDown.remove(popupKey) != nil
+    }
+
+    /// Clears any stale mouse-down dismissal suppression for `rawId` once the pointer is idle.
+    public func clearPopupDismissedOnMouseDown(id rawId: String) {
+        guard isEnabled, let parentKey = currentRenderingWindowKey else { return }
+        let popupKey = makePopupKey(parentKey: parentKey, rawId: rawId)
+        dismissedPopupKeysOnMouseDown.remove(popupKey)
     }
 
     /// Toggles a native overflowing Combo popup anchored directly below the Combo button.
@@ -967,7 +988,17 @@ public final class NativeWindowManager {
     }
 
     /// Dismisses all open menu/combo popups (e.g. when user clicks outside the popup window).
-    public func dismissAllPopups() {
+    /// - Parameter recordForToggleSuppression: When `true` (mouse-down / focus-change dismissal),
+    ///   records the dismissed popup keys so a toggle button that owns the popup won't reopen
+    ///   it on the matching mouse-up release.
+    public func dismissAllPopups(recordForToggleSuppression: Bool = false) {
+        if recordForToggleSuppression {
+            if !activePopups.isEmpty {
+                dismissedPopupKeysOnMouseDown.formUnion(activePopups.keys)
+            }
+        } else {
+            dismissedPopupKeysOnMouseDown.removeAll()
+        }
         activePopups.removeAll()
     }
 
