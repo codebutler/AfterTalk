@@ -95,6 +95,7 @@ targets:
           - "-lAppleTalkCore"
           - "-lAppleTalkRouter"
           - "-lAppleTalkP2P"
+          - "-lAppleNetworkAssistant"
           - "-lClassicMacArchives"
           - "-lMacIPGateway"
           - "-lPAPProtocol"
@@ -117,6 +118,7 @@ targets:
       - target: AppleTalkCore
       - target: AppleTalkRouter
       - target: AppleTalkP2P
+      - target: AppleNetworkAssistant
       - target: ClassicMacArchives
       - target: MacIPGateway
       - target: PAPProtocol
@@ -366,6 +368,44 @@ targets:
         product: NIOPosix
       - package: swift-nio
         product: NIOConcurrencyHelpers
+      - package: swift-log
+        product: Logging
+
+  AppleNetworkAssistant:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/AppleNetworkAssistant
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: AppleNetworkAssistant
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+    dependencies:
+      - target: AppleTalkCore
+      - target: Utilities
       - package: swift-log
         product: Logging
 
@@ -865,6 +905,7 @@ schemes:
       targets:
         AfterTalk: all
         AFPProtocol: all
+        AppleNetworkAssistant: all
         AppleTalkRouter: all
         AppleTalkP2P: all
         ClassicMacArchives: all
