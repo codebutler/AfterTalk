@@ -540,9 +540,7 @@ public actor ANAMockClientAgent {
         udpTask = Task { [weak self] in
             while !Task.isCancelled && !sock.isClosed {
                 do {
-                    let item = try await Task.detached(priority: .userInitiated) {
-                        try sock.receiveOnce(maxBytes: 2048)
-                    }.value
+                    let item = try await sock.receiveOnceAsync(maxBytes: 2048)
                     guard let (data, srcIP, srcPort) = item else { continue }
                     guard let dgram = try? ANAWireCodec.decodeDatagram(data) else { continue }
                     await self?.handleDatagram(dgram, from: .udp(ipv4: srcIP, port: srcPort))
