@@ -232,7 +232,7 @@ In `AfterTalkGUI`, configure Peer Sharing and manage **Trusted** peers, verify f
 
 ### Model Context Protocol Server (`aft mcp`)
 
-Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, AFP file sharing, Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), OS mounts, and live `AfterTalkGUI` inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
+Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, AFP file sharing (with live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), Apple Network Assistant (ANA/ARD) remote administration, screen capture, and mouse/keyboard control (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`), OS mounts, and live `AfterTalkGUI` inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
 
 ```bash
 # Auto-attaches to running AfterTalkGUI over an owner-only Unix socket (mcp.sock),
@@ -311,6 +311,12 @@ aft ana info --transport udp --user admin --password-stdin 192.168.10.21
 # Send administrator text message dialog (0x1E) & Screen Curtain lock/unlock (0x1F)
 aft ana message --interface vmenet0 --password-stdin "Lab PowerMac G3" "Save your work before 3:00 PM."
 aft ana lock --interface vmenet0 --password-stdin --message "Eyes on the front of the room." "Lab PowerMac G3"
+
+# Observe/control remote screen PNG (0x23/0x03/0x05) and send remote mouse/keyboard input (0x20)
+aft ana observe --transport udp --password-stdin 192.168.10.21 --out /tmp/mac-screen.png
+aft ana input --transport udp --password-stdin 192.168.10.21 --action click --x 120 --y 80
+aft ana input --transport udp --password-stdin 192.168.10.21 --action key --key o --modifiers command
+aft ana input --transport udp --password-stdin 192.168.10.21 --action type --text "Hello Classic Mac"
 aft ana unlock --interface vmenet0 --password-stdin "Lab PowerMac G3"
 
 # Observe or control a live screen (0x23/0x03/0x05/0x20) and capture a PNG framebuffer

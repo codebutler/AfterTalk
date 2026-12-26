@@ -776,8 +776,26 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         try await standalone.writeFile(sessionID: sessionID, volume: volume, path: path, content: content, encoding: encoding, fileType: fileType, creator: creator, overwrite: overwrite, createParents: createParents)
     }
 
-    func transferFile(source: FileTarget, destination: FileTarget, preserveMetadata: Bool, createParents: Bool, clearHasBeenInited: Bool) async throws -> Value {
-        try await standalone.transferFile(source: source, destination: destination, preserveMetadata: preserveMetadata, createParents: createParents, clearHasBeenInited: clearHasBeenInited)
+    func transferFile(
+        source: FileTarget,
+        destination: FileTarget,
+        preserveMetadata: Bool,
+        createParents: Bool,
+        clearHasBeenInited: Bool,
+        progress: MCPProgressReporter?
+    ) async throws -> Value {
+        try await standalone.transferFile(
+            source: source,
+            destination: destination,
+            preserveMetadata: preserveMetadata,
+            createParents: createParents,
+            clearHasBeenInited: clearHasBeenInited,
+            progress: progress
+        )
+    }
+
+    func transfersSnapshot() async -> Value {
+        await standalone.transfersSnapshot()
     }
 
     func manageEntry(sessionID: String, action: String, path: String, destination: String?, volume: String?, recursive: Bool) async throws -> Value {
@@ -1568,6 +1586,22 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
 
     func ppcSendEvent(target: String, portName: String, eventClass: String, eventID: String, parameters: [String: Value]?, waitReply: Bool, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value {
         try await standalone.ppcSendEvent(target: target, portName: portName, eventClass: eventClass, eventID: eventID, parameters: parameters, waitReply: waitReply, transport: transport, credentials: credentials)
+    }
+
+    func anaDiscover(transport: TransportSpec?, host: String?, port: UInt16?, zone: String?, timeoutSeconds: Double) async throws -> Value {
+        try await standalone.anaDiscover(transport: transport, host: host, port: port, zone: zone, timeoutSeconds: timeoutSeconds)
+    }
+
+    func anaCommand(target: String?, action: String, anaSessionID: String?, params: [String: Value]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value {
+        try await standalone.anaCommand(target: target, action: action, anaSessionID: anaSessionID, params: params, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
+    }
+
+    func anaScreenshot(target: String?, anaSessionID: String?, controlMode: Bool, keepSession: Bool, refresh: Bool, useTileProtocol: Bool?, timeoutSeconds: Double, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?) async throws -> (payload: Value, pngData: Data) {
+        try await standalone.anaScreenshot(target: target, anaSessionID: anaSessionID, controlMode: controlMode, keepSession: keepSession, refresh: refresh, useTileProtocol: useTileProtocol, timeoutSeconds: timeoutSeconds, maxWidth: maxWidth, maxHeight: maxHeight, transport: transport, credentials: credentials)
+    }
+
+    func anaInput(target: String?, anaSessionID: String?, action: String, x: Int?, y: Int?, toX: Int?, toY: Int?, steps: Int?, key: String?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, keepSession: Bool, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) {
+        try await standalone.anaInput(target: target, anaSessionID: anaSessionID, action: action, x: x, y: y, toX: toX, toY: toY, steps: steps, key: key, text: text, modifiers: modifiers, captureScreenshot: captureScreenshot, settleMilliseconds: settleMilliseconds, keepSession: keepSession, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
     }
 
     // MARK: - Generic Live GUI State (`MCPInspectable`), Dispatch & Screenshot
