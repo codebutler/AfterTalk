@@ -160,7 +160,7 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
             resolvedPeerIP = in_addr(s_addr: 0)
             peerDI = .null
         } else {
-            resolvedPeerIP = try Self.resolveIPv4(host: peerHost)
+            resolvedPeerIP = try await Self.resolveIPv4Async(host: peerHost)
             peerDI = Self.domainIdentifier(from: resolvedPeerIP)
         }
 
@@ -314,6 +314,25 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
                 #elseif canImport(Glibc)
                 return Glibc.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
                 #endif
+            }
+        }
+    }
+
+    /// Resolves `host` to an IPv4 address without blocking Swift's cooperative thread pool:
+    /// IPv4 dotted-quad literals parse inline via `inet_pton`, while hostnames dispatch
+    /// blocking `getaddrinfo(3)` onto a non-cooperative GCD queue.
+    private static func resolveIPv4Async(host: String) async throws -> in_addr {
+        var direct = in_addr()
+        if inet_pton(AF_INET, host, &direct) == 1 {
+            return direct
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    continuation.resume(returning: try Self.resolveIPv4(host: host))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
             }
         }
     }

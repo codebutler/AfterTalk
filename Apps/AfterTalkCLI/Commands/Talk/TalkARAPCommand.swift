@@ -91,7 +91,7 @@ extension TalkCommand {
                 if let explicit = password {
                     resolvedPassword = explicit
                 } else if passwordStdin {
-                    resolvedPassword = readLine(strippingNewline: true) ?? ""
+                    resolvedPassword = await TerminalHelpers.readLineAsync(strippingNewline: true) ?? ""
                 } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_ARAP_PASSWORD"] {
                     resolvedPassword = envPass
                 } else {

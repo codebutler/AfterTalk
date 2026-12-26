@@ -360,9 +360,7 @@ extension AppState {
             guard let self else { return }
             let jobData: Data
             do {
-                jobData = try await Task.detached(priority: .userInitiated) {
-                    try PrintOutputBackend.prepareJob(from: fileURL, for: printerType)
-                }.value
+                jobData = try await PrintOutputBackend.prepareJobAsync(from: fileURL, for: printerType)
             } catch {
                 self.isSendingPrintJob = false
                 self.printJobStatusText = ""

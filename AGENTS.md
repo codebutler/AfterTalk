@@ -72,6 +72,17 @@ Documentation is mandatory at **all three levels**:
 2. **ALWAYS** use a real, spec-compliant parser or tokenizer (a vetted Swift package or a proper lexer, state machine, or DOM parser).
 3. **Regexes are acceptable ONLY** for trivial, bounded lexical patterns (e.g., matching a fixed token or validating a simple identifier), never for nested or grammar-defined formats.
 
+### Swift Concurrency - NEVER Block the Cooperative Thread Pool with POSIX / Subprocess I/O
+**IMPORTANT**: Swift's cooperative thread pool is width-limited to CPU core count (and strictly enforced under `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` and 3-core CI runners). Blocking even a handful of cooperative threads causes pool starvation and deadlocks.
+1. **NEVER** invoke synchronous blocking POSIX, DNS, terminal, or subprocess calls directly inside `async` functions, `actor` methods, `Task`, or `Task.detached` (note: `Task.detached` still executes on Swift's cooperative executor!):
+   - Blocking socket/FD calls: `read`, `write`, `recv`, `recvfrom`, `recvmsg`, `send`, `sendto`, `sendmsg`, `accept`, `connect`, `poll`, `select`, `kevent`, `epoll_wait`, `waitpid`, `getaddrinfo`, `usleep`, `sleep`
+   - Blocking Foundation/stdio calls: `Process.waitUntilExit()`, `FileHandle.readDataToEndOfFile()`, `FileHandle.availableData`, `readLine()`, `LineNoise.getLine()`, `DispatchSemaphore.wait()`
+2. **ALWAYS** move blocking or event-driven I/O off the cooperative executor using one of:
+   - **`O_NONBLOCK` + `DispatchSource.makeReadSource`** on a dedicated serial `DispatchQueue` (closing the FD strictly inside `setCancelHandler`), matching `UnixSocketBridge.swift`, `SerialPort.swift`, and `RawFrameSource.swift`
+   - **SwiftNIO `EventLoop`** (`NIOPosix`) for TCP/UDP network servers and clients
+   - **Dedicated non-cooperative `DispatchQueue`** (e.g., `DispatchQueue(label: ...)` or `DispatchQueue.global(qos: ...)`) bridged back via `withCheckedContinuation` / `withCheckedThrowingContinuation` for inherently blocking C/Foundation APIs (`getaddrinfo`, `Process.waitUntilExit`, `STDIN` reads, `SCM_RIGHTS`)
+3. Verify networking and concurrency changes under `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test`.
+
 ### Xcode Project Changes - NEVER Edit or Commit .xcodeproj
 **IMPORTANT**: `project.yml` is the source of truth for the Xcode project. `AfterTalk.xcodeproj/` is **gitignored** and generated locally with XcodeGen so parallel PRs never conflict on `project.pbxproj`.
 1. **NEVER** edit `AfterTalk.xcodeproj/project.pbxproj` directly and **NEVER** commit `AfterTalk.xcodeproj/` to git

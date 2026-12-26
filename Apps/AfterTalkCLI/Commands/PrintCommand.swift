@@ -389,7 +389,7 @@ struct PrintCommand: AsyncParsableCommand {
                     router: discovery.router
                 )
 
-                let payload = try PrintOutputBackend.prepareJob(
+                let payload = try await PrintOutputBackend.prepareJobAsync(
                     from: fileURL,
                     for: resolvedType,
                     colorMode: color
@@ -527,7 +527,7 @@ struct PrintCommand: AsyncParsableCommand {
                             let from = job.userHostDisplay
                             let queue = job.effectiveQueue
                             do {
-                                let result = try PrintOutputBackend.process(job: job, mode: outputMode)
+                                let result = try await PrintOutputBackend.processAsync(job: job, mode: outputMode)
                                 print("Received LPR job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes, queue: \(queue.sanitizedForDisplay())) from \(from.sanitizedForDisplay()) -> \(result.detail)")
                             } catch {
                                 print("Failed to save LPR job '\(title.sanitizedForDisplay())' from \(from.sanitizedForDisplay()): \(error)")
@@ -570,7 +570,7 @@ struct PrintCommand: AsyncParsableCommand {
                             let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
                             let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
                             do {
-                                let result = try PrintOutputBackend.process(
+                                let result = try await PrintOutputBackend.processAsync(
                                     job: job,
                                     mode: outputMode,
                                     options: processingOptions
