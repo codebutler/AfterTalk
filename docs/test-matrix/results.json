@@ -1,39 +1,39 @@
 {
   "schemaVersion": 1,
-  "runId": "20261226-m68k-zero-sudo",
-  "timestamp": "2026-12-26T12:05:16Z",
-  "gitSha": "23c98b4",
-  "gitBranch": "test/integration-m68k-matrix-run",
+  "runId": "20261226-phase1-fixes-live",
+  "timestamp": "2026-12-26T13:20:48Z",
+  "gitSha": "76d100d",
+  "gitBranch": "test/verify-phase1-fixes-live",
   "host": {
     "os": "darwin",
     "arch": "arm64",
     "hostname": "local"
   },
-  "label": "Phase 1 m68k Zero-Sudo Integration Run (host-macos + sys755/sys761/macos81 + AfterTalkMCP)",
-  "notes": "Executed headless Phase 1 m68k QEMU VMs (System 7.5.5, System 7.6.1, Mac OS 8.1) with --user-net (zero sudo, isolated CoW overlays & throwaway 9p Shared folders), live AfterTalkGUI + AfterTalkMCP (standalone stdio, GUI-attached Unix socket, and Streamable HTTP), full swift test (2,669 tests), packaging validators, and Platinum GUI QA capture (41 audit + 4 MCP shots).",
+  "label": "Phase 1 Fixes Live Verification (PRs #143/#144/#145/#146 + AFPServer follow-ups on headless Mac OS 8.1 & System 7.5.5)",
+  "notes": "Live zero-sudo re-verification of all 5 Phase 1 bug groups against headless QEMU Mac OS 8.1 (macos81) and read-only System 7.5.5 image (sys755): AFP 2.2 mount & FPChangePassword (#146), LaserWriter 8.5.1 LPR shortfall recovery & macOS SLP loopback (#145), Retro HTTP Proxy HTML entities/SVG->GIF/local HTML5+PNG (#144), and AfterTalkMCP mac_get_icon + client displayName + GUI mirroring (#143), plus two live-discovered AFPServer follow-up fixes (LocalFilesystemVolume FinderInfo persistence + FPByteRangeLock 0x01 for Mac OS 8.1 Network Trash).",
   "summary": {
     "totalTests": 106,
     "totalCells": 848,
     "applicableCells": 542,
     "counts": {
-      "pass": 88,
-      "fail": 12,
-      "skip": 196,
+      "pass": 104,
+      "fail": 0,
+      "skip": 192,
       "untested": 246,
       "na": 306,
       "planned": 0
     },
-    "passRate": 16.24,
+    "passRate": 19.19,
     "byTarget": {
       "host-macos": {
-        "pass": 85,
-        "fail": 6,
+        "pass": 91,
+        "fail": 0,
         "skip": 10,
         "untested": 0,
         "na": 5,
         "planned": 0,
         "applicable": 101,
-        "passRate": 84.16
+        "passRate": 90.1
       },
       "host-linux": {
         "pass": 0,
@@ -46,14 +46,14 @@
         "passRate": 0.0
       },
       "sys755": {
-        "pass": 0,
-        "fail": 1,
+        "pass": 1,
+        "fail": 0,
         "skip": 56,
         "untested": 0,
         "na": 49,
         "planned": 0,
         "applicable": 57,
-        "passRate": 0.0
+        "passRate": 1.75
       },
       "sys761": {
         "pass": 0,
@@ -66,14 +66,14 @@
         "passRate": 0.0
       },
       "macos81": {
-        "pass": 3,
-        "fail": 5,
-        "skip": 64,
+        "pass": 12,
+        "fail": 0,
+        "skip": 60,
         "untested": 0,
         "na": 34,
         "planned": 0,
         "applicable": 72,
-        "passRate": 4.17
+        "passRate": 16.67
       },
       "macos86": {
         "pass": 0,
@@ -627,7 +627,7 @@
       "host-macos": {
         "status": "pass",
         "durationMs": 2063.0,
-        "command": "aft talk discover --slp + SLPTests",
+        "command": "aft afp serve --tcp-only --tcp-port 15481 --name AfterTalkSLP & aft talk discover --slp",
         "stdout": "SLP (Service Location Protocol v1 & v2) Tests: 1 passed, 0 failed, 0 skipped (2063.0ms)",
         "stderr": "",
         "packetSnippet": "",
@@ -635,8 +635,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "SLPServiceAgent started on UDP 427 (SLPv1 224.0.1.22, SLPv2 239.255.255.253); SLP unit tests passed. Local loopback `aft talk discover --slp` found 0 servers (multicast loopback quirk noted)."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#145): macOS loopback `aft talk discover --slp` immediately discovered local SLPv2 AFP-over-TCP server `AfterTalkSLP` (`afp://100.83.155.88:15481`, `afp://192.168.139.3:15481`, `afp://192.168.180.115:15481`)."
       },
       "host-linux": {
         "status": "untested",
@@ -697,7 +697,7 @@
       "host-macos": {
         "status": "pass",
         "durationMs": 2063.0,
-        "command": "aft afp serve --tcp-only (SLP SA on UDP 427)",
+        "command": "aft afp serve --tcp-only --tcp-port 15481 --name AfterTalkSLP (SLP SA UDP 427)",
         "stdout": "SLP (Service Location Protocol v1 & v2) Tests: 1 passed, 0 failed, 0 skipped (2063.0ms)",
         "stderr": "",
         "packetSnippet": "",
@@ -705,8 +705,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "SLPServiceAgent bound UDP 427 and advertised AFP service cleanly; SLP unit suite passed."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "VERIFIED (#145): `SLPServiceAgent` bound UDP 427 (SLPv1 224.0.1.22, SLPv2 239.255.255.253) and answered local macOS `aft talk discover --slp` queries cleanly."
       },
       "host-linux": {
         "status": "untested",
@@ -3124,18 +3124,18 @@
     },
     "AFPS-003": {
       "host-macos": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": 18.0,
-        "command": "AfterTalkMCP service_start(afp_server, tcp_port=548) + Mac OS 8.1 Chooser",
+        "command": "aft mcp --standalone -> service_start(afp_server, tcp_port=548, AfterTalk RW + AfterTalk RO)",
         "stdout": "AFP Server Transport Tests: 1 passed, 0 failed, 0 skipped (18.0ms)",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/18-macos81-afp-auth-mounted.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/04-macos81-afp-mounted-desktop.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/45-gui-appleshare-activity.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Host DSI server accepted Mac OS 8.1 Guest & 2-Way Randnum logins and FPGetSrvrParms, but Mac OS 8.1 Chooser (AppleShare 3.7.4) crashed with Error Type 1 right after FPOpenVol(bitmap=0x01FF)."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "Verified live with PR #146: Host DSI server served AFP 2.2 (`AfterTalk RW`, `AfterTalk RO`) to Mac OS 8.1 AppleShare 3.7.4 over TCP 548 with zero Error Type 1 Bus Error; both volumes mounted cleanly on Desktop."
       },
       "host-linux": {
         "status": "untested",
@@ -3158,18 +3158,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": null,
-        "command": "Chooser -> AppleShare -> Server IP Address 10.0.2.2 (TCP/DSI 548)",
+        "command": "Chooser -> AppleShare -> Server IP Address 10.0.2.2 -> Registered User testuser -> mount AfterTalk RO & AfterTalk RW",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/18-macos81-afp-auth-mounted.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/04-macos81-afp-mounted-desktop.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/45-gui-appleshare-activity.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "REAL BUG: DSIGetStatus, Guest login, 2-Way Randnum login, FPGetSrvrParms (`AfterTalk RW`, `AfterTalk RO`), and OpenVol(0x0020)+GetFileDirParms all succeeded, then Mac OS 8.1 Chooser (AppleShare 3.7.4) crashed with Error Type 1 (Bus Error) immediately after FPOpenVol(bitmap=0x01FF, 43B reply)."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#146): ZERO Error Type 1 Bus Error! Both `AfterTalk RO` and `AfterTalk RW` mounted cleanly on Mac OS 8.1 Desktop with Classic Mac AppleShare volume icons (`04-macos81-afp-mounted-desktop.png`)."
       },
       "macos86": {
         "status": "untested",
@@ -3261,18 +3261,18 @@
         "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "Finder dual-fork copy on AfterTalk TCP share",
+        "command": "Drag dual-fork `About Mac OS 8.1 Update` (ttro/ttxt, 16910B data + 2569B rsrc) TO AfterTalk RW and BACK to Desktop, then open in SimpleText",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/14-macos81-afp-mounted.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/10-macos81-afp-dualfork-roundtrip-opened.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Blocked on macos81 by AFPS-003 AppleShare 3.7.4 Chooser Type 1 crash on FPOpenVol (and L2 EtherTalk requires socket_vmnet)."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED + LIVE VERIFIED: Uncovered missing `LocalFilesystemVolume.setFileDirParams` FinderInfo persistence during live testing, implemented it cleanly (`com.apple.FinderInfo` xattr + in-memory cache), and verified full round-trip: `About Mac OS 8.1 Update` kept 16,910B data fork, 2,569B resource fork, `ttro`/`ttxt` FinderInfo, authentic SimpleText newspaper icon (`08-macos81-afp-dualfork-authentic-icon.png`), and opened cleanly in SimpleText after copying back to Desktop (`10-macos81-afp-dualfork-roundtrip-opened.png`)."
       },
       "macos86": {
         "status": "untested",
@@ -3364,18 +3364,18 @@
         "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "Finder folder mutations on AfterTalk TCP share",
+        "command": "Finder New Folder `TestFolder` -> Rename `RenamedDir` -> Move To Trash -> Special -> Empty Trash",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/14-macos81-afp-mounted.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/09-macos81-afp-dualfork-roundtrip-desktop.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Blocked on macos81 by AFPS-003 AppleShare 3.7.4 Chooser Type 1 crash on FPOpenVol."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED + LIVE VERIFIED: Create (`TestFolder`) and Rename (`RenamedDir`) worked immediately (`07-macos81-afp-folder-created-renamed.png`). Move To Trash uncovered missing `FPByteRangeLock` (0x01) causing Finder `Trash Can Usage Map` hang; implemented spec-compliant `FPByteRangeLock` (`Inside AppleTalk 2nd Ed.`, Ch. 13, pp. 13-55..57) and verified live Move To Trash -> `Network Trash Folder/Trash Can #2/RenamedDir` -> Empty Trash permanent delete (`09-macos81-afp-dualfork-roundtrip-desktop.png`)."
       },
       "macos86": {
         "status": "untested",
@@ -3467,18 +3467,18 @@
         "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "Read-only share enforcement (`AfterTalk RO`)",
+        "command": "Drag `About Mac OS 8` onto mounted `AfterTalk RO` volume",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/13-macos81-afp-volumes.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/06-macos81-afp-ro-rejected.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "AfterTalk RO appeared cleanly in FPGetSrvrParms alongside AfterTalk RW (`13-macos81-afp-volumes.png`), but write test blocked by AFPS-003 Chooser crash."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "LIVE VERIFIED: Mac OS 8.1 Finder displayed Stop alert `You cannot copy \"About Mac OS 8\" onto the shared disk \"AfterTalk RO\", because the disk is locked.` and host RO directory remained untouched (`06-macos81-afp-ro-rejected.png`)."
       },
       "macos86": {
         "status": "untested",
@@ -3570,18 +3570,18 @@
         "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "Admin broadcast message (`Hello Mac OS 8.1 from AfterTalkMCP!`)",
+        "command": "MCP service_action(afp-live, broadcast_message, 'Hello from AfterTalk Live Verification!')",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/15-macos81-afp-broadcast-alert.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/05-macos81-afp-broadcast-alert.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/mcp-live-activity.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "AfterTalkMCP dispatched broadcast_message (`ok: true`) to active macos81 DSI session, but Chooser Type 1 crash prevented alert display on guest."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "LIVE VERIFIED: Mac OS 8.1 immediately displayed Classic AppleShare server message alert `\"AfterTalk (10.0.2.2:548) via TCP/IP\": Hello from AfterTalk Live Verification!` (`05-macos81-afp-broadcast-alert.png`)."
       },
       "macos86": {
         "status": "untested",
@@ -3720,18 +3720,18 @@
     },
     "AFPS-009": {
       "host-macos": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": 19.0,
-        "command": "aft afp serve --tcp-only --auth-user testuser --auth-pass aft12345",
+        "command": "aft afp serve --tcp-only --port 15482 --auth-user testuser --auth-pass afttest1 && aft afp passwd --old-password afttest1 --new-password afttest2",
         "stdout": "AFP Server Config Tests: 1 passed, 0 failed, 0 skipped (19.0ms)",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/16-macos81-afp-auth-dialog.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/01-macos81-afp-set-password-enabled.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/07b-change-password.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "2-Way Randnum auth succeeded on Mac OS 8.1 AppleShare 3.7.4, but `Set Password` remained dimmed in Chooser (`kSupportsChangePassword` not enabled via CLI) and MCP `afp_server` lacks `auth_user`/`auth_pass` config."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#146): CLI `aft afp serve --auth-user` enabled `kSupportsChangePassword` + mutable user store; `aft afp passwd` changed password via DHCAST128 (`Session 2: password changed successfully`), and MCP `afp_server` enabled `Set Password` in Mac OS 8.1 Chooser."
       },
       "host-linux": {
         "status": "untested",
@@ -3754,18 +3754,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": null,
-        "command": "Chooser -> AppleShare -> 10.0.2.2 (Registered User 2-Way Randnum)",
+        "command": "Chooser -> AppleShare 3.7.4 -> 10.0.2.2 -> Set Password (afttest1 -> afttest2)",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/16-macos81-afp-auth-dialog.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/03-macos81-afp-volumes-after-chgpw.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/07b-change-password.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "2-Way Randnum Exchange (`AFP2.2`, `2-Way Randnum exchange`) authenticated `testuser` cleanly on Mac OS 8.1 AppleShare 3.7.4, but `Set Password` was disabled (`kSupportsChangePassword` not enabled via CLI) and mount hit Chooser Type 1 crash."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#146): `Set Password` button enabled in Mac OS 8.1 AppleShare 3.7.4 Chooser (`01-macos81-afp-set-password-enabled.png`), `Old/New password` + confirmation dialogs succeeded via `FPChangePassword` (0x24, `Session 1: password changed successfully`), and volume list opened immediately (`03-macos81-afp-volumes-after-chgpw.png`)."
       },
       "macos86": {
         "status": "untested",
@@ -4795,18 +4795,18 @@
     },
     "PRT-007": {
       "host-macos": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": null,
-        "command": "AfterTalkMCP service_start(print_server, lpr=515) + Mac OS 8.1 Desktop Printer Utility",
+        "command": "MCP service_start(lpr, lpr_port=515, output_mode=pdf) <- Mac OS 8.1 SimpleText / LaserWriter 8.5.1",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/42-macos81-lpr-completed.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/13-macos81-lpr-completed.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/44-gui-printers.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Standard RFC 1179 job succeeded (saved .ps; PDF converter unavailable on macOS 14+ without Ghostscript), and Mac OS 8.1 LPR Verify succeeded, BUT real Mac OS 8.1 LaserWriter 8.5.1 print job deadlocked in ESTABLISHED TCP 515 because LW 8.5.1 drops 1 byte (`total=314072` including 0x00 vs declared `314073`)."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#145): LPR Classic Mac fixed-length shortfall idle recovery triggered cleanly for both data and control files (`%%EO`), receiving full 9-page 1,770,801-byte PostScript job `About Mac OS-20261226-080324.ps` with zero deadlock and recording it in `recent_jobs`."
       },
       "host-linux": {
         "status": "untested",
@@ -4829,18 +4829,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": null,
-        "command": "Desktop Printer Utility -> Printer (LPR) -> 10.0.2.2 queue lp -> Note Pad Print",
+        "command": "Desktop Printer Utility (LPR 10.0.2.2, queue lp) -> SimpleText Print `About Mac OS 8` (9 pages)",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/42-macos81-lpr-completed.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/12-macos81-lpr-print-dialog.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/44-gui-printers.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "REAL BUG: Desktop Printer Utility `Verify` passed (`The printer is located at: 10.0.2.2`), and LaserWriter 8.5.1 submitted the 314,073B PostScript job, BUT TCP 515 deadlocked in ESTABLISHED state. Raw wire capture proved Mac OS 8.1 LW 8.5.1 drops 1 byte on writes (`\\x02l\\n`, `dfA102ownersCompute`, and `314071` data bytes + `0x00` = `314072` vs declared `314073`), leaving LPRSessionStateMachine waiting forever for 2 more bytes."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#145): Desktop Printer Utility Verify passed (`11-macos81-lpr-verified.png`); LaserWriter 8.5.1 spooled and completed the full 9-page 1,770,801B PostScript job to AfterTalk LPR TCP 515 with zero deadlock (`12-macos81-lpr-print-dialog.png`, `13-macos81-lpr-completed.png`)."
       },
       "macos86": {
         "status": "untested",
@@ -6146,18 +6146,18 @@
     },
     "PRX-003": {
       "host-macos": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": null,
-        "command": "RetroProxy mode=retro HTML5 simplification",
+        "command": "RetroHTTPProxyServer (mode=retro, port=8080) -> curl & Mac OS 8.1 IE 4.01 (HN HTTPS + local HTML5/ES6)",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/25-macos81-ie-local-html5-png.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/14-macos81-ie4-hn-https-clean-svg.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/14e-proxy-log.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Simplified `example.com` to HTML 4.01 Transitional, but mangled Hacker News HTML entities (`&ndash`, `x2F;`, `x27;`) and bypassed HTML5/JS stripping on local origin `10.0.2.2:18080` causing IE 4.01 JScript runtime error alert."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#144): Hacker News HTML rendered cleanly with zero `&ndash`/`x2F;`/`x27;` entity mangling; local HTTP HTML5 + ES6 `<script>` page simplified to HTML 4.01 Transitional (`charset=iso-8859-1`) with `<script>` stripped."
       },
       "host-linux": {
         "status": "untested",
@@ -6180,18 +6180,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": null,
-        "command": "IE 4.01 -> Proxy 10.0.2.2:8080 -> HTML5 + JS + Hacker News",
+        "command": "IE 4.01 (proxy 10.0.2.2:8080) -> http://news.ycombinator.com/ & http://192.168.180.115:18080/",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/25-macos81-ie-local-html5-png.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/14-macos81-ie4-hn-https-clean-svg.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/14e-proxy-log.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "REAL BUG: `example.com` simplified to clean HTML 4.01 Transitional, BUT Hacker News showed mangled HTML entities (`&ndash`, `x2F;`, `x27;`), and local HTML5 origin `10.0.2.2:18080` bypassed JS stripping causing IE 4.01 `Microsoft JScript runtime error` alert."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#144): Live HTTPS Hacker News in Mac OS 8.1 IE 4.01 showed zero entity mangling (`14-macos81-ie4-hn-https-clean-svg.png`), and local HTML5 + ES6 `<script>` page rendered cleanly with zero JScript error alert (`15-macos81-ie4-local-html5-png.png`)."
       },
       "macos86": {
         "status": "untested",
@@ -6227,18 +6227,18 @@
     },
     "PRX-004": {
       "host-macos": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": null,
-        "command": "RetroProxy PNG->GIF/JPEG transcoding",
+        "command": "RetroHTTPProxyServer (transcode_modern_images=true) -> HN y18.svg & local /badge.png",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/26-macos81-ie-hn-https-via-proxy.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/15-macos81-ie4-local-html5-png.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/14e-proxy-log.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Local PNG `/badge.png` on `10.0.2.2:18080` was passed through untranscoded (`Content-Type: image/png` -> broken image in IE 4.01), and HN `y18.svg` was not transcoded."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#144): HN `y18.svg` transcoded to `image/gif` (GIF87a 18x18, 197B) and local `/badge.png` (160x80 RGB PNG) transcoded to `image/jpeg` (JFIF 160x80, 6284B)."
       },
       "host-linux": {
         "status": "untested",
@@ -6261,18 +6261,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": null,
-        "command": "IE 4.01 -> Proxy 10.0.2.2:8080 -> /badge.png & HN y18.svg",
+        "command": "IE 4.01 (proxy 10.0.2.2:8080) -> HN y18.svg logo & local /badge.png",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/26-macos81-ie-hn-https-via-proxy.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/15-macos81-ie4-local-html5-png.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/14e-proxy-log.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "REAL BUG: Local PNG `/badge.png` on `10.0.2.2:18080` was passed through as `image/png` without GIF/JPEG transcoding (broken image icon in IE 4.01), and HN SVG logo `y18.svg` was not transcoded."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#144): Both HN `y18.svg` logo (18x18 GIF, `14-macos81-ie4-hn-https-clean-svg.png`) and local PNG `/badge.png` (160x80 JPEG, `15-macos81-ie4-local-html5-png.png`) rendered cleanly in Mac OS 8.1 IE 4.01."
       },
       "macos86": {
         "status": "untested",
@@ -7346,18 +7346,18 @@
     },
     "ARC-007": {
       "host-macos": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": 1069.0,
-        "command": "AfterTalkMCP mac_list_resources + mac_read_resource + mac_get_icon on MacOS7.5.5.img:/SimpleText",
+        "command": "aft mcp --standalone -> mac_get_icon(disk_image ~/macemu/macos755/MacOS7.5.5.img:/SimpleText)",
         "stdout": "MacSoundDecoderTests: 752 passed, 0 failed, 0 skipped (991.0ms)\nMacStyledTextDecoderTests: 1 passed, 0 failed, 0 skipped (5.0ms)\nMacPICTDecoderTests: 1 passed, 0 failed, 0 skipped (5.0ms)\nResourceForkTests: 1 passed, 0 failed, 0 skipped (29.0ms)\nMacIconParserTests: 1 passed, 0 failed, 0 skipped (39.0ms)",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-phase1-fixes-live/16-sys755-simpletext-icon-mcp.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/05-resource-browser.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Unit tests passed and `mac_list_resources` (161 resources) + `mac_read_resource` (`vers` ID 1) succeeded on real System 7.5.5 SimpleText, BUT `mac_get_icon` failed with `No Classic Mac icon resource found` despite `ics#`/`ics4`/`ics8` resources present (likely dcmp-compressed or BNDL lookup issue)."
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#143): `mac_get_icon` extracted crisp 32x32 `icl8` Classic Mac SimpleText PNG icon (566B, resource ID 128) from read-only `MacOS7.5.5.img:/SimpleText`; all 14 `AfterTalkMCPTests` passed (including `displayName` activity logging & `mac_get_icon`)."
       },
       "host-linux": {
         "status": "untested",
@@ -7374,18 +7374,18 @@
         "notes": ""
       },
       "sys755": {
-        "status": "fail",
+        "status": "pass",
         "durationMs": null,
-        "command": "AfterTalkMCP mac_list_resources + mac_read_resource + mac_get_icon on MacOS7.5.5.img:/SimpleText",
+        "command": "mac_get_icon on read-only ~/macemu/macos755/MacOS7.5.5.img:/SimpleText",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys755-desktop.png",
+          "guest": "artifacts/20261226-phase1-fixes-live/16-sys755-simpletext-icon-mcp.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/05-resource-browser.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "REAL BUG: `mac_list_resources` listed 161 resources (incl. `ics#`/`ics4`/`ics8` IDs 128..138 & `dcmp` ID 3) and `mac_read_resource` decoded `vers` ID 1 (`1.3.1, \u00a9 Apple Computer, Inc. 1985-95`), BUT `mac_get_icon` failed with `No Classic Mac icon resource (icl8/icl4/ICN#/ics8/ics4/ics#) found.`"
+        "updatedAt": "2026-12-26T13:20:48Z",
+        "notes": "FIXED (#143): `mac_get_icon` succeeded on real System 7.5.5 `SimpleText` (`icl8` ID 128, 32x32 PNG, 566B \u2014 `16-sys755-simpletext-icon-mcp.png`)."
       },
       "sys761": {
         "status": "skip",

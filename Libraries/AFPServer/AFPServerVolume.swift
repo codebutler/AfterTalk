@@ -211,6 +211,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     // Node ID tracking (keyed by ASIP 6.2.0 MacRoman FastRelString folded path bytes)
     private var pathToNodeID: [[UInt8]: UInt32] = [:]
     private var nodeIDToPath: [UInt32: String] = [:]
+    /// In-memory cache of 32-byte Classic Mac HFS FinderInfo set via `FPSetFileDirParms` (`0x23`),
+    /// `FPSetFileParms` (`0x1E`), or `FPSetDirParms` (`0x1D`), keyed by folded MacRoman path.
+    /// On macOS, FinderInfo is also persisted to the `com.apple.FinderInfo` xattr via
+    /// ``MetadataPreserver`` so it survives server restarts without colliding with raw `._*`
+    /// resource-fork sidecars on Linux.
+    private var finderInfoCache: [[UInt8]: Data] = [:]
     private var nextNodeID: UInt32 = 3  // 2 is root
 
     public init(
@@ -407,10 +413,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             try? FileManager.default.removeItem(at: sidecarURL)
         }
 
-        // Remove from nodeID cache
-        if let removedID = pathToNodeID.removeValue(forKey: Self.foldedPathKey(relativePath)) {
+        // Remove from nodeID and FinderInfo caches
+        let foldedKey = Self.foldedPathKey(relativePath)
+        if let removedID = pathToNodeID.removeValue(forKey: foldedKey) {
             nodeIDToPath.removeValue(forKey: removedID)
         }
+        finderInfoCache.removeValue(forKey: foldedKey)
 
         logger.debug("Deleted: \(fullPath.path)")
     }
@@ -457,10 +465,15 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             try? FileManager.default.moveItem(at: srcFork, to: dstFork)
         }
 
-        // Update nodeID cache (keyed by folded MacRoman path)
-        if let nodeID = pathToNodeID.removeValue(forKey: Self.foldedPathKey(relativePath)) {
-            pathToNodeID[Self.foldedPathKey(newRelative)] = nodeID
+        // Update nodeID and FinderInfo caches (keyed by folded MacRoman path)
+        let oldKey = Self.foldedPathKey(relativePath)
+        let newKey = Self.foldedPathKey(newRelative)
+        if let nodeID = pathToNodeID.removeValue(forKey: oldKey) {
+            pathToNodeID[newKey] = nodeID
             nodeIDToPath[nodeID] = newRelative
+        }
+        if let fi = finderInfoCache.removeValue(forKey: oldKey) {
+            finderInfoCache[newKey] = fi
         }
 
         logger.debug("Renamed: \(srcPath.path) -> \(dstPath.path)")
@@ -498,13 +511,61 @@ public actor LocalFilesystemVolume: AFPServerVolume {
            let destinationFork = try? sidecar(newPath) {
             try? FileManager.default.moveItem(at: sourceFork, to: destinationFork)
         }
-        // Node IDs follow the object and everything under it.
+        // Node IDs and cached FinderInfo follow the object and everything under it.
         let snapshot = nodeIDToPath
         for (nodeID, oldPath) in snapshot where oldPath == relativePath || oldPath.hasPrefix(relativePath + "/") {
             let moved = newPath + oldPath.dropFirst(relativePath.count)
-            pathToNodeID.removeValue(forKey: Self.foldedPathKey(oldPath))
-            pathToNodeID[Self.foldedPathKey(moved)] = nodeID
+            let oldKey = Self.foldedPathKey(oldPath)
+            let newKey = Self.foldedPathKey(moved)
+            pathToNodeID.removeValue(forKey: oldKey)
+            pathToNodeID[newKey] = nodeID
             nodeIDToPath[nodeID] = moved
+            if let fi = finderInfoCache.removeValue(forKey: oldKey) {
+                finderInfoCache[newKey] = fi
+            }
+        }
+    }
+
+    /// Persists settable AFP file/directory parameters (`FPSetFileDirParms` `0x23`,
+    /// `FPSetFileParms` `0x1E`, `FPSetDirParms` `0x1D`; *Inside AppleTalk, 2nd Ed.*, Ch. 13,
+    /// pp. 13-112 to 13-117).
+    ///
+    /// Preserves 32-byte HFS `FinderInfo` (Type/Creator, Finder flags, icon coordinates) in
+    /// `finderInfoCache` (and on macOS in the `com.apple.FinderInfo` extended attribute via
+    /// ``MetadataPreserver/setFinderInfo(_:at:)``) so Classic Mac Finder copies to and from
+    /// AfterTalk shares retain their document Type/Creator and icons across round-trips.
+    public func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {
+        if isReadOnly { throw AFPVolumeError.volLocked }
+
+        let relativePath = try resolveExistingPath(directoryID: directoryID, path: path)
+        let fullPath = try contained(relativePath)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir) else {
+            throw AFPVolumeError.objectNotFound
+        }
+        let resolvedURL = fullPath.resolvingSymlinksInPath()
+
+        // Bit 5 (0x0020): 32-byte FinderInfo (FInfo + FXInfo for files, DInfo + DXInfo for folders).
+        if params.bitmap & SettableFileDirParams.finderInfoBit != 0, params.finderInfo.count == 32 {
+            finderInfoCache[Self.foldedPathKey(relativePath)] = params.finderInfo
+            #if os(macOS)
+            // Persist to native `com.apple.FinderInfo` xattr on macOS; avoids colliding with
+            // Linux raw resource-fork `._*` sidecars managed by `sidecar(_:)`.
+            let fi = FinderInfo(data: params.finderInfo, isDirectory: isDir.boolValue)
+            MetadataPreserver.setFinderInfo(fi, at: resolvedURL.path)
+            #endif
+        }
+
+        // Bits 2 & 3 (0x0004 / 0x0008): Creation and Modification dates (seconds since Jan 1, 2000 UTC).
+        var fsAttrs: [FileAttributeKey: Any] = [:]
+        if params.bitmap & SettableFileDirParams.creationDateBit != 0 {
+            fsAttrs[.creationDate] = dateFromAFPTimestamp(params.creationDate)
+        }
+        if params.bitmap & SettableFileDirParams.modificationDateBit != 0 {
+            fsAttrs[.modificationDate] = dateFromAFPTimestamp(params.modificationDate)
+        }
+        if !fsAttrs.isEmpty {
+            try? FileManager.default.setAttributes(fsAttrs, ofItemAtPath: resolvedURL.path)
         }
     }
 
@@ -713,8 +774,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.dataForkLength = Int64(resourceValues.fileSize ?? 0)
             logger.debug("buildFileInfo: \(url.lastPathComponent) dataForkLength=\(info.dataForkLength)")
 
-            // Load persisted 32-byte HFS FinderInfo (macOS `com.apple.FinderInfo` xattr or Linux AppleDouble `._*`).
-            if let storedFinderInfo = MetadataPreserver.getFinderInfo(at: resolvedURL.path) {
+            // Load persisted 32-byte HFS FinderInfo: check in-memory cache first (populated by
+            // `FPSetFileDirParms` on both macOS and Linux), then macOS `com.apple.FinderInfo` xattr.
+            let foldedKey = Self.foldedPathKey(relativePath)
+            if let cachedFinderInfo = finderInfoCache[foldedKey], cachedFinderInfo.count == 32 {
+                info.finderInfo = cachedFinderInfo
+            } else if let storedFinderInfo = MetadataPreserver.getFinderInfo(at: resolvedURL.path) {
                 info.finderInfo = storedFinderInfo.data
             }
 
@@ -739,6 +804,17 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 info.resourceForkLength = rsrcSize
             }
         } else {
+            // Load cached/persisted folder FinderInfo (DInfo + DXInfo) when set via FPSetDirParms.
+            let foldedKey = Self.foldedPathKey(relativePath)
+            if let cachedFinderInfo = finderInfoCache[foldedKey], cachedFinderInfo.count == 32 {
+                info.finderInfo = cachedFinderInfo
+            } else {
+                #if os(macOS)
+                if let storedFinderInfo = MetadataPreserver.getFinderInfo(at: resolvedURL.path) {
+                    info.finderInfo = storedFinderInfo.data
+                }
+                #endif
+            }
             // Count offspring
             if let contents = try? FileManager.default.contentsOfDirectory(atPath: url.path) {
                 info.offspringCount = UInt16(contents.filter { !$0.hasPrefix(".") }.count)
@@ -751,6 +827,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     private func afpTimestamp(from date: Date) -> UInt32 {
         let afpEpoch: TimeInterval = 946_684_800  // Jan 1, 2000 UTC
         return UInt32(bitPattern: Int32(date.timeIntervalSince1970 - afpEpoch))
+    }
+
+    private func dateFromAFPTimestamp(_ timestamp: UInt32) -> Date {
+        let afpEpoch: TimeInterval = 946_684_800  // Jan 1, 2000 UTC
+        return Date(timeIntervalSince1970: afpEpoch + TimeInterval(Int32(bitPattern: timestamp)))
     }
 }
 
