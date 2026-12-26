@@ -81,6 +81,8 @@ jobs:
             -scheme AfterTalk \
             -configuration Debug \
             -derivedDataPath DerivedData \
+            -skipMacroValidation \
+            -skipPackagePluginValidation \
             -quiet \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
