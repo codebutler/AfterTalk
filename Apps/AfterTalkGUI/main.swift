@@ -99,9 +99,6 @@ struct AfterTalkScene: Scene {
         if state.showMCPActivity {
             MCPActivityScreen(appState: state).render()
         }
-        if state.showNetworkAssistant {
-            NetworkAssistantScreen(appState: state).render()
-        }
         for remoteWin in state.anaService.remoteWindows {
             if remoteWin.isOpen {
                 ANARemoteScreenView(window: remoteWin, appState: state).render()
@@ -711,9 +708,6 @@ MainActor.assumeIsolated {
                 appState.openRouterActivityWindow()
             }
             NativeMenuSeparator()
-            NativeMenuItem("Network Assistant...") {
-                appState.openNetworkAssistantWindow()
-            }
             NativeMenuItem("Network Inspector...") {
                 appState.openNetworkInspectorWindow()
             }
@@ -867,14 +861,6 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.arapActivity)
-                    }
-                }
-                if appState.showNetworkAssistant {
-                    NativeMenuItem("Network Assistant", isChecked: {
-                        if case .networkAssistant = appState._focusedWindow { return true }
-                        return false
-                    }) {
-                        SetWindowFocus.now(AfterTalkWindowID.networkAssistant)
                     }
                 }
                 for remoteWin in appState.anaService.remoteWindows where remoteWin.isOpen {

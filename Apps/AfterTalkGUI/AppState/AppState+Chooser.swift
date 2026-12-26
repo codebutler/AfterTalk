@@ -215,10 +215,17 @@ extension AppState {
     func selectChooserService(_ service: ChooserServiceKind) {
         guard selectedChooserService != service else { return }
         selectedChooserService = service
-        if service == .laserWriter {
+        switch service {
+        case .appleShare:
+            break
+        case .laserWriter:
             reconcilePrinterSelection()
             if selectedPrinter != nil && selectedPrinterStatus.isEmpty && !isQueryingPrinterStatus {
                 refreshSelectedPrinterStatus()
+            }
+        case .networkAssistant:
+            if anaService.machines.isEmpty && !anaService.isDiscovering && !anaService.isDemoMode {
+                refreshNetworkAssistantClients()
             }
         }
     }
