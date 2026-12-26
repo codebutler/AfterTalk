@@ -340,6 +340,7 @@ MainActor.assumeIsolated {
                     appState?.p2pService.manager
                 }
                 if !appState.showWidgetGallery && !isWaylandDemo {
+                    appState.sendLaunchTelemetryIfNeeded()
                     if let resumeStep = appState.consumePendingApplicationsResume() {
                         appState.openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
                     } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {
@@ -966,6 +967,7 @@ MainActor.assumeIsolated {
                     appState?.p2pService.manager
                 }
                 if !appState.showWidgetGallery && !isWaylandDemo {
+                    appState.sendLaunchTelemetryIfNeeded()
                     if let resumeStep = appState.consumePendingApplicationsResume() {
                         appState.openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
                     } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {

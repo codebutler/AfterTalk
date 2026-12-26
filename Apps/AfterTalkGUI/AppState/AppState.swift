@@ -116,6 +116,8 @@ final class AppState {
     let p2pService = P2PService()
     let mcpService = MCPBridgeService()
     let anaService = ANAService()
+    let telemetryClient = TelemetryClient()
+    private var hasSentLaunchTelemetry: Bool = false
     let nbpBrowser = NBPBrowseService()
     let bonjourBrowser = BonjourAFPBrowser()
     let slpBrowser = SLPAFPBrowser()
@@ -146,6 +148,8 @@ final class AppState {
     var appearanceOverride: AppearanceMode?
     private var appearanceObserverToken: AnyObject?
     @State var autoDecodeArchivesOnUpload: Bool = true
+    /// Opt-out anonymous launch telemetry preference (bind Settings checkbox here via ``setTelemetryEnabled(_:)``).
+    @State var telemetryEnabled: Bool = true
 
     // MARK: - Chooser State
 
@@ -310,6 +314,7 @@ final class AppState {
             showToolbar = openToolbarOnLaunch
         }
         loginItemState = PlatformBridge.loginItemState()
+        telemetryEnabled = UserDefaultsTelemetryPreferencesStore(defaults: defaults).isTelemetryEnabled
         hasCompletedSetupWizard = defaults.bool(forKey: Self.hasCompletedSetupWizardDefaultsKey)
 
         nbpBrowser.onUpdate = { [weak self] in
@@ -374,6 +379,33 @@ final class AppState {
     func setAutoDecodeArchivesOnUpload(_ enabled: Bool) {
         autoDecodeArchivesOnUpload = enabled
         UserDefaults.standard.set(enabled, forKey: Self.autoDecodeArchivesDefaultsKey)
+    }
+
+    /// Updates the persisted anonymous telemetry opt-out preference.
+    ///
+    /// Disabling clears the stored random install UUID so re-enabling later starts with a fresh anonymous ID.
+    func setTelemetryEnabled(_ enabled: Bool) {
+        telemetryEnabled = enabled
+        var store = UserDefaultsTelemetryPreferencesStore()
+        store.isTelemetryEnabled = enabled
+        if !enabled {
+            store.resetInstallIdentifier()
+        }
+        let client = telemetryClient
+        Task.detached(priority: .utility) {
+            await client.setEnabled(enabled)
+        }
+    }
+
+    /// Fires a single non-blocking anonymous launch ping to TelemetryDeck when permitted
+    /// by user preference and runtime environment policy.
+    func sendLaunchTelemetryIfNeeded() {
+        guard !hasSentLaunchTelemetry else { return }
+        hasSentLaunchTelemetry = true
+        let client = telemetryClient
+        Task.detached(priority: .background) {
+            _ = await client.sendAppOpenedIfAllowed()
+        }
     }
 
     // MARK: - First-Time Setup Assistant & Persistent Background Services

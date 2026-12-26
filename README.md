@@ -644,6 +644,12 @@ python3 -m http.server -d docs/test-matrix 8080
 python3 -m unittest discover -s scripts/vm-lab
 ```
 
+## Telemetry & Privacy
+
+`AfterTalkGUI` sends anonymous usage telemetry (such as app launches, app version, OS/version, and CPU architecture) to [TelemetryDeck](https://telemetrydeck.com/) (`https://nom.telemetrydeck.com/v3/com.codebutler/`) using a locally SHA-256-hashed random install UUID. No IP addresses, hardware serials, usernames, hostnames, AppleTalk zones, or file data are ever collected or stored.
+
+Telemetry is automatically disabled in `DEBUG` builds, CI environments, and screenshot capture runs, and can be opted out anytime in **Settings → Application → General** (**Send anonymous telemetry**) or via `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1`.
+
 ## Contributing
 
 Contributions are welcome. Please consult the protocol documentation in `Documentation/` before implementing new features.

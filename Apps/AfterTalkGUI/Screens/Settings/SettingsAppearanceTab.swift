@@ -111,6 +111,13 @@ extension SettingsScreen {
                 appState.setOpenToolbarOnLaunch(newValue)
             }
         )
+        let telemetryBinding = Binding<Bool>(
+            get: { appState.telemetryEnabled },
+            set: { newValue in
+                guard newValue != appState.telemetryEnabled else { return }
+                appState.setTelemetryEnabled(newValue)
+            }
+        )
 
         PlatinumGroupBox("Startup", width: innerWidth) { [self] in
             BeginDisabled(!loginAvailable) {
@@ -145,6 +152,13 @@ extension SettingsScreen {
             Checkbox("Open floating toolbar on launch", value: openToolbarBinding)
             Checkbox("Open Chooser window on launch", value: openChooserBinding)
             Caption("When unchecked, AfterTalk launches quietly into the menu bar.", wrapped: true)
+        }
+
+        Spacing()
+
+        PlatinumGroupBox("Privacy", width: innerWidth) {
+            Checkbox("Send anonymous telemetry", value: telemetryBinding)
+            Caption("Sends anonymous usage telemetry (such as app launches, version, OS, and CPU architecture) to TelemetryDeck. No personal data or IP addresses are stored.", wrapped: true)
         }
 
         Spacing()
