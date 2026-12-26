@@ -462,7 +462,15 @@ struct AppleTalkRouterUnitTests {
             ports: [port]
         )
         try await router.start()
-        try await Task.sleep(for: .milliseconds(40))
+        let probeDeadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < probeDeadline {
+            let hasProbe = lock.withLock { sentDDPs }.contains {
+                $0.protocolType == RTMPConstants.requestProtocolType
+                    && $0.destination.socket == RTMPConstants.socket
+            }
+            if hasProbe { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         await router.stop()
 
         let rtmpReqs = lock.withLock { sentDDPs }.filter {

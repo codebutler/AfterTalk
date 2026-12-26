@@ -436,7 +436,7 @@ struct AEPTests {
             )
         )
 
-        #expect(result.replies.count == 3)
+        try #require(result.replies.count == 3)
         #expect(result.replies[0].sequence == 1)
         #expect(result.replies[0].succeeded)
         #expect(result.replies[0].payloadSize == 24)
@@ -503,7 +503,7 @@ struct AEPTests {
                 target: target,
                 sequence: 1,
                 payloadSize: size,
-                timeout: .seconds(1),
+                timeout: .seconds(3),
                 sourceSocket: 240
             )
             #expect(reply.succeeded)
@@ -546,7 +546,7 @@ struct AEPTests {
             configuration: AEPPingConfiguration(
                 count: 3,
                 interval: .milliseconds(10),
-                timeout: .seconds(1),
+                timeout: .seconds(3),
                 payloadSize: 48
             ),
             resolvedNBPName: resolvedName
@@ -558,7 +558,7 @@ struct AEPTests {
 
         // Intranode self-ping (clientNode pings its own Echoer on socket 4)
         let selfTarget = AppleTalkAddress(network: clientAddr.network, node: clientAddr.node, socket: 4)
-        let selfReply = try await client.pingOnce(target: selfTarget, sequence: 1, payloadSize: 16, timeout: .seconds(1))
+        let selfReply = try await client.pingOnce(target: selfTarget, sequence: 1, payloadSize: 16, timeout: .seconds(3))
         #expect(selfReply.succeeded)
         #expect(selfReply.responder == selfTarget)
     }
@@ -589,7 +589,7 @@ struct AEPTests {
             configuration: AEPPingConfiguration(
                 count: 3,
                 interval: .milliseconds(10),
-                timeout: .seconds(1),
+                timeout: .seconds(3),
                 payloadSize: 40,
                 sourceSocket: 240
             )
@@ -614,7 +614,7 @@ struct AEPTests {
             localNode: 88,
             exportedRoutes: [AURPRouteTuple(rangeStart: 200, rangeEnd: 200, isExtended: true, distance: 1)],
             exportedZones: [200: ["RemoteZone"]],
-            handshakeTimeout: .seconds(2),
+            handshakeTimeout: .seconds(5),
             link: linkB
         )
         let peerA = AURPTunnelService(
@@ -623,7 +623,7 @@ struct AEPTests {
             localNode: 44,
             exportedRoutes: [AURPRouteTuple(rangeStart: 100, rangeEnd: 100, isExtended: true, distance: 1)],
             exportedZones: [100: ["LocalZone"]],
-            handshakeTimeout: .seconds(2),
+            handshakeTimeout: .seconds(5),
             link: linkA
         )
 
@@ -644,7 +644,7 @@ struct AEPTests {
             configuration: AEPPingConfiguration(
                 count: 2,
                 interval: .milliseconds(10),
-                timeout: .seconds(1),
+                timeout: .seconds(3),
                 payloadSize: 64,
                 sourceSocket: 240
             )

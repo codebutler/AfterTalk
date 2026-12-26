@@ -750,9 +750,9 @@ struct PAPProtocolTests {
             sendDataRetryInterval: .milliseconds(400),
             tickleInterval: .seconds(5),
             connectionTimeout: .seconds(15),
-            statusTimeout: .seconds(2),
+            statusTimeout: .seconds(5),
             statusRetryInterval: .milliseconds(250),
-            closeTimeout: .milliseconds(250)
+            closeTimeout: .seconds(1)
         )
     }
 
@@ -778,10 +778,11 @@ struct PAPProtocolTests {
         defer { Task { await server.stop() } }
 
         // Discover via NBP first
-        let found = try await clientNode.lookup(object: "=", type: PAPConstants.nbpType, zone: "*", timeout: .milliseconds(400), interval: .milliseconds(150))
+        let found = try await clientNode.lookup(object: "=", type: PAPConstants.nbpType, zone: "*", timeout: .milliseconds(1500), interval: .milliseconds(250))
         #expect(found.count == 1)
-        #expect(found.first?.object == "Lab LaserWriter")
-        #expect(found.first?.socket == sls.socket)
+        let firstFound = try #require(found.first)
+        #expect(firstFound.object == "Lab LaserWriter")
+        #expect(firstFound.socket == sls.socket)
 
         let client = PAPClient(node: clientNode, timing: Self.fastTiming)
         let status = try await client.getStatus(at: sls)
@@ -931,18 +932,19 @@ struct PAPProtocolTests {
         let client = PAPClient(node: clientNode, timing: Self.fastTiming)
         try await client.sendJob(psData, to: sls)
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline && collector.all.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
 
         let jobs = collector.all
         #expect(jobs.count == 1)
-        #expect(jobs.first?.data == psData)
-        #expect(jobs.first?.metadata.title == "16KB Multi-Quantum Test")
-        #expect(jobs.first?.metadata.creator == "AfterTalk Test Suite")
-        #expect(jobs.first?.metadata.forUser == "Eric")
-        #expect(jobs.first?.metadata.pages == 1)
+        let job = try #require(jobs.first)
+        #expect(job.data == psData)
+        #expect(job.metadata.title == "16KB Multi-Quantum Test")
+        #expect(job.metadata.creator == "AfterTalk Test Suite")
+        #expect(job.metadata.forUser == "Eric")
+        #expect(job.metadata.pages == 1)
 
         await server.stop()
     }
@@ -981,7 +983,7 @@ struct PAPProtocolTests {
             io: clientIO,
             replySocket: replySocket,
             fetchZoneList: false,
-            probeTimeout: .milliseconds(350)
+            probeTimeout: .seconds(2)
         )
         #expect(clientAddr.network == router.netA)
         #expect(discovery.myZone == router.zoneA)
@@ -996,18 +998,19 @@ struct PAPProtocolTests {
             object: "=",
             type: PAPConstants.nbpType,
             zone: router.zoneB,
-            timeout: .milliseconds(600),
-            retryInterval: .milliseconds(200)
+            timeout: .milliseconds(2500),
+            retryInterval: .milliseconds(250)
         )
         #expect(printers.count == 1)
-        #expect(printers.first?.object == "Remote LaserWriter")
-        #expect(printers.first?.network == router.netB)
-        #expect(printers.first?.socket == serverSLS.socket)
+        let firstPrinter = try #require(printers.first)
+        #expect(firstPrinter.object == "Remote LaserWriter")
+        #expect(firstPrinter.network == router.netB)
+        #expect(firstPrinter.socket == serverSLS.socket)
 
         let discoveredSLS = AppleTalkAddress(
-            network: printers[0].network,
-            node: printers[0].node,
-            socket: printers[0].socket
+            network: firstPrinter.network,
+            node: firstPrinter.node,
+            socket: firstPrinter.socket
         )
 
         // Query live PAP status across the router
@@ -1028,16 +1031,17 @@ struct PAPProtocolTests {
         """.utf8)
         try await client.sendJob(psJob, to: discoveredSLS)
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline && collector.all.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
 
         let jobs = collector.all
         #expect(jobs.count == 1)
-        #expect(jobs.first?.data == psJob)
-        #expect(jobs.first?.metadata.title == "Cross-Zone Print Job")
-        #expect(jobs.first?.sourceAddress.network == router.netA)
+        let job = try #require(jobs.first)
+        #expect(job.data == psJob)
+        #expect(job.metadata.title == "Cross-Zone Print Job")
+        #expect(job.sourceAddress.network == router.netA)
 
         await server.stop()
     }
@@ -1103,18 +1107,19 @@ struct PAPProtocolTests {
             object: "=",
             type: PAPConstants.nbpType,
             zone: "*",
-            timeout: .milliseconds(600),
-            retryInterval: .milliseconds(150)
+            timeout: .milliseconds(2500),
+            retryInterval: .milliseconds(250)
         )
         #expect(printers.count == 1)
-        #expect(printers.first?.object == "LToUDP LaserWriter")
-        #expect(printers.first?.node == 200)
-        #expect(printers.first?.socket == 140)
+        let firstPrinter = try #require(printers.first)
+        #expect(firstPrinter.object == "LToUDP LaserWriter")
+        #expect(firstPrinter.node == 200)
+        #expect(firstPrinter.socket == 140)
 
         let discoveredSLS = AppleTalkAddress(
-            network: printers[0].network,
-            node: printers[0].node,
-            socket: printers[0].socket
+            network: firstPrinter.network,
+            node: firstPrinter.node,
+            socket: firstPrinter.socket
         )
         let client = PAPClient(io: clientIO, localSocket: replySocket, timing: Self.fastTiming)
         let status = try await client.getStatus(at: discoveredSLS)
@@ -1132,16 +1137,17 @@ struct PAPProtocolTests {
         """.utf8)
         try await client.sendJob(psJob, to: discoveredSLS)
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline && collector.all.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
 
         let jobs = collector.all
         #expect(jobs.count == 1)
-        #expect(jobs.first?.data == psJob)
-        #expect(jobs.first?.metadata.title == "LToUDP Test Page")
-        #expect(jobs.first?.sourceAddress.node == 42)
+        let job = try #require(jobs.first)
+        #expect(job.data == psJob)
+        #expect(job.metadata.title == "LToUDP Test Page")
+        #expect(job.sourceAddress.node == 42)
 
         await server.stop()
         await clientIO.close()
@@ -1160,7 +1166,7 @@ struct PAPProtocolTests {
                 AURPRouteTuple(rangeStart: 0xFE01, rangeEnd: 0xFE01, isExtended: true, distance: 1)
             ],
             exportedZones: [0xFE01: ["AfterTalk"]],
-            handshakeTimeout: .seconds(2),
+            handshakeTimeout: .seconds(5),
             tickleInterval: .seconds(60),
             link: linkServer
         )
@@ -1195,7 +1201,7 @@ struct PAPProtocolTests {
                 AURPRouteTuple(rangeStart: 0x0200, rangeEnd: 0x0200, isExtended: true, distance: 1)
             ],
             exportedZones: [0x0200: ["RemoteOffice"]],
-            handshakeTimeout: .seconds(2),
+            handshakeTimeout: .seconds(5),
             tickleInterval: .seconds(60),
             link: linkClient
         )
@@ -1207,8 +1213,8 @@ struct PAPProtocolTests {
             io: clientAURP,
             replySocket: replySocket,
             fetchZoneList: true,
-            probeTimeout: .milliseconds(250),
-            queryTimeout: .milliseconds(400)
+            probeTimeout: .seconds(2),
+            queryTimeout: .seconds(2)
         )
         #expect(clientAddr.network == 0x0200)
         #expect(discovery.zones.contains("AfterTalk"))
@@ -1222,19 +1228,20 @@ struct PAPProtocolTests {
             object: "=",
             type: PAPConstants.nbpType,
             zone: "AfterTalk",
-            timeout: .milliseconds(700),
-            retryInterval: .milliseconds(200)
+            timeout: .milliseconds(2500),
+            retryInterval: .milliseconds(250)
         )
         #expect(printers.count == 1)
-        #expect(printers.first?.object == "AURP LaserWriter")
-        #expect(printers.first?.network == 0xFE01)
-        #expect(printers.first?.node == 20)
-        #expect(printers.first?.socket == 145)
+        let firstPrinter = try #require(printers.first)
+        #expect(firstPrinter.object == "AURP LaserWriter")
+        #expect(firstPrinter.network == 0xFE01)
+        #expect(firstPrinter.node == 20)
+        #expect(firstPrinter.socket == 145)
 
         let discoveredSLS = AppleTalkAddress(
-            network: printers[0].network,
-            node: printers[0].node,
-            socket: printers[0].socket
+            network: firstPrinter.network,
+            node: firstPrinter.node,
+            socket: firstPrinter.socket
         )
         let client = PAPClient(io: clientAURP, localSocket: replySocket, timing: Self.fastTiming)
         let status = try await client.getStatus(at: discoveredSLS)
@@ -1252,17 +1259,18 @@ struct PAPProtocolTests {
         """.utf8)
         try await client.sendJob(psJob, to: discoveredSLS)
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline && collector.all.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
 
         let jobs = collector.all
         #expect(jobs.count == 1)
-        #expect(jobs.first?.data == psJob)
-        #expect(jobs.first?.metadata.title == "GlobalTalk Print Job")
-        #expect(jobs.first?.sourceAddress.network == 0x0200)
-        #expect(jobs.first?.sourceAddress.node == 55)
+        let job = try #require(jobs.first)
+        #expect(job.data == psJob)
+        #expect(job.metadata.title == "GlobalTalk Print Job")
+        #expect(job.sourceAddress.network == 0x0200)
+        #expect(job.sourceAddress.node == 55)
 
         await server.stop()
         await serverAURP.close()

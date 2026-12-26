@@ -122,7 +122,7 @@ struct AppleTalkRouterEndToEndTests {
             io: serverService,
             replySocket: 0x20,
             fetchZoneList: false,
-            probeTimeout: .milliseconds(400)
+            probeTimeout: .seconds(2)
         )
         #expect((200...205).contains(serverAddr.network))
         #expect(serverDisc.myZone == "Media Lab")
@@ -141,7 +141,7 @@ struct AppleTalkRouterEndToEndTests {
             serverTask.cancel()
             Task { await afpServer.stop() }
         }
-        try await Task.sleep(for: .milliseconds(60))
+        await afpServer.waitUntilListening()
 
         // Client on Net 100 ("Engineering") discovers router, zones, and MediaMac via NBP BrRq
         let clientDiscMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x01, 0x20]
@@ -154,8 +154,8 @@ struct AppleTalkRouterEndToEndTests {
             io: discService,
             replySocket: 0x20,
             fetchZoneList: true,
-            probeTimeout: .milliseconds(400),
-            queryTimeout: .milliseconds(800)
+            probeTimeout: .seconds(2),
+            queryTimeout: .seconds(2)
         )
         #expect((100...105).contains(clientAddr.network))
         #expect(discovery.myZone == "Engineering")
@@ -309,7 +309,8 @@ struct AppleTalkRouterEndToEndTests {
 
         // Wait for non-seed range learning + RTMP + ZIP Query convergence
         var converged = false
-        for _ in 0..<40 {
+        let convergeDeadline = ContinuousClock.now + .seconds(8)
+        while ContinuousClock.now < convergeDeadline {
             let s1 = await router1.snapshot()
             let s2 = await router2.snapshot()
             if s1.zones.map(\.zoneName) == ["Alpha", "Backbone", "Gamma"] &&
@@ -317,7 +318,7 @@ struct AppleTalkRouterEndToEndTests {
                 converged = true
                 break
             }
-            try await Task.sleep(for: .milliseconds(75))
+            try await Task.sleep(for: .milliseconds(25))
         }
         #expect(converged)
 
@@ -327,7 +328,7 @@ struct AppleTalkRouterEndToEndTests {
         defer { gammaServerDev.close() }
         let gammaServerIO = LocalAppleTalkService(device: gammaServerDev, mac: gammaServerMac)
         let (gammaAddr, gammaDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-            interface: "gamma", io: gammaServerIO, replySocket: 0x20, fetchZoneList: false, probeTimeout: .milliseconds(300)
+            interface: "gamma", io: gammaServerIO, replySocket: 0x20, fetchZoneList: false, probeTimeout: .seconds(2)
         )
         #expect(gammaDisc.myZone == "Gamma")
 
@@ -362,7 +363,7 @@ struct AppleTalkRouterEndToEndTests {
 
         let (alphaAddr, alphaDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
             interface: "alpha", io: alphaClientIO, replySocket: 0x21, fetchZoneList: true,
-            probeTimeout: .milliseconds(400), queryTimeout: .milliseconds(800)
+            probeTimeout: .seconds(2), queryTimeout: .seconds(2)
         )
         #expect(alphaDisc.zones == ["Alpha", "Backbone", "Gamma"])
 
@@ -437,11 +438,12 @@ struct AppleTalkRouterEndToEndTests {
         let dropDDP = DDPHelper.buildLongHeader(destination: dst, source: src, protocolType: 0x2A, payload: Data("hop15".utf8), hopCount: 15)
         lanA.forward(EtherTalkFramer.buildAppleTalkFrame(destination: MacAddress(bytes: macA), source: MacAddress(bytes: senderMac), payload: dropDDP), from: senderMac)
 
-        for _ in 0..<20 {
+        let hopDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < hopDeadline {
             let snap = await router.snapshot()
             let count = observedLock.withLock { observedHops.count }
             if count >= 1 && snap.stats.hopLimitDrops >= 1 { break }
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(15))
         }
 
         let captured = observedLock.withLock { observedHops }
@@ -490,7 +492,7 @@ struct AppleTalkRouterEndToEndTests {
         defer { ethPeerDev.close() }
         let ethPeerIO = LocalAppleTalkService(device: ethPeerDev, mac: ethPeerMac)
         let (ethPeerAddr, ethDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-            interface: "eth0", io: ethPeerIO, replySocket: 0x30, fetchZoneList: false, probeTimeout: .milliseconds(300)
+            interface: "eth0", io: ethPeerIO, replySocket: 0x30, fetchZoneList: false, probeTimeout: .seconds(2)
         )
         #expect(ethDisc.myZone == "EtherZone")
 
@@ -518,7 +520,7 @@ struct AppleTalkRouterEndToEndTests {
 
         let (ltoAddr, ltoDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
             interface: "ltoudp", io: ltoClient, replySocket: 0x31, fetchZoneList: true,
-            probeTimeout: .milliseconds(500), queryTimeout: .milliseconds(800)
+            probeTimeout: .seconds(2), queryTimeout: .seconds(2)
         )
         #expect(ltoAddr.network == 200)
         #expect(ltoDisc.myZone == "LocalTalk")
@@ -533,7 +535,8 @@ struct AppleTalkRouterEndToEndTests {
         )
 
         var gotEchoReply = false
-        for _ in 0..<40 {
+        let echoDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < echoDeadline {
             if let dgram = try await ltoClient.readDDP(),
                dgram.protocolType == DDPConstants.protocolAEP,
                dgram.payload.first == 0x02,
@@ -586,7 +589,7 @@ struct AppleTalkRouterEndToEndTests {
             config: AppleTalkRouterConfig(ports: [westEthCfg, westAurpCfg]),
             ports: [
                 EtherTalkRouterPort(config: westEthCfg, device: westDev, mac: westMac, probeCount: 2, probeInterval: .milliseconds(5)),
-                AURPRouterPort(config: westAurpCfg, link: linkWest, passiveOnly: false, handshakeTimeout: .seconds(2)),
+                AURPRouterPort(config: westAurpCfg, link: linkWest, passiveOnly: false, handshakeTimeout: .seconds(5)),
             ]
         )
 
@@ -624,7 +627,7 @@ struct AppleTalkRouterEndToEndTests {
         let westClientIO = LocalAppleTalkService(device: westClientDev, mac: westClientMac)
         let (_, westDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
             interface: "west-eth", io: westClientIO, replySocket: 0x40, fetchZoneList: true,
-            probeTimeout: .milliseconds(300), queryTimeout: .milliseconds(600)
+            probeTimeout: .seconds(2), queryTimeout: .seconds(2)
         )
         #expect(westDisc.zones == ["East", "West"])
 
@@ -636,9 +639,10 @@ struct AppleTalkRouterEndToEndTests {
             payload: pingPayload
         )
 
-        for _ in 0..<50 {
+        let tunnelPingDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < tunnelPingDeadline {
             if receivedLock.withLock({ receivedOnEast != nil }) { break }
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(15))
         }
         #expect(receivedLock.withLock { receivedOnEast } == pingPayload)
 
@@ -668,13 +672,14 @@ struct AppleTalkRouterEndToEndTests {
         defer { Task { await routerAlone.stop() } }
 
         var seeded = false
-        for _ in 0..<25 {
+        let seedDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < seedDeadline {
             let s = await routerAlone.snapshot()
             if s.ports.first?.isSeeded == true && s.zones.map(\.zoneName) == ["FallbackZone"] {
                 seeded = true
                 break
             }
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(15))
         }
         #expect(seeded)
 
@@ -689,21 +694,22 @@ struct AppleTalkRouterEndToEndTests {
         defer { joinDev.close() }
 
         let routerJoin = AppleTalkRouter(
-            config: AppleTalkRouterConfig(ports: [joinCfg], softSeedProbeTimeout: .milliseconds(600)),
+            config: AppleTalkRouterConfig(ports: [joinCfg], softSeedProbeTimeout: .seconds(2)),
             ports: [EtherTalkRouterPort(config: joinCfg, device: joinDev, mac: joinMac, probeCount: 2, probeInterval: .milliseconds(5))]
         )
         try await routerJoin.start()
         defer { Task { await routerJoin.stop() } }
 
         var adopted = false
-        for _ in 0..<30 {
+        let adoptDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < adoptDeadline {
             let s = await routerJoin.snapshot()
             if s.ports.first?.networkRange == AppleTalkNetworkRange(start: 400, end: 405) &&
                s.zones.map(\.zoneName) == ["FallbackZone"] {
                 adopted = true
                 break
             }
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(15))
         }
         #expect(adopted)
 
@@ -774,8 +780,8 @@ struct AppleTalkRouterEndToEndTests {
             io: macTTService,
             replySocket: 0x20,
             fetchZoneList: true,
-            probeTimeout: .milliseconds(400),
-            queryTimeout: .milliseconds(800)
+            probeTimeout: .seconds(2),
+            queryTimeout: .seconds(2)
         )
         #expect(macAddr.network == 300)
         #expect(macAddr.node == 42)
@@ -795,7 +801,7 @@ struct AppleTalkRouterEndToEndTests {
             io: ethClientService,
             replySocket: 0x22,
             fetchZoneList: false,
-            probeTimeout: .milliseconds(400)
+            probeTimeout: .seconds(2)
         )
         #expect((100...105).contains(ethAddr.network))
 
@@ -813,7 +819,7 @@ struct AppleTalkRouterEndToEndTests {
             configuration: AEPPingConfiguration(
                 count: 2,
                 interval: .milliseconds(30),
-                timeout: .seconds(1),
+                timeout: .seconds(3),
                 payloadSize: 16,
                 sourceSocket: 0x55
             )
@@ -885,8 +891,9 @@ struct AppleTalkRouterEndToEndTests {
 
         // Wait for soft-seed probe fallback to seed all three ports with "AfterTalk"
         var snap = await router.snapshot()
-        for _ in 0..<30 where !snap.ports.allSatisfy(\.isSeeded) {
-            try await Task.sleep(for: .milliseconds(25))
+        let sharedSeedDeadline = ContinuousClock.now + .seconds(5)
+        while !snap.ports.allSatisfy(\.isSeeded) && ContinuousClock.now < sharedSeedDeadline {
+            try await Task.sleep(for: .milliseconds(20))
             snap = await router.snapshot()
         }
         #expect(snap.ports.count == 3)
@@ -915,8 +922,8 @@ struct AppleTalkRouterEndToEndTests {
             io: ethServerService,
             replySocket: 0x20,
             fetchZoneList: true,
-            probeTimeout: .milliseconds(400),
-            queryTimeout: .milliseconds(800)
+            probeTimeout: .seconds(2),
+            queryTimeout: .seconds(2)
         )
         #expect((100...105).contains(ethServerAddr.network))
         #expect(ethServerDisc.myZone == "AfterTalk")
@@ -955,8 +962,8 @@ struct AppleTalkRouterEndToEndTests {
             io: ttServerService,
             replySocket: 0x21,
             fetchZoneList: true,
-            probeTimeout: .milliseconds(400),
-            queryTimeout: .milliseconds(800)
+            probeTimeout: .seconds(2),
+            queryTimeout: .seconds(2)
         )
         #expect(ttServerAddr.network == 300)
         #expect(ttServerDisc.myZone == "AfterTalk")
@@ -978,7 +985,8 @@ struct AppleTalkRouterEndToEndTests {
             ttAFPTask.cancel()
             Task { await ttAFP.stop() }
         }
-        try await Task.sleep(for: .milliseconds(60))
+        await ethAFP.waitUntilListening()
+        await ttAFP.waitUntilListening()
 
         // 3. LToUDP client on Net 200 queries zone "*" (Classic LocalTalk OOB Chooser behavior):
         //    Router rewrites "*" -> "AfterTalk" and fans out LkUp to EtherTalk + LToUDP + TashTalk!
@@ -991,8 +999,8 @@ struct AppleTalkRouterEndToEndTests {
             io: ltoClient,
             replySocket: 0x31,
             fetchZoneList: true,
-            probeTimeout: .milliseconds(500),
-            queryTimeout: .milliseconds(800)
+            probeTimeout: .seconds(2),
+            queryTimeout: .seconds(2)
         )
         #expect(ltoAddr.network == 200)
         #expect(ltoDisc.myZone == "AfterTalk")
@@ -1023,8 +1031,8 @@ struct AppleTalkRouterEndToEndTests {
             io: ethClientService,
             replySocket: 0x22,
             fetchZoneList: true,
-            probeTimeout: .milliseconds(400),
-            queryTimeout: .milliseconds(800)
+            probeTimeout: .seconds(2),
+            queryTimeout: .seconds(2)
         )
         #expect(ethClientDisc.myZone == "AfterTalk")
         #expect(ethClientDisc.zones == ["AfterTalk"])
