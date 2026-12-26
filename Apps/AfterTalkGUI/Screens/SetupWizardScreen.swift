@@ -426,89 +426,23 @@ struct SetupWizardScreen: Screen {
     @UIBuilder
     private func renderRouterStep(width: Float) -> Void {
         Text("Do you have any real vintage Mac hardware?")
+        Spacing()
         Caption("If you have real Classic Macs on your network, AfterTalk's built-in router lets them see your emulators and online peers in the Chooser.", wrapped: true)
 
+        Spacing()
         Spacing()
 
         RadioButton("No — I'm only using emulators or a single network", active: !wizard.draft.enableRouter) { [self] in
             wizard.draft.enableRouter = false
         }
+        Spacing()
         RadioButton("Yes — Bridge my vintage Macs with the built-in router", active: wizard.draft.enableRouter) { [self] in
             wizard.draft.enableRouter = true
         }
 
         Spacing()
-
-        BeginDisabled(!wizard.draft.enableRouter) { [self] in
-            PlatinumGroupBox("Router Settings", width: width) { [self] in
-                let innerW = width - 20
-                let labelX = PlatinumForm.labelColumnX(labels: ["Zone Name:"], startX: 0, gap: 10)
-                let modeLabelW = UI.calcTextSize("Mode:").x
-                let modeComboW: Float = 200
-                let zoneW = max(120, innerW - labelX - modeLabelW - modeComboW - 18)
-
-                let zoneBinding = Binding<String>(
-                    get: { wizard.draft.routerZoneName },
-                    set: { wizard.draft.routerZoneName = $0 }
-                )
-                let seedBinding = Binding<Int32>(
-                    get: { wizard.draft.routerSeedModeIndex },
-                    set: { wizard.draft.routerSeedModeIndex = $0 }
-                )
-
-                Text("Zone Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelX)
-                SetNextItemWidth(zoneW)
-                InputText("##wiz_rtr_zone", text: zoneBinding)
-                SameLine(spacing: 10)
-                Text("Mode:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                Combo(
-                    "##wiz_rtr_mode",
-                    currentItem: seedBinding,
-                    items: ["Auto (Recommended)", "Create New Network", "Join Existing Router"]
-                )
-                .itemWidth(modeComboW)
-
-                Caption("Auto mode detects any existing router on your network so it won't cause conflicts.", wrapped: true)
-
-                Spacing()
-
-                let ltoBridgeBinding = Binding<Bool>(
-                    get: { wizard.draft.routerBridgeLToUDP },
-                    set: { wizard.draft.routerBridgeLToUDP = $0 }
-                )
-                Checkbox("Bridge emulators and LocalTalk bridges (LocalTalk over UDP)", value: ltoBridgeBinding)
-
-                let hasSerial = !appState.availableSerialDevices.isEmpty
-                let tashBinding = Binding<Bool>(
-                    get: { wizard.draft.routerBridgeTashTalk },
-                    set: { wizard.draft.routerBridgeTashTalk = $0 }
-                )
-                BeginDisabled(!hasSerial) { [self] in
-                    Checkbox("Bridge USB LocalTalk adapter (TashTalk)", value: tashBinding)
-                    if hasSerial && wizard.draft.routerBridgeTashTalk {
-                        let serialPaths = appState.availableSerialDevices.map(\.path)
-                        let preview = wizard.draft.routerTashTalkDevice.isEmpty
-                            ? (serialPaths.first ?? "")
-                            : wizard.draft.routerTashTalkDevice
-                        SameLine(spacing: 10)
-                        SetNextItemWidth(max(140, innerW - 260))
-                        Combo("##wiz_rtr_serial", previewValue: preview) { [self] in
-                            ForEachIndex(serialPaths.indices) { idx in
-                                let path = serialPaths[idx]
-                                Selectable(path, selected: .constant(wizard.draft.routerTashTalkDevice == path)) {
-                                    wizard.draft.routerTashTalkDevice = path
-                                }
-                            }
-                        }
-                    } else if !hasSerial {
-                        SameLine(spacing: 10)
-                        Caption("(No USB adapter detected)").alignTextToFramePadding()
-                    }
-                }
-            }
-        }
+        Spacing()
+        Caption("Uses automatic router settings so it won't conflict with existing routers on your network. You can customize zones and ports later in AppleTalk Router.", wrapped: true)
     }
 
     // MARK: - Step 4: File Sharing
@@ -528,22 +462,11 @@ struct SetupWizardScreen: Screen {
         Spacing()
 
         BeginDisabled(!wizard.draft.enableFileSharing) { [self] in
-            PlatinumGroupBox("Shared Folder & Access", width: width) { [self] in
+            PlatinumGroupBox("Shared Folder", width: width) { [self] in
                 let innerW = width - 20
-                let labelX = PlatinumForm.labelColumnX(labels: ["Server Name:", "Shared Folder:"], startX: 0, gap: 10)
-                let fieldW = max(140, innerW - labelX)
-
-                let nameBinding = Binding<String>(
-                    get: { wizard.draft.fileSharingServerName },
-                    set: { wizard.draft.fileSharingServerName = $0 }
-                )
-                Text("Server Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelX)
-                SetNextItemWidth(fieldW)
-                InputText("##wiz_fs_name", text: nameBinding)
-
+                let labelX = PlatinumForm.labelColumnX(labels: ["Folder:"], startX: 0, gap: 10)
                 let chooseW: Float = 82
-                let pathW = max(120, fieldW - chooseW - 8)
+                let pathW = max(140, innerW - labelX - chooseW - 8)
                 let pathBinding = Binding<String>(
                     get: { wizard.draft.sharedFolderPath },
                     set: { newPath in
@@ -554,7 +477,7 @@ struct SetupWizardScreen: Screen {
                         }
                     }
                 )
-                Text("Shared Folder:").alignTextToFramePadding()
+                Text("Folder:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelX)
                 SetNextItemWidth(pathW)
                 InputText("##wiz_fs_path", text: pathBinding)
@@ -579,27 +502,11 @@ struct SetupWizardScreen: Screen {
                     SetCursorPosX(UI.cursorPos.x + labelX)
                     Caption(wizard.sharedFolderOriginNote, wrapped: true)
                 }
-
-                Spacing()
-
-                let guestBinding = Binding<Bool>(
-                    get: { wizard.draft.fileSharingAllowGuest },
-                    set: { wizard.draft.fileSharingAllowGuest = $0 }
-                )
-                let roBinding = Binding<Bool>(
-                    get: { wizard.draft.fileSharingReadOnly },
-                    set: { wizard.draft.fileSharingReadOnly = $0 }
-                )
-                let tcpBinding = Binding<Bool>(
-                    get: { wizard.draft.fileSharingEnableTCP },
-                    set: { wizard.draft.fileSharingEnableTCP = $0 }
-                )
-                Checkbox("Allow Guest access", value: guestBinding)
-                SameLine(spacing: 24)
-                Checkbox("Read-only", value: roBinding)
-                Checkbox("Enable TCP/IP sharing (for Mac OS 8.5–9 and modern Macs)", value: tcpBinding)
             }
         }
+
+        Spacing()
+        Caption("Shares as \"\(wizard.draft.fileSharingServerName)\" with guest access over AppleTalk and TCP/IP. You can add folders or set a password anytime in Settings.", wrapped: true)
     }
 
     // MARK: - Step 5: Virtual Printers
@@ -619,51 +526,16 @@ struct SetupWizardScreen: Screen {
         Spacing()
 
         BeginDisabled(!wizard.draft.enablePrinting) { [self] in
-            PlatinumGroupBox("Printers & Output", width: width) { [self] in
+            PlatinumGroupBox("Saved Prints", width: width) { [self] in
                 let innerW = width - 20
-                let labelX = PlatinumForm.labelColumnX(labels: ["Printer Name:", "Save to Folder:"], startX: 0, gap: 10)
-                let fieldW = max(140, innerW - labelX)
-
-                let nameBinding = Binding<String>(
-                    get: { wizard.draft.printerBaseName },
-                    set: { wizard.draft.printerBaseName = $0 }
-                )
-                Text("Printer Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelX)
-                SetNextItemWidth(fieldW)
-                InputText("##wiz_prn_name", text: nameBinding)
-
-                Spacing()
-
-                let col2X = innerW * 0.50
-                let lwBinding = Binding<Bool>(get: { wizard.draft.enableLaserWriter }, set: { wizard.draft.enableLaserWriter = $0 })
-                let iw2Binding = Binding<Bool>(get: { wizard.draft.enableImageWriterII }, set: { wizard.draft.enableImageWriterII = $0 })
-                let iwlqBinding = Binding<Bool>(get: { wizard.draft.enableImageWriterLQ }, set: { wizard.draft.enableImageWriterLQ = $0 })
-                let dwBinding = Binding<Bool>(get: { wizard.draft.enableDeskWriter }, set: { wizard.draft.enableDeskWriter = $0 })
-                let swBinding = Binding<Bool>(get: { wizard.draft.enableStyleWriter }, set: { wizard.draft.enableStyleWriter = $0 })
-                let lprBinding = Binding<Bool>(get: { wizard.draft.enableLPR }, set: { wizard.draft.enableLPR = $0 })
-
-                Checkbox("LaserWriter", value: lwBinding)
-                SameLine(offsetFromStartX: col2X)
-                Checkbox("ImageWriter II", value: iw2Binding)
-
-                Checkbox("ImageWriter LQ", value: iwlqBinding)
-                SameLine(offsetFromStartX: col2X)
-                Checkbox("HP DeskWriter", value: dwBinding)
-
-                Checkbox("Color StyleWriter", value: swBinding)
-                SameLine(offsetFromStartX: col2X)
-                Checkbox("TCP/IP Printer (LPR, port \(wizard.draft.lprPort))", value: lprBinding)
-
-                Spacing()
-
+                let labelX = PlatinumForm.labelColumnX(labels: ["Save to:"], startX: 0, gap: 10)
                 let chooseW: Float = 82
-                let pathW = max(120, fieldW - chooseW - 8)
+                let pathW = max(140, innerW - labelX - chooseW - 8)
                 let outBinding = Binding<String>(
                     get: { wizard.draft.printOutputDirectory },
                     set: { wizard.draft.printOutputDirectory = $0 }
                 )
-                Text("Save to Folder:").alignTextToFramePadding()
+                Text("Save to:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelX)
                 SetNextItemWidth(pathW)
                 InputText("##wiz_prn_out", text: outBinding)
@@ -680,9 +552,13 @@ struct SetupWizardScreen: Screen {
                         wizard.draft.printOutputDirectory = url.path
                     }
                 }
-                Caption("Saved as PDFs by default. You can switch to PNG or a real printer in Settings.", wrapped: true)
+                SetCursorPosX(UI.cursorPos.x + labelX)
+                Caption("Enables LaserWriter, ImageWriter II/LQ, HP DeskWriter, and Color StyleWriter.", wrapped: true)
             }
         }
+
+        Spacing()
+        Caption("Jobs are saved as PDFs by default. You can switch to PNG or forward to a real printer anytime in Settings.", wrapped: true)
     }
 
     // MARK: - Step 6: Web Proxy
@@ -699,54 +575,6 @@ struct SetupWizardScreen: Screen {
         )
         Checkbox("Enable Web Proxy", value: enableHTTP)
 
-        let enableTLS = Binding<Bool>(
-            get: { wizard.draft.enableTLSBridge },
-            set: { wizard.draft.enableTLSBridge = $0 }
-        )
-        SameLine(spacing: 24)
-        Checkbox("Enable Mail & Chat Bridge (IRC, Mail)", value: enableTLS)
-
-        Spacing()
-
-        BeginDisabled(!wizard.draft.enableHTTPProxy) { [self] in
-            PlatinumGroupBox("Proxy Settings", width: width) { [self] in
-                let innerW = width - 20
-                let labelX = PlatinumForm.labelColumnX(labels: ["Mode:"], startX: 0, gap: 10)
-                let portLabelW = UI.calcTextSize("Port:").x
-                let modeW = max(180, innerW - labelX - portLabelW - 88)
-
-                let modeBinding = Binding<Int32>(
-                    get: { wizard.draft.proxyTransformModeIndex },
-                    set: { wizard.draft.proxyTransformModeIndex = $0 }
-                )
-                let portBinding = Binding<String>(
-                    get: { wizard.draft.proxyPort },
-                    set: { wizard.draft.proxyPort = String($0.filter(\.isNumber).prefix(5)) }
-                )
-
-                Text("Mode:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelX)
-                Combo(
-                    "##wiz_proxy_mode",
-                    currentItem: modeBinding,
-                    items: ["Standard (Modern HTTPS to HTTP)", "Retro (Simplify Pages)", "Wayback Machine"]
-                )
-                .itemWidth(modeW)
-
-                SameLine(spacing: 12)
-                Text("Port:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(64)
-                InputText("##wiz_proxy_port", text: portBinding)
-
-                let upgradeBinding = Binding<Bool>(
-                    get: { wizard.draft.proxyUpgradeHTTPS },
-                    set: { wizard.draft.proxyUpgradeHTTPS = $0 }
-                )
-                Checkbox("Automatically upgrade links to HTTPS", value: upgradeBinding)
-            }
-        }
-
         Spacing()
 
         PlatinumGroupBox("How to Use on a Classic Mac", width: width) { [self] in
@@ -759,6 +587,7 @@ struct SetupWizardScreen: Screen {
                 wizard.copyProxyEndpoint()
             }
 
+            Spacing()
             if !wizard.proxyCopyFeedback.isEmpty {
                 Caption(wizard.proxyCopyFeedback)
             } else {
@@ -769,6 +598,9 @@ struct SetupWizardScreen: Screen {
                 }
             }
         }
+
+        Spacing()
+        Caption("Runs on port \(wizard.draft.proxyPort) with automatic HTTPS. Retro page-simplification, Wayback mode, and Mail/Chat bridges are available in Settings.", wrapped: true)
     }
 
     // MARK: - Step 7: Peer-to-Peer Sharing
@@ -838,21 +670,6 @@ struct SetupWizardScreen: Screen {
             set: { wizard.draft.enableMCP = $0 }
         )
         Checkbox("Enable MCP Server", value: enableMCP)
-
-        BeginDisabled(!wizard.draft.enableMCP) { [self] in
-            let roBinding = Binding<Bool>(
-                get: { wizard.draft.mcpReadOnly },
-                set: { wizard.draft.mcpReadOnly = $0 }
-            )
-            let httpBinding = Binding<Bool>(
-                get: { wizard.draft.mcpEnableLocalHTTP },
-                set: { wizard.draft.mcpEnableLocalHTTP = $0 }
-            )
-            SameLine(spacing: 18)
-            Checkbox("Read-Only", value: roBinding)
-            SameLine(spacing: 18)
-            Checkbox("Enable Local HTTP (port \(wizard.draft.mcpHTTPPort))", value: httpBinding)
-        }
 
         Spacing()
 
