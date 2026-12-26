@@ -38,7 +38,7 @@ enum SettingsPane: Int32 {
     case router = 12
 }
 
-/// Service runtime indicator shown as a right-aligned status dot in the left nav list.
+/// Status indicator shown as a right-aligned dot in the left nav list.
 enum SettingsServiceDotState {
     case none
     case stopped
@@ -235,7 +235,7 @@ struct SettingsScreen: Screen {
             }
         }
 
-        // Right-aligned service status dot (only on Services rows)
+        // Right-aligned status dot (Services runtime state, plus Network error indicator)
         if dotState != .none {
             let dotCenterX = (origin.x + availW - 9).rounded()
             let dotCenterY = (origin.y + navRowHeight * 0.5).rounded()
@@ -336,7 +336,9 @@ struct SettingsScreen: Screen {
 
     private func serviceDotState(for pane: SettingsPane) -> SettingsServiceDotState {
         switch pane {
-        case .appleTalk, .finder, .appearance:
+        case .appleTalk:
+            return hasNetworkPaneError() ? .error : .none
+        case .finder, .appearance:
             return .none
         case .appleShare:
             if sharing.isRunning { return .running }
@@ -390,6 +392,41 @@ struct SettingsScreen: Screen {
             if !mcp.errorMessage.isEmpty { return .error }
             return .stopped
         }
+    }
+
+    /// Returns true when any active/enabled interface or configuration on the Network pane
+    /// has an error (`.needsHelper` or `.failed(_)` in `NBPBrowseService`, or an invalid
+    /// Local Node value on the Advanced tab).
+    private func hasNetworkPaneError() -> Bool {
+        if !appState.isGlobalLocalNodeValid {
+            return true
+        }
+        let activeBrowseInterfaces = Set(appState.browseInterfaces)
+        for status in appState.nbpBrowser.interfaceStatuses {
+            let isActive: Bool
+            if activeBrowseInterfaces.contains(status.interface) {
+                isActive = true
+            } else if status.interface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix)
+                || TashTalkConstants.isTashTalkInterface(status.interface)
+                || status.interface.lowercased().hasPrefix(AURPConstants.interfacePrefix) {
+                isActive = false
+            } else {
+                switch appState.browseScope {
+                case .automatic:
+                    isActive = true
+                case .interfaces(let selected):
+                    isActive = selected.contains(status.interface)
+                }
+            }
+            guard isActive else { continue }
+            switch status.state {
+            case .needsHelper, .failed:
+                return true
+            case .starting, .browsing:
+                break
+            }
+        }
+        return false
     }
 
     // MARK: - Right Detail Pane Dispatcher
