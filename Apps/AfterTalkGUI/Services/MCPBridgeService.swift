@@ -16,6 +16,7 @@
 import Foundation
 import Logging
 import MCP
+import AfterTalkClient
 import AfterTalkMCP
 import AFPProtocol
 import AppleTalkCore
@@ -106,8 +107,12 @@ final class MCPBridgeService {
         start(appState: appState)
     }
 
-    func start(appState: AppState) {
+    func start(appState: AppState, persistStart: Bool = true) {
         boundAppState = appState
+        if persistStart && !isEnabled {
+            isEnabled = true
+            persistConfig()
+        }
         errorMessage = ""
         let path = MCPConfiguration.defaultSocketPath()
         socketPath = path
@@ -194,7 +199,11 @@ final class MCPBridgeService {
         }
     }
 
-    func stop() {
+    func stop(persistStop: Bool = true) {
+        if persistStop && isEnabled {
+            isEnabled = false
+            persistConfig()
+        }
         Task { @MainActor [weak self] in
             await self?.stopInternal()
         }
@@ -335,17 +344,7 @@ final class MCPBridgeService {
 
     /// Generates a ready-to-paste Claude Desktop / Cursor MCP JSON snippet and copies it.
     func copyClientConfigJSON() {
-        let snippet = """
-        {
-          "mcpServers": {
-            "aftertalk": {
-              "command": "aft",
-              "args": ["mcp"]
-            }
-          }
-        }
-        """
-        PlatformBridge.copyToClipboard(snippet)
+        PlatformBridge.copyToClipboard(SetupWizardDefaults.mcpClientConfigJSON())
         copyFeedback = "Copied MCP config JSON to clipboard."
     }
 

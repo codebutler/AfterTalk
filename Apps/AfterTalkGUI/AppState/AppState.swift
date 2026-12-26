@@ -32,6 +32,9 @@ final class AppState {
     private static let tashTalkDeviceDefaultsKey = "AfterTalkGUI.TashTalkDevice"
     private static let aurpPeersDefaultsKey = "AfterTalkGUI.AURPPeers"
     private static let autoDecodeArchivesDefaultsKey = "AfterTalkGUI.AutoDecodeArchivesOnUpload"
+    private static let hasCompletedSetupWizardDefaultsKey = "AfterTalkGUI.HasCompletedSetupWizard.v1"
+    private static let resumeSetupStepDefaultsKey = "AfterTalkGUI.ResumeSetupWizardStep.v1"
+    private static let resumePendingActionDefaultsKey = "AfterTalkGUI.ResumePendingAction.v1"
 
     // MARK: - Window Visibility State
 
@@ -39,6 +42,11 @@ final class AppState {
     /// Non-persisted hook used only by automated screenshot QA to open a toolbar popup menu.
     var demoOpenToolbarPopupID: String?
     @State var showChooser: Bool = true
+    @State var showSetupWizard: Bool = false
+    var hasCompletedSetupWizard: Bool = false
+    /// Bypasses the active-services quit alert when restarting after moving into `/Applications`.
+    var skipQuitConfirmationForRelaunch: Bool = false
+    let setupWizard = SetupWizardState()
     @State var showWidgetGallery: Bool = false
     @State var showSettings: Bool = false
     @State var selectedSettingsTab: Int32 = 0
@@ -293,6 +301,7 @@ final class AppState {
         if defaults.object(forKey: Self.autoDecodeArchivesDefaultsKey) != nil {
             autoDecodeArchivesOnUpload = defaults.bool(forKey: Self.autoDecodeArchivesDefaultsKey)
         }
+        hasCompletedSetupWizard = defaults.bool(forKey: Self.hasCompletedSetupWizardDefaultsKey)
 
         nbpBrowser.onUpdate = { [weak self] in
             guard let self else { return }
@@ -357,6 +366,190 @@ final class AppState {
     func setAutoDecodeArchivesOnUpload(_ enabled: Bool) {
         autoDecodeArchivesOnUpload = enabled
         UserDefaults.standard.set(enabled, forKey: Self.autoDecodeArchivesDefaultsKey)
+    }
+
+    // MARK: - First-Time Setup Assistant & Persistent Background Services
+
+    func openSetupWizard(hideMainWindows: Bool = false, initialStep: SetupWizardStep = .welcome) {
+        setupWizard.prepare(from: self)
+        setupWizard.currentStep = initialStep
+        if hideMainWindows {
+            showToolbar = false
+            showChooser = false
+        }
+        showSetupWizard = true
+        SetWindowFocus.now(AfterTalkWindowID.setupWizard)
+    }
+
+    /// Trigger Helper installation directly when running from `/Applications`, or move AfterTalk
+    /// into `/Applications` and restart right back to the same screen to finish installing.
+    func installHelperOrMoveToApplications(fromWizard: Bool) {
+        if fskitService.isRunningFromApplications {
+            fskitService.registerHelperDaemon()
+            return
+        }
+        moveToApplicationsAndRestart(fromWizard: fromWizard, pendingAction: "installHelper")
+    }
+
+    /// Open Finder Driver (FSKit) settings directly when running from `/Applications`, or move
+    /// AfterTalk into `/Applications` and restart right back to the same screen.
+    func enableFinderDriverOrMoveToApplications(fromWizard: Bool) {
+        if fskitService.isRunningFromApplications {
+            fskitService.openSystemExtensionSettings()
+            return
+        }
+        moveToApplicationsAndRestart(fromWizard: fromWizard, pendingAction: "enableDriver")
+    }
+
+    /// Move AfterTalk.app into `/Applications` and restart right back to the current screen.
+    func moveToApplicationsAndRestart(fromWizard: Bool, pendingAction: String? = nil) {
+        let defaults = UserDefaults.standard
+        if fromWizard {
+            defaults.set(setupWizard.currentStep.rawValue, forKey: Self.resumeSetupStepDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: Self.resumeSetupStepDefaultsKey)
+        }
+        if let pendingAction {
+            defaults.set(pendingAction, forKey: Self.resumePendingActionDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: Self.resumePendingActionDefaultsKey)
+        }
+        defaults.synchronize()
+
+        if fskitService.moveToApplicationsAndScheduleRelaunch() {
+            skipQuitConfirmationForRelaunch = true
+            Application.quit()
+        } else {
+            defaults.removeObject(forKey: Self.resumeSetupStepDefaultsKey)
+            defaults.removeObject(forKey: Self.resumePendingActionDefaultsKey)
+        }
+    }
+
+    /// Consume any pending move-to-Applications resume state on launch.
+    /// Returns the `SetupWizardStep` to reopen if the restart originated from the Setup Assistant.
+    func consumePendingApplicationsResume() -> SetupWizardStep? {
+        let defaults = UserDefaults.standard
+        let pendingAction = defaults.string(forKey: Self.resumePendingActionDefaultsKey)
+        let savedStepRaw = defaults.object(forKey: Self.resumeSetupStepDefaultsKey) as? Int
+        defaults.removeObject(forKey: Self.resumePendingActionDefaultsKey)
+        defaults.removeObject(forKey: Self.resumeSetupStepDefaultsKey)
+
+        if fskitService.isRunningFromApplications, let action = pendingAction {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self else { return }
+                self.fskitService.refreshAll()
+                switch action {
+                case "installHelper":
+                    if self.fskitService.helperStatus != .enabled {
+                        self.fskitService.registerHelperDaemon()
+                    }
+                case "enableDriver":
+                    if self.fskitService.extensionStatus != .enabled {
+                        self.fskitService.openSystemExtensionSettings()
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        if let raw = savedStepRaw, let step = SetupWizardStep(rawValue: raw) {
+            return step
+        }
+        return nil
+    }
+
+    func completeSetupWizard() {
+        hasCompletedSetupWizard = true
+        UserDefaults.standard.set(true, forKey: Self.hasCompletedSetupWizardDefaultsKey)
+        showSetupWizard = false
+        if case .setupWizard = _focusedWindow {
+            _focusedWindow = nil
+        }
+        if !showToolbar {
+            showToolbar = true
+        }
+        if !showChooser {
+            openChooserWindow()
+        } else {
+            autoStartDiscoveryIfNeeded()
+        }
+    }
+
+    /// Start every background service whose persisted `autoStart` / `isEnabled` state is true.
+    func startPersistedBackgroundServices() {
+        if availableInterfaces.isEmpty {
+            refreshInterfaces()
+        }
+
+        // P2P & MCP
+        p2pService.startIfEnabled()
+        mcpService.startIfEnabled(appState: self)
+
+        // File Sharing (AppleShare)
+        if fileSharingService.autoStart && !fileSharingService.isRunning && !fileSharingService.isStarting {
+            let iface = fileSharingService.selectedInterface.isEmpty
+                ? selectedInterfaceName
+                : fileSharingService.selectedInterface
+            fileSharingService.start(
+                availableInterfaces: availableInterfaces,
+                useXPC: shouldUseHelper(forInterface: iface)
+            )
+        }
+
+        // Virtual Classic AppleTalk Printers
+        let printIfaces = printSharingInterfaces
+        if printSharingService.autoStart && !printSharingService.isRunning && !printSharingService.isStarting {
+            let iface = (!printSharingService.selectedInterface.isEmpty && printIfaces.contains(printSharingService.selectedInterface))
+                ? printSharingService.selectedInterface
+                : (selectedInterfaceName.isEmpty ? (printIfaces.first ?? "") : selectedInterfaceName)
+            printSharingService.start(
+                availableInterfaces: printIfaces,
+                useXPC: shouldUseHelper(forInterface: iface)
+            )
+        }
+
+        // Retro HTTP Proxy & TLS Bridge
+        retroProxyService.startIfAutoStartEnabled()
+
+        // Network Time Server
+        if timeServerService.autoStart && !timeServerService.isRunning && !timeServerService.isStarting {
+            let iface = (!timeServerService.selectedInterface.isEmpty && printIfaces.contains(timeServerService.selectedInterface))
+                ? timeServerService.selectedInterface
+                : (selectedInterfaceName.isEmpty ? (printIfaces.first ?? "") : selectedInterfaceName)
+            timeServerService.start(
+                availableInterfaces: printIfaces,
+                useXPC: shouldUseHelper(forInterface: iface)
+            )
+        }
+
+        // MacIP Gateway
+        if macIPGatewayService.autoStart && !macIPGatewayService.isRunning && !macIPGatewayService.isStarting {
+            let iface = (!macIPGatewayService.selectedInterface.isEmpty && printIfaces.contains(macIPGatewayService.selectedInterface))
+                ? macIPGatewayService.selectedInterface
+                : (selectedInterfaceName.isEmpty ? (printIfaces.first ?? "") : selectedInterfaceName)
+            macIPGatewayService.start(
+                availableInterfaces: printIfaces,
+                useXPC: shouldUseHelper(forInterface: iface)
+            )
+        }
+
+        // AppleTalk Router
+        if routerService.autoStart && !routerService.isRunning && !routerService.isStarting {
+            routerService.ensureDefaultPorts(defaultInterface: selectedInterfaceName)
+            routerService.start()
+        }
+
+        // Dial-In (ARAP) Server
+        if arapService.autoStart && !arapService.isRunning && !arapService.isStarting {
+            arapService.start(attachedRouter: routerService.activeRouter)
+        }
+
+        // NetBoot Server
+        if netBootService.autoStart && !netBootService.isRunning && !netBootService.isStarting {
+            netBootService.start()
+        }
     }
 
 

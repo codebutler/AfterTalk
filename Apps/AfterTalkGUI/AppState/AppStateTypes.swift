@@ -233,6 +233,7 @@ enum FocusedWindowKind {
     case mcpActivity
     case networkAssistant
     case anaRemoteScreen(ANARemoteScreenWindow)
+    case setupWizard
 }
 
 /// Stable ImGui window IDs so renaming visible titles never breaks focus routing
@@ -257,5 +258,6 @@ enum AfterTalkWindowID {
     static let arapActivity = "###arap_activity"
     static let mcpActivity = "###mcp_activity"
     static let networkAssistant = "###network_assistant"
+    static let setupWizard = "###setup_wizard"
 }
 

@@ -123,7 +123,16 @@ final class FSKitMountService {
     /// True when the running executable is inside `/Applications/AfterTalk.app`.
     var isRunningFromApplications: Bool {
         #if os(macOS)
-        Bundle.main.bundlePath.hasPrefix("/Applications/") && Bundle.main.bundlePath.hasSuffix(".app")
+        ApplicationsInstallPlanner.isInApplicationsFolder(bundlePath: Bundle.main.bundlePath)
+        #else
+        false
+        #endif
+    }
+
+    /// True when running from an `.app` bundle outside `/Applications/`.
+    var needsMoveToApplications: Bool {
+        #if os(macOS)
+        ApplicationsInstallPlanner.needsMoveToApplications(bundlePath: Bundle.main.bundlePath)
         #else
         false
         #endif
@@ -263,6 +272,120 @@ final class FSKitMountService {
         }
         #endif
     }
+
+    /// Moves (or copies from a DMG / App Translocation) the running `AfterTalk.app` bundle
+    /// into `/Applications/AfterTalk.app`, clears quarantine, and spawns a detached relauncher.
+    /// Returns `true` when the app should immediately quit to complete the restart.
+    func moveToApplicationsAndScheduleRelaunch() -> Bool {
+        #if os(macOS)
+        errorMessage = ""
+        let sourceURL = Bundle.main.bundleURL
+        let sourcePath = sourceURL.path
+
+        if ApplicationsInstallPlanner.isInApplicationsFolder(bundlePath: sourcePath) {
+            return false
+        }
+
+        // Bare SwiftPM dev binary (not an .app bundle): if /Applications/AfterTalk.app already exists, switch to it.
+        if !ApplicationsInstallPlanner.isAppBundle(bundlePath: sourcePath) {
+            let installedURL = URL(fileURLWithPath: "/Applications/AfterTalk.app")
+            if FileManager.default.fileExists(atPath: installedURL.path) {
+                Self.scheduleRelaunch(of: installedURL)
+                statusMessage = "Switching to /Applications/AfterTalk.app..."
+                return true
+            }
+            errorMessage = "Run AfterTalk.app (not a bare debug binary) to move it into /Applications and install the Helper or Finder Driver."
+            return false
+        }
+
+        let destPath = ApplicationsInstallPlanner.destinationPath(for: sourcePath)
+        let destURL = URL(fileURLWithPath: destPath)
+        let fm = FileManager.default
+
+        var installedDirectly = false
+        do {
+            if fm.fileExists(atPath: destURL.path) {
+                try fm.trashItem(at: destURL, resultingItemURL: nil)
+            }
+            try fm.copyItem(at: sourceURL, to: destURL)
+            installedDirectly = true
+        } catch {
+            // Fall back to authenticated macOS copy when /Applications requires administrator permission.
+            installedDirectly = Self.copyAppWithAdminPrivileges(from: sourcePath, to: destPath)
+            if !installedDirectly {
+                errorMessage = "Could not move AfterTalk to /Applications: \(PlatinumForm.friendlyError(error))"
+                return false
+            }
+        }
+
+        // Clear quarantine flag so macOS does not translocate the newly installed /Applications copy
+        // and immediately registers its Login Item daemon & FSKit extension.
+        let xattrProc = Process()
+        xattrProc.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+        xattrProc.arguments = ["-dr", "com.apple.quarantine", destPath]
+        xattrProc.standardOutput = FileHandle.nullDevice
+        xattrProc.standardError = FileHandle.nullDevice
+        try? xattrProc.run()
+        xattrProc.waitUntilExit()
+
+        // Remove the original copy when launched from a writable folder (e.g. ~/Downloads or ~/Desktop),
+        // leaving DMG volumes and App Translocation mounts untouched.
+        if !ApplicationsInstallPlanner.isTranslocatedOrMountedVolume(bundlePath: sourcePath) {
+            try? fm.trashItem(at: sourceURL, resultingItemURL: nil)
+        }
+
+        statusMessage = "Moving AfterTalk to /Applications and restarting..."
+        Self.scheduleRelaunch(of: destURL)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    #if os(macOS)
+    private static func shellSingleQuoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private static func copyAppWithAdminPrivileges(from sourcePath: String, to destPath: String) -> Bool {
+        let src = shellSingleQuoted(sourcePath)
+        let dst = shellSingleQuoted(destPath)
+        let shellCmd = "rm -rf \(dst) && ditto \(src) \(dst) && xattr -dr com.apple.quarantine \(dst) 2>/dev/null || true"
+        let escapedForAppleScript = shellCmd
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "do shell script \"\(escapedForAppleScript)\" with administrator privileges"
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", script]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: destPath)
+        } catch {
+            return false
+        }
+    }
+
+    private static func scheduleRelaunch(of appURL: URL) {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = [
+            "-c",
+            "while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; open -n \"$2\"",
+            "_",
+            "\(pid)",
+            appURL.path
+        ]
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try? proc.run()
+    }
+    #endif
 
     func refreshMountedVolumes() {
         #if os(macOS)

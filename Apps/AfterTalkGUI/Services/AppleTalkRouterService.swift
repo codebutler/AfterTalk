@@ -198,10 +198,12 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
 @MainActor
 final class AppleTalkRouterService {
     private static let defaultsKey = "AfterTalkGUI.RouterPorts.v1"
+    private static let autoStartDefaultsKey = "AfterTalkGUI.RouterAutoStart.v1"
 
     @State var ports: [RouterPortDraft] = []
     @State var selectedPortIndex: Int32 = -1
     @State var selectedTabIndex: Int32 = 0
+    @State var autoStart: Bool = false
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
     @State var errorMessage: String = ""
@@ -253,6 +255,7 @@ final class AppleTalkRouterService {
     }
 
     private func loadPersistedPorts() {
+        autoStart = UserDefaults.standard.bool(forKey: Self.autoStartDefaultsKey)
         guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
               let saved = try? JSONDecoder().decode([RouterPortDraft].self, from: data),
               !saved.isEmpty else {
@@ -317,6 +320,8 @@ final class AppleTalkRouterService {
 
             let instance = AppleTalkRouter(config: routerConfig)
             self.router = instance
+            self.autoStart = true
+            UserDefaults.standard.set(true, forKey: Self.autoStartDefaultsKey)
             self.isStarting = true
 
             startTask = Task { @MainActor [weak self] in
@@ -345,7 +350,11 @@ final class AppleTalkRouterService {
         }
     }
 
-    func stop() {
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            autoStart = false
+            UserDefaults.standard.set(false, forKey: Self.autoStartDefaultsKey)
+        }
         startTask?.cancel()
         startTask = nil
         pollTask?.cancel()
