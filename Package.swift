@@ -57,6 +57,17 @@ var packageTargets: [Target] = [
         path: "Libraries/AppleTalkCore"
     ),
 
+    // Apple Network Assistant (ANA) admin client, wire codecs, framebuffer compositor & mock agent
+    .target(
+        name: "AppleNetworkAssistant",
+        dependencies: [
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Libraries/AppleNetworkAssistant"
+    ),
+
     // Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, AURP)
     .target(
         name: "AppleTalkRouter",
@@ -328,6 +339,7 @@ var packageTargets: [Target] = [
             "AppleTalkCore",
             "AppleTalkRouter",
             "AppleTalkP2P",
+            "AppleNetworkAssistant",
             "MacIPGateway",
             "PAPProtocol",
             "PPCToolbox",
@@ -468,6 +480,16 @@ var packageTargets: [Target] = [
         path: "Tests/AppleTalkP2PTests"
     ),
     .testTarget(
+        name: "AppleNetworkAssistantTests",
+        dependencies: [
+            "AppleNetworkAssistant",
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Tests/AppleNetworkAssistantTests"
+    ),
+    .testTarget(
         name: "RetroProxyTests",
         dependencies: [
             "RetroProxy",
@@ -533,6 +555,7 @@ if enableGUI {
                 "AppleTalkCore",
                 "AppleTalkRouter",
                 "AppleTalkP2P",
+                "AppleNetworkAssistant",
                 "ClassicMacArchives",
                 "MacIPGateway",
                 "PAPProtocol",
@@ -619,6 +642,11 @@ let package = Package(
         .library(
             name: "AppleTalkCore",
             targets: ["AppleTalkCore"]
+        ),
+        // Apple Network Assistant (ANA) Admin Client & Screen Sharing
+        .library(
+            name: "AppleNetworkAssistant",
+            targets: ["AppleNetworkAssistant"]
         ),
         // AppleTalk Internet Router
         .library(

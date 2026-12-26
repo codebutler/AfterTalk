@@ -185,6 +185,12 @@ extension AppState {
         case .mcpActivity:
             showMCPActivity = false
             _focusedWindow = nil
+        case .networkAssistant:
+            showNetworkAssistant = false
+            _focusedWindow = nil
+        case .anaRemoteScreen(let win):
+            anaService.disconnectRemoteWindow(win)
+            _focusedWindow = nil
         case nil:
             if let entry = _focusedGetInfo {
                 entry.isOpen = false
@@ -205,6 +211,7 @@ extension AppState {
             || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter
             || showProgramLinking || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity
+            || showNetworkAssistant || anaService.remoteWindows.contains(where: \.isOpen)
     }
 
     /// Show (or bring to front) the floating AfterTalk Toolbar palette.

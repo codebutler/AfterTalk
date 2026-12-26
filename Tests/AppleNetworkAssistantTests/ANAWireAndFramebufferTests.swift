@@ -1,0 +1,434 @@
+// ANAWireAndFramebufferTests.swift
+// AppleNetworkAssistantTests
+//
+// Byte-accurate unit tests verifying the authentic ANA 3.6–4.0 & ARD 1.0–1.2
+// `NetCommander` wire protocol:
+// - `Hash32` (PROC_600.bin `FUN_10006554`), MD5 (RFC 1321), SHA-1 (FIPS 180-4),
+//   AES-128-ECB (FIPS 197), and 512-bit Diffie-Hellman `"DHEX"` key derivation
+// - 4-byte datagram envelope, `0x0000` RPC replies, authentic `Int16` status codes
+// - All 4 auth tiers (`0x012D`, `0x006E`, `0x0001`->`100`+"Mike", `0x0001`->`1`)
+// - Unauthenticated `0x15`->`0x06` (42 B) & `0x14`->`0x01` (226 B) beacons
+// - Admin & File Copy opcodes (`0x1E`, `0x1F`, `0x3D`, `0x16`, `0x42`, `0x0C`, `0x1388`, `0x29`/`0x0F`/`0x02`/`0x2B`)
+// - Screen sharing `0x23` (542 B), all `0x03` 32×32 adaptive-palette RGB555 tile modes +
+//   4,001-slot cache + `0xFFFF` trailer + Classic 1/2/4/8-bit rects & dynamic CLUT (`sub=5`)
+// - 32-packet selective-repeat ARQ (`0x05` ACK `0x10` / NACK `0x12` bitmask)
+// - Unified `0x20` input events (40 B cleartext & 48 B AES-128-ECB, QuickDraw `Point (v,h)`, 16 B `KeyMap`)
+
+import Foundation
+import Testing
+@testable import AppleNetworkAssistant
+import AppleTalkCore
+
+@Suite("Authentic NetCommander Crypto, Wire Codecs & Tile/ARQ Engine")
+struct ANAWireAndFramebufferTests {
+
+    // MARK: - Cryptography (Hash32, MD5, SHA-1, AES-128-ECB, 512-bit DH)
+
+    @Test func hash32ExactBehaviorAndChallengeResponse() {
+        #expect(ANACrypto.hash32([]) == 0)
+        let xyzzy = ANACrypto.classicPasswordHash("xyzzy")
+        #expect(xyzzy != 0 && xyzzy != 1)
+        // Deterministic across repeated invocations.
+        #expect(ANACrypto.classicPasswordHash("xyzzy") == xyzzy)
+        #expect(ANACrypto.classicPasswordHash("different") != xyzzy)
+
+        // Challenge-response matches manual Hash32(be32(challenge ^ pwHash)).
+        let challenge: UInt32 = 0x1234_5678
+        let resp = ANACrypto.classicChallengeResponse(challenge: challenge, password: "xyzzy")
+        let xored = challenge ^ xyzzy
+        let manual = ANACrypto.hash32([
+            UInt8((xored >> 24) & 0xFF), UInt8((xored >> 16) & 0xFF),
+            UInt8((xored >> 8) & 0xFF), UInt8(xored & 0xFF),
+        ])
+        #expect(resp == manual)
+    }
+
+    @Test func md5Sha1AndAES128ECBKnownTestVectors() throws {
+        // RFC 1321 MD5 test vectors
+        let md5Empty = ANACrypto.md5(Data()).map { String(format: "%02x", $0) }.joined()
+        #expect(md5Empty == "d41d8cd98f00b204e9800998ecf8427e")
+        let md5ABC = ANACrypto.md5(Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
+        #expect(md5ABC == "900150983cd24fb0d6963f7d28e17f72")
+        let md5Msg = ANACrypto.md5(Data("message digest".utf8)).map { String(format: "%02x", $0) }.joined()
+        #expect(md5Msg == "f96b697d7cb7938d525a2f31aaf161d0")
+
+        // FIPS 180-4 SHA-1("abc")
+        let shaABC = ANACrypto.sha1(Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
+        #expect(shaABC == "a9993e364706816aba3e25717850c26c9cd0d89d")
+
+        // FIPS 197 Appendix B AES-128 Cipher Example
+        let key = Data([
+            0x2B, 0x7E, 0x15, 0x16, 0x28, 0xAE, 0xD2, 0xA6,
+            0xAB, 0xF7, 0x15, 0x88, 0x09, 0xCF, 0x4F, 0x3C,
+        ])
+        let pt = Data([
+            0x32, 0x43, 0xF6, 0xA8, 0x88, 0x5A, 0x30, 0x8D,
+            0x31, 0x31, 0x98, 0xA2, 0xE0, 0x37, 0x07, 0x34,
+        ])
+        let expectedCT = Data([
+            0x39, 0x25, 0x84, 0x1D, 0x02, 0xDC, 0x09, 0xFB,
+            0xDC, 0x11, 0x85, 0x97, 0x19, 0x6A, 0x0B, 0x32,
+        ])
+        let aes = try #require(ANACrypto.AES128ECB(key: key))
+        let ct = try #require(aes.encryptECB(pt))
+        #expect(ct == expectedCT)
+        let recovered = try #require(aes.decryptECB(ct))
+        #expect(recovered == pt)
+    }
+
+    @Test func ard12DiffieHellman512BitSharedAESKeyAgreement() throws {
+        #expect(ANACrypto.DiffieHellman.primeBytes.count == 64)
+        #expect(ANACrypto.DiffieHellman.defaultGenerator == 23)
+
+        let alice = ANACrypto.DiffieHellman.generateKeyPair()
+        let bob = ANACrypto.DiffieHellman.generateKeyPair()
+        #expect(alice.publicKey.count == 64)
+        #expect(bob.publicKey.count == 64)
+
+        let aliceKey = ANACrypto.DiffieHellman.deriveAES128Key(peerPublicKey: bob.publicKey, privateKey: alice.privateKey)
+        let bobKey = ANACrypto.DiffieHellman.deriveAES128Key(peerPublicKey: alice.publicKey, privateKey: bob.privateKey)
+        #expect(aliceKey.count == 16)
+        #expect(aliceKey == bobKey)
+
+        // Verify 128-byte DHEX credential encryption/decryption round-trip.
+        let aliceCipher = try #require(ANACrypto.AES128ECB(key: aliceKey))
+        let bobCipher = try #require(ANACrypto.AES128ECB(key: bobKey))
+        let encCreds = try ANAWireCodec.encryptDHEXCredentials(username: "labadmin", password: "secret!", cipher: aliceCipher)
+        #expect(encCreds.count == 128)
+        let decCreds = try ANAWireCodec.decryptDHEXCredentials(encCreds, cipher: bobCipher)
+        #expect(decCreds.username == "labadmin")
+        #expect(decCreds.password == "secret!")
+    }
+
+    // MARK: - 4-Byte Envelope, Auth Tiers & Discovery/Status Beacons
+
+    @Test func datagramEnvelopeAndRPCReplyRoundTrip() throws {
+        let replyDgram = ANAWireCodec.makeStatusReplyDatagram(echoedOpcode: ANAOpcodes.powerControl, status: .unauthenticated)
+        let wire = try ANAWireCodec.encodeDatagram(replyDgram, maxPayloadSize: ANAConstants.maxDDPPayloadSize)
+        // Exact 4-byte header: [0x00, 0x00, 0x00, 0x04] + [0x00, 0x3D, 0xE6, 0xF7] (-6409)
+        #expect(wire == Data([0x00, 0x00, 0x00, 0x04, 0x00, 0x3D, 0xE6, 0xF7]))
+
+        let decoded = try ANAWireCodec.decodeDatagram(wire)
+        #expect(decoded.handlerID == 0x0000)
+        let rpc = try ANAWireCodec.decodeRPCReply(decoded.payload)
+        #expect(rpc.echoedOpcode == ANAOpcodes.powerControl)
+        #expect(rpc.statusCode == .unauthenticated)
+    }
+
+    @Test func allFourAuthTiersWireExactLengths() throws {
+        // Tier 1 DHEX: 0x7D01 = 24 B, reply = 88 B, 0x7D00 = 226 B
+        let dhexReq = ANAWireCodec.encodeAuthChallengeRequest(.dhex)
+        #expect(dhexReq.count == 24)
+        #expect(dhexReq[0] == 0x01 && dhexReq[1] == 0x2D)
+        #expect(Data(dhexReq[2..<6]) == Data("DHEX".utf8))
+        #expect(try ANAWireCodec.decodeAuthChallengeRequest(dhexReq) == .dhex)
+
+        let pub = Data(repeating: 0xAB, count: 64)
+        let dhexRep = ANAWireCodec.encodeAuthChallengeReply(.dhex(generator: 23, serverPublicKey: pub))
+        #expect(dhexRep.count == 88)
+        #expect(try ANAWireCodec.decodeAuthChallengeReply(dhexRep, requested: .dhex) == .dhex(generator: 23, serverPublicKey: pub))
+
+        let dhexLogin = ANAWireCodec.encodeAuthLoginRequest(.dhex(
+            clientPublicKey: pub,
+            encryptedCredentials: Data(repeating: 0x33, count: 128),
+            adminName: "Admin Mac"
+        ))
+        #expect(dhexLogin.count == 226)
+        if case .dhex(let ma, let enc, let admin) = try ANAWireCodec.decodeAuthLoginRequest(dhexLogin) {
+            #expect(ma == pub && enc.count == 128 && admin == "Admin Mac")
+        } else {
+            Issue.record("Expected DHEX login")
+        }
+
+        // Tier 2 ARD 1.0: 0x7D01 = 34 B, reply = 12 B, 0x7D00 = 100 B
+        let ard10Req = ANAWireCodec.encodeAuthChallengeRequest(.ard10(username: "eric"))
+        #expect(ard10Req.count == 34)
+        #expect(try ANAWireCodec.decodeAuthChallengeRequest(ard10Req) == .ard10(username: "eric"))
+        let ard10Rep = ANAWireCodec.encodeAuthChallengeReply(.ard10(salt: [0x61, 0x62], challenge: Data(repeating: 0x11, count: 8)))
+        #expect(ard10Rep.count == 12)
+        let ard10Login = ANAWireCodec.encodeAuthLoginRequest(.ard10(
+            username: "eric",
+            sha1Digest: Data(repeating: 0x22, count: 20),
+            adminName: "Admin",
+            adminAppleTalk: 0x0064_1527,
+            adminIPv4: 0xC0A8_0105
+        ))
+        #expect(ard10Login.count == 100)
+
+        // Tier 3 Classic ANA 4.0: 0x7D01 = 2 B, reply = 6 B (ver 100), 0x7D00 = 68 B with "Mike"
+        let classicReq = ANAWireCodec.encodeAuthChallengeRequest(.classic)
+        #expect(classicReq == Data([0x00, 0x01]))
+        let classicRep = ANAWireCodec.encodeAuthChallengeReply(.classic(version: 100, challenge: 0xCAFE_BABE))
+        #expect(classicRep.count == 6)
+        let v100Login = ANAWireCodec.encodeAuthLoginRequest(.classic(
+            candidateHashes: [0x1111_2222, 0, 0, 0],
+            adminName: "Teacher",
+            adminAppleTalk: 0,
+            adminIPv4: 0,
+            hasMikeTrailer: true
+        ))
+        #expect(v100Login.count == 68)
+        #expect(Data(v100Login[64..<68]) == Data("Mike".utf8))
+
+        // Tier 4 Classic ANA 3.x: 0x7D00 = 64 B without "Mike"
+        let v1Login = ANAWireCodec.encodeAuthLoginRequest(.classic(
+            candidateHashes: [0x1111_2222, 0, 0, 0],
+            adminName: "Teacher",
+            adminAppleTalk: 0,
+            adminIPv4: 0,
+            hasMikeTrailer: false
+        ))
+        #expect(v1Login.count == 64)
+
+        // Login Reply: 56 B across all tiers
+        let loginReply = ANALoginReply(
+            status: .ok,
+            matchedAuthHash: 0x1111_2222,
+            appleTalkAddress: AppleTalkAddress(network: 100, node: 21, socket: 0x27),
+            ipv4Address: 0xC0A8_0A15,
+            macAddress: [0x00, 0x0A, 0x95, 0xAA, 0xBB, 0xCC],
+            zoneName: "Computer Lab",
+            capabilityFlags: 0x401B
+        )
+        let loginReplyBytes = ANAWireCodec.encodeLoginReply(loginReply)
+        #expect(loginReplyBytes.count == 56)
+        #expect(try ANAWireCodec.decodeLoginReply(loginReplyBytes) == loginReply)
+    }
+
+    @Test func discoveryBeaconsStatusAndAdminOpcodesExactLengths() throws {
+        // 0x06 Discovery Reply: 42 B
+        let disc = ANADiscoveryReply(ipv4Address: 0xC0A8_0115, subnetMask: 0xFFFF_FF00, computerName: "Mac9 Lab")
+        let discWire = ANAWireCodec.encodeDiscoveryReply(disc)
+        #expect(discWire.count == 42)
+        #expect(try ANAWireCodec.decodeDiscoveryReply(discWire) == disc)
+
+        // 0x01 Workstation Status: 226 B
+        let status = ANAWorkstationStatus(
+            activity: .screenLocked,
+            frontmostApplication: "SimpleText",
+            currentUser: "student",
+            computerName: "PowerMac G3",
+            zoneName: "Lab",
+            privileges: .allAdmin,
+            idleTicks: 1200,
+            clientVersion: 0x0403_8000,
+            macAddress: [0x00, 0x0A, 0x95, 1, 2, 3],
+            osVersionBCD: 0x0000_0922
+        )
+        let statusWire = ANAWireCodec.encodeWorkstationStatus(status)
+        #expect(statusWire.count == 226)
+        let decodedStatus = try ANAWireCodec.decodeWorkstationStatus(statusWire)
+        #expect(decodedStatus == status)
+        #expect(decodedStatus.formattedOSVersion == "Mac OS 9.2.2")
+        #expect(decodedStatus.formattedClientVersion == "4.0.3")
+
+        // 0x3D Power Control: 4 B, action at +2..+3
+        for action in ANAPowerAction.allCases {
+            let wire = ANAWireCodec.encodePowerControl(action)
+            #expect(wire.count == 4)
+            #expect(try ANAWireCodec.decodePowerControl(wire) == action)
+        }
+
+        // 0x42 Open Application / Item: 602 B
+        let openReq = ANAOpenItemRequest(applicationName: "ClarisWorks", path: "Macintosh HD:ClarisWorks", transactionID: 7)
+        let openWire = ANAWireCodec.encodeOpenItem(openReq)
+        #expect(openWire.count == 602)
+        #expect(try ANAWireCodec.decodeOpenItem(openWire) == openReq)
+
+        // 0x1388 Wake-on-LAN: 106 B (4 B header + 6×0xFF + 16×MAC)
+        let wol = try ANAWireCodec.encodeWakeOnLAN(macAddress: [0x00, 0x0A, 0x95, 0x11, 0x22, 0x33])
+        #expect(wol.count == 106)
+        #expect(Array(wol[4..<10]) == [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+        #expect(Array(wol[10..<16]) == [0x00, 0x0A, 0x95, 0x11, 0x22, 0x33])
+
+        // File Copy opcodes: 0x29 (506 B), 0x28 (1098 B), 0x0F (22 B + data), 0x2A (20 B), 0x02 (28/34 B), 0x2B (572 B)
+        let fcCtrl = ANAFileCopyControl(subcommand: 8, destinationPath: "Macintosh HD:Desktop Folder:")
+        let fcCtrlWire = ANAWireCodec.encodeFileCopyControl(fcCtrl)
+        #expect(fcCtrlWire.count == 506)
+        #expect(try ANAWireCodec.decodeFileCopyControl(fcCtrlWire).destinationPath == "Macintosh HD:Desktop Folder:")
+
+        #expect(ANAWireCodec.encodeFileTransferStart(sessionID: 9, clientIndex: 0).count == 1098)
+        let blk = ANAFileTransferBlock(
+            subcommand: 7, sessionID: 9, blockSequence: 12, windowID: 1,
+            packetIndex: 3, maxPacketIndex: 15, forkType: 2, payload: Data("Hello Mac!".utf8)
+        )
+        let blkWire = ANAWireCodec.encodeFileTransferBlock(blk)
+        #expect(blkWire.count == 32)
+        #expect(try ANAWireCodec.decodeFileTransferBlock(blkWire) == blk)
+        #expect(ANAWireCodec.encodeFileTransferProbe(sessionID: 9, windowID: 1, maxPacketIndex: 15).count == 20)
+
+        let ftAck = ANAFileTransferAck(sessionID: 9, windowID: 1, status: .nack, missingBitmask: 0x0000_0005)
+        let ftAckWire = ANAWireCodec.encodeFileTransferAck(ftAck)
+        #expect(ftAckWire.count == 28)
+        #expect(try ANAWireCodec.decodeFileTransferAck(ftAckWire) == ftAck)
+
+        let prog = ANAFileCopyProgress(kind: 1, currentFileName: "ReadMe.txt", itemCount: 3, bytesCopied: 4096)
+        let progWire = ANAWireCodec.encodeFileCopyProgress(prog)
+        #expect(progWire.count == 572)
+        #expect(try ANAWireCodec.decodeFileCopyProgress(progWire) == prog)
+    }
+
+    // MARK: - Unified 0x20 Input Events (40 B Cleartext & 48 B AES-128-ECB)
+
+    @Test func inputEventCleartextAndAES128ECBEncrypted() throws {
+        let ev = ANAInputEvent.key(
+            kind: .keyDown,
+            adbKeyCode: ANAKeyEvent.adbKeyCode(forASCII: UInt8(ascii: "s")),
+            macRomanChar: UInt8(ascii: "s"),
+            location: ANAQuickDrawPoint(x: 320, y: 180),
+            modifiers: [.command, .shift],
+            sequence: 42
+        )
+        // Cleartext: 40 B, QuickDraw Point (v=180 at +8..+9, h=320 at +10..+11)
+        let clearWire = try ANAWireCodec.encodeInputEvent(ev, cipher: nil)
+        #expect(clearWire.count == 40)
+        #expect(ANAWireCodec.readBE16(clearWire, at: 8) == 180)
+        #expect(ANAWireCodec.readBE16(clearWire, at: 10) == 320)
+        #expect(ANAWireCodec.readBE16(clearWire, at: 16) == 0x0080) // btnState UP
+        let decClear = try ANAWireCodec.decodeInputEvent(clearWire, cipher: nil)
+        #expect(decClear == ev)
+        #expect(decClear.keyMap.modifiers.contains(.command))
+        #expect(decClear.keyMap.modifiers.contains(.shift))
+        #expect(decClear.adbKeyCode == 0x01)
+
+        // ARD 1.2 DHEX AES-128-ECB encrypted: 48 B (3 × 16 B blocks)
+        let aes = try #require(ANACrypto.AES128ECB(key: Data(repeating: 0x42, count: 16)))
+        let encWire = try ANAWireCodec.encodeInputEvent(ev, cipher: aes)
+        #expect(encWire.count == 48)
+        #expect(encWire.prefix(40) != clearWire)
+        let decEnc = try ANAWireCodec.decodeInputEvent(encWire, cipher: aes)
+        #expect(decEnc == ev)
+    }
+
+    // MARK: - 32×32 Adaptive-Palette RGB555 Tile Codec, 4,001-Slot Cache & Classic CLUT/Rects
+
+    @Test func all32x32TileModesCacheHitPartialEdgeAndMissingTrailer() throws {
+        let screenW = 80 // 3 tiles wide: 32, 32, 16 (tests partial right-edge clipping!)
+        let screenH = 40 // 2 tiles tall: 32, 8 (tests partial bottom-edge clipping!)
+        var cache = ANATileCache()
+
+        // 1. Fast solid (1 color) on tile 0 (32x32)
+        let solidPx = [UInt16](repeating: 0x7C00, count: 32 * 32)
+        let fastSolidData = try ANATileCodec.encodeTile(tileIndex: 0, width: 32, height: 32, rgb555: solidPx)
+        #expect(fastSolidData.count == 6) // word0(0x8000) + color + 0xFFFF
+        let dec0 = try ANATileCodec.decodeTileStream(fastSolidData, screenWidth: screenW, screenHeight: screenH, cache: &cache)
+        #expect(dec0.count == 1 && dec0[0].mode == .fastSolid && dec0[0].rgb555 == solidPx)
+        #expect(cache.populatedCount == 0) // Solid tiles are never cached!
+
+        // 2. Explicit solid (`word1 == 1`)
+        let expSolidData = try ANATileCodec.encodeTile(tileIndex: 0, width: 32, height: 32, rgb555: solidPx, forceExplicitSolid: true)
+        #expect(expSolidData.count == 8)
+        let decExp = try ANATileCodec.decodeTileStream(expSolidData, screenWidth: screenW, screenHeight: screenH, cache: &cache)
+        #expect(decExp[0].mode == .explicitSolid && decExp[0].rgb555 == solidPx)
+
+        // 3. 1-bpp (2 colors) cached into slot 10
+        let px1bpp = (0..<(32 * 32)).map { ($0 & 1) == 0 ? UInt16(0x7FFF) : UInt16(0x001F) }
+        let d1 = try ANATileCodec.encodeTile(tileIndex: 1, width: 32, height: 32, rgb555: px1bpp, cacheSlot: 10)
+        let dec1 = try ANATileCodec.decodeTileStream(d1, screenWidth: screenW, screenHeight: screenH, cache: &cache)
+        #expect(dec1[0].mode == .palettized1bpp(slot: 10) && dec1[0].rgb555 == px1bpp)
+
+        // 4. Cache hit on slot 10 applied to tile 0!
+        let hitData = try ANATileCodec.encodeTile(tileIndex: 0, width: 32, height: 32, rgb555: px1bpp, cacheHitSlot: 10)
+        #expect(hitData.count == 8)
+        let decHit = try ANATileCodec.decodeTileStream(hitData, screenWidth: screenW, screenHeight: screenH, cache: &cache)
+        #expect(decHit[0].mode == .cacheHit(slot: 10) && decHit[0].rgb555 == px1bpp)
+
+        // 5. 2-bpp (4 colors) on partial right-edge tile 2 (16×32) cached into slot 20
+        let px2bpp: [UInt16] = (0..<(16 * 32)).map { (i: Int) -> UInt16 in UInt16((i % 4) * 0x0421) }
+        let d2 = try ANATileCodec.encodeTile(tileIndex: 2, width: 16, height: 32, rgb555: px2bpp, cacheSlot: 20)
+        let dec2 = try ANATileCodec.decodeTileStream(d2, screenWidth: screenW, screenHeight: screenH, cache: &cache)
+        #expect(dec2[0].width == 16 && dec2[0].height == 32 && dec2[0].rgb555 == px2bpp)
+
+        // 6. 4-bpp (12 colors) on partial bottom-edge tile 3 (32×8) cached into slot 30
+        let px4bpp: [UInt16] = (0..<(32 * 8)).map { (i: Int) -> UInt16 in UInt16((i % 12) * 0x0421) }
+        let d4 = try ANATileCodec.encodeTile(tileIndex: 3, width: 32, height: 8, rgb555: px4bpp, cacheSlot: 30)
+        let dec4 = try ANATileCodec.decodeTileStream(d4, screenWidth: screenW, screenHeight: screenH, cache: &cache)
+        #expect(dec4[0].mode == .palettized4bpp(slot: 30, colors: 12) && dec4[0].rgb555 == px4bpp)
+
+        // 7. 7-bit + bit-7 repeat-2x RLE (30 colors) on tile 0 cached into slot 40
+        let px7bit: [UInt16] = (0..<(32 * 32)).map { (i: Int) -> UInt16 in
+            let idx = (i / 2) % 30
+            return UInt16(idx * 0x0210)
+        }
+        let d7 = try ANATileCodec.encodeTile(tileIndex: 0, width: 32, height: 32, rgb555: px7bit, cacheSlot: 40)
+        let dec7 = try ANATileCodec.decodeTileStream(d7, screenWidth: screenW, screenHeight: screenH, cache: &cache)
+        #expect(dec7[0].mode == .palettized7bitRLE(slot: 40, colors: 30) && dec7[0].rgb555 == px7bit)
+
+        // 8. Raw bit-15 2-pixel RLE RGB555 (>128 colors, `word1 == 0`) cached into slot 4000 (top slot!)
+        let pxRaw: [UInt16] = (0..<(32 * 32)).map { (i: Int) -> UInt16 in
+            let v = ((i / 2) * 37) & 0x7FFF
+            return UInt16(v)
+        }
+        let dRaw = try ANATileCodec.encodeTile(tileIndex: 1, width: 32, height: 32, rgb555: pxRaw, cacheSlot: 4000)
+        let decRaw = try ANATileCodec.decodeTileStream(dRaw, screenWidth: screenW, screenHeight: screenH, cache: &cache)
+        #expect(decRaw[0].mode == .rawBit15RLE(slot: 4000) && decRaw[0].rgb555 == pxRaw)
+
+        // 9. Corrupt trailer (not 0xFFFF) MUST throw missingTileTrailer
+        var corrupt = fastSolidData
+        corrupt[corrupt.count - 1] = 0xFE
+        #expect(throws: ANAWireError.missingTileTrailer(0xFFFE)) {
+            _ = try ANATileCodec.decodeTileStream(corrupt, screenWidth: screenW, screenHeight: screenH, cache: &cache)
+        }
+    }
+
+    @Test func classicCLUTAndLegacyRectCompositing() throws {
+        var fb = try ANAFramebuffer(width: 32, height: 16)
+        // Update CLUT index 1 to pure bright magenta (255, 0, 255) via 0x03 sub=5
+        let customCLUT = Data([255, 255, 255, 255, 0, 255, 0, 255, 0, 0, 0, 0])
+        let clutPkt = ANAScreenPacket.clutUpdate(
+            sessionID: 1, frameSeq: 1, chunkIndex: 0, lastChunkIndex: 0,
+            depth: 2, isColor: true, ctSeed: 99, rgbBytes: customCLUT
+        )
+        _ = try fb.apply(clutPkt)
+
+        // Apply 2-bpp Classic rect (`0x03 sub=2`, depthShift=1 -> 2-bit): byte 0x1B = 00_01_10_11 -> indices 0,1,2,3
+        let rectPkt = ANAScreenPacket.legacyRect(
+            subType: 2, sessionID: 1, chunkIndex: 0, isLargeMTU: false,
+            frameSeq: 2, packetIndex: 0, lastPacketIndex: 0,
+            rect: ANAQuickDrawRect(x: 0, y: 0, width: 4, height: 1),
+            rowBytes: 1, endOfFrame: true, depthShift: 1, cursor: .hidden,
+            pixelData: Data([0x1B])
+        )
+        _ = try fb.apply(rectPkt)
+        let p1 = try #require(fb.pixel(x: 1, y: 0))
+        #expect(p1.r == 255 && p1.g == 0 && p1.b == 255)
+        let p2 = try #require(fb.pixel(x: 2, y: 0))
+        #expect(p2.r == 0 && p2.g == 255 && p2.b == 0)
+    }
+
+    // MARK: - 32-Packet Sliding-Window Selective-Repeat ARQ (`0x05`)
+
+    @Test func selectiveRepeatARQOutOfOrderAndNACKBitmask() throws {
+        var arq = ANAScreenARQReceiver(sessionID: 50)
+
+        // Packet 1 arrives in order -> delivered immediately + ACK(1)
+        let r1 = arq.receive(sequence: 1, tileData: Data([1]))
+        #expect(r1.orderedPayloads.map(\.seq) == [1])
+        #expect(r1.response?.status == .ack && r1.response?.sequence == 1)
+
+        // Packets 2 and 3 are dropped; packet 4 arrives out of order -> NACK(seq=4, missing=[2, 3])
+        // Bit d = 1 << d represents seq - d: missing 3 -> d=1 (0x02), missing 2 -> d=2 (0x04) => mask 0x06!
+        let r4 = arq.receive(sequence: 4, tileData: Data([4]))
+        #expect(r4.orderedPayloads.isEmpty)
+        let nack = try #require(r4.response)
+        #expect(nack.status == .nack)
+        #expect(nack.sequence == 4)
+        #expect(nack.missingBitmask == 0x0000_0006)
+        #expect(nack.missingSequences == [2, 3])
+
+        // Wire round-trip of 22-byte 0x05 NACK packet
+        let nackWire = ANAWireCodec.encodeARQPacket(nack)
+        #expect(nackWire.count == 22)
+        #expect(try ANAWireCodec.decodeARQPacket(nackWire) == nack)
+
+        // Packet 2 arrives -> delivered [2], still missing [3] (bit 1 -> mask 0x02)
+        let r2 = arq.receive(sequence: 2, tileData: Data([2]))
+        #expect(r2.orderedPayloads.map(\.seq) == [2])
+        #expect(r2.response?.status == .nack && r2.response?.missingSequences == [3])
+
+        // Packet 3 arrives -> drains [3, 4] in strict order + cumulative ACK(4)!
+        let r3 = arq.receive(sequence: 3, tileData: Data([3]))
+        #expect(r3.orderedPayloads.map(\.seq) == [3, 4])
+        #expect(r3.response?.status == .ack && r3.response?.sequence == 4)
+    }
+}

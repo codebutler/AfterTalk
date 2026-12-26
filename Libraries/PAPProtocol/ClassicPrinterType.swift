@@ -16,13 +16,19 @@
 //   (pp. 14-7–14-12): `"LaserWriter"` NBP type and distinction between PostScript DSC
 //   printers (`LaserWriter`) and non-PostScript AppleTalk printers (ImageWriter, etc.).
 // - Apple ImageWriter II Technical Reference Manual (Addison-Wesley, 1986) &
-//   AppleTalk ImageWriter driver: NBP type `"ImageWriter"`.
+//   `AppleTalk ImageWriter` v7.0.1 (`PRER`/`IWRX`, `STR -4096`, `PDEF 5` `FUN_0000137a`):
+//   NBP type `"ImageWriter"`, 2-byte binary PAP status bitmask tested via `_BitTst` (`0xA85D`).
 // - Apple ImageWriter LQ Reference Manual (Addison-Wesley, 1988, ISBN 0-201-17751-X) &
-//   AppleTalk ImageWriter LQ driver: NBP type `"LQ"`.
-// - HP DeskWriter Series Mac OS Chooser Driver (PCL3 over AppleTalk PAP):
-//   NBP type `"DeskWriter"`.
-// - Apple Color StyleWriter / GrayShare / PrinterShare over AppleTalk PAP:
-//   NBP types `"Color StyleWriter"`, `"StyleWriter"`, `"GrayShare"`.
+//   `LQ AppleTalk ImageWriter` v7.0.1 (`PRER`/`BWRX`, `STR -4096`, `PDEF 5` `0x1710..0x173e`,
+//   `FUN_00001820`/`0x1dac`/`0x1ce6`): NBP type `"LQ"`, 2-byte binary PAP status bitmask,
+//   interactive `ESC ?` -> `"LQ[C][E/Fn][P]\r"` device ID query.
+// - HP DeskWriter Series Mac OS Chooser Driver (`DW 3.1 (AppleTalk)`, `PRER`/`ZAM `,
+//   `STR -4096`, `PDEF 100` `FUN_00000b3c`/`0d48`/`0dfc`): NBP type `"DeskWriter"`,
+//   CR-terminated PAP status `"status:idle\r"` / `"status:busy\r"` with no space after `:`.
+// - Apple Color StyleWriter / GrayShare (`Printer Share` v1.1.3 `INIT`/`pbc2` `CODE 12`/`13`,
+//   `StyleWriter 1200` v2.1.1 / `Color SW 1500` & `2500` v2.2.1 `STR -9001`,
+//   `Color SW Pro` v1.5.2 `PSEL -8192`): ADSP transport (NOT PAP!) with spaceless NBP types
+//   `"StyleWriter1200"`, `"ColorStyleWriter2400"`, `"ColorStyleWriterPro"`.
 
 #if os(WASI)
 import FoundationEssentials
@@ -30,13 +36,96 @@ import FoundationEssentials
 import Foundation
 #endif
 
-/// Classic AppleTalk printer emulation and client target types supported over PAP
-/// (*Inside AppleTalk, 2nd Ed.*, Ch. 10 pp. 10-4–10-6; Ch. 14 pp. 14-7–14-12).
+/// Wire-level 2-byte binary PAP status bitmask used by Classic Mac OS
+/// `AppleTalk ImageWriter` v7.0.1 (`PDEF 5` `FUN_0000137a`, `0x137a..0x150e`) and
+/// `LQ AppleTalk ImageWriter` v7.0.1 (`PDEF 5`, `0x1710..0x173e`).
+///
+/// Unlike PostScript LaserWriters (which return ASCII `"status: idle"`), ImageWriter II
+/// and LQ AppleTalk drivers test individual MSB-first bits of the PAP `Status` /
+/// `OpenConnReply` payload via QuickDraw `_BitTst` (`0xA85D`) relative to the 4-byte ATP
+/// unused header + 1-byte Pascal length:
+/// - **Byte 0 (`A4 + 5`, `_BitTst` bits `0x28..0x2D`):**
+///   - `0x80` (bit `0x28`): Color ribbon installed
+///   - `0x40` (bit `0x29`): Sheet feeder installed
+///   - `0x20` (bit `0x2A`): Out of paper -> Alert `-8178` (`0xE00E`)
+///   - `0x10` (bit `0x2B`): Cover open -> Alert `-8177` (`0xE00F`)
+///   - `0x08` (bit `0x2C`): Printer off-line / deselected -> Alert `-8175` (`0xE011`)
+///   - `0x04` (bit `0x2D`): Paper jam / sheet feeder empty -> Alert `-8176` (`0xE010`)
+/// - **Byte 1 (`A4 + 6`, `_BitTst` bit `0x30`):**
+///   - `0x80` (bit `0x30`): Printer busy / waiting -> Dialog `-8171` (`0xE015`)
+///
+/// Sending ASCII `"status: idle"` sets Byte 0 to `'s'` (`0x73 = 0b0111_0011`), asserting
+/// Sheet Feeder + Out of Paper + Cover Open and causing real Classic Mac drivers to abort.
+public enum ImageWriterStatusBitmask {
+    /// Byte 0 bit 7 (`0x80`, `_BitTst` bit `0x28`): 4-color CMYK ribbon installed.
+    public static let colorRibbonBit: UInt8 = 0x80
+    /// Byte 0 bit 6 (`0x40`, `_BitTst` bit `0x29`): Cut-sheet feeder installed.
+    public static let sheetFeederBit: UInt8 = 0x40
+    /// Byte 0 bit 5 (`0x20`, `_BitTst` bit `0x2A`): Out of paper fault (Alert `-8178`).
+    public static let outOfPaperBit: UInt8 = 0x20
+    /// Byte 0 bit 4 (`0x10`, `_BitTst` bit `0x2B`): Cover open fault (Alert `-8177`).
+    public static let coverOpenBit: UInt8 = 0x10
+    /// Byte 0 bit 3 (`0x08`, `_BitTst` bit `0x2C`): Printer off-line / deselected (Alert `-8175`).
+    public static let offlineBit: UInt8 = 0x08
+    /// Byte 0 bit 2 (`0x04`, `_BitTst` bit `0x2D`): Paper jam / sheet feeder empty (Alert `-8176`).
+    public static let paperJamBit: UInt8 = 0x04
+    /// Byte 1 bit 7 (`0x80`, `_BitTst` bit `0x30`): Printer busy / waiting (Dialog `-8171`).
+    public static let busyBit: UInt8 = 0x80
+
+    /// Idle ImageWriter II / LQ with 4-color ribbon installed (`[0x80, 0x00]`).
+    public static let idleColor = Data([colorRibbonBit, 0x00])
+    /// Idle ImageWriter II / LQ with monochrome black ribbon (`[0x00, 0x00]`).
+    public static let idleMonochrome = Data([0x00, 0x00])
+    /// Busy ImageWriter II / LQ with 4-color ribbon installed (`[0x80, 0x80]`).
+    public static let busyColor = Data([colorRibbonBit, busyBit])
+    /// Busy ImageWriter II / LQ with monochrome black ribbon (`[0x00, 0x80]`).
+    public static let busyMonochrome = Data([0x00, busyBit])
+
+    /// Construct a 2-byte binary PAP status payload from hardware state flags
+    /// (`AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_0000137a`).
+    public static func encode(
+        colorRibbon: Bool = true,
+        sheetFeeder: Bool = false,
+        outOfPaper: Bool = false,
+        coverOpen: Bool = false,
+        offline: Bool = false,
+        paperJam: Bool = false,
+        busy: Bool = false
+    ) -> Data {
+        var byte0: UInt8 = 0
+        if colorRibbon { byte0 |= colorRibbonBit }
+        if sheetFeeder { byte0 |= sheetFeederBit }
+        if outOfPaper { byte0 |= outOfPaperBit }
+        if coverOpen { byte0 |= coverOpenBit }
+        if offline { byte0 |= offlineBit }
+        if paperJam { byte0 |= paperJamBit }
+        let byte1: UInt8 = busy ? busyBit : 0x00
+        return Data([byte0, byte1])
+    }
+}
+
+/// Transport protocol spoken by a ``ClassicPrinterType`` on AppleTalk networks.
+///
+/// LaserWriter, ImageWriter II/LQ, and DeskWriter use PAP (ATP/DDP type 3; *Inside AppleTalk*
+/// Ch. 10), whereas Apple's authentic Color StyleWriter / GrayShare (`Printer Share` v1.1.3
+/// `CODE 13` `dspCLInit`/`dspCLListen`/`ocAccept`) runs exclusively over ADSP (DDP type 7;
+/// *Inside AppleTalk* Ch. 12).
+public enum ClassicPrinterTransport: String, Sendable, Equatable {
+    /// Printer Access Protocol (ATP/DDP type 3; *Inside AppleTalk* Ch. 10).
+    case pap
+    /// AppleTalk Data Stream Protocol (DDP type 7; *Inside AppleTalk* Ch. 12) carrying
+    /// Apple `Printer Share` v1.1.3 12-opcode GrayShare RPC (`0x00..0x17`).
+    case adspGrayShare
+}
+
+/// Classic AppleTalk printer emulation and client target types supported over PAP and ADSP
+/// (*Inside AppleTalk, 2nd Ed.*, Ch. 10 pp. 10-4–10-6; Ch. 12; Ch. 14 pp. 14-7–14-12).
 ///
 /// Each case encapsulates the printer's canonical NBP entity type string (Ch. 7 p. 7-4),
-/// any secondary NBP alias types advertised or matched during discovery, default SLS socket
-/// for standalone multi-printer hosting, and whether the printer speaks PostScript DSC 2.0
-/// interactive queries (Ch. 14 p. 14-12).
+/// any secondary NBP alias types advertised or matched during discovery, default SLS/listener
+/// socket for standalone multi-printer hosting, transport protocol (PAP vs. ADSP GrayShare),
+/// binary or ASCII PAP status payload, and whether the printer speaks PostScript DSC 2.0 or
+/// ImageWriter LQ interactive device queries.
 public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashable {
     /// PostScript LaserWriter (`"LaserWriter"` NBP type; *Inside AppleTalk* Ch. 10 p. 10-21, Ch. 14 p. 14-7).
     case laserWriter = "laserwriter"
@@ -46,29 +135,40 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
     case imageWriterLQ = "lq"
     /// HP DeskWriter inkjet printer speaking HP PCL3 over PAP (`"DeskWriter"` NBP type).
     case deskWriter = "deskwriter"
-    /// Apple Color StyleWriter / GrayShare network-shared QuickDraw inkjet (`"Color StyleWriter"` NBP type).
+    /// Apple Color StyleWriter / GrayShare network-shared QuickDraw inkjet (`"ColorStyleWriter2400"`
+    /// / `"StyleWriter1200"` / `"ColorStyleWriterPro"` NBP types over ADSP).
     case styleWriter = "stylewriter"
 
-    /// Canonical NBP entity type string registered on the server's SLS
+    /// Canonical NBP entity type string registered on the server's listening socket
     /// (*Inside AppleTalk, 2nd Ed.*, Ch. 7 pp. 7-4–7-5; Ch. 10 p. 10-19).
+    ///
+    /// Verified from Classic Mac OS driver resources:
+    /// - `LaserWriter 8` v8.5.1 `STR -4096`: `"LaserWriter"`
+    /// - `AppleTalk ImageWriter` v7.0.1 `STR -4096`: `"ImageWriter"`
+    /// - `LQ AppleTalk ImageWriter` v7.0.1 `STR -4096`: `"LQ"`
+    /// - `DW 3.1 (AppleTalk)` `STR -4096`: `"DeskWriter"`
+    /// - `Color SW 2500` v2.2.1 `STR -9001` (`CODE -8224 Chooser` `0x10f2`): `"ColorStyleWriter2400"` (no spaces)
     public var nbpType: String {
         switch self {
         case .laserWriter: return "LaserWriter"
         case .imageWriterII: return "ImageWriter"
         case .imageWriterLQ: return "LQ"
         case .deskWriter: return "DeskWriter"
-        case .styleWriter: return "Color StyleWriter"
+        case .styleWriter: return "ColorStyleWriter2400"
         }
     }
 
     /// Additional NBP alias types associated with this printer family (Ch. 7 p. 7-6, Ch. 10 p. 10-20 `PAPRegName`).
     ///
-    /// For `.styleWriter`, Apple shipped drivers advertising `"Color StyleWriter"`, `"StyleWriter"`,
-    /// `"GrayShare"`, and `"Color StyleWriter Pro"` depending on the model and System 7/Mac OS 8 release.
+    /// For `.styleWriter`, verified from authentic Mac OS 8.0 Chooser drivers (`STR -9001` /
+    /// `PSEL -8192` and `Printer Share` v1.1.3 `CODE 13`):
+    /// - `StyleWriter 1200` v2.1.1 & `Color SW 1500` v2.2.1: `"StyleWriter1200"`
+    /// - `Color SW 2200/2400/2500`: `"ColorStyleWriter2400"` (canonical `nbpType`)
+    /// - `Color SW Pro` v1.5.2: `"ColorStyleWriterPro"`
     public var aliasNBPTypes: [String] {
         switch self {
         case .styleWriter:
-            return ["StyleWriter", "GrayShare"]
+            return ["StyleWriter1200", "ColorStyleWriterPro"]
         default:
             return []
         }
@@ -85,10 +185,18 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         "ImageWriter",
         "LQ",
         "DeskWriter",
-        "Color StyleWriter",
-        "StyleWriter",
-        "GrayShare",
+        "ColorStyleWriter2400",
+        "StyleWriter1200",
+        "ColorStyleWriterPro",
     ]
+
+    /// AppleTalk transport layer spoken by this printer family (PAP vs. ADSP GrayShare).
+    public var transport: ClassicPrinterTransport {
+        switch self {
+        case .styleWriter: return .adspGrayShare
+        case .laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter: return .pap
+        }
+    }
 
     /// Human-readable display name for UI labels, job logs, and CLI output.
     public var displayName: String {
@@ -108,7 +216,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .imageWriterII: return "8-pin dot matrix"
         case .imageWriterLQ: return "24-pin 216 dpi"
         case .deskWriter: return "HP PCL3"
-        case .styleWriter: return "GrayShare"
+        case .styleWriter: return "GrayShare (ADSP)"
         }
     }
 
@@ -123,7 +231,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         }
     }
 
-    /// Default standalone PAP Session Listening Socket (SLS) number in the dynamic/experimental range.
+    /// Default standalone listening socket number in the dynamic/experimental range.
     ///
     /// Distinct per printer type so multiple virtual printers hosted simultaneously on one
     /// AppleTalk node never collide on DDP socket number (*Inside AppleTalk*, Ch. 10 p. 10-4).
@@ -133,30 +241,88 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .imageWriterII: return 250 // 0xFA
         case .imageWriterLQ: return 249 // 0xF9
         case .deskWriter: return 248 // 0xF8
-        case .styleWriter: return 247 // 0xF7
+        case .styleWriter: return 247 // 0xF7 (ADSP Connection Listener for GrayShare)
         }
     }
 
-    /// Default PAP idle status string returned by `SendStatus`/`Status` and `OpenConnReply`
-    /// (*Inside AppleTalk*, Ch. 10 p. 10-12).
+    /// Whether this printer type uses a raw 2-byte binary PAP status bitmask rather than an
+    /// ASCII status string (`AppleTalk ImageWriter` / `LQ AppleTalk ImageWriter` v7.0.1
+    /// `PDEF 5` `FUN_0000137a` `_BitTst`).
+    public var usesBinaryPAPStatus: Bool {
+        self == .imageWriterII || self == .imageWriterLQ
+    }
+
+    /// Default PAP idle status string for text-status printers (*Inside AppleTalk*, Ch. 10 p. 10-12).
+    ///
+    /// - `.laserWriter` (`PrintingLib` `STR# 1013`, `PPDLib.pef`): `"status: idle"`
+    /// - `.deskWriter` (`DW 3.1` `PDEF 100` `FUN_00000b3c`/`0d48`/`0dfc`): `"status:idle\r"`
+    ///   (CR-terminated with NO space after `:`, because `FUN_00000b3c` scans until `'\r'` and
+    ///   `FUN_00000dfc` does not skip whitespace before checking `'i'`/`'b'`).
+    /// - `.imageWriterII` / `.imageWriterLQ`: real drivers read binary bytes from
+    ///   ``defaultIdleStatusBytes`` (`[0x80, 0x00]`), not this human-readable string.
     public var defaultIdleStatus: String {
         switch self {
         case .laserWriter: return "status: idle"
         case .imageWriterII: return "status: idle"
         case .imageWriterLQ: return "status: idle"
-        case .deskWriter: return "status: idle"
+        case .deskWriter: return "status:idle\r"
         case .styleWriter: return "status: idle"
         }
     }
 
-    /// Default PAP busy status string returned while a job is active (*Inside AppleTalk*, Ch. 10 p. 10-12).
+    /// Default PAP busy status string for text-status printers (*Inside AppleTalk*, Ch. 10 p. 10-12).
+    ///
+    /// - `.laserWriter` (`PrintingLib` `STR# 1013`): `"status: busy; source: AppleTalk"`
+    /// - `.deskWriter` (`DW 3.1` `PDEF 100` `FUN_00000d48`): `"status:busy\r"` (CR-terminated, no space)
+    /// - `.imageWriterII` / `.imageWriterLQ`: real drivers read binary bytes from
+    ///   ``defaultBusyStatusBytes`` (`[0x80, 0x80]`), not this human-readable string.
     public var defaultBusyStatus: String {
         switch self {
         case .laserWriter: return "status: busy; source: AppleTalk"
         case .imageWriterII: return "status: busy"
         case .imageWriterLQ: return "status: busy"
-        case .deskWriter: return "status: busy"
+        case .deskWriter: return "status:busy\r"
         case .styleWriter: return "status: busy"
+        }
+    }
+
+    /// Authentic wire-level PAP idle status bytes returned in `Status` and `OpenConnReply`
+    /// (placed immediately after the 1-byte Pascal length prefix; *Inside AppleTalk* Ch. 10 p. 10-12).
+    ///
+    /// - `.imageWriterII` / `.imageWriterLQ`: `[0x80, 0x00]` (color ribbon installed, no faults, idle;
+    ///   `PDEF 5` `FUN_0000137a` `_BitTst` bit `0x28`).
+    /// - `.deskWriter`: `"status:idle\r"` (`PDEF 100` `FUN_00000b3c`/`0d48`/`0dfc`).
+    /// - `.laserWriter`: `"status: idle"` (`PPDLib.pef`, `STR# 1013`).
+    public var defaultIdleStatusBytes: Data {
+        switch self {
+        case .imageWriterII, .imageWriterLQ:
+            return ImageWriterStatusBitmask.idleColor
+        case .deskWriter:
+            return Data("status:idle\r".utf8)
+        case .laserWriter:
+            return Data("status: idle".utf8)
+        case .styleWriter:
+            return Data("status: idle".utf8)
+        }
+    }
+
+    /// Authentic wire-level PAP busy status bytes returned in `Status` and `OpenConnReply`
+    /// while a job is active.
+    ///
+    /// - `.imageWriterII` / `.imageWriterLQ`: `[0x80, 0x80]` (color ribbon + busy bit `0x30`;
+    ///   `PDEF 5` `FUN_0000137a`).
+    /// - `.deskWriter`: `"status:busy\r"` (`PDEF 100` `FUN_00000d48`).
+    /// - `.laserWriter`: `"status: busy; source: AppleTalk"` (`STR# 1013`).
+    public var defaultBusyStatusBytes: Data {
+        switch self {
+        case .imageWriterII, .imageWriterLQ:
+            return ImageWriterStatusBitmask.busyColor
+        case .deskWriter:
+            return Data("status:busy\r".utf8)
+        case .laserWriter:
+            return Data("status: busy; source: AppleTalk".utf8)
+        case .styleWriter:
+            return Data("status: busy".utf8)
         }
     }
 
@@ -171,7 +337,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         }
     }
 
-    /// Whether this printer type participates in PostScript DSC 2.0 interactive queries
+    /// Whether this printer type participates in PostScript DSC 2.0/3.0 interactive queries
     /// (`%%?BeginQuery:` / `%%?EndQuery:`).
     ///
     /// Per *Inside AppleTalk, 2nd Ed.*, Ch. 14 p. 14-12, PostScript DSC query blocks are
@@ -181,14 +347,26 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         self == .laserWriter
     }
 
+    /// Whether this printer type responds to the ImageWriter LQ interactive `ESC ?` (`0x1B 0x3F`)
+    /// bidirectional device identification query with `"LQ[C][E/Fn][P]\r"`.
+    ///
+    /// Verified from `LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` (`FUN_00001820`, `FUN_00001dac`
+    /// at job start, and `FUN_00001ce6` at job end): without a CR-terminated `"LQ..."` reply,
+    /// the driver aborts with Alert `-8136` (`0xE038`).
+    public var supportsImageWriterLQDeviceQuery: Bool {
+        self == .imageWriterLQ
+    }
+
     /// Parse a CLI token (case-insensitive) into a ``ClassicPrinterType``.
     ///
-    /// Accepts canonical names and common shorthands:
+    /// Accepts canonical names, authentic spaceless NBP types, and backwards-compatible shorthands:
     /// - `laserwriter`, `lw`, `postscript`, `ps`
     /// - `imagewriter`, `imagewriter2`, `imagewriterii`, `iw`, `iw2`
     /// - `lq`, `imagewriterlq`, `iwlq`
     /// - `deskwriter`, `dw`, `pcl`, `pcl3`
-    /// - `stylewriter`, `colorstylewriter`, `grayshare`, `sw`
+    /// - `stylewriter`, `stylewriter1200`, `colorstylewriter`, `colorstylewriter2400`,
+    ///   `colorstylewriter2500`, `colorstylewriter1500`, `colorstylewriterpro`, `grayshare`,
+    ///   `sw`, `sw1200`, `csw2400`, `cswpro`
     public static func from(cliToken raw: String) -> ClassicPrinterType? {
         let normalized = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -205,7 +383,10 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
             return .imageWriterLQ
         case "deskwriter", "dw", "pcl", "pcl3":
             return .deskWriter
-        case "stylewriter", "colorstylewriter", "colorstylewriterpro", "grayshare", "sw":
+        case "stylewriter", "stylewriter1200", "stylewriterii",
+             "colorstylewriter", "colorstylewriter1500", "colorstylewriter2200",
+             "colorstylewriter2400", "colorstylewriter2500", "colorstylewriterpro",
+             "grayshare", "printershare", "sw", "sw1200", "csw2400", "cswpro":
             return .styleWriter
         default:
             return nil
@@ -214,10 +395,13 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
 
     /// Match an AppleTalk NBP entity type string (case-insensitive per *Inside AppleTalk* Ch. 7 p. 7-4)
     /// to a ``ClassicPrinterType``.
+    ///
+    /// Recognizes both authentic Classic Mac OS spaceless GrayShare NBP types (`"StyleWriter1200"`,
+    /// `"ColorStyleWriter2400"`, `"ColorStyleWriterPro"`) and legacy spaced aliases.
     public static func from(nbpType raw: String) -> ClassicPrinterType? {
         let lowered = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch lowered {
-        case "laserwriter":
+        case "laserwriter", "laserwriter_cscp":
             return .laserWriter
         case "imagewriter":
             return .imageWriterII
@@ -225,7 +409,9 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
             return .imageWriterLQ
         case "deskwriter":
             return .deskWriter
-        case "color stylewriter", "color stylewriter pro", "stylewriter", "grayshare":
+        case "stylewriter1200", "colorstylewriter2400", "colorstylewriterpro",
+             "colorstylewriter1500", "colorstylewriter2200", "colorstylewriter2500",
+             "color stylewriter", "color stylewriter pro", "stylewriter", "grayshare":
             return .styleWriter
         default:
             return nil

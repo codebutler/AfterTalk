@@ -57,6 +57,8 @@ extension AppState {
             case .netBootActivity: return "netboot_activity"
             case .arapActivity: return "arap_activity"
             case .mcpActivity: return "mcp_activity"
+            case .networkAssistant: return "network_assistant"
+            case .anaRemoteScreen(let win): return "ana_remote:\(win.id.uuidString)"
             case nil: return "none"
             }
         }()
@@ -106,6 +108,7 @@ extension AppState {
                 "netboot_activity": .bool(showNetBootActivity),
                 "arap_activity": .bool(showARAPActivity),
                 "mcp_activity": .bool(showMCPActivity),
+                "network_assistant": .bool(showNetworkAssistant),
                 "browsers": .array(browserValues),
                 "disk_images": .array(diskImageValues),
             ]),
@@ -186,6 +189,7 @@ extension AppState {
         case "netboot_activity": openNetBootActivityWindow()
         case "arap_activity": openARAPActivityWindow()
         case "mcp_activity": openMCPActivityWindow()
+        case "network_assistant", "ana": openNetworkAssistantWindow()
         default:
             if let browser = browserSessions.first(where: { $0.id.uuidString.lowercased() == name.lowercased() || $0.volumeName.lowercased() == name.lowercased() }) {
                 SetWindowFocus.now("###browser_\(browser.id)")
@@ -222,6 +226,7 @@ extension AppState {
                 case "retro_proxy_log": showRetroProxyLog = false
                 case "netboot_activity": showNetBootActivity = false
                 case "arap_activity": showARAPActivity = false
+                case "network_assistant", "ana": showNetworkAssistant = false
                 default: closeCurrentWindow()
                 }
             } else {

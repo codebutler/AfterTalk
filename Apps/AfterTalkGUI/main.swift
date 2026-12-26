@@ -91,6 +91,19 @@ struct AfterTalkScene: Scene {
         if state.showMCPActivity {
             MCPActivityScreen(appState: state).render()
         }
+        if state.showNetworkAssistant {
+            NetworkAssistantScreen(appState: state).render()
+        }
+        for remoteWin in state.anaService.remoteWindows {
+            if remoteWin.isOpen {
+                ANARemoteScreenView(window: remoteWin, appState: state).render()
+            }
+        }
+        let closedRemote = state.anaService.remoteWindows.filter { !$0.isOpen }
+        if !closedRemote.isEmpty {
+            state.anaService.remoteWindows.removeAll { !$0.isOpen }
+            state.anaService.handleClosedRemoteWindows(closedRemote)
+        }
 
         // Render Chooser window if open
         if state.showChooser {
@@ -654,6 +667,9 @@ MainActor.assumeIsolated {
                 appState.openARAPActivityWindow()
             }
             NativeMenuSeparator()
+            NativeMenuItem("Network Assistant...") {
+                appState.openNetworkAssistantWindow()
+            }
             NativeMenuItem("Network Inspector...") {
                 appState.openNetworkInspectorWindow()
             }
@@ -786,6 +802,22 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.arapActivity)
+                    }
+                }
+                if appState.showNetworkAssistant {
+                    NativeMenuItem("Network Assistant", isChecked: {
+                        if case .networkAssistant = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.networkAssistant)
+                    }
+                }
+                for remoteWin in appState.anaService.remoteWindows where remoteWin.isOpen {
+                    NativeMenuItem(remoteWin.windowTitle, isChecked: {
+                        if case .anaRemoteScreen(let w) = appState._focusedWindow { return w === remoteWin }
+                        return false
+                    }) {
+                        SetWindowFocus.now(remoteWin.windowID)
                     }
                 }
                 if appState.showHelperMonitor {

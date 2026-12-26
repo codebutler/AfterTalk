@@ -49,10 +49,10 @@ struct TimeCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Bind address for SNTP/NTP server (default: 0.0.0.0)")
         var sntpHost: String = "0.0.0.0"
 
-        @Flag(name: .long, help: "Serve GMT / UTC timestamps in TimeLord (default, matches Netatalk timelord)")
+        @Flag(name: .long, help: "Serve GMT / UTC timestamps in TimeLord (opt-in; matches historical Netatalk 1.5 default)")
         var gmt: Bool = false
 
-        @Flag(name: .long, help: "Serve host local wall-clock timestamps in TimeLord (matches Netatalk timelord -l)")
+        @Flag(name: .long, help: "Serve host local wall-clock timestamps in TimeLord (default; matches Timelord 1.4 & Netatalk timelord -l)")
         var local: Bool = false
 
         @Option(name: [.short, .long], help: "TimeLord NBP server name (default: host name)")
@@ -82,7 +82,9 @@ struct TimeCommand: AsyncParsableCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            let tzMode: TimeLordTimeZoneMode = local ? .local : .gmt
+            // Default to `.local` matching Timelord 1.4 (`DRVR 45 @ 0x04b0`) and tardis 1.6
+            // (`NETW 128 @ 0x02aa`, raw `_SetDateTime` without PRAM GMT offset).
+            let tzMode: TimeLordTimeZoneMode = gmt ? .gmt : .local
             let serverName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
             let effectiveName = (serverName?.isEmpty == false)
                 ? serverName!

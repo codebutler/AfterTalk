@@ -286,7 +286,9 @@ struct MacIPControlPlaneTests {
             throw NSError(domain: "MacIPTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for KIP reply \(opcode)"])
         }
 
-        // 1. NBP lookup for `=:IPGATEWAY@*` discovers our gateway on socket 72
+        // 1. NBP lookup for `=:IPGATEWAY@*` MUST return dotted-decimal `<gatewayIP>:IPGATEWAY@*`
+        //    (NOT `"Test MacIP GW"`): MacTCP 2.0.6 (`iplp 128` `findKIP @ 0x09c8` -> `FUN_00000bc4`)
+        //    unconditionally parses `tuple.object` as dotted-decimal IPv4!
         let nbpLookup = NBPBuilder.lookupPacket(
             object: "=",
             type: MacIPConstants.nbpGatewayType,
@@ -310,7 +312,8 @@ struct MacIPControlPlaneTests {
                 break
             }
         }
-        #expect(discoveredGW?.object == "Test MacIP GW")
+        #expect(discoveredGW?.object == config.gatewayIP.description)
+        #expect(IPv4Address(discoveredGW?.object ?? "") == config.gatewayIP)
         #expect(discoveredGW?.type == "IPGATEWAY")
         #expect(discoveredGW?.socket == gwAddr.socket)
 
@@ -343,19 +346,29 @@ struct MacIPControlPlaneTests {
         let nameMiss = try await sendKIP(tid: 102, opcode: .ipName, hostname: "missing.invalid")
         #expect(nameMiss.knownOpcode == .ipError)
 
-        // 4. IPSERVER (op 5) and IPBROADCAST (op 6)
+        // 4. IPSERVER (op 3, MacTCP 2.0.6 `kipGetDNSAddr @ 0x0776`) MUST return DNS without revoking `.10` lease!
+        #expect(KIPOpcode.ipServer.rawValue == 3)
+        #expect(KIPOpcode.ipRelease.rawValue == 5)
         let srvReply = try await sendKIP(tid: 103, opcode: .ipServer)
+        #expect(srvReply.opcode == 3)
         #expect(srvReply.knownOpcode == .ipServer)
+        #expect(srvReply.nameServer == IPv4Address(1, 1, 1, 1))
         #expect(srvReply.gatewayIP == IPv4Address(192, 168, 199, 1))
+        let snapAfterServer = await gateway.snapshot()
+        #expect(snapAfterServer.leases.contains { $0.ipAddress == IPv4Address(192, 168, 199, 10) })
 
+        // IPBROADCAST (op 6)
         let bcastReply = try await sendKIP(tid: 104, opcode: .ipBroadcast)
         #expect(bcastReply.knownOpcode == .ipBroadcast)
         #expect(bcastReply.ipAddress == IPv4Address(192, 168, 199, 255))
 
-        // 5. IPRELEASE (op 3) releases .10
+        // 5. IPRELEASE (op 5) explicitly releases .10
         let relReply = try await sendKIP(tid: 105, opcode: .ipRelease, ip: IPv4Address(192, 168, 199, 10))
+        #expect(relReply.opcode == 5)
         #expect(relReply.knownOpcode == .ipRelease)
         #expect(relReply.ipAddress == IPv4Address(192, 168, 199, 10))
+        let snapAfterRelease = await gateway.snapshot()
+        #expect(!snapAfterRelease.leases.contains { $0.ipAddress == IPv4Address(192, 168, 199, 10) })
 
         // 6. IPSTATIC (op 4) confirms .50 and rejects out-of-subnet IP
         let staticOK = try await sendKIP(tid: 106, opcode: .ipStatic, ip: IPv4Address(192, 168, 199, 50))
@@ -392,6 +405,186 @@ struct MacIPControlPlaneTests {
         #expect(proxyTuple?.object == "8.8.8.8")
         #expect(proxyTuple?.node == gwAddr.node)
         #expect(proxyTuple?.socket == gwAddr.socket)
+    }
+
+    @Test("Authentic MacTCP 2.0.6 boot sequence (findKIP -> 164B IPGP_ASSIGN -> 164B IPGP_SERVER) preserves dynamic lease & Proxy ARP honors Atlk_probe")
+    func testMacTCP206AuthenticBootAndProxyARPScoping() async throws {
+        let bus = LToUDPPacketBus()
+        let gwIO = LToUDPService(isServerNode: true, preferredNode: 205, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+        let clientIO = LToUDPService(isServerNode: false, preferredNode: 66, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+
+        let subnet = IPv4Subnet(cidr: "192.168.100.0/24")!
+        let config = MacIPGatewayConfiguration(
+            gatewayName: "AfterTalk MacIP",
+            subnet: subnet,
+            dnsServer: IPv4Address(9, 9, 9, 9),
+            enableICMPProxy: false
+        )
+        let gateway = MacIPGateway(io: gwIO, interface: "ltoudp://mactcp-re", ownsIO: true, configuration: config)
+        let gwAddr = try await gateway.start()
+        try await clientIO.open(interface: "ltoudp://mactcp-re", promiscuous: true)
+        defer {
+            Task {
+                await gateway.stop()
+                await clientIO.close()
+            }
+        }
+
+        let clientAddr = try #require(await clientIO.acquiredLocalAddress())
+        let clientSocket: UInt8 = 72
+
+        func nbpProbe(object: String, type: String, id: UInt8, wait: Duration) async throws -> NBPTuple? {
+            let pkt = NBPBuilder.lookupPacket(
+                object: object,
+                type: type,
+                zone: "*",
+                id: id,
+                address: AppleTalkAddress(network: clientAddr.network, node: clientAddr.node, socket: clientSocket)
+            )
+            try await clientIO.sendDDP(
+                destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                sourceSocket: clientSocket,
+                protocolType: DDPConstants.protocolNBP,
+                payload: pkt
+            )
+            let deadline = ContinuousClock.now + wait
+            while ContinuousClock.now < deadline {
+                if let dgram = try await clientIO.readDDP(),
+                   dgram.protocolType == DDPConstants.protocolNBP,
+                   dgram.destinationSocket == clientSocket,
+                   let tuple = NBPParser.parseLookupReply(dgram.payload).first {
+                    return tuple
+                }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            return nil
+        }
+
+        func sendRaw164ByteMacTCPATP(tid: UInt16, rawOpcode: UInt32) async throws -> Data {
+            // MacTCP 2.0.6 (`iplp 128` `kipGetIPAddr @ 0x0712` / `kipGetDNSAddr @ 0x0776`)
+            // sends a 164-byte (`0xA4`) ATP ALO TReq with BE UInt32 opcode at offset +0.
+            var body = Data(repeating: 0, count: 164)
+            body[0] = UInt8((rawOpcode >> 24) & 0xFF)
+            body[1] = UInt8((rawOpcode >> 16) & 0xFF)
+            body[2] = UInt8((rawOpcode >> 8) & 0xFF)
+            body[3] = UInt8(rawOpcode & 0xFF)
+            let atpReq = KIPATPHeader.buildRequest(transactionID: tid, xo: false, bitmap: 0x01, data: body)
+            try await clientIO.sendDDP(
+                destination: gwAddr,
+                sourceSocket: clientSocket,
+                protocolType: DDPConstants.protocolATP,
+                payload: atpReq
+            )
+            let deadline = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < deadline {
+                if let dgram = try await clientIO.readDDP(),
+                   dgram.protocolType == DDPConstants.protocolATP,
+                   dgram.destinationSocket == clientSocket,
+                   let atp = KIPATPHeader.parse(dgram.payload),
+                   atp.isResponse,
+                   atp.transactionID == tid {
+                    #expect(atp.controlInfo == 0x90) // TResp | EOM
+                    #expect(atp.versionFromUserBytes == 1) // 0x00010000
+                    return atp.data
+                }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            throw NSError(domain: "MacIPTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for MacTCP ATP reply"])
+        }
+
+        // Step 1: `findKIP @ 0x09c8` -> `=:IPGATEWAY@*` MUST return dotted-decimal gateway IP (`192.168.100.1`).
+        let gwTuple = try #require(await nbpProbe(object: "=", type: "IPGATEWAY", id: 10, wait: .seconds(2)))
+        #expect(gwTuple.object == "192.168.100.1")
+        #expect(gwTuple.socket == 72)
+
+        // Step 2: `kipGetIPAddr @ 0x0712` -> raw opcode 0x00000001 (`IPGP_ASSIGN`).
+        let assignRaw = try await sendRaw164ByteMacTCPATP(tid: 501, rawOpcode: 1)
+        let assignParsed = try #require(KIPControlMessage.parse(assignRaw))
+        #expect(assignParsed.opcode == 1)
+        #expect(assignParsed.ipAddress == IPv4Address(192, 168, 100, 10))
+        #expect(assignParsed.nameServer == IPv4Address(9, 9, 9, 9))
+
+        // Step 3: `kipGetDNSAddr @ 0x0776` -> raw opcode 0x00000003 (`IPGP_SERVER`) sent immediately after ASSIGN.
+        // Verify reply[0..3] == 3, reply[8..11] == primary DNS, and the dynamic lease is STILL active!
+        let dnsRaw = try await sendRaw164ByteMacTCPATP(tid: 502, rawOpcode: 3)
+        let dnsParsed = try #require(KIPControlMessage.parse(dnsRaw))
+        #expect(dnsParsed.opcode == 3)
+        #expect(dnsParsed.nameServer == IPv4Address(9, 9, 9, 9))
+        let leasesAfterDNS = await gateway.snapshot().leases
+        #expect(leasesAfterDNS.count == 1)
+        #expect(leasesAfterDNS.first?.ipAddress == IPv4Address(192, 168, 100, 10))
+
+        // Step 4: Proxy ARP scoping (`Atlk_probe @ 0x0834`):
+        // - Unassigned on-subnet manual IP `192.168.100.77:IPADDRESS@*` MUST NOT get a Proxy ARP reply.
+        let manualProbe = try await nbpProbe(object: "192.168.100.77", type: "IPADDRESS", id: 11, wait: .milliseconds(250))
+        #expect(manualProbe == nil)
+
+        // - Assigned on-subnet client IP `192.168.100.10:IPADDRESS@*` MUST NOT be answered by the gateway.
+        let leasedProbe = try await nbpProbe(object: "192.168.100.10", type: "IPADDRESS", id: 12, wait: .milliseconds(250))
+        #expect(leasedProbe == nil)
+
+        // - Gateway's own IP `192.168.100.1:IPADDRESS@*` MUST be answered.
+        let gwIPProbe = try #require(await nbpProbe(object: "192.168.100.1", type: "IPADDRESS", id: 13, wait: .seconds(2)))
+        #expect(gwIPProbe.object == "192.168.100.1")
+        #expect(gwIPProbe.node == gwAddr.node)
+        #expect(gwIPProbe.socket == 72)
+
+        // - Off-subnet IP `1.1.1.1:IPADDRESS@*` MUST be answered by Proxy ARP.
+        let offSubnetProbe = try #require(await nbpProbe(object: "1.1.1.1", type: "IPADDRESS", id: 14, wait: .seconds(2)))
+        #expect(offSubnetProbe.object == "1.1.1.1")
+        #expect(offSubnetProbe.node == gwAddr.node)
+        #expect(offSubnetProbe.socket == 72)
+
+        // Step 5: Raw opcode 0x00000005 (`IPGP_RELEASE`) revokes the dynamic lease cleanly.
+        let releaseRaw = try await sendRaw164ByteMacTCPATP(tid: 503, rawOpcode: 5)
+        let releaseParsed = try #require(KIPControlMessage.parse(releaseRaw))
+        #expect(releaseParsed.opcode == 5)
+        #expect(releaseParsed.ipAddress == IPv4Address(192, 168, 100, 10))
+        #expect(await gateway.snapshot().leases.isEmpty)
+    }
+
+    @Test("AppleTalkNode mode registers dotted-decimal <gatewayIP>:IPGATEWAY@* exclusively for MacTCP findKIP")
+    func testNodeModeRegistersGatewayIPForIPGATEWAY() async throws {
+        let device = QueuedFrameDevice { _ in }
+        let node = AppleTalkNode(device: device, mac: [0x02, 0xCA, 0xFE, 0x00, 0x00, 0x01])
+        let subnet = IPv4Subnet(cidr: "192.168.222.0/24")!
+        let config = MacIPGatewayConfiguration(
+            gatewayName: "AfterTalk MacIP",
+            subnet: subnet,
+            gatewayIP: IPv4Address(192, 168, 222, 1),
+            enableICMPProxy: false
+        )
+        let gateway = MacIPGateway(node: node, configuration: config)
+        let bound = try await gateway.start()
+        defer {
+            Task {
+                await gateway.stop()
+                node.close()
+            }
+        }
+
+        let gwTuples = try await node.lookup(
+            object: "=",
+            type: MacIPConstants.nbpGatewayType,
+            zone: "*",
+            timeout: .milliseconds(150),
+            interval: .milliseconds(100)
+        )
+        #expect(gwTuples.count == 1)
+        #expect(gwTuples.first?.object == "192.168.222.1")
+        #expect(gwTuples.first?.type == "IPGATEWAY")
+        #expect(gwTuples.first?.socket == bound.socket)
+
+        let addrTuples = try await node.lookup(
+            object: "=",
+            type: MacIPConstants.nbpAddressType,
+            zone: "*",
+            timeout: .milliseconds(150),
+            interval: .milliseconds(100)
+        )
+        #expect(addrTuples.count == 1)
+        #expect(addrTuples.first?.object == "192.168.222.1")
+        #expect(addrTuples.first?.type == "IPADDRESS")
     }
 }
 

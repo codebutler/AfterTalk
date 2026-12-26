@@ -1,66 +1,125 @@
 // MacIPWire.swift
 // MacIPGateway
 //
-// MacIP / KIP control-plane wire definitions (IETF draft-ietf-appleip-MacIP-02,
-// Netatalk macipgw, and classic KIP ATP transactions over DDP socket 72).
+// MacIP / KIP control-plane wire definitions verified against:
+// - IETF draft-ietf-appleip-MacIP-02 (MacIP-1) & Netatalk `macipgw`
+// - Inside AppleTalk, Second Edition (1990), Chapter 9 (ATP, Fig. 9-7 p. 9-14)
+// - Apple MacTCP 2.0.6 (`iplp 128 Atalk LAP`: `Atlk_configure @ 0x07da`,
+//   `kipGetIPAddr @ 0x0712`, `kipGetDNSAddr @ 0x0776`, `ATPsend @ 0x06c0`,
+//   `Atlk_write @ 0x054e`, `Atlk_read_ph @ 0x0350`)
+// - Apple IP Gateway 1.0 (`DRVR 69 .MacIP`: socket 72 listener `0x3a2e..0x3b98`,
+//   `FUN_00001706` IPGP_ASSIGN reply, `FUN_00001982` IPGP_SERVER reply)
+// - Documentation/ReverseEngineering/02-timelord-interpoll-macip.md §4
 
 import Foundation
 import AppleTalkCore
 
 // MARK: - MacIP Constants
 
+/// Wire constants for MacIP / KIP encapsulation and NBP discovery over AppleTalk.
+///
+/// Verified against IETF `draft-ietf-appleip-MacIP-02`, Apple `MacTCP 2.0.6` (`iplp 128`
+/// `Atlk_write @ 0x054e`, `Atlk_register @ 0x0934`), and `Apple IP Gateway 1.0` (`DRVR 69`
+/// `FUN_00001eb8`, `FUN_000023fa @ 0x2456`).
 public enum MacIPConstants {
-    /// DDP protocol type 22 (0x16) for raw IPv4 datagrams over AppleTalk.
+    /// DDP protocol type 22 (`0x16`) for raw IPv4 datagrams over AppleTalk
+    /// (`MacTCP 2.0.6` `iplp 128` `Atlk_write @ 0x054e`, `Apple IP Gateway 1.0` `DRVR 69 @ 0x2456`).
     public static let ddpProtocolIP: UInt8 = DDPConstants.protocolIP
-    /// Conventional static DDP socket 72 (0x48) for MacIP control (ATP) and data (DDP 22).
+    /// Static DDP socket 72 (`0x48`) used for both MacIP ATP control and DDP type 22 data
+    /// (`MacTCP 2.0.6` `iplp 128 @ 0x05f2, 0x0934`; `Apple IP Gateway 1.0` `DRVR 69 @ 0x08fe, 0x2456`).
     public static let defaultSocket: UInt8 = 72
-    /// NBP type advertised by MacIP gateways.
+    /// NBP entity type advertised by MacIP gateways (`<gatewayIP>:IPGATEWAY@<zone>`,
+    /// `Apple IP Gateway 1.0` `DRVR 69` `FUN_00001eb8`, `MacTCP 2.0.6` `findKIP @ 0x09c8`).
     public static let nbpGatewayType = "IPGATEWAY"
-    /// NBP type registered by MacIP hosts and proxied by gateways for NBP ARP.
+    /// NBP entity type registered by MacIP hosts (`<ip>:IPADDRESS@<zone>`) and proxied by gateways
+    /// for off-subnet NBP ARP (`MacTCP 2.0.6` `Atlk_probe @ 0x0834`, `Atlk_register @ 0x08e2`,
+    /// `getAtlkAddr @ 0x0e88`).
     public static let nbpAddressType = "IPADDRESS"
-    /// MacIPGP version placed in ATP user bytes 0..1 (matches Netatalk `mipr_version = 1`).
+    /// MacIPGP version placed in ATP user bytes `0..1` (`0x00010000` in `Apple IP Gateway 1.0`
+    /// `DRVR 69` `FUN_00001706` / `FUN_00001982` and Netatalk `mipr_version = 1`).
     public static let protocolVersion: UInt16 = 1
 }
 
 // MARK: - KIP / MacIPGP Opcodes
 
-/// MacIP / KIP control operations carried as big-endian `Int32` at the start of ATP data.
+/// MacIP / KIP control operations carried as a big-endian `Int32` at offset `+0` of ATP data.
+///
+/// Authentic opcode numbering verified against:
+/// - `MacTCP 2.0.6` (`iplp 128` `Atlk_configure @ 0x07da..0x0820`): sends `1` (`kipGetIPAddr @ 0x0712`)
+///   followed immediately by `3` (`kipGetDNSAddr @ 0x0776`) to obtain primary DNS at reply offset `+8`.
+/// - `Apple IP Gateway 1.0` (`DRVR 69 @ 0x3a98`): dispatches `1` (`IPGP_ASSIGN` -> `FUN_00001820` /
+///   `FUN_00001706`) and `3` (`IPGP_SERVER` -> `FUN_00001982`, returning DNS without releasing any lease).
+/// - IETF `draft-ietf-appleip-MacIP-02` & Netatalk `macipgw`: `1=ASSIGN`, `2=NAME`, `3=SERVER`,
+///   `4=STATIC`, `5=RELEASE`, `6=BROADCAST`, `-1=ERROR`.
 public enum KIPOpcode: Int32, Sendable, Equatable {
+    /// `IPGP_ASSIGN` (`1`): allocate or renew a dynamic IPv4 lease (`MacTCP 2.0.6` `kipGetIPAddr @ 0x0712`;
+    /// `Apple IP Gateway 1.0` `DRVR 69` `FUN_00001820` -> `FUN_00001706`).
     case ipAssign = 1
+    /// `IPGP_NAME` (`2`): legacy KIP hostname-to-IPv4 lookup (`draft-ietf-appleip-MacIP-02`).
     case ipName = 2
-    case ipRelease = 3
+    /// `IPGP_SERVER` (`3`): query gateway/DNS server IPv4 info (`MacTCP 2.0.6` `kipGetDNSAddr @ 0x0776`
+    /// reads primary DNS at reply offset `+8`; `Apple IP Gateway 1.0` `DRVR 69 @ 0x3a98` -> `FUN_00001982`).
+    /// Must NEVER release an active client lease.
+    case ipServer = 3
+    /// `IPGP_STATIC` (`4`): confirm/register a statically configured client IPv4 address.
     case ipStatic = 4
-    case ipServer = 5
+    /// `IPGP_RELEASE` (`5`): explicitly release an active client IPv4 lease
+    /// (`draft-ietf-appleip-MacIP-02` & Netatalk `macipgw`).
+    case ipRelease = 5
+    /// `IPGP_BROADCAST` (`6`): query subnet broadcast IPv4 address (`draft-ietf-appleip-MacIP-02`).
     case ipBroadcast = 6
+    /// `IPGP_ERROR` (`-1` / `0xFFFFFFFF`): gateway error reply (`Apple IP Gateway 1.0` `FUN_00001706`).
     case ipError = -1
 }
 
 // MARK: - Lightweight ATP Header (Inside AppleTalk Ch. 9)
 
-/// Minimal, exact 8-byte ATP header parser/builder for MacIP control transactions.
+/// Minimal, exact 8-byte ATP header parser/builder for MacIP control transactions per
+/// *Inside AppleTalk, Second Edition* (1990), Chapter 9 (Fig. 9-7, pp. 9-14–9-15),
+/// `MacTCP 2.0.6` (`iplp 128` `ATPsend @ 0x06c0`), and `Apple IP Gateway 1.0` (`DRVR 69 @ 0x3a2e`).
 public struct KIPATPHeader: Sendable, Equatable {
+    /// Fixed 8-byte ATP header size (Ch. 9 Fig. 9-7 p. 9-14).
     public static let headerSize = 8
+    /// Control Information bits `7..6` mask isolating ATP function code (`0xC0`, Ch. 9 p. 9-15).
     public static let funcMask: UInt8 = 0xC0
+    /// ATP `TReq` function code (`0x40`, Ch. 9 p. 9-15; `MacTCP 2.0.6` `ATPsend @ 0x06c0`).
     public static let funcTReq: UInt8 = 0x40
+    /// ATP `TResp` function code (`0x80`, Ch. 9 p. 9-15; `Apple IP Gateway 1.0` sends `0x90 = TResp | EOM`).
     public static let funcTResp: UInt8 = 0x80
+    /// ATP `TRel` function code (`0xC0`, Ch. 9 p. 9-15).
     public static let funcTRel: UInt8 = 0xC0
+    /// Control Information bit 5 (`0x20`): Exactly-Once (`XO`, Ch. 9 pp. 9-6, 9-15).
     public static let flagXO: UInt8 = 0x20
+    /// Control Information bit 4 (`0x10`): End-of-Message (`EOM`, Ch. 9 pp. 9-10, 9-15).
     public static let flagEOM: UInt8 = 0x10
+    /// Control Information bit 3 (`0x08`): Send Transaction Status (`STS`, Ch. 9 p. 9-15).
     public static let flagSTS: UInt8 = 0x08
 
+    /// Raw ATP Control Information byte (byte 0, Ch. 9 Fig. 9-7).
     public let controlInfo: UInt8
+    /// Bitmap in `TReq` (`0x01` in `MacTCP 2.0.6` `ATPsend`) or sequence number `0..7` in `TResp` (byte 1).
     public let bitmapOrSeq: UInt8
+    /// 16-bit big-endian Transaction ID (bytes `2..3`, Ch. 9 p. 9-15).
     public let transactionID: UInt16
+    /// Four ATP user bytes (bytes `4..7`); MacIP replies carry `0x00010000` (version 1, `FUN_00001706`).
     public let userBytes: (UInt8, UInt8, UInt8, UInt8)
+    /// ATP data payload immediately following the 8-byte header (bytes `8..N`, up to 578 bytes).
     public let data: Data
 
+    /// Masked ATP function code (`funcTReq`, `funcTResp`, or `funcTRel`).
     public var function: UInt8 { controlInfo & Self.funcMask }
+    /// True if this packet is an ATP `TReq` (`0x40`).
     public var isRequest: Bool { function == Self.funcTReq }
+    /// True if this packet is an ATP `TResp` (`0x80`).
     public var isResponse: Bool { function == Self.funcTResp }
+    /// True if this packet is an ATP `TRel` (`0xC0`).
     public var isRelease: Bool { function == Self.funcTRel }
+    /// True if Exactly-Once (`XO`) is set in Control Information.
     public var isXO: Bool { (controlInfo & Self.flagXO) != 0 }
+    /// True if End-of-Message (`EOM`) is set in Control Information.
     public var isEOM: Bool { (controlInfo & Self.flagEOM) != 0 }
 
+    /// Big-endian MacIPGP protocol version from ATP user bytes `0..1` (`0x0001` for version 1).
     public var versionFromUserBytes: UInt16 {
         (UInt16(userBytes.0) << 8) | UInt16(userBytes.1)
     }
@@ -76,12 +135,17 @@ public struct KIPATPHeader: Sendable, Equatable {
             && lhs.data == rhs.data
     }
 
+    /// Parse an 8-byte ATP header and trailing MacIP control body from a DDP protocol type 3 payload.
+    /// Returns `nil` if `payload.count < 8` (*Inside AppleTalk*, Ch. 9 Fig. 9-7).
     public static func parse(_ payload: Data) -> KIPATPHeader? {
         guard payload.count >= headerSize else { return nil }
         let base = payload.startIndex
+        // Byte 0: Control Information; Byte 1: Bitmap (TReq) or SeqNo (TResp).
         let ctrl = payload[base]
         let bitmapOrSeq = payload[base + 1]
+        // Bytes 2..3: 16-bit big-endian Transaction ID.
         let tid = (UInt16(payload[base + 2]) << 8) | UInt16(payload[base + 3])
+        // Bytes 4..7: 4 ATP user bytes (0x00010000 for MacIPGP v1).
         let u0 = payload[base + 4]
         let u1 = payload[base + 5]
         let u2 = payload[base + 6]
@@ -96,7 +160,8 @@ public struct KIPATPHeader: Sendable, Equatable {
         )
     }
 
-    /// Build an ATP TReq packet (EOM is never set on TReq per Inside AppleTalk Ch. 9).
+    /// Build an ATP `TReq` packet (`EOM` is never set on `TReq` per *Inside AppleTalk*, Ch. 9 p. 9-15;
+    /// `MacTCP 2.0.6` `ATPsend @ 0x06c0` uses ALO `0x40`, bitmap `0x01`).
     public static func buildRequest(
         transactionID: UInt16,
         xo: Bool = false,
@@ -117,7 +182,8 @@ public struct KIPATPHeader: Sendable, Equatable {
         return out
     }
 
-    /// Build a single-packet ATP TResp (`TResp | EOM = 0x90`, seq = 0).
+    /// Build a single-packet ATP `TResp` (`TResp | EOM = 0x90`, seq = `0`, `userBytes = 0x00010000`)
+    /// matching `Apple IP Gateway 1.0` (`DRVR 69` `FUN_00001706` & `FUN_00001982`).
     public static func buildResponse(
         transactionID: UInt16,
         sequenceNumber: UInt8 = 0,
@@ -138,7 +204,8 @@ public struct KIPATPHeader: Sendable, Equatable {
         return out
     }
 
-    /// Build an ATP TRel packet to release an XO transaction.
+    /// Build an ATP `TRel` (`0xC0`) packet to release a responder's cached XO transaction
+    /// (*Inside AppleTalk*, Ch. 9 pp. 9-6, 9-15).
     public static func buildRelease(transactionID: UInt16) -> Data {
         Data([
             funcTRel,
@@ -154,34 +221,48 @@ public struct KIPATPHeader: Sendable, Equatable {
 
 /// Wire payload inside an ATP MacIP control packet (immediately after the 8-byte ATP header).
 ///
-/// Exact byte layout (matches IETF MacIP-1 Fig. 7 and Netatalk `struct macip_req`):
+/// Exact byte layout verified against IETF `draft-ietf-appleip-MacIP-02` Fig. 7, Netatalk `macipgw`
+/// (`struct macip_req`), `MacTCP 2.0.6` (`iplp 128` `kipGetIPAddr @ 0x0712` & `kipGetDNSAddr @ 0x0776`),
+/// and `Apple IP Gateway 1.0` (`DRVR 69` `FUN_00001706` & `FUN_00001982`):
 /// ```
 /// Offset  Size  Field
-/// 0       4     opcode (Int32 BE: 1=IPASSIGN, 2=IPNAME, 3=IPRELEASE, 4=IPSTATIC, 5=IPSERVER, 6=IPBROADCAST, -1=ERROR)
+/// 0       4     opcode (Int32 BE: 1=IPASSIGN, 2=IPNAME, 3=IPSERVER, 4=IPSTATIC, 5=IPRELEASE, 6=IPBROADCAST, -1=ERROR)
 /// 4       4     ipAddress (UInt32 BE: assigned / requested / resolved / gateway IP)
-/// 8       4     nameServer (UInt32 BE: primary DNS server IP)
+/// 8       4     nameServer (UInt32 BE: primary DNS server IP; read by MacTCP 2.0.6 kipGetDNSAddr @ 0x0776)
 /// 12      4     broadcast (UInt32 BE: subnet broadcast IP)
 /// 16      4     gatewayIP (UInt32 BE: gateway / file server IP)
-/// 20      4     subnetMask (UInt32 BE: subnet mask, Netatalk `mipr_subnet`)
+/// 20      4     subnetMask (UInt32 BE: subnet mask, Netatalk `mipr_subnet` / Apple IP Gateway `globals + 0x60`)
 /// 24      4     secondaryNameServer (UInt32 BE: secondary DNS IP or 0)
 /// 28      4     leaseDurationSeconds (UInt32 BE: lease TTL in seconds or 0)
 /// 32      4     reserved (UInt32 BE: 0)
 /// 36      var   text (NUL-terminated ASCII/UTF-8 error message or hostname; >= 1 NUL byte)
 /// ```
 public struct KIPControlMessage: Sendable, Equatable {
+    /// Fixed binary header size before the NUL-terminated text field (`36` bytes).
     public static let fixedHeaderSize = 36
 
+    /// Big-endian `Int32` KIP / MacIPGP opcode at offset `+0` (see ``KIPOpcode``).
     public var opcode: Int32
+    /// IPv4 address at offset `+4` (assigned client IP in `IPGP_ASSIGN`, resolved IP in `IPGP_NAME`, etc.).
     public var ipAddress: IPv4Address
+    /// Primary DNS server IPv4 address at offset `+8` (read by `MacTCP 2.0.6` `kipGetDNSAddr @ 0x0776`).
     public var nameServer: IPv4Address
+    /// Subnet broadcast IPv4 address at offset `+12` (`Apple IP Gateway 1.0` `globals + 0x64`).
     public var broadcast: IPv4Address
+    /// Gateway / file server IPv4 address at offset `+16`.
     public var gatewayIP: IPv4Address
+    /// Subnet mask at offset `+20` (`Apple IP Gateway 1.0` `globals + 0x60`; Netatalk `mipr_subnet`).
     public var subnetMask: IPv4Address
+    /// Optional secondary DNS server IPv4 address at offset `+24` (`0.0.0.0` if unset).
     public var secondaryNameServer: IPv4Address
+    /// Dynamic lease duration in seconds at offset `+28` (`0` if unspecified).
     public var leaseDurationSeconds: UInt32
+    /// Reserved 32-bit field at offset `+32` (always `0`).
     public var reserved: UInt32
+    /// Optional NUL-terminated ASCII/UTF-8 error message or hostname starting at offset `+36`.
     public var text: String
 
+    /// Create a KIP / MacIPGP control message payload.
     public init(
         opcode: Int32,
         ipAddress: IPv4Address = .zero,
@@ -206,13 +287,17 @@ public struct KIPControlMessage: Sendable, Equatable {
         self.text = text
     }
 
+    /// Typed ``KIPOpcode`` for ``opcode``, or `nil` if unrecognized.
     public var knownOpcode: KIPOpcode? {
         KIPOpcode(rawValue: opcode)
     }
 
-    /// Parse an incoming KIP / MacIPGP request from the ATP data payload.
-    /// Tolerates compact 4-byte requests (`IPASSIGN`), 8-byte requests (`IPSTATIC`/`IPRELEASE`),
-    /// classic KIP `IPNAME` (hostname at offset 4 or offset 36), and full 36+ byte structs.
+    /// Parse an incoming KIP / MacIPGP request or response from the ATP data payload.
+    ///
+    /// Tolerates compact 4-byte requests (`IPGP_ASSIGN`, `IPGP_SERVER`), 8-byte requests
+    /// (`IPGP_STATIC`, `IPGP_RELEASE`), classic KIP `IPGP_NAME` (hostname at offset `+4` or `+36`),
+    /// 40-byte `Apple IP Gateway 1.0` replies (`FUN_00001706`/`FUN_00001982`), and 164-byte (`0xA4`)
+    /// `MacTCP 2.0.6` (`kipGetIPAddr @ 0x0712` / `kipGetDNSAddr @ 0x0776`) requests.
     public static func parse(_ data: Data) -> KIPControlMessage? {
         guard data.count >= 4 else { return nil }
         let base = data.startIndex

@@ -57,6 +57,7 @@ final class AppState {
     @State var showNetBootActivity: Bool = false
     @State var showARAPActivity: Bool = false
     @State var showMCPActivity: Bool = false
+    @State var showNetworkAssistant: Bool = false
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
     @State var showServerAddressModal: Bool = false
@@ -102,6 +103,7 @@ final class AppState {
     let ppcService = PPCService()
     let p2pService = P2PService()
     let mcpService = MCPBridgeService()
+    let anaService = ANAService()
     let nbpBrowser = NBPBrowseService()
     let bonjourBrowser = BonjourAFPBrowser()
     let slpBrowser = SLPAFPBrowser()

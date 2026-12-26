@@ -27,6 +27,21 @@ public struct PAPServerConfiguration: Sendable, Equatable {
     public var maxConcurrentJobs: Int
     public var idleStatus: String
     public var busyStatus: String
+    /// Raw PAP status payload bytes sent while idle (`Status` and `OpenConnReply`).
+    ///
+    /// For `.imageWriterII` / `.imageWriterLQ`, defaults to ``ImageWriterStatusBitmask/idleColor``
+    /// (`[0x80, 0x00]`, per `AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_0000137a` `_BitTst`).
+    /// For `.deskWriter`, defaults to `"status:idle\r"` (`DW 3.1` `PDEF 100` `FUN_00000b3c`).
+    public var idleStatusBytes: Data
+    /// Raw PAP status payload bytes sent while busy (`Status` and `OpenConnReply`).
+    public var busyStatusBytes: Data
+    /// CR-terminated ASCII response sent when an `.imageWriterLQ` client issues the
+    /// interactive `ESC ?` (`0x1B 0x3F`) device identification query
+    /// (`LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_00001820` / `0x1dac` / `0x1ce6`).
+    ///
+    /// Must start with `"LQ"` and end with `"\r"` or the driver aborts with Alert `-8136`.
+    /// Default `"LQC\r"` advertises a color-ribbon-capable ImageWriter LQ.
+    public var imageWriterLQDeviceIDResponse: String
     public var slsSocket: UInt8
     public var timing: PAPTiming
     public var printerProfile: PostScriptPrinterProfile
@@ -41,6 +56,9 @@ public struct PAPServerConfiguration: Sendable, Equatable {
         maxConcurrentJobs: Int = 1,
         idleStatus: String? = nil,
         busyStatus: String? = nil,
+        idleStatusBytes: Data? = nil,
+        busyStatusBytes: Data? = nil,
+        imageWriterLQDeviceIDResponse: String = "LQC\r",
         slsSocket: UInt8? = nil,
         timing: PAPTiming = .standard,
         printerProfile: PostScriptPrinterProfile = .laserWriter16_600PS
@@ -54,6 +72,21 @@ public struct PAPServerConfiguration: Sendable, Equatable {
         self.maxConcurrentJobs = max(1, maxConcurrentJobs)
         self.idleStatus = idleStatus ?? printerType.defaultIdleStatus
         self.busyStatus = busyStatus ?? printerType.defaultBusyStatus
+        if let explicitIdleBytes = idleStatusBytes {
+            self.idleStatusBytes = explicitIdleBytes
+        } else if let explicitIdleText = idleStatus {
+            self.idleStatusBytes = Data(AppleTalkNameCodec.encode(explicitIdleText, maxBytes: PAPConstants.maxStatusStringLength))
+        } else {
+            self.idleStatusBytes = printerType.defaultIdleStatusBytes
+        }
+        if let explicitBusyBytes = busyStatusBytes {
+            self.busyStatusBytes = explicitBusyBytes
+        } else if let explicitBusyText = busyStatus {
+            self.busyStatusBytes = Data(AppleTalkNameCodec.encode(explicitBusyText, maxBytes: PAPConstants.maxStatusStringLength))
+        } else {
+            self.busyStatusBytes = printerType.defaultBusyStatusBytes
+        }
+        self.imageWriterLQDeviceIDResponse = imageWriterLQDeviceIDResponse
         self.slsSocket = slsSocket ?? printerType.defaultSLSSocket
         self.timing = timing
         self.printerProfile = printerProfile
@@ -453,6 +486,7 @@ public actor PAPServer {
     private var activeJobTasks: [UUID: Task<Void, Never>] = [:]
 
     private var customStatus: String?
+    private var customStatusBytes: Data?
     private var isRunning = false
     private var readerTask: Task<Void, Never>?
 
@@ -518,9 +552,35 @@ public actor PAPServer {
         return activeConnections.isEmpty ? configuration.idleStatus : configuration.busyStatus
     }
 
-    /// Update the server's status string (equivalent to PAP `HeresStatus`).
+    /// Current raw PAP status bytes emitted on the wire in `Status` and `OpenConnReply`.
+    ///
+    /// For `.imageWriterII` and `.imageWriterLQ`, returns the authentic 2-byte binary bitmask
+    /// (`[0x80, 0x00]` idle color / `[0x80, 0x80]` busy color per `PDEF 5` `FUN_0000137a`).
+    /// For `.deskWriter`, returns `"status:idle\r"` / `"status:busy\r"` (`PDEF 100` `FUN_00000b3c`).
+    public var currentStatusBytes: Data {
+        if let customStatusBytes, !customStatusBytes.isEmpty {
+            return customStatusBytes
+        }
+        if let customStatus, !customStatus.isEmpty {
+            return Data(AppleTalkNameCodec.encode(customStatus, maxBytes: PAPConstants.maxStatusStringLength))
+        }
+        return activeConnections.isEmpty ? configuration.idleStatusBytes : configuration.busyStatusBytes
+    }
+
+    /// Update the server's text status string (equivalent to PAP `HeresStatus`).
     public func setStatus(_ status: String?) {
         self.customStatus = status
+        if status != nil {
+            self.customStatusBytes = nil
+        }
+    }
+
+    /// Update the server's raw binary status payload (for ImageWriter II/LQ bitmasks).
+    public func setStatusBytes(_ statusBytes: Data?) {
+        self.customStatusBytes = statusBytes
+        if statusBytes != nil {
+            self.customStatus = nil
+        }
     }
 
     /// Start listening on SLS, register NBP `"<printerName>:LaserWriter@<zone>"`,
@@ -700,7 +760,7 @@ public actor PAPServer {
         switch function {
         case .sendStatus:
             guard header.userByte0 == 0 else { return }
-            let reply = PAPWire.buildStatus(transactionID: header.transactionID, status: currentStatus)
+            let reply = PAPWire.buildStatus(transactionID: header.transactionID, statusBytes: currentStatusBytes)
             await sendSLSPacket(reply, to: requester, replyingTo: datagram.linkSource)
 
         case .openConn:
@@ -897,7 +957,7 @@ public actor PAPServer {
             serverSocket: serverSocket,
             flowQuantum: configuration.flowQuantum,
             result: result,
-            status: currentStatus
+            statusBytes: currentStatusBytes
         )
         await sendSLSPacket(reply, to: candidate.requester, replyingTo: candidate.linkSource)
     }
@@ -939,16 +999,36 @@ public actor PAPServer {
         var accumulated = Data()
         var receivedEOF = false
         var answeredInteractiveQuery = false
-        // Per Inside AppleTalk Ch. 14 p. 14-12, PostScript DSC 2.0 queries apply only to LaserWriter.
+        var sentReplyEOF = false
+        // Per Inside AppleTalk Ch. 14 p. 14-12, PostScript DSC 2.0/3.0 queries apply only to LaserWriter.
         let handleDSCQueries = configuration.printerType.supportsPostScriptDSCQueries
+        // Per `LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` (`FUN_00001820`, `0x1dac`, `0x1ce6`),
+        // the LQ driver posts an async PAPRead and sends `ESC ?` (0x1B 0x3F) at job start & end,
+        // expecting `"LQ[C][E/Fn][P]\r"` or aborting with Alert -8136 (0xE038).
+        let handleLQDeviceQuery = configuration.printerType.supportsImageWriterLQDeviceQuery
 
         do {
             while !Task.isCancelled && !receivedEOF {
                 let result = try await connection.read()
+                receivedEOF = result.eof
+
+                // Handle ImageWriter LQ interactive `ESC ?` (0x1B 0x3F) bidirectional device query.
+                // Both job-start (`FUN_00001dac`) and job-end (`FUN_00001ce6`) flush pending output
+                // first and transmit `ESC ?` as a standalone 2-byte PAPWrite, so matching an exact
+                // 2-byte `[0x1B, 0x3F]` chunk avoids false positives inside 24-pin raster payloads.
+                if handleLQDeviceQuery, result.data == Self.imageWriterLQQueryBytes {
+                    let reply = Data(configuration.imageWriterLQDeviceIDResponse.utf8)
+                    try await connection.writeAll(reply, eof: receivedEOF)
+                    answeredInteractiveQuery = true
+                    if receivedEOF {
+                        sentReplyEOF = true
+                    }
+                    continue
+                }
+
                 if !result.data.isEmpty {
                     accumulated.append(result.data)
                 }
-                receivedEOF = result.eof
 
                 // Handle interactive pre-job query (e.g. rUaSpooler) sent without PAP EOF
                 if handleDSCQueries,
@@ -972,7 +1052,9 @@ public actor PAPServer {
                 await connection.waitForPeerClose(timeout: .milliseconds(500))
             } else if !accumulated.isEmpty {
                 // Standard print job: signal EOF back to workstation so it closes cleanly
-                try? await connection.write(Data(), eof: true)
+                if !sentReplyEOF {
+                    try? await connection.write(Data(), eof: true)
+                }
                 await connection.waitForPeerClose(timeout: .milliseconds(500))
 
                 let metadata = handleDSCQueries ? PostScriptMetadata.parse(accumulated) : PostScriptMetadata()
@@ -990,12 +1072,20 @@ public actor PAPServer {
                 }
             } else if answeredInteractiveQuery || receivedEOF {
                 // Clean empty EOF after interactive query or empty job
-                try? await connection.write(Data(), eof: true)
+                if !sentReplyEOF {
+                    try? await connection.write(Data(), eof: true)
+                }
                 await connection.waitForPeerClose(timeout: .milliseconds(300))
             }
         } catch PAPError.connectionClosed {
-            // Peer closed after completing transfer (or aborted)
-            if !accumulated.isEmpty && (!handleDSCQueries || !queryResponder.isQueryDocument(accumulated)) && receivedEOF {
+            // Peer closed after completing transfer (or aborted).
+            // Note: Classic Mac `LQ AppleTalk ImageWriter` v7.0.1 (`PDEF 5` `FUN_00001984`) and
+            // `AppleTalk ImageWriter` v7.0.1 send all print chunks with PAP `EOF = 0`, verify the
+            // end-of-job `ESC ?` response, and then issue `CloseConn` without ever setting PAP EOF.
+            let allowCloseWithoutEOF = !handleDSCQueries
+            if !accumulated.isEmpty
+                && (!handleDSCQueries || !queryResponder.isQueryDocument(accumulated))
+                && (receivedEOF || allowCloseWithoutEOF) {
                 let metadata = handleDSCQueries ? PostScriptMetadata.parse(accumulated) : PostScriptMetadata()
                 let job = PAPReceivedJob(
                     id: jobID,
@@ -1017,6 +1107,10 @@ public actor PAPServer {
         await connection.close()
         finishJob(jobID: jobID)
     }
+
+    /// Two-byte ImageWriter LQ device identification query (`ESC ?`, `0x1B 0x3F`;
+    /// `LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_00001820` -> `FUN_00001cca`).
+    private static let imageWriterLQQueryBytes = Data([0x1B, 0x3F])
 
     private func finishJob(jobID: UUID) {
         activeConnections.removeValue(forKey: jobID)
