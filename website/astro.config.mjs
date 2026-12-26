@@ -4,7 +4,7 @@ import starlight from '@astrojs/starlight';
 export default defineConfig({
   site: 'https://codebutler.github.io',
   base: '/AfterTalk/',
-  trailingSlash: 'always',
+  trailingSlash: 'ignore',
   integrations: [
     starlight({
       title: 'AfterTalk',
