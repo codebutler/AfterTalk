@@ -1,0 +1,93 @@
+---
+title: Connecting Your Network
+description: Connect physical vintage Macs and emulators to AfterTalk via EtherTalk, TashTalk USB LocalTalk, LToUDP, TCP/IP, AURP, or rootless QEMU.
+---
+
+import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
+import SideBySide from '../../../components/SideBySide.astro';
+
+Vintage Macs speak several different physical and virtual network transports. AfterTalk speaks **all of them** natively, and can bridge them together into a single multi-zone AppleTalk internet.
+
+## Choosing the Right Transport
+
+| Scenario | Recommended Transport | Privileges | Classic Mac Side |
+| --- | --- | --- | --- |
+| **Mac with Ethernet** (Quadra, Power Mac, iMac, BlueSCSI Wi-Fi, modern LAN) | **EtherTalk** (`en0` / `eth0`) + **TCP/IP (DSI)** | `access_bpf` / `setcap` (TCP needs none) | AppleTalk Control Panel → **Ethernet** |
+| **Ethernet-less Compact Mac** (Plus, SE, SE/30, Classic, Color Classic, LC, PowerBook) | **TashTalk USB LocalTalk** (PhoneNET) | Serial port access | AppleTalk Control Panel → **Printer Port** |
+| **Emulators (Mini vMac, Snow, TashRouter)** | **LToUDP** (`239.192.76.84:1954`) | **Zero privileges** | AppleTalk → LocalTalk / Printer Port |
+| **QEMU (`q800` / `mac99`) on macOS or Linux** | **`socket_vmnet`** (macOS) or **Rootless L2 Hub** (`udp://127.0.0.1:<port>`) | **Zero `sudo`** | AppleTalk → **Ethernet** |
+| **Connecting across the Internet** | **Serverless P2P** or **AURP (GlobalTalk)** | **Zero privileges** | Standard Chooser — remote zones appear automatically! |
+| **Serial / Modem-only Mac or PowerBook** | **ARAP Dial-In** (USB serial, Hayes modem, or WiModem232) | Serial port / TCP | **Remote Access** Control Panel |
+
+---
+
+## Side-by-Side Setup
+
+### 1. On Your Modern Host (AfterTalk)
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    1. Open **Settings → Network** and select your active interface (Ethernet, Wi-Fi, `vmenet0`, **LocalTalk over UDP**, or a connected **TashTalk USB** serial adapter).
+    2. Open **Network → Network Inspector…** (or click the **Utilities** icon in the floating Toolbar) to verify AppleTalk zones, NBP entities, live AEP Echo latency, and live packets.
+  </TabItem>
+  <TabItem label="CLI (aft)">
+    ```bash
+    # List AppleTalk zones on your Ethernet interface
+    aft talk zones --interface en0
+
+    # Discover all AppleTalk entities (File Servers, Printers, Workstations, PPCToolBox, etc.)
+    aft talk discover --interface en0 --all
+
+    # Zero-privilege LToUDP discovery (Mini vMac / Snow / TashRouter)
+    aft talk discover --ltoudp --all
+
+    # Native TashTalk USB LocalTalk (1 Mbps UART + RTS/CTS — no tashtalkd needed!)
+    aft talk discover --serial-device /dev/cu.usbserial-FT1234 --all
+
+    # Ping a Classic Mac via AppleTalk Echo Protocol (AEP)
+    aft talk ping --interface en0 "Quadra 800"
+
+    # Inspect live AppleTalk frames with full protocol dissection
+    aft talk sniff --interface en0 --filter nbp,asp,zip --hex
+    ```
+  </TabItem>
+</Tabs>
+
+### 2. On Your Classic Mac (System 7.5 – Mac OS 9.2.2)
+
+<Steps>
+  1. Open **Apple Menu → Control Panels → AppleTalk** (or **Network** on System 7.5 without Open Transport).
+  2. Set **Connect via:** to **Ethernet** (for Ethernet cards, QEMU, or BlueSCSI Ethernet/Wi-Fi) or **Printer Port** (for LocalTalk/PhoneNET via TashTalk or Mini vMac LToUDP).
+  3. Open **Apple Menu → Chooser** and confirm **AppleTalk** in the bottom-right corner is set to **Active**.
+  4. *(Optional, for AFP-over-TCP, Retro Web Proxy, LPR, and `eppc://`)* Open **Control Panels → TCP/IP**, set **Connect via: Ethernet**, and choose **Using DHCP Server** (or **MacIP** if your Mac has no native IPv4 router — see [Modern Web & MacIP](/AfterTalk/guides/modern-web/)).
+</Steps>
+
+<SideBySide
+  left={{
+    src: '/media/gui-packet-monitor.png',
+    alt: 'AfterTalkGUI AppleTalk Tools Network Inspector Packet Monitor',
+    label: 'AfterTalk · Network Inspector',
+    caption: 'Live protocol dissector for AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, and AEP with hex/ASCII inspection.',
+  }}
+  right={{
+    src: '/media/classic-macos922-interpoll.png',
+    alt: 'Apple InterPoll running on Mac OS 9.2.2 discovering AfterTalk',
+    label: 'Classic Mac OS 9.2.2 · InterPoll',
+    caption: 'Apple’s classic InterPoll utility on Mac OS 9.2.2 discovering AfterTalk services and running AEP echo checks.',
+  }}
+/>
+
+## Rootless QEMU Labs (`socket_vmnet` & UDP L2 Hubs)
+
+You do **not** need `sudo` to connect QEMU Classic Mac VMs (`qemu-system-m68k -M q800` or `qemu-system-ppc -M mac99`) to AfterTalk:
+
+- **macOS `socket_vmnet` (Recommended)**: Grants full macOS `vmnet` L2 Ethernet + IPv4 DHCP + BPF EtherTalk without running QEMU as root. Point `aft` at the `vmenet*` bridge member interface (when your user is in the `access_bpf` group).
+- **Rootless L2 Hub (`udp://127.0.0.1:<port>`)**: Works identically on macOS and Linux with zero `sudo`, zero `/dev/bpf`, and zero `vmnet` using QEMU `-netdev dgram` + AfterTalk's `udp://` raw Ethernet transport:
+  ```bash
+  aft talk discover --interface udp://127.0.0.1:15000 --all
+  aft afp serve --transport ethertalk --interface udp://127.0.0.1:15000 --volume ~/Public:Public
+  ```
+
+<Aside type="caution" title="Wi-Fi & EtherTalk Note">
+  Standard Wi-Fi access points often filter non-IP multicast frames (`09:00:07:FF:FF:FF` AppleTalk Phase 2 multicast). For best results with real vintage Macs, connect over **wired Ethernet**, a **Raspberry Pi Ethernet bridge**, **TashTalk USB LocalTalk**, or **TCP/IP (DSI port 548)** / **AURP**.
+</Aside>

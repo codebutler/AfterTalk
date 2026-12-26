@@ -20,3 +20,8 @@ logs/
 *.profraw
 finder-smb-attempt.log
 .build-wasm/
+website/node_modules/
+website/dist/
+website/.astro/
+website/public/media/
+website/src/assets/logo.png

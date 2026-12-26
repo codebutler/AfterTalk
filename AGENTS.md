@@ -120,11 +120,20 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 3. **Upload & embed directly in GitHub**: **MUST** upload and embed the actual images/videos directly in the GitHub PR description using `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit <num> --attach '<path>#<alt text>'`) — do NOT leave text-only notes, unattached filenames, or local `/tmp/...` paths.
 4. **Purely non-UI, non-bug-fix PRs** (e.g., docs-only, CI config, internal refactors): must explicitly note `Screenshots / Media: N/A (no UI changes or visual bug fix)` in the PR description.
 
-### README & Documentation - ALWAYS Keep `README.md` Up to Date
-**IMPORTANT**: Every PR that adds or modifies user-facing features, CLI commands/flags, transports, protocols, GUI screens/dialogs, platforms, or library targets:
-1. **MUST** update `README.md` in the same PR (Overview / Key Capabilities, CLI examples, Supported Features, and Project Structure).
-2. **MUST** verify every CLI command and flag documented in `README.md` matches the actual `ArgumentParser` definitions in `Apps/AfterTalkCLI/`.
-3. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible surface change) do not need `README.md` edits.
+### Documentation, Website & Screenshots — Keep In Sync
+**IMPORTANT**: AfterTalk maintains a clean separation between its human-facing front door (`README.md`), its comprehensive Astro Starlight documentation & showcase site (`website/`), and its dense technical/AI reference (`Documentation/REFERENCE.md` + auto-generated `llms.txt` / `llms-full.txt`). Every PR that adds or modifies user-facing features, CLI commands/flags, MCP tools, transports, protocols, services, GUI screens/dialogs, platforms, or library targets:
+1. **Update the documentation site (`website/src/content/docs/`)** in the same PR:
+   - Update the relevant guide(s) covering **both sides** where applicable: modern **AfterTalk** (GUI Settings/Activity Monitor, CLI, MCP) **AND** **Classic Mac OS** setup steps (Chooser, Control Panels, Extensions, Classic apps).
+   - Update `website/src/content/docs/reference/cli.mdx` / `mcp.mdx` / `architecture.mdx` when CLI commands/flags, MCP tools, or library targets change.
+   - **Verify every documented CLI command and flag** matches the actual `ArgumentParser` definitions in `Apps/AfterTalkCLI/`.
+2. **Keep `README.md` concise and human-readable (~150–250 lines max)**:
+   - **NEVER** dump walls of CLI flags, protocol tables, or low-level specs back into `README.md`.
+   - Put exhaustive CLI/protocol/packaging/architecture reference details in `Documentation/REFERENCE.md` and `website/src/content/docs/reference/`, and only update `README.md` when top-level capabilities, installation steps, or showcase links change.
+3. **Keep screenshots up to date (AfterTalk + Classic Mac)**:
+   - When visual UI or Classic Mac workflows change, update the canonical screenshot in `docs/screenshots/` or `docs/test-matrix/artifacts/` and wire it into `website/scripts/prepare-assets.mjs` (never commit duplicate PNG binaries into `website/public/media/`, which is gitignored and generated at build time).
+4. **Verify the docs site & LLM endpoints build cleanly**:
+   - Whenever `website/` or referenced screenshots change, run `cd website && npm run build` and confirm zero broken assets/links and valid `website/dist/llms.txt`, `website/dist/llms-full.txt`, and `website/dist/test-matrix/index.html`.
+5. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible behavior change) do not need docs/README edits.
 
 ### Classic Mac OS 8/9 Platinum Visual Design Rules (HIG)
 **IMPORTANT**: `AfterTalkGUI` must strictly follow period-authentic **Mac OS 8/9 Appearance Manager / Platinum HIG** — never modern web or Electron styling.

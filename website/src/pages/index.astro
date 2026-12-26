@@ -1,0 +1,1228 @@
+---
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const url = (path: string) => `${base}${path.startsWith('/') ? path : `/${path}`}`;
+
+const features = [
+  {
+    icon: url('/media/ico-appleshare.png'),
+    title: 'File Sharing & Native Mounts',
+    desc: 'Browse Classic Macs in a Platinum Finder, share folders over AppleTalk & TCP/IP, mount volumes natively in macOS Finder (FSKit) or Linux (FUSE 3), and decode .sit, .bin, .hqx, and HFS images.',
+    href: url('/guides/file-sharing/'),
+    linkText: 'File Sharing guide',
+  },
+  {
+    icon: url('/media/ico-laserwriter.png'),
+    title: 'Five Vintage Printers & LPR',
+    desc: 'Host simultaneous virtual LaserWriter, ImageWriter II (with classic green-bar paper), ImageWriter LQ, HP DeskWriter, and Color StyleWriter printers to PDF/PNG/CUPS — or print directly to real vintage hardware.',
+    href: url('/guides/printing/'),
+    linkText: 'Vintage Printing guide',
+  },
+  {
+    icon: url('/media/ico-devices.png'),
+    title: 'Remote Screen Sharing & Scripting',
+    desc: 'Observe and control Classic Macs over AppleTalk DDP or UDP 3283 with authentic Apple Network Assistant / ARD, or run remote Apple Events and inspect live scripting dictionaries via Program Linking.',
+    href: url('/guides/remote-control/'),
+    linkText: 'Remote Control guide',
+  },
+  {
+    icon: url('/media/ico-proxy.png'),
+    title: 'Modern HTTPS Web & MacIP',
+    desc: 'Give Internet Explorer 4/5, Netscape, and Classilla seamless access to today’s TLS 1.3 web with HTML/image transcoding, TLS bridges for IRC/mail, and MacIP IP-over-AppleTalk NAT.',
+    href: url('/guides/modern-web/'),
+    linkText: 'Modern Web & MacIP guide',
+  },
+  {
+    icon: url('/media/ico-router.png'),
+    title: 'Multi-Zone Routing, P2P & Dial-In',
+    desc: 'Bridge EtherTalk, TashTalk USB LocalTalk, LToUDP, GlobalTalk/AURP, encrypted serverless P2P Trusted Peers, and real serial/modem ARAP 2.0 dial-in into one multi-zone AppleTalk internet.',
+    href: url('/guides/routing-and-bridging/'),
+    linkText: 'Routing, P2P & Dial-In guide',
+  },
+  {
+    icon: url('/media/ico-time.png'),
+    title: 'Diskless NetBoot, Time & AI Agents',
+    desc: 'Boot New World PowerPC Macs diskless over Ethernet with safe ProxyDHCP NetBoot 2.0, sync classic clocks via TimeLord/SNTP, embed AppleTalk in WebAssembly, or connect Claude & Cursor over MCP.',
+    href: url('/guides/netboot-and-time/'),
+    linkText: 'NetBoot & Time guide',
+  },
+];
+
+const gallery = [
+  {
+    tag: 'Classic Mac OS 9.2.2 · Retro Web Proxy',
+    side: 'classic',
+    img: url('/media/classic-macos922-ie5-hn.png'),
+    title: 'Modern HTTPS websites in Internet Explorer 5',
+    caption: 'AfterTalk’s Retro HTTP Proxy terminates TLS 1.3 and serves clean, readable HTML directly to Classic Mac browsers.',
+    href: url('/guides/modern-web/'),
+  },
+  {
+    tag: 'AfterTalk · Apple Network Assistant (DDP)',
+    side: 'aftertalk',
+    img: url('/media/classic-ana-ddp-fullscreen.png'),
+    title: 'Full-color live remote screen sharing over AppleTalk',
+    caption: 'Authentic NetCommander tile streaming, Screen Curtain, inventory, and remote mouse/keyboard control over DDP or UDP 3283.',
+    href: url('/guides/remote-control/'),
+  },
+  {
+    tag: 'Virtual ImageWriter II · Green-Bar Output',
+    side: 'classic',
+    img: url('/media/classic-imagewriter-greenbar.png'),
+    title: 'Dot-matrix printing on tractor-feed green-bar paper',
+    caption: 'Print from SimpleText, ClarisWorks, or MacWrite to a virtual ImageWriter II, LQ, DeskWriter, LaserWriter, or StyleWriter.',
+    href: url('/guides/printing/'),
+  },
+  {
+    tag: 'Classic Mac OS 9 · Diskless NetBoot 2.0',
+    side: 'classic',
+    img: url('/media/classic-netboot-starting-up.png'),
+    title: 'Diskless PowerPC NetBoot over Ethernet',
+    caption: 'Safe ProxyDHCP BSDP + TFTP Mac OS ROM + per-client writable AFP shadow images — without touching your LAN DHCP server.',
+    href: url('/guides/netboot-and-time/'),
+  },
+  {
+    tag: 'AfterTalkGUI · Native Linux (SDL3 + OpenGL)',
+    side: 'aftertalk',
+    img: url('/media/aftertalk-linux.png'),
+    title: 'First-class Linux & Raspberry Pi Platinum desktop',
+    caption: 'Multi-window Wayland/X11 Platinum GUI with OpenGL ES 3.0 fallback on Pi 4/5, FUSE 3 mounts, and rootless EtherTalk.',
+    href: url('/getting-started/installation/'),
+  },
+  {
+    tag: 'AfterTalkGUI · Network Inspector',
+    side: 'aftertalk',
+    img: url('/media/gui-packet-monitor.png'),
+    title: 'Live AppleTalk packet monitor & dissector',
+    caption: 'Inspect AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, and AEP packets in real time alongside an InterPoll-style zone browser.',
+    href: url('/getting-started/networking/'),
+  },
+  {
+    tag: 'System 7.6.1 · ARAP 2.0 Serial Dial-In',
+    side: 'classic',
+    img: url('/media/classic-sys761-arap-zones.png'),
+    title: 'Real modem & null-modem dial-in across zones',
+    caption: 'Apple Remote Access dials into AfterTalk over USB serial, real Hayes modems, or WiModem232 TCP and browses routed zones.',
+    href: url('/guides/routing-and-bridging/'),
+  },
+  {
+    tag: 'AfterTalkGUI · Dark Platinum & MCP',
+    side: 'aftertalk',
+    img: url('/media/gui-mcp-activity-dark.png'),
+    title: 'Dark Platinum mode & AI agent control via MCP',
+    caption: 'Connect Claude Desktop, Cursor, or Claude Code to your vintage Mac lab with one-time client approval and live tool audit logs.',
+    href: url('/reference/mcp/'),
+  },
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AfterTalk — Modern Networking for Vintage Macs</title>
+    <meta
+      name="description"
+      content="Connect modern macOS, Linux, Raspberry Pi, and web browsers to vintage Macs running System 7, Mac OS 8, and Mac OS 9 over AFP, AppleTalk, PAP, NetBoot, ARAP, and Retro Web Proxy."
+    />
+    <meta property="og:title" content="AfterTalk — Modern Networking for Vintage Macs" />
+    <meta
+      property="og:description"
+      content="A pure-Swift toolkit with a Classic Mac OS 9 Platinum GUI, CLI, FSKit/FUSE mounts, and MCP server for System 7, Mac OS 8, and Mac OS 9."
+    />
+    <meta property="og:image" content="https://codebutler.github.io/AfterTalk/media/aftertalk-action.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/png" href={url('/media/icon-64.png')} />
+    <script is:inline>
+      (() => {
+        const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('starlight-theme') : null;
+        const preferred =
+          stored === 'dark' || stored === 'light'
+            ? stored
+            : window.matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light';
+        document.documentElement.dataset.theme = preferred;
+      })();
+    </script>
+    <style>
+      :root {
+        --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif;
+        --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', system-ui, sans-serif;
+        --font-mono: 'SF Mono', ui-monospace, 'Cascadia Code', Menlo, Monaco, Consolas, monospace;
+
+        /* Light Platinum (default) */
+        --bg: #f3f4f7;
+        --bg-elev: #ffffff;
+        --bg-chrome: #e6e8ee;
+        --bg-subtle: #eceef4;
+        --ink: #151821;
+        --ink-2: #464c5e;
+        --ink-3: #697086;
+        --border: #cfd3df;
+        --border-strong: #b4bacb;
+        --accent: #2c529e;
+        --accent-hover: #214080;
+        --accent-soft: #e3ebfa;
+        --classic-dot: #2f7240;
+        --shadow-sm: 0 2px 6px rgba(18, 25, 44, 0.06);
+        --shadow-md: 0 12px 32px rgba(18, 25, 44, 0.09);
+        --shadow-lg: 0 22px 54px rgba(18, 25, 44, 0.14);
+        --code-bg: #171a23;
+        --code-ink: #e9ecf5;
+        --stripe-color: rgba(21, 24, 33, 0.08);
+      }
+
+      :root[data-theme='dark'] {
+        --bg: #12141a;
+        --bg-elev: #1a1d26;
+        --bg-chrome: #222633;
+        --bg-subtle: #171a22;
+        --ink: #eff1f7;
+        --ink-2: #b4bacb;
+        --ink-3: #838ba2;
+        --border: #2c3141;
+        --border-strong: #3f465d;
+        --accent: #6e98f2;
+        --accent-hover: #8cb0f8;
+        --accent-soft: #1b2845;
+        --classic-dot: #58b36d;
+        --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
+        --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.45);
+        --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.6);
+        --code-bg: #0d0f14;
+        --code-ink: #e8ecf8;
+        --stripe-color: rgba(255, 255, 255, 0.09);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        line-height: 1.55;
+        overflow-x: hidden;
+      }
+
+      a {
+        color: var(--accent);
+        text-decoration: none;
+      }
+
+      a:hover {
+        color: var(--accent-hover);
+      }
+
+      .wrap {
+        width: 100%;
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 0 1.5rem;
+      }
+
+      /* Sticky Top Bar */
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .topbar-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        min-height: 60px;
+      }
+
+      .topbar-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+      }
+
+      .theme-btn.theme-btn-mobile {
+        display: none;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.65rem;
+        color: var(--ink);
+        font-family: var(--font-display);
+        font-weight: 700;
+        font-size: 1.08rem;
+        letter-spacing: -0.02em;
+        flex-shrink: 0;
+      }
+
+      .brand img {
+        width: 30px;
+        height: 30px;
+        border-radius: 7px;
+      }
+
+      .nav {
+        display: flex;
+        align-items: center;
+        gap: 0.25rem;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+      }
+
+      .nav a {
+        color: var(--ink-2);
+        font-size: 0.9rem;
+        font-weight: 500;
+        padding: 0.42rem 0.7rem;
+        border-radius: 6px;
+        transition: background 120ms ease, color 120ms ease;
+      }
+
+      .nav a:hover {
+        color: var(--ink);
+        background: var(--bg-subtle);
+      }
+
+      .theme-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.35rem;
+        margin-left: 0.35rem;
+        padding: 0.4rem 0.65rem;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--bg-elev);
+        color: var(--ink-2);
+        font-family: var(--font-sans);
+        font-size: 0.82rem;
+        font-weight: 500;
+        cursor: pointer;
+        transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+      }
+
+      .theme-btn:hover {
+        color: var(--ink);
+        border-color: var(--border-strong);
+        background: var(--bg-subtle);
+      }
+
+      .theme-btn .label-light {
+        display: none;
+      }
+
+      .theme-btn .label-dark {
+        display: inline;
+      }
+
+      :root[data-theme='dark'] .theme-btn .label-light {
+        display: inline;
+      }
+
+      :root[data-theme='dark'] .theme-btn .label-dark {
+        display: none;
+      }
+
+      /* Hero */
+      .hero {
+        padding: 4rem 0 3.25rem;
+        border-bottom: 1px solid var(--border);
+        background:
+          radial-gradient(ellipse 70% 55% at 50% 0%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 72%),
+          var(--bg);
+      }
+
+      .hero-copy {
+        max-width: 780px;
+        margin: 0 auto;
+        text-align: center;
+      }
+
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.34rem 0.78rem;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--bg-elev);
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+        color: var(--ink-2);
+        margin-bottom: 1.25rem;
+        box-shadow: var(--shadow-sm);
+      }
+
+      .hero h1 {
+        margin: 0 0 1rem;
+        font-family: var(--font-display);
+        font-size: clamp(2.25rem, 5vw, 3.65rem);
+        font-weight: 750;
+        line-height: 1.07;
+        letter-spacing: -0.035em;
+        color: var(--ink);
+      }
+
+      .hero-lead {
+        margin: 0 auto 1.75rem;
+        max-width: 660px;
+        font-size: clamp(1.03rem, 1.8vw, 1.18rem);
+        line-height: 1.6;
+        color: var(--ink-2);
+      }
+
+      .cta-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 0.75rem;
+        margin-bottom: 2.5rem;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.45rem;
+        padding: 0.72rem 1.25rem;
+        border-radius: 8px;
+        font-weight: 600;
+        font-size: 0.95rem;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-elev);
+        color: var(--ink);
+        box-shadow: var(--shadow-sm);
+        transition: transform 120ms ease, background 120ms ease, border-color 120ms ease;
+      }
+
+      .btn:hover {
+        color: var(--ink);
+        border-color: var(--accent);
+        transform: translateY(-1px);
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+        color: #ffffff;
+      }
+
+      :root[data-theme='dark'] .btn-primary {
+        color: #0e1320;
+      }
+
+      :root[data-theme='dark'] .btn-primary:hover {
+        color: #0e1320;
+      }
+
+      /* Platinum Window Frame for Hero Screenshot */
+      .window-frame {
+        border: 1px solid var(--border-strong);
+        border-radius: 12px;
+        background: var(--bg-elev);
+        box-shadow: var(--shadow-lg);
+        overflow: hidden;
+      }
+
+      .window-titlebar {
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        align-items: center;
+        gap: 0.75rem;
+        padding: 0.55rem 0.9rem;
+        background: var(--bg-chrome);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .platinum-stripes {
+        height: 11px;
+        background: repeating-linear-gradient(
+          to bottom,
+          var(--stripe-color) 0px,
+          var(--stripe-color) 1px,
+          transparent 1px,
+          transparent 2.5px
+        );
+      }
+
+      .window-title {
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: var(--ink-2);
+        text-align: center;
+        line-height: 1.35;
+      }
+
+      .window-frame img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+
+      .window-caption {
+        padding: 0.75rem 1rem;
+        border-top: 1px solid var(--border);
+        background: var(--bg-elev);
+        font-size: 0.86rem;
+        color: var(--ink-2);
+        text-align: center;
+      }
+
+      /* Proof strip */
+      .proof-strip {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 1rem;
+        margin-top: 2rem;
+      }
+
+      .proof-item {
+        padding: 1rem 1.1rem;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg-elev);
+        box-shadow: var(--shadow-sm);
+      }
+
+      .proof-value {
+        font-family: var(--font-display);
+        font-size: 1.05rem;
+        font-weight: 700;
+        color: var(--ink);
+        letter-spacing: -0.015em;
+      }
+
+      .proof-label {
+        margin-top: 0.25rem;
+        font-size: 0.84rem;
+        color: var(--ink-3);
+      }
+
+      /* Sections */
+      .section {
+        padding: 4rem 0;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .section-alt {
+        background: var(--bg-subtle);
+      }
+
+      .section-head {
+        max-width: 700px;
+        margin-bottom: 2.25rem;
+      }
+
+      .section-kicker {
+        font-family: var(--font-mono);
+        font-size: 0.76rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--accent);
+        margin-bottom: 0.5rem;
+      }
+
+      .section-head h2 {
+        margin: 0 0 0.65rem;
+        font-family: var(--font-display);
+        font-size: clamp(1.6rem, 3vw, 2.2rem);
+        font-weight: 720;
+        letter-spacing: -0.03em;
+        line-height: 1.15;
+      }
+
+      .section-head p {
+        margin: 0;
+        color: var(--ink-2);
+        font-size: 1.02rem;
+      }
+
+      /* Feature grid */
+      .feature-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 1.15rem;
+      }
+
+      .feature-card {
+        display: flex;
+        flex-direction: column;
+        padding: 1.35rem;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg-elev);
+        box-shadow: var(--shadow-sm);
+        transition: border-color 140ms ease, box-shadow 140ms ease;
+      }
+
+      .feature-card:hover {
+        border-color: var(--border-strong);
+        box-shadow: var(--shadow-md);
+      }
+
+      .feature-head {
+        display: flex;
+        align-items: center;
+        gap: 0.7rem;
+        margin-bottom: 0.7rem;
+      }
+
+      .feature-icon {
+        width: 34px;
+        height: 34px;
+        padding: 4px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        background: var(--bg-subtle);
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+      }
+
+      .feature-icon img {
+        width: 22px;
+        height: 22px;
+        object-fit: contain;
+        image-rendering: pixelated;
+      }
+
+      .feature-card h3 {
+        margin: 0;
+        font-size: 1.03rem;
+        font-weight: 680;
+        letter-spacing: -0.015em;
+      }
+
+      .feature-card p {
+        margin: 0 0 1rem;
+        font-size: 0.92rem;
+        color: var(--ink-2);
+        flex: 1 1 auto;
+      }
+
+      .feature-link {
+        font-size: 0.88rem;
+        font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+      }
+
+      /* Gallery */
+      .gallery-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 1.25rem;
+      }
+
+      .gallery-card {
+        display: flex;
+        flex-direction: column;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg-elev);
+        overflow: hidden;
+        box-shadow: var(--shadow-sm);
+        transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+        color: inherit;
+      }
+
+      .gallery-card:hover {
+        border-color: var(--accent);
+        box-shadow: var(--shadow-md);
+        transform: translateY(-2px);
+        color: inherit;
+      }
+
+      .gallery-bar {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        padding: 0.5rem 0.85rem;
+        background: var(--bg-chrome);
+        border-bottom: 1px solid var(--border);
+        font-family: var(--font-mono);
+        font-size: 0.72rem;
+        color: var(--ink-2);
+      }
+
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 2px;
+        background: var(--accent);
+        flex-shrink: 0;
+      }
+
+      .dot[data-side='classic'] {
+        background: var(--classic-dot);
+      }
+
+      .gallery-img-wrap {
+        aspect-ratio: 16 / 10;
+        background: var(--bg-subtle);
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .gallery-img-wrap img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: top center;
+        display: block;
+      }
+
+      .gallery-body {
+        padding: 1rem 1.1rem 1.15rem;
+        border-top: 1px solid var(--border);
+      }
+
+      .gallery-body h3 {
+        margin: 0 0 0.35rem;
+        font-size: 1rem;
+        font-weight: 660;
+        letter-spacing: -0.015em;
+        color: var(--ink);
+      }
+
+      .gallery-body p {
+        margin: 0;
+        font-size: 0.89rem;
+        color: var(--ink-2);
+      }
+
+      /* Quick Start Tabs */
+      .qs-panel {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg-elev);
+        box-shadow: var(--shadow-sm);
+        overflow: hidden;
+      }
+
+      .qs-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+        padding: 0.65rem 0.85rem;
+        background: var(--bg-chrome);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .qs-tab {
+        padding: 0.45rem 0.85rem;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--ink-2);
+        font-family: var(--font-sans);
+        font-size: 0.88rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .qs-tab[aria-selected='true'] {
+        background: var(--bg-elev);
+        border-color: var(--border-strong);
+        color: var(--ink);
+        box-shadow: var(--shadow-sm);
+      }
+
+      .qs-content {
+        padding: 1.35rem;
+      }
+
+      .qs-pane[hidden] {
+        display: none;
+      }
+
+      .qs-pane p {
+        margin: 0 0 0.85rem;
+        color: var(--ink-2);
+        font-size: 0.95rem;
+      }
+
+      .qs-pane pre {
+        margin: 0;
+        padding: 1rem 1.15rem;
+        border-radius: 8px;
+        background: var(--code-bg);
+        color: var(--code-ink);
+        font-family: var(--font-mono);
+        font-size: 0.84rem;
+        line-height: 1.6;
+        overflow-x: auto;
+      }
+
+      /* Ecosystem / AI + Test Matrix banner */
+      .eco-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 1.25rem;
+      }
+
+      .eco-card {
+        padding: 1.6rem;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg-elev);
+        box-shadow: var(--shadow-sm);
+      }
+
+      .eco-card h3 {
+        margin: 0 0 0.5rem;
+        font-size: 1.15rem;
+        letter-spacing: -0.02em;
+      }
+
+      .eco-card p {
+        margin: 0 0 1.1rem;
+        color: var(--ink-2);
+        font-size: 0.94rem;
+      }
+
+      .eco-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.65rem;
+      }
+
+      .eco-chip {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.45rem 0.85rem;
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+        background: var(--bg-subtle);
+        font-size: 0.86rem;
+        font-weight: 600;
+        color: var(--ink);
+      }
+
+      .eco-chip:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+
+      /* Footer */
+      footer {
+        padding: 2.5rem 0 3rem;
+        background: var(--bg);
+        font-size: 0.88rem;
+        color: var(--ink-3);
+      }
+
+      .footer-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+      }
+
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1.1rem;
+      }
+
+      .footer-links a {
+        color: var(--ink-2);
+      }
+
+      .footer-links a:hover {
+        color: var(--accent);
+      }
+
+      @media (max-width: 960px) {
+        .feature-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .proof-strip {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      @media (max-width: 720px) {
+        .wrap {
+          padding: 0 1rem;
+        }
+        .topbar-inner {
+          padding: 0.55rem 0;
+          flex-direction: column;
+          align-items: stretch;
+          gap: 0.4rem;
+        }
+        .topbar-head {
+          width: 100%;
+        }
+        .theme-btn.theme-btn-mobile {
+          display: inline-flex;
+        }
+        .theme-btn.theme-btn-desktop {
+          display: none;
+        }
+        .nav {
+          width: 100%;
+          justify-content: flex-start;
+          gap: 0.15rem 0.25rem;
+          flex-wrap: wrap;
+          overflow-x: visible;
+        }
+        .nav a {
+          font-size: 0.82rem;
+          padding: 0.28rem 0.45rem;
+          white-space: nowrap;
+        }
+        .hero {
+          padding: 2.5rem 0 2.25rem;
+        }
+        .feature-grid,
+        .gallery-grid,
+        .eco-grid {
+          grid-template-columns: 1fr;
+        }
+        .proof-strip {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 0.75rem;
+        }
+        .window-titlebar {
+          grid-template-columns: 1fr;
+        }
+        .platinum-stripes {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <div class="topbar-head">
+          <a class="brand" href={url('/')}>
+            <img src={url('/media/icon-128.png')} alt="AfterTalk icon" />
+            <span>AfterTalk</span>
+          </a>
+          <button type="button" class="theme-btn theme-btn-mobile" data-theme-toggle aria-label="Toggle color theme">
+            <span class="label-dark">☾ Dark</span>
+            <span class="label-light">☀ Light</span>
+          </button>
+        </div>
+        <nav class="nav" aria-label="Primary navigation">
+          <a href={url('/getting-started/overview/')}>Docs</a>
+          <a href={url('/guides/file-sharing/')}>Guides</a>
+          <a href={url('/reference/cli/')}>CLI</a>
+          <a href={url('/reference/mcp/')}>MCP</a>
+          <a href={url('/test-matrix/')}>Test Matrix</a>
+          <a href={url('/llms.txt')}>llms.txt</a>
+          <a href="https://github.com/codebutler/AfterTalk">GitHub</a>
+          <button type="button" class="theme-btn theme-btn-desktop" data-theme-toggle aria-label="Toggle color theme">
+            <span class="label-dark">☾ Dark</span>
+            <span class="label-light">☀ Light</span>
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="wrap">
+          <div class="hero-copy">
+            <div class="eyebrow">Open Source · Pure Swift · macOS, Linux, Raspberry Pi &amp; WASI</div>
+            <h1>Modern networking for vintage Macs.</h1>
+            <p class="hero-lead">
+              AfterTalk reconnects today’s computers with Classic Mac OS (System 7.5 through Mac OS 9.2.2) — with a
+              native Platinum Finder, file sharing, five virtual vintage printers, modern HTTPS browsing, remote screen
+              sharing, multi-zone AppleTalk routing, serial dial-in, and diskless NetBoot.
+            </p>
+            <div class="cta-row">
+              <a class="btn btn-primary" href={url('/getting-started/overview/')}>Get Started →</a>
+              <a class="btn" href="https://github.com/codebutler/AfterTalk/releases">Download Releases</a>
+              <a class="btn" href={url('/test-matrix/')}>Live Test Matrix</a>
+            </div>
+          </div>
+
+          <div class="window-frame">
+            <div class="window-titlebar">
+              <div class="platinum-stripes" aria-hidden="true"></div>
+              <div class="window-title">AfterTalk — Platinum Finder, Chooser &amp; Get Info alongside Mac OS 8.1</div>
+              <div class="platinum-stripes" aria-hidden="true"></div>
+            </div>
+            <img
+              src={url('/media/aftertalk-action.png')}
+              alt="AfterTalk Platinum Finder, Chooser, Floating Toolbar, and Get Info browsing the same Macintosh HD volume shown in Mac OS 8.1"
+            />
+            <div class="window-caption">
+              Browsing a live Mac OS 8.1 Quadra 800 over EtherTalk with authentic resource forks, desktop icons, and
+              Mac OS 9 Platinum controls.
+            </div>
+          </div>
+
+          <div class="proof-strip">
+            <div class="proof-item">
+              <div class="proof-value">System 7.5 – Mac OS 9.2</div>
+              <div class="proof-label">Verified live on 68k &amp; PowerPC Macs</div>
+            </div>
+            <div class="proof-item">
+              <div class="proof-value">16 Protocol Subsystems</div>
+              <div class="proof-label">AFP, PAP, ANA, PPC, ARAP, NetBoot, MacIP &amp; more</div>
+            </div>
+            <div class="proof-item">
+              <div class="proof-value">GUI · CLI · FSKit · FUSE</div>
+              <div class="proof-label">Native macOS, Linux, Raspberry Pi &amp; WebAssembly</div>
+            </div>
+            <div class="proof-item">
+              <div class="proof-value">Binary-Verified Wire Formats</div>
+              <div class="proof-label">Reverse-engineered against real Apple extensions</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <div class="section-kicker">Everything In One Toolkit</div>
+            <h2>Built for both sides of the cable.</h2>
+            <p>
+              Every guide walks through both your modern Mac, Linux box, or Raspberry Pi <em>and</em> the exact Control
+              Panels, Chooser icons, and extensions on your vintage Macintosh.
+            </p>
+          </div>
+          <div class="feature-grid">
+            {
+              features.map((f) => (
+                <article class="feature-card">
+                  <div class="feature-head">
+                    <div class="feature-icon">
+                      <img src={f.icon} alt="" width="22" height="22" />
+                    </div>
+                    <h3>{f.title}</h3>
+                  </div>
+                  <p>{f.desc}</p>
+                  <a class="feature-link" href={f.href}>
+                    {f.linkText} →
+                  </a>
+                </article>
+              ))
+            }
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-alt">
+        <div class="wrap">
+          <div class="section-head">
+            <div class="section-kicker">Real Captures · Zero Mockups</div>
+            <h2>AfterTalk &amp; Classic Mac OS in action.</h2>
+            <p>
+              Every screenshot below comes directly from AfterTalkGUI and real System 7.5.5, 7.6.1, Mac OS 8.1, and
+              Mac OS 9.2.2 sessions in our automated compatibility lab.
+            </p>
+          </div>
+          <div class="gallery-grid">
+            {
+              gallery.map((item) => (
+                <a class="gallery-card" href={item.href}>
+                  <div class="gallery-bar">
+                    <span class="dot" data-side={item.side} aria-hidden="true" />
+                    <span>{item.tag}</span>
+                  </div>
+                  <div class="gallery-img-wrap">
+                    <img src={item.img} alt={item.title} loading="lazy" decoding="async" />
+                  </div>
+                  <div class="gallery-body">
+                    <h3>{item.title}</h3>
+                    <p>{item.caption}</p>
+                  </div>
+                </a>
+              ))
+            }
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <div class="section-kicker">Quick Start</div>
+            <h2>Up and talking in two minutes.</h2>
+            <p>
+              Download a signed macOS app, install a zero-dependency Raspberry Pi or Linux package, or wire your
+              vintage Mac lab into Claude and Cursor.
+            </p>
+          </div>
+
+          <div class="qs-panel">
+            <div class="qs-tabs" role="tablist" aria-label="Quick start platforms">
+              <button type="button" class="qs-tab" role="tab" aria-selected="true" data-tab="macos">
+                macOS App
+              </button>
+              <button type="button" class="qs-tab" role="tab" aria-selected="false" data-tab="linux">
+                Linux &amp; Raspberry Pi
+              </button>
+              <button type="button" class="qs-tab" role="tab" aria-selected="false" data-tab="cli">
+                CLI (aft)
+              </button>
+              <button type="button" class="qs-tab" role="tab" aria-selected="false" data-tab="mcp">
+                Claude / Cursor MCP
+              </button>
+            </div>
+            <div class="qs-content">
+              <div class="qs-pane" data-pane="macos">
+                <p>
+                  Download the signed &amp; notarized <code>AfterTalk-*-macOS.dmg</code> from GitHub Releases (includes
+                  Platinum GUI, FSKit Finder extension, and bundled <code>aft</code> CLI), or build from source:
+                </p>
+                <pre><code>{`git clone https://github.com/codebutler/AfterTalk.git
+cd AfterTalk
+swift run AfterTalkGUI`}</code></pre>
+              </div>
+              <div class="qs-pane" data-pane="linux" hidden>
+                <p>
+                  Prebuilt Debian 12 Bookworm+ packages statically link the Swift runtime — zero Swift installation
+                  needed on Raspberry Pi OS (Bookworm/Trixie), Debian, Ubuntu, or Arch / Omarchy:
+                </p>
+                <pre><code>{`# Headless Raspberry Pi appliance (CLI only, zero GUI dependencies)
+sudo apt install ./aftertalk-cli_<version>_arm64.deb
+
+# Desktop Linux / Raspberry Pi OS (Platinum GUI + FUSE 3 + CLI)
+sudo apt install ./aftertalk_<version>_amd64.deb`}</code></pre>
+              </div>
+              <div class="qs-pane" data-pane="cli">
+                <p>
+                  Discover Macs, share a folder over AppleTalk + TCP/IP, or spin up five virtual vintage printers in one
+                  command:
+                </p>
+                <pre><code>{`aft talk discover --interface en0
+aft afp serve --transport ethertalk --interface en0 --tcp --volume ~/Public:Public
+aft print serve --ltoudp --type laserwriter,imagewriter --green-bar --output-dir ~/Desktop/Prints`}</code></pre>
+              </div>
+              <div class="qs-pane" data-pane="mcp" hidden>
+                <p>
+                  Add <code>aft mcp</code> to Claude Desktop, Cursor, or Claude Code to inspect AppleTalk networks,
+                  transfer dual-fork files, render icons, or control Classic Macs via ANA:
+                </p>
+                <pre><code>{`{
+  "mcpServers": {
+    "aftertalk": {
+      "command": "aft",
+      "args": ["mcp"]
+    }
+  }
+}`}</code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-alt">
+        <div class="wrap">
+          <div class="eco-grid">
+            <div class="eco-card">
+              <div class="section-kicker">Continuous Interoperability</div>
+              <h3>Exhaustive Test Matrix</h3>
+              <p>
+                Explore live compatibility results across 16 protocol subsystems tested against real System 7.5.5,
+                System 7.6.1, Mac OS 8.1, Mac OS 9.2.2, macOS, Linux, and WebAssembly targets — complete with captured
+                VM screenshots.
+              </p>
+              <div class="eco-links">
+                <a class="eco-chip" href={url('/test-matrix/')}>Open Test Matrix →</a>
+                <a class="eco-chip" href={url('/reference/architecture/')}>Architecture &amp; Specs</a>
+              </div>
+            </div>
+            <div class="eco-card">
+              <div class="section-kicker">LLM &amp; Agent Ready</div>
+              <h3>Machine-Readable Documentation</h3>
+              <p>
+                Point coding agents or documentation tools straight at our generated Markdown index and full-context
+                bundle, or browse the complete CLI and MCP tool references.
+              </p>
+              <div class="eco-links">
+                <a class="eco-chip" href={url('/llms.txt')}>/llms.txt</a>
+                <a class="eco-chip" href={url('/llms-full.txt')}>/llms-full.txt</a>
+                <a class="eco-chip" href={url('/reference/cli/')}>CLI Reference</a>
+                <a class="eco-chip" href={url('/reference/mcp/')}>MCP Reference</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap footer-inner">
+        <div>AfterTalk · MIT License · Built in pure Swift for vintage Macintosh communities.</div>
+        <div class="footer-links">
+          <a href={url('/getting-started/overview/')}>Docs</a>
+          <a href={url('/reference/cli/')}>CLI</a>
+          <a href={url('/reference/mcp/')}>MCP</a>
+          <a href={url('/test-matrix/')}>Test Matrix</a>
+          <a href={url('/llms.txt')}>llms.txt</a>
+          <a href="https://github.com/codebutler/AfterTalk">GitHub</a>
+          <a href="https://github.com/codebutler/AfterTalk/releases">Releases</a>
+        </div>
+      </div>
+    </footer>
+
+    <script is:inline>
+      (() => {
+        const root = document.documentElement;
+        document.querySelectorAll('[data-theme-toggle]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+            root.dataset.theme = next;
+            try {
+              localStorage.setItem('starlight-theme', next);
+            } catch {}
+          });
+        });
+
+        const tabs = document.querySelectorAll('.qs-tab');
+        const panes = document.querySelectorAll('.qs-pane');
+        tabs.forEach((tab) => {
+          tab.addEventListener('click', () => {
+            const target = tab.getAttribute('data-tab');
+            tabs.forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+            panes.forEach((p) => {
+              p.hidden = p.getAttribute('data-pane') !== target;
+            });
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>

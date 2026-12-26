@@ -1,0 +1,127 @@
+---
+title: NetBoot & Time Server
+description: Boot New World PowerPC Macs diskless over Ethernet with Classic Mac NetBoot 2.0/1.0, and synchronize vintage Mac clocks with TimeLord & SNTP.
+---
+
+import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
+import SideBySide from '../../../components/SideBySide.astro';
+import Screenshot from '../../../components/Screenshot.astro';
+
+AfterTalk includes two essential infrastructure services for vintage Mac labs: **Classic Mac NetBoot** for booting diskless PowerPC Macs straight over Ethernet, and **TimeLord + SNTP** to keep dead-PRAM-battery Macs automatically on the right date and time.
+
+---
+
+## Classic Mac NetBoot Server (`aft netboot`)
+
+Boot **New World ROM PowerPC Macs** (iMac G3, Blue & White G3, Power Mac G4, iBook, PowerBook G3/G4) completely diskless over Ethernet just by holding **`N`** at startup!
+
+AfterTalk implements the full three-stage Apple Classic NetBoot pipeline:
+1. **Safe ProxyDHCP Apple BSDP Responder** (UDP `67`, `AAPLBSDPC`) with `yiaddr = 0.0.0.0` so **your home/lab LAN DHCP server is never disrupted**.
+2. **Read-Only TFTP Server** (UDP `69`, RFC 1350 + RFC 2347/2348/2349 `blksize`/`tsize`/`timeout`) delivering `Mac OS ROM`.
+3. **Integrated `AFPServer` over TCP/DSI** serving the shared read-only Mac OS 9 system `.img` and automatically provisioning per-client writable shadow `.img` files (`.LANDisk` / `NetBoot` protocol).
+
+### 1. Prepare Images & Start NetBoot on AfterTalk
+
+Place a `.nbi` bundle (with `NBImageInfo.plist`, `Mac OS ROM`, and system `.img`) or a directory containing `Mac OS ROM` + Mac OS 9 `.img` inside `~/NetBoot`.
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    1. Open **Settings → NetBoot** (`⌘,`), select your NetBoot images directory, and inspect discovered `.nbi` / `Mac OS ROM` boot sets.
+    2. *(Optional, for early 1999 B&W G3 / tray-loading iMac G3)* Enable strictly-filtered **NetBoot 1.0 BOOTP (`macnc`)** with explicit MAC-to-IP reservations (disabled by default; strictly ignores all non-Apple DHCP/BOOTP traffic).
+    3. Click **Start** and monitor live BSDP `LIST`/`SELECT`, TFTP `Mac OS ROM` transfers, and AFP shadow mounts in **NetBoot Activity**.
+  </TabItem>
+  <TabItem label="CLI (aft netboot)">
+    ```bash
+    # List discovered .nbi bundles or Mac OS ROM + .img boot sets
+    aft netboot list --images-dir ~/NetBoot
+
+    # Start ProxyDHCP BSDP (UDP 67) + TFTP (UDP 69) + AFP-over-TCP (548)
+    # (Requires sudo or cap_net_bind_service for privileged ports 67/69)
+    sudo aft netboot serve --images-dir ~/NetBoot
+
+    # Optional: enable strictly-filtered Classic NetBoot 1.0 BOOTP (macnc)
+    sudo aft netboot serve --images-dir ~/NetBoot \
+      --enable-netboot1 \
+      --reservation 00:05:02:8a:14:c2=192.168.1.241 \
+      --netboot1-range 192.168.1.240-192.168.1.249 \
+      --netboot1-mask 255.255.255.0
+    ```
+  </TabItem>
+</Tabs>
+
+### 2. NetBoot Your Classic PowerPC Mac
+
+<Steps>
+  1. Connect your New World PowerPC Mac to the same Ethernet LAN as AfterTalk.
+  2. Power on (or restart) the Mac and **hold the `N` key** (or hold **`Option`** on supported G4/iBook models to open the Open Firmware Startup Manager and pick the blinking globe network icon).
+  3. Watch the flashing network globe as Open Firmware fetches `Mac OS ROM` over TFTP, boots straight into the **Mac OS 9** splash screen, and mounts its writable AFP shadow disk!
+</Steps>
+
+<SideBySide
+  left={{
+    src: '/media/classic-netboot-starting-up.png',
+    alt: 'Mac OS 9.1 starting up diskless via AfterTalk NetBoot 2.0',
+    label: 'Classic Mac OS 9 · Diskless NetBoot',
+    caption: 'Mac OS 9 booting completely diskless after BSDP selection and TFTP delivery of Mac OS ROM.',
+  }}
+  right={{
+    src: '/media/classic-netboot-desktop.png',
+    alt: 'Mac OS 9 desktop fully booted diskless from AfterTalk NetBoot server',
+    label: 'Classic Mac OS 9 · NetBooted Desktop',
+    caption: 'Fully booted Classic Mac desktop backed by AfterTalk’s read-only system image + per-client writable AFP shadow.',
+  }}
+  leftSide="classic"
+  rightSide="classic"
+/>
+
+---
+
+## Network Time Server: TimeLord & SNTP (`aft time`)
+
+Dead PRAM batteries make vintage Macs wake up thinking it's 1904 or 1956. AfterTalk automatically advertises both **TimeLord** (classic AppleTalk ATP time service, static socket `204`) and a local **SNTP/NTP** server (UDP `123`).
+
+### 1. Start the Time Server on AfterTalk
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    Open **Settings → Time Server**, toggle **TimeLord (AppleTalk)** and/or **SNTP (UDP 123)**, choose local wall-clock time (default, matching Tardis 1.4 & Netatalk `timelord -l`) or GMT, and click **Start**.
+  </TabItem>
+  <TabItem label="CLI (aft time)">
+    ```bash
+    # Start both TimeLord (AppleTalk ATP) and local SNTP/NTP (UDP 123)
+    aft time serve --interface en0
+
+    # TimeLord only over zero-privilege LToUDP (no UDP 123 root needed)
+    aft time serve --interface ltoudp --no-sntp
+
+    # Query a TimeLord or SNTP server to verify time sync
+    aft time query --interface en0
+    aft time query --sntp-host 127.0.0.1 --sntp-port 123
+    ```
+  </TabItem>
+</Tabs>
+
+### 2. Sync Time on Your Classic Mac
+
+<Tabs>
+  <TabItem label="System 7.5 – Mac OS 8.1 (Tardis / TimeLord)">
+    <Steps>
+      1. Install the classic **Tardis 1.4** Control Panel (`System Folder:Control Panels:`).
+      2. Open **Control Panels → Tardis** — it automatically discovers AfterTalk's `TimeLord` NBP registration over AppleTalk and sets your Mac's clock on every startup!
+    </Steps>
+  </TabItem>
+  <TabItem label="Mac OS 8.5 – 9.2.2 (Built-in Date & Time SNTP)">
+    <Steps>
+      1. Open **Control Panels → Date & Time**.
+      2. Check **Use a Network Time Server**, click **Server Options…**, enter your AfterTalk host's LAN IP address, and click **Set Time Now**.
+    </Steps>
+  </TabItem>
+</Tabs>
+
+<Screenshot
+  src="/media/classic-tardis-macos81.png"
+  alt="Tardis 1.4 Control Panel on Mac OS 8.1 synchronized with AfterTalk TimeLord over AppleTalk"
+  side="classic"
+  label="Classic Mac OS 8.1 · Tardis (TimeLord)"
+  caption="Tardis 1.4 on Mac OS 8.1 automatically syncing the system clock from AfterTalk’s TimeLord AppleTalk service."
+/>

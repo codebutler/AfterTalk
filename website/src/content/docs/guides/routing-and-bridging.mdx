@@ -1,0 +1,183 @@
+---
+title: Routing, P2P & Dial-In
+description: Run a multi-zone Phase 2 AppleTalk Router, connect friends globally with Serverless P2P Trusted Peers or GlobalTalk AURP, and accept Classic Mac ARAP serial/modem dial-in.
+---
+
+import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
+import SideBySide from '../../../components/SideBySide.astro';
+
+AfterTalk turns any modern Mac, Linux box, or Raspberry Pi into a full **Phase 2 AppleTalk Internet Router** that bridges local Ethernet, USB LocalTalk, LToUDP emulators, **GlobalTalk / AURP**, **Serverless P2P Trusted Peers**, and **ARAP 1.0/2.0 serial & modem dial-in** into one seamless multi-zone AppleTalk internet.
+
+---
+
+## Built-in AppleTalk Router & Zones (`aft router`)
+
+Supports **Seed**, **Soft-Seed** (adopts an existing LAN router's zone/range if present, otherwise seeds its own), and **Non-Seed** modes with full RTMP routing tables, ZIP zone resolution (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq`/`FwdReq` zone bridging.
+
+### 1. Start the Router on AfterTalk
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    1. Open **Settings → Router** (`⌘,`) to configure ports (EtherTalk, LToUDP, TashTalk USB LocalTalk, ARAP Dial-In, and optional AURP exterior peers).
+    2. By default, LocalTalk and EtherTalk ports use a shared `AfterTalk` zone in soft-seed mode so you won't conflict with an existing router on your LAN.
+    3. Monitor live port telemetry, RTMP routes, ZIP zones, and router events in the dedicated **Router Activity** window (or **Network Inspector → Routing Table**).
+  </TabItem>
+  <TabItem label="CLI (aft router)">
+    ```bash
+    # Seed EtherTalk (nets 100–105, zones Engineering & QA) + bridge LToUDP (net 200)
+    aft router start \
+      --port en0:100-105:Engineering,QA \
+      --port ltoudp:200-200:LocalTalk
+
+    # Bridge a real LocalTalk/PhoneNET Mac via TashTalk USB adapter (net 300) to EtherTalk
+    aft router start \
+      --port en0:100-105:Engineering \
+      --port tashtalk@/dev/cu.usbserial-FT1234:300:PhoneNET
+
+    # Soft-seed Ethernet + peer with an AURP exterior router / GlobalTalk (UDP 387)
+    aft router start \
+      --port en0:softseed:100-105:Engineering \
+      --aurp-peer air.globaltalk.example:387
+
+    # Bridge two rootless QEMU L2 hubs into a multi-zone lab (zero sudo)
+    aft router start \
+      --port udp://127.0.0.1:15000:100-105:ZoneA \
+      --port udp://127.0.0.1:15001:200-205:ZoneB
+    ```
+  </TabItem>
+</Tabs>
+
+### 2. Browse Multiple Zones on Your Classic Mac
+
+<Steps>
+  1. Ensure **Control Panels → AppleTalk** is set to your active interface (Ethernet or Printer Port). Once a router is seeding your segment, the **Current zone:** popup appears automatically!
+  2. Open **Apple Menu → Chooser** — the **AppleTalk Zones:** list now appears in the lower-left corner.
+  3. Click any local, LocalTalk, GlobalTalk, P2P, or dial-in zone to browse its AppleShare servers, LaserWriters, and workstations as if they were on your desk.
+</Steps>
+
+<SideBySide
+  left={{
+    src: '/media/classic-macos81-multizone.png',
+    alt: 'Mac OS 8.1 Chooser showing multiple AppleTalk Zones routed by AfterTalk',
+    label: 'Classic Mac OS 8.1 · Multi-Zone Chooser',
+    caption: 'Classic Mac Chooser automatically displaying multiple AppleTalk zones bridged by AfterTalk’s Phase 2 Router.',
+  }}
+  right={{
+    src: '/media/gui-live-chooser-macos922.png',
+    alt: 'AfterTalkGUI Chooser browsing live zones and servers',
+    label: 'AfterTalk · Platinum Chooser',
+    caption: 'AfterTalk’s Chooser browses the exact same routed AppleTalk zones alongside Bonjour and SLP servers.',
+  }}
+  leftSide="classic"
+  rightSide="aftertalk"
+/>
+
+---
+
+## Serverless P2P Trusted Peers (`aft p2p`)
+
+Connect your AfterTalk setup — and every real Classic Mac bridged to it — with friends across the Internet **with zero port forwarding and zero central server**. Uses persistent Ed25519/X25519 identities (`aft1…` Peer Codes), Trystero/Nostr signaling, forward-secret UDP hole-punching (with optional TURN relay), automatic network-range collision remapping (`40000–64999`), and default-off peer transit isolation.
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    1. Open **Settings → Peers** to choose your visibility (**Unlisted**, **Discoverable**, or **Public**), generate single-use 7-day **Invite Links**, verify full 64-character public key fingerprints on **Requests**, or browse online peers in **Directory**.
+    2. Set per-folder **P2P Access** and **Peer Overrides** directly inside **Settings → AppleShare**.
+    3. Monitor active P2P tunnels, signaling relays, and events in **Peers Activity**.
+  </TabItem>
+  <TabItem label="CLI (aft p2p)">
+    ```bash
+    # Show your persistent Peer Code (aft1...), URI, and short fingerprint
+    aft p2p id
+
+    # Create a single-use 7-day auto-approve invite link with preset permissions
+    aft p2p invite --apple-share --printing --bridge
+
+    # Send a signed Trust Request to a friend's Peer Code or Invite URI
+    aft p2p trust aft1... --note "Hey from 68kMLA!"
+
+    # Manage peers and browse the live public Directory
+    aft p2p status
+    aft p2p approve A7F2-91C4 --printing --bridge
+    aft p2p revoke A7F2-91C4
+    aft p2p directory
+
+    # Run the P2P daemon
+    aft p2p run --visibility discoverable --name "Eric's Mac" --zone "Eric's Lab"
+
+    # Encrypted identity backup & restore
+    aft p2p export --out ~/aftertalk-id.aftkey --passphrase "<passphrase>"
+    aft p2p import ~/aftertalk-id.aftkey --passphrase "<passphrase>"
+    ```
+  </TabItem>
+</Tabs>
+
+---
+
+## ARAP 1.0 / 2.0 Serial & Modem Dial-In (`aft talk arap`)
+
+Dial a Classic Mac into your AppleTalk network over a **USB-to-serial null-modem cable**, a **real Hayes / USRobotics modem**, or **TCP serial (WiModem232 / emulator serial-over-TCP)** using authentic MNP4 async framing (ITU-T V.42 Annex A) and ARAP 1.0/2.0 mutual DES challenge-response or Guest authentication!
+
+### 1. Start the ARAP Dial-In Server on AfterTalk
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    1. Open **Settings → Dial-In** (`⌘,`) to configure USB serial devices (`/dev/cu.*`, `/dev/ttyUSB*`), baud rate, Hayes modem answering mode, or a TCP listener port (e.g. `2323`), plus Guest / DES user accounts and the dial-in network & zone.
+    2. Monitor live connected dial-in Macs, MNP4 handshakes, and session logs in the dedicated **Dial-In Activity** window.
+  </TabItem>
+  <TabItem label="CLI (aft talk arap)">
+    ```bash
+    # TCP listener on port 2323 (WiModem232 / SheepShaver / Basilisk II / QEMU) with Guest access
+    aft talk arap --tcp-port 2323 --guest --network 500 --zone "Dial-In"
+
+    # USB-to-serial null-modem cable at 57,600 bps with DES auth + EtherTalk LAN bridge
+    AFTERTALK_ARAP_PASSWORD="<password>" aft talk arap \
+      --serial /dev/cu.usbserial-FT232R --baud 57600 \
+      --user powerbook --network 500 --zone "Dial-In" \
+      --bridge-port en0:100-105:Engineering
+
+    # Real Hayes/V.34 modem answering incoming phone calls (RING -> ATA -> CONNECT)
+    aft talk arap --serial /dev/ttyUSB0 --baud 57600 --modem-answer --guest
+    ```
+  </TabItem>
+</Tabs>
+
+### 2. Dial In From Your Classic Mac (System 7.5 – Mac OS 9.2.2)
+
+<Steps>
+  1. Install **Apple Remote Access Client** (2.x / 3.x — built into Mac OS 8.5–9.2.2 as **Remote Access**).
+  2. Open **Control Panels → Modem** (or **Remote Access Setup** on System 7), choose your **Modem Port**, and pick your modem script (e.g., **Hayes-Compatible** or **Null Modem**).
+  3. Open **Control Panels → Remote Access**, enter your **Name** & **Password** (or select **Guest**), enter any number (e.g., `5551234` for virtual Hayes answering, or the real phone number), and click **Connect**.
+  4. Once connected, open **Chooser** — your Classic Mac is now a full AppleTalk node able to see every routed zone, file server, and virtual printer!
+</Steps>
+
+<SideBySide
+  left={{
+    src: '/media/gui-arap-activity.png',
+    alt: 'AfterTalkGUI Dial-In Activity window showing active ARAP 2.0 sessions and MNP4 logs',
+    label: 'AfterTalk · Dial-In Activity',
+    caption: 'Live ARAP 2.0 dial-in sessions over both USB serial and TCP with MNP4 handshake details.',
+  }}
+  right={{
+    src: '/media/classic-sys761-arap-connected.png',
+    alt: 'System 7.6.1 Apple Remote Access connected over Hayes modem to AfterTalk',
+    label: 'Classic System 7.6.1 · Remote Access',
+    caption: 'System 7.6.1 dialing in and completing an authentic ARAP 2.0 handshake with AfterTalk.',
+  }}
+/>
+
+<SideBySide
+  left={{
+    src: '/media/classic-sys761-arap-setup.png',
+    alt: 'System 7.6.1 Remote Access Setup Control Panel configuration',
+    label: 'Classic System 7.6.1 · Remote Access Setup',
+    caption: 'Selecting Modem Port and USRobotics / Hayes modem script on System 7.6.1.',
+  }}
+  right={{
+    src: '/media/classic-sys761-arap-zones.png',
+    alt: 'System 7.6.1 Chooser browsing two routed AppleTalk zones over an active ARAP dial-in link',
+    label: 'Classic System 7.6.1 · Multi-Zone Over ARAP',
+    caption: 'Once dialed in, Chooser immediately displays both the Dial-In zone and bridged LAN zones.',
+  }}
+  leftSide="classic"
+  rightSide="classic"
+/>

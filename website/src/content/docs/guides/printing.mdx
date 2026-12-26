@@ -1,0 +1,155 @@
+---
+title: Vintage Printing
+description: Host five simultaneous virtual AppleTalk printers (LaserWriter, ImageWriter II green-bar, LQ, DeskWriter, StyleWriter) & LPR, or print to real vintage hardware.
+---
+
+import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
+import SideBySide from '../../../components/SideBySide.astro';
+
+Printing was one of AppleTalk's defining killer features. AfterTalk implements the **Printer Access Protocol (PAP)**, **GrayShare / Printer Share (ADSP)**, and **RFC 1179 LPR** in both directions: host **five simultaneous virtual Classic printers** that render straight to PDF/PNG (or forward to a modern CUPS printer), or send modern PDFs, PostScript, text, and images directly to **real vintage AppleTalk printers**.
+
+---
+
+## Five Virtual Classic Printers + LPR
+
+| Virtual Printer | NBP Type / Protocol | What It Renders |
+| --- | --- | --- |
+| **LaserWriter** | `LaserWriter` (PAP, PostScript DSC 2.0) | Full PostScript capture → PDF / PNG / raw `.ps` / CUPS forwarding |
+| **ImageWriter II** | `ImageWriter` (PAP, 8-pin 72/144 dpi + 4-color CMYK ribbon) | Pure-Swift PNG & multi-page PDF with **optional classic green-bar tractor-feed paper!** |
+| **ImageWriter LQ** | `LQ` (PAP, 24-pin 216 dpi) | Pure-Swift high-density dot-matrix PNG & PDF |
+| **HP DeskWriter** | `DeskWriter` (PAP, HP PCL3 modes 0–3 + CMY/KCMY/RGB) | Pure-Swift color/monochrome PCL3 PNG & PDF |
+| **Color StyleWriter / GrayShare** | `ColorStyleWriter2400` / `StyleWriter1200` (ADSP `Printer Share` v1.1.3) | Lossless dual-fork QuickDraw `strm` spool capture (`.swraw`) + diagnostic text/PCL3 PDF/PNG |
+| **LPR Print Server** | TCP port `515` (RFC 1179) | Prints from Mac OS 8.1–9.2.2 **Desktop Printer Utility (LPR)** over TCP/IP! |
+
+---
+
+## Side-by-Side Setup: Printing From a Classic Mac
+
+### 1. Start Virtual Printers on AfterTalk
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    1. Open **Settings → Printing** (`⌘,`).
+    2. Enable any combination of **LaserWriter**, **ImageWriter II** (toggle **Green-Bar Tractor Paper** for authentic 1980s fanfold output!), **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR (TCP 515)**.
+    3. Choose your output mode (**PDF**, **PNG**, **Raw Spool**, or **Forward to CUPS Printer**) and output folder (default `~/Desktop/AfterTalk Prints`).
+    4. Monitor live printer statuses and click **Reveal Output** / **Open Output** in the dedicated **Printing Activity** (`Printers`) window.
+  </TabItem>
+  <TabItem label="CLI (aft)">
+    ```bash
+    # Host all five virtual AppleTalk printers simultaneously on EtherTalk
+    aft print serve --interface en0 --name "AfterTalk" \
+      --type laserwriter,imagewriter,lq,deskwriter,stylewriter \
+      --green-bar --output-dir ~/Desktop/Prints
+
+    # Zero-privilege LToUDP virtual ImageWriter II with PNG green-bar output
+    aft print serve --ltoudp --type imagewriter --output-format png --green-bar
+
+    # Forward Classic Mac LaserWriter jobs straight to a modern CUPS printer
+    aft print serve --interface en0 --name "Virtual LaserWriter" --cups-printer My_Office_Printer
+
+    # Enable RFC 1179 LPR over TCP/IP (for Mac OS 8.1–9.2.2 Desktop Printer Utility)
+    aft print serve --interface en0 --lpr --output-dir ~/Desktop/Prints
+    ```
+  </TabItem>
+</Tabs>
+
+### 2. Select the Printer on Your Classic Mac
+
+<Tabs>
+  <TabItem label="LaserWriter 8 (AppleTalk PAP)">
+    <Steps>
+      1. Open **Apple Menu → Chooser** and click **LaserWriter 8**.
+      2. Select your AfterTalk virtual LaserWriter in the right-hand list and click **Create** (or **Setup…** → **Auto Setup**).
+      3. Open **SimpleText**, **ClarisWorks**, or **MacWrite**, press `⌘P`, and click **Print**!
+    </Steps>
+  </TabItem>
+  <TabItem label="ImageWriter II / LQ / DeskWriter / StyleWriter">
+    <Steps>
+      1. Ensure the matching Classic Mac printer driver is installed in `System Folder:Extensions:` (`AppleTalk ImageWriter`, `LQ AppleTalk ImageWriter`, `DeskWriter`, or `Color SW 2500` + `Printer Share`).
+      2. Open **Chooser**, click the printer icon on the left, and pick your AfterTalk virtual printer on the right.
+      3. Press `⌘P` in any Classic Mac app — the rendered PDF or PNG appears immediately in your output folder!
+    </Steps>
+  </TabItem>
+  <TabItem label="LPR over TCP/IP (Mac OS 8.1 – 9.2.2)">
+    <Steps>
+      1. Open **Desktop Printer Utility** (in `Apple Extras:Apple LaserWriter Software:`), choose **Printer (LPR)**, and click **OK**.
+      2. Under **Internet Printer**, click **Change…**, enter your AfterTalk host's IP address and queue name (e.g., `aftertalk`), and click **Verify** to confirm TCP port 515 responds.
+      3. Click **Create** to place a Desktop Printer icon on your Mac OS desktop, then print from any app!
+    </Steps>
+  </TabItem>
+</Tabs>
+
+<SideBySide
+  left={{
+    src: '/media/gui-printers.png',
+    alt: 'AfterTalkGUI Printers Activity window showing active virtual printers and recent print jobs',
+    label: 'AfterTalk · Printers Activity',
+    caption: 'Live status for all five virtual AppleTalk printers plus LPR, with one-click Open/Reveal for every rendered job.',
+  }}
+  right={{
+    src: '/media/classic-macos922-chooser-lw8.png',
+    alt: 'Mac OS 9.2.2 Chooser selecting AfterTalk virtual LaserWriter 8',
+    label: 'Classic Mac OS 9.2.2 · Chooser',
+    caption: 'LaserWriter 8 discovering AfterTalk’s virtual PostScript printer over AppleTalk PAP.',
+  }}
+/>
+
+<SideBySide
+  left={{
+    src: '/media/classic-imagewriter-greenbar.png',
+    alt: 'Rendered ImageWriter II green-bar tractor-feed page from Mac OS 9.2.2',
+    label: 'Output · ImageWriter II Green-Bar',
+    caption: 'Pure-Swift ImageWriter II renderer with authentic 1980s green-bar tractor-feed paper styling.',
+  }}
+  right={{
+    src: '/media/classic-deskwriter-rendered.png',
+    alt: 'Rendered HP DeskWriter 3.1 PCL3 document from Classic Mac OS',
+    label: 'Output · HP DeskWriter (PCL3)',
+    caption: 'Clean PCL3 raster rendering captured directly from the original Classic Mac DeskWriter driver.',
+  }}
+  leftSide="classic"
+  rightSide="classic"
+/>
+
+<SideBySide
+  left={{
+    src: '/media/classic-macos81-lpr-verified.png',
+    alt: 'Mac OS 8.1 Desktop Printer Utility verifying LPR connection to AfterTalk',
+    label: 'Classic Mac OS 8.1 · LPR Setup',
+    caption: 'Desktop Printer Utility verifying AfterTalk’s RFC 1179 LPR server over TCP/IP.',
+  }}
+  right={{
+    src: '/media/classic-macos922-chooser-stylewriter.png',
+    alt: 'Mac OS 9.2.2 Chooser discovering AfterTalk Color StyleWriter GrayShare printer',
+    label: 'Classic Mac OS 9.2.2 · Color StyleWriter',
+    caption: 'Color StyleWriter / GrayShare advertised over ADSP using authentic spaceless NBP types.',
+  }}
+  leftSide="classic"
+  rightSide="classic"
+/>
+
+---
+
+## Printing *To* Real Vintage AppleTalk Printers
+
+Have a real Apple LaserWriter IIg, Personal LaserWriter, ImageWriter II with an AppleTalk card, or HP DeskWriter on your desk? Print straight to it from modern macOS or Linux:
+
+```bash
+# Discover all classic AppleTalk printers and inspect live PAP status
+aft print discover --interface en0
+aft print list --ltoudp --type imagewriter,deskwriter
+
+# Query live printer status (paper out, warming up, idle)
+aft print status --interface en0 "LaserWriter IIg"
+
+# Print PostScript, PDF, plain text, or images directly to a real vintage printer
+aft print send document.pdf --interface en0 --printer "LaserWriter IIg"
+aft print send chart.png --ltoudp --printer "Studio ImageWriter" --color
+aft print send notes.txt --serial-device /dev/cu.usbserial-FT1234 --printer "HP DeskWriter" --type deskwriter
+```
+
+In `AfterTalkGUI`, real discovered AppleTalk printers appear directly inside **Chooser → LaserWriter** with live status polling and drag-and-drop file printing.
+
+<Aside type="note" title="Color StyleWriter / GrayShare Scope">
+  Virtual Color StyleWriter implements the authentic **ADSP `Printer Share` v1.1.3** 12-opcode RPC (`0x00..0x17`) and preserves dual-fork QuickDraw `strm` spool files losslessly as `.swraw`, while rendering plain-text and PCL3 streams to PDF/PNG.
+</Aside>

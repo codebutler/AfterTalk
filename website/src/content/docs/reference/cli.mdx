@@ -1,0 +1,192 @@
+---
+title: CLI Reference (aft)
+description: Complete command and flag reference for the aft command-line tool and interactive AFP REPL.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The `aft` CLI provides scriptable access to every protocol and background service in AfterTalk.
+
+```text
+aft [--log-level <level>] <command> [subcommand] [options]
+```
+
+**Global subcommands:** `talk`, `afp`, `print`, `ppc`, `macip`, `time`, `netboot`, `router`, `p2p`, `proxy`, `ana`, `mcp`.
+
+<Aside type="tip" title="Supplying Passwords Safely">
+  Never pass passwords as positional arguments. Use `--password-stdin` or environment variables (`AFTERTALK_PASSWORD`, `AFTERTALK_NEW_PASSWORD`, `AFTERTALK_ARAP_PASSWORD`). Server greetings, broadcasts, and shutdown warnings are printed to `stderr` so `stdout` stays script-safe.
+</Aside>
+
+---
+
+## `aft talk` — AppleTalk Discovery, Diagnostics & ARAP
+
+```bash
+# Discover AppleTalk zones (EtherTalk, LToUDP, TashTalk, AURP)
+aft talk zones --interface en0
+aft talk zones --ltoudp
+aft talk zones --serial-device /dev/cu.usbserial-FT1234
+aft talk zones --aurp router.example.com
+
+# Discover NBP entities (Chooser / InterPoll) & SLP servers
+aft talk discover --interface en0
+aft talk discover --interface udp://127.0.0.1:15000     # Rootless QEMU L2 hub
+aft talk discover --interface en0 --zone "Engineering"
+aft talk discover --interface en0 --all                 # All NBP types across all zones
+aft talk discover --interface en0 --type LaserWriter --all
+aft talk discover --interface en0 --watch --timeout 5
+aft talk discover --slp                                 # AFP-over-TCP via SLP (UDP 427)
+
+# Resolve AppleTalk address or NBP name (AARP / NBP)
+aft talk resolve --interface en0 65280.226.254
+aft talk resolve --interface en0 Mac9
+
+# AppleTalk Echo Protocol (AEP) ping
+aft talk ping --interface en0 Mac9 --count 4 --size 32
+
+# Real-time AppleTalk packet sniffer & dissector
+aft talk sniff --interface en0
+aft talk sniff --interface en0 --filter nbp,asp,zip --hex
+aft talk sniff --ltoudp --count 50
+aft talk sniff --aurp router.example.com
+
+# ARAP 1.0 / 2.0 dial-in server (USB serial, Hayes modem, or WiModem232 TCP)
+aft talk arap --tcp-port 2323 --guest --network 500 --zone "Dial-In"
+AFTERTALK_ARAP_PASSWORD="<pw>" aft talk arap \
+  --serial /dev/cu.usbserial-FT232R --baud 57600 \
+  --user powerbook --network 500 --zone "Dial-In" \
+  --bridge-port en0:100-105:Engineering
+aft talk arap --serial /dev/ttyUSB0 --baud 57600 --modem-answer --guest
+```
+
+---
+
+## `aft afp` — AFP Client, Server, Password Change & Linux FUSE Mount
+
+```bash
+# Connect via TCP/IP (DSI, port 548)
+aft afp connect --host 192.168.1.100 --user eric --password-stdin
+
+# Connect via EtherTalk, LToUDP, TashTalk, or AURP
+aft afp connect --transport ethertalk --interface en0 --host 65280.226.254 --user eric --password-stdin
+aft afp connect --ltoudp --host 0.142.250 --user eric --password-stdin
+aft afp connect --transport tashtalk --serial-device /dev/cu.usbserial-FT1234 --host 0.142.250 --user eric --password-stdin
+aft afp connect --aurp router.example.com --host 200.42.250 --user eric --password-stdin
+
+# Non-interactive single command
+AFTERTALK_PASSWORD="<pw>" aft afp connect --host 192.168.1.100 --user eric --command "ls -la"
+
+# Change AFP password (FPChangePassword 0x24 — Cleartext, Randnum, DHCAST128)
+AFTERTALK_PASSWORD="<old>" AFTERTALK_NEW_PASSWORD="<new>" \
+  aft afp passwd --host 192.168.1.100 --user eric
+
+# Serve local folder(s) over EtherTalk, TCP/IP, LToUDP, or TashTalk
+aft afp serve --transport ethertalk --interface en0 --tcp --name "AfterTalk" --volume ~/Public:Public
+aft afp serve --tcp-only --tcp-port 548 --name "AfterTalk" --volume ~/Public:Public
+aft afp serve --ltoudp --name "AfterTalk" --volume ~/Public:Public
+
+# Mount AFP volume into Linux VFS (pure-Swift FUSE 3)
+aft afp mount /tmp/mac-share --host 192.168.1.100 --user eric --password-stdin --volume "Macintosh HD"
+```
+
+### Interactive AFP REPL Commands
+
+| Command | Description |
+| --- | --- |
+| `ls [-la] [path]` | List directory (`-a` hidden, `-l` detailed) |
+| `cd [path]` | Change remote working directory |
+| `cat <file>` | Print text file contents |
+| `get <remote> [local]` | Download file (preserves forks/AppleDouble) |
+| `put <local> [remote]` | Upload file (supports `.bin`/`.hqx` dual-fork) |
+| `mkdir <path>` / `rm <path>` / `mv <src> <dst>` | Create, delete, or rename/move entries |
+| `stat <path>` / `size <path>` / `df` | Inspect file metadata, sizes, and volume usage |
+| `settype <file> <type> <creator>` | Set 4CC Mac Type & Creator codes |
+| `detecttype <file>` / `ldetecttype <local>` | Detect Classic Mac Type/Creator codes |
+| `resdump <file> [type]` / `dtdb` | Inspect resource fork entries or Desktop Database |
+| `passwd` | Change account password via `FPChangePassword` |
+
+---
+
+## `aft print` — AppleTalk PAP & LPR Printing
+
+```bash
+aft print discover --interface en0
+aft print list --ltoudp --type imagewriter,deskwriter
+aft print status --interface en0 "LaserWriter IIg"
+aft print send document.pdf --interface en0 --printer "LaserWriter IIg"
+aft print send chart.png --ltoudp --printer "Studio ImageWriter" --color
+aft print serve --interface en0 --name "AfterTalk" \
+  --type laserwriter,imagewriter,lq,deskwriter,stylewriter \
+  --green-bar --output-dir ~/Desktop/Prints
+aft print serve --ltoudp --name "Virtual LaserWriter" --cups-printer My_Printer
+```
+
+---
+
+## `aft ana` — Apple Network Assistant & ARD (`NetCommander`)
+
+```bash
+aft ana list --interface en0 --all-zones
+aft ana list --transport udp --target 255.255.255.255
+aft ana status --interface en0 "Lab PowerMac G3"
+AFTERTALK_PASSWORD="xyzzy" aft ana info --interface en0 "Lab PowerMac G3"
+aft ana observe --interface en0 --password-stdin --out screen.png "Lab PowerMac G3"
+aft ana input --transport udp --password-stdin 192.168.10.21 --action click --x 120 --y 80
+aft ana input --transport udp --password-stdin 192.168.10.21 --action type --text "Hello Classic Mac"
+aft ana message --interface en0 --password-stdin "Lab PowerMac G3" "Save your work."
+aft ana lock --interface en0 --password-stdin --message "Eyes up front." "Lab PowerMac G3"
+aft ana unlock --interface en0 --password-stdin "Lab PowerMac G3"
+aft ana launch --interface en0 --password-stdin "Lab PowerMac G3" "SimpleText"
+aft ana empty-trash --interface en0 --password-stdin "Lab PowerMac G3"
+aft ana logout|restart|shutdown|sleep|wake|ping --interface en0 --password-stdin "Lab PowerMac G3"
+aft ana wol 00:0A:95:10:21:01
+```
+
+---
+
+## `aft ppc` — Program Linking & Remote Apple Events
+
+```bash
+aft ppc hosts --interface en0
+aft ppc list --interface en0 "Power Mac G4"
+aft ppc list eppc://192.168.1.50:3031
+aft ppc dictionary --interface en0 "Power Mac G4" Finder --user eric --password-stdin
+aft ppc action --interface en0 "Power Mac G4" empty-trash --user eric --password-stdin
+aft ppc send --interface en0 "Power Mac G4" SimpleText aevt oapp
+```
+
+---
+
+## `aft router`, `aft p2p`, `aft macip`, `aft proxy`, `aft netboot`, `aft time`, `aft mcp`
+
+```bash
+# Phase 2 AppleTalk Internet Router
+aft router start --port en0:softseed:100-105:Engineering --port ltoudp:200-200:LocalTalk --aurp-peer air.example:387
+
+# Serverless P2P Trusted Peers
+aft p2p id
+aft p2p invite --apple-share --printing --bridge
+aft p2p trust aft1... --note "Hello!"
+aft p2p status && aft p2p directory
+aft p2p run --visibility discoverable --name "Eric's Mac" --zone "Eric's Lab"
+
+# MacIP Gateway (IP-over-AppleTalk NAT)
+aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
+
+# Retro HTTP Proxy & TLS 1.3 Bridge
+aft proxy serve --port 8080
+aft proxy tls --list-presets
+
+# Classic Mac NetBoot 2.0 / 1.0
+aft netboot list --images-dir ~/NetBoot
+sudo aft netboot serve --images-dir ~/NetBoot
+
+# TimeLord (AppleTalk ATP) & SNTP (UDP 123)
+aft time serve --interface en0
+aft time query --interface en0
+
+# Model Context Protocol (MCP) Server for AI Agents
+aft mcp
+aft mcp --standalone --read-only
+aft mcp --standalone --transport http --port 8748
+```
