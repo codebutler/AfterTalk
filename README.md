@@ -2,7 +2,7 @@
 
 A toolkit for connecting modern systems to vintage Macs running Classic Mac OS (System 7, 8, or 9) via AFP, AppleTalk, and PAP protocols.
 
-![AfterTalk Platinum Finder, Chooser with AppleTalk Zones, Floating Toolbar, and Get Info browsing the same volume shown in Mac OS 8.1 under QEMU](docs/screenshots/aftertalk-action.png)
+![AfterTalk Platinum Finder, Chooser with AppleTalk Zones, Floating Toolbar, and Get Info browsing the same volume shown in Mac OS 8.1 under UTM](docs/screenshots/aftertalk-action.png)
 
 ## Overview
 
