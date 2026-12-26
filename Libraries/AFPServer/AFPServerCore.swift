@@ -63,9 +63,152 @@ public enum AFPServerSessionEvent: Sendable, Equatable {
     case closed(id: UInt32, reason: AFPServerSessionEndReason)
 }
 
+/// Server-wide byte-range lock table for `FPByteRangeLock` (`0x01`).
+///
+/// Implements the AFP byte-range locking model specified in *Inside AppleTalk, Second Edition*
+/// (1990), Chapter 13, `FPByteRangeLock`, pp. 13-55 to 13-57:
+/// - Lock ownership is scoped by `(sessionID, forkRef)` (`OForkRefNum`) — two opens of the same
+///   fork act as independent owners even within the same session.
+/// - Overlapping locks by the **same** `(sessionID, forkRef)` fail with `kFPRangeOverlap` (`-5021`).
+/// - Overlapping locks by **another** `(sessionID, forkRef)` fail with `kFPLockErr` (`-5013`).
+/// - Unlocking requires an exact `(start, length)` match held by that `(sessionID, forkRef)`
+///   (partial unlocks are disallowed and return `kFPRangeNotLocked`, `-5020`).
+/// - `FPCloseFork` and session teardown automatically release all locks held by the fork/session.
+///
+/// Required by Classic Mac OS 8.x/9 Finder when moving items to `Network Trash Folder`:
+/// Finder opens `Network Trash Folder/Trash Can Usage Map` and probes byte offsets via
+/// `FPByteRangeLock` (`0x01`) to claim a unique `Trash Can #N` slot; returning `-5024`
+/// (`kFPCallNotSupported`) causes Mac OS 8.1 Finder to spin indefinitely.
+final class AFPByteRangeLockTable: @unchecked Sendable {
+    /// Canonical key identifying a single fork across all sessions on the server.
+    struct ForkKey: Hashable, Sendable {
+        let volumeID: UInt16
+        let directoryID: UInt32
+        let foldedPath: [UInt8]
+        let isResourceFork: Bool
+    }
+
+    /// A single locked byte range `[start, endExclusive)` held by one open fork reference.
+    private struct LockEntry: Sendable {
+        let sessionID: UInt32
+        let forkRef: UInt16
+        let start: Int64
+        let length: Int64
+        var endExclusive: Int64 { start + length }
+    }
+
+    /// Maximum total locks permitted server-wide before returning `kFPNoMoreLocks` (`-5015`).
+    static let maxLocks = 4096
+
+    private let lock = ServerLock()
+    private var entriesByFork: [ForkKey: [LockEntry]] = [:]
+    private var totalLocks = 0
+
+    /// Attempt to acquire a byte-range lock `[start, start + length)` on `forkKey`.
+    ///
+    /// Returns `.noError` on success, `.rangeOverlap` (`-5021`) if the same `(sessionID, forkRef)`
+    /// already locks an overlapping byte, `.lockErr` (`-5013`) if another open fork holds an
+    /// overlapping byte, or `.noMoreLocks` (`-5015`) if the table cap is reached.
+    func acquire(
+        forkKey: ForkKey,
+        sessionID: UInt32,
+        forkRef: UInt16,
+        start: Int64,
+        length: Int64
+    ) -> AFPServerResultCode {
+        lock.withLock {
+            let endExclusive = start + length
+            let existing = entriesByFork[forkKey] ?? []
+            for entry in existing {
+                // Two half-open intervals [a, b) and [c, d) overlap iff a < d && c < b.
+                if start < entry.endExclusive && entry.start < endExclusive {
+                    if entry.sessionID == sessionID && entry.forkRef == forkRef {
+                        return .rangeOverlap
+                    }
+                    return .lockErr
+                }
+            }
+            guard totalLocks < Self.maxLocks else {
+                return .noMoreLocks
+            }
+            entriesByFork[forkKey, default: []].append(
+                LockEntry(sessionID: sessionID, forkRef: forkRef, start: start, length: length)
+            )
+            totalLocks += 1
+            return .noError
+        }
+    }
+
+    /// Release an exact `[start, start + length)` lock previously acquired by `(sessionID, forkRef)`.
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.*, Ch. 13, p. 13-56, partial unlocks are not allowed; returns
+    /// `.rangeNotLocked` (`-5020`) unless an exact `(start, length)` entry owned by `(sessionID, forkRef)`
+    /// exists.
+    func unlock(
+        forkKey: ForkKey,
+        sessionID: UInt32,
+        forkRef: UInt16,
+        start: Int64,
+        length: Int64
+    ) -> AFPServerResultCode {
+        lock.withLock {
+            guard var list = entriesByFork[forkKey],
+                  let idx = list.firstIndex(where: {
+                      $0.sessionID == sessionID && $0.forkRef == forkRef
+                          && $0.start == start && $0.length == length
+                  }) else {
+                return .rangeNotLocked
+            }
+            list.remove(at: idx)
+            totalLocks -= 1
+            if list.isEmpty {
+                entriesByFork.removeValue(forKey: forkKey)
+            } else {
+                entriesByFork[forkKey] = list
+            }
+            return .noError
+        }
+    }
+
+    /// Release all byte-range locks held by a specific open fork (`FPCloseFork`, p. 13-56).
+    func release(sessionID: UInt32, forkRef: UInt16) {
+        lock.withLock {
+            for key in Array(entriesByFork.keys) {
+                guard var list = entriesByFork[key] else { continue }
+                let before = list.count
+                list.removeAll { $0.sessionID == sessionID && $0.forkRef == forkRef }
+                totalLocks -= (before - list.count)
+                if list.isEmpty {
+                    entriesByFork.removeValue(forKey: key)
+                } else {
+                    entriesByFork[key] = list
+                }
+            }
+        }
+    }
+
+    /// Release all byte-range locks held by a closing/disconnected session.
+    func release(sessionID: UInt32) {
+        lock.withLock {
+            for key in Array(entriesByFork.keys) {
+                guard var list = entriesByFork[key] else { continue }
+                let before = list.count
+                list.removeAll { $0.sessionID == sessionID }
+                totalLocks -= (before - list.count)
+                if list.isEmpty {
+                    entriesByFork.removeValue(forKey: key)
+                } else {
+                    entriesByFork[key] = list
+                }
+            }
+        }
+    }
+}
+
 /// Server-wide state the session handlers read: the server message,
 /// whether the server is going down (blocking new logins with `-5027`),
-/// and the live user table (updated when `FPChangePassword` succeeds).
+/// server-wide byte-range locks (`FPByteRangeLock`), and the live user table
+/// (updated when `FPChangePassword` succeeds).
 final class AFPServerSharedState: @unchecked Sendable {
     private let lock = ServerLock()
     private var message = ""
@@ -73,6 +216,7 @@ final class AFPServerSharedState: @unchecked Sendable {
     private var goingDown = false
     private var updatedUsers: [AFPServerUser]?
     private var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
+    let byteRangeLocks = AFPByteRangeLockTable()
     let loginThrottle = AFPLoginThrottle()
 
     init(users: [AFPServerUser]? = nil) {

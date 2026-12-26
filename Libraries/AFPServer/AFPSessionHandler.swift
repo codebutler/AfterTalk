@@ -309,6 +309,7 @@ public actor AFPSessionHandler {
             let forks = openForks.sorted { $0.key < $1.key }.map(\.value)
             openForks.removeAll()
             openVolumes.removeAll()
+            shared.byteRangeLocks.release(sessionID: id)
             forkClosingTurn += 1
             forkClosing = (forkClosingTurn, Task {
                 for fork in forks { try? await fork.handle.close(reason: .cleanup) }
@@ -341,13 +342,15 @@ public actor AFPSessionHandler {
 
     /// Every AFP call this server implements, by command code.
     static let implementedCommands: Set<UInt8> = [
-        0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0E, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x01, 0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0E, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
         0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
         0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0xC0,
     ]
 
     private func dispatch(_ code: UInt8, _ command: AFPIncomingCommand) async -> AFPServerResponse {
         switch code {
+        case 0x01:  // FPByteRangeLock
+            return await handleByteRangeLock(command.payload)
         case 0x12:  // FPLogin
             return await handleLogin(command.payload)
         case 0x13:  // FPLoginCont
@@ -966,6 +969,9 @@ public actor AFPSessionHandler {
         guard let fork = openForks.removeValue(forKey: forkRef) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
+        // Inside AppleTalk 2nd Ed., Ch. 13, p. 13-56: FPCloseFork automatically releases
+        // all byte-range locks held by this OForkRefNum.
+        shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef)
 
         // The reference is gone either way; a close the volume refused is
         // the client's error to see (data may not have reached storage).
@@ -1430,8 +1436,108 @@ public actor AFPSessionHandler {
         }
     }
 
+    /// Handles `FPByteRangeLock` (`0x01`; *Inside AppleTalk, 2nd Ed.*, Ch. 13, pp. 13-55 to 13-57).
+    ///
+    /// Wire request (12 bytes, big-endian):
+    /// - Byte 0: `0x01` (`FPByteRangeLock`)
+    /// - Byte 1: `Flags` — bit 7 (`0x80`) `Start/EndFlag` (`0` = from start, `1` = relative to EOF;
+    ///   must be `0` when unlocking); bit 0 (`0x01`) `UnlockFlag` (`0` = lock, `1` = unlock).
+    /// - Bytes 2..3: `OForkRefNum` (`UInt16`)
+    /// - Bytes 4..7: `Offset` (`Int32`, may be negative when `Start/EndFlag == 1`)
+    /// - Bytes 8..11: `Length` (`UInt32`; `0xFFFFFFFF` locks from resolved `Offset` through `0x7FFFFFFF`)
+    ///
+    /// Wire reply:
+    /// - Lock success (`UnlockFlag == 0`): 4-byte big-endian `RangeStart` (`Int32`).
+    /// - Unlock success (`UnlockFlag == 1`): 0-byte payload (`FPError == 0`).
+    private func handleByteRangeLock(_ payload: Data) async -> AFPServerResponse {
+        guard payload.count >= 12 else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        let flags = payload[1]
+        let startEndFromEOF = (flags & 0x80) != 0
+        let isUnlock = (flags & 0x01) != 0
+        let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
+        let rawOffset = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16
+            | UInt32(payload[6]) << 8 | UInt32(payload[7])
+        let offset = Int32(bitPattern: rawOffset)
+        let rawLength = UInt32(payload[8]) << 24 | UInt32(payload[9]) << 16
+            | UInt32(payload[10]) << 8 | UInt32(payload[11])
+
+        guard let fork = openForks[forkRef] else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        // Inside AppleTalk 2nd Ed., p. 13-56: Start/EndFlag must be 0 when unlocking.
+        if isUnlock && startEndFromEOF {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        let baseOffset: Int64
+        if startEndFromEOF {
+            guard let eof = try? await fork.handle.getLength() else {
+                return .error(AFPServerResultCode.miscErr.rawValue)
+            }
+            baseOffset = eof
+        } else {
+            baseOffset = 0
+        }
+
+        let resolvedStart = baseOffset + Int64(offset)
+        let maxAFPOffset: Int64 = 0x7FFF_FFFF
+        guard resolvedStart >= 0, resolvedStart <= maxAFPOffset else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        // Length 0xFFFFFFFF (-1) locks from resolvedStart through 0x7FFFFFFF (p. 13-55).
+        // Other negative signed 32-bit lengths or 0-byte locks are invalid parameters.
+        let resolvedLength: Int64
+        if rawLength == 0xFFFF_FFFF {
+            resolvedLength = (maxAFPOffset - resolvedStart) + 1
+        } else {
+            let signedLen = Int32(bitPattern: rawLength)
+            guard signedLen > 0 else {
+                return .error(AFPServerResultCode.paramErr.rawValue)
+            }
+            resolvedLength = Int64(signedLen)
+        }
+
+        let forkKey = AFPByteRangeLockTable.ForkKey(
+            volumeID: fork.volume.volumeID,
+            directoryID: fork.directoryID,
+            foldedPath: MacRomanFastRelString.foldKey(fork.path),
+            isResourceFork: fork.isResourceFork
+        )
+
+        if isUnlock {
+            let rc = shared.byteRangeLocks.unlock(
+                forkKey: forkKey,
+                sessionID: id,
+                forkRef: forkRef,
+                start: resolvedStart,
+                length: resolvedLength
+            )
+            return rc == .noError ? .success() : .error(rc.rawValue)
+        } else {
+            let rc = shared.byteRangeLocks.acquire(
+                forkKey: forkKey,
+                sessionID: id,
+                forkRef: forkRef,
+                start: resolvedStart,
+                length: resolvedLength
+            )
+            guard rc == .noError else {
+                return .error(rc.rawValue)
+            }
+            // Reply payload: 4-byte big-endian signed RangeStart (p. 13-57).
+            let rangeStart = UInt32(bitPattern: Int32(resolvedStart))
+            return .success(Data(rangeStart.bigEndianBytes))
+        }
+    }
+
     private func afpCommandName(_ code: UInt8) -> String {
         switch code {
+        case 0x01: return "ByteRangeLock"
         case 0x02: return "CloseVol"
         case 0x04: return "CloseFork"
         case 0x06: return "CreateDir"
