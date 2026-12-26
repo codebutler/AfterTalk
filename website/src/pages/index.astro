@@ -19,6 +19,26 @@ type Shot = { src: string; dark?: string; alt: string };
 
 const spreads = [
   {
+    id: 'mcp',
+    icon: url('/media/ico-mcp.png'),
+    title: 'MCP server for AI agents',
+    body: [
+      'Add <code>aft mcp</code> to Claude Desktop, Cursor, Claude Code, or another MCP client. The agent can then find Macs and printers on the network, copy files to and from Classic Macs with their resource forks, read resources and icons, print, start and stop AfterTalk’s services, and see and control a Mac through Network Assistant.',
+      'Each client has to be approved in AfterTalk’s MCP Activity window before it can call any tools, and every call is listed there. A read-only mode turns off writes, deletes, and printing.',
+    ],
+    href: url('/reference/mcp/'),
+    link: 'MCP reference',
+    layout: 'win',
+    win: {
+      src: url('/media/gui-mcp-activity-light.png'),
+      dark: url('/media/gui-mcp-activity-dark.png'),
+      width: 1672,
+      height: 1272,
+      alt: 'AfterTalk MCP Activity window with a pending approval request, approved Claude clients, and recent tool calls',
+    },
+    caption: 'MCP Activity: a pending approval from Cursor, two approved Claude clients, and their recent tool calls.',
+  },
+  {
     id: 'printing',
     icon: url('/media/ico-laserwriter.png'),
     title: 'Printing',
@@ -62,24 +82,15 @@ const spreads = [
     },
     caption: 'A message sent from AfterTalk, shown on Mac OS 9.2.2.',
   },
-  {
-    id: 'netboot',
-    icon: url('/media/ico-monitor.png'),
-    title: 'NetBoot',
-    body: [
-      'New World PowerPC Macs can start up from a Mac OS 9 image served by AfterTalk over Ethernet. AfterTalk only answers NetBoot requests, so your existing DHCP server keeps handing out addresses. Each Mac gets its own writable copy of the image.',
-    ],
-    href: url('/guides/netboot-and-time/'),
-    link: 'NetBoot guide',
-    shot: {
-      src: url('/media/classic-netboot-starting-up.png'),
-      alt: 'Mac OS 9.1 Starting Up splash screen on a PowerPC Mac booted over the network from AfterTalk',
-    },
-    caption: 'A PowerPC Mac with no disk starting Mac OS 9.1 from AfterTalk.',
-  },
 ];
 
 const index = [
+  {
+    icon: url('/media/ico-monitor.png'),
+    title: 'NetBoot',
+    desc: 'New World PowerPC Macs can start up from a Mac OS 9 image served over Ethernet. AfterTalk only answers NetBoot requests, so your DHCP server stays as it is.',
+    href: url('/guides/netboot-and-time/'),
+  },
   {
     icon: url('/media/ico-router.png'),
     title: 'Routing and dial-in',
@@ -97,12 +108,6 @@ const index = [
     title: 'Packet monitor',
     desc: 'Shows AARP, DDP, NBP, ZIP, ATP, ASP, AFP, and PAP packets as they arrive, decoded field by field.',
     href: url('/getting-started/networking/'),
-  },
-  {
-    icon: url('/media/ico-mcp.png'),
-    title: 'MCP server',
-    desc: 'Lets Claude, Cursor, and other MCP clients list devices, copy files, and use Network Assistant. Each client has to be approved in AfterTalk first.',
-    href: url('/reference/mcp/'),
   },
   {
     icon: url('/media/ico-extension.png'),
@@ -165,10 +170,10 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
   },
   {
     side: 'aftertalk',
-    src: url('/media/gui-mcp-activity-light.png'),
-    dark: url('/media/gui-mcp-activity-dark.png'),
-    alt: 'AfterTalk MCP Activity window with pending approvals, approved clients, and recent tool calls',
-    caption: 'AfterTalk, MCP Activity',
+    src: url('/media/gui-resource-browser-light.png'),
+    dark: url('/media/gui-resource-browser-dark.png'),
+    alt: 'AfterTalk Resource Browser showing the icl8 color icon resource of SimpleText in hex',
+    caption: 'AfterTalk, Resource Browser',
     span: 7,
   },
   {
@@ -901,6 +906,11 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
 
       .spread-text p:first-of-type {
         margin-top: 1.5rem;
+      }
+
+      .spread-text code {
+        font-family: var(--mono);
+        font-size: 0.8em;
       }
 
       .more {
@@ -1664,6 +1674,28 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
                         that received it.
                       </p>
                     </div>
+                  ) : s.layout === 'win' ? (
+                    <figure class="win">
+                      <div class="win-frame">
+                        <img
+                          class="t-light"
+                          src={s.win!.src}
+                          width={s.win!.width}
+                          height={s.win!.height}
+                          loading="lazy"
+                          alt={`${s.win!.alt}, in Light Platinum`}
+                        />
+                        <img
+                          class="t-dark"
+                          src={s.win!.dark}
+                          width={s.win!.width}
+                          height={s.win!.height}
+                          loading="lazy"
+                          alt={`${s.win!.alt}, in Dark Platinum`}
+                        />
+                      </div>
+                      <figcaption class="caption">{s.caption}</figcaption>
+                    </figure>
                   ) : (
                     <figure class="crt">
                       <div class="bezel">
@@ -1679,7 +1711,7 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
                   <img class="spread-icon" src={s.icon} alt="" width="32" height="32" />
                   <h2>{s.title}</h2>
                   {s.body.map((p) => (
-                    <p>{p}</p>
+                    <p set:html={p} />
                   ))}
                   <a class="more" href={s.href}>
                     {s.link}
