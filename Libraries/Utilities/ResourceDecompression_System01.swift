@@ -16,7 +16,7 @@ extension ResourceDecompression {
 
     // MARK: - dcmp 0 & 1: Memoization with Lookup Tables
 
-    /// Lookup table for dcmp 0 (176 entries)
+    /// Lookup table for dcmp 0 (179 entries, opcodes `0x4B...0xFD`; verified against System 7.6.1/8.1/9.2.2 `dcmp 0` `0x0200`–`0x09FC`)
     private static let dcmp0ConstTable: [UInt16] = [
         0x0000, 0x4EBA, 0x0008, 0x4E75, 0x000C,
         0x4EAD, 0x2053, 0x2F0B, 0x6100, 0x0010, 0x7000, 0x2F00, 0x486E,
@@ -43,7 +43,7 @@ extension ResourceDecompression {
         0x0480, 0x0068, 0x0B7C, 0x4400, 0x41E8, 0x4841,
     ]
 
-    /// Lookup table for dcmp 1 (43 entries)
+    /// Lookup table for dcmp 1 (41 entries, opcodes `0xD5...0xFD`; verified against System 7.6.1/8.1/9.2.2 `dcmp 1` `0x0280`–`0x03C8`)
     private static let dcmp1ConstTable: [UInt16] = [
         0x0000, 0x0001, 0x0002,
         0x0003, 0x2E01, 0x3E01, 0x0101, 0x1E01, 0xFFFF, 0x0E01, 0x3100,

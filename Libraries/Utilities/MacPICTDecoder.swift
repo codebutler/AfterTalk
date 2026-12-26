@@ -257,8 +257,8 @@ public enum MacPICTDecoder {
             case 0x0010: // TxRatio (numer Point + denom Point = 8 bytes)
                 reader.skip(8)
 
-            case 0x0011: // VersionOp (ignore duplicate inside stream)
-                if !isV2 { reader.skip(1) }
+            case 0x0011: // VersionOp (ignore duplicate inside stream; 2-byte version word 0x02FF in v2, 1 byte in v1)
+                reader.skip(isV2 ? 2 : 1)
 
             case 0x0012, 0x0013, 0x0014: // BkPixPat, PnPixPat, FillPixPat (Color QuickDraw PixPat)
                 skipPixPat(&reader)
@@ -747,9 +747,11 @@ public enum MacPICTDecoder {
     /// - Unlike `PackBitsRect`, direct-bits opcodes **include** the 4-byte `baseAddr` field
     ///   (hardcoded to `0x000000FF` as a legacy safety sentinel) for a full 50-byte `PixMap`,
     ///   and **omit** the `ColorTable`.
-    /// - Supported `packType` modes:
-    ///   - `0` / `1` (or `rowBytes < 8`): uncompressed 16-bit RGB555, 24-bit RGB, or 32-bit xRGB
-    ///   - `2`: uncompressed 24-bit RGB (3 bytes/pixel)
+    /// - Supported `packType` modes (*Inside Macintosh: Imaging with QuickDraw*, Ch. 4 p. 4-53 & App. A p. A-19):
+    ///   - `0`: default packing — when `rowBytes >= 8`, QuickDraw selects `packType 3` for 16-bit pixels
+    ///     and `packType 4` for 32-bit pixels (or uncompressed when `rowBytes < 8`)
+    ///   - `1` (or `rowBytes < 8`): uncompressed 16-bit RGB555, 24-bit RGB, or 32-bit xRGB
+    ///   - `2`: uncompressed 24-bit RGB (3 bytes/pixel, pad byte stripped)
     ///   - `3`: 16-bit word-based PackBits (RGB555)
     ///   - `4`: 32-bit component-planar byte PackBits (`[R...][G...][B...]` or `[A...][R...][G...][B...]`)
     private static func decodeDirectBits(
@@ -792,11 +794,29 @@ public enum MacPICTDecoder {
             }
         }
 
+        // Inside Macintosh: Imaging with QuickDraw, Ch. 4 (p. 4-53) & Appendix A (p. A-19):
+        // packType == 0 selects default packing whenever rowBytes >= 8 (packType 3 for 16-bit,
+        // packType 4 for 32-bit). Only packType == 1 or rowBytes < 8 is uncompressed raw pixels.
+        let effectivePackType: Int
+        if rowBytes < 8 {
+            effectivePackType = 1
+        } else if packType == 0 {
+            if pixelSize == 16 {
+                effectivePackType = 3
+            } else if pixelSize == 32 {
+                effectivePackType = 4
+            } else {
+                effectivePackType = 1
+            }
+        } else {
+            effectivePackType = packType
+        }
+
         var rowRGBA = [UInt8](repeating: 255, count: srcW * srcH * 4)
 
         for y in 0..<srcH {
             let outRowBase = y * srcW * 4
-            if packType == 0 || packType == 1 || rowBytes < 8 {
+            if effectivePackType == 1 {
                 let expectedBytes = max(rowBytes, srcW * max(1, pixelSize / 8))
                 guard let raw = reader.readBytes(expectedBytes) else { return }
                 if pixelSize == 16 {
@@ -824,7 +844,7 @@ public enum MacPICTDecoder {
                         rowRGBA[outRowBase + x * 4 + 3] = 255
                     }
                 }
-            } else if packType == 2 {
+            } else if effectivePackType == 2 {
                 // packType 2: pad byte stripped, 24-bit packed RGB (3 bytes per pixel).
                 guard let raw = reader.readBytes(srcW * 3) else { return }
                 for x in 0..<srcW {
@@ -833,7 +853,7 @@ public enum MacPICTDecoder {
                     rowRGBA[outRowBase + x * 4 + 2] = raw[x * 3 + 2]
                     rowRGBA[outRowBase + x * 4 + 3] = 255
                 }
-            } else if packType == 3 {
+            } else if effectivePackType == 3 {
                 // packType 3: 16-bit word-granularity PackBits for RGB555 direct pixels.
                 let packedLen: Int
                 if rowBytes > 250 {
@@ -852,7 +872,7 @@ public enum MacPICTDecoder {
                     rowRGBA[outRowBase + x * 4 + 2] = b
                     rowRGBA[outRowBase + x * 4 + 3] = 255
                 }
-            } else if packType == 4 {
+            } else if effectivePackType == 4 {
                 // packType 4: byte-granularity PackBits over component-separated planar strips
                 // ([R_0..R_{w-1}, G_0..G_{w-1}, B_0..B_{w-1}] for cmpCount == 3, or A+R+G+B for 4).
                 let packedLen: Int
@@ -1120,9 +1140,15 @@ public enum MacPICTDecoder {
         }
     }
 
-    /// Skips unrecognized PICT Version 2 opcodes using the reserved length ranges defined in
-    /// *Inside Macintosh: Imaging with QuickDraw*, Appendix A ("Version 2 Picture Opcodes"):
-    /// - `0x00B0...0x00CF`, `0x8000...0x80FF`: 0-byte payload
+    /// Skips unrecognized PICT Version 2 opcodes using the exact reserved length table defined in
+    /// *Inside Macintosh: Imaging with QuickDraw*, Appendix A, Table A-2 ("Version 2 Picture Opcodes"):
+    /// - `0x0017...0x0019`, `0x003D...0x003F`, `0x004D...0x004F`, `0x005D...0x005F`,
+    ///   `0x007D...0x007F`, `0x008D...0x008F`, `0x00B0...0x00CF`, `0x8000...0x80FF`: 0 bytes
+    /// - `0x006D...0x006F` (`SameArc` reserved): 4 bytes (`startAngle`, `arcAngle`)
+    /// - `0x0035...0x0037`, `0x0045...0x0047`, `0x0055...0x0057` (`Rect`/`RRect`/`Oval` reserved): 8 bytes (`Rect`)
+    /// - `0x0065...0x0067` (`Arc` reserved): 12 bytes (`Rect` + `startAngle` + `arcAngle`)
+    /// - `0x0075...0x0077` (`Poly` reserved), `0x0085...0x0087` (`Rgn` reserved): 2-byte **self-inclusive** length (`len - 2`)
+    /// - `0x0024...0x0027`, `0x002F`, `0x0092...0x0097`, `0x009C...0x009F`, `0x00A2...0x00AF`: 2-byte exclusive length prefix
     /// - `0x00D0...0x00FE`, `0x8100...0xFFFF`: 4-byte `UInt32` payload size prefix
     /// - `0x0100...0x7FFF`: fixed `(opcode >> 8) * 2` bytes
     private static func skipUnknownOpcode(_ opcode: UInt16, isV2: Bool, reader: inout ByteReader) -> Bool {
@@ -1131,29 +1157,39 @@ public enum MacPICTDecoder {
             return false
         }
         switch opcode {
-        case 0x0017...0x0019, 0x0024...0x0027, 0x002F, 0x0035...0x0037, 0x003D...0x003F,
-             0x0045...0x0047, 0x004D...0x004F, 0x0055...0x0057, 0x005D...0x005F,
-             0x0065...0x0067, 0x006D...0x006F, 0x0075...0x0077, 0x007D...0x007F,
-             0x0085...0x0087, 0x008D...0x008F, 0x0092...0x0097, 0x009C...0x009F,
-             0x00A2...0x00AF:
+        case 0x0017...0x0019, 0x003D...0x003F, 0x004D...0x004F, 0x005D...0x005F,
+             0x007D...0x007F, 0x008D...0x008F, 0x00B0...0x00CF, 0x8000...0x80FF:
+            // Appendix A Table A-2: 0-byte reserved opcodes.
+            return true
+        case 0x006D...0x006F:
+            // Appendix A Table A-2: reserved SameArc opcodes (4 bytes).
+            reader.skip(4)
+            return true
+        case 0x0035...0x0037, 0x0045...0x0047, 0x0055...0x0057:
+            // Appendix A Table A-2: reserved Rect/RRect/Oval opcodes (8-byte Rect).
+            reader.skip(8)
+            return true
+        case 0x0065...0x0067:
+            // Appendix A Table A-2: reserved Arc opcodes (12 bytes: Rect + 2 Int16 angles).
+            reader.skip(12)
+            return true
+        case 0x0075...0x0077, 0x0085...0x0087:
+            // Appendix A Table A-2: reserved Poly/Rgn opcodes carry a 2-byte size INCLUSIVE of the size word.
+            guard let len = reader.readUInt16Checked(), len >= 2 else { return false }
+            reader.skip(Int(len) - 2)
+            return true
+        case 0x0024...0x0027, 0x002F, 0x0092...0x0097, 0x009C...0x009F, 0x00A2...0x00AF:
+            // Appendix A Table A-2: reserved opcodes preceded by a 2-byte exclusive data length.
             guard let len = reader.readUInt16Checked() else { return false }
             reader.skip(Int(len))
             return true
-        case 0x00B0...0x00CF:
-            return true
-        case 0x00D0...0x00FE:
+        case 0x00D0...0x00FE, 0x8100...0xFFFF:
             guard let len = reader.readUInt32Checked() else { return false }
             reader.skip(Int(min(len, UInt32(reader.remaining))))
             return true
         case 0x0100...0x7FFF:
             let byteCount = Int(opcode >> 8) * 2
             reader.skip(byteCount)
-            return true
-        case 0x8000...0x80FF:
-            return true
-        case 0x8100...0xFFFF:
-            guard let len = reader.readUInt32Checked() else { return false }
-            reader.skip(Int(min(len, UInt32(reader.remaining))))
             return true
         default:
             return false

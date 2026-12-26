@@ -109,37 +109,38 @@ import Testing
     // MARK: - parseHeader Tests for Type 9
 
     @Test func parseHeaderType9() {
-        // Type 9 header (18 bytes):
-        // Offset 0-3: Magic
+        // Authentic Type 9 header (18 bytes) verified against System 7.6.1 PTCH 0 & dcmp 2:
+        // Offset 0-3: Magic (A8 9F 65 72)
         // Offset 4-5: Header length = 18 (0x0012)
         // Offset 6: Header type = 9
-        // Offset 7: param1
-        // Offset 8-11: Decompressed size (32-bit)
-        // Offset 12-13: Decompressor ID (16-bit signed)
-        // Offset 14: param2
-        // Offset 15: Reserved
-        // Offset 16: Working buffer fractional size
-        // Offset 17: Expansion buffer size
+        // Offset 7: Extended attributes (0x01 = compressed)
+        // Offset 8-11: Decompressed size (32-bit BE)
+        // Offset 12-13: Decompressor ID (16-bit signed BE)
+        // Offset 14-15: Expansion buffer size (16-bit BE, added to decompressedSize at PTCH 0 0x01E2)
+        // Offset 16: param1 (dcmp 2 0x003E: customTableWords - 1)
+        // Offset 17: param2 (dcmp 2 0x0034/0x005E: bit 0 = custom table, bit 1 = tagged mode)
         var data = Data(count: 30)
         data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
         data[4] = 0x00; data[5] = 0x12  // Header length = 18
         data[6] = 0x09                   // Header type = 9
-        data[7] = 0x05                   // param1 = 5
+        data[7] = 0x01                   // Extended attributes = compressed
         data[8] = 0x00; data[9] = 0x00; data[10] = 0x20; data[11] = 0x00  // Decompressed size = 8192
         data[12] = 0x00; data[13] = 0x02  // Decompressor ID = 2
-        data[14] = 0x0A                   // param2 = 10
-        data[15] = 0x00                   // Reserved
-        data[16] = 0x00                   // Working buffer frac
-        data[17] = 0x00                   // Expansion size
+        data[14] = 0x00; data[15] = 0x20  // Expansion size = 32
+        data[16] = 0x05                   // param1 = 5
+        data[17] = 0x03                   // param2 = 3 (custom table + tagged)
 
         let header = ResourceDecompression.parseHeader(data)
 
         #expect(header != nil)
         #expect(header?.headerType == 9)
+        #expect(header?.extendedAttributes == 0x01)
         #expect(header?.decompressorID == 2)
         #expect(header?.decompressedSize == 8192)
+        #expect(header?.expansionSize == 32)
+        #expect(header?.workingBufferSize == 8192 + 32)
         #expect(header?.param1 == 5)
-        #expect(header?.param2 == 10)
+        #expect(header?.param2 == 3)
         #expect(header?.dataOffset == 18)
     }
 
@@ -148,11 +149,10 @@ import Testing
         data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
         data[4] = 0x00; data[5] = 0x12
         data[6] = 0x09
-        data[7] = 0x00
+        data[7] = 0x01
         data[8] = 0x00; data[9] = 0x01; data[10] = 0x00; data[11] = 0x00  // Decompressed size = 65536
         data[12] = 0x00; data[13] = 0x03  // Decompressor ID = 3
-        data[14] = 0x00
-        data[15] = 0x00
+        data[14] = 0x00; data[15] = 0x00
         data[16] = 0x00
         data[17] = 0x00
 
@@ -168,21 +168,19 @@ import Testing
         data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
         data[4] = 0x00; data[5] = 0x12
         data[6] = 0x09
-        data[7] = 0x00
+        data[7] = 0x01
         data[8] = 0x00; data[9] = 0x00; data[10] = 0x04; data[11] = 0x00  // Decompressed size = 1024
         data[12] = 0x00; data[13] = 0x02
-        data[14] = 0x00
-        data[15] = 0x00
-        data[16] = 0x80  // Working buffer frac = 128 (50%)
-        data[17] = 0x10  // Expansion size = 16
+        data[14] = 0x02; data[15] = 0x12  // 16-bit BE expansion size = 0x0212 (530)
+        data[16] = 0x00
+        data[17] = 0x00
 
         let header = ResourceDecompression.parseHeader(data)
 
         #expect(header != nil)
-        // Working buffer = decompressedSize + (decompressedSize * frac + 255) / 256 + expansion + 2
-        // = 1024 + (1024 * 128 + 255) / 256 + 16 + 2
-        // = 1024 + 512 + 16 + 2 = 1554
-        #expect(header?.workingBufferSize == 1554)
+        // PTCH 0 0x01E2: Type 9 working buffer = decompressedSize + expansionSize (16-bit BE at +14..+15)
+        #expect(header?.expansionSize == 0x0212)
+        #expect(header?.workingBufferSize == 1024 + 0x0212)
     }
 
     // MARK: - parseHeader Error Cases
@@ -288,20 +286,21 @@ import Testing
         data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
         data[4] = 0x00; data[5] = 0x12
         data[6] = 0x09
-        data[7] = 0xAB                   // param1
+        data[7] = 0x01                   // extendedAttributes = compressed
         data[8] = 0x00; data[9] = 0x00; data[10] = 0x10; data[11] = 0x00  // 4096
         data[12] = 0x00; data[13] = 0x03
-        data[14] = 0xCD                  // param2
-        data[15] = 0x00
-        data[16] = 0x00
-        data[17] = 0x00
+        data[14] = 0x01; data[15] = 0x23 // expansionSize = 0x0123
+        data[16] = 0xAB                  // param1 at +16
+        data[17] = 0xCD                  // param2 at +17
 
         let header = ResourceDecompression.parseHeader(data)
 
         #expect(header != nil)
         #expect(header?.headerType == 9)
+        #expect(header?.extendedAttributes == 0x01)
         #expect(header?.decompressorID == 3)
         #expect(header?.decompressedSize == 4096)
+        #expect(header?.expansionSize == 0x0123)
         #expect(header?.param1 == 0xAB)
         #expect(header?.param2 == 0xCD)
     }
@@ -423,43 +422,76 @@ import Testing
 
     // MARK: - System 2 (dcmp 2) Decompression Tests
 
-    /// Helper to create a type 9 header for dcmp 2
+    /// Helper to create an authentic Type 9 header for dcmp 2 (System 7.6.1 PTCH 0 & dcmp 2 binary layout).
     /// - Parameters:
     ///   - decompressedSize: Expected decompressed size
-    ///   - param1: Decompressor-specific param1 (custom table size - 1 when custom table used)
-    ///   - param2: Decompressor-specific param2 (bit 0 = custom table, bit 1 = tagged mode)
+    ///   - param1: Offset `+16` (`customTableWords - 1` when custom table used)
+    ///   - param2: Offset `+17` (bit 0 = custom table, bit 1 = tagged mode)
+    ///   - expansionSize: Offset `+14..+15` (16-bit BE expansion size)
     ///   - compressedData: The compressed data payload
-    /// - Returns: Complete compressed resource data with header
+    /// - Returns: Complete compressed resource data with authentic Type 9 header
     private func makeSystem2Data(
         decompressedSize: Int,
         param1: UInt8 = 0,
         param2: UInt8 = 0,
+        expansionSize: UInt16 = 0,
         compressedData: Data
     ) -> Data {
         var data = Data()
-        // Magic
+        // Magic (+0..+3)
         data.append(contentsOf: [0xA8, 0x9F, 0x65, 0x72])
-        // Header length = 18
+        // Header length = 18 (+4..+5)
         data.append(contentsOf: [0x00, 0x12])
-        // Header type = 9
+        // Header type = 9 (+6), extendedAttributes = 0x01 compressed (+7)
         data.append(0x09)
-        // param1
-        data.append(param1)
-        // Decompressed size (32-bit big-endian)
+        data.append(0x01)
+        // Decompressed size (+8..+11, 32-bit BE)
         data.appendUInt32BE(UInt32(decompressedSize))
-        // Decompressor ID = 2 (16-bit big-endian)
+        // Decompressor ID = 2 (+12..+13, 16-bit BE)
         data.append(contentsOf: [0x00, 0x02])
-        // param2
+        // Expansion size (+14..+15, 16-bit BE)
+        data.appendUInt16BE(expansionSize)
+        // param1 (+16) and param2 (+17)
+        data.append(param1)
         data.append(param2)
-        // Reserved
-        data.append(0x00)
-        // Working buffer fractional size
-        data.append(0x00)
-        // Expansion buffer size
-        data.append(0x00)
         // Compressed data
         data.append(compressedData)
         return data
+    }
+
+    @Test func system2AuthenticPTCH0CustomTableAndTaggedVector() {
+        // Authentic Type 9 dcmp 2 byte vector verified against System 7.6.1 PTCH 0 & dcmp_2.bin:
+        // Header: a89f6572 0012 09 01 00000006 0002 0004 01 03
+        //   - extendedAttributes (+7) = 0x01 (compressed)
+        //   - decompressedSize (+8..+11) = 6 bytes (3 words)
+        //   - decompressorID (+12..+13) = 2
+        //   - expansionSize (+14..+15) = 0x0004
+        //   - param1 (+16) = 0x01 (custom table has 2 words: 0xCAFE, 0xBABE)
+        //   - param2 (+17) = 0x03 (bit 0 = custom table, bit 1 = tagged mode)
+        // Payload:
+        //   - Custom table: CA FE BA BE
+        //   - Tag byte: 0xA0 (bits 1, 0, 1 -> table[0], literal 0x1234, table[1])
+        //   - Body: 00 (table[0]=CAFE), 12 34 (literal), 01 (table[1]=BABE)
+        let authenticVector = Data([
+            0xA8, 0x9F, 0x65, 0x72,
+            0x00, 0x12, 0x09, 0x01,
+            0x00, 0x00, 0x00, 0x06,
+            0x00, 0x02, 0x00, 0x04,
+            0x01, 0x03,
+            0xCA, 0xFE, 0xBA, 0xBE,
+            0xA0, 0x00, 0x12, 0x34, 0x01,
+        ])
+
+        let header = ResourceDecompression.parseHeader(authenticVector)
+        #expect(header?.headerType == 9)
+        #expect(header?.extendedAttributes == 0x01)
+        #expect(header?.decompressorID == 2)
+        #expect(header?.expansionSize == 4)
+        #expect(header?.param1 == 1)
+        #expect(header?.param2 == 3)
+
+        let output = ResourceDecompression.decompress(authenticVector)
+        #expect(output == Data([0xCA, 0xFE, 0x12, 0x34, 0xBA, 0xBE]))
     }
 
     // MARK: - Untagged Mode with Default Table
@@ -1915,8 +1947,8 @@ import Testing
         header[4] = 0x00; header[5] = 0x12
         // Header type = 9
         header[6] = 0x09
-        // param1 = 0
-        header[7] = 0x00
+        // Extended attributes = 0x01 (compressed)
+        header[7] = 0x01
         // Decompressed size (32-bit big-endian)
         header[8] = UInt8((decompressedSize >> 24) & 0xFF)
         header[9] = UInt8((decompressedSize >> 16) & 0xFF)
@@ -1924,13 +1956,10 @@ import Testing
         header[11] = UInt8(decompressedSize & 0xFF)
         // Decompressor ID = 3
         header[12] = 0x00; header[13] = 0x03
-        // param2 = 0
-        header[14] = 0x00
-        // Reserved
-        header[15] = 0x00
-        // Working buffer frac
+        // Expansion size (16-bit BE)
+        header[14] = 0x00; header[15] = 0x00
+        // param1 / param2
         header[16] = 0x00
-        // Expansion size
         header[17] = 0x00
         return header
     }
