@@ -121,16 +121,18 @@ extension AppState {
                 "service": .string({
                     switch selectedChooserService {
                     case .appleShare: return "AppleShare"
-                    case .laserWriter: return "LaserWriter"
-                    case .networkAssistant: return "Network Assistant"
+                    case .printers: return "Printers"
+                    case .remoteControl: return "Remote Control"
                     }
                 }()),
-                "is_discovering": .bool(isDiscovering || anaService.isDiscovering),
+                "is_discovering": .bool(isDiscovering || isDiscoveringRemoteControl),
                 "nbp_servers": .int(discoveredServers.count),
                 "bonjour_servers": .int(bonjourServers.count),
                 "slp_servers": .int(slpServers.count),
                 "printers": .int(discoveredPrinters.count),
+                "remote_control_hosts": .int(remoteControlHosts.count),
                 "network_assistant_machines": .int(anaService.machines.count),
+                "program_linking_hosts": .int(ppcService.hosts.count + ppcService.manualEPPCHosts.count),
                 "saved_servers": .array(savedServerStore.servers.map { .string($0.name) }),
                 "discovery_error": .string(discoveryError),
             ]),
@@ -211,7 +213,7 @@ extension AppState {
         case "netboot_activity": openNetBootActivityWindow()
         case "arap_activity": openARAPActivityWindow()
         case "mcp_activity": openMCPActivityWindow()
-        case "network_assistant", "ana": openNetworkAssistantWindow()
+        case "remote_control", "network_assistant", "ana": openRemoteControlWindow()
         default:
             if let browser = browserSessions.first(where: { $0.id.uuidString.lowercased() == name.lowercased() || $0.volumeName.lowercased() == name.lowercased() }) {
                 SetWindowFocus.now("###browser_\(browser.id)")
@@ -250,7 +252,7 @@ extension AppState {
                 case "retro_proxy_log", "proxy_activity": showRetroProxyLog = false
                 case "netboot_activity": showNetBootActivity = false
                 case "arap_activity": showARAPActivity = false
-                case "network_assistant", "ana": showChooser = false
+                case "remote_control", "network_assistant", "ana": showChooser = false
                 default: closeCurrentWindow()
                 }
             } else {
@@ -261,8 +263,8 @@ extension AppState {
         case "chooser.refresh":
             startDiscovery()
             startBonjourDiscovery()
-            if selectedChooserService == .networkAssistant {
-                refreshNetworkAssistantClients()
+            if selectedChooserService == .remoteControl {
+                refreshRemoteControlHosts()
             }
             return .object(["action": .string("chooser.refresh"), "ok": .bool(true)])
 

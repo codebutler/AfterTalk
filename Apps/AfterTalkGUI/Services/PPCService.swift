@@ -13,6 +13,7 @@
 
 import Foundation
 import SwiftImGui
+import AfterTalkClient
 import AFPSession
 import AppleTalkCore
 import AFPProtocol
@@ -89,9 +90,11 @@ final class PPCService {
     // MARK: - Hosts & Linkable Applications
 
     @State var hosts: [PPCHostEntry] = []
+    @State var manualEPPCHosts: [RemoteControlProgramLinkingEndpoint] = []
     @State var selectedHostIndex: Int32 = -1
     @State var ports: [PortInfoRec] = []
     @State var selectedPortIndex: Int32 = -1
+    @State var isDemoMode: Bool = false
 
     // MARK: - Authentication State
 
@@ -122,6 +125,7 @@ final class PPCService {
     @State var eventLog: [PPCEventLogEntry] = []
 
     private var activeTask: Task<Void, Never>?
+    private var chooserScanTask: Task<Void, Never>?
 
     var activeTransportMode: PPCTransportMode {
         PPCTransportMode(rawValue: transportMode) ?? .appleTalk
@@ -278,10 +282,55 @@ final class PPCService {
     func stop() {
         activeTask?.cancel()
         activeTask = nil
+        chooserScanTask?.cancel()
+        chooserScanTask = nil
         isScanningHosts = false
         isListingPorts = false
         isSendingEvent = false
         isFetchingDictionary = false
+    }
+
+    /// Add or update a manually entered Mac OS 9 `eppc://` TCP host (e.g. from Chooser → Remote Control → Add IP...).
+    @discardableResult
+    func addManualEPPCHost(host: String, port: UInt16 = PPCConstants.defaultEPPCPort) -> RemoteControlProgramLinkingEndpoint {
+        let entry = RemoteControlProgramLinkingEndpoint.eppc(host: host, port: port)
+        if let idx = manualEPPCHosts.firstIndex(where: { $0.id == entry.id }) {
+            manualEPPCHosts[idx] = entry
+        } else {
+            manualEPPCHosts.append(entry)
+        }
+        return entry
+    }
+
+    /// Scan all configured Settings AppleTalk interfaces for `PPCToolBox` hosts to populate
+    /// **Chooser → Remote Control** without disrupting an active Program Linking session
+    /// or auto-triggering `IPCListPorts`.
+    func scanHostsForChooser(targets: [PPCInterfaceTarget], zone: String) {
+        guard !isDemoMode else { return }
+        guard !targets.isEmpty else { return }
+
+        chooserScanTask?.cancel()
+        isScanningHosts = true
+        let zoneCopy = zone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "*" : zone
+
+        chooserScanTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isScanningHosts = false }
+
+            let result = await Self.discoverHosts(targets: targets, zone: zoneCopy)
+            guard !Task.isCancelled else { return }
+
+            let previousID = self.selectedHost?.id
+            self.hosts = result.hosts
+            if let previousID,
+               let newIdx = result.hosts.firstIndex(where: { $0.id == previousID }) {
+                self.selectedHostIndex = Int32(newIdx)
+            } else if result.hosts.isEmpty {
+                self.selectedHostIndex = -1
+            } else if self.selectedHostIndex < 0 || Int(self.selectedHostIndex) >= result.hosts.count {
+                self.selectedHostIndex = 0
+            }
+        }
     }
 
     /// Deduplicate discovered `PPCToolBox` hosts across multiple Settings interfaces.
