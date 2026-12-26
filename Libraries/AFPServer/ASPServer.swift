@@ -1006,22 +1006,46 @@ public actor ASPServer: AFPServerTransport {
         logger.debug("NBP lookup: object='\(requestTuple.object)' type='\(requestTuple.type)' zone='\(requestTuple.zone)' from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
         let localZone: String?
+        let isNonExtendedTransport: Bool
         if let localService = io as? LocalAppleTalkService {
             localZone = await localService.activeRouter?.defaultZone
+            isNonExtendedTransport = false
         } else {
             localZone = nil
+            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-7 & Ch. 7 p. 7-11:
+            // Non-extended LocalTalk transports (LToUDP / TashTalk) belong to a single zone
+            // already validated by the internet router before broadcasting LkUp on the link,
+            // so nodes on non-extended networks accept any zone in an incoming LkUp.
+            #if !os(WASI)
+            isNonExtendedTransport = (io is LToUDPService) || (io is TashTalkService)
+            #else
+            isNonExtendedTransport = false
+            #endif
+        }
+
+        // Refresh network number if a self-addressing LocalTalk transport learned its seeded
+        // network number from router RTMP broadcasts after ASPServer initialization.
+        let replyAddress: AppleTalkAddress
+        if let selfAddrIO = io as? AppleTalkSelfAddressingIO,
+           let live = await selfAddrIO.acquiredLocalAddress(),
+           live.network != 0 {
+            replyAddress = AppleTalkAddress(network: live.network, node: live.node, socket: slsSocket)
+        } else {
+            replyAddress = localAddress
         }
 
         // Check if any of our registered names match
         var matchingTuples: [NBPTuple] = []
 
         for (regObject, regType, regZone) in registeredNames {
+            let zoneMatched = isNonExtendedTransport
+                || AppleTalkNameCodec.matchesNBPZone(pattern: requestTuple.zone, entityZone: regZone, localZone: localZone)
             if AppleTalkNameCodec.matchesNBPField(pattern: requestTuple.object, value: regObject) &&
                AppleTalkNameCodec.matchesNBPField(pattern: requestTuple.type, value: regType) &&
-               AppleTalkNameCodec.matchesNBPZone(pattern: requestTuple.zone, entityZone: regZone, localZone: localZone) {
+               zoneMatched {
                 let tuple = NBPTuple(
-                    network: localAddress.network,
-                    node: localAddress.node,
+                    network: replyAddress.network,
+                    node: replyAddress.node,
                     socket: slsSocket,  // AFP server socket
                     object: regObject,
                     type: regType,
