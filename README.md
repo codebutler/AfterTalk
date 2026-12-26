@@ -10,9 +10,10 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, ARAP Dial-In, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
 - **Serverless P2P Trusted Peers (`Libraries/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
-- **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), **TashTalk** USB LocalTalk, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
+- **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), **TashTalk** USB LocalTalk, **ARAP Dial-In**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
+- **ARAP Dial-In / Serial Server (`Libraries/ARAPServer`, `aft talk arap`)** - AppleTalk Remote Access Protocol (ARAP 1.0/2.0) server with MNP4 async framing (ITU-T V.42 Annex A `SYN DLE STX` / `DLE ETX` + CRC-16-IBM), mutual DES challenge-response & guest authentication, regex-free Hayes AT modem emulator/answerer, direct USB-to-serial (`/dev/cu.*`, `/dev/ttyUSB*`), and TCP dial-in (WiModem232 / emulator serial-over-TCP) routed directly into `AppleTalkRouter`
 - **MacIP Gateway (`Libraries/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk
 - **Live AppleTalk Packet Inspector (`aft talk sniff`, `AppleTalk Tools → Packet Monitor`)** - Real-time protocol dissector (AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, ADSP) with filtering and side-by-side hex/ASCII dump across EtherTalk, LToUDP, TashTalk, and AURP
 - **Modern & Vintage Transports** - TCP/IP (DSI, port 548), native EtherTalk (BPF / `AF_PACKET`), zero-privilege LocalTalk over UDP (**LToUDP**, `239.192.76.84:1954`), native **TashTalk USB LocalTalk** (1 Mbps UART + RTS/CTS hardware flow control directly over USB serial with no `tashtalkd` required), and **AURP** (RFC 1504 over UDP port 387 for Apple Internet Router, `jrouter`, and GlobalTalk)
@@ -112,6 +113,23 @@ aft talk sniff --interface vmenet0 --filter nbp,asp,zip --hex
 aft talk sniff --ltoudp --count 50
 aft talk sniff --aurp router.example.com
 ```
+
+**Run an ARAP dial-in / serial server** (MNP4 + ARAP 1.0/2.0 over USB serial, real modem, or WiModem232 TCP):
+```bash
+# TCP listener on port 2323 (WiModem232 / SheepShaver / Basilisk II / Mini vMac) with Guest access
+aft talk arap --tcp-port 2323 --guest --network 500 --zone "Dial-In"
+
+# USB-to-serial null-modem cable at 57,600 bps with DES challenge-response auth + EtherTalk LAN bridge
+AFTERTALK_ARAP_PASSWORD="<password>" aft talk arap \
+  --serial /dev/cu.usbserial-FT232R --baud 57600 \
+  --user powerbook --network 500 --zone "Dial-In" \
+  --bridge-port vmenet0:100-105:Engineering
+
+# Real Hayes/V.34 modem answering incoming phone calls (RING -> ATA -> CONNECT)
+aft talk arap --serial /dev/ttyUSB0 --baud 57600 --modem-answer --guest
+```
+
+In `AfterTalkGUI`, configure serial/TCP dial-in ports, DES user accounts, virtual network/zone, and monitor live connected dial-in Macs in **Settings → ARAP**.
 
 ### Serverless P2P Trusted Peers (`aft p2p`)
 
@@ -326,6 +344,7 @@ When connected to an AFP server, the following commands are available:
 - **EtherTalk** - Native AppleTalk Phase 2 over Ethernet via BPF (macOS) / `AF_PACKET` (Linux)
 - **LToUDP** - Zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`) for Mini vMac, Snow, and TashRouter
 - **TashTalk USB LocalTalk** - Native 1 Mbps / 8N1 / RTS-CTS USB serial LocalTalk transport and Phase 1 router port (`AppleTalkCore/TashTalk`, no `tashtalkd` daemon needed) for Ethernet-less Classic Macs over PhoneNET
+- **ARAP 1.0 / 2.0 Dial-In (`Libraries/ARAPServer`)** - MNP4 async framing (V.42 Annex A), Hayes AT null-modem emulator & physical modem answerer (`RING` → `ATA`), DES mutual challenge-response & guest auth, and virtual `ARAPRouterPort` bridging dial-in Macs over USB serial or TCP (WiModem232) into `AppleTalkRouter`
 - **AURP (RFC 1504)** - AppleTalk over IP exterior-router tunneling (UDP port 387) for Apple Internet Router, `jrouter`, and GlobalTalk (including passive/wildcard LAN AURP peering for BlueSCSI Wi-Fi Macs)
 - **Serverless P2P (Trystero/Nostr)** - Mutual-consent encrypted peer-to-peer AppleTalk tunneling over UDP hole-punching / optional TURN relay, with automatic network-number collision remapping (`40000–64999`)
 - **AppleTalk Routing & Zones** - Built-in Phase 2 RTMP/ZIP router (Seed, Soft-Seed, Non-Seed), ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`
@@ -378,6 +397,7 @@ AfterTalk/
 │   ├── AppleTalkCore/       # EtherTalk/AARP/DDP/RTMP/ZIP/NBP/LToUDP/AURP & packet dissector
 │   ├── AppleTalkP2P/        # Serverless P2P Trusted Peers (Trystero/Nostr, hole-punching, remapper)
 │   ├── AppleTalkRouter/     # Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, AURP, P2P)
+│   ├── ARAPServer/          # ARAP 1.0/2.0 dial-in server (MNP4 async framing, DES auth, AT modem, RouterPort)
 │   ├── ClassicMacArchives/  # MacBinary I/II/III, BinHex 4.0, StuffIt Classic/5, & HFS/DC42/APM disk images
 │   ├── MacIPGateway/        # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
 │   ├── PAPProtocol/         # AppleTalk Printing (PAP client, virtual LaserWriter server, DSC)

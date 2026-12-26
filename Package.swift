@@ -125,6 +125,21 @@ var packageTargets: [Target] = [
         path: "Libraries/TimeServer"
     ),
 
+    // AppleTalk Remote Access Protocol (ARAP 1.0/2.0) dial-in & serial server (MNP4 + AT modem + RouterPort)
+    .target(
+        name: "ARAPServer",
+        dependencies: [
+            "AppleTalkCore",
+            "AppleTalkRouter",
+            "AFPProtocol",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/ARAPServer"
+    ),
+
     // Retro HTTP Proxy & TLS Downgrade Bridge (mini stunnel) for Classic Mac internet apps
     .target(
         name: "RetroProxy",
@@ -256,6 +271,7 @@ var packageTargets: [Target] = [
             "MacIPGateway",
             "PAPProtocol",
             "TimeServer",
+            "ARAPServer",
             "RetroProxy",
             "Utilities",
             "Shared",
@@ -345,6 +361,16 @@ var packageTargets: [Target] = [
         path: "Tests/TimeServerTests"
     ),
     .testTarget(
+        name: "ARAPServerTests",
+        dependencies: [
+            "ARAPServer", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Tests/ARAPServerTests"
+    ),
+    .testTarget(
         name: "AppleTalkRouterTests",
         dependencies: [
             "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
@@ -407,6 +433,7 @@ if enableGUI {
                 "MacIPGateway",
                 "PAPProtocol",
                 "TimeServer",
+                "ARAPServer",
                 "RetroProxy",
                 "Utilities",
                 "Shared",
@@ -511,6 +538,11 @@ let package = Package(
         .library(
             name: "TimeServer",
             targets: ["TimeServer"]
+        ),
+        // AppleTalk Remote Access Protocol (ARAP) dial-in & serial server
+        .library(
+            name: "ARAPServer",
+            targets: ["ARAPServer"]
         ),
         // Retro HTTP Proxy & TLS Downgrade Bridge
         .library(

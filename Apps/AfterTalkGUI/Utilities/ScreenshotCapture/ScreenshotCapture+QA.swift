@@ -557,13 +557,22 @@ extension ScreenshotCapture {
             appState.retroProxyService.clearDemo()
             appState.showSettings = true
 
+            // 14f. Settings — ARAP Dial-In Server tab
+            appState.arapService.seedDemo(active: true)
+            appState.selectedSettingsTab = 7
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("14f-arap-settings.png", in: outputDir, focusedOnly: true)
+            appState.arapService.clearDemo()
+
             // 15. Settings — Finder tab
             appState.selectedSettingsTab = 1
             await waitFrames(300)
             await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
             // 15b. Settings — Appearance tab (with color swatches!)
-            appState.selectedSettingsTab = 7
+            appState.selectedSettingsTab = 8
             await waitFrames(300)
             await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
             appState.showSettings = false

@@ -28,11 +28,11 @@ struct SettingsScreen: Screen {
     var timeServer: TimeServerService { appState.timeServerService }
     var proxy: RetroProxyService { appState.retroProxyService }
 
-    // Outer 664pt -> usable content width = 664 - 29 = 635pt (fits all 8 top tabs cleanly on one row)
-    private let panelWidth: Float = 664
-    private let contentWidth: Float = 635
-    // Inside PlatinumTabView (panePadX = 12 each side): 635 - 24 = 611pt
-    let tabInnerWidth: Float = 611
+    // Outer 716pt -> usable content width = 716 - 29 = 687pt (fits all 9 top tabs cleanly on one row)
+    private let panelWidth: Float = 716
+    private let contentWidth: Float = 687
+    // Inside PlatinumTabView (panePadX = 12 each side): 687 - 24 = 663pt
+    let tabInnerWidth: Float = 663
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
@@ -55,7 +55,7 @@ struct SettingsScreen: Screen {
                     appState.selectedSettingsTab = newValue
                     if (newValue == 0 || newValue == 2 || newValue == 3 || newValue == 4 || newValue == 5) && appState.availableInterfaces.isEmpty {
                         appState.refreshInterfaces()
-                    } else if newValue == 0 {
+                    } else if newValue == 0 || newValue == 7 {
                         appState.refreshSerialDevices()
                     } else if newValue == 1 {
                         appState.fskitService.refreshAll()
@@ -69,7 +69,7 @@ struct SettingsScreen: Screen {
             let labels = appState.mountLabels
             PlatinumTabView(
                 "##aftertalk_settings_tabs",
-                tabs: ["AppleTalk", labels.settingsTabTitle, "AppleShare", "Printing", "MacIP", "Time", "Proxy", "Appearance"],
+                tabs: ["AppleTalk", labels.settingsTabTitle, "AppleShare", "Printing", "MacIP", "Time", "Proxy", "ARAP", "Appearance"],
                 selection: tabBinding,
                 width: contentWidth
             ) { [self] in
@@ -92,6 +92,8 @@ struct SettingsScreen: Screen {
                     renderTimeTab()
                 case 6:
                     renderProxyTab()
+                case 7:
+                    renderARAPTab()
                 default:
                     renderAppearanceTab()
                 }

@@ -74,6 +74,18 @@ public struct SerialPortConfiguration: Equatable, Hashable, Sendable {
         baudRate: TashTalkConstants.defaultBaudRate,
         hardwareFlowControl: true
     )
+
+    /// Standard async serial configuration for ARAP (AppleTalk Remote Access Protocol)
+    /// dial-in links: 8N1 raw framing at standard modem/serial speeds (default 57,600 baud).
+    public static func arap(
+        baudRate: UInt32 = 57_600,
+        hardwareFlowControl: Bool = true
+    ) -> SerialPortConfiguration {
+        SerialPortConfiguration(
+            baudRate: baudRate,
+            hardwareFlowControl: hardwareFlowControl
+        )
+    }
 }
 
 /// Errors from opening, configuring, reading, or writing a serial port.
@@ -420,6 +432,9 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     #if os(Linux)
     private static func linuxBaudConstant(for baudRate: UInt32) throws -> speed_t {
         switch baudRate {
+        case 1200: return speed_t(B1200)
+        case 2400: return speed_t(B2400)
+        case 4800: return speed_t(B4800)
         case 9600: return speed_t(B9600)
         case 19200: return speed_t(B19200)
         case 38400: return speed_t(B38400)

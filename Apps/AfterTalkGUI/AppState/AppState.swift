@@ -84,6 +84,7 @@ final class AppState {
     let macIPGatewayService = MacIPGatewayService()
     let timeServerService = TimeServerService()
     let retroProxyService = RetroProxyService()
+    let arapService = ARAPSharingService()
     let helperMonitor = HelperMonitorService()
     let networkInspector = AppleTalkInspectorService()
     let resolverService = AppleTalkResolverService()

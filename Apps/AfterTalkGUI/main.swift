@@ -600,6 +600,9 @@ MainActor.assumeIsolated {
             NativeMenuItem("Retro Proxy Log...") {
                 appState.openRetroProxyLogWindow()
             }
+            NativeMenuItem("ARAP Dial-In Settings...") {
+                appState.openARAPSettingsWindow()
+            }
             NativeMenuSeparator()
             NativeMenuItem("Network Inspector...") {
                 appState.openNetworkInspectorWindow()
