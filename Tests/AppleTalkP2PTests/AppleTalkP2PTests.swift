@@ -49,7 +49,6 @@ struct P2PIdentityTests {
 
     @Test("X25519 sealed inbox round-trip & wrong-recipient rejection")
     func sealedInboxEncryption() throws {
-        let alice = try NodeIdentity()
         let bob = try NodeIdentity()
         let eve = try NodeIdentity()
 

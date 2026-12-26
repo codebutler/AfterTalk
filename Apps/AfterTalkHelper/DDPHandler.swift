@@ -41,7 +41,6 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
 
     func bind(interface: String, socket: UInt8, reply: @escaping @Sendable (XPCDDPBindResult?, Error?) -> Void) {
         logger.info("DDP bind: interface=\(interface) socket=\(socket)")
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (XPCDDPBindResult?, Error?) -> Void).self)
 
         Task {
             do {
@@ -91,23 +90,21 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                 )
                 self.onBound?("ethertalk", "\(interface) (\(localAddress.network).\(localAddress.node))")
                 self.logger.info("DDP bound (EtherTalk): \(localAddress.network).\(localAddress.node).\(socket)")
-                sendableReply(result, nil)
+                reply(result, nil)
             } catch {
                 self.logger.error("DDP bind failed: \(error)")
-                sendableReply(nil, error)
+                reply(nil, error)
             }
         }
     }
 
     func sendPacket(dest: XPCDDPAddress, ddpType: UInt8, data: Data, reply: @escaping @Sendable (Error?) -> Void) {
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
-
         let state = lock.withLock { () -> (AppleTalkDatagramIO, UInt8)? in
             guard isBound, let io else { return nil }
             return (io, boundSocket)
         }
         guard let (io, sourceSocket) = state else {
-            sendableReply(DDPHandlerError.notBound)
+            reply(DDPHandlerError.notBound)
             return
         }
 
@@ -121,22 +118,20 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                     protocolType: ddpType,
                     payload: data
                 )
-                sendableReply(nil)
+                reply(nil)
             } catch {
-                sendableReply(error)
+                reply(error)
             }
         }
     }
 
     func sendPackets(dest: XPCDDPAddress, ddpType: UInt8, payloads: [Data], reply: @escaping @Sendable (Error?) -> Void) {
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
-
         let state = lock.withLock { () -> (AppleTalkDatagramIO, UInt8)? in
             guard isBound, let io else { return nil }
             return (io, boundSocket)
         }
         guard let (io, sourceSocket) = state else {
-            sendableReply(DDPHandlerError.notBound)
+            reply(DDPHandlerError.notBound)
             return
         }
 
@@ -150,16 +145,14 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                     protocolType: ddpType,
                     payloads: payloads
                 )
-                sendableReply(nil)
+                reply(nil)
             } catch {
-                sendableReply(error)
+                reply(error)
             }
         }
     }
 
     func recvPacket(reply: @escaping @Sendable (XPCDDPPacket?, Error?) -> Void) {
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (XPCDDPPacket?, Error?) -> Void).self)
-
         var packetToDeliver: XPCDDPPacket?
         var errorToDeliver: Error?
 
@@ -171,20 +164,19 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
         } else if pendingRecv != nil {
             errorToDeliver = DDPHandlerError.recvAlreadyPending
         } else {
-            pendingRecv = sendableReply
+            pendingRecv = reply
         }
         lock.unlock()
 
         if let packet = packetToDeliver {
-            sendableReply(packet, nil)
+            reply(packet, nil)
         } else if let error = errorToDeliver {
-            sendableReply(nil, error)
+            reply(nil, error)
         }
     }
 
     func unbind(reply: @escaping @Sendable (Error?) -> Void) {
         logger.info("DDP unbind")
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
 
         Task {
             let (taskToCancel, ioToClose, pending) = self.lock.withLock {
@@ -208,7 +200,7 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
 
             self.onUnbound?()
             pending?(nil, DDPHandlerError.unbound)
-            sendableReply(nil)
+            reply(nil)
         }
     }
 

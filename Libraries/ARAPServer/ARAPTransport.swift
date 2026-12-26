@@ -470,14 +470,16 @@ public actor ARAPServer {
             .childChannelInitializer { [weak self] channel in
                 let stream = NIOChannelSerialStream(channel: channel)
                 let handler = ARAPTCPInboundHandler(stream: stream)
-                return channel.pipeline.addHandler(handler).map {
-                    Task { [weak self] in
-                        guard let self else {
+                let server = self
+                return channel.pipeline.addHandler(handler).map { [weak server] in
+                    let transport = server
+                    Task {
+                        guard let transport else {
                             await stream.close()
                             return
                         }
                         do {
-                            _ = try await self.acceptStream(stream, isTCP: true)
+                            _ = try await transport.acceptStream(stream, isTCP: true)
                         } catch {
                             await stream.close()
                         }

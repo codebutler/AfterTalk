@@ -443,10 +443,8 @@ public final class NativeWindowManager {
 
         // Look up or create the managed native window.
         let managed: ManagedWindow
-        let isNewlyCreated: Bool
         if let existing = windows[key] {
             managed = existing
-            isNewlyCreated = false
         } else {
             let initialW: Float = {
                 if let sz = spec.nextSize?.size, sz.x > 16 { return sz.x }
@@ -500,7 +498,6 @@ public final class NativeWindowManager {
             windows[key] = created
             windowOrder.append(key)
             managed = created
-            isNewlyCreated = true
         }
 
         managed.seenThisFrame = true
@@ -1067,10 +1064,8 @@ public final class NativeWindowManager {
         sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>
     ) {
         let managed: ManagedWindow
-        let isNew: Bool
         if let existing = overlays[overlayKey] {
             managed = existing
-            isNew = false
         } else {
             let initSize = ImVec2(max(minWidth, 160), 60)
             guard let handle = host.createPopupWindow(
@@ -1088,7 +1083,6 @@ public final class NativeWindowManager {
             created.isAutoResized = true
             overlays[overlayKey] = created
             managed = created
-            isNew = true
         }
 
         managed.seenThisFrame = true

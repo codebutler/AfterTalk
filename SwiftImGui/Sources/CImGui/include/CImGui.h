@@ -144,12 +144,12 @@ uint32_t CImGui_GetPlatinumSchemeGeneration(void);
 void CImGui_ApplyCurrentPlatinumColorScheme(void);
 float CImGui_GetCurrentWindowTitleBarHeight(void);
 bool CImGui_IsCurrentWindowCollapsed(void);
-ImVec2 CImGui_GetCurrentWindowIdealSize(void);
 bool CImGui_RenderComboButton(const char* label, const char* previewValue, ImGuiComboFlags flags, bool popupOpen, ImVec2* outMin, ImVec2* outMax);
 bool CImGui_BeginNativeComboPopup(const char* name, float minWidth, float maxHeight);
 void CImGui_EndNativeComboPopup(void);
 #ifdef __cplusplus
 }
+ImVec2 CImGui_GetCurrentWindowIdealSize(void);
 #endif
 
 // Switch the current window draw list between nearest-neighbor and linear texture sampling

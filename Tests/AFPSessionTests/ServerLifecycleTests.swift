@@ -378,6 +378,6 @@ struct DesktopDatabaseTests {
         await #expect(throws: AFPVolumeError.self) {
             try await db.addIcon(creator: 1, fileType: 2, iconType: 1, icon: AFPDesktopIcon(tag: 0, bitmap: Data(count: 128)))
         }
-        #expect(try await db.iconInfo(creator: 1, index: 2) == nil)
+        #expect(await db.iconInfo(creator: 1, index: 2) == nil)
     }
 }

@@ -39,7 +39,7 @@ public enum MCPToolRegistrar {
                         clientName: defaultClientName,
                         operation: tool.name,
                         detail: summarizeArgs(args),
-                        succeeded: !(result.isError ?? false)
+                        succeeded: !result.isError
                     )
                     return result
                 } catch {

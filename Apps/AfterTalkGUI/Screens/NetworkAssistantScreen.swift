@@ -159,7 +159,7 @@ struct NetworkAssistantScreen: Screen {
                     }
                 }
                 SameLine(spacing: 6)
-                Button("Admin...", size: ImVec2(78, 0)) { [self] in
+                Button("Admin...", size: ImVec2(78, 0)) {
                     OpenPopup.now("##ana_admin_menu")
                 }
             }
@@ -320,7 +320,7 @@ struct NetworkAssistantScreen: Screen {
                             let thumbX = cellX + (cellW - (thumbW + 4)) / 2
 
                             SetCursorPos(ImVec2(cellX, cellY))
-                            TapArea("ana_grid_\(idx)", size: ImVec2(cellW, cellH)) { [self] in
+                            TapArea("ana_grid_\(idx)", size: ImVec2(cellW, cellH)) {
                                 let borderColor: ImU32 = isSel ? UI.platinumHighlightU32() : 0xFF000000
                                 let borderThickness: Float = isSel ? 2.0 : 1.0
 

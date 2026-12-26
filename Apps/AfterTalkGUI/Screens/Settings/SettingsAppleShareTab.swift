@@ -376,7 +376,7 @@ extension SettingsScreen {
                     }
                 )
 
-                BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
+                BeginDisabled(sharing.isRunning || sharing.isStarting) {
                     Text("Volume Name:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: lblX)
                     SetNextItemWidth(fldW)

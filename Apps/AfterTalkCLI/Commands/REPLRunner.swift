@@ -256,7 +256,7 @@ enum REPLRunner {
             .map { name in
                 var isDir: ObjCBool = false
                 let fullPath = (path as NSString).appendingPathComponent(name)
-                fm.fileExists(atPath: fullPath, isDirectory: &isDir)
+                _ = fm.fileExists(atPath: fullPath, isDirectory: &isDir)
                 return isDir.boolValue ? name + "/" : name
             }
     }

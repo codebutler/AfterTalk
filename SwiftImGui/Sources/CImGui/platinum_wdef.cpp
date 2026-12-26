@@ -261,7 +261,7 @@ extern "C" bool CImGui_IsCurrentWindowCollapsed(void)
     return w ? w->Collapsed : false;
 }
 
-extern "C" ImVec2 CImGui_GetCurrentWindowIdealSize(void)
+ImVec2 CImGui_GetCurrentWindowIdealSize(void)
 {
     ImGuiWindow* w = ImGui::GetCurrentWindow();
     if (!w || !GImGui) return ImVec2(0.0f, 0.0f);

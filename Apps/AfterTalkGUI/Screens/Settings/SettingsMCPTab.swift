@@ -40,7 +40,7 @@ extension SettingsScreen {
         let startBtnW: Float = 84
         SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
         if mcp.isListening {
-            Button("Stop", size: ImVec2(startBtnW, 0)) { [self] in
+            Button("Stop", size: ImVec2(startBtnW, 0)) {
                 mcp.stop()
             }
         } else {
@@ -109,7 +109,7 @@ extension SettingsScreen {
             )
             Checkbox("Enable Local Streamable HTTP Endpoint (127.0.0.1 only)", value: httpEnableBinding)
 
-            BeginDisabled(!mcp.enableLocalHTTP) { [self] in
+            BeginDisabled(!mcp.enableLocalHTTP) {
                 let portBinding = Binding<String>(
                     get: { mcp.httpPort },
                     set: {
@@ -129,7 +129,7 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: Client Setup
-        PlatinumGroupBox("Client Setup", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Client Setup", width: tabInnerWidth) {
             Caption("Point Claude Desktop, Cursor, or any MCP client at \"aft mcp\". When AfterTalk is running, \"aft mcp\" attaches automatically and asks for one-time approval in MCP Activity.")
             Spacing()
             Button("Copy MCP Config JSON", size: ImVec2(174, 0)) {

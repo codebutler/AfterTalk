@@ -508,7 +508,7 @@ struct ChooserScreen: Screen {
                     TextDisabled("No PostScript printers have been found.")
                 }
             } else {
-                SelectableList(count: printers.count, selection: selectionBinding) { [self] i in
+                SelectableList(count: printers.count, selection: selectionBinding) { i in
                     let printer = printers[i]
                     Image(textureID: SystemIconTextures.shared.laserWriter16, size: ImVec2(16, 16))
                     SameLine(spacing: 6)

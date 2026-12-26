@@ -295,7 +295,7 @@ public enum DESEncryptor {
         let keyBytes = Array(key)
 
         // Initial permutation
-        var permuted = permute(dataBytes, IP, 64)
+        let permuted = permute(dataBytes, IP, 64)
 
         // Split into halves
         var L: UInt32 = 0

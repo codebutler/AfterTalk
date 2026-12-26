@@ -700,7 +700,7 @@ public actor AFPServerCore {
             await handler.run()
             await handler.waitForDrain()
             let reason = await session.closeReason()
-            await self.sessionEnded(id, reason: reason)
+            self.sessionEnded(id, reason: reason)
         }
         sessionHandlers[id] = Running(handler: handler, task: task)
         observer?(.opened(opened))

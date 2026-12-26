@@ -857,7 +857,7 @@ public actor EncryptedUDPPeerTransport: PeerChannelLink {
                 var sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
                 var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
                 if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
-                    let ip = String(cString: buf)
+                    let ip = String(decoding: buf.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:)), as: UTF8.self)
                     if !ip.hasPrefix("169.254.") && !results.contains(ip) {
                         results.append(ip)
                     }

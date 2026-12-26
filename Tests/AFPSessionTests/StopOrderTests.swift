@@ -72,7 +72,7 @@ struct GatedVolume: AFPServerVolume {
     var name: String { inner.name }
     var volumeID: UInt16 { inner.volumeID }
     var isReadOnly: Bool { inner.isReadOnly }
-    func getVolumeInfo() async throws -> VolumeInfo { try await inner.getVolumeInfo() }
+    func getVolumeInfo() async throws -> VolumeInfo { await inner.getVolumeInfo() }
     func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] { try await inner.enumerate(directoryID: directoryID, path: path) }
     func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo { try await inner.getFileDirParams(directoryID: directoryID, path: path) }
     func createFile(directoryID: UInt32, name: String) async throws { try await inner.createFile(directoryID: directoryID, name: name) }

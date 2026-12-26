@@ -94,7 +94,7 @@ public actor FileTransferService {
         var stagingCreated = false
 
         do {
-            FileManager.default.createFile(atPath: staging.path, contents: nil)
+            _ = FileManager.default.createFile(atPath: staging.path, contents: nil)
             stagingCreated = true
             let output = try FileHandle(forWritingTo: staging)
             defer { try? output.close() }
@@ -204,7 +204,7 @@ public actor FileTransferService {
     ) async throws {
         let buffer = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("aftertalk-rsrc-\(UUID().uuidString)")
-        FileManager.default.createFile(atPath: buffer.path, contents: nil)
+        _ = FileManager.default.createFile(atPath: buffer.path, contents: nil)
         defer { try? FileManager.default.removeItem(at: buffer) }
 
         let handle = try FileHandle(forWritingTo: buffer)

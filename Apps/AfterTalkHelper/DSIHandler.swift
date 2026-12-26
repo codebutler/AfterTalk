@@ -48,9 +48,8 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
 
     func connect(host: String, port: UInt16, reply: @escaping @Sendable (Error?) -> Void) {
         logger.info("DSI connect: \(host):\(port)")
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
 
-        Task {
+        Task { [self] in
             do {
                 let group = NIOSingletons.posixEventLoopGroup
                 let bootstrap = ClientBootstrap(group: group)
@@ -79,22 +78,20 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
                 }
                 self.onConnected?("\(host):\(port)")
                 self.logger.info("DSI connected to \(host):\(port)")
-                sendableReply(nil)
+                reply(nil)
             } catch {
                 self.logger.error("DSI connect failed: \(error)")
-                sendableReply(error)
+                reply(error)
             }
         }
     }
 
     func sendFrame(_ frame: Data, reply: @escaping @Sendable (Error?) -> Void) {
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
-
         let activeChannel = lock.withLock { () -> Channel? in
             isConnected ? channel : nil
         }
         guard let activeChannel else {
-            sendableReply(DSIHandlerError.notConnected)
+            reply(DSIHandlerError.notConnected)
             return
         }
 
@@ -104,16 +101,14 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
         activeChannel.writeAndFlush(buffer).whenComplete { result in
             switch result {
             case .success:
-                sendableReply(nil)
+                reply(nil)
             case .failure(let error):
-                sendableReply(error)
+                reply(error)
             }
         }
     }
 
     func recvFrame(reply: @escaping @Sendable (Data?, Error?) -> Void) {
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Data?, Error?) -> Void).self)
-
         var frameToDeliver: Data?
         var errorToDeliver: Error?
         var channelToResume: Channel?
@@ -132,7 +127,7 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
         } else if pendingRecv != nil {
             errorToDeliver = DSIHandlerError.recvAlreadyPending
         } else {
-            pendingRecv = sendableReply
+            pendingRecv = reply
         }
         lock.unlock()
 
@@ -140,15 +135,14 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
             _ = ch.setOption(ChannelOptions.autoRead, value: true)
         }
         if let frame = frameToDeliver {
-            sendableReply(frame, nil)
+            reply(frame, nil)
         } else if let error = errorToDeliver {
-            sendableReply(nil, error)
+            reply(nil, error)
         }
     }
 
     func disconnect(reply: @escaping @Sendable (Error?) -> Void) {
         logger.info("DSI disconnect")
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
 
         Task {
             let (channelToClose, pending) = self.lock.withLock { () -> (Channel?, (@Sendable (Data?, Error?) -> Void)?) in
@@ -169,7 +163,7 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
 
             self.onDisconnected?()
             pending?(nil, DSIHandlerError.disconnected)
-            sendableReply(nil)
+            reply(nil)
         }
     }
 

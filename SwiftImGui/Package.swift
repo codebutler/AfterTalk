@@ -1,4 +1,4 @@
-// swift-tools-version:5.9
+// swift-tools-version: 6.2
 import PackageDescription
 
 let cimguiCoreSources: [String] = [
@@ -76,9 +76,11 @@ let package = Package(
             name: "SwiftImGui",
             dependencies: swiftImGuiDeps,
             swiftSettings: [
-                .interoperabilityMode(.Cxx)
+                .interoperabilityMode(.Cxx),
+                .treatAllWarnings(as: .error),
             ]
         ),
     ],
+    swiftLanguageModes: [.v5],
     cxxLanguageStandard: .cxx17
 )

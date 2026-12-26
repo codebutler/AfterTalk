@@ -100,10 +100,11 @@ final class AppleTalkPacketMonitorService {
         case .etherTalk(let iface, let useXPC):
             #if os(macOS)
             let shouldUseXPC = useXPC
-            #else
-            let shouldUseXPC = false
-            #endif
             captureModeLabel = shouldUseXPC ? "Helper DDP" : "Raw EtherTalk"
+            #else
+            _ = useXPC
+            captureModeLabel = "Raw EtherTalk"
+            #endif
             statusMessage = "Capturing on \(ifaceLabel)..."
             captureTask = Task { @MainActor [weak self] in
                 guard let self else { return }

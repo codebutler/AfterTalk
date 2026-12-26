@@ -125,7 +125,7 @@ final class LogStore: @unchecked Sendable {
 
     /// Unsubscribe a connection
     func unsubscribe(_ connection: NSXPCConnection) {
-        withLock { subscribers.removeValue(forKey: ObjectIdentifier(connection)) }
+        withLock { _ = subscribers.removeValue(forKey: ObjectIdentifier(connection)) }
     }
 
     /// Track connection count
@@ -152,7 +152,7 @@ final class LogStore: @unchecked Sendable {
     /// Unregister an active connection when it disconnects or invalidates
     func unregisterConnection(id: String) {
         withLock {
-            activeConnections.removeValue(forKey: id)
+            _ = activeConnections.removeValue(forKey: id)
         }
     }
 

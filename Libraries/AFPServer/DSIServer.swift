@@ -63,7 +63,7 @@ public enum DSINetworkAddressHelper {
             var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
             var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
             if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
-                let ip = String(cString: buf)
+                let ip = String(decoding: buf.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:)), as: UTF8.self)
                 if !ip.hasPrefix("169.254.") && seen.insert(ip).inserted {
                     results.append(ip)
                 }
@@ -493,7 +493,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
             let reqID = packet.header.requestID
             let ch = self.channel
             let srv = self.server
-            Task {
+            Task { [weak self] in
                 let opened = await srv.openSession(for: ch, requestID: reqID)
                 ch.eventLoop.execute { [weak self] in
                     guard let self else { return }

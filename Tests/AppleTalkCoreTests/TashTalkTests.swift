@@ -312,7 +312,7 @@ struct TashTalkTests {
             "ttyS0",
         ]
         for f in fakeFiles {
-            FileManager.default.createFile(atPath: tempDir.appendingPathComponent(f).path, contents: nil)
+            _ = FileManager.default.createFile(atPath: tempDir.appendingPathComponent(f).path, contents: nil)
         }
 
         let discovered = SerialPortDiscovery.scanDirectory(at: tempDir.path)
