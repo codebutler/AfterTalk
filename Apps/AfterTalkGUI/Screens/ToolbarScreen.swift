@@ -142,6 +142,12 @@ struct ToolbarScreen: Screen {
                 MenuItem("Retro Proxy Log...") {
                     appState.openRetroProxyLogWindow()
                 }
+                MenuItem("NetBoot Settings...") {
+                    appState.openNetBootSettingsWindow()
+                }
+                MenuItem("NetBoot Activity...") {
+                    appState.openNetBootActivityWindow()
+                }
             }
 
             SameLine(spacing: 0)

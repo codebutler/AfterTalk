@@ -520,6 +520,7 @@ extension AppState {
         printSharingService.stop()
         macIPGatewayService.stop()
         timeServerService.stop()
+        netBootService.stop()
         retroProxyService.stopAll()
         routerService.stop()
         p2pService.stop()

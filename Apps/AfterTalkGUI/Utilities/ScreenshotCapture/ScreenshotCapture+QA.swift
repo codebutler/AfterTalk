@@ -579,8 +579,25 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
-            // 15b. Settings — Appearance tab (with color swatches!)
+            // 15a. Settings — NetBoot tab + dedicated NetBoot Activity monitor window
+            appState.netBootService.seedDemo(withNetBoot1: false)
             appState.selectedSettingsTab = 7
+            await waitFrames(300)
+            await snap("15a-settings-netboot.png", in: outputDir, focusedOnly: true)
+            appState.showSettings = false
+
+            appState.netBootService.seedDemo(withNetBoot1: true)
+            appState.netBootService.activityFilterIndex = 0
+            appState.showNetBootActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
+            await waitFrames(300)
+            await snap("15aa-netboot-activity.png", in: outputDir, focusedOnly: true)
+            appState.showNetBootActivity = false
+            appState.netBootService.clearDemo()
+            appState.showSettings = true
+
+            // 15b. Settings — Appearance tab (with color swatches!)
+            appState.selectedSettingsTab = 8
             await waitFrames(300)
             await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
             appState.showSettings = false

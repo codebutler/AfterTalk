@@ -82,6 +82,9 @@ struct AfterTalkScene: Scene {
         if state.showRetroProxyLog {
             RetroProxyLogScreen(appState: state).render()
         }
+        if state.showNetBootActivity {
+            NetBootActivityScreen(appState: state).render()
+        }
 
         // Render Chooser window if open
         if state.showChooser {
@@ -630,6 +633,12 @@ MainActor.assumeIsolated {
             NativeMenuItem("Retro Proxy Log...") {
                 appState.openRetroProxyLogWindow()
             }
+            NativeMenuItem("NetBoot Settings...") {
+                appState.openNetBootSettingsWindow()
+            }
+            NativeMenuItem("NetBoot Activity...") {
+                appState.openNetBootActivityWindow()
+            }
             NativeMenuSeparator()
             NativeMenuItem("Network Inspector...") {
                 appState.openNetworkInspectorWindow()
@@ -747,6 +756,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+                    }
+                }
+                if appState.showNetBootActivity {
+                    NativeMenuItem("NetBoot Activity", isChecked: {
+                        if case .netBootActivity = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
                     }
                 }
                 if appState.showHelperMonitor {
