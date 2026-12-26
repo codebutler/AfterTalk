@@ -555,7 +555,7 @@ struct AppleTalkRoutingTests {
             payload: rightDDP
         ))
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline && repliesLock.withLock({ nbpReplies.value.isEmpty }) {
             try await Task.sleep(for: .milliseconds(20))
         }

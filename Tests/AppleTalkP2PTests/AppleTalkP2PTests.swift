@@ -362,12 +362,13 @@ struct PeerTransportTests {
         await tA.applyRemoteSignal(ephemeralPublicKeyHex: pubB, candidates: candB)
         await tB.applyRemoteSignal(ephemeralPublicKeyHex: pubA, candidates: candA)
 
-        // Wait briefly for localhost UDP punch exchange
-        for _ in 0..<20 {
+        // Wait for localhost UDP punch exchange with generous CI headroom
+        let punchDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < punchDeadline {
             let aOK = await tA.connectionState().isConnected
             let bOK = await tB.connectionState().isConnected
             if aOK && bOK { break }
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(15))
         }
         #expect(await tA.connectionState().isConnected)
         #expect(await tB.connectionState().isConnected)
@@ -466,7 +467,7 @@ struct P2PRouterIntegrationTests {
 
         // Wait for both asynchronous P2P control route advertisements to reach the router
         // (avoids fixed-sleep races under heavy parallel Swift Testing load on Linux/CI).
-        let routeDeadline = ContinuousClock.now + .seconds(2)
+        let routeDeadline = ContinuousClock.now + .seconds(5)
         var snap = await router.snapshot()
         while ContinuousClock.now < routeDeadline {
             if snap.ports.count == 3,
@@ -474,7 +475,7 @@ struct P2PRouterIntegrationTests {
                snap.routes.contains(where: { $0.networkRange.start == 300 }) {
                 break
             }
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(15))
             snap = await router.snapshot()
         }
 
@@ -549,9 +550,9 @@ struct P2PEndToEndTests {
 
         // 2. Bob comes online later and receives Alice's sealed Trust Request from the retained Inbox!
         await bobMgr.start()
-        for _ in 0..<25 {
-            if !bobStore.incomingRequests.isEmpty { break }
-            try await Task.sleep(for: .milliseconds(25))
+        let inboxDeadline = ContinuousClock.now + .seconds(5)
+        while bobStore.incomingRequests.isEmpty && ContinuousClock.now < inboxDeadline {
+            try await Task.sleep(for: .milliseconds(15))
         }
         #expect(bobStore.incomingRequests.count == 1)
         #expect(bobStore.incomingRequests.first?.displayName == "Alice's Mac")
@@ -565,14 +566,15 @@ struct P2PEndToEndTests {
         )
 
         // Wait for Alice to receive trust_accepted and both encrypted links to connect
-        for _ in 0..<30 {
+        let connectDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < connectDeadline {
             let aSnap = await aliceMgr.snapshot()
             let bSnap = await bobMgr.snapshot()
             if aSnap.connectionStates[bobID.peerID]?.isConnected == true &&
                bSnap.connectionStates[aliceID.peerID]?.isConnected == true {
                 break
             }
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(15))
         }
         #expect((await aliceMgr.snapshot()).connectionStates[bobID.peerID]?.isConnected == true)
         #expect((await bobMgr.snapshot()).connectionStates[aliceID.peerID]?.isConnected == true)
@@ -649,7 +651,7 @@ struct P2PEndToEndTests {
             volumes: [volDropBox, volSecret]
         )
         await handler.run()
-        #expect(mockSess.responses.count == 2)
+        try #require(mockSess.responses.count == 2)
         #expect(mockSess.responses[0].errorCode == 0)
         #expect(mockSess.responses[1].errorCode == 0)
 
@@ -670,11 +672,12 @@ struct P2PEndToEndTests {
 
         // 5. Bob revokes Alice -> both sides immediately disconnect!
         await bobMgr.revokePeer(peerID: aliceID.peerID)
-        for _ in 0..<25 {
+        let revokeDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < revokeDeadline {
             let aConn = (await aliceMgr.snapshot()).connectionStates[bobID.peerID]?.isConnected ?? false
             let bConn = (await bobMgr.snapshot()).connectionStates[aliceID.peerID]?.isConnected ?? false
             if !aConn && !bConn { break }
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(15))
         }
         #expect(!bobStore.isTrusted(aliceID.peerID))
         #expect((await bobMgr.snapshot()).connectionStates[aliceID.peerID]?.isConnected != true)

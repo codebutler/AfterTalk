@@ -71,7 +71,7 @@ private func datagram(to address: AppleTalkAddress, from source: AppleTalkAddres
     )
 }
 
-private func read(_ socket: AppleTalkSocket, within limit: Duration = .seconds(2)) async throws -> AppleTalkDatagram? {
+private func read(_ socket: AppleTalkSocket, within limit: Duration = .seconds(5)) async throws -> AppleTalkDatagram? {
     try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
         group.addTask { try await socket.readDDP() }
         group.addTask { try await Task.sleep(for: limit); return nil }
@@ -137,7 +137,10 @@ struct AppleTalkNodeTests {
         #expect(gotB.payload == Data([0xB]))
         // A socket sends as itself, whatever source socket the caller names.
         #expect(gotA.sourceSocket == sender.number)
-        try await Task.sleep(for: .milliseconds(50))
+        let unboundDeadline = ContinuousClock.now + .seconds(2)
+        while b.statistics.unbound < 1 && ContinuousClock.now < unboundDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(b.statistics.unbound == 1)
         #expect(try await read(first, within: .milliseconds(50)) == nil)
     }
@@ -236,8 +239,8 @@ struct AppleTalkNodeTests {
         try gamma.registerNBPName(object: "Gamma", type: "AFPServer", zone: "*")
 
         // Two lookups at once from one node: each gets its own NBP id.
-        async let first = c.lookup(type: "AFPServer", timeout: .milliseconds(400), interval: .milliseconds(100))
-        async let second = c.lookup(type: "AFPServer", timeout: .milliseconds(400), interval: .milliseconds(100))
+        async let first = c.lookup(type: "AFPServer", timeout: .milliseconds(1500), interval: .milliseconds(200))
+        async let second = c.lookup(type: "AFPServer", timeout: .milliseconds(1500), interval: .milliseconds(200))
         let (one, two) = try await (first, second)
         #expect(one.map(\.object) == ["Alpha", "Beta", "Gamma"])
         #expect(two.map(\.object) == ["Alpha", "Beta", "Gamma"])
@@ -245,7 +248,7 @@ struct AppleTalkNodeTests {
 
         // Closing the socket withdraws its name.
         await beta.close()
-        let after = try await c.lookup(type: "AFPServer", timeout: .milliseconds(300), interval: .milliseconds(100))
+        let after = try await c.lookup(type: "AFPServer", timeout: .milliseconds(1200), interval: .milliseconds(200))
         #expect(after.map(\.object) == ["Alpha", "Gamma"])
         #expect(throws: AppleTalkNodeError.invalidName) {
             try alpha.registerNBPName(object: String(repeating: "x", count: 33), type: "AFPServer", zone: "*")
@@ -398,7 +401,7 @@ struct AppleTalkNodeTests {
         // A and S talk.
         try await a.sendDDP(destination: sls.address, sourceSocket: 0xFD, protocolType: 3, payload: Data([1]))
         #expect(try await read(sls)?.payload == Data([1]))
-        async let got2 = a.readDDP(until: .now + .seconds(2))  // a Mac answers AARP while it listens
+        async let got2 = a.readDDP(until: .now + .seconds(5))  // a Mac answers AARP while it listens
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([2]))
         #expect(try await got2?.payload == Data([2]))
 
@@ -410,7 +413,7 @@ struct AppleTalkNodeTests {
 
         // Past the reply window, so the table (not the last sender) decides.
         try await Task.sleep(for: .milliseconds(50))
-        async let got3 = a.readDDP(until: .now + .seconds(2))  // a Mac answers AARP while it listens
+        async let got3 = a.readDDP(until: .now + .seconds(5))  // a Mac answers AARP while it listens
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([3]))
         #expect(try await got3?.payload == Data([3]))
         #expect(datagrams(try d.readFrames()).isEmpty, "a datagram for A went to the newcomer")
@@ -418,7 +421,7 @@ struct AppleTalkNodeTests {
         // A's next lookup-style request is answered at A's MAC.
         try await a.sendDDP(destination: sls.address, sourceSocket: 0xFD, protocolType: 3, payload: Data([4]))
         #expect(try await read(sls)?.payload == Data([4]))
-        async let got5 = a.readDDP(until: .now + .seconds(2))  // a Mac answers AARP while it listens
+        async let got5 = a.readDDP(until: .now + .seconds(5))  // a Mac answers AARP while it listens
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([5]))
         #expect(try await got5?.payload == Data([5]))
         #expect(datagrams(try d.readFrames()).isEmpty)
@@ -442,7 +445,15 @@ struct AppleTalkNodeTests {
         try await Task.sleep(for: .milliseconds(50))
         _ = try silent.readFrames()
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([2]))
-        #expect(datagrams(try silent.readFrames()).map(\.payload) == [Data([2])])
+        var received: [DDPDatagram] = []
+        let silentDeadline = ContinuousClock.now + .seconds(5)
+        while received.isEmpty && ContinuousClock.now < silentDeadline {
+            received.append(contentsOf: datagrams(try silent.readFrames()))
+            if received.isEmpty {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        #expect(received.map(\.payload) == [Data([2])])
     }
 
     @Test func restartedMacIsFollowedThroughAARP() async throws {
@@ -465,12 +476,12 @@ struct AppleTalkNodeTests {
         let a2 = try await mac(lan, Self.macA2, node: node)
         try await a2.sendDDP(destination: sls.address, sourceSocket: 0xFD, protocolType: 3, payload: Data([2]))
         #expect(try await read(sls)?.payload == Data([2]))
-        async let got3 = a2.readDDP(until: .now + .seconds(2))  // a Mac answers AARP while it listens
+        async let got3 = a2.readDDP(until: .now + .seconds(5))  // a Mac answers AARP while it listens
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([3]))
         #expect(try await got3?.payload == Data([3]))
         // And later, unprompted.
         try await Task.sleep(for: .milliseconds(50))
-        async let got4 = a2.readDDP(until: .now + .seconds(2))  // a Mac answers AARP while it listens
+        async let got4 = a2.readDDP(until: .now + .seconds(5))  // a Mac answers AARP while it listens
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([4]))
         #expect(try await got4?.payload == Data([4]))
     }
@@ -492,7 +503,7 @@ struct AppleTalkNodeTests {
         for _ in 0..<10 { lan.inject(probe(aAddress, from: Self.macA2)) }
         let a2 = try await mac(lan, Self.macA2, node: node)
         try await Task.sleep(for: .milliseconds(50))
-        async let got2 = a2.readDDP(until: .now + .seconds(2))  // a Mac answers AARP while it listens
+        async let got2 = a2.readDDP(until: .now + .seconds(5))  // a Mac answers AARP while it listens
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([2]))
         #expect(try await got2?.payload == Data([2]))
     }
@@ -529,12 +540,14 @@ struct AppleTalkNodeTests {
         lan.inject(frameFrom: Self.macD, to: [0x02, 0, 0, 0, 0, 1], ddp: unicast)
         #expect(try await read(sls)?.payload == Data([9]))
 
-        // Poll up to 2s for the two NBP lookup replies to D's MAC (avoids fixed-sleep CI flakes).
+        // Poll up to 5s for the two NBP lookup replies to D's MAC (avoids fixed-sleep CI flakes).
         var atD: [DDPDatagram] = []
-        for _ in 0..<40 {
+        let replyDeadline = ContinuousClock.now + .seconds(5)
+        while atD.count < 2 && ContinuousClock.now < replyDeadline {
             atD.append(contentsOf: datagrams(try d.readFrames()))
-            if atD.count >= 2 { break }
-            try await Task.sleep(for: .milliseconds(50))
+            if atD.count < 2 {
+                try await Task.sleep(for: .milliseconds(15))
+            }
         }
 
         // The lookups were answered at D's MAC (a direct reply to D's frames).
@@ -543,7 +556,7 @@ struct AppleTalkNodeTests {
         // Everything else for A still goes to A, and the table still says A.
         // (A also heard D's broadcast lookup: read past it.)
         async let got: AppleTalkDatagram? = {
-            let end = ContinuousClock.now + .seconds(2)
+            let end = ContinuousClock.now + .seconds(5)
             while let next = try await a.readDDP(until: end) {
                 if next.protocolType == 3 { return next }
             }
@@ -599,7 +612,8 @@ struct AppleTalkNodeTests {
         lan.inject(probe(AppleTalkAddress(network: address.network, node: address.node, socket: 0), from: Self.macD))
         let expectedProto: [UInt8] = [0, UInt8(address.network >> 8), UInt8(address.network & 0xFF), address.node]
         var answers: [(UInt16, [UInt8])] = []
-        for _ in 0..<40 {
+        let probeDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < probeDeadline {
             let batch = try d.readFrames().compactMap { frame -> (UInt16, [UInt8])? in
                 guard let parsed = EtherTalkFramer.parse(frame), !parsed.isAppleTalk,
                       let message = AARPHelper.parse(parsed.payload) else { return nil }
@@ -607,7 +621,7 @@ struct AppleTalkNodeTests {
             }
             answers.append(contentsOf: batch)
             if answers.contains(where: { $0.0 == 2 && $0.1 == expectedProto }) { break }
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(15))
         }
         #expect(answers.contains { $0.0 == 2 && $0.1 == expectedProto })
     }

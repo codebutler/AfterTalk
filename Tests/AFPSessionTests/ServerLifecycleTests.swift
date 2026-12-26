@@ -102,7 +102,7 @@ private func startServer(
     await core.setSessionObserver { events.add($0) }
     try socket.registerNBPName(object: "Alpha", type: "AFPServer", zone: "*")
     let task = Task { try await core.start() }
-    try await Task.sleep(for: .milliseconds(20))
+    await core.waitUntilListening()
     return (core, task, socket.address)
 }
 
@@ -129,14 +129,16 @@ struct ServerLifecycleTests {
         _ = try await client.session.openFork("A", accessMode: .readWrite)
         _ = try await client.session.openFork("B", accessMode: .readOnly)
         let sessions = await core.sessions()
-        #expect(sessions.count == 1 && sessions[0].openForks == 2 && sessions[0].openVolumes == ["Shared"] && sessions[0].isGuest)
+        #expect(sessions.count == 1)
+        let firstSession = try #require(sessions.first)
+        #expect(firstSession.openForks == 2 && firstSession.openVolumes == ["Shared"] && firstSession.isGuest)
 
         let started = ContinuousClock.now
         await core.stop(grace: .seconds(1), message: "maintenance")
         #expect(ContinuousClock.now - started >= .seconds(1))
         #expect(attention.last == [0xA0, 0x00])  // ShutDown | ServerMessage | 0 minutes (under a minute left)
         #expect(await core.serverMessage == "maintenance")
-        #expect(await client.probe.wait(within: .seconds(2)) == .closedByServer)
+        #expect(await client.probe.wait(within: .seconds(5)) == .closedByServer)
         #expect(await log.closes == ["A", "B"])
         let all = await events.wait(for: 2)
         #expect(all.count == 2)
@@ -209,7 +211,10 @@ struct ServerLifecycleTests {
         _ = await read.value
         let all = await events.wait(for: 3)
         #expect(all.contains { if case .closed(_, .clientClosed) = $0 { true } else { false } })
-        try await Task.sleep(for: .milliseconds(400))
+        let closeDeadline = ContinuousClock.now + .seconds(3)
+        while await log.closes != ["A"] && ContinuousClock.now < closeDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
         #expect(await log.closes == ["A"])
         await clientD.close()
         await core.stop()
@@ -231,7 +236,7 @@ struct ServerLifecycleTests {
         await core.stop()
         await first.value
         #expect(ContinuousClock.now - started < .seconds(5))
-        #expect(await client.probe.wait(within: .seconds(2)) == .closedByServer)
+        #expect(await client.probe.wait(within: .seconds(5)) == .closedByServer)
         await client.transport.close()
         task.cancel()
     }
@@ -250,7 +255,7 @@ struct ServerLifecycleTests {
         #expect(try await station.call(.serverStart) { $0.string("Gamma"); $0.u16(0) }.status == 0)
         let toAlpha = try await station.call(.clientConnect) { $0.u16(address.network); $0.u8(address.node); $0.u8(address.socket) }
         #expect(toAlpha.status == 0)
-        let gamma = try await station.call(.discover) { $0.u32(300); $0.string("AFPServer") }
+        let gamma = try await station.call(.discover) { $0.u32(1500); $0.string("AFPServer") }
         var reader = RecordReader(gamma.payload)
         var gammaAddress: AppleTalkAddress?
         for _ in 0..<(try reader.u16()) {

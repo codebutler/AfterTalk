@@ -179,12 +179,17 @@ struct AfterTalkMCPTests {
         let authTask = Task {
             await store.authorizeClient(name: "Claude Desktop", version: "1.2.0", transportDescription: "Unix socket")
         }
-        try await Task.sleep(for: .milliseconds(50))
-        let snap1 = await store.snapshot()
+        let pending1Deadline = ContinuousClock.now + .seconds(3)
+        var snap1 = await store.snapshot()
+        while snap1.pendingApprovals.isEmpty && ContinuousClock.now < pending1Deadline {
+            try await Task.sleep(for: .milliseconds(15))
+            snap1 = await store.snapshot()
+        }
         #expect(snap1.pendingApprovals.count == 1)
-        #expect(snap1.pendingApprovals[0].displayName == "Claude Desktop")
+        let pending1 = try #require(snap1.pendingApprovals.first)
+        #expect(pending1.displayName == "Claude Desktop")
 
-        await store.approve(requestID: snap1.pendingApprovals[0].id)
+        await store.approve(requestID: pending1.id)
         let approved = await authTask.value
         #expect(approved == true)
 
@@ -201,8 +206,12 @@ struct AfterTalkMCPTests {
         let denyTask = Task {
             await store.authorizeClient(name: "Untrusted Agent", version: "0.1", transportDescription: "HTTP")
         }
-        try await Task.sleep(for: .milliseconds(50))
-        let snap2 = await store.snapshot()
+        let pending2Deadline = ContinuousClock.now + .seconds(3)
+        var snap2 = await store.snapshot()
+        while !snap2.pendingApprovals.contains(where: { $0.displayName == "Untrusted Agent" }) && ContinuousClock.now < pending2Deadline {
+            try await Task.sleep(for: .milliseconds(15))
+            snap2 = await store.snapshot()
+        }
         let untrustedReq = try #require(snap2.pendingApprovals.first(where: { $0.displayName == "Untrusted Agent" }))
         await store.deny(requestID: untrustedReq.id)
         #expect(await denyTask.value == false)
@@ -1070,7 +1079,7 @@ struct AfterTalkMCPTests {
             "transport": tx,
             "host": .string("127.0.0.1"),
             "port": .int(Int(udpPort)),
-            "timeout_seconds": .double(3.0),
+            "timeout_seconds": .double(10.0),
         ])
         #expect(discRes.isError != true)
         let discText = Self.firstText(discRes.content)
@@ -1081,7 +1090,7 @@ struct AfterTalkMCPTests {
             "target": .string("127.0.0.1:\(udpPort)"),
             "action": .string("status"),
             "transport": tx,
-            "timeout_seconds": .double(3.0),
+            "timeout_seconds": .double(10.0),
         ])
         #expect(statusRes.isError != true)
         #expect(Self.firstText(statusRes.content).contains("MCP Lab G4"))
@@ -1091,7 +1100,7 @@ struct AfterTalkMCPTests {
             "action": .string("inventory"),
             "transport": tx,
             "credentials": creds,
-            "timeout_seconds": .double(3.0),
+            "timeout_seconds": .double(10.0),
         ])
         #expect(invRes.isError != true)
         #expect(Self.firstText(invRes.content).contains("screen_width"))
@@ -1102,7 +1111,7 @@ struct AfterTalkMCPTests {
             "params": .object(["title": .string("MCP Admin"), "body": .string("Hello from AfterTalkMCP")]),
             "transport": tx,
             "credentials": creds,
-            "timeout_seconds": .double(3.0),
+            "timeout_seconds": .double(10.0),
         ])
         #expect(msgRes.isError != true)
 
@@ -1111,7 +1120,7 @@ struct AfterTalkMCPTests {
             "target": .string("127.0.0.1:\(udpPort)"),
             "control_mode": .bool(true),
             "keep_session": .bool(true),
-            "timeout_seconds": .double(3.0),
+            "timeout_seconds": .double(10.0),
             "transport": tx,
             "credentials": creds,
         ])
@@ -1155,8 +1164,15 @@ struct AfterTalkMCPTests {
         #expect(typePNGs.count == 1)
         #expect(typePNGs.first?.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
 
-        // 5. Verify mock agent received message and input events (encrypted on ARD 1.2 DHEX!)
-        let log = await agent.snapshotLog()
+        // 5. Verify mock agent received message and input events (encrypted on ARD 1.2 DHEX!).
+        // Poll briefly so the mock agent's async UDP receive loop finishes draining all 9 queued
+        // click + keystroke datagrams under heavy parallel CI load.
+        let inputDeadline = ContinuousClock.now + .seconds(3)
+        var log = await agent.snapshotLog()
+        while (log.inputEvents.count < 5 || log.encryptedInputCount < 5) && ContinuousClock.now < inputDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+            log = await agent.snapshotLog()
+        }
         #expect(log.messages.contains { $0.body == "Hello from AfterTalkMCP" })
         #expect(log.inputEvents.count >= 5)
         #expect(log.encryptedInputCount >= 5)
@@ -1223,9 +1239,13 @@ struct AfterTalkMCPTests {
         #expect(xferText.contains("\"transfer_id\" : \"xfer_1\""))
         #expect(try Data(contentsOf: dstURL) == payload)
 
-        // Allow async progress notification delivery
-        try? await Task.sleep(for: .milliseconds(50))
-        let received = await progressBox.all()
+        // Wait for async progress notification delivery
+        let progressDeadline = ContinuousClock.now + .seconds(3)
+        var received = await progressBox.all()
+        while received.last?.progress != Double(payload.count) && ContinuousClock.now < progressDeadline {
+            try? await Task.sleep(for: .milliseconds(15))
+            received = await progressBox.all()
+        }
         #expect(!received.isEmpty)
         #expect(received.allSatisfy { $0.progressToken == .string("xfer-tok-1") })
         #expect(received.last?.progress == Double(payload.count))

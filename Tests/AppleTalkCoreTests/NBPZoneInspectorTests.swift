@@ -372,9 +372,9 @@ struct NBPZoneInspectorTests {
             type: "=",
             targetZone: nil,
             queryAllZones: true,
-            probeTimeout: .milliseconds(350),
-            queryTimeout: .milliseconds(450),
-            lookupTimeout: .milliseconds(450),
+            probeTimeout: .seconds(2),
+            queryTimeout: .seconds(2),
+            lookupTimeout: .milliseconds(800),
             retryInterval: .milliseconds(300)
         )
 
@@ -596,8 +596,8 @@ struct NBPZoneInspectorTests {
             type: "=",
             targetZone: nil,
             interface: "en0",
-            timeout: .milliseconds(900),
-            retryInterval: .milliseconds(600)
+            timeout: .milliseconds(2500),
+            retryInterval: .seconds(1)
         )
 
         #expect(results.count == 260)

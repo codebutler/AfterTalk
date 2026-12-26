@@ -271,20 +271,25 @@ struct LToUDPTests {
             payload: Data([0x40, 0x01, 0x00, 0x01])
         )
 
-        var matchedForwarded: LToUDPPacket?
-        let tapTask = Task { () -> LToUDPPacket? in
-            for await raw in tapStream {
-                if let pkt = LToUDPPacket.decode(raw),
-                   pkt.senderID == 0xCCCC_0001,
-                   pkt.lapType == LToUDPConstants.lapDDPLong {
-                    return pkt
+        let matchedForwarded: LToUDPPacket? = await withTaskGroup(of: LToUDPPacket?.self) { group in
+            group.addTask {
+                for await raw in tapStream {
+                    if let pkt = LToUDPPacket.decode(raw),
+                       pkt.senderID == 0xCCCC_0001,
+                       pkt.lapType == LToUDPConstants.lapDDPLong {
+                        return pkt
+                    }
                 }
+                return nil
             }
-            return nil
+            group.addTask {
+                try? await Task.sleep(for: .seconds(3))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
-        try? await Task.sleep(for: .milliseconds(30))
-        tapTask.cancel()
-        matchedForwarded = await tapTask.value
 
         #expect(matchedForwarded?.destinationNode == 254)
         #expect(matchedForwarded?.sourceNode == 33)
@@ -379,7 +384,7 @@ struct LToUDPTests {
             bus: bus
         )
         try await browser.open(interface: "ltoudp", promiscuous: true)
-        let localAddr = await browser.acquiredLocalAddress()!
+        let localAddr = try #require(await browser.acquiredLocalAddress())
         let found = try await AppleTalkZoneDiscovery.nbpLookup(
             io: browser,
             localAddress: localAddr,
@@ -388,18 +393,18 @@ struct LToUDPTests {
             object: "=",
             type: "AFPServer",
             zone: "*",
-            timeout: .milliseconds(400),
-            retryInterval: .milliseconds(150)
+            timeout: .seconds(2),
+            retryInterval: .milliseconds(250)
         )
         await browser.close()
 
         #expect(found.count == 1)
-        #expect(found.first?.object == "Macintosh Plus")
-        #expect(found.first?.node == 142)
-        #expect(found.first?.socket == 250)
+        let discovered = try #require(found.first)
+        #expect(discovered.object == "Macintosh Plus")
+        #expect(discovered.node == 142)
+        #expect(discovered.socket == 250)
 
         // 2. Connect AppleTalkTransport -> GetStatus over LToUDP
-        let discovered = found[0]
         let transport = AppleTalkTransport(
             interface: "ltoudp",
             serverSLS: AppleTalkAddress(network: discovered.network, node: discovered.node, socket: discovered.socket),

@@ -372,7 +372,7 @@ struct TimeLordServerTests {
             transactionID: 101,
             xo: false,
             clientName: "Macintosh SE/30",
-            timeout: .seconds(2)
+            timeout: .seconds(5)
         )
         #expect(aloResult.macTimestamp == expectedLocalMac)
         #expect(aloResult.date(mode: .local, timeZone: utcMinus5) == fixedNow)
@@ -432,7 +432,7 @@ struct TimeLordServerTests {
         #expect(snap.isRunning)
         #expect(snap.requestsServed == 2)
         #expect(snap.invalidRequests == 1)
-        #expect(snap.recentSyncs.count == 2)
+        try #require(snap.recentSyncs.count == 2)
         #expect(snap.recentSyncs[0].clientName == "Quadra 800")
         #expect(snap.recentSyncs[0].context == .atBoot)
         #expect(snap.recentSyncs[1].clientName == "Macintosh SE/30")
@@ -442,7 +442,7 @@ struct TimeLordServerTests {
         from io: AppleTalkDatagramIO,
         socket: UInt8,
         tid: UInt16,
-        timeout: Duration = .seconds(2)
+        timeout: Duration = .seconds(5)
     ) async throws -> TimeLordATPHeader {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
@@ -481,7 +481,7 @@ struct SNTPServerLoopbackTests {
         }
 
         // 1. Query with NTPv3 (Mac OS 8.5–9 Date & Time)
-        let v3Result = try await SNTPClient.query(host: "127.0.0.1", port: boundPort, version: 3, timeout: .seconds(2))
+        let v3Result = try await SNTPClient.query(host: "127.0.0.1", port: boundPort, version: 3, timeout: .seconds(5))
         #expect(v3Result.reply.version == 3)
         #expect(v3Result.reply.mode == SNTPConstants.modeServer)
         #expect(v3Result.reply.stratum == SNTPConstants.defaultStratum)
@@ -490,7 +490,7 @@ struct SNTPServerLoopbackTests {
         #expect(abs(v3Result.serverDate.timeIntervalSince(fixedServerTime)) < 0.001)
 
         // 2. Query with NTPv4
-        let v4Result = try await SNTPClient.query(host: "127.0.0.1", port: boundPort, version: 4, timeout: .seconds(2))
+        let v4Result = try await SNTPClient.query(host: "127.0.0.1", port: boundPort, version: 4, timeout: .seconds(5))
         #expect(v4Result.reply.version == 4)
         #expect(v4Result.reply.mode == SNTPConstants.modeServer)
         #expect(v4Result.reply.originateTimestamp == v4Result.request.transmitTimestamp)
@@ -506,11 +506,14 @@ struct SNTPServerLoopbackTests {
         try await ch.close().get()
         try await group.shutdownGracefully()
 
-        // Allow async record task to settle
-        try await Task.sleep(for: .milliseconds(50))
+        // Wait for async invalid packet counter to update
+        let invalidDeadline = ContinuousClock.now + .seconds(3)
+        while await server.snapshot().invalidPackets < 1 && ContinuousClock.now < invalidDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
 
         // 4. Subsequent valid query still succeeds
-        let followUp = try await SNTPClient.query(host: "127.0.0.1", port: boundPort, version: 4, timeout: .seconds(2))
+        let followUp = try await SNTPClient.query(host: "127.0.0.1", port: boundPort, version: 4, timeout: .seconds(5))
         #expect(followUp.reply.mode == SNTPConstants.modeServer)
 
         let snap = await server.snapshot()

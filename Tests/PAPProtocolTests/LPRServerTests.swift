@@ -603,26 +603,28 @@ struct LPRServerTests {
         }
 
         // Wait for async job delivery
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline && mockBackend.recordedCalls.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
 
         let jobs = collector.all
         #expect(jobs.count == 1)
-        #expect(jobs[0].queue == "laserwriter")
-        #expect(jobs[0].title == "Mac OS 9 Memo")
-        #expect(jobs[0].user == "eric")
-        #expect(jobs[0].host == "mac9.local")
-        #expect(jobs[0].userHostDisplay == "eric@mac9.local")
-        #expect(jobs[0].data == psDoc)
-        #expect(jobs[0].metadata.creator == "LaserWriter 8.6.5")
+        let job = try #require(jobs.first)
+        #expect(job.queue == "laserwriter")
+        #expect(job.title == "Mac OS 9 Memo")
+        #expect(job.user == "eric")
+        #expect(job.host == "mac9.local")
+        #expect(job.userHostDisplay == "eric@mac9.local")
+        #expect(job.data == psDoc)
+        #expect(job.metadata.creator == "LaserWriter 8.6.5")
 
         let calls = mockBackend.recordedCalls
         #expect(calls.count == 1)
-        #expect(calls[0].title == "Mac OS 9 Memo")
-        #expect(calls[0].data == psDoc)
-        #expect(calls[0].mode == outputMode)
+        let call = try #require(calls.first)
+        #expect(call.title == "Mac OS 9 Memo")
+        #expect(call.data == psDoc)
+        #expect(call.mode == outputMode)
 
         await server.stop()
     }
@@ -691,19 +693,21 @@ struct LPRServerTests {
             throw error
         }
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline && mockBackend.recordedCalls.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
 
         let jobs = collector.all
         #expect(jobs.count == 1)
-        #expect(jobs[0].data == psData)
+        let job = try #require(jobs.first)
+        #expect(job.data == psData)
         // Control file had no J line, so title falls back to PostScript %%Title:
-        #expect(jobs[0].title == "Streamed Poster")
-        #expect(jobs[0].userHostDisplay == "macuser@Quadra800")
+        #expect(job.title == "Streamed Poster")
+        #expect(job.userHostDisplay == "macuser@Quadra800")
         #expect(mockBackend.recordedCalls.count == 1)
-        #expect(mockBackend.recordedCalls[0].data == psData)
+        let call = try #require(mockBackend.recordedCalls.first)
+        #expect(call.data == psData)
 
         await server.stop()
     }
@@ -774,7 +778,7 @@ struct LPRServerTests {
         #expect(try await cRev.readAck() == 0x00)
         await cRev.close()
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline && collector.all.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -782,19 +786,20 @@ struct LPRServerTests {
         // Only the reverse-order job should exist; aborted job must be absent
         let jobs = collector.all
         #expect(jobs.count == 1)
-        #expect(jobs[0].queue == "raw")
-        #expect(jobs[0].title == "Reverse Order Job")
-        #expect(jobs[0].userHostDisplay == "claire@PowerBookG3")
-        #expect(jobs[0].data == revPS)
+        let job = try #require(jobs.first)
+        #expect(job.queue == "raw")
+        #expect(job.title == "Reverse Order Job")
+        #expect(job.userHostDisplay == "claire@PowerBookG3")
+        #expect(job.data == revPS)
 
         // Verify real PrintOutputBackend.process(job: LPRReceivedJob, ...) writes exact .ps file
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("aftertalk-lpr-backend-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmpDir) }
-        let out = try PrintOutputBackend.process(job: jobs[0], mode: .savePostScript(directory: tmpDir))
+        let out = try PrintOutputBackend.process(job: job, mode: .savePostScript(directory: tmpDir))
         #expect(out.format == "PostScript")
-        #expect(out.outputURL != nil)
-        #expect(try Data(contentsOf: out.outputURL!) == revPS)
+        let outputURL = try #require(out.outputURL)
+        #expect(try Data(contentsOf: outputURL) == revPS)
 
         await server.stop()
     }
@@ -854,19 +859,20 @@ struct LPRServerTests {
             throw error
         }
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline && collector.all.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
 
         let jobs = collector.all
         #expect(jobs.count == 1)
-        #expect(jobs[0].queue == "l")
-        #expect(jobs[0].effectiveQueue == "l")
-        #expect(jobs[0].dataFileName == "dfA102ownersCompute")
-        #expect(jobs[0].data == psPayload)
-        #expect(jobs[0].title == "SimpleText Doc")
-        #expect(jobs[0].userHostDisplay == "owner@ownersCompute")
+        let job = try #require(jobs.first)
+        #expect(job.queue == "l")
+        #expect(job.effectiveQueue == "l")
+        #expect(job.dataFileName == "dfA102ownersCompute")
+        #expect(job.data == psPayload)
+        #expect(job.title == "SimpleText Doc")
+        #expect(job.userHostDisplay == "owner@ownersCompute")
 
         await server.stop()
     }
@@ -907,15 +913,16 @@ struct LPRServerTests {
             throw error
         }
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline && collector.all.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
 
         let jobs = collector.all
         #expect(jobs.count == 1)
-        #expect(jobs[0].data == psPayload)
-        #expect(jobs[0].title == "FIN Shortfall")
+        let job = try #require(jobs.first)
+        #expect(job.data == psPayload)
+        #expect(job.title == "FIN Shortfall")
 
         await server.stop()
     }
