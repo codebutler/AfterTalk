@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "project": "AfterTalk",
   "title": "AfterTalk Exhaustive Test Matrix",
-  "description": "Declarative test catalog covering all 16 AfterTalk subsystems across modern hosts (macOS, Linux), Phase 1 m68k Classic Mac QEMU VMs (System 7.5.5, System 7.6.1, Mac OS 8.1 on q800 with ClassicVirtIO), Phase 2 PowerPC Classic Mac QEMU VMs (Mac OS 8.6, Mac OS 9.2.2 on mac99), and WebAssembly (WASI).",
+  "description": "Declarative test catalog covering all 16 AfterTalk subsystems across modern hosts (macOS, Linux), Phase 1 m68k Classic Mac QEMU VMs (System 7.5.5, System 7.6.1, Mac OS 8.1 on q800 with ClassicVirtIO), Phase 2 PowerPC Classic Mac QEMU VM (Mac OS 9.2.2 on mac99), and WebAssembly (WASI).",
   "targets": [
     {
       "id": "host-macos",
@@ -53,16 +53,6 @@
       "arch": "m68k",
       "machine": "qemu-system-m68k -M q800",
       "description": "Phase 1 m68k: Quadra 800 (-m 64, 800x600x24, pram-24bit.img, ClassicVirtIO declrom+9p), dp83932 (08:00:07:12:34:81), OT 1.3, Platinum Appearance, AFP 2.2 (EtherTalk + TCP/DSI), ADSP PPC, PAP/LPR, MacIP, TimeLord, ARAP"
-    },
-    {
-      "id": "macos86",
-      "label": "Mac OS 8.6",
-      "shortLabel": "8.6",
-      "group": "classic-ppc",
-      "phase": 2,
-      "arch": "ppc",
-      "machine": "qemu-system-ppc -M mac99",
-      "description": "Phase 2 PPC: PowerPC G3/G4, sungem Ethernet, OT 2.0.3, AFP 2.2 (EtherTalk + TCP/DSI), Network Browser (SLP), Remote Access 3.1 (ARAP), IE 4.5, PAP/LPR"
     },
     {
       "id": "macos922",
@@ -317,7 +307,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -345,7 +334,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -372,7 +360,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -399,7 +386,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -427,7 +413,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -445,12 +430,11 @@
       "id": "AT-006",
       "area": "appletalk-core",
       "title": "SLPv1/v2 discovery (aft talk discover --slp)",
-      "description": "Discovers Mac OS 8.6/9.2.2 AFP-over-TCP services over UDP 427 via SLPv1 (empty default scope per RFC 2165) and SLPv2 (RFC 2608, 239.255.255.253).",
-      "verification": "aft talk discover --slp lists booted Mac OS 8.6 and 9.2.2 AFP services with accurate IP and port 548.",
+      "description": "Discovers Mac OS 9.2.2 AFP-over-TCP services over UDP 427 via SLPv1 (empty default scope per RFC 2165) and SLPv2 (RFC 2608, 239.255.255.253).",
+      "verification": "aft talk discover --slp lists booted Mac OS 9.2.2 AFP services with accurate IP and port 548.",
       "targets": [
         "host-macos",
         "host-linux",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -469,11 +453,10 @@
       "area": "appletalk-core",
       "title": "SLPv1/v2 advertisement (AfterTalk -> Mac Network Browser)",
       "description": "AfterTalk AFP server advertises bare 'afp' and 'afp:/at/' SLPv1/v2 service URLs and SAAdvert replies visible in Classic Mac Network Browser.",
-      "verification": "Mac OS 8.6 and 9.2.2 Network Browser lists AfterTalk AFP server under Local Network via SLP.",
+      "verification": "Mac OS 9.2.2 Network Browser lists AfterTalk AFP server under Local Network via SLP.",
       "targets": [
         "host-macos",
         "host-linux",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -520,7 +503,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -548,7 +530,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922",
         "wasm"
       ],
@@ -578,7 +559,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -613,7 +593,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -632,13 +611,12 @@
       "id": "TR-002",
       "area": "transports",
       "title": "AFP over TCP/IP (DSI, port 548)",
-      "description": "Connects, lists directories, and transfers files over DSI TCP port 548 against Classic Mac TCP File Sharing (Mac OS 8.1+ with AppleShare IP / OT TCP File Sharing, 8.6, 9.2.2).",
+      "description": "Connects, lists directories, and transfers files over DSI TCP port 548 against Classic Mac TCP File Sharing (Mac OS 8.1+ with AppleShare IP / OT TCP File Sharing, 9.2.2).",
       "verification": "DSI OpenSession, GetStatus, commands, write quantum, and CloseSession pass cleanly.",
       "targets": [
         "host-macos",
         "host-linux",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -670,7 +648,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -811,7 +788,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -838,7 +814,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -890,7 +865,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -918,7 +892,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -946,7 +919,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -973,7 +945,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1000,7 +971,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1029,7 +999,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1057,7 +1026,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1085,7 +1053,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1113,7 +1080,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1135,14 +1101,13 @@
       "area": "afp-server",
       "title": "Classic Mac Chooser discovers AfterTalk AFP server (EtherTalk)",
       "description": "Starts AfterTalk AFP server on EtherTalk and verifies NBP registration and FPGetSrvrInfo flags/offsets are cleanly discovered in Classic Mac Chooser -> AppleShare.",
-      "verification": "Server appears in Chooser on System 7.6.1, Mac OS 8.1, 8.6, and 9.2.2 (confirmed via QMP screenshot/OCR).",
+      "verification": "Server appears in Chooser on System 7.6.1, Mac OS 8.1, and 9.2.2 (confirmed via QMP screenshot/OCR).",
       "targets": [
         "host-macos",
         "host-linux",
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1169,7 +1134,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1189,12 +1153,11 @@
       "area": "afp-server",
       "title": "Classic Mac mounts AfterTalk volume over TCP/IP (DSI 548 & SLP)",
       "description": "Serves AFP over TCP/DSI port 548 (and dual EtherTalk + --tcp upgrade) and verifies Classic Mac mounts by IP address and via SLP Network Browser.",
-      "verification": "Mac OS 8.1, 8.6, and 9.2.2 mount AfterTalk volume over TCP/DSI cleanly.",
+      "verification": "Mac OS 8.1 and 9.2.2 mount AfterTalk volume over TCP/DSI cleanly.",
       "targets": [
         "host-macos",
         "host-linux",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1221,7 +1184,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1248,7 +1210,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1274,7 +1235,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1302,7 +1262,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1321,7 +1280,7 @@
     {
       "id": "AFPS-008",
       "area": "afp-server",
-      "title": "Concurrent multi-Mac mount (sys755 + sys761 + macos81 + macos86 + macos922)",
+      "title": "Concurrent multi-Mac mount (sys755 + sys761 + macos81 + macos922)",
       "description": "Mounts the same AfterTalk AFP server simultaneously from multiple booted Classic Mac VMs performing concurrent reads and writes.",
       "verification": "All concurrent VMs complete transfers with zero fork/CNID corruption, deadlocks, or dropped sessions.",
       "targets": [
@@ -1330,7 +1289,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1354,7 +1312,6 @@
         "host-macos",
         "host-linux",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1402,7 +1359,6 @@
       "targets": [
         "host-macos",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1427,7 +1383,6 @@
       "targets": [
         "host-macos",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1474,7 +1429,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1523,7 +1477,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1549,7 +1502,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1575,8 +1527,7 @@
         "host-linux",
         "sys755",
         "sys761",
-        "macos81",
-        "macos86"
+        "macos81"
       ],
       "defaultStatus": "untested",
       "command": "aft print serve --interface vmenet0 --name 'ImageWriter LQ' --type lq --output-dir /tmp/prints",
@@ -1602,7 +1553,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1629,7 +1579,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1656,7 +1605,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1677,12 +1625,11 @@
       "area": "printing",
       "title": "Virtual LPR (TCP 515, RFC 1179) print server (#62)",
       "description": "Accepts RFC 1179 LPR jobs (queue 'lp', 6-line control file, 'o' default format, 0-length streaming + TCP FIN + 0x00 ACK) from Classic Mac Desktop Printer Utility.",
-      "verification": "LPRServerTests pass and Mac OS 8.1/8.6/9.2.2 Desktop Printer prints valid PDF to AfterTalk.",
+      "verification": "LPRServerTests pass and Mac OS 8.1/9.2.2 Desktop Printer prints valid PDF to AfterTalk.",
       "targets": [
         "host-macos",
         "host-linux",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1730,7 +1677,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1783,7 +1729,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1859,7 +1804,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1885,7 +1829,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1911,7 +1854,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1961,7 +1903,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1981,12 +1922,11 @@
       "area": "time-server",
       "title": "SNTP / NTP (UDP 123) clock sync from AfterTalk",
       "description": "Serves RFC 4330 SNTP/NTP replies on UDP 123 to Classic Mac Date & Time Control Panel.",
-      "verification": "Mac OS 8.1/8.6/9.2.2 Date & Time Control Panel syncs clock within +/-2 seconds of host.",
+      "verification": "Mac OS 8.1/9.2.2 Date & Time Control Panel syncs clock within +/-2 seconds of host.",
       "targets": [
         "host-macos",
         "host-linux",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2033,7 +1973,6 @@
         "host-macos",
         "host-linux",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2058,7 +1997,6 @@
         "host-macos",
         "host-linux",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2082,7 +2020,6 @@
         "host-macos",
         "host-linux",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2106,7 +2043,6 @@
         "host-macos",
         "host-linux",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2132,7 +2068,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2160,7 +2095,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2181,14 +2115,13 @@
       "area": "ppc-toolbox",
       "title": "Remote Apple Event over ADSP (12B PPCWrite, HighLevelEventMsg + Classic aevt, Guest/DES)",
       "description": "Authenticates via Guest or unshifted DES, exchanges 8B 'SAPT'/'SREJ', streams 12-byte PPCWrite header + 36B HighLevelEventMsg + Classic wire 'aevt' over ADSP, and closes via dspClose (no 'PEND').",
-      "verification": "aft ppc send reaches stock Finder and SimpleText on 7.6.1, 8.1, 8.6, and 9.2.2 and returns valid Apple Event reply.",
+      "verification": "aft ppc send reaches stock Finder and SimpleText on 7.6.1, 8.1, and 9.2.2 and returns valid Apple Event reply.",
       "targets": [
         "host-macos",
         "host-linux",
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2241,7 +2174,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2268,7 +2200,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2296,7 +2227,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922",
         "wasm"
       ],
@@ -2323,7 +2253,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922",
         "wasm"
       ],
@@ -2439,7 +2368,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2646,7 +2574,6 @@
         "host-macos",
         "host-linux",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2670,7 +2597,6 @@
         "host-macos",
         "host-linux",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2765,7 +2691,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2896,7 +2821,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2924,7 +2848,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2952,7 +2875,6 @@
         "sys755",
         "sys761",
         "macos81",
-        "macos86",
         "macos922"
       ],
       "defaultStatus": "untested",

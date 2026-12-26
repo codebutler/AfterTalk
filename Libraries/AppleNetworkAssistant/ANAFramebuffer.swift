@@ -602,11 +602,35 @@ public enum ANATileCodec {
 /// delivers contiguous packets strictly in sequence order (preserving tile-cache determinism!),
 /// and emits authentic 22-byte `0x05` ACK (`0x10`) and selective NACK (`0x12`) packets
 /// where bit `d` (`1 << d`) marks sequence `windowTop - d` missing.
+/// Buffered tile-stream packet stored by `ANAScreenARQReceiver` until all preceding
+/// sequences arrive, preserving cross-packet split-tile header metadata (`PROC_501.bin` `FUN_10007164`).
+public struct ANABufferedTilePacket: Sendable, Equatable {
+    public let sequence: UInt32
+    public let data: Data
+    public let splitContinueBytes: UInt16
+    public let splitTailOffset: Int16
+    public let cursor: ANAQuickDrawPoint
+
+    public init(
+        sequence: UInt32,
+        data: Data,
+        splitContinueBytes: UInt16 = 0,
+        splitTailOffset: Int16 = 0,
+        cursor: ANAQuickDrawPoint = .hidden
+    ) {
+        self.sequence = sequence
+        self.data = data
+        self.splitContinueBytes = splitContinueBytes
+        self.splitTailOffset = splitTailOffset
+        self.cursor = cursor
+    }
+}
+
 public struct ANAScreenARQReceiver: Sendable {
     public let sessionID: UInt16
     public private(set) var lastInOrderSeq: UInt32 = 0
     private var highestSeenSeq: UInt32 = 0
-    private var outOfOrderBuffer: [UInt32: Data] = [:]
+    private var outOfOrderBuffer: [UInt32: ANABufferedTilePacket] = [:]
 
     public init(sessionID: UInt16) {
         self.sessionID = sessionID
@@ -618,6 +642,25 @@ public struct ANAScreenARQReceiver: Sendable {
         sequence seq: UInt32,
         tileData: Data
     ) -> (orderedPayloads: [(seq: UInt32, data: Data)], response: ANAARQPacket?) {
+        let (ordered, reply) = receiveTilePacket(
+            sequence: seq,
+            tileData: tileData,
+            splitContinueBytes: 0,
+            splitTailOffset: 0,
+            cursor: .hidden
+        )
+        return (ordered.map { ($0.sequence, $0.data) }, reply)
+    }
+
+    /// Ingest an incoming `0x03 sub=0x0D/0x0E` tile packet with full cross-packet split metadata,
+    /// returning contiguous packets in strict sequence order plus the `0x05` ACK/NACK response.
+    public mutating func receiveTilePacket(
+        sequence seq: UInt32,
+        tileData: Data,
+        splitContinueBytes: UInt16,
+        splitTailOffset: Int16,
+        cursor: ANAQuickDrawPoint
+    ) -> (orderedPackets: [ANABufferedTilePacket], response: ANAARQPacket?) {
         guard seq > 0 else { return ([], nil) }
 
         // Duplicate or already-delivered packet -> immediately ACK current in-order sequence.
@@ -632,14 +675,20 @@ public struct ANAScreenARQReceiver: Sendable {
 
         // Only buffer within the 32-packet sliding window ahead of lastInOrderSeq.
         if seq <= lastInOrderSeq &+ UInt32(ANAConstants.arqWindowSize) {
-            outOfOrderBuffer[seq] = tileData
+            outOfOrderBuffer[seq] = ANABufferedTilePacket(
+                sequence: seq,
+                data: tileData,
+                splitContinueBytes: splitContinueBytes,
+                splitTailOffset: splitTailOffset,
+                cursor: cursor
+            )
         }
 
         // Drain contiguous run starting at lastInOrderSeq + 1.
-        var delivered: [(seq: UInt32, data: Data)] = []
-        while let nextData = outOfOrderBuffer.removeValue(forKey: lastInOrderSeq &+ 1) {
+        var delivered: [ANABufferedTilePacket] = []
+        while let nextPkt = outOfOrderBuffer.removeValue(forKey: lastInOrderSeq &+ 1) {
             lastInOrderSeq &+= 1
-            delivered.append((lastInOrderSeq, nextData))
+            delivered.append(nextPkt)
         }
 
         // Build ACK if caught up, or selective NACK bitmask if gaps remain.
@@ -750,6 +799,9 @@ public struct ANAFramebuffer: Sendable, Equatable {
     public private(set) var lastSequence: UInt32 = 0
     /// Whether the remote Screen Curtain is active.
     public var isScreenLocked: Bool = false
+    /// Persistent reassembly buffer for a 32×32 tile record split across two consecutive
+    /// in-order `0x03 sub=0x0D/0x0E` datagrams (`PROC_501.bin` `FUN_10005df4 @ 0x10005df4`).
+    private var pendingSplitTile = Data()
 
     /// Allocate a blank framebuffer of `width`×`height` pixels filled with Platinum gray `#DDDDDD`.
     public init(width: Int, height: Int) throws {
@@ -777,6 +829,7 @@ public struct ANAFramebuffer: Sendable, Equatable {
             height = newH
             rgba = Self.makeSolidRGBA(width: newW, height: newH, r: 0xDD, g: 0xDD, b: 0xDD)
             tileCache.reset()
+            pendingSplitTile.removeAll(keepingCapacity: false)
             generation &+= 1
         }
     }
@@ -797,22 +850,90 @@ public struct ANAFramebuffer: Sendable, Equatable {
     @discardableResult
     public mutating func apply(_ packet: ANAScreenPacket) throws -> Int {
         switch packet {
-        case .tileStream(_, _, let seq, let cursor, let tileData):
+        case .tileStream(_, _, let seq, let cursor, let tileData, let splitContinueBytes, let splitTailOffset):
             if cursor.h != ANAConstants.hiddenCursorSentinel {
                 cursorPosition = cursor
             }
-            let tiles = try ANATileCodec.decodeTileStream(
-                tileData,
-                screenWidth: width,
-                screenHeight: height,
-                cache: &tileCache
-            )
-            for tile in tiles {
-                blitRGB555Tile(tile)
+            var totalApplied = 0
+            let base = tileData.startIndex
+            let count = tileData.count
+            var start = 0
+
+            // Step 1: Complete any tile record split from the preceding in-order packet
+            // (`PROC_501.bin` `FUN_10005df4 @ 0x10005df4`, header `+0x18` = `splitContinueBytes`).
+            // Note: `FUN_10005df4` does not zero `contLen` (`+0x1b2fa`) on end-of-frame flush,
+            // so only consume `splitContinueBytes` when `pendingSplitTile` actually holds a prior head!
+            if splitContinueBytes > 0 {
+                let cont = Int(splitContinueBytes)
+                if !pendingSplitTile.isEmpty {
+                    if cont <= count {
+                        pendingSplitTile.append(tileData[base..<(base + cont)])
+                        let splitBuffer = pendingSplitTile
+                        pendingSplitTile.removeAll(keepingCapacity: true)
+                        let splitTiles = try ANATileCodec.decodeTileStream(
+                            splitBuffer,
+                            screenWidth: width,
+                            screenHeight: height,
+                            cache: &tileCache
+                        )
+                        for tile in splitTiles {
+                            blitRGB555Tile(tile)
+                        }
+                        totalApplied += splitTiles.count
+                        start = cont
+                    } else {
+                        pendingSplitTile.removeAll(keepingCapacity: true)
+                        start = count
+                    }
+                }
+            } else if !pendingSplitTile.isEmpty {
+                pendingSplitTile.removeAll(keepingCapacity: true)
             }
+
+            // Step 2: Decode complete middle tiles and stash any trailing split-tile head
+            // (`PROC_501.bin` `FUN_10005df4`, header `+0x1A` = `splitTailOffset`:
+            // `0` = ends on tile boundary, `>0` = offset of split head, `-1` (`0xFFFF`) = entire payload is split head).
+            if splitTailOffset == -1 {
+                if start < count {
+                    pendingSplitTile = Data(tileData[(base + start)..<(base + count)])
+                }
+            } else if splitTailOffset > 0 {
+                let tailOff = min(Int(splitTailOffset), count)
+                if start < tailOff {
+                    let middle = Data(tileData[(base + start)..<(base + tailOff)])
+                    let tiles = try ANATileCodec.decodeTileStream(
+                        middle,
+                        screenWidth: width,
+                        screenHeight: height,
+                        cache: &tileCache
+                    )
+                    for tile in tiles {
+                        blitRGB555Tile(tile)
+                    }
+                    totalApplied += tiles.count
+                }
+                if tailOff < count {
+                    pendingSplitTile = Data(tileData[(base + tailOff)..<(base + count)])
+                }
+            } else {
+                if start < count {
+                    let whole = start == 0 ? tileData : Data(tileData[(base + start)..<(base + count)])
+                    let tiles = try ANATileCodec.decodeTileStream(
+                        whole,
+                        screenWidth: width,
+                        screenHeight: height,
+                        cache: &tileCache
+                    )
+                    for tile in tiles {
+                        blitRGB555Tile(tile)
+                    }
+                    totalApplied += tiles.count
+                }
+            }
+
             lastSequence = seq
             generation &+= 1
-            return tiles.count
+            return totalApplied
 
         case .legacyRect(_, _, let chunkIndex, let isLargeMTU, let frameSeq, _, _, let rect, let rowBytes, _, let depthShift, let cursor, let pixelData):
             if cursor.h != ANAConstants.hiddenCursorSentinel {

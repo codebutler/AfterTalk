@@ -558,7 +558,8 @@ struct ANAWireAndFramebufferTests {
         #expect(png.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
         #expect(png.count > 64)
 
-        // Verify start control always sets byte +23 (capture-bounds init) even in legacy mode
+        // Verify start control always sets byte +23 (capture-bounds init) and keeps byte +25 = 0
+        // (color mode; non-zero forces 1-bit B&W Floyd-Steinberg dithering in PROC_501 FUN_100054a8).
         let legacyStart = ANAScreenShareControl.start(
             sessionID: 50,
             controlMode: .observe,
@@ -567,6 +568,194 @@ struct ANAWireAndFramebufferTests {
         )
         let encoded = ANAWireCodec.encodeScreenControl(legacyStart)
         #expect(encoded[23] == 1)
+        #expect(encoded[24] == 0)
         #expect(encoded[25] == 0)
+
+        let tileStart = ANAScreenShareControl.start(
+            sessionID: 50,
+            controlMode: .observe,
+            bounds: ANAQuickDrawRect(x: 0, y: 0, width: 1024, height: 768),
+            useTileProtocol: true
+        )
+        let encodedTile = ANAWireCodec.encodeScreenControl(tileStart)
+        #expect(encodedTile[23] == 1)
+        #expect(encodedTile[24] == 1)
+        #expect(encodedTile[25] == 0)
+    }
+
+    @Test("Cross-packet split-tile reassembly (0x03 sub=0x0D +0x16/+0x18/+0x1A, PROC_501 FUN_10005df4)")
+    func splitTileReassemblyAndARQ() throws {
+        // Build 3 distinct 32x32 tiles on a 1024x768 screen:
+        // - tile 0: solid red
+        // - tile 1: 4-color pattern (512+ bytes, split across packet 1 & packet 2)
+        // - tile 32: row 1 col 0 solid blue (starts right after split continuation in packet 2)
+        // - tile 64: raw 15-bit RLE (>1400 bytes, uses splitTailOffset == -1 across packet 3 & packet 4)
+        let red555 = ANAMacSystemPalette.packRGB555(r: 255, g: 0, b: 0)
+        let green555 = ANAMacSystemPalette.packRGB555(r: 0, g: 255, b: 0)
+        let blue555 = ANAMacSystemPalette.packRGB555(r: 0, g: 0, b: 255)
+
+        let t0Data = try ANATileCodec.encodeTile(
+            tileIndex: 0,
+            width: 32,
+            height: 32,
+            rgb555: [UInt16](repeating: red555, count: 1024),
+            cacheSlot: 0
+        )
+        var t1Pixels = [UInt16](repeating: 0, count: 1024)
+        for i in 0..<1024 {
+            t1Pixels[i] = (i % 2 == 0) ? green555 : blue555
+        }
+        let t1Data = try ANATileCodec.encodeTile(
+            tileIndex: 1,
+            width: 32,
+            height: 32,
+            rgb555: t1Pixels,
+            cacheSlot: 1
+        )
+        let t32Data = try ANATileCodec.encodeTile(
+            tileIndex: 32,
+            width: 32,
+            height: 32,
+            rgb555: [UInt16](repeating: blue555, count: 1024),
+            cacheSlot: 2
+        )
+        // Oversized tile (>1400 B) using unique colors per pixel to force word1=0 raw RGB555 RLE
+        var t64Pixels = [UInt16](repeating: 0, count: 1024)
+        for i in 0..<1024 {
+            t64Pixels[i] = UInt16((i * 31) & 0x7FFF)
+        }
+        let t64Data = try ANATileCodec.encodeTile(
+            tileIndex: 64,
+            width: 32,
+            height: 32,
+            rgb555: t64Pixels,
+            cacheSlot: 3
+        )
+        #expect(t64Data.count > 1400)
+
+        // Packet 1: complete t0 + first 40 bytes of t1
+        let splitAt = 40
+        var p1Payload = Data()
+        p1Payload.append(t0Data)
+        p1Payload.append(t1Data.prefix(splitAt))
+        let pkt1 = ANAScreenPacket.tileStream(
+            subType: 0x000D,
+            sessionID: 50,
+            packetSeq: 1,
+            cursor: ANAQuickDrawPoint(v: 10, h: 20),
+            tileData: p1Payload,
+            splitContinueBytes: 0,
+            splitTailOffset: Int16(t0Data.count)
+        )
+
+        // Packet 2: remaining bytes of t1 + complete t32
+        let t1Rem = Data(t1Data.dropFirst(splitAt))
+        var p2Payload = Data()
+        p2Payload.append(t1Rem)
+        p2Payload.append(t32Data)
+        let pkt2 = ANAScreenPacket.tileStream(
+            subType: 0x000D,
+            sessionID: 50,
+            packetSeq: 2,
+            cursor: .hidden,
+            tileData: p2Payload,
+            splitContinueBytes: UInt16(t1Rem.count),
+            splitTailOffset: 0
+        )
+
+        // Packet 3: first 1400 bytes of oversized t64 (splitTailOffset == -1 / 0xFFFF sentinel)
+        let pkt3 = ANAScreenPacket.tileStream(
+            subType: 0x000D,
+            sessionID: 50,
+            packetSeq: 3,
+            cursor: .hidden,
+            tileData: Data(t64Data.prefix(1400)),
+            splitContinueBytes: 0,
+            splitTailOffset: -1
+        )
+
+        // Packet 4: tail of oversized t64
+        let t64Rem = Data(t64Data.dropFirst(1400))
+        let pkt4 = ANAScreenPacket.tileStream(
+            subType: 0x000D,
+            sessionID: 50,
+            packetSeq: 4,
+            cursor: .hidden,
+            tileData: t64Rem,
+            splitContinueBytes: UInt16(t64Rem.count),
+            splitTailOffset: 0
+        )
+
+        // Packet 5: PROC_501 FUN_10005df4 stale contLen quirk — non-zero splitContinueBytes with no prior split
+        let t33Data = try ANATileCodec.encodeTile(
+            tileIndex: 33,
+            width: 32,
+            height: 32,
+            rgb555: [UInt16](repeating: red555, count: 1024),
+            cacheSlot: 4
+        )
+        let pkt5 = ANAScreenPacket.tileStream(
+            subType: 0x000D,
+            sessionID: 50,
+            packetSeq: 5,
+            cursor: .hidden,
+            tileData: t33Data,
+            splitContinueBytes: 12,
+            splitTailOffset: 0
+        )
+
+        // Wire round-trip every packet and deliver out-of-order through ANAScreenARQReceiver (2, 1, 4, 3, 5)
+        let wirePackets = [pkt2, pkt1, pkt4, pkt3, pkt5].map { ANAWireCodec.encodeScreenPacket($0) }
+        var arq = ANAScreenARQReceiver(sessionID: 50)
+        var fb = try ANAFramebuffer(width: 1024, height: 768)
+        var totalDecoded = 0
+
+        for raw in wirePackets {
+            let decoded = try ANAWireCodec.decodeScreenPacket(raw)
+            guard case .tileStream(let sub, let sid, let seq, let cur, let data, let cont, let tail) = decoded else {
+                Issue.record("Expected tileStream packet")
+                return
+            }
+            let (ordered, _) = arq.receiveTilePacket(
+                sequence: seq,
+                tileData: data,
+                splitContinueBytes: cont,
+                splitTailOffset: tail,
+                cursor: cur
+            )
+            for item in ordered {
+                totalDecoded += try fb.apply(
+                    .tileStream(
+                        subType: sub,
+                        sessionID: sid,
+                        packetSeq: item.sequence,
+                        cursor: item.cursor,
+                        tileData: item.data,
+                        splitContinueBytes: item.splitContinueBytes,
+                        splitTailOffset: item.splitTailOffset
+                    )
+                )
+            }
+        }
+
+        #expect(arq.lastInOrderSeq == 5)
+        #expect(totalDecoded == 5)
+        // Tile 0 (0,0) = red
+        let p0 = try #require(fb.pixel(x: 0, y: 0))
+        #expect(p0.r >= 248 && p0.g == 0 && p0.b == 0)
+        // Tile 1 (32,0) = green, (33,0) = blue
+        let p1a = try #require(fb.pixel(x: 32, y: 0))
+        let p1b = try #require(fb.pixel(x: 33, y: 0))
+        #expect(p1a.g >= 248 && p1a.r == 0)
+        #expect(p1b.b >= 248 && p1b.r == 0)
+        // Tile 32 (0,32) = blue
+        let p32 = try #require(fb.pixel(x: 0, y: 32))
+        #expect(p32.b >= 248 && p32.r == 0)
+        // Tile 64 (0,64) = pixel[1] = 31 (blue=31 -> 255)
+        let p64 = try #require(fb.pixel(x: 1, y: 64))
+        #expect(p64.b >= 248 && p64.r == 0 && p64.g == 0)
+        // Tile 33 (32,32) = red (decoded despite stale splitContinueBytes)
+        let p33 = try #require(fb.pixel(x: 32, y: 32))
+        #expect(p33.r >= 248 && p33.g == 0 && p33.b == 0)
     }
 }

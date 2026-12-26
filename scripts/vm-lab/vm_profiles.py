@@ -117,27 +117,6 @@ PROFILES: Dict[str, VMProfile] = {
         zone_segment="zone-b",
         supports_serial_arap=True,
     ),
-    "macos86": VMProfile(
-        id="macos86",
-        label="Mac OS 8.6",
-        phase=2,
-        arch="ppc",
-        qemu_binary="qemu-system-ppc",
-        machine="mac99,via=pmu",
-        memory_mb=256,
-        nic="sungem",
-        mac="08:00:07:12:34:86",
-        vnc_display=13,
-        computer_name="AfterTalk-86",
-        needs_rom=False,
-        needs_pram=False,
-        display_geometry="1024x768x32",
-        macemu_subdir="macos86",
-        disk_candidates=("MacOS8.6.img", "disk.qcow2", "disk.img"),
-        zone_segment="zone-a",
-        supports_serial_arap=True,
-        default_password="afttest1",
-    ),
     "macos922": VMProfile(
         id="macos922",
         label="Mac OS 9.2.2",
@@ -167,12 +146,11 @@ VM_ALIASES: Dict[str, str] = {
     "macos761": "sys761",
     "761": "sys761",
     "81": "macos81",
-    "86": "macos86",
     "922": "macos922",
 }
 
 PHASE1_VMS: Tuple[str, ...] = ("sys755", "sys761", "macos81")
-PHASE2_VMS: Tuple[str, ...] = ("macos86", "macos922")
+PHASE2_VMS: Tuple[str, ...] = ("macos922",)
 ALL_VMS: Tuple[str, ...] = tuple(PROFILES.keys())
 
 HOMEBREW_QEMU_SHARE = Path("/opt/homebrew/share/qemu")

@@ -1,7 +1,7 @@
 (*
   AfterTalkTestAgent.applescript
   Stay-open Classic Mac OS AppleScript RPC agent for System 7.6.1, Mac OS 8.1,
-  Mac OS 8.6, and Mac OS 9.2.2.
+  and Mac OS 9.2.2.
 
   Installation on each golden VM:
     1. Open this file in Script Editor on the Classic Mac.
@@ -186,7 +186,7 @@ on getClock()
 end getClock
 
 on dialARAP(modeText)
-	-- Uses Apple Remote Access Scripting Addition / Remote Access app on Mac OS 8.1/8.6/9.2.2
+	-- Uses Apple Remote Access Scripting Addition / Remote Access app on Mac OS 8.1/9.2.2
 	try
 		if modeText is "disconnect" or modeText is "hangup" then
 			try

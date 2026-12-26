@@ -2,6 +2,95 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261226-wave5b",
+      "timestamp": "2026-12-26T20:20:00Z",
+      "gitSha": "3f190f1",
+      "gitBranch": "test/wave5b-922-ana-fullscreen-drop86",
+      "label": "Wave 5B: Full-Screen Mac OS 9.2.2 ANA (UDP+DDP), Clean Printer Re-Captures, host-linux 100% (101/101) & Drop macos86",
+      "resultsFile": "runs/20261226-wave5b.json",
+      "summary": {
+        "pass": 449,
+        "fail": 0,
+        "skip": 25,
+        "untested": 0,
+        "planned": 0,
+        "applicable": 474,
+        "passRate": 94.73
+      },
+      "byTarget": {
+        "host-macos": {
+          "pass": 101,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 5,
+          "planned": 0,
+          "applicable": 101,
+          "passRate": 100.0
+        },
+        "host-linux": {
+          "pass": 101,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 5,
+          "planned": 0,
+          "applicable": 101,
+          "passRate": 100.0
+        },
+        "sys755": {
+          "pass": 52,
+          "fail": 0,
+          "skip": 5,
+          "untested": 0,
+          "na": 49,
+          "planned": 0,
+          "applicable": 57,
+          "passRate": 91.23
+        },
+        "sys761": {
+          "pass": 49,
+          "fail": 0,
+          "skip": 8,
+          "untested": 0,
+          "na": 49,
+          "planned": 0,
+          "applicable": 57,
+          "passRate": 85.96
+        },
+        "macos81": {
+          "pass": 62,
+          "fail": 0,
+          "skip": 10,
+          "untested": 0,
+          "na": 34,
+          "planned": 0,
+          "applicable": 72,
+          "passRate": 86.11
+        },
+        "macos922": {
+          "pass": 75,
+          "fail": 0,
+          "skip": 2,
+          "untested": 0,
+          "na": 29,
+          "planned": 0,
+          "applicable": 77,
+          "passRate": 97.4
+        },
+        "wasm": {
+          "pass": 9,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 97,
+          "planned": 0,
+          "applicable": 9,
+          "passRate": 100.0
+        }
+      }
+    },
+    {
       "runId": "20261226-macos922-completion",
       "timestamp": "2026-12-26T18:45:38Z",
       "gitSha": "0f39a1b",

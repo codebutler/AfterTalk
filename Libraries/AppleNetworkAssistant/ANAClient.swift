@@ -138,7 +138,9 @@ internal final class ANADDPTransport: ANADatagramTransport, @unchecked Sendable 
     func receive() async throws -> ANADatagram? {
         while !isClosed && !Task.isCancelled {
             guard let raw = try await io.readDDP() else {
-                try await Task.sleep(for: .milliseconds(5))
+                // Short 250µs poll backoff keeps BPF capture drained during 512-byte
+                // Classic ANA DDP screen-sharing bursts without pegging CPU when idle.
+                try await Task.sleep(for: .microseconds(250))
                 continue
             }
             // Filter strictly to DDP protocol type 0xAF (175) destined for our socket from remote peer.
@@ -1137,6 +1139,10 @@ public actor ANASession {
     private var screenFramebuffer: ANAFramebuffer?
     private var screenARQ: ANAScreenARQReceiver?
     private var screenStreamContinuation: AsyncStream<ANAScreenFrame>.Continuation?
+    /// Classic `0x03 sub=2/3` per-batch received packet bitmap (`PROC_501.bin` `FUN_10002448`:
+    /// bit `pktIdx` = `1 << pktIdx` for `pktIdx` in `0...min(31, lastPacketIndex)`).
+    private var classicBatchFrameSeq: UInt32 = 0
+    private var classicBatchReceivedMask: UInt32 = 0
 
     /// Strictly increasing per-session `0x20` input event sequence counter (starts at 2 per `Remote Desktop`).
     private var inputSequence: UInt32 = 2
@@ -1403,6 +1409,8 @@ public actor ANASession {
         screenFramebuffer = fb
         screenARQ = ANAScreenARQReceiver(sessionID: sessionID)
         activeScreenSessionID = sessionID
+        classicBatchFrameSeq = 0
+        classicBatchReceivedMask = 0
         screenStreamContinuation = continuation
 
         // Step 2: Send `0x23 sub = 1` (Start Observe / Control).
@@ -1637,21 +1645,31 @@ public actor ANASession {
         guard var fb = screenFramebuffer else { return }
 
         switch pkt {
-        case .tileStream(let sub, let sid, let seq, let cursor, let tileData):
+        case .tileStream(let sub, let sid, let seq, let cursor, let tileData, let splitCont, let splitTail):
             if var arq = screenARQ {
-                let (ordered, arqReply) = arq.receive(sequence: seq, tileData: tileData)
+                let (ordered, arqReply) = arq.receiveTilePacket(
+                    sequence: seq,
+                    tileData: tileData,
+                    splitContinueBytes: splitCont,
+                    splitTailOffset: splitTail,
+                    cursor: cursor
+                )
                 screenARQ = arq
                 var totalTiles = 0
                 for item in ordered {
                     let orderedPkt = ANAScreenPacket.tileStream(
                         subType: sub,
                         sessionID: sid,
-                        packetSeq: item.seq,
-                        cursor: cursor,
-                        tileData: item.data
+                        packetSeq: item.sequence,
+                        cursor: item.cursor,
+                        tileData: item.data,
+                        splitContinueBytes: item.splitContinueBytes,
+                        splitTailOffset: item.splitTailOffset
                     )
-                    if let applied = try? fb.apply(orderedPkt) {
-                        totalTiles += applied
+                    do {
+                        totalTiles += try fb.apply(orderedPkt)
+                    } catch {
+                        Self.logger.warning("Failed to apply tile packet seq=\(item.sequence) len=\(item.data.count) cont=\(item.splitContinueBytes) tail=\(item.splitTailOffset): \(error)")
                     }
                 }
                 screenFramebuffer = fb
@@ -1669,11 +1687,14 @@ public actor ANASession {
                     Task { try? await xport.send(replyDgram) }
                 }
             } else {
-                if let applied = try? fb.apply(pkt) {
+                do {
+                    let applied = try fb.apply(pkt)
                     screenFramebuffer = fb
                     screenStreamContinuation?.yield(
                         ANAScreenFrame(sequence: seq, framebuffer: fb, appliedTileCount: applied)
                     )
+                } catch {
+                    Self.logger.warning("Failed to apply tile packet seq=\(seq): \(error)")
                 }
             }
 
@@ -1689,7 +1710,14 @@ public actor ANASession {
                 Task { try? await xport.send(replyDgram) }
             }
 
-        case .legacyRect(_, let sid, _, _, let frameSeq, let pktIdx, let lastPktIdx, _, _, let endOfFrame, _, _, _):
+        case .legacyRect(let subType, let sid, _, _, let frameSeq, let pktIdx, let lastPktIdx, _, _, let endOfFrame, _, _, _):
+            if frameSeq != classicBatchFrameSeq {
+                classicBatchFrameSeq = frameSeq
+                classicBatchReceivedMask = 0
+            }
+            if pktIdx < 32 {
+                classicBatchReceivedMask |= (UInt32(1) << UInt32(pktIdx))
+            }
             if let applied = try? fb.apply(pkt) {
                 screenFramebuffer = fb
                 if applied > 0 {
@@ -1698,8 +1726,14 @@ public actor ANASession {
                     )
                 }
             }
-            if pktIdx == lastPktIdx || endOfFrame {
-                sendClassicFrameAck(sessionID: sid, frameSeq: frameSeq, lastPacketIndex: lastPktIdx)
+            let expectedCount = min(32, Int(lastPktIdx) + 1)
+            let expectedMask: UInt32 = expectedCount >= 32 ? 0xFFFF_FFFF : ((UInt32(1) << UInt32(expectedCount)) - 1)
+            let batchComplete = (expectedMask & ~classicBatchReceivedMask) == 0
+            // Acknowledge immediately at batch boundary (`pktIdx == lastPktIdx || endOfFrame`),
+            // or as soon as a `sub=3` retransmission fills the final missing packet (`ARD Agent`
+            // `Handler_0x03` line 220: `bVar12 = (*param_3 == 3)`).
+            if pktIdx == lastPktIdx || endOfFrame || (subType == 3 && batchComplete) {
+                sendClassicBatchARQ(sessionID: sid, frameSeq: frameSeq, lastPacketIndex: lastPktIdx)
             }
 
         case .clutUpdate(let sid, let frameSeq, let chunkIdx, let lastChunkIdx, _, _, _, _):
@@ -1728,10 +1762,15 @@ public actor ANASession {
             }
 
         case .flush(let sid, let frameSeq, let lastPktIdx):
-            // Classic ANA 4.0 `PROC_501.bin` (`FUN_10002448`) blocks after each frame/flush
-            // waiting for an opcode `0x05` ACK (`status=0x0010`) matching `frameSeq` before
-            // transmitting the next screen update (`ARD Agent` `Handler_0x03 case 4` -> `FUN_00035c24`).
-            sendClassicFrameAck(sessionID: sid, frameSeq: frameSeq, lastPacketIndex: lastPktIdx)
+            // Classic ANA 4.0 `PROC_501.bin` (`FUN_10002448`) sends a `sub=4` probe if our
+            // batch ACK/NACK or the batch's last packet was lost. Reply with selective NACK
+            // (`0x0012`) for any missing packets in the active `frameSeq`, or ACK (`0x0010`)
+            // once the batch is complete (`ARD Agent` `Handler_0x03 case 4` -> `FUN_00035c24`).
+            if frameSeq == classicBatchFrameSeq {
+                sendClassicBatchARQ(sessionID: sid, frameSeq: frameSeq, lastPacketIndex: lastPktIdx)
+            } else {
+                sendClassicFrameAck(sessionID: sid, frameSeq: frameSeq, lastPacketIndex: lastPktIdx)
+            }
 
         case .stop:
             screenStreamContinuation?.finish()
@@ -1740,6 +1779,28 @@ public actor ANASession {
         case .keepalive:
             break
         }
+    }
+
+    /// Send an authentic 22-byte opcode `0x05` ACK (`0x0010`) or selective NACK (`0x0012`)
+    /// for a Classic ANA 3.x/4.0 `sub=2/3` packet batch (`PROC_501.bin` `FUN_10002448`:
+    /// `local_2c[0]` uses LSB-first `1 << pktIdx` for `pktIdx = 0...min(31, lastPacketIndex)`).
+    private func sendClassicBatchARQ(sessionID: UInt16, frameSeq: UInt32, lastPacketIndex: UInt16) {
+        let count = min(32, Int(lastPacketIndex) + 1)
+        let expectedMask: UInt32 = count >= 32 ? 0xFFFF_FFFF : ((UInt32(1) << UInt32(count)) - 1)
+        let missingMask = expectedMask & ~classicBatchReceivedMask
+        let pkt = ANAARQPacket(
+            sessionID: sessionID,
+            sequence: frameSeq,
+            lastPacketIndex: lastPacketIndex,
+            status: missingMask == 0 ? .ack : .nack,
+            missingBitmask: missingMask
+        )
+        let replyDgram = ANADatagram(
+            handlerID: ANAOpcodes.screenARQ,
+            payload: ANAWireCodec.encodeARQPacket(pkt)
+        )
+        let xport = self.transport
+        Task { try? await xport.send(replyDgram) }
     }
 
     /// Send an authentic 22-byte opcode `0x05` cumulative ACK (`status = 0x0010`) for

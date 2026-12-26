@@ -1,29 +1,29 @@
 {
   "schemaVersion": 1,
-  "runId": "20261226-macos922-completion",
-  "timestamp": "2026-12-26T18:45:38Z",
-  "gitSha": "0f39a1b",
-  "gitBranch": "test/macos922-completion-sweep",
+  "runId": "20261226-wave5b",
+  "timestamp": "2026-12-26T20:20:00Z",
+  "gitSha": "3f190f1",
+  "gitBranch": "test/wave5b-922-ana-fullscreen-drop86",
   "host": {
     "os": "darwin",
     "arch": "arm64",
     "hostname": "local+docker-swift-6.4.2-wasm"
   },
-  "label": "Wave 4B: Phase 2 PPC Mac OS 9.2.2 Completion Sweep (75/77 = 97.4% pass, 0 untested) + 6 Live Interop Fixes",
-  "notes": "Live zero-sudo completion sweep closing all 35 remaining untested macos922 cells (33 newly verified PASS, 2 honestly marked skip for QEMU mac99 missing NewWorld serial hardware). Discovered and fixed 6 real live Mac OS 9.2.2 interop bugs: (1) multi-homed SLPv2 peer-subnet URL filtering, (2) ANADDPTransport non-parking BPF polling, (3) ANA/ARD UDP 3283 static bind port per PROC 600 FUN_10004a6c, (4) ANA/ARD UDP 0x23 routed local observerAddress for PROC 501, (5) HP DeskWriter 3.1 bidirectional device inquiry responder (decompiled PDEF 100 & CODE 8157) + 50ms post-OpenConnReply grace, and (6) HP DeskWriter ESC , c A JOB/DOCUMENT spooler comment skipping.",
+  "label": "Wave 5B: Full-Screen Mac OS 9.2.2 ANA (UDP+DDP), Clean Printer Re-Captures, host-linux 100% (101/101) & Drop macos86",
+  "notes": "Fixed full-screen 1024x768 color ANA observation on Mac OS 9.2.2 (UDP 3283 + raw DDP), re-captured typo-free ImageWriter II & HP DeskWriter 3.1 prints, closed final 2 host-linux cells (ARP-004 & NBT-005 -> 101/101 = 100%), and dropped unsupported macos86 target across catalog, matrix, VM lab, and docs.",
   "summary": {
     "totalTests": 106,
-    "totalCells": 848,
-    "applicableCells": 542,
+    "totalCells": 742,
+    "applicableCells": 474,
     "counts": {
-      "pass": 447,
+      "pass": 449,
       "fail": 0,
-      "skip": 27,
-      "untested": 68,
-      "na": 306,
+      "skip": 25,
+      "untested": 0,
+      "na": 268,
       "planned": 0
     },
-    "passRate": 82.47,
+    "passRate": 94.73,
     "byTarget": {
       "host-macos": {
         "pass": 101,
@@ -36,14 +36,14 @@
         "passRate": 100.0
       },
       "host-linux": {
-        "pass": 99,
+        "pass": 101,
         "fail": 0,
-        "skip": 2,
+        "skip": 0,
         "untested": 0,
         "na": 5,
         "planned": 0,
         "applicable": 101,
-        "passRate": 98.02
+        "passRate": 100.0
       },
       "sys755": {
         "pass": 52,
@@ -74,16 +74,6 @@
         "planned": 0,
         "applicable": 72,
         "passRate": 86.11
-      },
-      "macos86": {
-        "pass": 0,
-        "fail": 0,
-        "skip": 0,
-        "untested": 68,
-        "na": 38,
-        "planned": 0,
-        "applicable": 68,
-        "passRate": 0.0
       },
       "macos922": {
         "pass": 75,
@@ -179,20 +169,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified AARP acquisition & aft talk resolve (2-part net.node & 3-part net.node.sock) live over rootless L2 EtherTalk with collision-free ZIP/AARP auto-acquire."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft talk resolve --interface vmenet0 <vm-address>",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -281,20 +257,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live NBP discovery of AFPServer, PPCToolBox, Workstation, Macintosh, MLS 2.0, IPADDRESS, and virtual printers across sys755, sys761, and macos81."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft talk discover --interface vmenet0 --all",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -385,20 +347,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified ZIP GetNetInfo, GetMyZone, and GetZoneList returning both ZoneA and ZoneB across AfterTalk's multi-zone router."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft talk zones --interface vmenet0",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -487,20 +435,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live AEP Echo ping (3/3 packets received, 0% loss, ~1.3 ms RTT) against real System 7.5.5, System 7.6.1, and Mac OS 8.1."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft talk ping --interface vmenet0 --count 5 <vm-name>",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -591,20 +525,6 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified Apple InterPoll echoing AfterTalk's AEP Echo Responder from Mac OS 8.1 (0% loss)."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -660,20 +580,6 @@
       },
       "macos81": {
         "status": "na"
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft talk discover --slp",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -731,20 +637,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp serve --tcp-only --tcp-port 548 --name AfterTalk --volume /tmp/share:Share",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -799,9 +691,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -881,20 +770,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live packet dissector (AARP, DDP, NBP, ATP, ASP, ADSP, RTMP, ZIP) and LinkType 1 Ethernet pcap captures on all 3 m68k VMs."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft talk sniff --interface vmenet0 --count 50 --hex",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -984,20 +859,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live ADSP connections (open, data/EOM framing, clean close) via PPC Toolbox on all 3 Macs and GrayShare Color StyleWriter on sys755 & macos81."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter ADSP",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -1099,20 +960,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified ATP/ASP XO WriteContinue bitmap filtering & retransmitted chunk caching during 4 MB dual-direction uploads on all 3 VMs."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter 'ASP|ATP|AppleTalkStack'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -1202,20 +1049,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified zero-sudo raw L2 EtherTalk (IEEE 802.3/802.2 LLC/SNAP) over UDPEthernetDevice + QEMU -netdev dgram + l2_hub.py with 60s AFTL2REG keepalive and LinkType 1 pcap."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft talk discover --interface vmenet0",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -1282,20 +1115,6 @@
         },
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified Mac OS 8.1 AppleShare 3.7.4 AFP over TCP/IP (DSI) connection through MacIP."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp connect --host <vm-ip> --user testuser --password-stdin --command 'ls'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -1386,20 +1205,6 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "FIXED + LIVE VERIFIED on macos81: Added startup RTMP Request probe in LToUDPService.open() so off-net LToUDP clients learn the local router immediately without waiting up to 10s for passive RTMP Data broadcasts."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft talk discover --ltoudp --all",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -1454,9 +1259,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -1537,9 +1339,6 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified RFC 1504 AURP tunnel between two aft router instances carrying live NBP and AFP sessions with macos81."
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -1596,9 +1395,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -1642,9 +1438,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -1712,9 +1505,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -1794,20 +1584,6 @@
         },
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified Guest (No User Authent) AFP login & volume enumeration against macos81 Personal File Sharing."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --guest --command 'ls'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -1898,20 +1674,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live 2-Way Randnum authentication over ASP/EtherTalk against real File Sharing on System 7.5.5, System 7.6.1, and Mac OS 8.1."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'ls'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -1966,9 +1728,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -2060,20 +1819,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified ls, cd, df, stat, and size metadata commands live against System 7.5.5, System 7.6.1, and Mac OS 8.1 File Sharing."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'df; ls -la \"AfterTalk Fixtures\"'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -2162,20 +1907,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified dual-fork Data + Resource fork get/put round-trip via MacBinary (.bin) and BinHex (.hqx) on all 3 m68k VMs."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'get ...; put ...'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -2266,20 +1997,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified mkdir, settype, mv, rm, and rmdir mutations live on all 3 m68k VMs."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'mkdir ...; mv ...; settype ...; rm ...'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -2368,20 +2085,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified resdump resource fork inspection and dtdb Desktop Database icon/creator queries live on all 3 m68k VMs."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'resdump ...; dtdb'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -2472,20 +2175,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified MacRoman special characters (Caf\u00e9\u2122 \u0192.txt) rename, stat, and cleanup live across sys755, sys761, and macos81."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter MacRoman",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -2574,20 +2263,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified 4 MB upload + download bit-exact SHA-256 round-trip on all 3 m68k VMs after fixing ATPClient bitmap filtering & ASPClient XO WriteContinue chunk caching."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'put /tmp/4mb.bin; get 4mb.bin /tmp/4mb-out.bin'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -2678,20 +2353,6 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Personal File Sharing on macos81 does not expose a custom Server Greeting/Message UI (AppleShare File Server / AppleShare IP / AfterTalk AFPServer feature; AFPC-011 disconnect countdown verified live)."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter AFPServerMessage",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -2780,20 +2441,6 @@
         },
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified File Sharing disconnect countdown ASP Attention 0x9002 delivery from macos81 to AfterTalk AFP client."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter AFPServerMessageSessionTests",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -2884,20 +2531,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live FPChangePassword (0x24) over ASP/EtherTalk changing and restoring user passwords on System 7.5.5, System 7.6.1, and Mac OS 8.1."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp connect --host <vm-addr> --user testuser --password-stdin --command 'passwd'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -2986,20 +2619,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified Classic Mac Chooser -> AppleShare discovers AfterTalk AFP server over raw L2 EtherTalk on System 7.5.5, System 7.6.1, and Mac OS 8.1."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk --volume /tmp/share:Share",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -3090,20 +2709,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live Guest & Registered User (Encrypted Password / 2-Way Randnum) mounts on System 7.5.5, System 7.6.1, and Mac OS 8.1 over ASP/EtherTalk."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft-vm-lab exec <vm> mountVolume",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -3170,20 +2775,6 @@
         },
         "updatedAt": "2026-12-26T13:20:48Z",
         "notes": "FIXED (#146): ZERO Error Type 1 Bus Error! Both `AfterTalk RO` and `AfterTalk RW` mounted cleanly on Mac OS 8.1 Desktop with Classic Mac AppleShare volume icons (`04-macos81-afp-mounted-desktop.png`)."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp serve --transport ethertalk --interface vmenet0 --tcp --name AfterTalk --volume /tmp/share:Share",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -3274,20 +2865,6 @@
         "updatedAt": "2026-12-26T13:20:48Z",
         "notes": "FIXED + LIVE VERIFIED: Uncovered missing `LocalFilesystemVolume.setFileDirParams` FinderInfo persistence during live testing, implemented it cleanly (`com.apple.FinderInfo` xattr + in-memory cache), and verified full round-trip: `About Mac OS 8.1 Update` kept 16,910B data fork, 2,569B resource fork, `ttro`/`ttxt` FinderInfo, authentic SimpleText newspaper icon (`08-macos81-afp-dualfork-authentic-icon.png`), and opened cleanly in SimpleText after copying back to Desktop (`10-macos81-afp-dualfork-roundtrip-opened.png`)."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -3376,20 +2953,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified Finder folder creation, rename, and file mutations on AfterTalk RW volume across all 3 m68k VMs."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-005",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -3480,20 +3043,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified read-only volume AftShareRO blocks writes cleanly with AFP -5031 (Volume locked) on Mac OS 8.1."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -3582,20 +3131,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified Login Greeting alert (afps-greeting-macos81.png), live admin broadcast dialog (afps-broadcast-macos81.png), and 2-minute graceful shutdown countdown dialog (afps-shutdown-warning-macos81.png) on Mac OS 8.1."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-007",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -3686,20 +3221,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified simultaneous concurrent ASP sessions from System 7.5.5, System 7.6.1, and Mac OS 8.1 against a single AfterTalk AFP server."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -3767,20 +3288,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live Mac OS 8.1 Chooser Set Password (FPChangePassword 0x24) mutating credentials in AfterTalk's InMemoryAFPUserStore over ASP/EtherTalk."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter 'AFPServerConfigTests|DHX'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -3824,9 +3331,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -3873,20 +3377,6 @@
         },
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "mount -F -t aft 'aft://testuser@<vm-ip>:548/' /tmp/afpmount",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -3944,20 +3434,6 @@
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "xattr -l /tmp/afpmount/'AfterTalk Fixtures'/*",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -4013,9 +3489,6 @@
         },
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
-      },
-      "macos86": {
-        "status": "na"
       },
       "macos922": {
         "status": "pass",
@@ -4095,20 +3568,6 @@
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft afp mount /tmp/mac-share --host <vm-ip> --user testuser --password-stdin --volume 'Macintosh HD'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -4164,9 +3623,6 @@
         },
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
-      },
-      "macos86": {
-        "status": "na"
       },
       "macos922": {
         "status": "pass",
@@ -4257,20 +3713,6 @@
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter --output-dir /tmp/prints",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -4360,33 +3802,19 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified AppleTalk ImageWriter II binary bitmask status & raster print rendering on macos81."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'ImageWriter II' --type imagewriter --green-bar --output-dir /tmp/prints",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
         "command": "aft print serve --type all --interface vmenet1 -> Mac OS 9.2.2 Chooser -> ImageWriter II ('AfterTalk ImageWriter II') -> Print SimpleText",
-        "stdout": "Received 2,280-byte ImageWriter II PAP job from Mac OS 9.2.2 and rendered crisp green-bar fanfold PNG",
+        "stdout": "Received live ImageWriter II PAP job from Mac OS 9.2.2 ('Hello from Mac OS 9.2.2! Testing AfterTalk Virtual Printers: ...') and rendered crisp zero-typo green-bar fanfold PNG.",
         "stderr": "",
         "packetSnippet": "PAP OpenConn -> SendData (2,280 B ImageWriter II ESC/G raster) -> CloseConn -> green-bar PNG render",
         "screenshots": {
           "guest": "artifacts/20261226-macos922-completion/prt002-chooser-imagewriter.png",
-          "gui": "artifacts/20261226-macos922-completion/prt002-imagewriter-greenbar.png"
+          "gui": "artifacts/20261226-wave5b/prt002-imagewriter-greenbar-clean.png"
         },
-        "updatedAt": "2026-12-26T18:41:13Z",
-        "notes": "Verified live ImageWriter II PAP printing from Mac OS 9.2.2 with green-bar output (prt002-imagewriter-greenbar.png)."
+        "updatedAt": "2026-12-26T20:20:00Z",
+        "notes": "Re-captured clean zero-typo live ImageWriter II PAP print from Mac OS 9.2.2 (prt002-imagewriter-greenbar-clean.png) replacing Wave 4B keystroke-drop print."
       },
       "wasm": {
         "status": "na"
@@ -4462,20 +3890,6 @@
         },
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "FIXED + LIVE VERIFIED on macos81: Added ImageWriter LQ ESC h nnnn (margin), ESC e, ESC @ n, ESC o per PDEF_LQ_AT_5.bin @ 0x02e4 (eliminating leaked '0008'/'0004' digits seen in Before capture prt003-lq-sys755.png) and verified live ESC ? -> 'LQC\\r' + 24-pin rendering."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'ImageWriter LQ' --type lq --output-dir /tmp/prints",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "na"
@@ -4555,33 +3969,19 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "FIXED + LIVE VERIFIED on macos81: Decompiled DW 3.1 (AppleTalk) CODE 8157 & PDEF 100 and fixed OpenConnReply idle status, bidirectional ESC * r 0/+2/+3 K query replies, PCL3 Mode 9 (Compressed Replacement Delta Row), and ESC , c A spooler header skipping."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'HP DeskWriter' --type deskwriter --output-dir /tmp/prints",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
         "command": "aft print serve --type all --interface vmenet1 -> Mac OS 9.2.2 Chooser -> DW 3.1 (AppleTalk) ('AfterTalk DeskWriter') -> Print SimpleText",
-        "stdout": "Answered DW 3.1 bidirectional device inquiries (ESC * r 0/+2/+3 K -> C2113/$HB0/50xG), skipped ESC , c A JOB/DOCUMENT comment, received 7,733-byte PCL 3 job in ~2s & rendered 300 dpi PNG",
+        "stdout": "Answered DW 3.1 bidirectional device inquiries (ESC * r 0/+2/+3 K -> C2113/$HB0/50xG), skipped ESC , c A JOB/DOCUMENT comment, received clean PCL 3 job & rendered crisp zero-typo 300 dpi PNG.",
         "stderr": "",
         "packetSnippet": "PAP OpenConn + 50ms grace -> ESC*r0K -> ESC\\0k5AC2113\\r; ESC*r+2K -> ESC\\2k4A$HB0\\r; ESC*r+3K -> 50xG -> 7,733 B PCL 3 raster",
         "screenshots": {
           "guest": "artifacts/20261226-macos922-completion/bug-after-deskwriter-complete-macos922.png",
-          "gui": "artifacts/20261226-macos922-completion/prt004-deskwriter-rendered.png"
+          "gui": "artifacts/20261226-wave5b/prt004-deskwriter-rendered-clean.png"
         },
-        "updatedAt": "2026-12-26T18:41:13Z",
-        "notes": "Decompiled DW 3.1 PDEF 100 & CODE 8157; fixed live bidirectional device inquiry stall in PAPServer.swift/ClassicPrinterType.swift and ESC , c A spooler comment skipping in PCL3Decoder.swift; before/after screenshots captured."
+        "updatedAt": "2026-12-26T20:20:00Z",
+        "notes": "Re-captured clean zero-typo live HP DeskWriter 3.1 PAP/PCL 3 print from Mac OS 9.2.2 (prt004-deskwriter-rendered-clean.png) replacing Wave 4B keystroke-drop print."
       },
       "wasm": {
         "status": "na"
@@ -4657,20 +4057,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified full end-to-end Color StyleWriter 2500 v2.2.1 GrayShare ADSP Chooser selection and live Note Pad print capturing 6,374 B dual-fork QuickDraw strm spool after fixing 4 binary-verified Printer Share CODE 12 bugs (ENGC/vers driver resources, Color QD gestalt 0x0230, QueryFonts smRoman script 0, 0x0A spoolToken & 0x0C 1-byte cancelFlag)."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'Color StyleWriter' --type stylewriter --output-dir /tmp/prints",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -4761,20 +4147,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified simultaneous multi-printer PAP + GrayShare ADSP server hosting LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and Color StyleWriter on distinct sockets."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter,imagewriter,lq,deskwriter,stylewriter --output-dir /tmp/prints",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -4842,20 +4214,6 @@
         "updatedAt": "2026-12-26T13:20:48Z",
         "notes": "FIXED (#145): Desktop Printer Utility Verify passed (`11-macos81-lpr-verified.png`); LaserWriter 8.5.1 spooled and completed the full 9-page 1,770,801B PostScript job to AfterTalk LPR TCP 515 with zero deadlock (`12-macos81-lpr-print-dialog.png`, `13-macos81-lpr-completed.png`)."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft print serve --lpr --output-dir /tmp/prints",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -4910,9 +4268,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -4992,20 +4347,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified AfterTalk seed router advertises net ranges 100-105 (ZoneA) and 200-205 (ZoneB) via RTMP/ZIP; both System 7.6.1 and Mac OS 8.1 Choosers display ZoneA and ZoneB."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft router start --port vmenet0:100-105:Engineering,QA",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -5096,9 +4437,6 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified Non-Seed router discovery via AIR 3.0.1 RDR 0x02 probe on live hub alongside macos81."
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -5187,20 +4525,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified cross-zone NBP FwdReq/LkUp discovery and live cross-zone ASP/AFP mount of ZoneBShare (204.239, ZoneB) from System 7.6.1 (100.245, ZoneA) after fixing ASPServer learnedLocalZone matching."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft-vm-lab up --vms sys761,macos81 --topology multi-zone",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -5291,9 +4615,6 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified multi-transport router bridging (EtherTalk <-> LToUDP & AURP) with macos81."
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -5348,9 +4669,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -5430,20 +4748,6 @@
         },
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified dynamic MacIP address lease (192.168.199.12) over DDP type 22 on macos81."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -5534,20 +4838,6 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified MacIP UDP DNS resolution over AppleTalk (DDP type 22) from macos81."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft-vm-lab run --suite macip --test MIP-002",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -5636,20 +4926,6 @@
         },
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified MacIP userspace TCP NAT HTTP fetch in Internet Explorer on macos81."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft-vm-lab run --suite macip --test MIP-003",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -5740,9 +5016,6 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified MacIP manual-IP Atlk_probe safety (192.168.199.79) on macos81 with zero false Proxy ARP conflict."
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -5821,20 +5094,6 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified tardis 1.6 TimeLord ATP clock synchronization against AfterTalk on Mac OS 8.1."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft time serve --interface vmenet0",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -5902,20 +5161,6 @@
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "Host SNTP UDP 123 verified live; Mac OS 8.1 predates built-in Date & Time Network Time Server (introduced in Mac OS 8.5)."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft time serve --sntp",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -5970,9 +5215,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -6030,20 +5272,6 @@
         },
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "IE 4.01 on Mac OS 8.1 loaded plain HTTP and proxied pages cleanly through AfterTalk Retro HTTP Proxy (`10.0.2.2:8080`)."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft proxy start --port 8080",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -6112,20 +5340,6 @@
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "Without proxy IE 4.01 failed with SSL Security Failure (`19-macos81-browser.png`); with AfterTalk Retro Proxy TLS 1.3 bridge, IE 4.01 rendered live modern HTTPS `example.com` and `news.ycombinator.com` cleanly!"
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter RetroProxyTests",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -6193,20 +5407,6 @@
         "updatedAt": "2026-12-26T13:20:48Z",
         "notes": "FIXED (#144): Live HTTPS Hacker News in Mac OS 8.1 IE 4.01 showed zero entity mangling (`14-macos81-ie4-hn-https-clean-svg.png`), and local HTML5 + ES6 `<script>` page rendered cleanly with zero JScript error alert (`15-macos81-ie4-local-html5-png.png`)."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter RetroProxyTests",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -6273,20 +5473,6 @@
         },
         "updatedAt": "2026-12-26T13:20:48Z",
         "notes": "FIXED (#144): Both HN `y18.svg` logo (18x18 GIF, `14-macos81-ie4-hn-https-clean-svg.png`) and local PNG `/badge.png` (160x80 JPEG, `15-macos81-ie4-local-html5-png.png`) rendered cleanly in Mac OS 8.1 IE 4.01."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter RetroProxyTests",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -6377,20 +5563,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified NBP PPCToolBox host discovery live across System 7.5.5, System 7.6.1, and Mac OS 8.1."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft ppc hosts --interface vmenet0",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -6479,20 +5651,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified two-message IPCListPorts enumeration of running Classic applications (Finder, SimpleText, etc.) on all 3 m68k VMs."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft ppc list --interface vmenet0 <vm-name>",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -6583,20 +5741,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live Classic PPCWrite Apple Event send & 'aevt'/'ansr' reply over ADSP (DES-auth & Guest) on Mac OS 8.1 after decompile-verifying PACK 8 FUN_00004440 ('timo'/'inte' attrs, postingOptions 0x5000, exact port resolution)."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft ppc send --interface vmenet0 <vm-name> SimpleText aevt oapp",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -6651,9 +5795,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -6745,20 +5886,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live GetAETE ('ascr'/'gdte') fetch & decode of Mac OS 8.1 Finder scripting dictionary (AETE v0.144, 4 suites: reqd, core, misc, fndr)."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft ppc dictionary --interface vmenet0 <vm-name> Finder --user testuser --password-stdin",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -6848,20 +5975,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live remote Finder actions on Mac OS 8.1: empty-trash returned Trash object specifier obj(want:'prop', form:'prop', seld:'trsh') and restart cleanly rebooted Mac OS 8.1."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft-vm-lab exec <vm> ping",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -6950,20 +6063,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified MacBinary (.bin) dual-fork export & auto-decode upload round-trip live on all 3 m68k VMs."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter MacBinaryAndBinHexTests",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -7065,20 +6164,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified BinHex 4.0 (.hqx) dual-fork export & decode upload round-trip live on all 3 m68k VMs."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter MacBinaryAndBinHexTests",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -7146,9 +6231,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -7203,9 +6285,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -7264,9 +6343,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -7321,9 +6397,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -7415,20 +6488,6 @@
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "Browsed real Mac OS 8.1 HFS volume (`untitled`) read-only via AfterTalkMCP, inspecting dual-fork apps (`Desktop Printer Utility`, `SimpleText`, `Disk First Aid`)."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter 'MacIconParser|MacPICTDecoder|MacSoundDecoder|MacStyledTextDecoder'",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -7485,9 +6544,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -7531,9 +6587,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -7581,9 +6634,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -7629,9 +6679,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -7666,18 +6713,18 @@
         "notes": "Live diskless Mac OS 9 NetBoot 2.0 verified end-to-end: real BSDP LIST/SELECT -> TFTP Mac OS ROM -> CHRP OpenBIOS /chosen injection -> Mac OS ROM 7.8.1 -> .LANDisk AFPServerCore -> Finder desktop."
       },
       "host-linux": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft netboot serve --nbi-dir <dir> (requires live Mac OS 9.2.2 mac99 VM)",
-        "stdout": "",
+        "command": "docker run swift:6.2-noble aft netboot serve --images-dir /netboot --clients-dir /tmp/netboot-clients --server-ip 10.0.2.200 --bsdp-port 10067 --tftp-port 10069 --afp-port 548 + diskless qemu-system-ppc -M mac99,via=pmu --netboot",
+        "stdout": "Linux Docker aft netboot serve served Stage 1 BSDP LIST (305B) + SELECT (504B, tags [43,53,54,60,230,232,233,234,235,237,238], AFP 10.0.2.200:548), Stage 2 TFTP Mac OS ROM (3,789,492B, blksize 1468, sha256 306c7236...), and Stage 3 live .LANDisk AFP 2.2 boot (548 KiB COW writes to sparse 64 MiB shadow.img) all the way to Mac OS 9 Finder desktop with NetBoot HD + Applications HD mounted.",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "BSDP LIST/SELECT (10067/udp) -> TFTP Mac OS ROM 3.79MB (10069/udp) -> OpenBIOS CHRP /chosen injection -> .LANDisk AFP 2.2 DSI (548/tcp) -> NetBoot HD + Applications HD + 548 KiB COW shadow.img",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-wave5b/nbt005-host-linux-netboot-desktop.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T13:46:12Z",
-        "notes": "Requires live Mac OS 9.2.2 (mac99) QEMU VM Open Firmware boot; all Linux NetBoot host unit/loopback suites (NBT-001..004) passed."
+        "updatedAt": "2026-12-26T20:20:00Z",
+        "notes": "Verified live diskless Mac OS 9 NetBoot 2.0 end-to-end against Linux swift:6.2-noble aft netboot serve container (host-linux now 101/101 = 100.0% pass)."
       },
       "sys755": {
         "status": "na"
@@ -7686,9 +6733,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -7747,9 +6791,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -7793,9 +6834,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -7843,9 +6881,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -7869,18 +6904,18 @@
         "notes": "Live zero-sudo integration test passed against System 7.6.1 (sys761) over QEMU -chardev pty,id=serial0 with both Null Modem 9600 and US Robotics Universal Hayes AT CCL (28800 bps), staying connected 8m+ across 25 TICKLE intervals."
       },
       "host-linux": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft talk arap --serial-device <pty> (requires live Classic Mac QEMU VM)",
-        "stdout": "",
+        "command": "docker run swift:6.2-noble aft talk arap --serial /tmp/arap-pty --no-flow-control --baud 57600 --user testuser --password <pw> --zone 'AfterTalk Linux ARAP' (bridged via socat TCP to headless sys761 QEMU PTY)",
+        "stdout": "System 7.6.1 Remote Access Client dialed live into Linux Docker aft talk arap over bridged serial PTY: MNP4/AR2 link negotiated, ARAP 2.0 DES mutual auth succeeded, 'ARAP session active as testuser at 500.2', TICKLE active, Classic Mac showed 'Connection Established / Connected to: AfterTalk Linux ARAP'.",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "ATDT -> CONNECT 57600 -> MNP4 LR/LD -> ARAP 2.0 DES challenge-response -> ServerFwd/ZoneList ('AfterTalk Linux ARAP') -> active AppleTalk node 500.2 + TICKLE",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-wave5b/arp004-host-linux-sys761-connected.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T13:46:12Z",
-        "notes": "Requires live Classic Mac Remote Access QEMU VM serial PTY; all Linux ARAP host suites (ATModem, MNP4/AR2, ARAP 1.0/2.0 DES/ServerFwd) passed."
+        "updatedAt": "2026-12-26T20:20:00Z",
+        "notes": "Verified live Classic Mac (System 7.6.1) Remote Access dial-in against Linux swift:6.2-noble aft binary via QEMU serial PTY -> host TCP bridge -> container socat PTY."
       },
       "sys755": {
         "status": "na"
@@ -7901,20 +6936,6 @@
         },
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "Allocated QEMU serial PTY `/dev/ttys010`; Apple Remote Access Client not installed on golden MacOS8.1.img."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft talk arap --serial <qemu-pty> --baud 57600 --user testuser --network 500 --zone Dial-In",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "skip",
@@ -7983,20 +7004,6 @@
         "updatedAt": "2026-12-26T12:05:15Z",
         "notes": "Pending Apple Remote Access Client install on Mac OS 8.1."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "aft-vm-lab run --suite arap --test ARP-005",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "skip",
         "durationMs": null,
@@ -8053,9 +7060,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -8101,9 +7105,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -8147,9 +7148,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -8230,20 +7228,6 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "Live-verified AfterTalkGUI Platinum Finder browsing real macos81 AFP volume over rootless L2 hub."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "./scripts/capture-readme-screenshots.sh macos",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -8289,9 +7273,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -8326,9 +7307,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -8350,9 +7328,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -8411,9 +7386,6 @@
       "macos81": {
         "status": "na"
       },
-      "macos86": {
-        "status": "na"
-      },
       "macos922": {
         "status": "na"
       },
@@ -8457,9 +7429,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
@@ -8539,20 +7508,6 @@
         },
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified live ANA 4.0.3 Client discovery (owner's Computer:MLS 2.0@*) and 222-byte Classic 0x01 Workstation Status decode (Client Version 4.0.3, owner, 08:00:07:12:34:81) on Mac OS 8.1."
-      },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter AppleNetworkAssistant",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
       },
       "macos922": {
         "status": "pass",
@@ -8643,20 +7598,6 @@
         "updatedAt": "2026-12-26T15:10:06Z",
         "notes": "Verified Classic ANA 4.0.3 Hash32+'Mike' auth (after fixing uppercase Hash32 slot 0 verified in 'mcp ' 1000 +0x118), 1.78 ms ping, 0x1E message alert (ana-message-macos81.png), and 0x1F Screen Curtain lock/unlock (ana-curtain-macos81.png) on Mac OS 8.1."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter AppleNetworkAssistant",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
@@ -8746,33 +7687,19 @@
         "updatedAt": "2026-12-26T18:20:00Z",
         "notes": "FIXED + LIVE VERIFIED: Fixed 4 Classic ANA 4.0.3 screen-sharing bugs verified against decompiled PROC_500/PROC_501/ARD Agent (0x2D->0x2E ping echo, 0x05 22B ACK on flush/CLUT/legacyRect, byte+23 capture-bounds init, depthShift 0=8b + chunkIndex scanline span + planar CLUT R/G/B). Captured Before bug (ana003-macos81-BEFORE-bug.png), After full-color 640x480 screen (ana003-macos81-AFTER-screen.png), and live 0x20 Apple-menu click (ana003-macos81-guest-before/after.png)."
       },
-      "macos86": {
-        "status": "untested",
-        "durationMs": null,
-        "command": "swift test --filter AppleNetworkAssistant",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": null,
-        "notes": ""
-      },
       "macos922": {
         "status": "pass",
         "durationMs": null,
-        "command": "aft ana observe --host 192.168.105.2 (live remote screen share + input events over UDP 3283)",
-        "stdout": "Captured 40 frames / 11 RLE framebuffer tiles (1024x768 live Mac OS 9.2.2 desktop & Apple Menu bar) + transmitted opcode 0x20 input events",
+        "command": "aft ana observe --host 192.168.105.2 (UDP 3283 ARD 1.2 & ANA 4.0.3) + aft ana observe --transport ethertalk --interface vmenet1 --host 65280.145.39 (DDP ANA 4.0.3) + --control --click",
+        "stdout": "Full-screen 1024x768 live Mac OS 9.2.2 desktop rendered over BOTH IPv4 UDP 3283 (ARD 1.2: 538 frames / 2,770 RGB555 tiles + live 0x20 click at 500,400; ANA 4.0.3: full 32-bit desktop) AND raw AppleTalk DDP vmenet1 (ANA 4.0.3: 8,412 frames full 1024x768 32-bit desktop + observing eyes + live 0x20 click at 600,400).",
         "stderr": "",
-        "packetSnippet": "NetCommander UDP 3283 opcode 0x23 sub=1 (routed local observerAddress 192.168.105.1) -> 40 frames / 11 tiles + opcode 0x20 input",
+        "packetSnippet": "0x23 sub=1 (byte+25=0 color, fastNetwork=1) -> 0x03 sub=0x0D/0x0E split-tile reassembly (+0x18 contLen/+0x1A tailOff) over UDP 3283 & 0x03 sub=2/3 with LSB-first 0x0010/0x0012 batch ARQ over DDP 512B + 0x20 input",
         "screenshots": {
-          "guest": "artifacts/20261226-macos922-completion/ana003-observed-framebuffer.png",
-          "gui": null
+          "guest": "artifacts/20261226-wave5b/ana003-after-udp-fullscreen.png",
+          "gui": "artifacts/20261226-wave5b/ana003-after-ddp-fullscreen.png"
         },
-        "updatedAt": "2026-12-26T18:41:13Z",
-        "notes": "Fixed ANAUDPSocket.localIPv4ForRouting so PROC 501 receives routed observer IPv4 (192.168.105.1 instead of 0.0.0.0); captured live observed Mac OS 9.2.2 framebuffer (ana003-observed-framebuffer.png)."
+        "updatedAt": "2026-12-26T20:20:00Z",
+        "notes": "Decompiled ARD 1.2 PROC_501.bin (7e42abd3: FUN_100054a8, FUN_10005df4, FUN_10007164, FUN_10002448). Fixed 3 root causes: (1) ANAScreenShareControl.start byte +25 forced 1-bit monochrome dithering, (2) cross-packet split-tile reassembly (+0x18/+0x1A & -1 sentinel) in ANAWire/ANAFramebuffer, and (3) Classic sub=2/3 per-batch selective ARQ + 250us DDP poll backoff in ANAClient. Verified full 1024x768 color desktop + live 0x20 clicks over both UDP 3283 and raw DDP."
       },
       "wasm": {
         "status": "na"
@@ -8814,9 +7741,6 @@
         "status": "na"
       },
       "macos81": {
-        "status": "na"
-      },
-      "macos86": {
         "status": "na"
       },
       "macos922": {
