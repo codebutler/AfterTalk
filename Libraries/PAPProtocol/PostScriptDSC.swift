@@ -374,6 +374,11 @@ public struct PostScriptQueryResponder: Sendable {
             if queryName == "rUaSpooler" {
                 return "\(profile.isSpooler ? "true" : "false")\r"
             }
+            if queryName == "RBIUAMListQuery" {
+                // Mac OS 9.2.2 LaserWriter 8.7 PSSP UAM probe (`%%?BeginQuery: RBIUAMListQuery`):
+                // `"*\r"` indicates no print authentication UAM is required.
+                return "*\r"
+            }
             if queryName == "ADOIsBinaryOK?" {
                 // `PrintingLib` `STR# 1014` query #11 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
                 return "\(profile.supportsBinaryPostScript ? "True" : "False")\r"

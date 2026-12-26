@@ -782,6 +782,62 @@ struct PAPProtocolTests {
         await server.stop()
     }
 
+    @Test("Mac OS 9.2.2 regression: multiple sequential EOF-delimited DSC queries on one PAP connection")
+    func testLoopbackMultiQueryDSCAutoSetupSingleConnection() async throws {
+        let hub = VirtualHub()
+        defer { hub.closeAll() }
+
+        let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x02, 0x11])
+        let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x02, 0x12])
+        defer {
+            serverNode.close()
+            clientNode.close()
+        }
+
+        let collector = JobCollector()
+        let server = PAPServer(
+            node: serverNode,
+            configuration: PAPServerConfiguration(printerName: "LW87 MultiQuery", timing: Self.fastTiming),
+            onJobReceived: { job in collector.append(job) }
+        )
+        let sls = try await server.start()
+
+        // Mac OS 9.2.2 LaserWriter 8.7 Auto Setup sends multiple sequential EOF-delimited DSC
+        // queries over a single PAP connection (starting with RBIUAMListQuery) and expects the
+        // server to keep pulling via SendData rather than closing the connection after Query #1.
+        let client = PAPClient(node: clientNode, timing: Self.fastTiming)
+        _ = try await client.openConnection(to: sls)
+
+        func readUntilEOF() async throws -> Data {
+            var buf = Data()
+            while true {
+                let res = try await client.read()
+                buf.append(res.data)
+                if res.eof { break }
+            }
+            return buf
+        }
+
+        let query1 = Data("%!PS-Adobe-3.0 Query\r%%?BeginQuery: RBIUAMListQuery\r(*)= flush\r%%?EndQuery: *\r%%EOF\r".utf8)
+        try await client.write(query1, eof: true)
+        let reply1 = try await readUntilEOF()
+        #expect(String(decoding: reply1, as: UTF8.self) == "*\r")
+
+        let query2 = Data("%!PS-Adobe-3.0 Query\r%%?BeginQuery: rUaSpooler\rfalse = flush\r%%?EndQuery: true\r%%EOF\r".utf8)
+        try await client.write(query2, eof: true)
+        let reply2 = try await readUntilEOF()
+        #expect(String(decoding: reply2, as: UTF8.self) == "false\r")
+
+        let query3 = Data("%!PS-Adobe-3.0 Query\r%%?BeginFeatureQuery: *ColorDevice\r%%?EndFeatureQuery: false\r%%EOF\r".utf8)
+        try await client.write(query3, eof: true)
+        let reply3 = try await readUntilEOF()
+        #expect(String(decoding: reply3, as: UTF8.self) == "true\r")
+
+        await client.close()
+        #expect(collector.all.isEmpty)
+        await server.stop()
+    }
+
     @Test("Loopback: Multi-quantum (16 KB) PostScript print job byte-for-byte integrity and DSC metadata")
     func testLoopbackMultiQuantumPrintJob() async throws {
         let hub = VirtualHub()
