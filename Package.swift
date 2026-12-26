@@ -56,6 +56,17 @@ var packageTargets: [Target] = [
         path: "Libraries/AppleTalkCore"
     ),
 
+    // Apple Network Assistant (ANA) admin client, wire codecs, framebuffer compositor & mock agent
+    .target(
+        name: "AppleNetworkAssistant",
+        dependencies: [
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Libraries/AppleNetworkAssistant"
+    ),
+
     // Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, AURP)
     .target(
         name: "AppleTalkRouter",
@@ -158,6 +169,7 @@ var packageTargets: [Target] = [
         name: "NetBootServer",
         dependencies: [
             "AFPServer",
+            "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -293,6 +305,7 @@ var packageTargets: [Target] = [
             "AppleTalkCore",
             "AppleTalkRouter",
             "AppleTalkP2P",
+            "AppleNetworkAssistant",
             "MacIPGateway",
             "PAPProtocol",
             "PPCToolbox",
@@ -409,7 +422,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "NetBootServerTests",
         dependencies: [
-            "NetBootServer", "AFPServer",
+            "NetBootServer", "AFPServer", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ],
@@ -431,6 +444,16 @@ var packageTargets: [Target] = [
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
         ],
         path: "Tests/AppleTalkP2PTests"
+    ),
+    .testTarget(
+        name: "AppleNetworkAssistantTests",
+        dependencies: [
+            "AppleNetworkAssistant",
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Tests/AppleNetworkAssistantTests"
     ),
     .testTarget(
         name: "RetroProxyTests",
@@ -474,6 +497,7 @@ if enableGUI {
                 "AppleTalkCore",
                 "AppleTalkRouter",
                 "AppleTalkP2P",
+                "AppleNetworkAssistant",
                 "ClassicMacArchives",
                 "MacIPGateway",
                 "PAPProtocol",
@@ -560,6 +584,11 @@ let package = Package(
         .library(
             name: "AppleTalkCore",
             targets: ["AppleTalkCore"]
+        ),
+        // Apple Network Assistant (ANA) Admin Client & Screen Sharing
+        .library(
+            name: "AppleNetworkAssistant",
+            targets: ["AppleNetworkAssistant"]
         ),
         // AppleTalk Internet Router
         .library(

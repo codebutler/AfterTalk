@@ -9,7 +9,11 @@
 //   (pp. 9-1 to 9-28; Figure 9-7 "ATP packet format" p. 9-14; Control Information bits p. 9-15;
 //   ALO vs. XO semantics pp. 9-5 to 9-8; max 578-byte ATP data p. 9-9)
 // - Inside AppleTalk, Second Edition (1990), Appendix C: ATP parameters (p. C-10; DDP type 3)
-// - University of Melbourne CAP Timelord / Tardis & Netatalk `etc/timelord/timelord.c` wire format:
+// - University of Melbourne `Timelord 1.4` (`DRVR 45 .UMELTmld`: `process @ 0x045e..0x052c`,
+//   local `Time` `0x020C` @ `0x04b0`, `TL_OK = 0x0C` @ `0x04ce..0x04de`; `host 128`: `"Boot"`,
+//   `"Chsr"`, `"Prdc"`), `tardis 1.6` (`NETW 128 .UMELTrds`: `TReq|XO` @ `0x0192..0x01f4`,
+//   context `0/1/2` @ `0x0268`, `_SetDateTime` `0xA03A` raw without PRAM GMT offset @ `0x02aa`),
+//   and Netatalk `etc/timelord/timelord.c` wire format (`Documentation/ReverseEngineering/02-timelord-interpoll-macip.md` §2):
 //   Inside DDP type 3 (ATP):
 //   ```
 //   Offset  Size  Field
@@ -22,9 +26,9 @@
 //   8       var   ATP Data payload (0..578 bytes):
 //                   - Request (TL_GETTIME = 0):
 //                       Optional Tardis client info (>= 5 bytes):
-//                         data[0]:    context byte (0 = at boot, non-zero = in Chooser)
-//                         data[1..4]: client's current Mac epoch timestamp (UInt32 BE)
-//                         data[5..]:  optional NUL-terminated MacRoman client machine name
+//                         data[0]:    context byte (0x00 = Boot/"Boot", 0x01 = Chooser/"Chsr", 0x02 = Periodic/"Prdc")
+//                         data[1..4]: client's current Mac epoch timestamp (UInt32 BE, low-mem `Time` 0x020C)
+//                         data[5..]:  optional NUL-terminated MacRoman client machine name (`STR -16096`)
 //                   - OK Response (TL_OK = 12):
 //                       data[0..3]: server's Mac epoch timestamp since 1904-01-01 (UInt32 BE)
 //                   - Error Response (TL_BAD = 10):
@@ -70,17 +74,22 @@ public enum TimeLordConstants {
 
 // MARK: - Time Zone Mode
 
-/// Controls whether TimeLord timestamps represent GMT/UTC or the host's local wall-clock time.
+/// Controls whether TimeLord timestamps represent local wall-clock time or GMT/UTC.
 ///
-/// Classic Mac OS stores its hardware PRAM clock in local wall-clock time:
-/// - `.gmt`: Seconds since `1904-01-01 00:00:00 GMT` (Netatalk `timelord` default; best for
-///   System 7.1–8.1 Macs with a timezone configured in Map / Date & Time, which apply PRAM GMT offset).
-/// - `.local`: Seconds since `1904-01-01 00:00:00` local time (Netatalk `timelord -l`; best for
-///   System 6 and Macs without a PRAM GMT offset).
+/// Verified against authentic Classic Mac binaries (`Documentation/ReverseEngineering/02-timelord-interpoll-macip.md` §2.3):
+/// neither `Timelord 1.4`, `Timelord 1990`, `tardis 1.6`, `tardis 1990`, nor Netatalk `timelord.c`
+/// carries a GMT offset or DST flag on the wire.
+/// - `.local` (**authentic default**): Seconds since `1904-01-01 00:00:00` local wall-clock time.
+///   Matches `Timelord 1.4` (`DRVR 45 @ 0x04b0`: `move.l (0x020C).w, -4(a6)` reading low-memory
+///   local `Time`), `tardis 1.6` (`NETW 128 @ 0x02a6..0x02aa`: passes raw 4-byte reply directly to
+///   `_SetDateTime` `0xA03A` without calling `_ReadLocation` `0xA0E4`), and Netatalk `timelord -l`.
+/// - `.gmt` (opt-in): Seconds since `1904-01-01 00:00:00 GMT` (matches historical Netatalk 1.5
+///   `timelord.c` line 226 behavior for non-`tardis` clients that expect UTC).
 public enum TimeLordTimeZoneMode: String, Sendable, Codable, Equatable, CaseIterable {
-    /// Serve UTC / GMT seconds since 1904-01-01 (Netatalk `timelord` default).
+    /// Serve UTC / GMT seconds since 1904-01-01 (opt-in; matches historical Netatalk 1.5 default).
     case gmt
-    /// Serve local wall-clock seconds since 1904-01-01 (Netatalk `timelord -l`).
+    /// Serve local wall-clock seconds since 1904-01-01 (authentic default matching `Timelord 1.4`
+    /// `DRVR 45 @ 0x04b0`, `tardis 1.6` `NETW 128 @ 0x02aa`, and Netatalk `timelord -l`).
     case local
 
     /// Human-readable label for CLI output and GUI settings controls.
@@ -365,23 +374,61 @@ public struct TimeLordATPHeader: Sendable, Equatable {
 
 // MARK: - TimeLord Request & Response
 
-/// Invocation context reported by CAP Tardis Classic Mac clients in `data[0]` of `TL_GETTIME`.
+/// Invocation context reported by University of Melbourne `tardis` Classic Mac clients in
+/// `data[0]` of `TL_GETTIME` ATP requests.
+///
+/// Verified against `tardis 1.6` (`NETW 128 @ 0x0268`, `DRVR 45`) and `Timelord 1.4` (`host 128`
+/// status table strings `"Boot"`, `"Chsr"`, `"Prdc"` — `Documentation/ReverseEngineering/02-timelord-interpoll-macip.md` §2.2).
 public enum TimeLordRequestContext: String, Sendable, Equatable {
-    /// Client requested time automatically during Mac OS startup (`data[0] == 0x00`).
+    /// Client requested time automatically during Mac OS startup (`data[0] == 0x00`, `Timelord 1.4` `"Boot"`).
     case atBoot = "at boot"
-    /// User triggered time sync manually in the Chooser / Tardis CDEV (`data[0] != 0x00`).
+    /// User triggered time sync manually in the Chooser / Tardis RDEV (`data[0] == 0x01`, `Timelord 1.4` `"Chsr"`).
     case inChooser = "in chooser"
+    /// Background periodic sync triggered by `tardis 1.6` `DRVR 45` (`data[0] == 0x02`, `Timelord 1.4` `"Prdc"`).
+    case periodic = "periodic"
+
+    /// Decode the 1-byte `context` / `when` field (`data[0]`) from a `tardis 1.6` `TL_GETTIME` payload
+    /// (`0x00` = `.atBoot`, `0x01` = `.inChooser`, `0x02` = `.periodic`; unknown non-zero values fall
+    /// back to `.inChooser` for Netatalk `timelord.c` compatibility).
+    public init(wireByte: UInt8) {
+        switch wireByte {
+        case 0x00: self = .atBoot
+        case 0x01: self = .inChooser
+        case 0x02: self = .periodic
+        default:   self = .inChooser
+        }
+    }
+
+    /// Raw 1-byte wire value written at `data[0]` of a `tardis 1.6` `TL_GETTIME` request
+    /// (`NETW 128 @ 0x0268`: `0x00` = boot, `0x01` = Chooser, `0x02` = periodic).
+    public var wireByte: UInt8 {
+        switch self {
+        case .atBoot:    return 0x00
+        case .inChooser: return 0x01
+        case .periodic:  return 0x02
+        }
+    }
+
+    /// Four-character status tag matching `Timelord 1.4` `host 128` (`"Boot"`, `"Chsr"`, `"Prdc"`).
+    public var timelordTag: String {
+        switch self {
+        case .atBoot:    return "Boot"
+        case .inChooser: return "Chsr"
+        case .periodic:  return "Prdc"
+        }
+    }
 }
 
-/// Decoded TimeLord ATP request parsed from an incoming `TReq` (Netatalk `timelord.c` / CAP Tardis).
+/// Decoded TimeLord ATP request parsed from an incoming `TReq` (`Timelord 1.4` `DRVR 45 @ 0x045e`,
+/// `tardis 1.6` `NETW 128 @ 0x0192..0x0268`, and Netatalk `timelord.c`).
 public struct TimeLordRequest: Sendable, Equatable {
     /// Big-endian `UInt32` command from ATP user bytes `0..3` (`TimeLordConstants.commandGetTime = 0`).
     public let command: UInt32
-    /// Optional Tardis client invocation context (`at boot` vs `in chooser`), present when `data.count >= 5`.
+    /// Optional Tardis client invocation context (`at boot`, `in chooser`, or `periodic`), present when `data.count >= 5`.
     public let context: TimeLordRequestContext?
-    /// Optional client local Mac epoch timestamp (seconds since 1904-01-01) reported by Tardis.
+    /// Optional client local Mac epoch timestamp (seconds since 1904-01-01, low-mem `Time` `0x020C`) reported by Tardis.
     public let clientMacTime: UInt32?
-    /// Optional MacRoman client machine name reported by Tardis (`data[5..]`, NUL-terminated).
+    /// Optional MacRoman client machine name reported by Tardis (`data[5..]`, NUL-terminated `STR -16096`).
     public let clientName: String?
 
     /// Create a decoded TimeLord request record.
@@ -399,12 +446,14 @@ public struct TimeLordRequest: Sendable, Equatable {
 
     /// Parse a TimeLord request from an ATP `TReq` header + payload.
     ///
-    /// Matches Netatalk `timelord.c` and CAP Tardis wire layout:
+    /// Matches `Timelord 1.4` (`DRVR 45` `process @ 0x045e..0x052c`), `tardis 1.6` (`NETW 128
+    /// @ 0x0208..0x0268`), and Netatalk `timelord.c`:
     /// - ATP `userBytes[0..3]` is the big-endian `UInt32` command (`TL_GETTIME = 0`).
     /// - Optional Tardis client metadata follows in `atp.data` when `data.count >= 5`:
-    ///   - `data[0]`: context byte (`0x00` = at boot, non-zero = in Chooser)
-    ///   - `data[1..4]`: client's current Classic Mac epoch timestamp (`UInt32` BE)
-    ///   - `data[5..]`: optional NUL-terminated MacRoman client machine name (when `data.count > 5`)
+    ///   - `data[0]`: context byte (`0x00` = Boot / `"Boot"`, `0x01` = Chooser / `"Chsr"`,
+    ///     `0x02` = Periodic / `"Prdc"`)
+    ///   - `data[1..4]`: client's current Classic Mac epoch timestamp (`UInt32` BE from low-mem `Time` `0x020C`)
+    ///   - `data[5..]`: optional NUL-terminated MacRoman client machine name (`STR -16096`, when `data.count > 5`)
     public static func parse(atpHeader: TimeLordATPHeader) -> TimeLordRequest {
         let command = atpHeader.userBytesUInt32
         let data = atpHeader.data
@@ -413,15 +462,16 @@ public struct TimeLordRequest: Sendable, Equatable {
             return TimeLordRequest(command: command)
         }
         let base = data.startIndex
-        // data[0]: 0 = boot-time sync, non-zero = manual Chooser sync (Netatalk timelord.c).
-        let context: TimeLordRequestContext = (data[base] == 0) ? .atBoot : .inChooser
-        // data[1..4]: 32-bit big-endian client Mac epoch timestamp before adjustment.
+        // data[0]: 0x00 = Boot ("Boot"), 0x01 = Chooser ("Chsr"), 0x02 = Periodic ("Prdc")
+        // (`tardis 1.6` `NETW 128 @ 0x0268`, `Timelord 1.4` `host 128`).
+        let context = TimeLordRequestContext(wireByte: data[base])
+        // data[1..4]: 32-bit big-endian client Mac epoch timestamp before adjustment (`tardis 1.6` `0x024c..0x025c`).
         let clientTime = (UInt32(data[base + 1]) << 24)
             | (UInt32(data[base + 2]) << 16)
             | (UInt32(data[base + 3]) << 8)
             | UInt32(data[base + 4])
 
-        // data[5..]: optional NUL-terminated MacRoman client computer name.
+        // data[5..]: optional NUL-terminated MacRoman client computer name (`STR -16096`, `0x0208..0x0246`).
         var name: String? = nil
         if data.count > 5 {
             let nameSlice = data[(base + 5)...]
@@ -449,19 +499,22 @@ public struct TimeLordRequest: Sendable, Equatable {
 
     /// Build a complete ATP `TReq` payload for `TL_GETTIME` (for CLI queries and automated tests).
     ///
-    /// When `clientMacTime` is provided, appends the CAP Tardis metadata block (`context`,
-    /// 4-byte BE `clientMacTime`, optional MacRoman `clientName`, and terminating `0x00`).
+    /// When `clientMacTime` is provided, appends the `tardis 1.6` (`NETW 128 @ 0x0208..0x0268`)
+    /// metadata block (`context`, 4-byte BE `clientMacTime`, optional MacRoman `clientName`, and
+    /// terminating `0x00`). If `context` is `nil`, falls back to `atBoot ? .atBoot : .inChooser`.
     public static func buildGetTimeATPRequest(
         transactionID: UInt16,
         xo: Bool = false,
         atBoot: Bool = false,
+        context: TimeLordRequestContext? = nil,
         clientMacTime: UInt32? = nil,
         clientName: String? = nil
     ) -> Data {
         var payload = Data()
         if let clientMacTime {
-            // Tardis client metadata: [context:1][clientMacTime:4 BE][clientName:var][NUL:1].
-            payload.append(atBoot ? 0x00 : 0x01)
+            // Tardis 1.6 (`NETW 128 @ 0x0208..0x0268`): [context:1][clientMacTime:4 BE][clientName:var][NUL:1].
+            let effectiveContext = context ?? (atBoot ? .atBoot : .inChooser)
+            payload.append(effectiveContext.wireByte)
             payload.append(UInt8((clientMacTime >> 24) & 0xFF))
             payload.append(UInt8((clientMacTime >> 16) & 0xFF))
             payload.append(UInt8((clientMacTime >> 8) & 0xFF))

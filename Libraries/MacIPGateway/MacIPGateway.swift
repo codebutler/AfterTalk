@@ -2,13 +2,17 @@
 // MacIPGateway
 //
 // Full MacIP / KIP Gateway actor implementing:
-// - NBP advertisement (`<name>:IPGATEWAY@*`, `<gatewayIP>:IPGATEWAY@*`,
-//   `<subnet>:IPGATEWAY@*`, `<gatewayIP>:IPADDRESS@*`) and NBP Proxy ARP
-// - KIP / MacIPGP ATP control plane (IPASSIGN, IPNAME, IPRELEASE, IPSTATIC,
-//   IPSERVER, IPBROADCAST) with ALO + XO transaction handling
-// - DDP protocol type 22 (0x16) IPv4 data plane with checksum verification,
-//   fragmentation/reassembly, TCP MSS clamping (<= 536), NBP ARP fallback,
-//   Mac-to-Mac subnet forwarding, and zero-root userspace NAT.
+// - Authentic NBP advertisement (`<gatewayIP>:IPGATEWAY@*` for wildcard lookups per
+//   MacTCP 2.0.6 `iplp 128` `findKIP @ 0x09c8` -> `FUN_00000bc4` and Apple IP Gateway 1.0
+//   `DRVR 69` `FUN_00001eb8`) and scoped NBP Proxy ARP (gateway IP + off-subnet IPs only,
+//   preserving MacTCP 2.0.6 `Atlk_probe @ 0x0834` duplicate checks for manual on-subnet hosts)
+// - Authentic KIP / MacIPGP ATP control plane (`1=IPGP_ASSIGN`, `2=IPGP_NAME`, `3=IPGP_SERVER`,
+//   `4=IPGP_STATIC`, `5=IPGP_RELEASE`, `6=IPGP_BROADCAST`) with ALO + XO transaction handling
+//   (verified against MacTCP 2.0.6 `kipGetIPAddr @ 0x0712`, `kipGetDNSAddr @ 0x0776`, and
+//   Apple IP Gateway 1.0 `DRVR 69 @ 0x3a98` -> `FUN_00001706` / `FUN_00001982`)
+// - DDP protocol type 22 (0x16) IPv4 data plane on static socket 72 (0x48) with checksum
+//   verification, 576-byte MTU fragmentation/reassembly, TCP MSS clamping (<= 536),
+//   NBP ARP fallback, Mac-to-Mac subnet forwarding, and zero-root userspace NAT.
 
 import Foundation
 import AppleTalkCore
@@ -246,28 +250,20 @@ public actor MacIPGateway {
         case .node(let node):
             isStandaloneMode = false
             let socket = try await node.openSocket(configuration.socket)
-            let primaryName = NBPNameMatcher.fitted(configuration.gatewayName)
+            // Register `<gatewayIP>:IPGATEWAY@<zone>` exclusively for `IPGATEWAY` (matching
+            // Apple IP Gateway 1.0 `DRVR 69` `FUN_00001eb8`). MacTCP 2.0.6 (`iplp 128`
+            // `findKIP @ 0x09c8` -> `FUN_00000bc4`) issues `=:IPGATEWAY@<zone>` (`maxToGet = 1`)
+            // and unconditionally parses the returned NBP object string as dotted-decimal IPv4
+            // without bounds checks; registering non-IPv4 aliases like `"AfterTalk MacIP"` on
+            // the same NBP type would corrupt MacTCP's gateway IP parsing.
+            let gwIPStr = configuration.gatewayIP.description
             try socket.registerNBPName(
-                object: primaryName,
+                object: gwIPStr,
                 type: MacIPConstants.nbpGatewayType,
                 zone: configuration.zone
             )
-            let gwIPStr = configuration.gatewayIP.description
-            if gwIPStr != primaryName {
-                try? socket.registerNBPName(
-                    object: gwIPStr,
-                    type: MacIPConstants.nbpGatewayType,
-                    zone: configuration.zone
-                )
-            }
-            let subnetStr = configuration.subnet.description
-            if subnetStr != primaryName && subnetStr != gwIPStr {
-                try? socket.registerNBPName(
-                    object: subnetStr,
-                    type: MacIPConstants.nbpGatewayType,
-                    zone: configuration.zone
-                )
-            }
+            // Register `<gatewayIP>:IPADDRESS@<zone>` so peers resolve the gateway's own IPv4
+            // address to socket 72 (IETF MacIP-1 §3.2.4.3).
             try? socket.registerNBPName(
                 object: gwIPStr,
                 type: MacIPConstants.nbpAddressType,
@@ -328,7 +324,7 @@ public actor MacIPGateway {
 
         let bound = gatewayAddress!
         macipLogger.info(
-            "MacIPGateway '\(configuration.gatewayName):\(MacIPConstants.nbpGatewayType)@\(configuration.zone)' listening on \(bound.network).\(bound.node).\(bound.socket) (subnet \(configuration.subnet), gw \(configuration.gatewayIP), dns \(configuration.dnsServer))"
+            "MacIPGateway '\(configuration.gatewayIP):\(MacIPConstants.nbpGatewayType)@\(configuration.zone)' (\(configuration.gatewayName)) listening on \(bound.network).\(bound.node).\(bound.socket) (subnet \(configuration.subnet), gw \(configuration.gatewayIP), dns \(configuration.dnsServer))"
         )
         await onEvent?(.started(address: bound, interface: interfaceName))
         return bound
@@ -497,29 +493,15 @@ public actor MacIPGateway {
         let gwIPStr = configuration.gatewayIP.description
         let subnetStr = configuration.subnet.description
 
-        // 1. IPGATEWAY advertisement:
-        // For wildcard `=:IPGATEWAY@*`, return a single tuple (MacIP-1 §3.2.2.1);
-        // for exact lookups, match gateway name, gateway IP, or subnet CIDR.
+        // 1. IPGATEWAY advertisement (`Apple IP Gateway 1.0` `DRVR 69` `FUN_00001eb8`;
+        //    `MacTCP 2.0.6` `iplp 128` `findKIP @ 0x09c8` -> `FUN_00000bc4`):
+        //    Wildcard `=:IPGATEWAY@*` (and partial `≈` wildcards matching the IP) MUST return a
+        //    single tuple whose NBP Object is the dotted-decimal `<gatewayIP>` string because
+        //    MacTCP 2.0.6 unconditionally parses `tuple.object` as 4 decimal octets separated by
+        //    '.' without length or character validation. Exact lookups for `<gatewayIP>`,
+        //    `<subnet>`, or `<gatewayName>` continue to match in that priority order.
         if AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: MacIPConstants.nbpGatewayType) {
-            if req.object == "=" {
-                tuples.append(NBPTuple(
-                    network: gatewayAddress.network,
-                    node: gatewayAddress.node,
-                    socket: gatewayAddress.socket,
-                    object: primaryName,
-                    type: MacIPConstants.nbpGatewayType,
-                    zone: "*"
-                ))
-            } else if AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: primaryName) {
-                tuples.append(NBPTuple(
-                    network: gatewayAddress.network,
-                    node: gatewayAddress.node,
-                    socket: gatewayAddress.socket,
-                    object: primaryName,
-                    type: MacIPConstants.nbpGatewayType,
-                    zone: "*"
-                ))
-            } else if AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: gwIPStr) {
+            if req.object == "=" || AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: gwIPStr) {
                 tuples.append(NBPTuple(
                     network: gatewayAddress.network,
                     node: gatewayAddress.node,
@@ -537,12 +519,26 @@ public actor MacIPGateway {
                     type: MacIPConstants.nbpGatewayType,
                     zone: "*"
                 ))
+            } else if AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: primaryName) {
+                tuples.append(NBPTuple(
+                    network: gatewayAddress.network,
+                    node: gatewayAddress.node,
+                    socket: gatewayAddress.socket,
+                    object: primaryName,
+                    type: MacIPConstants.nbpGatewayType,
+                    zone: "*"
+                ))
             }
         }
 
-        // 2. IPADDRESS registration + Gateway NBP Proxy ARP (IETF MacIP-1 §3.2.4.3 & §3.7):
-        // Respond for gateway's own IP (including wildcard) AND for any exact non-client IP
-        // (so Classic Macs resolve off-subnet destinations like 1.1.1.1 to our gateway socket).
+        // 2. IPADDRESS registration + scoped Gateway NBP Proxy ARP (IETF MacIP-1 §3.2.4.3 & §3.7;
+        //    `MacTCP 2.0.6` `iplp 128` `Atlk_probe @ 0x0834..0x08d2`, `getAtlkAddr @ 0x0e88`):
+        //    Respond for the gateway's own IP (wildcard or exact) AND for exact off-subnet IPs
+        //    (`!configuration.subnet.contains(requestedIP)`) so Classic Macs route off-subnet
+        //    destinations (e.g. `1.1.1.1`) to this gateway's DDP socket 72.
+        //    NEVER answer for other on-subnet host IPs (whether leased or unassigned): MacTCP 2.0.6
+        //    `Atlk_probe` (`0x0834`) probes `<myIP>:IPADDRESS@*` before registering a manual/static
+        //    or dynamic IP and aborts with a duplicate-IP conflict if `numGotten != 0` (`0x08c0`).
         if AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: MacIPConstants.nbpAddressType) {
             if req.object == "=" || req.object.contains("≈") {
                 if AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: gwIPStr) {
@@ -556,7 +552,7 @@ public actor MacIPGateway {
                     ))
                 }
             } else if let requestedIP = IPv4Address(req.object) {
-                if requestedIP == configuration.gatewayIP || !leases.isActiveClientIP(requestedIP) {
+                if requestedIP == configuration.gatewayIP || !configuration.subnet.contains(requestedIP) {
                     tuples.append(NBPTuple(
                         network: gatewayAddress.network,
                         node: gatewayAddress.node,
@@ -728,6 +724,10 @@ public actor MacIPGateway {
         )
     }
 
+    /// Dispatch a parsed KIP / MacIPGP ATP control request per `MacTCP 2.0.6` (`iplp 128`
+    /// `Atlk_configure @ 0x07da`, `kipGetIPAddr @ 0x0712`, `kipGetDNSAddr @ 0x0776`),
+    /// `Apple IP Gateway 1.0` (`DRVR 69 @ 0x3a98`, `FUN_00001706`, `FUN_00001982`), and
+    /// IETF `draft-ietf-appleip-MacIP-02` / Netatalk `macipgw`.
     private func processKIPRequest(
         _ request: KIPControlMessage,
         from client: AppleTalkAddress,
@@ -739,6 +739,8 @@ public actor MacIPGateway {
 
         switch op {
         case .ipAssign:
+            // Opcode 1 (`IPGP_ASSIGN`): allocate or renew dynamic IPv4 lease (`MacTCP 2.0.6`
+            // `kipGetIPAddr @ 0x0712`, `Apple IP Gateway 1.0` `FUN_00001820` -> `FUN_00001706`).
             guard let lease = leases.assignDynamic(for: client, linkSource: linkSource) else {
                 return baseReply(opcode: .ipError, text: "No Address Available.")
             }
@@ -747,6 +749,7 @@ public actor MacIPGateway {
             return baseReply(opcode: .ipAssign, ipAddress: lease.ipAddress)
 
         case .ipName:
+            // Opcode 2 (`IPGP_NAME`): resolve hostname to IPv4 via configured resolver.
             let hostname = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !hostname.isEmpty else {
                 return baseReply(opcode: .ipError, text: "Empty Hostname.")
@@ -758,22 +761,16 @@ public actor MacIPGateway {
             }
             return baseReply(opcode: .ipName, ipAddress: ip, text: hostname)
 
-        case .ipRelease:
-            // Classic MacIP-1 clients sometimes send op 3 (MACIP_SERVER) with zero IP before IPASSIGN;
-            // if the client has an active lease or specified an IP, release it; otherwise return server info cleanly.
-            if !request.ipAddress.isZero || leases.hasActiveLease(for: client) {
-                let requestedIP: IPv4Address? = request.ipAddress.isZero ? nil : request.ipAddress
-                if let released = leases.release(ip: requestedIP, for: client) {
-                    macipLogger.info("MacIP IPRELEASE \(released.ipAddress) from \(client.network).\(client.node).\(client.socket)")
-                    await onEvent?(.leaseReleased(ip: released.ipAddress, client: client))
-                    return baseReply(opcode: .ipRelease, ipAddress: released.ipAddress)
-                }
-                return baseReply(opcode: .ipError, text: "Lease Not Found.")
-            }
-            // Compatibility with MacIP-1 SERVER (op 3) during MacTCP / Open Transport boot.
-            return baseReply(opcode: .ipRelease, ipAddress: .zero)
+        case .ipServer:
+            // Opcode 3 (`IPGP_SERVER`): return DNS and gateway info without modifying any leases.
+            // `MacTCP 2.0.6` (`iplp 128` `Atlk_configure @ 0x07da` -> `kipGetDNSAddr @ 0x0776`)
+            // sends opcode 3 immediately after `IPGP_ASSIGN`, validates `reply[0..3] == 3`, and
+            // reads primary DNS from `reply[8..11]` (matching `Apple IP Gateway 1.0` `DRVR 69
+            // @ 0x3a98` -> `FUN_00001982`).
+            return baseReply(opcode: .ipServer, ipAddress: configuration.gatewayIP)
 
         case .ipStatic:
+            // Opcode 4 (`IPGP_STATIC`): confirm a statically configured client IPv4 address.
             guard !request.ipAddress.isZero else {
                 return baseReply(opcode: .ipError, text: "Invalid Static Address.")
             }
@@ -786,10 +783,19 @@ public actor MacIPGateway {
                 return baseReply(opcode: .ipError, text: err.message)
             }
 
-        case .ipServer:
-            return baseReply(opcode: .ipServer, ipAddress: configuration.gatewayIP)
+        case .ipRelease:
+            // Opcode 5 (`IPGP_RELEASE`): explicitly release the client's active lease
+            // (`draft-ietf-appleip-MacIP-02` & Netatalk `macipgw`).
+            let requestedIP: IPv4Address? = request.ipAddress.isZero ? nil : request.ipAddress
+            if let released = leases.release(ip: requestedIP, for: client) {
+                macipLogger.info("MacIP IPRELEASE \(released.ipAddress) from \(client.network).\(client.node).\(client.socket)")
+                await onEvent?(.leaseReleased(ip: released.ipAddress, client: client))
+                return baseReply(opcode: .ipRelease, ipAddress: released.ipAddress)
+            }
+            return baseReply(opcode: .ipError, text: "Lease Not Found.")
 
         case .ipBroadcast:
+            // Opcode 6 (`IPGP_BROADCAST`): return subnet broadcast IPv4 address.
             return baseReply(opcode: .ipBroadcast, ipAddress: configuration.subnet.broadcast)
 
         case .ipError:

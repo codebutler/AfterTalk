@@ -10,7 +10,12 @@
 //   ("Program-to-Program Communications Toolbox"): `IPCListPorts`, `PPCStart`,
 //   `PPCWrite`, `PPCRead`, `PPCEnd`.
 // - *Inside AppleTalk, Second Edition* (1990), Chapter 7 (NBP) & Chapter 12 (ADSP).
-// - Apple `AEServer` (`'PPCT'` TCP port 3031 COBS-ZPE + PBKDF2-DES + HMAC-SHA1).
+// - System 7.6.1 / Mac OS 8.1 `System` -> `lpch` ID `31` & `scod -16463` (`0x7090`).
+// - Mac OS 9.2.2 `System` -> `nlib` ID `-20987` (`PPCToolbox` PEF):
+//   `FUN_10006b54`/`6c20` symmetric `'PPCT'` handshake, `FUN_10008288` two-message
+//   `'LPRT'`/`'LRSP'`, `FUN_10009044`/`9304` 12-byte `PPCWrite`/`PPCRead`,
+//   `FUN_100073fc`/`28c8` direct `PPCEnd` close, `FUN_100029fc`/`2df0` mandatory
+//   20-byte COBS-ZPE trailer, `FUN_1000c41c @ 0x1000c4a0` 16-byte-inner HMAC-SHA1.
 
 #if os(WASI)
 import FoundationEssentials
@@ -92,7 +97,7 @@ public enum PPCRemoteAction: String, CaseIterable, Sendable {
     case restart = "restart"
     /// Finder Shut Down (`'fndr'` / `'shut'`).
     case shutDown = "shutdown"
-    /// Finder Sleep (`'fndr'` / `'slep'`).
+    /// Finder Sleep (`'fndr'` / `'snoz'`, verified from System 7.6.1 Finder `'aete'`).
     case sleep = "sleep"
     /// Finder Empty Trash (`'fndr'` / `'empt'`).
     case emptyTrash = "empty-trash"
@@ -144,17 +149,25 @@ internal func readADSPMessage(from connection: ADSPConnection) async throws -> D
 /// An open, authenticated Program Linking session over an ``ADSPConnection``
 /// (*Inside Macintosh: IAC*, Ch. 11: `PPCWrite`, `PPCRead`, `PPCEnd`).
 ///
-/// Provides low-level typed block transfer (`writeBlock`/`readBlock`), high-level
-/// Apple Event request/reply (`sendAppleEvent`), dynamic `GetAETE` scripting dictionary
-/// inspection (`fetchDictionary`), and built-in Required/Core/Finder convenience methods.
+/// Implements the authentic Classic Mac OS PPC Toolbox wire format verified in System 7.6.1/8.1
+/// `lpch 31` (`FUN_00004700`/`495a`) and Mac OS 9.2.2 `nlib -20987` (`FUN_10009044`/`9304`):
+/// - Each logical PPC message begins with a 12-byte header (`blockCreator`, `blockType`, `userData`)
+///   on the first chunk only, with ADSP EOM delimiting message boundaries (`more == false`).
+/// - Apple Events (`scod -16463 @ 0x7090`) use `blockCreator = eventClass`, `blockType = eventID`,
+///   `userData = 0`, and payload = 36-byte ``HighLevelEventMsg`` + Classic wire `'aevt'` body.
+/// - `PPCEnd` (`FUN_100073fc`) closes the ADSP connection directly with no `'PEND'` wire frame.
 public actor PPCSession {
-    /// Session reference number assigned by the remote host in `'SAPT'`.
+    /// Local session reference number allocated by the client (`nlib -20987` `FUN_1000a13c`;
+    /// `'SAPT'` carries `BE32(0)` with no wire `sessionRefNum`).
     public nonisolated let sessionRefNum: UInt32
     /// Remote target port record connected to.
     public nonisolated let remotePort: PPCPortRec
     /// Underlying reliable ADSP connection.
     private let connection: ADSPConnection
     private var nextReturnID: UInt16 = 1
+    /// Mirrors `session->atMessageStart` (`nlib -20987` `FUN_10009044`): `true` at session start
+    /// and reset to `true` after any write with `more == false`.
+    private var atMessageStart = true
     private var isEnded = false
 
     internal init(
@@ -167,33 +180,55 @@ public actor PPCSession {
         self.remotePort = remotePort
     }
 
-    /// Write a single typed ``PPCMessageBlock`` (`PPCWrite`, *Inside Macintosh: IAC* Ch. 11 p. 11-36).
+    /// Write a single typed ``PPCMessageBlock`` (`PPCWrite`, *Inside Macintosh: IAC* Ch. 11 p. 11-36;
+    /// System 7.6.1 `lpch 31` `FUN_00004700`; Mac OS 9.2.2 `nlib -20987` `FUN_10009044`).
+    ///
+    /// Prepends the 12-byte (`blockCreator`, `blockType`, `userData`) header ONLY when starting a
+    /// new logical message (`atMessageStart == true`). Continuation writes while `more == true`
+    /// transmit raw payload bytes without repeating the header. Sets ADSP `eom = !block.more`.
     public func writeBlock(_ block: PPCMessageBlock) async throws {
         guard !isEnded else { throw PPCError.sessionClosed }
-        try await connection.send(block.encode(), eom: true)
+        let payload = atMessageStart ? block.encode() : block.data
+        let isFinal = !block.more
+
+        // Classic PPC Toolbox (`FUN_10009044` -> `FUN_1000915c`) caps each `dspWrite` at 0x7FFF bytes.
+        let maxChunk = 0x7FFF
+        if payload.count <= maxChunk {
+            try await connection.send(payload, eom: isFinal)
+        } else {
+            var offset = payload.startIndex
+            while offset < payload.endIndex {
+                let end = min(payload.endIndex, offset + maxChunk)
+                let isLastChunk = (end == payload.endIndex)
+                try await connection.send(Data(payload[offset..<end]), eom: isLastChunk && isFinal)
+                offset = end
+            }
+        }
+        atMessageStart = isFinal
     }
 
-    /// Read the next typed ``PPCMessageBlock`` (`PPCRead`, *Inside Macintosh: IAC* Ch. 11 p. 11-38).
-    /// Handles a graceful `'PEND'` control frame by closing the session and throwing ``PPCError/sessionClosed``.
+    /// Read the next complete EOM-delimited ``PPCMessageBlock`` (`PPCRead`, *Inside Macintosh: IAC*
+    /// Ch. 11 p. 11-38; System 7.6.1 `lpch 31` `FUN_0000495a`; Mac OS 9.2.2 `nlib -20987` `FUN_10009304`).
+    ///
+    /// Throws ``PPCError/sessionClosed`` when the remote peer closes the ADSP connection (`PPCEnd`).
     public func readBlock() async throws -> PPCMessageBlock {
         guard !isEnded else { throw PPCError.sessionClosed }
         guard let frame = try await readADSPMessage(from: connection) else {
             isEnded = true
             throw PPCError.sessionClosed
         }
-        if frame.count >= 4, let op = AEFourCC(data: Data(frame.prefix(4))), op == PPCConstants.opcodeSessionEnd {
-            isEnded = true
-            await connection.close()
-            throw PPCError.sessionClosed
-        }
-        return try PPCMessageBlock.decode(frame)
+        return try PPCMessageBlock.decode(frame, more: false)
     }
 
-    /// Send an ``AppleEvent`` as a `PPCWrite` block (`blockCreator = 'aevt'`, `blockType = 'aevt'`),
-    /// optionally awaiting and decoding the remote `'aevt'`/`'ansr'` reply event.
+    /// Send an ``AppleEvent`` using Classic Mac OS `PostHighLevelEvent` wire framing
+    /// (System 7.6.1 `scod -16463 @ 0x7090`, `PACK 8` `FUN_00004f3c`):
+    /// - `PPCWrite` 12-byte header: `blockCreator = eventClass`, `blockType = eventID`, `userData = 0`
+    /// - Payload: 36-byte ``HighLevelEventMsg`` (`userRefCon = returnID`) + Classic wire `'aevt'` body.
     ///
-    /// If the reply contains a non-zero `'errn'` error parameter and `throwOnReplyError` is `true`,
-    /// throws ``PPCError/appleEventError(code:message:)``.
+    /// Optionally awaits and decodes the remote `'aevt'`/`'ansr'` reply event (supporting both
+    /// Classic wire `'aevt'` and Carbon/macOS `'dle2'` replies). If the reply contains a non-zero
+    /// `'errn'` error parameter and `throwOnReplyError` is `true`, throws
+    /// ``PPCError/appleEventError(code:message:)``.
     public func sendAppleEvent(
         _ event: AppleEvent,
         expectReply: Bool = true,
@@ -208,11 +243,13 @@ public actor PPCSession {
             attributes: event.attributes,
             parameters: event.parameters
         )
-        let encodedEvent = try AEDescCodec.encodeFlattened(.appleEvent(outgoing))
+        let encodedEvent = try AEDescCodec.encodeClassicPPCAppleEvent(outgoing)
+        // Verified in System 7.6.1 scod -16463 @ 0x70b4/0x70be/0x83f0:
+        // blockCreator = eventClass, blockType = eventID, userData = 0.
         let block = PPCMessageBlock(
-            blockCreator: PPCConstants.appleEventBlockCreator,
-            blockType: PPCConstants.appleEventBlockType,
-            userData: UInt32(returnID),
+            blockCreator: outgoing.eventClass,
+            blockType: outgoing.eventID,
+            userData: 0,
             more: false,
             data: encodedEvent
         )
@@ -220,16 +257,8 @@ public actor PPCSession {
 
         guard expectReply else { return nil }
 
-        // Reassemble multi-block replies when `block.more == true` (*Inside Macintosh: IAC* Ch. 11).
-        var assembled = Data()
-        while true {
-            let replyBlock = try await readBlock()
-            assembled.append(replyBlock.data)
-            if !replyBlock.more {
-                break
-            }
-        }
-        let replyEvent = try AEDescCodec.decodeAppleEvent(assembled)
+        let replyBlock = try await readBlock()
+        let replyEvent = try AEDescCodec.decodePPCAppleEventPayload(replyBlock.data)
         if throwOnReplyError, let errn = replyEvent.errorNumber, errn != 0 {
             throw PPCError.appleEventError(code: errn, message: replyEvent.errorString)
         }
@@ -273,7 +302,7 @@ public actor PPCSession {
         try await sendAppleEvent(.shutDown(returnID: allocateReturnID()), expectReply: true, throwOnReplyError: true)
     }
 
-    /// Send Finder Suite Sleep (`'fndr'` / `'slep'`).
+    /// Send Finder Suite Sleep (`'fndr'` / `'snoz'`).
     public func sleep() async throws -> AppleEvent? {
         try await sendAppleEvent(.sleep(returnID: allocateReturnID()), expectReply: true, throwOnReplyError: true)
     }
@@ -293,13 +322,14 @@ public actor PPCSession {
         return reply?.directObject
     }
 
-    /// Gracefully terminate the PPC session (`PPCEnd`, *Inside Macintosh: IAC*, Ch. 11 p. 11-41).
+    /// Terminate the PPC session (`PPCEnd`, *Inside Macintosh: IAC*, Ch. 11 p. 11-41).
+    ///
+    /// Verified in System 7.6.1 `lpch 31` & Mac OS 9.2.2 `nlib -20987` (`FUN_10007810` ->
+    /// `FUN_100073fc` -> `FUN_100028c8`): `PPCEnd` closes the underlying ADSP connection
+    /// directly with NO `'PEND'` wire message and NO ADSP attention packet.
     public func end() async {
         guard !isEnded else { return }
         isEnded = true
-        let endMsg = PPCControlMessage.sessionEnd(sessionRefNum: sessionRefNum).encode()
-        try? await connection.send(endMsg, eom: true)
-        try? await connection.flush()
         await connection.close()
     }
 
@@ -425,6 +455,14 @@ public enum PPCClient {
     }
 
     /// List linkable ports over an already-open ``ADSPConnection``.
+    ///
+    /// Implements the authentic Classic Mac OS two-message `IPCListPorts` exchange verified in
+    /// System 7.6.1 `lpch 31` (`FUN_00003580`, `FUN_00003ab2`) and Mac OS 9.2.2 `nlib -20987`
+    /// (`FUN_10007c7c`, `FUN_1000816c`, `FUN_10008200`, `FUN_10008288`):
+    /// 1. Client sends 114-byte `'LPRT'` (`eom = true`).
+    /// 2. Server replies with Message 1: concatenated 74-byte `PortInfoRec[]` entries (`eom = true`,
+    ///    0 bytes if no ports match).
+    /// 3. Server replies with Message 2: 6-byte `'LRSP'` + `UInt16 BE actualCount` (`eom = true`).
     public static func listPorts(
         over connection: ADSPConnection,
         matchPort: PPCPortRec = .matchAll,
@@ -438,10 +476,27 @@ public enum PPCClient {
             userName: ""
         )
         try await connection.send(req.encode(), eom: true)
-        guard let response = try await readADSPMessage(from: connection) else {
+
+        // Message 1: PortInfoRec[] (74 * N bytes, or 0 bytes when empty; eom = true).
+        guard let portListBytes = try await readADSPMessage(from: connection) else {
             throw PPCError.sessionClosed
         }
-        return try PPCControlMessage.decodePortInfoList(response)
+        let ports = try PPCControlMessage.decodePortInfoList(portListBytes)
+
+        // Message 2: mandatory 6-byte 'LRSP' + BE16 actualCount (nlib -20987 FUN_10008288).
+        guard let trailerBytes = try await readADSPMessage(from: connection) else {
+            throw PPCError.sessionClosed
+        }
+        let trailer = try PPCControlMessage.decode(trailerBytes)
+        guard case .listPortsResponse(let actualCount) = trailer else {
+            throw PPCError.protocolError("Expected 'LRSP' completion trailer after PortInfoRec[], got \(trailer)")
+        }
+        guard Int(actualCount) <= ports.count else {
+            throw PPCError.protocolError(
+                "'LRSP' declared actualCount=\(actualCount) exceeding received \(ports.count) PortInfoRec entries"
+            )
+        }
+        return Array(ports.prefix(Int(actualCount)))
     }
 
     /// Open an authenticated PPC session (`PPCStart`) to `targetPort` on `destination`
@@ -533,9 +588,10 @@ public enum PPCClient {
         let firstReply = try PPCControlMessage.decode(firstReplyData)
 
         switch firstReply {
-        case .sessionAccept(let refNum):
-            ppcClientLogger.debug("PPC session accepted directly (guest), refNum=\(refNum)")
-            return PPCSession(connection: connection, sessionRefNum: refNum, remotePort: targetPort)
+        case .sessionAccept:
+            let localRef = allocateLocalSessionRefNum()
+            ppcClientLogger.debug("PPC session accepted directly (guest), localRef=\(localRef)")
+            return PPCSession(connection: connection, sessionRefNum: localRef, remotePort: targetPort)
 
         case .authContinue(let challenge):
             guard let password = auth.password else {
@@ -550,13 +606,14 @@ public enum PPCClient {
             }
             let finalReply = try PPCControlMessage.decode(finalReplyData)
             switch finalReply {
-            case .sessionAccept(let refNum):
-                ppcClientLogger.debug("PPC session accepted after DES auth, refNum=\(refNum)")
-                return PPCSession(connection: connection, sessionRefNum: refNum, remotePort: targetPort)
+            case .sessionAccept:
+                let localRef = allocateLocalSessionRefNum()
+                ppcClientLogger.debug("PPC session accepted after DES auth, localRef=\(localRef)")
+                return PPCSession(connection: connection, sessionRefNum: localRef, remotePort: targetPort)
             case .sessionReject(let code):
                 throw PPCError.sessionRejected(code: code)
-            case .userReject(let code):
-                throw PPCError.authenticationRejected(code: code)
+            case .userReject(let rejectInfo):
+                throw PPCError.userRejected(rejectInfo: rejectInfo)
             default:
                 throw PPCError.protocolError("Unexpected reply after 'ARSP': \(finalReply)")
             }
@@ -564,12 +621,19 @@ public enum PPCClient {
         case .sessionReject(let code):
             throw PPCError.sessionRejected(code: code)
 
-        case .userReject(let code):
-            throw PPCError.authenticationRejected(code: code)
+        case .userReject(let rejectInfo):
+            throw PPCError.userRejected(rejectInfo: rejectInfo)
 
         default:
             throw PPCError.protocolError("Unexpected reply after 'SREQ': \(firstReply)")
         }
+    }
+
+    /// Allocate a local `PPCSessRefNum` (`nlib -20987` `FUN_1000a13c`), since `'SAPT'` carries
+    /// `BE32(0)` with no wire session reference number.
+    private static func allocateLocalSessionRefNum() -> UInt32 {
+        var rng = SystemRandomNumberGenerator()
+        return UInt32.random(in: 1...UInt32.max, using: &rng)
     }
 }
 
@@ -578,8 +642,8 @@ public enum PPCClient {
 #if !os(WASI)
 
 /// Concurrency-safe actor queue bridging SwiftNIO `ChannelInboundHandler` byte deliveries
-/// to `EPPCClient` async reads without non-Sendable iterator isolation issues.
-private actor EPPCInboundQueue {
+/// to `EPPCClient` and `EPPCResponder` async reads without non-Sendable iterator isolation issues.
+internal actor EPPCInboundQueue {
     private var chunks: [Data] = []
     private var isFinished = false
     private var terminalError: Error?
@@ -634,7 +698,7 @@ private actor EPPCInboundQueue {
 }
 
 /// Simple NIO channel handler forwarding inbound bytes into an ``EPPCInboundQueue``.
-private final class EPPCByteCollectorHandler: ChannelInboundHandler, @unchecked Sendable {
+internal final class EPPCByteCollectorHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 
     private let queue: EPPCInboundQueue
@@ -664,18 +728,25 @@ private final class EPPCByteCollectorHandler: ChannelInboundHandler, @unchecked 
     }
 }
 
-/// Mac OS 9 `eppc://` (TCP port 3031) client implementing the verified `'PPCT'` v0 protocol
-/// (12-byte handshake, COBS-ZPE `0x00`-delimited framing, `'LPRT'` port listing, `'SREQ'` +
-/// PBKDF2-HMAC-SHA1/DES `'ACNT'`/`'ARSP'` authentication, chained 20-byte HMAC-SHA1 trailers,
-/// and `'dle2'` flattened Apple Event exchange).
+/// Mac OS 9.2.2 `eppc://` (TCP port 3031) client implementing the authentic `'PPCT'` v0 protocol
+/// verified against Mac OS 9.2.2 `System` -> `nlib -20987 PPCToolbox`:
+/// - Symmetric 12-byte `'PPCT'` version handshake (`'PPCT' + BE32(0) + BE32(0)`, `FUN_10006b54`).
+/// - COBS-ZPE `0x00`-delimited framing (`FUN_1000bf9c`/`c10c`) with a **mandatory 20-byte trailer
+///   on every frame** (20 zero bytes before `'SAPT'`, chained Mac OS 9 16-byte-inner HMAC-SHA1
+///   after `'SAPT'`, `FUN_100029fc`/`2df0`).
+/// - Two-message `'LPRT'` -> `PortInfoRec[]` -> `'LRSP'` port listing (`FUN_10008d70`/`8288`).
+/// - `'SREQ'` (with `ppcXTIAddrLocation`) + Mac OS 9 16-byte-inner PBKDF2/DES `'ACNT'`/`'ARSP'`
+///   authentication (`FUN_1000236c`, `FUN_1000c41c @ 0x1000c4a0`).
+/// - 12-byte `PPCWrite`/`PPCRead` block headers + 36-byte `HighLevelEventMsg` + Classic wire `'aevt'`.
 public actor EPPCClient {
     private let group: MultiThreadedEventLoopGroup
     private let channel: any Channel
     private let inboundQueue: EPPCInboundQueue
     private var readBuffer = Data()
     private var sessionKey: Data?
-    private var sendChainMAC = Data(repeating: 0, count: 20)
-    private var recvChainMAC = Data(repeating: 0, count: 20)
+    private var sendChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
+    private var recvChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
+    private var nextReturnID: UInt16 = 1
     private var isClosed = false
 
     private init(
@@ -688,7 +759,8 @@ public actor EPPCClient {
         self.inboundQueue = queue
     }
 
-    /// Connect to a Mac OS 9 `eppc://` host on TCP port 3031 (default) and negotiate `'PPCT'` v0.
+    /// Connect to a Mac OS 9 `eppc://` host on TCP port 3031 (default) and perform the symmetric
+    /// 12-byte `'PPCT'` v0 handshake (`nlib -20987` `FUN_10006c20` / `FUN_10006b54`).
     public static func connect(
         host: String,
         port: UInt16 = PPCConstants.defaultEPPCPort
@@ -712,7 +784,13 @@ public actor EPPCClient {
         }
     }
 
-    /// List linkable applications on the remote `eppc://` host (`'LPRT'`).
+    /// List linkable applications on the remote Mac OS 9 `eppc://` host (`'LPRT'`).
+    ///
+    /// Performs the authentic two-message exchange (`nlib -20987` `FUN_10008d70`/`8e80`/`8288`),
+    /// where every frame carries the mandatory 20-byte zero pre-auth COBS trailer:
+    /// 1. Client -> Server: `'LPRT'` (114 B + 20 B zeros)
+    /// 2. Server -> Client: `PortInfoRec[]` (`74*N` B + 20 B zeros)
+    /// 3. Server -> Client: `'LRSP'` + `BE16 actualCount` (6 B + 20 B zeros)
     public func listPorts(
         matchPort: PPCPortRec = .matchAll,
         startIndex: UInt16 = 0,
@@ -725,16 +803,35 @@ public actor EPPCClient {
             userName: ""
         )
         try await sendCOBSFrame(req.encode(), authenticated: false)
-        let reply = try await receiveCOBSFrame(authenticated: false)
-        return try PPCControlMessage.decodePortInfoList(reply)
+
+        // Message 1: PortInfoRec[] (trailer stripped by receiveCOBSFrame).
+        let portListBytes = try await receiveCOBSFrame(authenticated: false)
+        let ports = try PPCControlMessage.decodePortInfoList(portListBytes)
+
+        // Message 2: mandatory 6-byte 'LRSP' + BE16 actualCount.
+        let trailerBytes = try await receiveCOBSFrame(authenticated: false)
+        let trailer = try PPCControlMessage.decode(trailerBytes)
+        guard case .listPortsResponse(let actualCount) = trailer else {
+            throw PPCError.protocolError("Expected 'LRSP' completion trailer after PortInfoRec[], got \(trailer)")
+        }
+        guard Int(actualCount) <= ports.count else {
+            throw PPCError.protocolError(
+                "'LRSP' declared actualCount=\(actualCount) exceeding received \(ports.count) PortInfoRec entries"
+            )
+        }
+        return Array(ports.prefix(Int(actualCount)))
     }
 
-    /// Start an authenticated `eppc://` v0 session to `targetPort` using PBKDF2-HMAC-SHA1 + DES.
+    /// Start an authenticated Mac OS 9.2.2 `eppc://` v0 session to `targetPort` using
+    /// Mac OS 9 PBKDF2-HMAC-SHA1 (16-byte inner digest quirk) + DES.
+    ///
+    /// Note: Mac OS 9.2.2 unconditionally rejects Guest sessions over TCP 3031 with `'SREJ'`
+    /// code `6` (`guestNotAllowedErr = -932`, `nlib -20987` `FUN_100087ec @ 0x100088c8`).
     public func startSession(
         targetPort: PPCPortRec,
         auth: PPCAuth,
         sourcePort: PPCPortRec = PPCPortRec(name: "AfterTalk", kind: .creatorAndType(creator: "AFTK", type: "ep01")),
-        sourceLocation: LocationNameRec = LocationNameRec(object: "AfterTalk")
+        sourceLocation: LocationNameRec = .xtiIPv4(127, 0, 0, 1)
     ) async throws {
         let req = PPCControlMessage.sessionStart(
             userData: 0,
@@ -758,40 +855,83 @@ public actor EPPCClient {
             let resp = PPCControlMessage.authResponse(encryptedChallenge: encrypted)
             try await sendCOBSFrame(resp.encode(), authenticated: false)
 
+            // 'SAPT' itself still carries 20 zero trailer bytes; chained HMAC activates immediately
+            // AFTER 'SAPT' is received (`nlib -20987` `FUN_10007f14 @ 0x10008024`).
             let finalData = try await receiveCOBSFrame(authenticated: false)
             let finalMsg = try PPCControlMessage.decode(finalData)
             switch finalMsg {
             case .sessionAccept:
-                // Activate chained 20-byte HMAC-SHA1 integrity trailers for post-'SAPT' traffic.
                 self.sessionKey = derivedKey
-                self.sendChainMAC = Data(repeating: 0, count: 20)
-                self.recvChainMAC = Data(repeating: 0, count: 20)
+                self.sendChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
+                self.recvChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
             case .sessionReject(let code):
                 throw PPCError.sessionRejected(code: code)
-            case .userReject(let code):
-                throw PPCError.authenticationRejected(code: code)
+            case .userReject(let rejectInfo):
+                throw PPCError.userRejected(rejectInfo: rejectInfo)
             default:
                 throw PPCError.protocolError("Unexpected EPPC reply after 'ARSP': \(finalMsg)")
             }
         case .sessionReject(let code):
             throw PPCError.sessionRejected(code: code)
-        case .userReject(let code):
-            throw PPCError.authenticationRejected(code: code)
+        case .userReject(let rejectInfo):
+            throw PPCError.userRejected(rejectInfo: rejectInfo)
         default:
             throw PPCError.protocolError("Unexpected EPPC reply after 'SREQ': \(firstMsg)")
         }
     }
 
-    /// Send an ``AppleEvent`` over an established `eppc://` v0 session and decode the reply.
-    public func sendAppleEvent(_ event: AppleEvent, expectReply: Bool = true) async throws -> AppleEvent? {
-        let payload = try AEDescCodec.encodeFlattened(.appleEvent(event))
-        try await sendCOBSFrame(payload, authenticated: sessionKey != nil)
-        guard expectReply else { return nil }
-        let replyBytes = try await receiveCOBSFrame(authenticated: sessionKey != nil)
-        return try AEDescCodec.decodeAppleEvent(replyBytes)
+    /// Write a single 12-byte-header ``PPCMessageBlock`` over the `eppc://` COBS-ZPE session.
+    public func writeBlock(_ block: PPCMessageBlock) async throws {
+        guard !isClosed else { throw PPCError.sessionClosed }
+        try await sendCOBSFrame(block.encode(), authenticated: sessionKey != nil)
     }
 
-    /// Close the TCP connection and event loop group.
+    /// Read the next 12-byte-header ``PPCMessageBlock`` from the `eppc://` COBS-ZPE session.
+    public func readBlock() async throws -> PPCMessageBlock {
+        guard !isClosed else { throw PPCError.sessionClosed }
+        let frame = try await receiveCOBSFrame(authenticated: sessionKey != nil)
+        return try PPCMessageBlock.decode(frame, more: false)
+    }
+
+    /// Send an ``AppleEvent`` over an established Mac OS 9.2.2 `eppc://` v0 session using the
+    /// authentic Classic PPC wire format (`12-byte PPCWrite header [eventClass, eventID, 0]` +
+    /// `36-byte HighLevelEventMsg` + Classic wire `'aevt'` body + chained 20-byte Mac OS 9 MAC)
+    /// and optionally decode the reply.
+    public func sendAppleEvent(
+        _ event: AppleEvent,
+        expectReply: Bool = true,
+        throwOnReplyError: Bool = false
+    ) async throws -> AppleEvent? {
+        let returnID = event.returnID == 0 ? allocateReturnID() : event.returnID
+        let outgoing = AppleEvent(
+            eventClass: event.eventClass,
+            eventID: event.eventID,
+            returnID: returnID,
+            transactionID: event.transactionID,
+            attributes: event.attributes,
+            parameters: event.parameters
+        )
+        let payload = try AEDescCodec.encodeClassicPPCAppleEvent(outgoing)
+        let block = PPCMessageBlock(
+            blockCreator: outgoing.eventClass,
+            blockType: outgoing.eventID,
+            userData: 0,
+            more: false,
+            data: payload
+        )
+        try await writeBlock(block)
+
+        guard expectReply else { return nil }
+        let replyBlock = try await readBlock()
+        let replyEvent = try AEDescCodec.decodePPCAppleEventPayload(replyBlock.data)
+        if throwOnReplyError, let errn = replyEvent.errorNumber, errn != 0 {
+            throw PPCError.appleEventError(code: errn, message: replyEvent.errorString)
+        }
+        return replyEvent
+    }
+
+    /// Close the TCP connection directly (`PPCEnd` / `OTCloseProvider`, `nlib -20987` `FUN_10002864`)
+    /// and shut down the event loop group.
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
@@ -799,49 +939,72 @@ public actor EPPCClient {
         try? await group.shutdownGracefully()
     }
 
+    private func allocateReturnID() -> UInt16 {
+        let id = nextReturnID
+        nextReturnID = nextReturnID == UInt16.max ? 1 : nextReturnID &+ 1
+        return id
+    }
+
     // MARK: - Internal Wire Framing
 
+    /// Symmetric 12-byte `'PPCT'` handshake (`nlib -20987` `FUN_10006c20` / `FUN_10006b54`):
+    /// both client and server transmit `'PPCT' + BE32(0) + BE32(0)` and verify range overlap
+    /// `peerMin <= myMax && myMin <= peerMax`.
     private func performHandshake() async throws {
-        let offer = EPPCHandshake.clientOffer(
-            minVersion: PPCConstants.eppcVersion0,
-            maxVersion: PPCConstants.eppcVersion0
-        ).encode()
-        try await writeRaw(offer)
+        let local = EPPCHandshake.macOS9
+        try await writeRaw(local.encode())
         let replyBytes = try await readExact(EPPCHandshake.wireSize)
-        let reply = try EPPCHandshake.decode(replyBytes)
-        guard reply.secondValue != EPPCHandshake.versionError else {
-            throw PPCError.protocolError("Remote EPPC server rejected protocol version 0")
+        let peer = try EPPCHandshake.decode(replyBytes)
+        guard local.negotiate(with: peer) != nil else {
+            throw PPCError.protocolError(
+                "Incompatible EPPC version range from peer (min=\(peer.minVersion), max=\(peer.maxVersion); local=0..0)"
+            )
         }
     }
 
+    /// COBS-ZPE frame transmission (`nlib -20987` `FUN_100029fc @ 0x10002ac8`):
+    /// ALWAYS appends a 20-byte trailer before the `0x00` delimiter — 20 zero bytes prior to
+    /// `'SAPT'`, or the chained 20-byte Mac OS 9 HMAC-SHA1 after `'SAPT'`.
     private func sendCOBSFrame(_ payload: Data, authenticated: Bool) async throws {
         var wireBody = payload
         if authenticated, let key = sessionKey {
             let mac = PPCCrypto.eppcV0ChainedMAC(sessionKey: key, message: payload, previousDigest: sendChainMAC)
             sendChainMAC = mac
             wireBody.append(mac)
+        } else {
+            wireBody.append(contentsOf: repeatElement(UInt8(0), count: PPCConstants.eppcTrailerLength))
         }
         try await writeRaw(COBSZPE.encodeFrame(wireBody))
     }
 
+    /// COBS-ZPE frame reception (`nlib -20987` `FUN_10002df0 @ 0x10002e90..0x10002fc0`):
+    /// ALWAYS strips the mandatory 20-byte trailer from every COBS-ZPE frame. Prior to `'SAPT'`
+    /// the 20-byte zero trailer is discarded; after `'SAPT'` it is verified against the chained
+    /// Mac OS 9 HMAC-SHA1 (`networkErr = -925` / ``PPCError/integrityCheckFailed`` on mismatch).
     private func receiveCOBSFrame(authenticated: Bool) async throws -> Data {
         let rawEncoded = try await readUntilZeroDelimiter()
         let decoded = try COBSZPE.decode(rawEncoded)
-        if authenticated, let key = sessionKey {
-            guard decoded.count >= 20 else {
-                throw PPCError.integrityCheckFailed
-            }
-            let bodyCount = decoded.count - 20
-            let body = Data(decoded.prefix(bodyCount))
-            let receivedMAC = Data(decoded.suffix(20))
-            let expectedMAC = PPCCrypto.eppcV0ChainedMAC(sessionKey: key, message: body, previousDigest: recvChainMAC)
-            guard PPCCrypto.constantTimeEqual(receivedMAC, expectedMAC) else {
-                throw PPCError.integrityCheckFailed
-            }
-            recvChainMAC = receivedMAC
-            return body
+        guard decoded.count >= PPCConstants.eppcTrailerLength else {
+            throw authenticated
+                ? PPCError.integrityCheckFailed
+                : PPCError.truncated(
+                    expected: PPCConstants.eppcTrailerLength,
+                    available: decoded.count,
+                    context: "EPPC mandatory 20-byte COBS frame trailer"
+                )
         }
-        return decoded
+        let bodyCount = decoded.count - PPCConstants.eppcTrailerLength
+        let body = Data(decoded.prefix(bodyCount))
+        let trailer = Data(decoded.suffix(PPCConstants.eppcTrailerLength))
+
+        if authenticated, let key = sessionKey {
+            let expectedMAC = PPCCrypto.eppcV0ChainedMAC(sessionKey: key, message: body, previousDigest: recvChainMAC)
+            guard PPCCrypto.constantTimeEqual(trailer, expectedMAC) else {
+                throw PPCError.integrityCheckFailed
+            }
+            recvChainMAC = trailer
+        }
+        return body
     }
 
     private func writeRaw(_ data: Data) async throws {

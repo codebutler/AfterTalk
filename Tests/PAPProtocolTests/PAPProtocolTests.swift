@@ -411,6 +411,13 @@ struct PAPProtocolTests {
         let parsedStatus = statusHdr.flatMap(PAPWire.parseStatus)
         #expect(parsedStatus == PAPStatusReply(status: "status: idle"))
 
+        // Binary ImageWriter II / LQ status bitmask (2 raw bytes `[0x80, 0x00]` after length 0x02)
+        let iwStatusRaw = PAPWire.buildStatus(transactionID: 0x0078, statusBytes: ImageWriterStatusBitmask.idleColor)
+        let iwStatusHdr = PAPATPHeader.parse(iwStatusRaw)
+        #expect(Array(iwStatusHdr!.payload) == [0x00, 0x00, 0x00, 0x00, 0x02, 0x80, 0x00])
+        let parsedIWStatus = iwStatusHdr.flatMap(PAPWire.parseStatus)
+        #expect(parsedIWStatus?.rawStatus == Data([0x80, 0x00]))
+
         // Non-zero U0 on Status must be rejected
         let badStatus = PAPATPHeader(
             control: PAPATPControl.responseControl(endOfMessage: true),
@@ -582,6 +589,80 @@ struct PAPProtocolTests {
         #expect(fontLines.first == "AvantGarde-Book")
         #expect(fontLines.contains("Times-Roman"))
         #expect(fontLines.last == "*")
+    }
+
+    @Test("LaserWriter 8.5.1 DSC queries: `*?` dynamic PPD features (`PSUtilsLib`), `STR# 1014`, and empty-arg `TEXT 1004` spooler probe")
+    func testLaserWriter851DSCQueries() {
+        let printerResponder = PostScriptQueryResponder(profile: .laserWriter16_600PS)
+
+        // 1. Dynamic PPD feature queries with `*?` prefix (`PSUtilsLib.pef` `@0x10009329`)
+        //    plus `PrintingLib` `STR# 1014` (`*Resolution`, `*InstalledMemory`, `*Duplex`, `ADOIsBinaryOK?`)
+        let lw8Query = [
+            "%!PS-Adobe-3.0 Query",
+            "%%?BeginFeatureQuery: *?LanguageLevel",
+            "%%?EndFeatureQuery: 1",
+            "%%?BeginFeatureQuery: *?ColorDevice",
+            "%%?EndFeatureQuery: false",
+            "%%?BeginFeatureQuery: *?Resolution",
+            "%%?EndFeatureQuery: Unknown",
+            "%%?BeginFeatureQuery: *Resolution",
+            "%%?EndFeatureQuery: Unknown",
+            "%%?BeginFeatureQuery: *?InstalledMemory",
+            "%%?EndFeatureQuery: Unknown",
+            "%%?BeginFeatureQuery: *InstalledMemory",
+            "%%?EndFeatureQuery: Unknown",
+            "%%?BeginFeatureQuery: *?Duplex",
+            "%%?EndFeatureQuery: Unknown",
+            "%%?BeginFeatureQuery: *Duplex",
+            "%%?EndFeatureQuery: Unknown",
+            "%%?BeginFeatureQuery: *?TTRasterizer",
+            "%%?EndFeatureQuery: None",
+            "%%?BeginFeatureQuery: *?FreeVM",
+            "%%?EndFeatureQuery: 0",
+            "%%?BeginQuery: ADOIsBinaryOK?",
+            "%%?EndQuery: NoADOIsBinaryOKInfo",
+            "%%EOF",
+        ].joined(separator: "\r")
+
+        let lw8Data = Data(lw8Query.utf8)
+        #expect(printerResponder.isQueryDocument(lw8Data) == true)
+        let lw8Reply = String(decoding: printerResponder.respond(to: lw8Data), as: UTF8.self)
+        let expectedLW8 = [
+            "2",
+            "true",
+            "600dpi",
+            "600dpi",
+            "16Meg",
+            "16Meg",
+            "None",
+            "None",
+            "Type42",
+            "8388608",
+            "True",
+        ].joined(separator: "\r") + "\r"
+        #expect(lw8Reply == expectedLW8)
+
+        // Verify `ADOIsBinaryOK?` reflects `supportsBinaryPostScript = false`
+        let asciiOnlyResponder = PostScriptQueryResponder(
+            profile: PostScriptPrinterProfile(duplex: "True", supportsBinaryPostScript: false)
+        )
+        let binQuery = Data("%!PS-Adobe-3.0 Query\r%%?BeginFeatureQuery: *?Duplex\r%%?EndFeatureQuery: Unknown\r%%?BeginQuery: ADOIsBinaryOK?\r%%?EndQuery: NoADOIsBinaryOKInfo\r%%EOF\r".utf8)
+        #expect(String(decoding: asciiOnlyResponder.respond(to: binQuery), as: UTF8.self) == "True\rFalse\r")
+
+        // 2. `PrintingLib` `TEXT 1004` empty-argument spooler probe (`IMASpooler` default):
+        //    non-spooler virtual printer MUST return `"OK\r"`, spooler MUST return `"IMASpooler\r"`.
+        let text1004 = Data([
+            "%!PS-Adobe-3.0 Query",
+            "%%?BeginQuery:",
+            "(OK) = flush",
+            "%%?EndQuery: IMASpooler",
+            "%%EOF",
+        ].joined(separator: "\r").utf8)
+        #expect(printerResponder.isQueryDocument(text1004) == true)
+        #expect(String(decoding: printerResponder.respond(to: text1004), as: UTF8.self) == "OK\r")
+
+        let spoolerResponder = PostScriptQueryResponder(profile: PostScriptPrinterProfile(isSpooler: true))
+        #expect(String(decoding: spoolerResponder.respond(to: text1004), as: UTF8.self) == "IMASpooler\r")
     }
 
     @Test("PrintOutputBackend wraps plain text into valid DSC 2.0 PostScript and saves .ps")

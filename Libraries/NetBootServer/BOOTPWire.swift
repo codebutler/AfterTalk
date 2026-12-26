@@ -10,12 +10,19 @@
 // - RFC 1542: Clarifications and Extensions for BOOTP, October 1993 (minimum 300B packet)
 // - RFC 2131: Dynamic Host Configuration Protocol (DHCP), March 1997 (§2, §4.3.5 DHCPINFORM)
 // - RFC 2132: DHCP Options and BOOTP Vendor Extensions, March 1997 (§2, §3, §8.4, §9)
-// - Apple BSDP Specification (`BSDP.doc` / Darwin `bootp/bootplib/bsdp.h`):
+// - Apple BSDP Specification (`BSDP.doc` / Darwin `bootp/bootplib/bsdp.h`) &
+//   verified Classic Mac OS 9.2.2 `Startup Disk 9.2.6` (`FUN_1001a174`, `FUN_1001a278`,
+//   `FUN_1001b5d4`, `FUN_1001b7cc`):
 //   Vendor Class `AAPLBSDPC/<arch>/<sys-id>`, Option 43 sub-options 1–11, 128–130,
-//   32-bit `bsdp_image_id` layout, and ProxyDHCP (`yiaddr == 0.0.0.0`) coexistence.
-// - Classic Apple NetBoot 1.0 (`macnc`, 1999 B&W G3 / early iMac G3 Open Firmware,
-//   Darwin `bootp/bootplib/macnc_options.h` & `afp.h`):
-//   Option 43 sub-options 230, 232–239 and binary AFP path layout.
+//   32-bit `bsdp_image_id` layout, ProxyDHCP (`yiaddr == 0.0.0.0`) coexistence,
+//   and complete-sub-option boundary chunking for >255B Option 43 replies.
+// - Classic Apple NetBoot 1.0 (`macnc`) & Classic Mac OS 9 BSDP (`kind == 0`) verified
+//   against `Mac OS ROM 9.6.1` (`MacOS_NB9_2002.elf`: `FUN_0020c788` `TakeApartFilenameTags`,
+//   `FUN_0020c980` DHCP/BSDP tag parser, `FUN_0020d234` `/chosen` reader) and
+//   `NetBoot Desktop Admin 1.2` (`.CopyAFPPath @ 0x100795e8`, `.DecodeDHCP_Tags @ 0x1007980c`,
+//   reference BOOTP packet `@ 0xB0CF0`):
+//   Top-level DHCP options `230–239` (`0xE6–0xEF`, NEVER nested in Option 43) and
+//   binary `AFPImagePath` wire layout (`[4B IP][2B Port][1B volLen][volName][4B dirID][1B 0x02][1B pathLen][NUL-sep path]`).
 
 #if os(WASI)
 import FoundationEssentials
@@ -55,6 +62,20 @@ public enum BOOTPConstants {
     public static let defaultServerPriority: UInt16 = 32_768
     /// Default IPv4 lease duration (1 hour) when NetBoot 1.0 BOOTP/DHCP allocates an address.
     public static let defaultNetBoot1LeaseSeconds: UInt32 = 3600
+    /// Default Classic Mac NetBoot AFP username emitted in top-level DHCP option `232` (`DHCP_TAG_USER_NAME`).
+    ///
+    /// Verified against `Mac OS ROM 9.6.1` (`MacOS_NB9_2002.elf` `FUN_0020c980` / `0x1064DB`) and
+    /// `.LANDisk` (`LANDisk_922.pef` `.afp_login @ 0x10002840`): Classic Mac OS 9 NetBoot unconditionally
+    /// authenticates via AFP `"Cleartxt Passwrd"` with no `"No User Authent"` guest fallback.
+    public static let defaultNetBootAFPUsername: String = "netboot"
+    /// Default Classic Mac NetBoot AFP password emitted in top-level DHCP option `233` (`DHCP_TAG_PASSWORD`).
+    ///
+    /// Must be `<= 8` ASCII bytes because `Mac OS ROM 9.6.1` (`FUN_0020c980` `auStack_60`) and AFP 2.2
+    /// `"Cleartxt Passwrd"` use a fixed 8-byte zero-padded password buffer.
+    public static let defaultNetBootAFPPassword: String = "netboot"
+    /// AFP Long Name path type byte (`kFPLongName = 0x02`, Inside AppleTalk Ch. 13) embedded after
+    /// `directoryID` in `MacNCAFPPath` (`CopyAFPPath @ 0x100795e8`, reference BOOTP packet `@ 0xB0CF0`).
+    public static let afpLongNamePathType: UInt8 = 0x02
 }
 
 // MARK: - IPv4 and MAC Value Types
@@ -224,9 +245,11 @@ public enum DHCPOptionCode: UInt8, Sendable, Equatable {
     case dnsServer = 6
     /// Client Host Name (ASCII, RFC 2132 §3.14).
     case hostName = 12
-    /// Root Path (ASCII — BSDP `SELECT` ACK passes `afp://...` shared image URL here, RFC 2132 §3.19).
+    /// Root Path (ASCII — Mac OS X BSDP `SELECT` ACK passes `afp://...` shared image URL here, RFC 2132 §3.19).
+    /// Note: Classic Mac OS 9 `Mac OS ROM` (`FUN_0020c980`) ignores Option 17 and reads top-level tags `230–239`.
     case rootPath = 17
-    /// Vendor-Specific Information (TLV-encapsulated BSDP or `macnc` options, RFC 2132 §8.4).
+    /// Vendor-Specific Information (TLV-encapsulated Apple BSDP sub-options `1–11`, `128–130`, RFC 2132 §8.4).
+    /// Note: Classic Mac OS 9 `Mac OS ROM` (`FUN_0020c980`) ignores Option 43; `macnc` tags `230–239` are top-level options.
     case vendorSpecificInformation = 43
     /// Requested IP Address (4 bytes, RFC 2132 §9.1).
     case requestedIPAddress = 50
@@ -369,13 +392,13 @@ public struct BOOTPPacket: Sendable, Equatable {
         (flags & BOOTPConstants.broadcastFlag) != 0
     }
 
-    /// Return the concatenated payload of all DHCP options with `code` (RFC 3396 option concatenation).
+    /// Return the concatenated payload of all top-level DHCP options matching raw `code` (RFC 3396).
     ///
     /// RFC 3396 specifies that when an option (such as Option 43 carrying a large BSDP Boot Image List)
     /// exceeds 255 bytes, it may be split across multiple consecutive options with the same code;
     /// receivers concatenate their payloads in order.
-    public func optionValue(_ code: DHCPOptionCode) -> Data? {
-        let matches = options.filter { $0.code == code.rawValue }
+    public func optionValue(_ code: UInt8) -> Data? {
+        let matches = options.filter { $0.code == code }
         guard !matches.isEmpty else { return nil }
         if matches.count == 1 { return matches[0].value }
         var combined = Data()
@@ -383,6 +406,22 @@ public struct BOOTPPacket: Sendable, Equatable {
             combined.append(opt.value)
         }
         return combined
+    }
+
+    /// Return the concatenated payload of all DHCP options with typed ``DHCPOptionCode`` (RFC 3396).
+    public func optionValue(_ code: DHCPOptionCode) -> Data? {
+        optionValue(code.rawValue)
+    }
+
+    /// Return the payload of a top-level Classic Mac NetBoot (`macnc`) DHCP option `230–239` (`0xE6–0xEF`),
+    /// per `Mac OS ROM 9.6.1` (`FUN_0020c980`) and `NetBoot Desktop Admin 1.2` (`DecodeDHCP_Tags @ 0x1007980c`).
+    public func optionValue(_ tag: MacNCTag) -> Data? {
+        optionValue(tag.rawValue)
+    }
+
+    /// Decoded top-level Classic Mac NetBoot (`macnc`) DHCP options `230–239` (`0xE6–0xEF`) from this packet.
+    public var macNCOptions: MacNCOptions {
+        MacNCOptions.parse(from: options)
     }
 
     /// Decoded DHCP Message Type from Option 53, or `nil` for pure BOOTP (RFC 951 / NetBoot 1.0).
@@ -509,11 +548,23 @@ public struct BOOTPPacket: Sendable, Equatable {
         if hasDHCPMagicCookie {
             out.append(contentsOf: BOOTPConstants.dhcpMagicCookie)
             for opt in options {
-                // RFC 3396: split any option payload larger than 255 bytes into consecutive chunks.
                 if opt.value.isEmpty {
                     out.append(opt.code)
                     out.append(0)
+                } else if opt.code == DHCPOptionCode.vendorSpecificInformation.rawValue && opt.value.count > 255 {
+                    // Mac OS 9.2.2 `Startup Disk 9.2.6` (`FUN_1001a174` line 77 -> `FUN_1001a278`)
+                    // parses EACH Option 43 TLV independently without RFC 3396 pre-concatenation!
+                    // Split oversized Option 43 payloads strictly on complete sub-option TLV boundaries
+                    // whenever the payload is a valid TLV sequence, falling back to raw 255B RFC 3396
+                    // chunking only if an individual sub-option exceeds 255 bytes or is non-TLV data.
+                    let chunks = Self.splitTLVPayloadAtBoundaries(opt.value, maxChunkSize: 255)
+                    for chunk in chunks {
+                        out.append(opt.code)
+                        out.append(UInt8(chunk.count))
+                        out.append(chunk)
+                    }
                 } else {
+                    // RFC 3396: split any non-Option-43 payload larger than 255 bytes into consecutive chunks.
                     var idx = opt.value.startIndex
                     while idx < opt.value.endIndex {
                         let end = opt.value.index(idx, offsetBy: min(255, opt.value.distance(from: idx, to: opt.value.endIndex)))
@@ -577,6 +628,76 @@ public struct BOOTPPacket: Sendable, Equatable {
             out.append(DHCPOptionCode.end.rawValue)
         }
         return out
+    }
+
+    /// Split a TLV-encoded Option 43 payload into chunks of at most `maxChunkSize` bytes (default 255),
+    /// breaking **only** on complete sub-option TLV boundaries.
+    ///
+    /// Required for Mac OS 9.2.2 `Startup Disk 9.2.6` (`FUN_1001a174` line 77 -> `FUN_1001a278`),
+    /// which parses each DHCP Option 43 occurrence independently rather than pre-concatenating
+    /// RFC 3396 fragments. Falls back to raw `maxChunkSize`-byte splitting only if the input is
+    /// malformed or contains a single sub-option exceeding `maxChunkSize`.
+    public static func splitTLVPayloadAtBoundaries(_ payload: Data, maxChunkSize: Int = 255) -> [Data] {
+        guard payload.count > maxChunkSize, maxChunkSize >= 2 else {
+            return [payload]
+        }
+        let raw = Array(payload)
+        var tlvSlices: [Data] = []
+        var cursor = 0
+        var validTLVs = true
+
+        while cursor < raw.count {
+            let code = raw[cursor]
+            if code == DHCPOptionCode.pad.rawValue {
+                tlvSlices.append(Data([code]))
+                cursor += 1
+                continue
+            }
+            if code == DHCPOptionCode.end.rawValue {
+                tlvSlices.append(Data([code]))
+                cursor += 1
+                break
+            }
+            guard cursor + 1 < raw.count else {
+                validTLVs = false
+                break
+            }
+            let len = Int(raw[cursor + 1])
+            let total = 2 + len
+            guard cursor + total <= raw.count, total <= maxChunkSize else {
+                validTLVs = false
+                break
+            }
+            tlvSlices.append(Data(raw[cursor..<(cursor + total)]))
+            cursor += total
+        }
+
+        guard validTLVs, cursor == raw.count else {
+            // Fallback to raw RFC 3396 chunking for non-TLV payloads.
+            var rawChunks: [Data] = []
+            var idx = payload.startIndex
+            while idx < payload.endIndex {
+                let end = payload.index(idx, offsetBy: min(maxChunkSize, payload.distance(from: idx, to: payload.endIndex)))
+                rawChunks.append(Data(payload[idx..<end]))
+                idx = end
+            }
+            return rawChunks
+        }
+
+        // Pack complete sub-option TLVs greedily without splitting any TLV across Option 43 boundaries.
+        var chunks: [Data] = []
+        var current = Data()
+        for slice in tlvSlices {
+            if !current.isEmpty && current.count + slice.count > maxChunkSize {
+                chunks.append(current)
+                current = Data()
+            }
+            current.append(slice)
+        }
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+        return chunks
     }
 
     private static func readBE16(_ bytes: [UInt8], at offset: Int) -> UInt16 {
@@ -934,75 +1055,106 @@ public struct BSDPOptions: Sendable, Equatable {
         return result
     }
 
-    /// Encode this ``BSDPOptions`` payload into DHCP Option 43 TLV bytes (Apple `BSDP.doc`).
-    public func encode() -> Data {
-        var tlvs: [DHCPRawOption] = []
+    /// Encode this ``BSDPOptions`` payload into one or more DHCP Option 43 chunks of at most
+    /// `maxChunkSize` bytes (default 255), splitting **only** on complete sub-option TLV boundaries.
+    ///
+    /// Mac OS 9.2.2 `Startup Disk 9.2.6` (`FUN_1001a174` line 77 -> `FUN_1001a278`) invokes its
+    /// Option 43 sub-option parser independently on each Option 43 TLV without RFC 3396
+    /// pre-concatenation. Packing every sub-option (including sub-option 9 Boot Image List chunks)
+    /// to fit completely within a single `<= 255`-byte Option 43 chunk guarantees interoperability
+    /// with both `Startup Disk 9.2.6` and RFC 3396-concatenating Open Firmware / OS X clients.
+    public func encodeOption43Chunks(maxChunkSize: Int = 255) -> [Data] {
+        let effectiveMax = max(16, min(255, maxChunkSize))
+        let maxSubValue = effectiveMax - 2 // 253 bytes max value so 2B TLV header + value <= 255B
+
+        var chunks: [Data] = []
+        var currentChunk = Data()
+
+        func appendSubOption(code: UInt8, value: Data) {
+            let clamped = value.count > maxSubValue ? Data(value.prefix(maxSubValue)) : value
+            let tlvSize = 2 + clamped.count
+            if !currentChunk.isEmpty && currentChunk.count + tlvSize > effectiveMax {
+                chunks.append(currentChunk)
+                currentChunk = Data()
+            }
+            currentChunk.append(code)
+            currentChunk.append(UInt8(clamped.count))
+            currentChunk.append(clamped)
+        }
 
         if let messageType {
-            tlvs.append(DHCPRawOption(code: BSDPTag.messageType.rawValue, value: Data([messageType.rawValue])))
+            appendSubOption(code: BSDPTag.messageType.rawValue, value: Data([messageType.rawValue]))
         }
         if let version {
-            tlvs.append(DHCPRawOption(
+            appendSubOption(
                 code: BSDPTag.version.rawValue,
                 value: Data([UInt8((version >> 8) & 0xFF), UInt8(version & 0xFF)])
-            ))
+            )
         }
         if let serverIdentifier {
-            tlvs.append(DHCPRawOption(
-                code: BSDPTag.serverIdentifier.rawValue,
-                value: Data(serverIdentifier.bytes)
-            ))
+            appendSubOption(code: BSDPTag.serverIdentifier.rawValue, value: Data(serverIdentifier.bytes))
         }
         if let serverPriority {
-            tlvs.append(DHCPRawOption(
+            appendSubOption(
                 code: BSDPTag.serverPriority.rawValue,
                 value: Data([UInt8((serverPriority >> 8) & 0xFF), UInt8(serverPriority & 0xFF)])
-            ))
+            )
         }
         if let replyPort {
-            tlvs.append(DHCPRawOption(
+            appendSubOption(
                 code: BSDPTag.replyPort.rawValue,
                 value: Data([UInt8((replyPort >> 8) & 0xFF), UInt8(replyPort & 0xFF)])
-            ))
+            )
         }
         if let bootImageListPath {
-            tlvs.append(DHCPRawOption(
+            appendSubOption(
                 code: BSDPTag.bootImageListPath.rawValue,
-                value: Data(bootImageListPath.utf8.prefix(255))
-            ))
+                value: Data(bootImageListPath.utf8.prefix(maxSubValue))
+            )
         }
         if let defaultBootImageID {
-            tlvs.append(DHCPRawOption(
-                code: BSDPTag.defaultBootImageID.rawValue,
-                value: Data(defaultBootImageID.bigEndianBytes)
-            ))
+            appendSubOption(code: BSDPTag.defaultBootImageID.rawValue, value: Data(defaultBootImageID.bigEndianBytes))
         }
         if let selectedBootImageID {
-            tlvs.append(DHCPRawOption(
-                code: BSDPTag.selectedBootImageID.rawValue,
-                value: Data(selectedBootImageID.bigEndianBytes)
-            ))
+            appendSubOption(code: BSDPTag.selectedBootImageID.rawValue, value: Data(selectedBootImageID.bigEndianBytes))
         }
         if !bootImageList.isEmpty {
-            // Pack entries into 255-byte sub-option 9 chunks so no single TLV length byte overflows.
-            var chunk = Data()
+            // Pack sub-option 9 entries directly against the remaining byte budget of the current
+            // Option 43 chunk so no sub-option 9 TLV is ever split across an Option 43 boundary.
+            var listChunk = Data()
+            let maxNameBytes = max(0, maxSubValue - 5) // 4B imageID + 1B nameLen + name <= 253B
+
             for entry in bootImageList {
-                let nameBytes = Array(entry.name.utf8.prefix(250))
+                let nameBytes = Array(entry.name.utf8.prefix(maxNameBytes))
                 let entrySize = 5 + nameBytes.count
-                if !chunk.isEmpty && chunk.count + entrySize > 255 {
-                    tlvs.append(DHCPRawOption(code: BSDPTag.bootImageList.rawValue, value: chunk))
-                    chunk = Data()
+
+                // Remaining payload bytes available for a sub-option 9 TLV inside `currentChunk`.
+                var availableForList = effectiveMax - currentChunk.count - 2
+                if listChunk.isEmpty && !currentChunk.isEmpty && entrySize > availableForList {
+                    // Flush current Option 43 chunk so sub-option 9 starts fresh in the next chunk.
+                    chunks.append(currentChunk)
+                    currentChunk = Data()
+                    availableForList = maxSubValue
+                } else if !listChunk.isEmpty && listChunk.count + entrySize > availableForList {
+                    // Finish current sub-option 9 TLV, flush current Option 43 chunk, and start a new one.
+                    currentChunk.append(BSDPTag.bootImageList.rawValue)
+                    currentChunk.append(UInt8(listChunk.count))
+                    currentChunk.append(listChunk)
+                    chunks.append(currentChunk)
+                    currentChunk = Data()
+                    listChunk = Data()
                 }
-                chunk.append(contentsOf: entry.imageID.bigEndianBytes)
-                chunk.append(UInt8(nameBytes.count))
-                chunk.append(contentsOf: nameBytes)
+
+                listChunk.append(contentsOf: entry.imageID.bigEndianBytes)
+                listChunk.append(UInt8(nameBytes.count))
+                listChunk.append(contentsOf: nameBytes)
             }
-            if !chunk.isEmpty {
-                tlvs.append(DHCPRawOption(code: BSDPTag.bootImageList.rawValue, value: chunk))
+            if !listChunk.isEmpty {
+                appendSubOption(code: BSDPTag.bootImageList.rawValue, value: listChunk)
             }
         }
         if hasNetBoot1Firmware {
-            tlvs.append(DHCPRawOption(code: BSDPTag.netBoot1Firmware.rawValue, value: Data()))
+            appendSubOption(code: BSDPTag.netBoot1Firmware.rawValue, value: Data())
         }
         if !attributesFilterList.isEmpty {
             var filterData = Data()
@@ -1011,142 +1163,214 @@ public struct BSDPOptions: Sendable, Equatable {
                 filterData.append(UInt8((word >> 8) & 0xFF))
                 filterData.append(UInt8(word & 0xFF))
             }
-            tlvs.append(DHCPRawOption(code: BSDPTag.bootImageAttributesFilterList.rawValue, value: filterData))
+            appendSubOption(code: BSDPTag.bootImageAttributesFilterList.rawValue, value: filterData)
         }
         if let shadowMountPath {
-            tlvs.append(DHCPRawOption(
+            appendSubOption(
                 code: BSDPTag.shadowMountPath.rawValue,
-                value: Data(shadowMountPath.utf8.prefix(255))
-            ))
+                value: Data(shadowMountPath.utf8.prefix(maxSubValue))
+            )
         }
         if let shadowFilePath {
-            tlvs.append(DHCPRawOption(
+            appendSubOption(
                 code: BSDPTag.shadowFilePath.rawValue,
-                value: Data(shadowFilePath.utf8.prefix(255))
-            ))
+                value: Data(shadowFilePath.utf8.prefix(maxSubValue))
+            )
         }
         if let machineName {
-            tlvs.append(DHCPRawOption(
+            appendSubOption(
                 code: BSDPTag.machineName.rawValue,
-                value: Data(machineName.utf8.prefix(255))
-            ))
+                value: Data(machineName.utf8.prefix(maxSubValue))
+            )
         }
 
-        return BOOTPPacket.encodeTLVList(tlvs, includeEndMarker: false)
+        if !currentChunk.isEmpty {
+            chunks.append(currentChunk)
+        }
+        return chunks
+    }
+
+    /// Encode this ``BSDPOptions`` payload as one or more top-level DHCP Option 43 (`0x2B`)
+    /// ``DHCPRawOption`` entries, each containing only complete sub-option TLVs (<= 255 bytes).
+    public func encodeDHCPOptions() -> [DHCPRawOption] {
+        let chunks = encodeOption43Chunks(maxChunkSize: 255)
+        if chunks.isEmpty {
+            return [DHCPRawOption(code: .vendorSpecificInformation, value: Data())]
+        }
+        return chunks.map { DHCPRawOption(code: .vendorSpecificInformation, value: $0) }
+    }
+
+    /// Encode this ``BSDPOptions`` payload into a contiguous DHCP Option 43 TLV byte stream (Apple `BSDP.doc`).
+    ///
+    /// Note: When placing BSDP options into a ``BOOTPPacket``, prefer ``encodeDHCPOptions()`` (or rely on
+    /// ``BOOTPPacket/encode()``, which splits oversized Option 43 payloads strictly on sub-option boundaries
+    /// for `Startup Disk 9.2.6` compatibility).
+    public func encode() -> Data {
+        var combined = Data()
+        for chunk in encodeOption43Chunks(maxChunkSize: 255) {
+            combined.append(chunk)
+        }
+        return combined
     }
 }
 
-// MARK: - Classic NetBoot 1.0 (`macnc`) Option 43 Sub-Options
+// MARK: - Classic Mac OS 9 / NetBoot 1.0 (`macnc`) Top-Level DHCP Options (230–239)
 
-/// Classic Apple NetBoot 1.0 (`macnc`) Option 43 sub-option codes for 1999 B&W G3 /
-/// early iMac G3 Open Firmware clients (Darwin `bootp/bootplib/macnc_options.h`).
-public enum MacNCTag: UInt8, Sendable, Equatable {
-    /// Sub-option 230: Client NetBoot protocol version (4B BE `UInt32`, typically `0x00000000`).
-    case clientVersion = 230
-    /// Sub-option 232: Server NetBoot protocol version (4B BE `UInt32`, typically `0x00000000`).
-    case serverVersion = 232
-    /// Sub-option 233: Server Info (ASCII server identifier / metadata string).
-    case serverInfo = 233
-    /// Sub-option 234: Shared System Image AFP path (``MacNCAFPPath`` binary descriptor).
-    case sharedSystemImageAFPPath = 234
-    /// Sub-option 235: Private / Shadow Image AFP path (``MacNCAFPPath`` binary descriptor).
-    case privateImageAFPPath = 235
-    /// Sub-option 236: Assigned Client Name (ASCII string).
-    case clientName = 236
-    /// Sub-option 237: AFP Username & Password credentials (``MacNCAFPAuth``).
-    case afpCredentials = 237
-    /// Sub-option 238: Shared System Image Filename (ASCII string, e.g. `"NetBoot HD.img"`).
-    case sharedSystemImageFilename = 238
-    /// Sub-option 239: Private / Shadow Image Filename (ASCII string, e.g. `"client-001122334455.img"`).
-    case privateImageFilename = 239
+/// Classic Apple NetBoot (`macnc`) **top-level** DHCP option codes `230–239` (`0xE6–0xEF`).
+///
+/// **CRITICAL WIRE INVARIANT:** Verified against `Mac OS ROM 9.6.1` (`MacOS_NB9_2002.elf`
+/// `FUN_0020c980` & `FUN_0020d234`), `Mac OS ROM 7.8.1` (`MacOS_NB2_2001.elf`), and
+/// `NetBoot Desktop Admin 1.2` (`.DecodeDHCP_Tags @ 0x1007980c`, reference BOOTP packet `@ 0xB0CF0`):
+/// - Tags `230–239` are **TOP-LEVEL DHCP options** starting at offset `240` (`0xF0`), **NEVER**
+///   nested inside DHCP Option 43 (`0x2B`)! `Mac OS ROM` explicitly ignores Option 43 and Option 17.
+/// - `Mac OS ROM` reads these top-level options from `/chosen/bootp-response` (NetBoot 1.0) **and**
+///   from `/chosen/bsdp-response` (NetBoot 2.0 BSDP `SELECT` ACK for `kind == 0` Classic Mac OS 9).
+public enum MacNCTag: UInt8, Sendable, Equatable, CaseIterable {
+    /// Top-level DHCP option 230 (`0xE6`, `DHCP_TAG_SERVER_VERS`):
+    /// Server NetBoot protocol version (`4B` big-endian `UInt32`, `0x00000000` in Apple reference packet `@ 0xB0CF0`).
+    case serverVersion = 230
+    /// Top-level DHCP option 231 (`0xE7`, `DHCP_TAG_SERVER_INFO`):
+    /// Server metadata / info payload (recognized & logged by `Mac OS ROM` `FUN_0020c980` and `NetBoot Desktop Admin`).
+    case serverInfo = 231
+    /// Top-level DHCP option 232 (`0xE8`, `DHCP_TAG_USER_NAME`):
+    /// ASCII AFP username (`<= 31` bytes; `Mac OS ROM` copies `[tagLen][bytes]` as Pascal string into 32B `local_88`).
+    case userName = 232
+    /// Top-level DHCP option 233 (`0xE9`, `DHCP_TAG_PASSWORD`):
+    /// ASCII AFP password (`<= 8` bytes; `Mac OS ROM` zero-pads into 8B C buffer `auStack_60` for `"Cleartxt Passwrd"`).
+    case password = 233
+    /// Top-level DHCP option 234 (`0xEA`, `DHCP_TAG_SSW_BOOT` / `DHCP_TAG_SSW_BOOT_VOL`):
+    /// Binary ``MacNCAFPPath`` for slot 0 BOOT system image (e.g. `NetBoot HD.img`; sets `hasShadow = 0`, mask `|= 1`).
+    case bootImagePath = 234
+    /// Top-level DHCP option 235 (`0xEB`, `DHCP_TAG_SSW_PRIVATE` / `DHCP_TAG_SSW_SECONDARY`):
+    /// Binary ``MacNCAFPPath`` for slot 1 PRIVATE/extra image (e.g. `Applications HD.img`; sets `hasShadow = 0`, mask `|= 2`).
+    case privateImagePath = 235
+    /// Top-level DHCP option 236 (`0xEC`, `DHCP_TAG_VM_FILE` / `DHCP_TAG_SSW_VM_FILE`):
+    /// Binary ``MacNCAFPPath`` for slot 2 PAGING/VM volume (sets `hasShadow = 0`, mask `|= 4`).
+    case vmFilePath = 236
+    /// Top-level DHCP option 237 (`0xED`, `DHCP_TAG_MACOS_MACHINE_NAME`):
+    /// ASCII machine name (`<= 63` bytes -> `/chosen/AAPL,MacOSMachineName`; shares handler with Option 12).
+    case machineName = 237
+    /// Top-level DHCP option 238 (`0xEE`, `DHCP_TAG_SSW_SHADOW_BOOT` / `DHCP_TAG_SSW_SHADOW_SYSTEM`):
+    /// Binary ``MacNCAFPPath`` for slot 0 writable COW shadow `.img` (sets slot 0 `hasShadow = 1` in `AAPL,LANDiskInfo`).
+    case shadowBootImagePath = 238
+    /// Top-level DHCP option 239 (`0xEF`, `DHCP_TAG_SSW_SHADOW_PRIVATE`):
+    /// Binary ``MacNCAFPPath`` for slot 1 writable COW shadow `.img` (sets slot 1 `hasShadow = 1` in `AAPL,LANDiskInfo`).
+    case shadowPrivateImagePath = 239
 }
 
-/// Binary Apple NetBoot 1.0 (`macnc`) AFP path descriptor encoded inside Option 43 sub-options `234` & `235`.
+/// Binary Classic Mac NetBoot `AFPImagePath` descriptor encoded inside **top-level** DHCP options
+/// `234`, `235`, `236`, `238`, and `239` (`0xEA–0xEC`, `0xEE–0xEF`).
 ///
-/// Wire layout (Darwin `bootp/bootplib/afp.h` / NetBoot 1.0 `mac-nb-img` binary block):
+/// Exact wire layout independently verified across three authentic Apple binaries:
+/// 1. `Mac OS ROM 9.6.1` (`MacOS_NB9_2002.elf` `FUN_0020c788` `TakeApartFilenameTags`, `0x0020c7b8–0x0020c8a0`)
+/// 2. `NetBoot Desktop Admin 1.2` (`.CopyAFPPath__FPvP12AFPImagePath @ 0x100795e8`)
+/// 3. Apple's hardcoded reference BOOTP packet in `NetBoot Desktop Admin 1.2` `@ 0xB0CF0`:
+///    `ea 19 11 c9 16 58 02 24 06 4e 43 52 6f 6f 74 00 00 00 02 02 06 53 68 61 72 65 64`
+///
 /// ```
-/// Offset  Size    Field
-/// 0       1       addressType   (0x00 = IPv4 TCP/DSI)
-/// 1       4       serverIP      (4B IPv4 address in network byte order)
-/// 5       2       serverPort    (2B big-endian TCP port, default 548 = 0x0224)
-/// 7       1       volNameLen    (1B Pascal length of AFP volume name)
-/// 8       V       volName       (MacRoman/ASCII AFP volume name)
-/// 8+V     4       directoryID   (4B big-endian AFP DirID; 2 = volume root)
-/// 12+V    1       pathLen       (1B length of NUL-separated path string)
-/// 13+V    P       pathBytes     (NUL-separated AFP path components)
+/// Offset   Size   Field         Description
+/// ------   ----   -----         -----------
+/// +0       4      serverIP      4B IPv4 address in network byte order (NO leading 0x00 byte!)
+/// +4       2      serverPort    2B big-endian TCP port (0x0224 = 548)
+/// +6       1      volNameLen    1B Pascal length V of AFP volume name (V <= 27)
+/// +7       V      volName       V bytes MacRoman/ASCII AFP volume name (e.g. "NetBootImages")
+/// +7+V     4      directoryID   4B big-endian AFP DirID (0x00000002 = volume root)
+/// +11+V    1      pathType      1B AFP PathType = 0x02 (kFPLongName; Inside AppleTalk Ch. 13)
+/// +12+V    1      pathLen       1B length P of NUL-separated AFP path bytes
+/// +13+V    P      pathBytes     P bytes NUL-separated AFP path components (e.g. "MacOS9.nbi\0NetBoot HD.img")
 /// ```
 public struct MacNCAFPPath: Sendable, Equatable {
     /// AFP-over-TCP server IPv4 address.
+    /// Note: `.LANDisk` (`LANDisk_922.pef` `.GetSession @ 0x10001c54`) shares one AFP session across
+    /// boot + shadow images on the same IP.
     public var serverIP: NetBootIPv4
-    /// AFP-over-TCP (DSI) port (default `548`).
+    /// AFP-over-TCP (DSI) port (default `548` / `0x0224`).
+    /// Note: `.LANDisk` (`.afp_login @ 0x10002840`) hardcodes TCP port `548`.
     public var serverPort: UInt16
-    /// AFP volume name (e.g. `"NetBootImages"` or `"NetBootClients"`).
+    /// AFP volume name (`<= 27` bytes per Inside AppleTalk Ch. 13 & `Mac OS ROM` `0x1C` Pascal clamp).
     public var volumeName: String
     /// Starting AFP directory ID (`2` = AFP volume root per Inside AppleTalk Ch. 13).
     public var directoryID: UInt32
+    /// 1-byte AFP PathType following `directoryID` (mandatory `0x02` = `kFPLongName` per
+    /// `NetBoot Desktop Admin` `.CopyAFPPath @ 0x100795e8` & reference packet `@ 0xB0CF0`).
+    public var pathType: UInt8
     /// Path components relative to `directoryID` (encoded NUL-separated on the wire).
     public var pathComponents: [String]
 
-    /// Create a NetBoot 1.0 binary AFP path descriptor.
+    /// Create a Classic Mac NetBoot binary `AFPImagePath` descriptor.
     public init(
         serverIP: NetBootIPv4,
         serverPort: UInt16 = 548,
         volumeName: String,
         directoryID: UInt32 = 2,
+        pathType: UInt8 = BOOTPConstants.afpLongNamePathType,
         pathComponents: [String]
     ) {
         self.serverIP = serverIP
         self.serverPort = serverPort
         self.volumeName = volumeName
         self.directoryID = directoryID
+        self.pathType = pathType
         self.pathComponents = pathComponents
     }
 
-    /// Encode this AFP path descriptor into its binary wire format.
+    /// Encode this `AFPImagePath` descriptor into its authentic Classic Mac binary wire layout
+    /// (`[4B IP][2B Port][1B volLen][volName][4B dirID][1B pathType=0x02][1B pathLen][NUL-sep path]`).
     public func encode() -> Data {
-        let volBytes = Array(volumeName.utf8.prefix(255))
+        // Inside AppleTalk Ch. 13 & `Mac OS ROM` `FUN_0020c788`: volume names are clamped to 27 bytes (0x1C w/ length byte).
+        let volBytes = Array(volumeName.utf8.prefix(27))
         var pathBytes: [UInt8] = []
         for (i, comp) in pathComponents.enumerated() {
             if i > 0 { pathBytes.append(0x00) }
             pathBytes.append(contentsOf: comp.utf8)
         }
-        let clampedPath = Array(pathBytes.prefix(255))
+        // Keep the total DHCP option payload <= 255 bytes (`13 + volBytes.count + pathBytes.count <= 255`).
+        let maxPathLen = max(0, min(255, 255 - 13 - volBytes.count))
+        let clampedPath = Array(pathBytes.prefix(maxPathLen))
 
         var out = Data()
         out.reserveCapacity(13 + volBytes.count + clampedPath.count)
-        // Address type 0x00 = AFP over TCP/IPv4.
-        out.append(0x00)
+        // +0..+3: 4B IPv4 address in network byte order (NO leading 0x00 byte).
         out.append(contentsOf: serverIP.bytes)
+        // +4..+5: 2B big-endian TCP port (0x0224 = 548).
         out.append(UInt8((serverPort >> 8) & 0xFF))
         out.append(UInt8(serverPort & 0xFF))
+        // +6..+6+V: 1B Pascal length + AFP volume name bytes.
         out.append(UInt8(volBytes.count))
         out.append(contentsOf: volBytes)
+        // +7+V..+10+V: 4B big-endian AFP DirID (2 = volume root).
         out.append(UInt8((directoryID >> 24) & 0xFF))
         out.append(UInt8((directoryID >> 16) & 0xFF))
         out.append(UInt8((directoryID >> 8) & 0xFF))
         out.append(UInt8(directoryID & 0xFF))
+        // +11+V: Mandatory 1B AFP PathType = 0x02 (kFPLongName) per CopyAFPPath @ 0x100795e8.
+        out.append(pathType)
+        // +12+V..: 1B pathLen + NUL-separated AFP path components.
         out.append(UInt8(clampedPath.count))
         out.append(contentsOf: clampedPath)
         return out
     }
 
-    /// Decode a binary `macnc` AFP path descriptor from Option 43 sub-option `234` or `235`.
+    /// Decode a binary `AFPImagePath` descriptor from top-level DHCP option `234`, `235`, `236`, `238`, or `239`
+    /// (`TakeApartFilenameTags @ 0x0020c788`, `CopyAFPPath @ 0x100795e8`).
     public static func parse(_ data: Data) -> MacNCAFPPath? {
         let raw = Array(data)
-        // Minimum header: 1B type + 4B IP + 2B port + 1B volLen + 4B dirID + 1B pathLen = 13 bytes.
-        guard raw.count >= 13, raw[0] == 0x00 else { return nil }
-        let ip = NetBootIPv4(raw[1], raw[2], raw[3], raw[4])
-        let port = (UInt16(raw[5]) << 8) | UInt16(raw[6])
-        let volLen = Int(raw[7])
-        guard 8 + volLen + 5 <= raw.count else { return nil }
-        let volName = String(decoding: raw[8..<(8 + volLen)], as: UTF8.self)
-        let dirOffset = 8 + volLen
+        // Minimum layout: 4B IP + 2B port + 1B volLen + 4B dirID + 1B pathType + 1B pathLen = 13 bytes.
+        guard raw.count >= 13 else { return nil }
+        let ip = NetBootIPv4(raw[0], raw[1], raw[2], raw[3])
+        let port = (UInt16(raw[4]) << 8) | UInt16(raw[5])
+        let volLen = Int(raw[6])
+        guard 7 + volLen + 6 <= raw.count else { return nil }
+        let volName = String(decoding: raw[7..<(7 + volLen)], as: UTF8.self)
+        let dirOffset = 7 + volLen
         let dirID = (UInt32(raw[dirOffset]) << 24)
             | (UInt32(raw[dirOffset + 1]) << 16)
             | (UInt32(raw[dirOffset + 2]) << 8)
             | UInt32(raw[dirOffset + 3])
-        let pathLen = Int(raw[dirOffset + 4])
-        let pathStart = dirOffset + 5
+        // +11+V: 1B AFP PathType (0x02 = kFPLongName).
+        let pathType = raw[dirOffset + 4]
+        let pathLen = Int(raw[dirOffset + 5])
+        let pathStart = dirOffset + 6
         guard pathStart + pathLen <= raw.count else { return nil }
         let pathSlice = raw[pathStart..<(pathStart + pathLen)]
         let components: [String]
@@ -1162,110 +1386,82 @@ public struct MacNCAFPPath: Sendable, Equatable {
             serverPort: port,
             volumeName: volName,
             directoryID: dirID,
+            pathType: pathType,
             pathComponents: components
         )
     }
 }
 
-/// AFP credentials carried in NetBoot 1.0 Option 43 sub-option `237`.
+/// Structured Classic Mac NetBoot (`macnc`) **top-level** DHCP options (`230–239` / `0xE6–0xEF`).
 ///
-/// Wire layout: `[1B usernameLen][username bytes][1B passwordLen][password bytes]`.
-/// Empty username & password signals Guest (`No User Authent`) AFP login.
-public struct MacNCAFPAuth: Sendable, Equatable {
-    public var username: String
-    public var password: String
-
-    /// Create AFP credentials for NetBoot 1.0 clients.
-    public init(username: String = "", password: String = "") {
-        self.username = username
-        self.password = password
-    }
-
-    /// Encode credentials as consecutive length-prefixed ASCII/MacRoman strings.
-    public func encode() -> Data {
-        let userBytes = Array(username.utf8.prefix(127))
-        let passBytes = Array(password.utf8.prefix(127))
-        var out = Data()
-        out.reserveCapacity(2 + userBytes.count + passBytes.count)
-        out.append(UInt8(userBytes.count))
-        out.append(contentsOf: userBytes)
-        out.append(UInt8(passBytes.count))
-        out.append(contentsOf: passBytes)
-        return out
-    }
-
-    /// Decode credentials from Option 43 sub-option `237`.
-    public static func parse(_ data: Data) -> MacNCAFPAuth? {
-        let raw = Array(data)
-        guard raw.count >= 2 else { return nil }
-        let userLen = Int(raw[0])
-        guard 1 + userLen < raw.count else { return nil }
-        let username = String(decoding: raw[1..<(1 + userLen)], as: UTF8.self)
-        let passLenIdx = 1 + userLen
-        let passLen = Int(raw[passLenIdx])
-        guard passLenIdx + 1 + passLen <= raw.count else { return nil }
-        let password = String(decoding: raw[(passLenIdx + 1)..<(passLenIdx + 1 + passLen)], as: UTF8.self)
-        return MacNCAFPAuth(username: username, password: password)
-    }
-}
-
-/// Structured Classic NetBoot 1.0 (`macnc`) Option 43 sub-options (`230, 232–239`).
+/// Emitted directly as top-level DHCP options in both:
+/// 1. NetBoot 2.0 BSDP `SELECT` ACK for Classic Mac OS 9 (`kind == 0`, stored in `/chosen/bsdp-response`), and
+/// 2. NetBoot 1.0 BOOTP/DHCP replies (`macnc`, stored in `/chosen/bootp-response`).
+///
+/// Verified against `Mac OS ROM 9.6.1` (`MacOS_NB9_2002.elf` `FUN_0020d234` + `FUN_0020c980`) and
+/// `NetBoot Desktop Admin 1.2` (`.DecodeDHCP_Tags @ 0x1007980c`).
 public struct MacNCOptions: Sendable, Equatable {
-    /// Sub-option 230: Client version (4B BE).
-    public var clientVersion: UInt32?
-    /// Sub-option 232: Server version (4B BE).
+    /// Top-level DHCP option 230 (`0xE6`, `DHCP_TAG_SERVER_VERS`): 4B BE `UInt32` (`0x00000000`).
     public var serverVersion: UInt32?
-    /// Sub-option 233: Server Info string.
+    /// Top-level DHCP option 231 (`0xE7`, `DHCP_TAG_SERVER_INFO`): optional ASCII server info payload.
     public var serverInfo: String?
-    /// Sub-option 234: Shared System Image AFP path.
-    public var sharedSystemImageAFPPath: MacNCAFPPath?
-    /// Sub-option 235: Private / Shadow Image AFP path.
-    public var privateImageAFPPath: MacNCAFPPath?
-    /// Sub-option 236: Assigned Client Name.
-    public var clientName: String?
-    /// Sub-option 237: AFP Username/Password.
-    public var afpCredentials: MacNCAFPAuth?
-    /// Sub-option 238: Shared System Image Filename.
-    public var sharedSystemImageFilename: String?
-    /// Sub-option 239: Private / Shadow Image Filename.
-    public var privateImageFilename: String?
+    /// Top-level DHCP option 232 (`0xE8`, `DHCP_TAG_USER_NAME`): ASCII AFP username (`<= 31` bytes).
+    public var userName: String?
+    /// Top-level DHCP option 233 (`0xE9`, `DHCP_TAG_PASSWORD`): ASCII AFP password (`<= 8` bytes).
+    public var password: String?
+    /// Top-level DHCP option 234 (`0xEA`, `DHCP_TAG_SSW_BOOT`): slot 0 shared boot system `.img` path.
+    public var bootImagePath: MacNCAFPPath?
+    /// Top-level DHCP option 235 (`0xEB`, `DHCP_TAG_SSW_PRIVATE`): slot 1 optional private/extra `.img` path (e.g. `Applications HD.img`).
+    public var privateImagePath: MacNCAFPPath?
+    /// Top-level DHCP option 236 (`0xEC`, `DHCP_TAG_VM_FILE`): slot 2 optional VM/paging `.img` path.
+    public var vmFilePath: MacNCAFPPath?
+    /// Top-level DHCP option 237 (`0xED`, `DHCP_TAG_MACOS_MACHINE_NAME`): ASCII machine name (`<= 63` bytes).
+    public var machineName: String?
+    /// Top-level DHCP option 238 (`0xEE`, `DHCP_TAG_SSW_SHADOW_BOOT`): slot 0 writable COW shadow `.img` path.
+    public var shadowBootImagePath: MacNCAFPPath?
+    /// Top-level DHCP option 239 (`0xEF`, `DHCP_TAG_SSW_SHADOW_PRIVATE`): slot 1 writable COW shadow `.img` path.
+    public var shadowPrivateImagePath: MacNCAFPPath?
 
-    /// Create structured NetBoot 1.0 `macnc` options.
+    /// Create structured Classic Mac NetBoot top-level DHCP options (`230–239`).
     public init(
-        clientVersion: UInt32? = nil,
         serverVersion: UInt32? = nil,
         serverInfo: String? = nil,
-        sharedSystemImageAFPPath: MacNCAFPPath? = nil,
-        privateImageAFPPath: MacNCAFPPath? = nil,
-        clientName: String? = nil,
-        afpCredentials: MacNCAFPAuth? = nil,
-        sharedSystemImageFilename: String? = nil,
-        privateImageFilename: String? = nil
+        userName: String? = nil,
+        password: String? = nil,
+        bootImagePath: MacNCAFPPath? = nil,
+        privateImagePath: MacNCAFPPath? = nil,
+        vmFilePath: MacNCAFPPath? = nil,
+        machineName: String? = nil,
+        shadowBootImagePath: MacNCAFPPath? = nil,
+        shadowPrivateImagePath: MacNCAFPPath? = nil
     ) {
-        self.clientVersion = clientVersion
         self.serverVersion = serverVersion
         self.serverInfo = serverInfo
-        self.sharedSystemImageAFPPath = sharedSystemImageAFPPath
-        self.privateImageAFPPath = privateImageAFPPath
-        self.clientName = clientName
-        self.afpCredentials = afpCredentials
-        self.sharedSystemImageFilename = sharedSystemImageFilename
-        self.privateImageFilename = privateImageFilename
+        self.userName = userName
+        self.password = password
+        self.bootImagePath = bootImagePath
+        self.privateImagePath = privateImagePath
+        self.vmFilePath = vmFilePath
+        self.machineName = machineName
+        self.shadowBootImagePath = shadowBootImagePath
+        self.shadowPrivateImagePath = shadowPrivateImagePath
     }
 
-    /// Decode `macnc` sub-options (`230, 232–239`) from a DHCP Option 43 TLV payload.
-    public static func parse(_ option43: Data) throws -> MacNCOptions {
-        let tlvs = try BOOTPPacket.parseTLVList(Array(option43))
+    /// True if at least one `macnc` option (`230–239`) is present.
+    public var hasAnyOption: Bool {
+        serverVersion != nil || serverInfo != nil || userName != nil || password != nil
+            || bootImagePath != nil || privateImagePath != nil || vmFilePath != nil
+            || machineName != nil || shadowBootImagePath != nil || shadowPrivateImagePath != nil
+    }
+
+    /// Parse top-level `macnc` DHCP options (`230–239`) from a ``BOOTPPacket``'s top-level `options` array
+    /// (`Mac OS ROM 9.6.1` `FUN_0020c980`, `NetBoot Desktop Admin` `.DecodeDHCP_Tags @ 0x1007980c`).
+    public static func parse(from options: [DHCPRawOption]) -> MacNCOptions {
         var result = MacNCOptions()
-        for tlv in tlvs {
-            guard let tag = MacNCTag(rawValue: tlv.code) else { continue }
-            let bytes = Array(tlv.value)
+        for opt in options {
+            guard let tag = MacNCTag(rawValue: opt.code) else { continue }
+            let bytes = Array(opt.value)
             switch tag {
-            case .clientVersion:
-                if bytes.count == 4 {
-                    result.clientVersion = (UInt32(bytes[0]) << 24) | (UInt32(bytes[1]) << 16)
-                        | (UInt32(bytes[2]) << 8) | UInt32(bytes[3])
-                }
             case .serverVersion:
                 if bytes.count == 4 {
                     result.serverVersion = (UInt32(bytes[0]) << 24) | (UInt32(bytes[1]) << 16)
@@ -1273,66 +1469,73 @@ public struct MacNCOptions: Sendable, Equatable {
                 }
             case .serverInfo:
                 result.serverInfo = String(decoding: bytes, as: UTF8.self)
-            case .sharedSystemImageAFPPath:
-                result.sharedSystemImageAFPPath = MacNCAFPPath.parse(tlv.value)
-            case .privateImageAFPPath:
-                result.privateImageAFPPath = MacNCAFPPath.parse(tlv.value)
-            case .clientName:
-                result.clientName = String(decoding: bytes, as: UTF8.self)
-            case .afpCredentials:
-                result.afpCredentials = MacNCAFPAuth.parse(tlv.value)
-            case .sharedSystemImageFilename:
-                result.sharedSystemImageFilename = String(decoding: bytes, as: UTF8.self)
-            case .privateImageFilename:
-                result.privateImageFilename = String(decoding: bytes, as: UTF8.self)
+            case .userName:
+                result.userName = String(decoding: bytes, as: UTF8.self)
+            case .password:
+                result.password = String(decoding: bytes, as: UTF8.self)
+            case .bootImagePath:
+                result.bootImagePath = MacNCAFPPath.parse(opt.value)
+            case .privateImagePath:
+                result.privateImagePath = MacNCAFPPath.parse(opt.value)
+            case .vmFilePath:
+                result.vmFilePath = MacNCAFPPath.parse(opt.value)
+            case .machineName:
+                result.machineName = String(decoding: bytes, as: UTF8.self)
+            case .shadowBootImagePath:
+                result.shadowBootImagePath = MacNCAFPPath.parse(opt.value)
+            case .shadowPrivateImagePath:
+                result.shadowPrivateImagePath = MacNCAFPPath.parse(opt.value)
             }
         }
         return result
     }
 
-    /// Encode `macnc` sub-options (`230, 232–239`) into DHCP Option 43 TLV bytes.
-    public func encode() -> Data {
-        var tlvs: [DHCPRawOption] = []
-        if let clientVersion {
-            tlvs.append(DHCPRawOption(code: MacNCTag.clientVersion.rawValue, value: Self.be32Data(clientVersion)))
-        }
+    /// Parse top-level `macnc` DHCP options (`230–239`) directly from a ``BOOTPPacket``.
+    public static func parse(from packet: BOOTPPacket) -> MacNCOptions {
+        parse(from: packet.options)
+    }
+
+    /// Encode populated `macnc` tags (`230–239`) as **top-level** ``DHCPRawOption`` entries
+    /// (NEVER encapsulated inside DHCP Option 43!).
+    public func encodeOptions() -> [DHCPRawOption] {
+        var out: [DHCPRawOption] = []
         if let serverVersion {
-            tlvs.append(DHCPRawOption(code: MacNCTag.serverVersion.rawValue, value: Self.be32Data(serverVersion)))
+            out.append(DHCPRawOption(code: MacNCTag.serverVersion.rawValue, value: Self.be32Data(serverVersion)))
         }
         if let serverInfo {
-            tlvs.append(DHCPRawOption(code: MacNCTag.serverInfo.rawValue, value: Data(serverInfo.utf8.prefix(255))))
+            out.append(DHCPRawOption(code: MacNCTag.serverInfo.rawValue, value: Data(serverInfo.utf8.prefix(255))))
         }
-        if let sharedSystemImageAFPPath {
-            tlvs.append(DHCPRawOption(
-                code: MacNCTag.sharedSystemImageAFPPath.rawValue,
-                value: sharedSystemImageAFPPath.encode()
+        if let userName {
+            // `Mac OS ROM` `FUN_0020c980`: copies `[tagLen][bytes]` as Pascal string into 32B `local_88` (max 31 chars).
+            out.append(DHCPRawOption(code: MacNCTag.userName.rawValue, value: Data(userName.utf8.prefix(31))))
+        }
+        if let password {
+            // `Mac OS ROM` `FUN_0020c980`: zero-pads into 8B C buffer `auStack_60` (max 8 bytes for Cleartxt Passwrd).
+            out.append(DHCPRawOption(code: MacNCTag.password.rawValue, value: Data(password.utf8.prefix(8))))
+        }
+        if let bootImagePath {
+            out.append(DHCPRawOption(code: MacNCTag.bootImagePath.rawValue, value: bootImagePath.encode()))
+        }
+        if let privateImagePath {
+            out.append(DHCPRawOption(code: MacNCTag.privateImagePath.rawValue, value: privateImagePath.encode()))
+        }
+        if let vmFilePath {
+            out.append(DHCPRawOption(code: MacNCTag.vmFilePath.rawValue, value: vmFilePath.encode()))
+        }
+        if let machineName {
+            // `Mac OS ROM` `FUN_0020c980`: max 63 bytes -> `/chosen/AAPL,MacOSMachineName`.
+            out.append(DHCPRawOption(code: MacNCTag.machineName.rawValue, value: Data(machineName.utf8.prefix(63))))
+        }
+        if let shadowBootImagePath {
+            out.append(DHCPRawOption(code: MacNCTag.shadowBootImagePath.rawValue, value: shadowBootImagePath.encode()))
+        }
+        if let shadowPrivateImagePath {
+            out.append(DHCPRawOption(
+                code: MacNCTag.shadowPrivateImagePath.rawValue,
+                value: shadowPrivateImagePath.encode()
             ))
         }
-        if let privateImageAFPPath {
-            tlvs.append(DHCPRawOption(
-                code: MacNCTag.privateImageAFPPath.rawValue,
-                value: privateImageAFPPath.encode()
-            ))
-        }
-        if let clientName {
-            tlvs.append(DHCPRawOption(code: MacNCTag.clientName.rawValue, value: Data(clientName.utf8.prefix(255))))
-        }
-        if let afpCredentials {
-            tlvs.append(DHCPRawOption(code: MacNCTag.afpCredentials.rawValue, value: afpCredentials.encode()))
-        }
-        if let sharedSystemImageFilename {
-            tlvs.append(DHCPRawOption(
-                code: MacNCTag.sharedSystemImageFilename.rawValue,
-                value: Data(sharedSystemImageFilename.utf8.prefix(255))
-            ))
-        }
-        if let privateImageFilename {
-            tlvs.append(DHCPRawOption(
-                code: MacNCTag.privateImageFilename.rawValue,
-                value: Data(privateImageFilename.utf8.prefix(255))
-            ))
-        }
-        return BOOTPPacket.encodeTLVList(tlvs, includeEndMarker: false)
+        return out
     }
 
     private static func be32Data(_ value: UInt32) -> Data {
@@ -1356,7 +1559,12 @@ public struct NetBootAdvertisedImage: Sendable, Equatable, Identifiable {
     /// Relative path served via TFTP for the Open Firmware booter (e.g. `"MacOS9.nbi/Mac OS ROM"`).
     public var booterTFTPPath: String
     /// Relative path of the read-only shared system disk image on the AFP share (e.g. `"MacOS9.nbi/NetBoot HD.img"`).
+    /// Emitted in top-level DHCP tag `234` (`DHCP_TAG_SSW_BOOT`) for Classic Mac OS 9 (`kind == 0`).
     public var systemImageRelativePath: String
+    /// Optional relative path of a secondary private/applications disk image on the AFP share
+    /// (e.g. `"MacOS92Default.nbi/Applications HD.img"` from `NBImageInfo.plist` `PrivateImage`).
+    /// Emitted in top-level DHCP tag `235` (`DHCP_TAG_SSW_PRIVATE`) for Classic Mac OS 9 (`kind == 0`).
+    public var privateImageRelativePath: String?
     /// Target architecture (`"ppc"` or `"i386"`).
     public var architecture: String
     /// Whether this image is advertised as BSDP `Default Boot Image ID` (sub-option 7).
@@ -1368,6 +1576,7 @@ public struct NetBootAdvertisedImage: Sendable, Equatable, Identifiable {
         name: String,
         booterTFTPPath: String,
         systemImageRelativePath: String,
+        privateImageRelativePath: String? = nil,
         architecture: String = "ppc",
         isDefault: Bool = false
     ) {
@@ -1375,6 +1584,7 @@ public struct NetBootAdvertisedImage: Sendable, Equatable, Identifiable {
         self.name = name
         self.booterTFTPPath = booterTFTPPath
         self.systemImageRelativePath = systemImageRelativePath
+        self.privateImageRelativePath = privateImageRelativePath
         self.architecture = architecture
         self.isDefault = isDefault
     }
@@ -1461,13 +1671,17 @@ public struct NetBootShadowReplyInfo: Sendable, Equatable {
     public var sharedVolumeName: String
     /// AFP volume name exporting per-client writable shadow `.img` files (e.g. `"NetBootClients"`).
     public var shadowVolumeName: String
-    /// Relative path to this client's shadow `.img` file inside `shadowVolumeName`.
+    /// Relative path to this client's slot 0 writable boot shadow `.img` inside `shadowVolumeName`
+    /// (emitted in top-level DHCP tag `238` `DHCP_TAG_SSW_SHADOW_BOOT` for Classic Mac OS 9).
     public var shadowFileRelativePath: String
-    /// Assigned Classic Mac machine name (e.g. `"NetBoot-Mac-112233"`).
+    /// Optional relative path to this client's slot 1 writable private shadow `.img` inside `shadowVolumeName`
+    /// (emitted in top-level DHCP tag `239` `DHCP_TAG_SSW_SHADOW_PRIVATE` when present).
+    public var privateShadowFileRelativePath: String?
+    /// Assigned Classic Mac machine name (e.g. `"NetBoot-112233"`, emitted in top-level DHCP tag `237`).
     public var machineName: String
-    /// Optional AFP username (empty for Guest access).
+    /// AFP username emitted in top-level DHCP tag `232` (`DHCP_TAG_USER_NAME`) for `.LANDisk` `"Cleartxt Passwrd"`.
     public var afpUsername: String
-    /// Optional AFP password (empty for Guest access).
+    /// AFP password (`<= 8` ASCII bytes) emitted in top-level DHCP tag `233` (`DHCP_TAG_PASSWORD`).
     public var afpPassword: String
 
     /// Create shadow reply metadata.
@@ -1475,13 +1689,15 @@ public struct NetBootShadowReplyInfo: Sendable, Equatable {
         sharedVolumeName: String = "NetBootImages",
         shadowVolumeName: String = "NetBootClients",
         shadowFileRelativePath: String,
+        privateShadowFileRelativePath: String? = nil,
         machineName: String,
-        afpUsername: String = "",
-        afpPassword: String = ""
+        afpUsername: String = BOOTPConstants.defaultNetBootAFPUsername,
+        afpPassword: String = BOOTPConstants.defaultNetBootAFPPassword
     ) {
         self.sharedVolumeName = sharedVolumeName
         self.shadowVolumeName = shadowVolumeName
         self.shadowFileRelativePath = shadowFileRelativePath
+        self.privateShadowFileRelativePath = privateShadowFileRelativePath
         self.machineName = machineName
         self.afpUsername = afpUsername
         self.afpPassword = afpPassword
@@ -1605,16 +1821,12 @@ public struct NetBootProtocolResponder: Sendable {
                     || vc.hasPrefix(BOOTPConstants.bsdpVendorClassPrefix)
             } ?? false
 
-            let hasMacNCSubOptions: Bool = {
-                guard let opt43 = request.optionValue(.vendorSpecificInformation),
-                      let parsed = try? MacNCOptions.parse(opt43) else {
-                    return false
-                }
-                return parsed.clientVersion != nil
-            }()
+            // Classic Mac OS NetBoot 1.0 clients emit tag 230 (`DHCP_TAG_SERVER_VERS`) as a TOP-LEVEL
+            // DHCP option (`Mac OS ROM` `FUN_0020c980`, `NetBoot Desktop Admin` `.DecodeDHCP_Tags @ 0x1007980c`).
+            let hasMacNCTopLevelOptions = MacNCOptions.parse(from: request.options).serverVersion != nil
 
             // Strictly ignore every non-Apple client!
-            guard isMacNCVendor || hasMacNCSubOptions else {
+            guard isMacNCVendor || hasMacNCTopLevelOptions else {
                 return nil
             }
 
@@ -1678,6 +1890,15 @@ public struct NetBootProtocolResponder: Sendable {
                 bootImageList: listEntries
             )
 
+            var replyOptions: [DHCPRawOption] = [
+                DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.ack.rawValue])),
+                DHCPRawOption(code: .serverIdentifier, value: Data(serverIP.bytes)),
+                DHCPRawOption(code: .vendorClassIdentifier, value: Data(BOOTPConstants.bsdpVendorClassPrefix.utf8)),
+            ]
+            // Emit Option 43 split strictly on complete sub-option boundaries so `Startup Disk 9.2.6`
+            // (`FUN_1001a174` line 77 -> `FUN_1001a278`) parses every chunk cleanly without RFC 3396 concat.
+            replyOptions.append(contentsOf: replyBSDP.encodeDHCPOptions())
+
             // ProxyDHCP invariant: yiaddr MUST be 0.0.0.0 so we never assign an IP address!
             let reply = BOOTPPacket(
                 op: .bootReply,
@@ -1695,12 +1916,7 @@ public struct NetBootProtocolResponder: Sendable {
                 sname: serverName,
                 file: "",
                 hasDHCPMagicCookie: true,
-                options: [
-                    DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.ack.rawValue])),
-                    DHCPRawOption(code: .serverIdentifier, value: Data(serverIP.bytes)),
-                    DHCPRawOption(code: .vendorClassIdentifier, value: Data(BOOTPConstants.bsdpVendorClassPrefix.utf8)),
-                    DHCPRawOption(code: .vendorSpecificInformation, value: replyBSDP.encode()),
-                ]
+                options: replyOptions
             )
 
             return NetBootResponderReply(
@@ -1766,33 +1982,61 @@ public struct NetBootProtocolResponder: Sendable {
                 )
             }
 
-            // Provision per-client shadow allocation and construct AFP root & shadow mount URLs.
+            // Provision per-client shadow allocation.
             let shadow = shadowProvider(mac, image)
-            let rootAFPURL = Self.makeAFPURL(
-                serverIP: serverIP,
-                port: afpPort,
-                volume: shadow.sharedVolumeName,
-                relativePath: image.systemImageRelativePath,
-                username: shadow.afpUsername,
-                password: shadow.afpPassword
-            )
-            let shadowMountAFPURL = Self.makeAFPURL(
-                serverIP: serverIP,
-                port: afpPort,
-                volume: shadow.shadowVolumeName,
-                relativePath: nil,
-                username: shadow.afpUsername,
-                password: shadow.afpPassword
-            )
 
-            let replyBSDP = BSDPOptions(
-                messageType: .select,
-                serverIdentifier: serverIP,
-                selectedBootImageID: image.id,
-                shadowMountPath: shadowMountAFPURL,
-                shadowFilePath: shadow.shadowFileRelativePath,
-                machineName: shadow.machineName
-            )
+            var replyOptions: [DHCPRawOption] = [
+                DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.ack.rawValue])),
+                DHCPRawOption(code: .serverIdentifier, value: Data(serverIP.bytes)),
+                DHCPRawOption(code: .vendorClassIdentifier, value: Data(BOOTPConstants.bsdpVendorClassPrefix.utf8)),
+            ]
+
+            if image.id.kind == .macOS9 {
+                // Classic Mac OS 9 BSDP SELECT ACK (`kind == 0`):
+                // Verified against `Mac OS ROM 9.6.1` (`MacOS_NB9_2002.elf` `FUN_0020d234` + `FUN_0020c980`):
+                // Open Firmware saves this SELECT ACK in `/chosen/bsdp-response`. `Mac OS ROM` walks
+                // `/chosen/dhcp-response` and then `/chosen/bsdp-response` at offset 240, reading ONLY
+                // top-level DHCP options `230, 232, 233, 234, [235], 237, 238, [239]`.
+                // Option 17 (`root-path`) and Option 43 sub-options `128/129/130` are Mac OS X ONLY and
+                // are explicitly ignored by `Mac OS ROM`!
+                let replyBSDP = BSDPOptions(
+                    messageType: .select,
+                    serverIdentifier: serverIP,
+                    selectedBootImageID: image.id
+                )
+                replyOptions.append(contentsOf: replyBSDP.encodeDHCPOptions())
+                let macNCOpts = buildMacNCOptions(image: image, shadow: shadow, includeServerInfo: false)
+                replyOptions.append(contentsOf: macNCOpts.encodeOptions())
+            } else {
+                // Mac OS X (`kind == 1/2`) & Diagnostics (`kind == 3`): Option 17 `root-path` +
+                // Option 43 sub-options `128/129/130` (`shadowMountPath`, `shadowFilePath`, `machineName`).
+                let rootAFPURL = Self.makeAFPURL(
+                    serverIP: serverIP,
+                    port: afpPort,
+                    volume: shadow.sharedVolumeName,
+                    relativePath: image.systemImageRelativePath,
+                    username: shadow.afpUsername,
+                    password: shadow.afpPassword
+                )
+                let shadowMountAFPURL = Self.makeAFPURL(
+                    serverIP: serverIP,
+                    port: afpPort,
+                    volume: shadow.shadowVolumeName,
+                    relativePath: nil,
+                    username: shadow.afpUsername,
+                    password: shadow.afpPassword
+                )
+                let replyBSDP = BSDPOptions(
+                    messageType: .select,
+                    serverIdentifier: serverIP,
+                    selectedBootImageID: image.id,
+                    shadowMountPath: shadowMountAFPURL,
+                    shadowFilePath: shadow.shadowFileRelativePath,
+                    machineName: shadow.machineName
+                )
+                replyOptions.append(DHCPRawOption(code: .rootPath, value: Data(rootAFPURL.utf8)))
+                replyOptions.append(contentsOf: replyBSDP.encodeDHCPOptions())
+            }
 
             // ProxyDHCP invariant: yiaddr MUST be 0.0.0.0; siaddr points to TFTP server, file points to booter.
             let reply = BOOTPPacket(
@@ -1809,13 +2053,7 @@ public struct NetBootProtocolResponder: Sendable {
                 sname: serverName,
                 file: image.booterTFTPPath,
                 hasDHCPMagicCookie: true,
-                options: [
-                    DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.ack.rawValue])),
-                    DHCPRawOption(code: .serverIdentifier, value: Data(serverIP.bytes)),
-                    DHCPRawOption(code: .vendorClassIdentifier, value: Data(BOOTPConstants.bsdpVendorClassPrefix.utf8)),
-                    DHCPRawOption(code: .rootPath, value: Data(rootAFPURL.utf8)),
-                    DHCPRawOption(code: .vendorSpecificInformation, value: replyBSDP.encode()),
-                ]
+                options: replyOptions
             )
 
             return NetBootResponderReply(
@@ -1852,38 +2090,10 @@ public struct NetBootProtocolResponder: Sendable {
         }
 
         let shadow = shadowProvider(mac, image)
-        let sharedComponents = image.systemImageRelativePath
-            .split(separator: "/")
-            .map(String.init)
-        let shadowComponents = shadow.shadowFileRelativePath
-            .split(separator: "/")
-            .map(String.init)
-
-        let sharedFilename = sharedComponents.last ?? image.systemImageRelativePath
-        let shadowFilename = shadowComponents.last ?? shadow.shadowFileRelativePath
-
-        let macNCOpts = MacNCOptions(
-            serverVersion: 0,
-            serverInfo: serverName,
-            sharedSystemImageAFPPath: MacNCAFPPath(
-                serverIP: serverIP,
-                serverPort: afpPort,
-                volumeName: shadow.sharedVolumeName,
-                directoryID: 2,
-                pathComponents: sharedComponents
-            ),
-            privateImageAFPPath: MacNCAFPPath(
-                serverIP: serverIP,
-                serverPort: afpPort,
-                volumeName: shadow.shadowVolumeName,
-                directoryID: 2,
-                pathComponents: shadowComponents
-            ),
-            clientName: shadow.machineName,
-            afpCredentials: MacNCAFPAuth(username: shadow.afpUsername, password: shadow.afpPassword),
-            sharedSystemImageFilename: sharedFilename,
-            privateImageFilename: shadowFilename
-        )
+        // Build authentic top-level DHCP options `230–239` (`0xE6–0xEF`) per `Mac OS ROM 9.6.1`
+        // (`FUN_0020c980`) and `NetBoot Desktop Admin 1.2` (`.DecodeDHCP_Tags @ 0x1007980c`).
+        // NEVER wrap `macnc` options inside DHCP Option 43 (`0x2B`)!
+        let macNCOpts = buildMacNCOptions(image: image, shadow: shadow, includeServerInfo: true)
 
         var options: [DHCPRawOption] = []
         if let dhcpType {
@@ -1905,7 +2115,7 @@ public struct NetBootProtocolResponder: Sendable {
             code: .vendorClassIdentifier,
             value: Data((vendorClass ?? BOOTPConstants.macNCVendorClass).utf8)
         ))
-        options.append(DHCPRawOption(code: .vendorSpecificInformation, value: macNCOpts.encode()))
+        options.append(contentsOf: macNCOpts.encodeOptions())
 
         let reply = BOOTPPacket(
             op: .bootReply,
@@ -1935,6 +2145,84 @@ public struct NetBootProtocolResponder: Sendable {
             assignedIP: assignedIP,
             imageName: image.name,
             clientHardware: vendorClass ?? "macnc"
+        )
+    }
+
+    /// Build authentic top-level Classic Mac NetBoot DHCP options (`230–239`) shared by
+    /// Classic Mac OS 9 BSDP `SELECT` ACK (`kind == 0`, `/chosen/bsdp-response`) and
+    /// NetBoot 1.0 BOOTP replies (`/chosen/bootp-response`).
+    ///
+    /// Verified against `Mac OS ROM 9.6.1` (`FUN_0020d234`, `FUN_0020c980`, `FUN_0020c788`) and
+    /// `.LANDisk` (`LANDisk_922.pef` `.afp_login @ 0x10002840`, `.InitCOWShadowMap @ 0x10001ab4`).
+    private func buildMacNCOptions(
+        image: NetBootAdvertisedImage,
+        shadow: NetBootShadowReplyInfo,
+        includeServerInfo: Bool
+    ) -> MacNCOptions {
+        let sharedComponents = image.systemImageRelativePath
+            .split(separator: "/")
+            .map(String.init)
+        let privateComponents = image.privateImageRelativePath?
+            .split(separator: "/")
+            .map(String.init)
+        let shadowComponents = shadow.shadowFileRelativePath
+            .split(separator: "/")
+            .map(String.init)
+        let privateShadowComponents = shadow.privateShadowFileRelativePath?
+            .split(separator: "/")
+            .map(String.init)
+
+        // `.LANDisk` hardcodes `"Cleartxt Passwrd"` with no guest fallback; fall back to default
+        // NetBoot credentials if caller left username empty so tags 232 & 233 are always populated.
+        let effectiveUser = shadow.afpUsername.isEmpty ? BOOTPConstants.defaultNetBootAFPUsername : shadow.afpUsername
+        let effectivePass = shadow.afpUsername.isEmpty ? BOOTPConstants.defaultNetBootAFPPassword : shadow.afpPassword
+
+        let bootPath = MacNCAFPPath(
+            serverIP: serverIP,
+            serverPort: afpPort,
+            volumeName: shadow.sharedVolumeName,
+            directoryID: 2,
+            pathComponents: sharedComponents
+        )
+        let privatePath: MacNCAFPPath? = (privateComponents?.isEmpty == false)
+            ? MacNCAFPPath(
+                serverIP: serverIP,
+                serverPort: afpPort,
+                volumeName: shadow.sharedVolumeName,
+                directoryID: 2,
+                pathComponents: privateComponents!
+            )
+            : nil
+        let shadowBootPath: MacNCAFPPath? = !shadowComponents.isEmpty
+            ? MacNCAFPPath(
+                serverIP: serverIP,
+                serverPort: afpPort,
+                volumeName: shadow.shadowVolumeName,
+                directoryID: 2,
+                pathComponents: shadowComponents
+            )
+            : nil
+        let shadowPrivatePath: MacNCAFPPath? = (privateShadowComponents?.isEmpty == false)
+            ? MacNCAFPPath(
+                serverIP: serverIP,
+                serverPort: afpPort,
+                volumeName: shadow.shadowVolumeName,
+                directoryID: 2,
+                pathComponents: privateShadowComponents!
+            )
+            : nil
+
+        return MacNCOptions(
+            serverVersion: 0,
+            serverInfo: includeServerInfo ? serverName : nil,
+            userName: effectiveUser,
+            password: effectivePass,
+            bootImagePath: bootPath,
+            privateImagePath: privatePath,
+            vmFilePath: nil,
+            machineName: shadow.machineName,
+            shadowBootImagePath: shadowBootPath,
+            shadowPrivateImagePath: shadowPrivatePath
         )
     }
 

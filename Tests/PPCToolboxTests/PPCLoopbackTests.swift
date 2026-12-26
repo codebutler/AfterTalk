@@ -87,13 +87,20 @@ struct PPCLoopbackTests {
             ),
             dictionary: PPCBuiltinDictionaries.simpleText
         )
+        let rejectingApp = PPCVirtualApplication(
+            portInfo: PortInfoRec(
+                authRequired: false,
+                port: PPCPortRec(name: "BusyApp", kind: .creatorAndType(creator: "BUSY", type: "ep01"))
+            ),
+            sessionRejectHandler: { _, _ in 0x1234_5678 }
+        )
 
         let responder = try await PPCResponder.start(
             on: macNode,
             hostName: "Quadra 800",
             zone: "*",
             socket: 210,
-            applications: [finderApp, simpleTextApp],
+            applications: [finderApp, simpleTextApp, rejectingApp],
             users: ["eric": "classic9"],
             allowGuest: true,
             configuration: fastLoopbackADSPConfig
@@ -113,15 +120,24 @@ struct PPCLoopbackTests {
         #expect(host.name == "Quadra 800")
         #expect(host.address.socket == 210)
 
-        // 2. IPCListPorts lists both Finder (authRequired) and SimpleText (guest OK)
+        // 2. Two-message IPCListPorts ('LPRT' -> PortInfoRec[] -> 'LRSP' + count) lists all 3 apps,
+        //    and a non-matching filter cleanly returns 0 ports (0-byte EOM + 'LRSP' count 0).
         let ports = try await PPCClient.listPorts(
             on: host.address,
             using: clientNode,
             configuration: fastLoopbackADSPConfig
         )
-        #expect(ports.count == 2)
+        #expect(ports.count == 3)
         #expect(ports[0].port.name == "Finder" && ports[0].authRequired)
         #expect(ports[1].port.name == "SimpleText" && !ports[1].authRequired)
+
+        let emptyPorts = try await PPCClient.listPorts(
+            on: host.address,
+            using: clientNode,
+            matchPort: PPCPortRec(name: "DoesNotExist", kind: .string("=")),
+            configuration: fastLoopbackADSPConfig
+        )
+        #expect(emptyPorts.isEmpty)
 
         // 3. Guest session to SimpleText succeeds and can fetch SimpleText's 'aete' dictionary
         let guestSession = try await PPCClient.connect(
@@ -136,8 +152,8 @@ struct PPCLoopbackTests {
         _ = try await guestSession.quit()
         await guestSession.end()
 
-        // 4. Guest session to Finder (authRequired == true) is rejected with UREJ code 3
-        await #expect(throws: PPCError.authenticationRejected(code: 3)) {
+        // 4. Guest session to Finder (authRequired == true) is rejected with 'SREJ' code 6 (-932)
+        await #expect(throws: PPCError.sessionRejected(code: PPCSessionRejectCode.guestNotAllowed.rawValue)) {
             _ = try await PPCClient.connect(
                 to: host.address,
                 port: ports[0].port,
@@ -147,8 +163,19 @@ struct PPCLoopbackTests {
             )
         }
 
-        // 5. Wrong password for Finder is rejected with UREJ code 4
-        await #expect(throws: PPCError.authenticationRejected(code: 4)) {
+        // 5. Unknown username is rejected with 'SREJ' code 3 (noUserNameErr -911)
+        await #expect(throws: PPCError.sessionRejected(code: PPCSessionRejectCode.noUserName.rawValue)) {
+            _ = try await PPCClient.connect(
+                to: host.address,
+                port: ports[0].port,
+                auth: .registeredUser(username: "nobody", password: "classic9"),
+                using: clientNode,
+                configuration: fastLoopbackADSPConfig
+            )
+        }
+
+        // 6. Wrong password for Finder is rejected with 'SREJ' code 4 (authFailErr -927)
+        await #expect(throws: PPCError.sessionRejected(code: PPCSessionRejectCode.authFail.rawValue)) {
             _ = try await PPCClient.connect(
                 to: host.address,
                 port: ports[0].port,
@@ -158,7 +185,18 @@ struct PPCLoopbackTests {
             )
         }
 
-        // 6. Valid Users & Groups DES authentication to Finder succeeds!
+        // 7. Application-level PPCReject(rejectInfo) returns 'UREJ' -> userRejected(rejectInfo)
+        await #expect(throws: PPCError.userRejected(rejectInfo: 0x1234_5678)) {
+            _ = try await PPCClient.connect(
+                to: host.address,
+                port: ports[2].port,
+                auth: .guest,
+                using: clientNode,
+                configuration: fastLoopbackADSPConfig
+            )
+        }
+
+        // 8. Valid Users & Groups DES authentication to Finder succeeds!
         let finderSession = try await PPCClient.connect(
             to: host.address,
             port: ports[0].port,
@@ -167,7 +205,7 @@ struct PPCLoopbackTests {
             configuration: fastLoopbackADSPConfig
         )
 
-        // Fetch live Finder 'aete' scripting dictionary over ADSP
+        // Fetch live Finder 'aete' scripting dictionary over ADSP (Classic HighLevelEventMsg + wire 'aevt')
         let finderDicts = try await finderSession.fetchDictionary()
         #expect(finderDicts == [PPCBuiltinDictionaries.finder])
         #expect(finderDicts[0].suites.count == 2)
@@ -176,9 +214,12 @@ struct PPCLoopbackTests {
         let versionDesc = try await finderSession.getData(of: .property("vers", of: .null))
         #expect(versionDesc == .text("9.2.2"))
 
-        // Execute Finder Empty Trash and Restart actions
+        // Execute Finder Empty Trash, Sleep ('fndr'/'snoz'), and Restart actions
         let emptyReply = try await finderSession.emptyTrash()
         #expect(emptyReply?.errorNumber == 0)
+
+        let sleepReply = try await finderSession.sleep()
+        #expect(sleepReply?.errorNumber == 0)
 
         let restartReply = try await finderSession.restart()
         #expect(restartReply?.errorNumber == 0)
@@ -193,6 +234,136 @@ struct PPCLoopbackTests {
         #expect(eventPairs.contains("Finder:ascr/gdte"))
         #expect(eventPairs.contains("Finder:core/getd"))
         #expect(eventPairs.contains("Finder:fndr/empt"))
+        #expect(eventPairs.contains("Finder:fndr/snoz"))
         #expect(eventPairs.contains("Finder:fndr/rest"))
     }
+
+    #if !os(WASI)
+    @Test func eppcTCP3031LoopbackVerifiesSymmetricHandshakeCOBSTrailersGuestRejectionAndChainedMAC() async throws {
+        let finderApp = PPCVirtualApplication(
+            portInfo: PortInfoRec(
+                authRequired: true,
+                port: PPCPortRec(name: "Finder", kind: .creatorAndType(creator: "MACS", type: "ep01"))
+            ),
+            dictionary: PPCBuiltinDictionaries.finder
+        )
+        let simpleTextApp = PPCVirtualApplication(
+            portInfo: PortInfoRec(
+                authRequired: false, // Even when authRequired == false, TCP 3031 rejects Guest!
+                port: PPCPortRec(name: "SimpleText", kind: .creatorAndType(creator: "ttxt", type: "ep01"))
+            ),
+            dictionary: PPCBuiltinDictionaries.simpleText
+        )
+        let busyApp = PPCVirtualApplication(
+            portInfo: PortInfoRec(
+                authRequired: true,
+                port: PPCPortRec(name: "BusyApp", kind: .creatorAndType(creator: "BUSY", type: "ep01"))
+            ),
+            sessionRejectHandler: { _, _ in 0x0000_0042 }
+        )
+
+        let responder = try await EPPCResponder.start(
+            host: "127.0.0.1",
+            port: 0,
+            applications: [finderApp, simpleTextApp, busyApp],
+            users: ["eric": "macos922"]
+        )
+        defer {
+            Task { await responder.stop() }
+        }
+
+        let port = responder.boundPort
+        #expect(port > 0)
+
+        // 1. Two-message IPCListPorts over TCP 3031 (symmetric 'PPCT' + COBS-ZPE + 20B zero trailers)
+        do {
+            let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
+            defer { Task { await client.close() } }
+            let listed = try await client.listPorts()
+            #expect(listed.count == 3)
+            #expect(listed[0].port.name == "Finder")
+            #expect(listed[1].port.name == "SimpleText")
+        }
+
+        // 2. Empty filtered IPCListPorts returns [] with 20-byte zero trailer + 'LRSP' count 0
+        do {
+            let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
+            defer { Task { await client.close() } }
+            let empty = try await client.listPorts(matchPort: PPCPortRec(name: "Nope", kind: .string("=")))
+            #expect(empty.isEmpty)
+        }
+
+        // 3. Guest session over TCP 3031 MUST be rejected with 'SREJ' code 6 (-932), even on SimpleText!
+        do {
+            let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
+            defer { Task { await client.close() } }
+            await #expect(throws: PPCError.sessionRejected(code: PPCSessionRejectCode.guestNotAllowed.rawValue)) {
+                try await client.startSession(targetPort: simpleTextApp.portInfo.port, auth: .guest)
+            }
+        }
+
+        // 4. Wrong password rejected with 'SREJ' code 4 (authFailErr -927)
+        do {
+            let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
+            defer { Task { await client.close() } }
+            await #expect(throws: PPCError.sessionRejected(code: PPCSessionRejectCode.authFail.rawValue)) {
+                try await client.startSession(
+                    targetPort: finderApp.portInfo.port,
+                    auth: .registeredUser(username: "eric", password: "wrong")
+                )
+            }
+        }
+
+        // 5. Application-level PPCReject returns 'UREJ' -> userRejected(rejectInfo: 0x42)
+        do {
+            let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
+            defer { Task { await client.close() } }
+            await #expect(throws: PPCError.userRejected(rejectInfo: 0x42)) {
+                try await client.startSession(
+                    targetPort: busyApp.portInfo.port,
+                    auth: .registeredUser(username: "eric", password: "macos922")
+                )
+            }
+        }
+
+        // 6. Authenticated TCP 3031 session: Mac OS 9 16-byte-inner PBKDF2 + DES + multi-event chained MAC!
+        do {
+            let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
+            defer { Task { await client.close() } }
+            try await client.startSession(
+                targetPort: finderApp.portInfo.port,
+                auth: .registeredUser(username: "eric", password: "macos922")
+            )
+
+            // Event 1: GetAETE (MAC_1 chained from MAC_0 = 20 zero bytes)
+            let aeteReply = try await client.sendAppleEvent(.getAETE(), expectReply: true, throwOnReplyError: true)
+            let dicts = try AETEDecoder.decodeFromReply(try #require(aeteReply))
+            #expect(dicts == [PPCBuiltinDictionaries.finder])
+
+            // Event 2: Get Data version (MAC_2 chained from MAC_1)
+            let versReply = try await client.sendAppleEvent(
+                .getData(of: .property("vers", of: .null)),
+                expectReply: true,
+                throwOnReplyError: true
+            )
+            #expect(versReply?.directObject == .text("9.2.2"))
+
+            // Event 3: Classic Finder Sleep 'fndr'/'snoz' (MAC_3 chained from MAC_2)
+            let sleepReply = try await client.sendAppleEvent(.sleep(), expectReply: true, throwOnReplyError: true)
+            #expect(sleepReply?.errorNumber == 0)
+
+            // Event 4: Finder Restart 'fndr'/'rest' (MAC_4 chained from MAC_3)
+            let restartReply = try await client.sendAppleEvent(.restart(), expectReply: true, throwOnReplyError: true)
+            #expect(restartReply?.errorNumber == 0)
+        }
+
+        // Verify authentic 12-byte PPC block headers observed by EPPCResponder (blockCreator=eventClass, blockType=eventID, userData=0)
+        let headers = await responder.receivedBlockHeaders
+        #expect(headers.count == 4)
+        #expect(headers[0].creator == "ascr" && headers[0].type == "gdte" && headers[0].userData == 0)
+        #expect(headers[1].creator == "core" && headers[1].type == "getd" && headers[1].userData == 0)
+        #expect(headers[2].creator == "fndr" && headers[2].type == "snoz" && headers[2].userData == 0)
+        #expect(headers[3].creator == "fndr" && headers[3].type == "rest" && headers[3].userData == 0)
+    }
+    #endif
 }

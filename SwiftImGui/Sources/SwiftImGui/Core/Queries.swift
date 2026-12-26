@@ -21,6 +21,11 @@ public enum UI {
         ImGui.IsMouseClicked(button, false)
     }
 
+    /// Whether a mouse button was released this frame.
+    public static func isMouseReleased(_ button: ImGuiMouseButton = 0) -> Bool {
+        ImGui.IsMouseReleased(button)
+    }
+
     /// Whether a mouse button was double-clicked this frame.
     public static func isMouseDoubleClicked(_ button: ImGuiMouseButton = 0) -> Bool {
         ImGui.IsMouseDoubleClicked(button)
@@ -41,6 +46,18 @@ public enum UI {
     /// Whether the current window is hovered.
     public static func isWindowHovered(_ flags: ImGuiHoveredFlags = 0) -> Bool {
         ImGui.IsWindowHovered(flags)
+    }
+
+    /// Whether the current window is focused.
+    public static func isWindowFocused(
+        _ flags: ImGuiFocusedFlags = ImGuiFocusedFlags(ImGuiFocusedFlags_RootAndChildWindows.rawValue)
+    ) -> Bool {
+        ImGui.IsWindowFocused(flags)
+    }
+
+    /// Whether a specific ImGui key was pressed this frame.
+    public static func isKeyPressed(_ key: ImGuiKey, repeat allowRepeat: Bool = false) -> Bool {
+        ImGui.IsKeyPressed(key, allowRepeat)
     }
 
     /// Whether the current window is appearing for the first time (e.g. just opened).

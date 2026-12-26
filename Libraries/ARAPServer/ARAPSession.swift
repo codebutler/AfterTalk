@@ -1,19 +1,27 @@
 // ARAPSession.swift
 // ARAPServer
 //
-// Pure-Swift, WASI-safe ARAP 1.0/2.0 server session actor handling the full
-// dial-in lifecycle over any `SerialByteStream`:
-//   AT Modem Negotiation -> MNP4 Link Setup (LR/LT/LA/LD) ->
-//   ARAP Version Negotiation (0x010001 / 0x010002) ->
-//   DES Challenge-Response / Guest Authentication ->
-//   Virtual AppleTalk Node Assignment (START_INFO + ZONE_LIST) ->
-//   Bidirectional DDP Tunneling into `ARAPRouterPort` / `AppleTalkRouter`.
+// Pure-Swift, WASI-safe authentic ARAP 1.0/2.0 server session actor handling
+// the complete Classic Mac OS Apple Remote Access dial-in lifecycle over any
+// `SerialByteStream`:
+//   AT Modem Negotiation -> Apple AR2 / MNP4 3-Way Link Setup (LR/LR/LA) ->
+//   22-Byte Startup Greeting (0x0001/0x0002, "\x0dRemote Access") ->
+//   Reliable Stop-and-Wait Internal Handshake (0x0001 SRVRVERSION ->
+//   0x0002 REMOTEVERS -> 0x0003 AUTH_CHALLENGE -> 0x0004 AUTH_REQUEST ->
+//   0x0005 AUTH_RESULT -> 0x000D SERVER_FEATURE_INFO ->
+//   0x0006 STARTINFOFROMSERVER -> 0x0007 STARTINFOFROMREMOTE ->
+//   0x0008 ZONELISTINFO -> 0x0009 TICKLE) ->
+//   Bidirectional AppleTalk DDP Tunneling (`[0x50, 0x00, 0x00, 0x02]` + Long DDP)
+//   into `ARAPRouterPort` / `AppleTalkRouter`, with teardown via AR2 `LD`.
 //
-// Authoritative Specifications:
-// - ITU-T Recommendation V.42 Annex A (MNP4 async framing & reliable link).
-// - Apple Computer, "Apple Remote Access Protocol (ARAP) Version 2.0 External
-//   Reference Specification" (R0612LL/B, September 1994), §§2–5.
-// - Apple Computer, "Inside AppleTalk, Second Edition" (1990), Ch. 4 (DDP).
+// Authoritative Specifications & Verified Binary Citations:
+// - Apple Open Transport Remote Access 3.1.3 (`OTLib_AR2.pef` & `OTLib_ARAP.pef`):
+//   - Startup greeting: `FUN_100051f4`, `FUN_10005c4c`
+//   - Reliable internal queue, `seqNum`, `0x0000` ACK, 2s retransmit:
+//     `FUN_10006c4c`, `FUN_10006c80`, `FUN_10006f4c`, `FUN_10007120`, `FUN_10007318`
+//   - Server FSM states `0x00..0x17`: `FUN_1000af38`, `FUN_1000befc`, `FUN_1000bff8`,
+//     `FUN_10008ec8`, `FUN_1000c694`, `FUN_1000c7bc`, `FUN_10007354`, `FUN_1000cc48`
+//   - Teardown via AR2 `LD`: `FUN_10004b14`
 
 #if os(WASI)
 import FoundationEssentials
@@ -27,12 +35,12 @@ private let sessionLogger = Logger(label: "com.codebutler.aftertalk.arap.session
 
 // MARK: - User Account, Auth Policy & Configuration
 
-/// A registered dial-in user credential for ARAP 2.0 DES challenge-response authentication
-/// per Apple ARAP 2.0 ERS §4.2 & IETF RFC 2869 §5.1.
+/// A registered dial-in user credential for ARAP 1.0/2.0 DES challenge-response authentication
+/// (`OTLib_ARAP.pef` `FUN_10008ec8`, `FUN_1000d4dc(..., 2)`).
 public struct ARAPUserAccount: Equatable, Hashable, Codable, Sendable {
     /// MacRoman username (matched case-insensitively per Classic Mac Users & Groups conventions).
     public var username: String
-    /// Plaintext password (up to 8 MacRoman characters used as the 64-bit DES key).
+    /// Plaintext password (up to 8 MacRoman characters, left-shifted 1 bit per byte for DES).
     public var password: String
 
     public init(username: String, password: String) {
@@ -41,12 +49,12 @@ public struct ARAPUserAccount: Equatable, Hashable, Codable, Sendable {
     }
 }
 
-/// Authentication policy enforced by an `ARAPSession` during the `AUTH_CHALLENGE` /
-/// `AUTH_RESPONSE` exchange (Apple ARAP 2.0 ERS §4.2).
+/// Authentication policy enforced by an `ARAPSession` during the `AUTH_CHALLENGE` (`0x0003`) /
+/// `AUTH_REQUEST` (`0x0004`) / `AUTH_RESULT` (`0x0005`) exchange (`OTLib_ARAP.pef` `FUN_10008c10`).
 public struct ARAPAuthPolicy: Equatable, Codable, Sendable {
-    /// Allow unauthenticated Guest dial-in sessions.
+    /// Allow unauthenticated Guest dial-in sessions (`serverAccessFlags` bit 0 = 1).
     public var allowGuest: Bool
-    /// Registered user accounts verified via 64-bit DES mutual challenge-response.
+    /// Registered user accounts verified via 64-bit DES (`byte << 1`) mutual challenge-response.
     public var users: [ARAPUserAccount]
 
     public init(allowGuest: Bool = true, users: [ARAPUserAccount] = []) {
@@ -54,15 +62,10 @@ public struct ARAPAuthPolicy: Equatable, Codable, Sendable {
         self.users = users
     }
 
-    /// Advertised `ARAPAuthMethod` sent to the dial-in Mac in `AUTH_CHALLENGE`.
-    public var advertisedMethod: ARAPAuthMethod {
-        if allowGuest && !users.isEmpty {
-            return .guestOrRegisteredUser
-        } else if allowGuest {
-            return .guestOnly
-        } else {
-            return .desChallengeResponse
-        }
+    /// `serverAccessFlags` bitmask transmitted in `AUTH_CHALLENGE` (`0x0003` `+16..+19`,
+    /// `OTLib_ARAP.pef` `FUN_10009e7c`, `FUN_10008c10`).
+    public var serverAccessFlags: ARAPServerAccessFlags {
+        allowGuest ? .guestAllowed : []
     }
 
     /// Look up a configured user account case-insensitively (matching AppleTalk Table D-2 / Users & Groups).
@@ -75,9 +78,9 @@ public struct ARAPAuthPolicy: Equatable, Codable, Sendable {
 
 /// Session-level configuration passed to each `ARAPSession`.
 public struct ARAPSessionConfiguration: Equatable, Sendable {
-    /// Server name advertised in `AUTH_CHALLENGE`.
+    /// Server name advertised in `STARTINFOFROMSERVER` (`0x0006` `+58..+91`).
     public var serverName: String
-    /// Optional login greeting banner sent in `AUTH_CHALLENGE`.
+    /// Optional login greeting banner (reserved for optional `0x0012 SERVER_MESSAGE`).
     public var banner: String
     /// Authentication policy (guest and/or registered DES accounts).
     public var authPolicy: ARAPAuthPolicy
@@ -87,9 +90,9 @@ public struct ARAPSessionConfiguration: Equatable, Sendable {
     public var baudRate: UInt32
     /// Custom AT init command when `modemMode == .physicalModemAnswer`.
     public var physicalModemInit: String
-    /// Maximum allowed connection duration in seconds (`0` = unlimited).
+    /// Maximum allowed connection duration in seconds (`0` = unlimited, sent as `0xFFFFFFFF`).
     public var maxConnectTimeSeconds: UInt32
-    /// Link parameters proposed in MNP4 `LR` reply.
+    /// Link parameters proposed in AR2 / MNP4 `LR` reply.
     public var mnpParameters: MNP4LinkParameters
 
     public init(
@@ -229,8 +232,18 @@ public struct ARAPNodeAssignment: Equatable, Sendable {
 
 // MARK: - ARAP Session Actor
 
-/// Actor managing a single dial-in ARAP 1.0/2.0 client session over a `SerialByteStream`.
+/// Actor managing a single authentic Classic Mac OS ARAP 1.0/2.0 dial-in client session
+/// over a `SerialByteStream` (`OTLib_AR2.pef` & `OTLib_ARAP.pef`).
 public actor ARAPSession {
+    /// Post-ACK lifecycle hook attached to an outbound reliable internal command.
+    private enum InternalAckAction {
+        case none
+        /// Triggered when the client ACKs the final `0x0008 ZONELISTINFO` packet (`FUN_10007354`).
+        case activateSession
+        /// Triggered when the client ACKs a fatal `0x0005 AUTH_RESULT` (`retryAction = 1`).
+        case disconnectAfterAck
+    }
+
     public nonisolated let id: String
     public let configuration: ARAPSessionConfiguration
 
@@ -245,6 +258,18 @@ public actor ARAPSession {
     private var arapReassembler = ARAPStreamReassembler()
 
     private var phase: ARAPSessionPhase
+    /// `true` once AR2/MNP4 establishes and until the 22-byte Startup Greeting (`0x0001`/`0x0002`)
+    /// completes (`OTLib_ARAP.pef` `FUN_10005c4c`).
+    private var awaitingStartupGreeting: Bool = false
+
+    /// Reliable internal control sequence state (`OTLib_ARAP.pef` `FUN_10006c4c`, `FUN_10006c80`, `FUN_10006f4c`).
+    private var txInternalSeq: UInt8 = 0
+    private var rxExpectedInternalSeq: UInt8 = 0
+    private var inFlightInternal: (seq: UInt8, packet: ARAPPacket, action: InternalAckAction, retries: Int)?
+    private var pendingInternalQueue: [(message: ARAPInternalMessage, action: InternalAckAction)] = []
+    private var internalRetransmitTask: Task<Void, Never>?
+    private var tickleTask: Task<Void, Never>?
+
     private var username: String = ""
     private var isGuest: Bool = false
     private var negotiatedVersion: ARAPVersion?
@@ -333,20 +358,20 @@ public actor ARAPSession {
         await runTask?.value
     }
 
-    /// Gracefully disconnect the client by sending ARAP `DISCONNECT` + MNP4 `LD`, releasing
-    /// the virtual AppleTalk node, and closing the underlying byte stream.
+    /// Gracefully disconnect the client via Apple AR2 / MNP4 `LD` (`OTLib_ARAP.pef` `FUN_10004b14`),
+    /// release the virtual AppleTalk node, and close the underlying byte stream.
+    ///
+    /// Note: ARAP has **NO** `0x000A` Disconnect command (`0x000A` is `TIMELEFT`); clean
+    /// session teardown is always signaled at the AR2/MNP4 layer via `LD`.
     public func stop(reason: ARAPResultCode = .serverDisconnect, message: String = "Server shutting down") async {
+        _ = reason
+        _ = message
         guard !isStopped else { return }
-        if phase == .active || phase == .configuring || phase == .authenticating || phase == .versionNegotiation {
-            let disc = ARAPInternalMessage.disconnect(
-                ARAPDisconnectMessage(reasonCode: reason.rawValue, message: message)
-            ).encodePacket()
-            await sendARAPPacket(disc)
-        }
         await finishSession(sendDisconnect: true)
     }
 
-    /// Transmit an outbound AppleTalk `DDPDatagram` from `AppleTalkRouter` to this dial-in Mac.
+    /// Transmit an outbound AppleTalk `DDPDatagram` from `AppleTalkRouter` to this dial-in Mac
+    /// using authentic `[0x50, 0x00, 0x00, 0x02]` + Long DDP framing (`OTLib_ARAP.pef` `FUN_1000533c`).
     public func sendOutboundDDP(_ datagram: DDPDatagram) async {
         guard phase == .active, !isStopped else { return }
         let packet = ARAPDataPacket.encode(datagram: datagram)
@@ -386,7 +411,7 @@ public actor ARAPSession {
         for event in events {
             switch event {
             case .error(let err):
-                sessionLogger.debug("ARAP session \(id) MNP4 framing error: \(err)")
+                sessionLogger.debug("ARAP session \(id) AR2/MNP4 framing error: \(err)")
             case .frame(let rawLPDU):
                 await handleMNP4Frame(rawLPDU)
             }
@@ -398,7 +423,7 @@ public actor ARAPSession {
         do {
             lpdu = try MNP4LPDU.decode(rawLPDU)
         } catch {
-            sessionLogger.debug("ARAP session \(id) invalid MNP4 LPDU: \(error)")
+            sessionLogger.debug("ARAP session \(id) invalid AR2/MNP4 LPDU: \(error)")
             return
         }
 
@@ -408,22 +433,22 @@ public actor ARAPSession {
         }
 
         if step.linkEstablished {
-            // MNP4 link established -> begin ARAP handshake by advertising server versions
-            // (Apple ARAP 2.0 ERS §4.1: SRVRVERSION).
+            // OTLib_AR2.pef FUN_10002e04 -> OTLib_ARAP.pef FUN_10005c4c:
+            // AR2 3-way LR -> LR -> LA handshake complete. Wait for the client's mandatory
+            // 22-byte Startup Greeting (0x0001, 0x0000, version, "\x0dRemote Access")
+            // before transmitting SRVRVERSION (0x0001).
+            awaitingStartupGreeting = true
             phase = .versionNegotiation
-            sessionLogger.info("ARAP session \(id) MNP4 established (k=\(mnpLink.negotiatedParameters.windowSize), N401=\(mnpLink.negotiatedParameters.maxInfoLength))")
-            let srvrVersion = ARAPInternalMessage.serverVersion(
-                ARAPServerVersionMessage(lowestVersion: .v1_0, highestVersion: .v2_0, capabilities: 0)
-            ).encodePacket()
-            await sendARAPPacket(srvrVersion)
+            sessionLogger.info("ARAP session \(id) AR2/MNP4 established (k=\(mnpLink.negotiatedParameters.windowSize), N401=\(mnpLink.negotiatedParameters.maxInfoLength)); awaiting 22-byte startup greeting")
             notifyUpdate()
         }
 
         for userChunk in step.deliveredData {
             do {
-                let packets = try arapReassembler.feed(userChunk)
-                for packet in packets {
-                    await handleARAPPacket(packet)
+                let rawPackets = try arapReassembler.feedRawPackets(userChunk)
+                for rawPacket in rawPackets {
+                    await handleRawARAPPacket(rawPacket)
+                    if isStopped { return }
                 }
             } catch {
                 sessionLogger.warning("ARAP session \(id) stream reassembly error: \(error)")
@@ -433,27 +458,71 @@ public actor ARAPSession {
         }
 
         if let reason = step.disconnectedReason {
-            sessionLogger.info("ARAP session \(id) received MNP4 LD (reason 0x\(String(reason, radix: 16)))")
+            sessionLogger.info("ARAP session \(id) received AR2/MNP4 LD (reason 0x\(String(reason, radix: 16)))")
             await finishSession(sendDisconnect: false)
         }
     }
 
-    // MARK: - ARAP Control & Data Packet State Machine (ARAP 2.0 ERS §§4–5)
+    // MARK: - Phase 1 Startup Greeting & Outer ARAP Dispatch (`OTLib_ARAP.pef`)
 
-    private func handleARAPPacket(_ packet: ARAPPacket) async {
+    private func handleRawARAPPacket(_ rawPacket: Data) async {
         guard !isStopped else { return }
 
-        if packet.isInternal {
+        if awaitingStartupGreeting {
+            // OTLib_ARAP.pef FUN_10005c4c: validate the 22-byte Startup Greeting, echo it
+            // back with packetType patched to 0x0002 (preserving client's version), reset
+            // internal sequence numbers to 0 (FUN_10006c4c), and send SRVRVERSION (0x0001).
             do {
-                let message = try ARAPInternalMessage.decode(from: packet)
-                await handleInternalMessage(message)
+                let greeting = try ARAPStartupGreeting.decode(from: rawPacket)
+                let reply = ARAPStartupGreeting(
+                    packetType: .reply,
+                    result: 0,
+                    version: greeting.version,
+                    protocolString: greeting.protocolString
+                )
+                await sendRawARAPPacket(reply.encodeRaw())
+
+                awaitingStartupGreeting = false
+                txInternalSeq = 0
+                rxExpectedInternalSeq = 0
+                inFlightInternal = nil
+                pendingInternalQueue.removeAll()
+
+                sessionLogger.info("ARAP session \(id) startup greeting verified (\(greeting.version.displayName)); sending SRVRVERSION")
+                // OTLib_ARAP.pef FUN_1000af38 -> FUN_10009d9c: immediately transmit SRVRVERSION.
+                await enqueueInternal(.serverVersion(
+                    ARAPServerVersionMessage(lowestVersion: .v1_0, highestVersion: .v2_0)
+                ))
+                notifyUpdate()
             } catch {
-                sessionLogger.warning("ARAP session \(id) failed to decode internal packet: \(error)")
+                sessionLogger.warning("ARAP session \(id) invalid 22-byte startup greeting: \(error)")
+                await finishSession(sendDisconnect: true)
             }
             return
         }
 
-        // AppleTalk Data Packet (flags = 0x10, ARAP 2.0 ERS §5)
+        let packet: ARAPPacket
+        do {
+            packet = try ARAPPacket.decodeRaw(rawPacket)
+        } catch {
+            sessionLogger.debug("ARAP session \(id) empty ARAP packet")
+            return
+        }
+
+        await handleARAPPacket(packet)
+    }
+
+    private func handleARAPPacket(_ packet: ARAPPacket) async {
+        guard !isStopped else { return }
+
+        // OTLib_ARAP.pef FUN_10005820: bit 6 (0x40) CLEAR = Internal Control (0x10);
+        // bit 6 (0x40) SET = AppleTalk Data (0x50).
+        if packet.isInternal {
+            await handleInternalPacket(packet)
+            return
+        }
+
+        // AppleTalk Data Packet (flags = 0x50, OTLib_ARAP.pef FUN_1000533c / FUN_10005820)
         guard phase == .active, let assignment else {
             sessionLogger.debug("ARAP session \(id) ignoring data packet before active phase")
             return
@@ -489,175 +558,280 @@ public actor ARAPSession {
         }
     }
 
+    // MARK: - Reliable Stop-and-Wait Internal Control Layer (`OTLib_ARAP.pef` `FUN_10006c80` / `FUN_10006f4c` / `FUN_10007120`)
+
+    private func handleInternalPacket(_ packet: ARAPPacket) async {
+        let seq: UInt8
+        let message: ARAPInternalMessage
+        do {
+            (seq, message) = try ARAPInternalMessage.decode(from: packet)
+        } catch {
+            sessionLogger.warning("ARAP session \(id) failed to decode internal packet: \(error)")
+            return
+        }
+
+        // 0x0000 INTERNAL_ACK: retire matching in-flight command and advance stop-and-wait FIFO.
+        if case .ack = message {
+            if let inFlight = inFlightInternal, inFlight.seq == seq {
+                internalRetransmitTask?.cancel()
+                internalRetransmitTask = nil
+                inFlightInternal = nil
+
+                switch inFlight.action {
+                case .none:
+                    break
+                case .activateSession:
+                    await activateSessionAfterZoneListAck()
+                case .disconnectAfterAck:
+                    await finishSession(sendDisconnect: true)
+                    return
+                }
+                await flushNextInternalCommand()
+            }
+            return
+        }
+
+        // OTLib_ARAP.pef FUN_10006c80 & FUN_10007120:
+        // Validate rxExpectedInternalSeq; send immediate 4-byte [0x10, seq, 0x00, 0x00] ACK
+        // (which does NOT increment txInternalSeq) for expected or immediately-prior duplicate seq.
+        if seq == rxExpectedInternalSeq {
+            let ackPkt = ARAPInternalMessage.ack.encodePacket(sequenceNumber: seq)
+            await sendARAPPacket(ackPkt)
+            rxExpectedInternalSeq = rxExpectedInternalSeq &+ 1
+            await handleInternalMessage(message)
+        } else if seq == rxExpectedInternalSeq &- 1 {
+            // Duplicate retransmission from peer: re-ACK without re-dispatching (FUN_10006c80).
+            let ackPkt = ARAPInternalMessage.ack.encodePacket(sequenceNumber: seq)
+            await sendARAPPacket(ackPkt)
+        } else {
+            sessionLogger.debug("ARAP session \(id) dropping out-of-sequence internal cmd seq=\(seq) expected=\(rxExpectedInternalSeq)")
+        }
+    }
+
+    /// Enqueue an outbound ARAP internal control message onto the stop-and-wait reliable FIFO
+    /// (`OTLib_ARAP.pef` `FUN_10006f4c`).
+    private func enqueueInternal(_ message: ARAPInternalMessage, onAck action: InternalAckAction = .none) async {
+        guard !isStopped else { return }
+        pendingInternalQueue.append((message: message, action: action))
+        await flushNextInternalCommand()
+    }
+
+    /// Transmit the head of `pendingInternalQueue` if no internal command is currently awaiting ACK.
+    private func flushNextInternalCommand() async {
+        guard !isStopped, inFlightInternal == nil, !pendingInternalQueue.isEmpty else { return }
+        let next = pendingInternalQueue.removeFirst()
+        let seq = txInternalSeq
+        txInternalSeq = txInternalSeq &+ 1
+        let packet = next.message.encodePacket(sequenceNumber: seq)
+        inFlightInternal = (seq: seq, packet: packet, action: next.action, retries: 0)
+        await sendARAPPacket(packet)
+        startInternalRetransmitTimer(forSeq: seq)
+    }
+
+    /// Arm the 2,000 ms stop-and-wait retransmission loop (`OTLib_ARAP.pef` `FUN_10006f4c`,
+    /// up to 120 retries per `FUN_10007318`).
+    private func startInternalRetransmitTimer(forSeq seq: UInt8) {
+        internalRetransmitTask?.cancel()
+        internalRetransmitTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(ARAPConstants.internalRetransmitIntervalMilliseconds))
+                guard !Task.isCancelled, let self else { break }
+                let keepGoing = await self.handleInternalRetransmitTick(expectedSeq: seq)
+                if !keepGoing { break }
+            }
+        }
+    }
+
+    private func handleInternalRetransmitTick(expectedSeq: UInt8) async -> Bool {
+        guard !isStopped, var inFlight = inFlightInternal, inFlight.seq == expectedSeq else {
+            return false
+        }
+        inFlight.retries += 1
+        if inFlight.retries > ARAPConstants.internalMaxRetries {
+            sessionLogger.warning("ARAP session \(id) internal command seq=\(expectedSeq) exceeded \(ARAPConstants.internalMaxRetries) retries; disconnecting")
+            await finishSession(sendDisconnect: true)
+            return false
+        }
+        inFlightInternal = inFlight
+        await sendARAPPacket(inFlight.packet)
+        return true
+    }
+
+    // MARK: - ARAP Control State Machine (`OTLib_ARAP.pef` `FUN_1000af38..FUN_1000cc48`)
+
     private func handleInternalMessage(_ message: ARAPInternalMessage) async {
         switch message {
-        case .clientVersion(let msg):
+        case .remoteVersion(let msg):
+            // State 0x0e -> 0x0f (FUN_1000befc, FUN_10008b64)
             guard phase == .versionNegotiation else { return }
+            guard msg.result == 0 else {
+                sessionLogger.info("ARAP session \(id) client reported version mismatch (\(msg.result))")
+                await finishSession(sendDisconnect: true)
+                return
+            }
             negotiatedVersion = msg.chosenVersion
             phase = .authenticating
+            await sendFreshAuthChallenge()
 
-            // Generate 8-byte DES challenge nonce and transmit AUTH_CHALLENGE (ARAP 2.0 ERS §4.2).
-            let challenge = ARAPAuthCrypto.generateChallenge()
-            serverChallenge = challenge
-            let authChallenge = ARAPInternalMessage.authChallenge(
-                ARAPAuthChallengeMessage(
-                    authMethod: configuration.authPolicy.advertisedMethod,
-                    serverChallenge: challenge,
-                    serverName: configuration.serverName,
-                    banner: configuration.banner
-                )
-            ).encodePacket()
-            await sendARAPPacket(authChallenge)
-            notifyUpdate()
-
-        case .authResponse(let msg):
+        case .authRequest(let msg):
+            // State 0x0f -> 0x10 (FUN_1000bff8, FUN_10008c10)
             guard phase == .authenticating, let challenge = serverChallenge else { return }
-            await processAuthResponse(msg, serverChallenge: challenge)
+            await processAuthRequest(msg, serverChallenge: challenge)
 
-        case .remoteConfig(let msg):
-            guard phase == .configuring else { return }
-            await completeConfiguration(preferredNode: msg.preferredNode)
+        case .authRetry(let msg):
+            // State 0x11 -> 0x0f on retry (0) or teardown on cancel (1) (FUN_1000908c)
+            guard phase == .authenticating else { return }
+            if msg.result == 0 {
+                await sendFreshAuthChallenge()
+            } else {
+                await finishSession(sendDisconnect: true)
+            }
 
-        case .tickle(let msg):
-            // Echo tickle back to keep idle dial-in sessions alive (ARAP 2.0 ERS §4.5).
-            let reply = ARAPInternalMessage.tickle(
-                ARAPTickleMessage(sequence: msg.sequence, idleSeconds: 0)
-            ).encodePacket()
-            await sendARAPPacket(reply)
+        case .startInfoFromRemote(let msg):
+            // State 0x14 -> 0x15 -> 0x16 (FUN_1000c694, FUN_10009114, FUN_10009578)
+            guard phase == .configuring, let assignment else { return }
+            // OTLib_ARAP.pef FUN_10009114 rejects STARTINFOFROMREMOTE when opt1 >= 2 && opt2 == 0.
+            if msg.option1 >= 2 && msg.option2 == 0 {
+                sessionLogger.warning("ARAP session \(id) rejected STARTINFOFROMREMOTE (opt1=\(msg.option1), opt2=\(msg.option2))")
+                await finishSession(sendDisconnect: true)
+                return
+            }
+            await sendZoneList(for: assignment)
 
-        case .disconnect(let msg):
-            sessionLogger.info("ARAP session \(id) client requested disconnect (code \(msg.reasonCode): \(msg.message))")
-            await finishSession(sendDisconnect: true)
+        case .tickle:
+            // OTLib_ARAP.pef FUN_10009480: server does NOT send a TICKLE in reply to client's
+            // TICKLE (the 4-byte INTERNAL_ACK already acknowledged it in handleInternalPacket).
+            break
 
-        case .serverVersion, .authChallenge, .authResult, .startInfo, .zoneList:
-            // Server-to-client messages; ignore if echoed by misbehaving peer.
+        case .ack, .serverVersion, .authChallenge, .authResult, .startInfoFromServer,
+             .zoneListInfo, .timeLeft, .timeReset, .serverFeatureInfo:
+            // Server-to-client messages (or already handled); ignore if echoed by peer.
             break
         }
     }
 
-    /// Authenticate a client `AUTH_RESPONSE` (Guest or DES mutual challenge-response)
-    /// per Apple ARAP 2.0 ERS §4.2 & RFC 2869 §5.1.
-    private func processAuthResponse(_ msg: ARAPAuthResponseMessage, serverChallenge: Data) async {
+    private func sendFreshAuthChallenge() async {
+        let challenge = ARAPAuthCrypto.generateChallenge()
+        serverChallenge = challenge
+        await enqueueInternal(.authChallenge(
+            ARAPAuthChallengeMessage(
+                authType: 1,
+                serverRand: challenge,
+                serverAccessFlags: configuration.authPolicy.serverAccessFlags
+            )
+        ))
+        notifyUpdate()
+    }
+
+    /// Authenticate a client `AUTH_REQUEST` (`0x0004`, Guest or DES `byte << 1` mutual
+    /// challenge-response) per `OTLib_ARAP.pef` `FUN_10008c10` & `FUN_10008ec8`.
+    private func processAuthRequest(_ msg: ARAPAuthRequestMessage, serverChallenge: Data) async {
+        guard msg.result == 0 else {
+            await finishSession(sendDisconnect: true)
+            return
+        }
+
         if msg.isGuest {
             guard configuration.authPolicy.allowGuest else {
-                let fail = ARAPInternalMessage.authResult(
-                    ARAPAuthResultMessage(
+                // OTLib_ARAP.pef FUN_10008c10: returns -5826 (0xE93E) with retryAction = 1.
+                await enqueueInternal(
+                    .authResult(ARAPAuthResultMessage(
                         resultCode: .guestNotAllowed,
-                        message: "Guest access is disabled on this ARAP server."
-                    )
-                ).encodePacket()
-                await sendARAPPacket(fail)
-                await finishSession(sendDisconnect: true)
+                        retryAction: .failDisconnect
+                    )),
+                    onAck: .disconnectAfterAck
+                )
                 return
             }
 
             isGuest = true
             username = "Guest"
-            let ok = ARAPInternalMessage.authResult(
-                ARAPAuthResultMessage(resultCode: .ok, message: "Welcome, Guest.")
-            ).encodePacket()
-            await sendARAPPacket(ok)
-            await transitionPostAuth()
+            await completeAuthenticationAndSendStartInfo(
+                encryptedClientRand: Data(repeating: 0, count: ARAPConstants.desBlockLength)
+            )
             return
         }
 
-        // Registered user DES challenge-response authentication.
+        // Registered user DES (byte << 1) mutual challenge-response authentication.
         guard let account = configuration.authPolicy.account(forUsername: msg.username) else {
-            let fail = ARAPInternalMessage.authResult(
-                ARAPAuthResultMessage(
+            // OTLib_ARAP.pef FUN_1000c170: -5821 (0xE943) unknown user / fatal auth failure.
+            await enqueueInternal(
+                .authResult(ARAPAuthResultMessage(
                     resultCode: .userNotFound,
-                    message: "Unknown user '\(msg.username)'."
-                )
-            ).encodePacket()
-            await sendARAPPacket(fail)
-            await finishSession(sendDisconnect: true)
+                    retryAction: .failDisconnect
+                )),
+                onAck: .disconnectAfterAck
+            )
             return
         }
 
         do {
             let valid = try ARAPAuthCrypto.verifyResponse(
-                msg.clientResponse,
+                msg.encryptedServerRand,
                 forChallenge: serverChallenge,
                 password: account.password
             )
             guard valid else {
-                let fail = ARAPInternalMessage.authResult(
-                    ARAPAuthResultMessage(
+                // OTLib_ARAP.pef FUN_10008ec8: -5822 (0xE942) bad password.
+                await enqueueInternal(
+                    .authResult(ARAPAuthResultMessage(
                         resultCode: .invalidCredentials,
-                        message: "Incorrect password."
-                    )
-                ).encodePacket()
-                await sendARAPPacket(fail)
-                await finishSession(sendDisconnect: true)
+                        retryAction: .failDisconnect
+                    )),
+                    onAck: .disconnectAfterAck
+                )
                 return
             }
 
-            // Mutual authentication: encrypt clientChallenge with the same user password DES key.
-            let serverResponse = try ARAPAuthCrypto.computeResponse(
-                challenge: msg.clientChallenge,
+            // Mutual authentication: encrypt clientRand with the same 1-bit-shifted password DES key.
+            let encClientRand = try ARAPAuthCrypto.computeResponse(
+                challenge: msg.clientRand,
                 password: account.password
             )
             isGuest = false
             username = account.username
-
-            let ok = ARAPInternalMessage.authResult(
-                ARAPAuthResultMessage(
-                    resultCode: .ok,
-                    serverResponse: serverResponse,
-                    message: "Authenticated as \(account.username)."
-                )
-            ).encodePacket()
-            await sendARAPPacket(ok)
-            await transitionPostAuth()
+            await completeAuthenticationAndSendStartInfo(encryptedClientRand: encClientRand)
         } catch {
-            let fail = ARAPInternalMessage.authResult(
-                ARAPAuthResultMessage(
+            await enqueueInternal(
+                .authResult(ARAPAuthResultMessage(
                     resultCode: .invalidCredentials,
-                    message: "Authentication error."
-                )
-            ).encodePacket()
-            await sendARAPPacket(fail)
-            await finishSession(sendDisconnect: true)
+                    retryAction: .failDisconnect
+                )),
+                onAck: .disconnectAfterAck
+            )
         }
     }
 
-    /// Advance after successful auth: ARAP 2.0 waits for `REMOTE_CONFIG`; ARAP 1.0 assigns
-    /// node & sends `START_INFO` + `ZONE_LIST` immediately (ARAP 2.0 ERS §4.3).
-    private func transitionPostAuth() async {
-        phase = .configuring
-        notifyUpdate()
-        if negotiatedVersion == .v1_0 {
-            await completeConfiguration(preferredNode: 0)
-        }
-    }
-
-    /// Register the virtual AppleTalk node with `ARAPRouterPort` and send `START_INFO` + `ZONE_LIST`.
-    private func completeConfiguration(preferredNode: UInt8) async {
+    /// Allocate the client's virtual AppleTalk node and enqueue the authentic post-auth
+    /// sequence (`OTLib_ARAP.pef` `FUN_10008ec8`):
+    /// 1. `0x0005 AUTH_RESULT` (`result = 0`, `encClientRand`, `retryAction = 0`)
+    /// 2. `0x000D SERVER_FEATURE_INFO` (24 B, ARAP 2.0 only)
+    /// 3. `0x0006 STARTINFOFROMSERVER` (100 B, `sendBufSz = recvBufSz = 0` disabling Smart Buffering)
+    /// Then enter `.configuring` (state `0x14`) awaiting client's `0x0007 STARTINFOFROMREMOTE`.
+    private func completeAuthenticationAndSendStartInfo(encryptedClientRand: Data) async {
         let nodeAssignment: ARAPNodeAssignment
         if let bridge = routerBridge {
             guard let allocated = await bridge.registerSession(
                 sessionID: id,
-                preferredNode: preferredNode,
+                preferredNode: 0,
                 deliverOutbound: { [weak self] datagram in
                     await self?.sendOutboundDDP(datagram)
                 }
             ) else {
-                let disc = ARAPInternalMessage.disconnect(
-                    ARAPDisconnectMessage(
-                        reasonCode: ARAPResultCode.noNodeAvailable.rawValue,
-                        message: "No free AppleTalk node addresses available."
-                    )
-                ).encodePacket()
-                await sendARAPPacket(disc)
-                await finishSession(sendDisconnect: true)
+                await enqueueInternal(
+                    .authResult(ARAPAuthResultMessage(
+                        resultCode: .noNodeAvailable,
+                        retryAction: .failDisconnect
+                    )),
+                    onAck: .disconnectAfterAck
+                )
                 return
             }
             nodeAssignment = allocated
         } else {
             // Standalone fallback (used when testing ARAPSession without a router bridge).
-            let node = (preferredNode >= 2 && preferredNode <= 254) ? preferredNode : 2
             nodeAssignment = ARAPNodeAssignment(
-                clientAddress: AppleTalkAddress(network: ARAPConstants.defaultNetwork, node: node, socket: 0),
+                clientAddress: AppleTalkAddress(network: ARAPConstants.defaultNetwork, node: 2, socket: 0),
                 serverAddress: AppleTalkAddress(network: ARAPConstants.defaultNetwork, node: 1, socket: 0),
                 netRangeStart: ARAPConstants.defaultNetwork,
                 netRangeEnd: ARAPConstants.defaultNetwork,
@@ -667,39 +841,123 @@ public actor ARAPSession {
         }
 
         assignment = nodeAssignment
-        phase = .active
+        phase = .configuring
 
-        // Transmit STARTINFOFROMSERVER (ARAP 2.0 ERS §4.3)
-        let startInfo = ARAPInternalMessage.startInfo(
-            ARAPStartInfoMessage(
-                assignedNetwork: nodeAssignment.clientAddress.network,
-                assignedNode: nodeAssignment.clientAddress.node,
-                serverNetwork: nodeAssignment.serverAddress.network,
-                serverNode: nodeAssignment.serverAddress.node,
-                netRangeStart: nodeAssignment.netRangeStart,
-                netRangeEnd: nodeAssignment.netRangeEnd,
-                defaultZone: nodeAssignment.defaultZone,
-                maxConnectTimeSeconds: configuration.maxConnectTimeSeconds,
-                flags: 0x0001
-            )
-        ).encodePacket()
-        await sendARAPPacket(startInfo)
+        // 1. AUTH_RESULT (0x0005)
+        await enqueueInternal(.authResult(ARAPAuthResultMessage(
+            resultCode: .ok,
+            encryptedClientRand: encryptedClientRand,
+            retryAction: .ok
+        )))
 
-        // Transmit ZONELISTINFO (ARAP 2.0 ERS §4.4) chunked into <= 16 zones per packet.
+        // 2. SERVER_FEATURE_INFO (0x000D, 24 B) — required on ARAP 2.0 right after AUTH_RESULT
+        //    (OTLib_ARAP.pef FUN_1000a18c / FUN_100084b0); omitted on ARAP 1.0.
+        if negotiatedVersion != .v1_0 {
+            await enqueueInternal(.serverFeatureInfo(ARAPServerFeatureInfoMessage()))
+        }
+
+        // 3. STARTINFOFROMSERVER (0x0006, 100 B) — sendBufSz = recvBufSz = 0 cleanly disables
+        //    Smart Buffering so both peers exchange plain [0x50, 0x00, 0x00, 0x02] + Long DDP
+        //    (OTLib_ARAP.pef FUN_1000a3c8, FUN_10004884).
+        let timeLimit = effectiveConnectTimeLimit
+        await enqueueInternal(.startInfoFromServer(ARAPStartInfoFromServerMessage(
+            sendBufferSize: 0,
+            receiveBufferSize: 0,
+            serverNetwork: nodeAssignment.serverAddress.network,
+            serverNode: UInt16(nodeAssignment.serverAddress.node),
+            connectTimeLimitSeconds: timeLimit,
+            appearNetwork: nodeAssignment.clientAddress.network,
+            appearNode: UInt16(nodeAssignment.clientAddress.node),
+            serverZone: nodeAssignment.defaultZone,
+            serverName: configuration.serverName,
+            option1: 1,
+            option2: 1
+        )))
+
+        notifyUpdate()
+    }
+
+    /// Transmit one or more `0x0008 ZONELISTINFO` packets (`OTLib_ARAP.pef` `FUN_10009578`,
+    /// `FUN_1000a738`), activating the session once the client ACKs the final (`isLast = 1`) chunk.
+    private func sendZoneList(for nodeAssignment: ARAPNodeAssignment) async {
         let zones = nodeAssignment.allZones.isEmpty ? [nodeAssignment.defaultZone] : nodeAssignment.allZones
-        let chunkSize = 16
+        // Each zone Pascal string is at most 33 bytes; 14 zones fits comfortably inside a 500B packet.
+        let chunkSize = 14
         var offset = 0
         while offset < zones.count {
             let end = min(offset + chunkSize, zones.count)
             let chunk = Array(zones[offset..<end])
             let isLast = (end >= zones.count)
-            let zl = ARAPInternalMessage.zoneList(ARAPZoneListMessage(isLast: isLast, zones: chunk)).encodePacket()
-            await sendARAPPacket(zl)
+            await enqueueInternal(
+                .zoneListInfo(ARAPZoneListMessage(isLast: isLast, zones: chunk)),
+                onAck: isLast ? .activateSession : .none
+            )
             offset = end
         }
+    }
 
-        sessionLogger.info("ARAP session \(id) active as \(userDisplayForLog) at \(nodeAssignment.clientAddress.network).\(nodeAssignment.clientAddress.node) (zone '\(nodeAssignment.defaultZone)')")
+    /// Transition to `.active` (state `0x17`), enable AppleTalk DDP data phase, send the
+    /// initial `0x0009 TICKLE`, and arm the 20,000 ms periodic tickle timer (`FUN_1000cc48`).
+    private func activateSessionAfterZoneListAck() async {
+        guard !isStopped, let assignment else { return }
+        phase = .active
+        sessionLogger.info("ARAP session \(id) active as \(userDisplayForLog) at \(assignment.clientAddress.network).\(assignment.clientAddress.node) (zone '\(assignment.defaultZone)')")
         notifyUpdate()
+
+        // OTLib_ARAP.pef FUN_1000cc48: immediately emit initial TICKLE and schedule every 20s.
+        let serverNet = assignment.serverAddress.network
+        let timeLimit = effectiveConnectTimeLimit
+        await enqueueInternal(.tickle(ARAPTickleMessage(network: serverNet, timeLeftSeconds: timeLimit)))
+        startTickleTimer(serverNetwork: serverNet)
+    }
+
+    private func startTickleTimer(serverNetwork: UInt16) {
+        tickleTask?.cancel()
+        tickleTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(ARAPConstants.tickleIntervalMilliseconds))
+                guard !Task.isCancelled, let self else { break }
+                let stillActive = await self.sendPeriodicTickle(serverNetwork: serverNetwork)
+                if !stillActive { break }
+            }
+        }
+    }
+
+    private func sendPeriodicTickle(serverNetwork: UInt16) async -> Bool {
+        guard !isStopped, phase == .active else { return false }
+        let remaining = remainingConnectTimeSeconds()
+        if let rem = remaining {
+            if rem == 0 {
+                sessionLogger.info("ARAP session \(id) connect time limit reached; disconnecting via AR2 LD")
+                await finishSession(sendDisconnect: true)
+                return false
+            }
+            // OTLib_ARAP.pef FUN_1000a968: emit TIMELEFT (0x000A) warning when < 141s (0x8d) remain.
+            if rem < ARAPConstants.timeLeftWarningThresholdSeconds {
+                await enqueueInternal(.timeLeft(ARAPTimeLeftMessage(secondsRemaining: rem)))
+            }
+            await enqueueInternal(.tickle(ARAPTickleMessage(network: serverNetwork, timeLeftSeconds: rem)))
+        } else {
+            await enqueueInternal(.tickle(ARAPTickleMessage(
+                network: serverNetwork,
+                timeLeftSeconds: ARAPConstants.unlimitedConnectTime
+            )))
+        }
+        return true
+    }
+
+    private var effectiveConnectTimeLimit: UInt32 {
+        configuration.maxConnectTimeSeconds == 0
+            ? ARAPConstants.unlimitedConnectTime
+            : configuration.maxConnectTimeSeconds
+    }
+
+    private func remainingConnectTimeSeconds() -> UInt32? {
+        guard configuration.maxConnectTimeSeconds > 0 else { return nil }
+        let elapsed = UInt32(max(0, Int(Date().timeIntervalSince(connectedAt))))
+        return elapsed >= configuration.maxConnectTimeSeconds
+            ? 0
+            : (configuration.maxConnectTimeSeconds - elapsed)
     }
 
     private var userDisplayForLog: String {
@@ -707,6 +965,14 @@ public actor ARAPSession {
     }
 
     // MARK: - Outbound Helpers & Cleanup
+
+    private func sendRawARAPPacket(_ rawPayload: Data) async {
+        let framedARAP = ARAPStreamReassembler.frameRawPacket(rawPayload)
+        let mnpFrames = mnpLink.enqueueUserData(framedARAP)
+        for frame in mnpFrames {
+            try? await sendRawBytes(frame)
+        }
+    }
 
     private func sendARAPPacket(_ packet: ARAPPacket) async {
         let framedARAP = packet.encodeFramed()
@@ -725,7 +991,15 @@ public actor ARAPSession {
     private func finishSession(sendDisconnect: Bool) async {
         guard !isStopped else { return }
         isStopped = true
-        if sendDisconnect && mnpLink.state == .established {
+        internalRetransmitTask?.cancel()
+        internalRetransmitTask = nil
+        tickleTask?.cancel()
+        tickleTask = nil
+        inFlightInternal = nil
+        pendingInternalQueue.removeAll()
+
+        // OTLib_ARAP.pef FUN_10004b14: disconnect is signaled at the AR2/MNP4 layer via LD.
+        if sendDisconnect && (mnpLink.state == .established || mnpLink.state == .waitLA) {
             let ld = mnpLink.disconnect(reason: .userInitiated)
             try? await sendRawBytes(ld)
         }

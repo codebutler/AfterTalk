@@ -255,9 +255,12 @@ struct ToolbarScreen: Screen {
                 "tb_utilities",
                 icon: icons.appleTalk32,
                 size: btnSize,
-                toggled: appState.showAppleTalkTools || appState.showAppleTalkRouter || appState.showProgramLinking || helperOpen || router.isRunning,
+                toggled: appState.showAppleTalkTools || appState.showAppleTalkRouter || appState.showProgramLinking || appState.showNetworkAssistant || helperOpen || router.isRunning,
                 tooltip: router.isRunning ? "Network Utilities (Router Running)" : "Network Utilities"
             ) { [self] in
+                MenuItem("Network Assistant...") {
+                    appState.openNetworkAssistantWindow()
+                }
                 MenuItem("Network Inspector...") {
                     appState.openNetworkInspectorWindow()
                 }

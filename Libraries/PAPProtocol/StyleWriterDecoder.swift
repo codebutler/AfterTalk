@@ -2,26 +2,29 @@
 // PAPProtocol
 //
 // Pure-Swift, WASI-safe job analyzer and decoder for Apple Color StyleWriter /
-// GrayShare / PrinterShare print jobs received over AppleTalk PAP.
+// GrayShare / Printer Share print jobs received over ADSP (``GrayShareServer``)
+// or diagnostic PAP streams.
 //
-// Specification & Protocol Scope Notes:
-// - Apple StyleWriter II and Color StyleWriter (1500, 2200, 2400, 2500, Pro) were
-//   QuickDraw host-based inkjet printers (built on Canon BubbleJet / HP-derived engines)
-//   that lacked an onboard PostScript interpreter.
-// - On AppleTalk networks, these printers were exposed either via Apple's *GrayShare* /
-//   *ColorShare* (PrinterShare extension on a host Mac) or the optional *Color StyleWriter
-//   LocalTalk Module*, advertising NBP entity types `"Color StyleWriter"`, `"StyleWriter"`,
-//   or `"GrayShare"` over standard PAP (*Inside AppleTalk, 2nd Ed.*, Ch. 10 pp. 10-4–10-16).
-// - Protocol scope & limitations:
-//   1. Full NBP registration, PAP `SendStatus`/`Status`, `OpenConn`/`SendData`/`EOF`
-//      spooling, and raw job capture are supported for all StyleWriter/GrayShare clients.
-//   2. If the incoming PAP payload is a PCL3/BubbleJet raster stream (`ESC E` / `ESC *`)
-//      or plain text (e.g., from `aft print send` or diagnostic tools), ``StyleWriterDecoder``
-//      renders crisp RGBA pages ready for PNG/PDF/CUPS output.
-//   3. Proprietary Apple PrinterShare/GrayShare compressed QuickDraw spool streams
-//      (which vary across System 7 / Mac OS 8 driver releases and have no public Apple wire
-//      specification) are detected cleanly, summarized with header diagnostics, and preserved
-//      losslessly as raw `.swraw` spool captures via ``PrintOutputBackend``.
+// Reverse-engineered specification notes (`Printer Share` v1.1.3 `INIT`/`pbc2`,
+// `StyleWriter 1200` v2.1.1, `Color SW 1500`/`2500` v2.2.1, `Color SW Pro` v1.5.2):
+// - Authentic Classic Mac OS GrayShare / Color StyleWriter sharing runs exclusively
+//   over **ADSP** (`CODE 13` `dspCLInit`/`dspCLListen`/`ocAccept`), advertising spaceless
+//   NBP entity types `"StyleWriter1200"`, `"ColorStyleWriter2400"`, and `"ColorStyleWriterPro"`
+//   (`STR -9001` / `PSEL -8192`).
+// - GrayShare does NOT transmit raster bands over the network: the client uses the
+//   12-opcode ADSP RPC (`0x00..0x17`, `CODE 12`) to stream a dual-fork **QuickDraw `strm`
+//   spool file** (12 four-character stream tags from `strm 128`: `Indx`, `Shpe`, `Text`,
+//   `Rgn `, `Poly`, `BitM`, `PixM`, `Mask`, `CTab`, `PixP`, `Stte`, `Patt` in the data fork,
+//   plus `PREC` / ColorSync resources in the resource fork). Rasterization to Canon BubbleJet
+//   or HP PCL3 ink bands occurs exclusively on the host Mac.
+// - Protocol scope:
+//   1. Authentic ADSP GrayShare dual-fork QuickDraw `strm` spool files are classified as
+//      `.quickDrawStream`, summarized with detected `strm 128` record tags, and preserved
+//      losslessly as `.swraw` via ``PrintOutputBackend``.
+//   2. If an incoming stream contains HP PCL3 raster escapes (`ESC E` / `ESC *`) or plain
+//      text (e.g., from `aft print send` or diagnostic tools), ``StyleWriterDecoder`` renders
+//      crisp RGBA pages ready for PNG/PDF/CUPS output.
+//   3. Other opaque binary spool streams are classified as `.proprietarySpool` and saved raw.
 
 #if os(WASI)
 import FoundationEssentials
@@ -29,14 +32,50 @@ import FoundationEssentials
 import Foundation
 #endif
 
-/// Detected stream format inside a StyleWriter / GrayShare PAP job.
+/// The 12 authentic QuickDraw spool stream four-character record tags defined in
+/// `StyleWriter 1200` / `Color SW 1500` / `Color SW 2500` / `Color SW Pro` resource `strm 128`.
+public enum GrayShareQuickDrawTag: String, CaseIterable, Sendable, Equatable {
+    /// `Indx`: Page / record index (`IndexStreamerWrite`).
+    case index = "Indx"
+    /// `Shpe`: QuickDraw vector shapes (`ShapesWrite`).
+    case shapes = "Shpe"
+    /// `Text`: QuickDraw text runs (`TextWrite`).
+    case text = "Text"
+    /// `Rgn `: QuickDraw regions.
+    case region = "Rgn "
+    /// `Poly`: QuickDraw polygons.
+    case polygon = "Poly"
+    /// `BitM`: 1-bit QuickDraw BitMaps (`BitMapWrite`).
+    case bitmap = "BitM"
+    /// `PixM`: Color QuickDraw PixMaps (`PixMapWrite`).
+    case pixmap = "PixM"
+    /// `Mask`: Clipping / transfer masks.
+    case mask = "Mask"
+    /// `CTab`: QuickDraw ColorTables.
+    case colorTable = "CTab"
+    /// `PixP`: Color PixPats.
+    case pixPat = "PixP"
+    /// `Stte`: GrafPort / CGrafPort drawing state (`StatesWrite`).
+    case state = "Stte"
+    /// `Patt`: 8x8 QuickDraw Patterns.
+    case pattern = "Patt"
+
+    /// 4-byte ASCII representation of this `strm 128` tag.
+    public var fourBytes: [UInt8] {
+        Array(rawValue.utf8)
+    }
+}
+
+/// Detected stream format inside a StyleWriter / GrayShare job.
 public enum StyleWriterStreamFormat: String, Sendable, Equatable {
-    /// Embedded HP PCL3 raster stream (e.g., Color StyleWriter Pro / compatible drivers).
+    /// Authentic Classic Mac GrayShare dual-fork QuickDraw `strm` spool (`strm 128` tags:
+    /// `Indx`, `Shpe`, `Text`, `Rgn `, `Poly`, `BitM`, `PixM`, `Mask`, `CTab`, `PixP`, `Stte`, `Patt`).
+    case quickDrawStream
+    /// Embedded HP PCL3 raster stream (e.g., Color StyleWriter Pro / compatible test senders).
     case pcl3Raster
     /// Printable plain text (e.g., diagnostic or CLI text print job).
     case plainText
-    /// Proprietary Apple GrayShare / ColorShare / Canon BubbleJet binary spool stream
-    /// (captured losslessly as `.swraw`).
+    /// Other opaque Apple GrayShare / Canon BubbleJet binary spool stream (saved losslessly as `.swraw`).
     case proprietarySpool
 }
 
@@ -79,7 +118,7 @@ public struct StyleWriterDecoder: Sendable {
         self.textDPI = max(72, textDPI)
     }
 
-    /// Analyze and (when supported) render a StyleWriter / GrayShare PAP job stream.
+    /// Analyze and (when supported) render a StyleWriter / GrayShare job stream.
     public func decode(_ data: Data) -> StyleWriterDecodeResult {
         guard !data.isEmpty else {
             return StyleWriterDecodeResult(
@@ -90,7 +129,20 @@ public struct StyleWriterDecoder: Sendable {
             )
         }
 
-        // 1. Check for PCL3 escape sequences (`ESC E` or `ESC *` / `ESC &`) used by
+        // 1. Check for authentic GrayShare QuickDraw `strm` spool tags (`strm 128`:
+        //    `Indx`, `Shpe`, `Text`, `Rgn `, `Poly`, `BitM`, `PixM`, `Mask`, `CTab`, `PixP`, `Stte`, `Patt`).
+        let detectedTags = detectQuickDrawStreamTags(in: data)
+        if !detectedTags.isEmpty && !looksLikePlainText(data) {
+            let tagNames = detectedTags.map(\.rawValue).joined(separator: ", ")
+            return StyleWriterDecodeResult(
+                detectedFormat: .quickDrawStream,
+                pages: [],
+                summary: "Captured GrayShare QuickDraw strm spool (\(data.count) bytes, tags: \(tagNames))",
+                rawByteCount: data.count
+            )
+        }
+
+        // 2. Check for PCL3 escape sequences (`ESC E` or `ESC *` / `ESC &`) used by
         //    Color StyleWriter Pro (HP DeskJet-based engine) or PCL3 test senders.
         if looksLikePCL3(data) {
             let pclResult = PCL3Decoder().decode(data)
@@ -184,6 +236,34 @@ public struct StyleWriterDecoder: Sendable {
             summary: "Captured raw StyleWriter/GrayShare spool (\(data.count) bytes, header: \(headerHex))",
             rawByteCount: data.count
         )
+    }
+
+    /// Scan raw GrayShare spool bytes for authentic 4-character `strm 128` QuickDraw tags
+    /// without using regular expressions.
+    public func detectQuickDrawStreamTags(in data: Data) -> [GrayShareQuickDrawTag] {
+        guard data.count >= 4 else { return [] }
+        let bytes = Array(data)
+        var found: [GrayShareQuickDrawTag] = []
+        var seen: Set<GrayShareQuickDrawTag> = []
+
+        for i in 0...(bytes.count - 4) {
+            let b0 = bytes[i]
+            let b1 = bytes[i + 1]
+            let b2 = bytes[i + 2]
+            let b3 = bytes[i + 3]
+            for tag in GrayShareQuickDrawTag.allCases where !seen.contains(tag) {
+                let tb = tag.fourBytes
+                if b0 == tb[0] && b1 == tb[1] && b2 == tb[2] && b3 == tb[3] {
+                    seen.insert(tag)
+                    found.append(tag)
+                    break
+                }
+            }
+            if seen.count == GrayShareQuickDrawTag.allCases.count {
+                break
+            }
+        }
+        return found
     }
 
     private func looksLikePCL3(_ data: Data) -> Bool {

@@ -751,8 +751,23 @@ public actor PAPClient {
 
     // MARK: - Connectionless Status
 
-    /// Query a LaserWriter's live status string via connectionless `SendStatus` / `Status`.
+    /// Query a PAP printer's live status string via connectionless `SendStatus` / `Status`.
     public func getStatus(at sls: AppleTalkAddress) async throws -> String {
+        try await getStatusReply(at: sls).status
+    }
+
+    /// Query a PAP printer's raw binary status payload bytes via connectionless `SendStatus` / `Status`.
+    ///
+    /// Required for inspecting ImageWriter II / LQ 2-byte binary status bitmasks
+    /// (`AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_0000137a`, `[0x80, 0x00]` idle color)
+    /// without lossy string conversion.
+    public func getRawStatus(at sls: AppleTalkAddress) async throws -> Data {
+        try await getStatusReply(at: sls).rawStatus
+    }
+
+    /// Query a PAP printer's full ``PAPStatusReply`` (both MacRoman text and raw bytes)
+    /// via connectionless `SendStatus` / `Status` (*Inside AppleTalk*, Ch. 10 p. 10-12).
+    public func getStatusReply(at sls: AppleTalkAddress) async throws -> PAPStatusReply {
         let (io, localSocket, ownsSocket) = try await acquireSocket()
         defer {
             if ownsSocket {
@@ -782,7 +797,7 @@ public actor PAPClient {
                    let header = PAPATPHeader.parse(datagram.payload),
                    header.transactionID == tid,
                    let statusReply = PAPWire.parseStatus(header) {
-                    return statusReply.status
+                    return statusReply
                 }
             } else if ContinuousClock.now < stepDeadline {
                 try await Task.sleep(for: .milliseconds(10))
