@@ -521,7 +521,6 @@ public struct PCL3Decoder: Sendable {
             // `ESC , c A " JOB <user>\r"` and `ESC , c A " DOCUMENT <title>\r"` before `ESC E`.
             case (0x2C, 0x63, 0x41): // , c A
                 return .commentUntilCR
-
             default:
                 return nextDefault
             }

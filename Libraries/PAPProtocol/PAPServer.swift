@@ -946,6 +946,10 @@ public actor PAPServer {
 
         let task = Task { [weak self] in
             guard let self else { return }
+            // Give Classic Mac PAP drivers (e.g. `DW 3.1 (AppleTalk)` `PAP 0`) a brief moment
+            // to process `OpenConnReply` and arm their `Rw` socket before the server's initial
+            // `SendData(seq=1)` arrives, avoiding a 15-second ATP retransmit stall.
+            try? await Task.sleep(for: .milliseconds(50))
             await self.runJob(jobID: jobID, connection: conn, sourceAddress: workstationPeer)
         }
         activeJobTasks[jobID] = task
@@ -1068,16 +1072,18 @@ public actor PAPServer {
                         if !replies.isEmpty {
                             for reply in replies {
                                 papServerLogger.debug("PAPServer '\(configuration.printerName)' TX DeskWriter query reply (\(reply.count)B)")
-                                try await connection.writeAll(reply, eof: false)
+                                try await connection.writeAll(reply, eof: receivedEOF)
                             }
                             answeredInteractiveQuery = true
+                            if receivedEOF {
+                                sentReplyEOF = true
+                            }
                             // Do not accumulate standalone query chunks as raster print data.
                             if Self.isPureDeskWriterQueryChunk(result.data) {
                                 continue
                             }
                         }
                     }
-
                     if !result.data.isEmpty {
                         accumulated.append(result.data)
                     }
@@ -1244,7 +1250,6 @@ public actor PAPServer {
             || chunk == deskWriterPenQuery
             || chunk == deskWriterNozzleQuery
     }
-
     private func finishJob(jobID: UUID) {
         activeConnections.removeValue(forKey: jobID)
         activeJobTasks.removeValue(forKey: jobID)

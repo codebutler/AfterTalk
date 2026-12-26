@@ -960,6 +960,53 @@ struct SLPTests {
         #expect(customV1.count == 1)
         #expect(customV1[0].req.scopes == ["ENGINEERING"])
     }
+
+    @Test("Multi-homed SLPServiceAgent returns only peer-subnet URLs and SAAdvert address")
+    func multiHomedSubnetSelectionForPeer() throws {
+        let subnets = try [
+            #require(SLPIPv4Subnet(address: "192.168.180.115", netmask: "255.255.255.0")),
+            #require(SLPIPv4Subnet(address: "100.83.155.88", netmask: "255.255.255.255")),
+            #require(SLPIPv4Subnet(address: "192.168.139.3", netmask: "255.255.254.0")),
+            #require(SLPIPv4Subnet(address: "192.168.105.1", netmask: "255.255.255.0")),
+        ]
+        let regs = [
+            SLPServiceRegistration.afpOverTCP(name: "AfterTalk-SLP", host: "192.168.180.115", port: 548),
+            SLPServiceRegistration.afpOverTCP(name: "AfterTalk-SLP", host: "100.83.155.88", port: 548),
+            SLPServiceRegistration.afpOverTCP(name: "AfterTalk-SLP", host: "192.168.139.3", port: 548),
+            SLPServiceRegistration.afpOverTCP(name: "AfterTalk-SLP", host: "192.168.105.1", port: 548),
+        ]
+        let allLocal = Set(subnets.map(\.address))
+
+        // Peer on bridge101 (192.168.105.2) must receive ONLY the 192.168.105.1 registration & SA address
+        let selected = SLPServiceAgent.selectRegistrationsForPeer(
+            peerHost: "192.168.105.2",
+            registrations: regs,
+            localSubnets: subnets,
+            fallbackLocalAddresses: allLocal
+        )
+        #expect(selected.registrations.count == 1)
+        #expect(selected.registrations.first?.url.contains("192.168.105.1") == true)
+        #expect(selected.localAddresses == ["192.168.105.1"])
+
+        // End-to-end SrvRply for bare "afp" (Mac OS 9.2.2 Network Browser) returns solely the reachable URL
+        let req = SLPPacket(
+            version: .v2,
+            xid: 0x4242,
+            body: .srvRqst(SLPSrvRqst(prList: [], serviceType: "afp", scopes: ["DEFAULT"], predicate: "", spi: ""))
+        )
+        let reply = try #require(SLPServiceResponder.handleRequest(
+            req,
+            registrations: selected.registrations,
+            localAddresses: selected.localAddresses,
+            receivedViaMulticast: true
+        ))
+        if case .srvRply(let r) = reply.body {
+            #expect(r.entries.count == 1)
+            #expect(r.entries[0].url == "afp://192.168.105.1/?NAME=AfterTalk-SLP")
+        } else {
+            Issue.record("Expected SrvRply")
+        }
+    }
 }
 
 private final class CapturedSrvRqstBox: @unchecked Sendable {

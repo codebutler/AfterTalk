@@ -1173,6 +1173,9 @@ struct ClassicPrintersTests {
 
     @Test("DeskWriter 3.1 bidirectional queries, ESC , c A header, and PCL3 Mode 9 delta-row")
     func deskWriterBidirectionalQueriesAndMode9DeltaRow() {
+        #expect(ClassicPrinterType.deskWriter.supportsDeskWriterDeviceQuery)
+        #expect(!ClassicPrinterType.laserWriter.supportsDeskWriterDeviceQuery)
+
         // 1. Verify DW 3.1 (AppleTalk) CODE 8157 query replies
         let q0 = PAPServer.deskWriterQueryReplies(for: Data("\u{1B}*r0K".utf8))
         #expect(q0 == [Data("\u{1B}\\0k5KC2113\r".utf8)])
@@ -1189,8 +1192,11 @@ struct ClassicPrintersTests {
 
         // 2. Verify PCL3 Mode 9 (Compressed Replacement Delta Row) + ESC , c A header skipping
         var pcl = Data()
-        // Spooler header comment from DW 3.1 PDEF 100 entry_0: must not emit text/blank page
-        pcl.append(contentsOf: Array("\u{1B},cAowner:SimpleText:Untitled\r".utf8))
+        // Regular PCL3 raster data must not trigger a device query reply.
+        #expect(PAPServer.deskWriterQueryReplies(for: Data("\u{1B}*b0m2w\u{FF}\u{00}".utf8)).isEmpty)
+
+        // Spooler header comments from DW 3.1 PDEF 100 entry_0: must not emit text/blank page
+        pcl.append(contentsOf: Array("\u{1B},cA JOB testuser\r\u{1B},cA DOCUMENT untitled\r".utf8))
         // Start raster at 300 dpi, Mode 9
         pcl.append(contentsOf: Array("\u{1B}*t300R\u{1B}*r0A\u{1B}*b9M".utf8))
         // Row 0: literal control byte 0x01 (replace 2 bytes at offset 0): 0xFF, 0xAA
@@ -1204,6 +1210,7 @@ struct ClassicPrintersTests {
 
         let decoded = PCL3Decoder().decode(pcl)
         #expect(decoded.pages.count == 1)
+        #expect(decoded.extractedText.isEmpty)
         #expect(decoded.pages[0].width > 0 && decoded.pages[0].height > 0)
         #expect(decoded.rasterRowsDecoded == 2)
     }
