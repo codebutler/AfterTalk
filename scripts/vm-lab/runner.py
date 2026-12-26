@@ -7,11 +7,12 @@ import os
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from qmp import QMPClient, QMPError, ppm_to_png
 from results_store import (
@@ -89,6 +90,94 @@ def _pid_alive(pid: Optional[int]) -> bool:
         return False
 
 
+def _allocate_ephemeral_udp_ports(count: int, host: str = "127.0.0.1") -> List[int]:
+    """Reserve `count` distinct free localhost UDP ports atomically."""
+    sockets: List[socket.socket] = []
+    ports: List[int] = []
+    try:
+        for _ in range(count):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.bind((host, 0))
+            ports.append(int(sock.getsockname()[1]))
+            sockets.append(sock)
+    finally:
+        for sock in sockets:
+            try:
+                sock.close()
+            except OSError:
+                pass
+    return ports
+
+
+def _l2_hub_script_path() -> Path:
+    return Path(__file__).resolve().parent / "l2_hub.py"
+
+
+def _pcap_path_for_segment(base_pcap: Optional[Path], segment: str, multi_segment: bool) -> Optional[Path]:
+    if base_pcap is None:
+        return None
+    if not multi_segment:
+        return base_pcap
+    suffix = base_pcap.suffix or ".pcap"
+    return base_pcap.with_name(f"{base_pcap.stem}-{segment}{suffix}")
+
+
+def _segments_for_plans(vm_ids: List[str], topology: str) -> List[str]:
+    if topology == "multi-zone":
+        segments: List[str] = []
+        for vm_id in vm_ids:
+            seg = get_profile(vm_id).zone_segment
+            if seg not in segments:
+                segments.append(seg)
+        return segments or ["zone-a", "zone-b"]
+    return ["shared"]
+
+
+def _build_hub_plan(
+    *,
+    segment: str,
+    hub_port: int,
+    peer_ports: List[int],
+    runtime_dir: Path,
+    pcap_path: Optional[Path] = None,
+    l2_host: str = "127.0.0.1",
+) -> Dict[str, Any]:
+    hub_dir = runtime_dir / "l2-hub"
+    pid_file = hub_dir / f"hub-{segment}.pid"
+    port_file = hub_dir / f"hub-{segment}.json"
+    log_file = hub_dir / f"hub-{segment}.log"
+    argv: List[str] = [
+        sys.executable,
+        str(_l2_hub_script_path()),
+        "--host",
+        l2_host,
+        "--port",
+        str(hub_port),
+        "--segment",
+        segment,
+        "--pid-file",
+        str(pid_file),
+        "--port-file",
+        str(port_file),
+    ]
+    for peer_port in peer_ports:
+        argv.extend(["--peer", f"{l2_host}:{peer_port}"])
+    if pcap_path is not None:
+        argv.extend(["--pcap", str(pcap_path)])
+    return {
+        "segment": segment,
+        "host": l2_host,
+        "port": hub_port,
+        "interface": f"udp://{l2_host}:{hub_port}",
+        "peerPorts": list(peer_ports),
+        "pcap": str(pcap_path) if pcap_path else None,
+        "pidFile": str(pid_file),
+        "portFile": str(port_file),
+        "logFile": str(log_file),
+        "argv": argv,
+    }
+
+
 def plan_vm_launch(
     vm_ids: List[str],
     *,
@@ -97,6 +186,10 @@ def plan_vm_launch(
     runtime_dir: Optional[Path] = None,
     topology: str = "shared",
     user_net: bool = False,
+    rootless_l2: bool = False,
+    l2_hub_ports: Optional[Dict[str, int]] = None,
+    l2_vm_ports: Optional[Dict[str, int]] = None,
+    l2_host: str = "127.0.0.1",
     cold_boot: bool = False,
     headed: bool = False,
     host_platform: Optional[str] = None,
@@ -107,11 +200,23 @@ def plan_vm_launch(
     rdir = runtime_dir or default_runtime_dir(vdir)
     manifest = load_manifest(vdir, macemu_dir=mdir)
     manifest_vms = manifest.get("vms", {}) if isinstance(manifest, dict) else {}
+    effective_rootless = (rootless_l2 or topology == "rootless-l2") and not user_net
     requires_sudo = needs_sudo_for_network(
         topology=topology,
         user_net=user_net,
+        rootless_l2=effective_rootless,
         host_platform=host_platform,
     )
+
+    hub_ports: Dict[str, int] = dict(l2_hub_ports or {})
+    vm_ports: Dict[str, int] = dict(l2_vm_ports or {})
+    if effective_rootless:
+        segments = _segments_for_plans(vm_ids, topology)
+        for idx, seg in enumerate(segments):
+            hub_ports.setdefault(seg, 15000 + idx)
+        for idx, vm_id in enumerate(vm_ids):
+            canonical = get_profile(vm_id).id
+            vm_ports.setdefault(canonical, 15100 + idx)
 
     plans: List[Dict[str, Any]] = []
     for vm_id in vm_ids:
@@ -140,6 +245,16 @@ def plan_vm_launch(
         if declrom_path is not None:
             shared_dir = vm_run_dir / "shared"
 
+        l2_segment: Optional[str] = None
+        l2_hub_port: Optional[int] = None
+        l2_vm_port: Optional[int] = None
+        l2_interface: Optional[str] = None
+        if effective_rootless:
+            l2_segment = profile.zone_segment if topology == "multi-zone" else "shared"
+            l2_hub_port = hub_ports[l2_segment]
+            l2_vm_port = vm_ports[profile.id]
+            l2_interface = f"udp://{l2_host}:{l2_hub_port}"
+
         backing_fmt = detect_backing_format(base_disk)
         overlay_argv = build_overlay_argv(base_disk, overlay_disk, backing_format=backing_fmt)
         qemu_argv = build_qemu_argv(
@@ -150,6 +265,10 @@ def plan_vm_launch(
             base_disk=base_disk,
             topology=topology,
             user_net=user_net,
+            rootless_l2=effective_rootless,
+            l2_local_port=l2_vm_port,
+            l2_hub_port=l2_hub_port,
+            l2_host=l2_host,
             rom_path=rom_path,
             pram_copy=pram_copy,
             declrom_path=declrom_path,
@@ -172,6 +291,11 @@ def plan_vm_launch(
                 "vncPort": profile.vnc_port,
                 "topology": topology,
                 "userNet": user_net,
+                "rootlessL2": effective_rootless,
+                "l2Segment": l2_segment,
+                "l2HubPort": l2_hub_port,
+                "l2VmPort": l2_vm_port,
+                "l2Interface": l2_interface,
                 "needsSudo": requires_sudo,
                 "zoneSegment": profile.zone_segment,
                 "coldBoot": cold_boot or backing_fmt != "qcow2",
@@ -213,6 +337,77 @@ def _ensure_qmp_socket_accessible(qmp_sock: Path, used_sudo: bool) -> None:
     )
 
 
+def _start_l2_hub(hub_plan: Dict[str, Any]) -> Dict[str, Any]:
+    """Launch `l2_hub.py` in the background and wait until its UDP socket is bound."""
+    pid_file = Path(hub_plan["pidFile"])
+    port_file = Path(hub_plan["portFile"])
+    log_file = Path(hub_plan["logFile"])
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    for stale in (pid_file, port_file):
+        stale.unlink(missing_ok=True)
+
+    log_fh = open(log_file, "wb")
+    proc = subprocess.Popen(
+        hub_plan["argv"],
+        stdout=log_fh,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    log_fh.close()
+
+    deadline = time.monotonic() + 5.0
+    readiness: Optional[Dict[str, Any]] = None
+    while time.monotonic() < deadline:
+        if port_file.is_file():
+            try:
+                readiness = json.loads(port_file.read_text(encoding="utf-8"))
+                break
+            except (OSError, json.JSONDecodeError):
+                pass
+        if proc.poll() is not None:
+            log_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else ""
+            raise RuntimeError(f"Rootless L2 hub ({hub_plan['segment']}) exited prematurely:\n{log_text}")
+        time.sleep(0.05)
+
+    if readiness is None:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        raise RuntimeError(f"Timed out waiting for rootless L2 hub ({hub_plan['segment']}) to bind.")
+
+    return {
+        **hub_plan,
+        "pid": int(readiness.get("pid", proc.pid)),
+        "port": int(readiness.get("port", hub_plan["port"])),
+        "interface": str(readiness.get("interface", hub_plan["interface"])),
+        "startedAt": utc_now_iso(),
+    }
+
+
+def _stop_l2_hub(hub_info: Dict[str, Any], runtime_dir: Path) -> None:
+    pid = hub_info.get("pid")
+    if _pid_alive(pid):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and _pid_alive(pid):
+            time.sleep(0.05)
+        if _pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    for key in ("pidFile", "portFile"):
+        p_str = hub_info.get(key)
+        if p_str:
+            p = Path(p_str)
+            if p.exists() and str(runtime_dir.resolve()) in str(p.resolve()):
+                p.unlink(missing_ok=True)
+
+
 def lab_up(
     vm_ids: List[str],
     *,
@@ -221,6 +416,8 @@ def lab_up(
     runtime_dir: Optional[Path] = None,
     topology: str = "shared",
     user_net: bool = False,
+    rootless_l2: bool = False,
+    pcap: Optional[Path] = None,
     cold_boot: bool = False,
     headed: bool = False,
     dry_run: bool = False,
@@ -230,6 +427,44 @@ def lab_up(
     vdir = vm_dir or default_vm_dir()
     mdir = macemu_dir or default_macemu_dir()
     rdir = runtime_dir or default_runtime_dir(vdir)
+    effective_rootless = (rootless_l2 or topology == "rootless-l2") and not user_net
+
+    l2_hub_ports: Dict[str, int] = {}
+    l2_vm_ports: Dict[str, int] = {}
+    hub_plans: List[Dict[str, Any]] = []
+    if effective_rootless:
+        segments = _segments_for_plans(vm_ids, topology)
+        canonical_ids = [get_profile(v).id for v in vm_ids]
+        if dry_run:
+            for idx, seg in enumerate(segments):
+                l2_hub_ports[seg] = 15000 + idx
+            for idx, cid in enumerate(canonical_ids):
+                l2_vm_ports[cid] = 15100 + idx
+        else:
+            allocated = _allocate_ephemeral_udp_ports(len(segments) + len(canonical_ids))
+            for seg, port in zip(segments, allocated[: len(segments)]):
+                l2_hub_ports[seg] = port
+            for cid, port in zip(canonical_ids, allocated[len(segments) :]):
+                l2_vm_ports[cid] = port
+
+        peers_by_segment: Dict[str, List[int]] = {seg: [] for seg in segments}
+        for cid in canonical_ids:
+            seg = get_profile(cid).zone_segment if topology == "multi-zone" else "shared"
+            peers_by_segment[seg].append(l2_vm_ports[cid])
+
+        multi_seg = len(segments) > 1
+        for seg in segments:
+            seg_pcap = _pcap_path_for_segment(pcap, seg, multi_seg)
+            hub_plans.append(
+                _build_hub_plan(
+                    segment=seg,
+                    hub_port=l2_hub_ports[seg],
+                    peer_ports=peers_by_segment[seg],
+                    runtime_dir=rdir,
+                    pcap_path=seg_pcap,
+                )
+            )
+
     plans = plan_vm_launch(
         vm_ids,
         vm_dir=vdir,
@@ -237,19 +472,29 @@ def lab_up(
         runtime_dir=rdir,
         topology=topology,
         user_net=user_net,
+        rootless_l2=effective_rootless,
+        l2_hub_ports=l2_hub_ports if effective_rootless else None,
+        l2_vm_ports=l2_vm_ports if effective_rootless else None,
         cold_boot=cold_boot,
         headed=headed,
         host_platform=host_platform,
     )
+
+    aft_interfaces = {h["segment"]: h["interface"] for h in hub_plans}
+    aft_interface = aft_interfaces.get("shared") if len(hub_plans) == 1 else None
 
     if dry_run:
         return {
             "dryRun": True,
             "topology": topology,
             "userNet": user_net,
+            "rootlessL2": effective_rootless,
             "vmDir": str(vdir),
             "macemuDir": str(mdir),
             "runtimeDir": str(rdir),
+            "hubs": hub_plans,
+            "aftInterface": aft_interface,
+            "aftInterfaces": aft_interfaces,
             "plans": plans,
         }
 
@@ -276,6 +521,18 @@ def lab_up(
         subprocess.run(["sudo", "-v"], check=True)
 
     state = load_runtime_state(rdir)
+    started_hubs: List[Dict[str, Any]] = []
+    if effective_rootless:
+        # Stop any stale hubs for the same segments before starting fresh ones
+        existing_hubs = state.setdefault("hubs", {})
+        for hplan in hub_plans:
+            seg = hplan["segment"]
+            if seg in existing_hubs:
+                _stop_l2_hub(existing_hubs[seg], rdir)
+            started = _start_l2_hub(hplan)
+            existing_hubs[seg] = started
+            started_hubs.append(started)
+
     launched: List[Dict[str, Any]] = []
 
     for plan in plans:
@@ -354,7 +611,11 @@ def lab_up(
         "dryRun": False,
         "topology": topology,
         "userNet": user_net,
+        "rootlessL2": effective_rootless,
         "runtimeDir": str(rdir),
+        "hubs": started_hubs,
+        "aftInterface": aft_interface,
+        "aftInterfaces": aft_interfaces,
         "vms": launched,
     }
 
@@ -364,7 +625,7 @@ def lab_status(
     vm_dir: Optional[Path] = None,
     runtime_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Inspect live PID, QMP status, VNC port, and serial PTY for all VMs in runtime state."""
+    """Inspect live PID, QMP status, VNC port, L2 hubs, and serial PTY for all VMs in runtime state."""
     vdir = vm_dir or default_vm_dir()
     rdir = runtime_dir or default_runtime_dir(vdir)
     state = load_runtime_state(rdir)
@@ -394,13 +655,30 @@ def lab_status(
                 "vnc": f"127.0.0.1:{info.get('vncPort')}",
                 "topology": info.get("topology"),
                 "userNet": info.get("userNet", False),
+                "rootlessL2": info.get("rootlessL2", False),
+                "l2Interface": info.get("l2Interface"),
                 "serialPty": serial_pty,
                 "sharedDir": info.get("sharedDir"),
                 "qmpSocket": info.get("qmpSocket"),
                 "overlayDisk": info.get("overlayDisk"),
             }
         )
-    return {"runtimeDir": str(rdir), "vms": entries}
+
+    hub_entries: List[Dict[str, Any]] = []
+    for seg, hinfo in state.get("hubs", {}).items():
+        hpid = hinfo.get("pid")
+        hub_entries.append(
+            {
+                "segment": seg,
+                "pid": hpid,
+                "alive": _pid_alive(hpid),
+                "interface": hinfo.get("interface"),
+                "port": hinfo.get("port"),
+                "pcap": hinfo.get("pcap"),
+            }
+        )
+
+    return {"runtimeDir": str(rdir), "hubs": hub_entries, "vms": entries}
 
 
 def lab_down(
@@ -409,11 +687,12 @@ def lab_down(
     vm_dir: Optional[Path] = None,
     runtime_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Gracefully stop running VMs via QMP quit and clean up throwaway overlays."""
+    """Gracefully stop running VMs via QMP quit, stop idle L2 hubs, and clean throwaway overlays."""
     vdir = vm_dir or default_vm_dir()
     rdir = runtime_dir or default_runtime_dir(vdir)
     state = load_runtime_state(rdir)
     vms_map = state.get("vms", {})
+    hubs_map = state.get("hubs", {})
     targets = vm_ids if vm_ids else list(vms_map.keys())
     stopped: List[str] = []
 
@@ -456,8 +735,21 @@ def lab_down(
         vms_map.pop(vm_id, None)
         stopped.append(vm_id)
 
+    # Stop any L2 hub whose segment no longer has running VMs (or all hubs on full `down`).
+    active_segments = {
+        info.get("l2Segment")
+        for info in vms_map.values()
+        if info.get("rootlessL2") and info.get("l2Segment")
+    }
+    stopped_hubs: List[str] = []
+    for seg in list(hubs_map.keys()):
+        if vm_ids is None or seg not in active_segments:
+            _stop_l2_hub(hubs_map[seg], rdir)
+            hubs_map.pop(seg, None)
+            stopped_hubs.append(seg)
+
     save_runtime_state(rdir, state)
-    return {"stopped": stopped, "runtimeDir": str(rdir)}
+    return {"stopped": stopped, "stoppedHubs": stopped_hubs, "runtimeDir": str(rdir)}
 
 
 def lab_screenshot(

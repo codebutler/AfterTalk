@@ -40,13 +40,22 @@ public enum PlatformFactory {
     // MARK: - Device Creation
 
     /// Create a raw Ethernet I/O device for the specified interface.
-    /// Returns BPFDevice on macOS, AFPacketDevice on Linux.
+    ///
+    /// Returns ``UDPEthernetDevice`` when `interface` uses the rootless `udp://` (or
+    /// `udp-eth://`) raw-Ethernet-over-UDP scheme; otherwise returns `BPFDevice` on
+    /// macOS or `AFPacketDevice` on Linux.
     public static func createRawEthernetDevice(
         interface: String,
         promiscuous: Bool = true,
         enableSNAPFilter: Bool = true
     ) throws -> any RawEthernetIO {
-        try Platform.createRawEthernetDevice(
+        if UDPEthernetSpec.isUDPEthernetInterface(interface) {
+            return try UDPEthernetDevice(
+                interfaceName: interface,
+                enableSNAPFilter: enableSNAPFilter
+            )
+        }
+        return try Platform.createRawEthernetDevice(
             interface: interface,
             promiscuous: promiscuous,
             enableSNAPFilter: enableSNAPFilter
@@ -56,8 +65,20 @@ public enum PlatformFactory {
     // MARK: - Network Interface
 
     /// Get the MAC address for the specified network interface.
+    ///
+    /// For `udp://` virtual Ethernet specs, returns a deterministic locally administered
+    /// unicast MAC (`02:AF:7A:...`) unless an explicit `?mac=` override is present.
     public static func macAddress(for interface: String) throws -> [UInt8] {
-        try Platform.macAddress(for: interface)
+        if UDPEthernetSpec.isUDPEthernetInterface(interface) {
+            guard let spec = UDPEthernetSpec.parse(interface) else {
+                throw UDPEthernetError.invalidSpec(interface)
+            }
+            return UDPEthernetSpec.fallbackMAC(
+                for: spec,
+                processID: UInt32(bitPattern: ProcessInfo.processInfo.processIdentifier)
+            )
+        }
+        return try Platform.macAddress(for: interface)
     }
 
     /// List active Ethernet interfaces.

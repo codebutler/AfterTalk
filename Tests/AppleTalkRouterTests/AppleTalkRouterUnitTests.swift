@@ -60,6 +60,31 @@ struct AppleTalkRouterUnitTests {
         let ttNonSeed = try RouterPortConfig.parseCLISpec("tashtalk@/dev/ttyUSB0:nonseed")
         #expect(ttNonSeed.kind == .tashTalk)
         #expect(ttNonSeed.seedMode == .nonSeed)
+
+        let udpSeed = try RouterPortConfig.parseCLISpec("udp://127.0.0.1:15000:100-105:ZoneA,ZoneA2")
+        #expect(udpSeed.kind == .etherTalk)
+        #expect(udpSeed.isExtended == true)
+        #expect(udpSeed.interface == "udp://127.0.0.1:15000")
+        #expect(udpSeed.seedMode == .seed)
+        #expect(udpSeed.networkRange == AppleTalkNetworkRange(start: 100, end: 105))
+        #expect(udpSeed.zones == ["ZoneA", "ZoneA2"])
+
+        let udpNonSeed = try RouterPortConfig.parseCLISpec("udp://127.0.0.1:15001:nonseed")
+        #expect(udpNonSeed.kind == .etherTalk)
+        #expect(udpNonSeed.interface == "udp://127.0.0.1:15001")
+        #expect(udpNonSeed.seedMode == .nonSeed)
+
+        let udpLocalRemote = try RouterPortConfig.parseCLISpec("udp://127.0.0.1:15010@127.0.0.1:15000:200-205:ZoneB")
+        #expect(udpLocalRemote.kind == .etherTalk)
+        #expect(udpLocalRemote.interface == "udp://127.0.0.1:15010@127.0.0.1:15000")
+        #expect(udpLocalRemote.networkRange == AppleTalkNetworkRange(start: 200, end: 205))
+        #expect(udpLocalRemote.zones == ["ZoneB"])
+
+        let udpShorthand = try RouterPortConfig.parseCLISpec("udp://127.0.0.1:15011@15000:softseed:210-215:Lab")
+        #expect(udpShorthand.kind == .etherTalk)
+        #expect(udpShorthand.interface == "udp://127.0.0.1:15011@15000")
+        #expect(udpShorthand.seedMode == .softSeed)
+        #expect(udpShorthand.networkRange == AppleTalkNetworkRange(start: 210, end: 215))
     }
 
     @Test("Reject invalid LToUDP/TashTalk multi-net range and overlapping port ranges")

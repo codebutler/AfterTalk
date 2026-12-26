@@ -31,11 +31,23 @@ public protocol RawFrameDevice: Sendable {
     /// deadline) or the task is cancelled, and returns `true`: the caller
     /// should read again.
     func waitForFrames(until deadline: ContinuousClock.Instant?) async throws -> Bool
+
+    /// Optional device-owned 6-byte Ethernet MAC address.
+    ///
+    /// Virtual Ethernet transports such as ``UDPEthernetDevice`` supply their own
+    /// unique locally administered hardware address per open socket so multiple
+    /// instances or processes can coexist without querying host interface tables.
+    /// Physical devices (`BPFDevice`, `AFPacketDevice`) return `nil`.
+    var hardwareAddressBytes: [UInt8]? { get }
 }
 
 extension RawFrameDevice {
     public func waitForFrames(until deadline: ContinuousClock.Instant?) async throws -> Bool {
         false
+    }
+
+    public var hardwareAddressBytes: [UInt8]? {
+        nil
     }
 }
 

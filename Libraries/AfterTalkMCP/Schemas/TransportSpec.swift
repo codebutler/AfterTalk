@@ -84,6 +84,8 @@ public struct TransportSpec: Codable, Equatable, Sendable {
             inferredType = "tashtalk"
         } else if let group = ltoudpGroup, !group.isEmpty {
             inferredType = "ltoudp"
+        } else if let iface = interface, UDPEthernetSpec.isUDPEthernetInterface(iface) {
+            inferredType = "ethertalk"
         } else if let h = host, !h.isEmpty {
             inferredType = NetworkInterfaces.detectTransport(from: h)
         } else if let def = defaultTransportType?.lowercased(), !def.isEmpty {

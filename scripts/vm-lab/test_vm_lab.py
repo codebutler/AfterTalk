@@ -20,6 +20,12 @@ CLI_PATH = VM_LAB_DIR / "aft-vm-lab"
 if str(VM_LAB_DIR) not in sys.path:
     sys.path.insert(0, str(VM_LAB_DIR))
 
+from l2_hub import (  # noqa: E402
+    DEREGISTRATION_MAGIC,
+    L2Hub,
+    PCAP_GLOBAL_HEADER,
+    REGISTRATION_MAGIC,
+)
 from qmp import QMPClient, QMPError, ppm_bytes_to_png_bytes, ppm_to_png  # noqa: E402
 from results_store import (  # noqa: E402
     import_swift_test_log,
@@ -462,6 +468,170 @@ class VMLabDryRunTests(unittest.TestCase):
             self.assertTrue(payload["dryRun"])
             self.assertTrue(payload["userNet"])
             self.assertEqual([p["id"] for p in payload["plans"]], ["sys755", "sys761", "macos81"])
+
+
+class RootlessL2HubTests(unittest.TestCase):
+    def test_l2_hub_switching_sniffer_mirroring_and_pcap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pcap_path = Path(tmp) / "capture.pcap"
+            # Pre-create two peer sockets + one passive sniffer socket
+            peer_a = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            peer_b = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            peer_c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sniffer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            for s in (peer_a, peer_b, peer_c, sniffer):
+                s.bind(("127.0.0.1", 0))
+                s.settimeout(1.5)
+
+            addr_a = peer_a.getsockname()
+            addr_b = peer_b.getsockname()
+            addr_c = peer_c.getsockname()
+
+            hub = L2Hub(
+                host="127.0.0.1",
+                port=0,
+                mode="switch",
+                static_peers=[addr_a, addr_b, addr_c],
+                pcap_path=pcap_path,
+            )
+            hub.start_background()
+            try:
+                hub_addr = (hub.bound_host, hub.bound_port)
+                # Register passive sniffer via AFTL2REG (must not be forwarded to peers)
+                sniffer.sendto(REGISTRATION_MAGIC, hub_addr)
+
+                mac_a = bytes.fromhex("080007123481")
+                mac_b = bytes.fromhex("02af7a010203")
+                bcast = bytes.fromhex("090007ffffff")
+
+                # 1. Broadcast from A reaches B, C, and sniffer (not A)
+                frame1 = bcast + mac_a + b"\x00\x24" + (b"\xAA\xAA\x03\x00\x00\x00\x80\xF3" + b"\x00" * 38)
+                peer_a.sendto(frame1, hub_addr)
+                self.assertEqual(peer_b.recv(2048), frame1)
+                self.assertEqual(peer_c.recv(2048), frame1)
+                self.assertEqual(sniffer.recv(2048), frame1)
+
+                # 2. Unicast reply from B to A (learned) goes to A and sniffer, NOT C
+                frame2 = mac_a + mac_b + b"\x00\x24" + (b"\xAA\xAA\x03\x00\x00\x00\x80\xF3" + b"\x11" * 38)
+                peer_b.sendto(frame2, hub_addr)
+                self.assertEqual(peer_a.recv(2048), frame2)
+                self.assertEqual(sniffer.recv(2048), frame2)
+
+                peer_c.settimeout(0.15)
+                with self.assertRaises(socket.timeout):
+                    peer_c.recv(2048)
+
+                # 3. Clean deregistration removes sniffer from future traffic
+                sniffer.sendto(DEREGISTRATION_MAGIC, hub_addr)
+                peer_a.sendto(frame1, hub_addr)
+                self.assertEqual(peer_b.recv(2048), frame1)
+                sniffer.settimeout(0.15)
+                with self.assertRaises(socket.timeout):
+                    sniffer.recv(2048)
+            finally:
+                hub.stop()
+                for s in (peer_a, peer_b, peer_c, sniffer):
+                    s.close()
+
+            # Verify valid libpcap LinkType 1 (DLT_EN10MB) file containing all 3 Ethernet frames
+            raw_pcap = pcap_path.read_bytes()
+            self.assertTrue(raw_pcap.startswith(PCAP_GLOBAL_HEADER))
+            offset = len(PCAP_GLOBAL_HEADER)
+            captured_frames = []
+            while offset < len(raw_pcap):
+                _sec, _usec, incl_len, orig_len = struct.unpack("<IIII", raw_pcap[offset : offset + 16])
+                self.assertEqual(incl_len, orig_len)
+                offset += 16
+                captured_frames.append(raw_pcap[offset : offset + incl_len])
+                offset += incl_len
+            self.assertEqual(len(captured_frames), 3)
+            self.assertEqual(captured_frames[0], frame1)
+            self.assertEqual(captured_frames[1], frame2)
+
+    def test_rootless_l2_single_and_multizone_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vm_dir = Path(tmp) / "vms"
+            macemu_dir = Path(tmp) / "macemu"
+            runtime_dir = Path(tmp) / "runtime"
+            _populate_mock_macemu(macemu_dir)
+            init_vm_dir(vm_dir, macemu_dir=macemu_dir)
+
+            # Single-segment --rootless-l2 (zero sudo on macOS & Linux, -netdev dgram)
+            plan_single = lab_up(
+                ["sys755", "sys761", "macos81", "macos922"],
+                vm_dir=vm_dir,
+                macemu_dir=macemu_dir,
+                runtime_dir=runtime_dir,
+                rootless_l2=True,
+                pcap=Path(tmp) / "lab.pcap",
+                dry_run=True,
+                host_platform="darwin",
+            )
+            self.assertTrue(plan_single["rootlessL2"])
+            self.assertEqual(len(plan_single["hubs"]), 1)
+            self.assertEqual(plan_single["aftInterface"], "udp://127.0.0.1:15000")
+            self.assertEqual(plan_single["hubs"][0]["pcap"], str(Path(tmp) / "lab.pcap"))
+
+            for p in plan_single["plans"]:
+                self.assertFalse(p["needsSudo"])
+                self.assertNotEqual(p["launchArgv"][0], "sudo")
+                self.assertEqual(p["l2Interface"], "udp://127.0.0.1:15000")
+                netdev_arg = p["qemuArgv"][p["qemuArgv"].index("-netdev") + 1]
+                self.assertIn("dgram,id=net0,local.type=inet,local.host=127.0.0.1", netdev_arg)
+                self.assertIn("remote.port=15000", netdev_arg)
+
+            p81 = next(p for p in plan_single["plans"] if p["id"] == "macos81")
+            p922 = next(p for p in plan_single["plans"] if p["id"] == "macos922")
+            self.assertIn("nic,model=dp83932,macaddr=08:00:07:12:34:81,netdev=net0", p81["qemuArgv"])
+            self.assertIn("sungem,netdev=net0,mac=08:00:07:12:34:92", p922["qemuArgv"])
+
+            # Two-segment multi-zone --rootless-l2 (Hub A for Zone A, Hub B for Zone B)
+            plan_mz = lab_up(
+                ["sys755", "macos81"],
+                vm_dir=vm_dir,
+                macemu_dir=macemu_dir,
+                runtime_dir=runtime_dir,
+                topology="multi-zone",
+                rootless_l2=True,
+                pcap=Path(tmp) / "mz.pcap",
+                dry_run=True,
+                host_platform="linux",
+            )
+            self.assertTrue(plan_mz["rootlessL2"])
+            self.assertEqual(len(plan_mz["hubs"]), 2)
+            self.assertEqual(
+                plan_mz["aftInterfaces"],
+                {"zone-a": "udp://127.0.0.1:15000", "zone-b": "udp://127.0.0.1:15001"},
+            )
+            by_id = {p["id"]: p for p in plan_mz["plans"]}
+            self.assertEqual(by_id["sys755"]["l2Interface"], "udp://127.0.0.1:15000")
+            self.assertEqual(by_id["macos81"]["l2Interface"], "udp://127.0.0.1:15001")
+            self.assertFalse(by_id["sys755"]["needsSudo"])
+            self.assertFalse(by_id["macos81"]["needsSudo"])
+
+            # CLI invocation with --rootless-l2 --dry-run --json
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_PATH),
+                    "--vm-dir",
+                    str(vm_dir),
+                    "--macemu-dir",
+                    str(macemu_dir),
+                    "--json",
+                    "up",
+                    "--vms",
+                    "macos81",
+                    "--rootless-l2",
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            cli_payload = json.loads(proc.stdout)
+            self.assertTrue(cli_payload["rootlessL2"])
+            self.assertEqual(cli_payload["aftInterface"], "udp://127.0.0.1:15000")
 
 
 if __name__ == "__main__":

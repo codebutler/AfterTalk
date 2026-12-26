@@ -74,6 +74,7 @@ def cmd_up(args: argparse.Namespace) -> int:
     macemu_dir = Path(args.macemu_dir).expanduser() if args.macemu_dir else default_macemu_dir()
     runtime_dir = Path(args.runtime_dir).expanduser() if args.runtime_dir else default_runtime_dir(vm_dir)
     vm_ids = parse_vm_list(args.vms, default=PHASE1_VMS)
+    pcap_path = Path(args.pcap).expanduser() if args.pcap else None
 
     res = lab_up(
         vm_ids,
@@ -82,6 +83,8 @@ def cmd_up(args: argparse.Namespace) -> int:
         runtime_dir=runtime_dir,
         topology=args.topology,
         user_net=args.user_net,
+        rootless_l2=args.rootless_l2,
+        pcap=pcap_path,
         cold_boot=args.cold_boot,
         headed=args.headed,
         dry_run=args.dry_run,
@@ -94,25 +97,48 @@ def cmd_up(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(
             f"[dry-run] Multi-VM QEMU launch plan "
-            f"(topology={args.topology}, user_net={args.user_net}, cold_boot={args.cold_boot}):"
+            f"(topology={args.topology}, rootless_l2={res['rootlessL2']}, "
+            f"user_net={args.user_net}, cold_boot={args.cold_boot}):"
         )
+        for hub in res.get("hubs", []):
+            print(f"\n== L2 Hub ({hub['segment']}, {hub['interface']}) ==")
+            print("  hub:    ", shlex.join(hub["argv"]))
         for plan in res["plans"]:
             sudo_note = " [requires sudo for vmnet-shared]" if plan["needsSudo"] else ""
             virtio_note = " + ClassicVirtIO(tablet,9p)" if plan["declrom"] else ""
+            l2_note = f" + L2({plan['l2Interface']})" if plan.get("l2Interface") else ""
             print(
                 f"\n== {plan['id']} ({plan['label']}, Phase {plan['phase']}, "
-                f"MAC {plan['mac']}, VNC :{plan['vncDisplay']}, source={plan['source']}{virtio_note}){sudo_note} =="
+                f"MAC {plan['mac']}, VNC :{plan['vncDisplay']}, source={plan['source']}{virtio_note}{l2_note}){sudo_note} =="
             )
             print("  overlay:", shlex.join(plan["overlayArgv"]))
             print("  qemu:   ", shlex.join(plan["launchArgv"]))
         return 0
 
-    print(f"Started {len(res['vms'])} VM(s) (topology={args.topology}, user_net={args.user_net}):")
+    print(
+        f"Started {len(res['vms'])} VM(s) "
+        f"(topology={args.topology}, rootless_l2={res['rootlessL2']}, user_net={args.user_net}):"
+    )
+    for hub in res.get("hubs", []):
+        pcap_note = f" pcap={hub['pcap']}" if hub.get("pcap") else ""
+        print(f"  * L2 hub [{hub['segment']}] pid={hub['pid']} --interface {hub['interface']}{pcap_note}")
     for vm in res["vms"]:
+        l2_note = f" l2={vm['l2Interface']}" if vm.get("l2Interface") else ""
         print(
             f"  - {vm['id']:8s} pid={vm['pid']} mac={vm['mac']} "
-            f"vnc=127.0.0.1:{vm['vncPort']} serial={vm.get('serialPty') or 'pending'} qmp={vm['qmpSocket']}"
+            f"vnc=127.0.0.1:{vm['vncPort']} serial={vm.get('serialPty') or 'pending'}{l2_note} qmp={vm['qmpSocket']}"
         )
+    if res.get("aftInterface"):
+        print(f"\nAfterTalk CLI:  aft talk discover --interface {res['aftInterface']}")
+    elif len(res.get("aftInterfaces", {})) >= 2:
+        ifaces = res["aftInterfaces"]
+        za = ifaces.get("zone-a")
+        zb = ifaces.get("zone-b")
+        if za and zb:
+            print(
+                f"\nBridge zones with AfterTalk Router:\n"
+                f"  aft router start --port {za}:100-105:ZoneA --port {zb}:200-205:ZoneB"
+            )
     return 0
 
 
@@ -124,13 +150,19 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(json.dumps(res, indent=2))
         return 0
 
-    if not res["vms"]:
+    if not res["vms"] and not res.get("hubs"):
         print("No AfterTalk lab VMs are currently running.")
         return 0
+    for hub in res.get("hubs", []):
+        print(
+            f"  * hub[{hub['segment']}] alive={hub['alive']} pid={hub['pid']} "
+            f"--interface {hub['interface']}"
+        )
     for vm in res["vms"]:
+        l2_note = f" l2={vm['l2Interface']}" if vm.get("l2Interface") else ""
         print(
             f"  - {vm['id']:8s} alive={vm['alive']} qmp={vm['qmpStatus']} "
-            f"pid={vm['pid']} vnc={vm['vnc']} serial={vm.get('serialPty') or '-'}"
+            f"pid={vm['pid']} vnc={vm['vnc']} serial={vm.get('serialPty') or '-'}{l2_note}"
         )
     return 0
 
@@ -143,10 +175,13 @@ def cmd_down(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(res, indent=2))
         return 0
-    if not res["stopped"]:
+    if not res["stopped"] and not res.get("stoppedHubs"):
         print("No running VMs matched.")
     else:
-        print("Stopped and cleaned overlays for:", ", ".join(res["stopped"]))
+        if res["stopped"]:
+            print("Stopped and cleaned overlays for:", ", ".join(res["stopped"]))
+        if res.get("stoppedHubs"):
+            print("Stopped rootless L2 hub(s):", ", ".join(res["stoppedHubs"]))
     return 0
 
 
@@ -282,7 +317,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_up = sub.add_parser("up", help="Boot Classic Mac VMs from throwaway CoW overlays")
     p_up.add_argument("--vms", default="sys755,sys761,macos81", help="Comma-separated VM IDs or phase1|phase2|all")
-    p_up.add_argument("--topology", choices=("shared", "multi-zone"), default="shared")
+    p_up.add_argument("--topology", choices=("shared", "multi-zone", "rootless-l2"), default="shared")
+    p_up.add_argument(
+        "--rootless-l2",
+        action="store_true",
+        help="Use rootless QEMU -netdev dgram + pure-Python UDP L2 hub (zero sudo/BPF/vmnet; combines with --topology multi-zone)",
+    )
+    p_up.add_argument(
+        "--pcap",
+        help="Optional LinkType 1 Ethernet pcap dump path for rootless L2 hub(s)",
+    )
     p_up.add_argument("--user-net", action="store_true", help="Use unprivileged QEMU user-mode networking (no sudo)")
     p_up.add_argument("--cold-boot", action="store_true", help="Skip -loadvm ready snapshot")
     p_up.add_argument("--headed", action="store_true", help="Show native macOS cocoa window with CoreAudio instead of headless VNC")
