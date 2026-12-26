@@ -397,9 +397,14 @@ public actor PPCResponder {
         return Array(matched[start..<end])
     }
 
+    /// Exact `PPCPortRec` lookup matching Classic Mac OS `PPCStart` (`'SREQ'`,
+    /// `nlib -20987` `FUN_10008518`/`FUN_100087ec`, `04-ppc-eppc.md` §2.4).
+    ///
+    /// Classic Mac OS does NOT accept wildcard `"="` on `'SREQ'` (wildcards are valid only in
+    /// `IPCListPorts` `'LPRT'`), rejecting mismatched `(name, portKindSelector, union)` with
+    /// `'SREJ'` code `2` (`destPortErr = -906`).
     private func findApplication(matching port: PPCPortRec) -> PPCVirtualApplication? {
-        applications.first { $0.portInfo.port.matches(template: port) }
-            ?? applications.first { $0.portInfo.port.name.lowercased() == port.name.lowercased() }
+        applications.first { $0.portInfo.port == port }
     }
 
     private func passwordForUser(_ username: String) -> String? {
@@ -540,7 +545,10 @@ public actor PPCResponder {
             recordEvent(appName: app.portInfo.port.name, event: event)
 
             let reply = await dispatchVirtualAppleEvent(event, to: app)
-            if let encodedReply = try? AEDescCodec.encodeClassicPPCAppleEvent(reply) {
+            if let encodedReply = try? AEDescCodec.encodeClassicPPCAppleEvent(
+                reply,
+                postingOptions: PPCConstants.postingReceiverIDIsSessionID
+            ) {
                 // Classic reply uses blockCreator='aevt', blockType='ansr', userData=0
                 // (PACK 8 FUN_00004bf6 & scod -16463 @ 0x7090).
                 let replyBlock = PPCMessageBlock(
@@ -721,9 +729,14 @@ public actor EPPCResponder {
         return Array(matched[start..<end])
     }
 
+    /// Exact `PPCPortRec` lookup matching Classic Mac OS `PPCStart` (`'SREQ'`,
+    /// `nlib -20987` `FUN_10008518`/`FUN_100087ec`, `04-ppc-eppc.md` §2.4).
+    ///
+    /// Classic Mac OS does NOT accept wildcard `"="` on `'SREQ'` (wildcards are valid only in
+    /// `IPCListPorts` `'LPRT'`), rejecting mismatched `(name, portKindSelector, union)` with
+    /// `'SREJ'` code `2` (`destPortErr = -906`).
     private func findApplication(matching port: PPCPortRec) -> PPCVirtualApplication? {
-        applications.first { $0.portInfo.port.matches(template: port) }
-            ?? applications.first { $0.portInfo.port.name.lowercased() == port.name.lowercased() }
+        applications.first { $0.portInfo.port == port }
     }
 
     private func passwordForUser(_ username: String) -> String? {
@@ -842,7 +855,10 @@ public actor EPPCResponder {
                 recordEvent(appName: targetApp.portInfo.port.name, event: event, block: block)
 
                 let reply = await dispatchVirtualAppleEvent(event, to: targetApp)
-                if let encodedReply = try? AEDescCodec.encodeClassicPPCAppleEvent(reply) {
+                if let encodedReply = try? AEDescCodec.encodeClassicPPCAppleEvent(
+                    reply,
+                    postingOptions: PPCConstants.postingReceiverIDIsSessionID
+                ) {
                     let replyBlock = PPCMessageBlock(
                         blockCreator: reply.eventClass,
                         blockType: reply.eventID,

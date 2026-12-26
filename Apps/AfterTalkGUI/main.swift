@@ -31,6 +31,11 @@ struct AfterTalkScene: Scene {
             WidgetGalleryScreen(appState: state).render()
         }
 
+        // Render First-Time Setup Assistant if open
+        if state.showSetupWizard {
+            SetupWizardScreen(appState: state).render()
+        }
+
         // Render Floating AfterTalk Toolbar palette if open
         if state.showToolbar {
             ToolbarScreen(appState: state).render()
@@ -190,6 +195,9 @@ private func parseWidgetGalleryArgs(into appState: AppState) {
     } else if args.contains("--light") {
         appState.appearanceOverride = .light
     }
+    if args.contains("--setup-wizard") {
+        appState.showSetupWizard = true
+    }
     guard args.contains("--widget-gallery") else { return }
 
     appState.showWidgetGallery = true
@@ -241,7 +249,7 @@ MainActor.assumeIsolated {
     #if os(macOS)
     // Confirm quit when File Sharing or Virtual LaserWriter is actively running
     Application.onShouldTerminate = {
-        guard appState.hasActiveBackgroundServices else { return .terminateNow }
+        guard !appState.skipQuitConfirmationForRelaunch, appState.hasActiveBackgroundServices else { return .terminateNow }
         let alert = NSAlert()
         alert.alertStyle = .warning
         let runningFile = appState.fileSharingService.isRunning
@@ -317,11 +325,9 @@ MainActor.assumeIsolated {
             appState.applyCurrentAppearance()
             appState.startObservingSystemAppearance()
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
+            let isWaylandDemo = ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1"
             if !appState.showWidgetGallery && !isCapturing {
                 statusBar.start()
-                if appState.showChooser {
-                    appState.autoStartDiscoveryIfNeeded()
-                }
             }
             if !isCapturing {
                 appState.routerService.onRouterStateChanged = { [weak appState] router in
@@ -333,8 +339,18 @@ MainActor.assumeIsolated {
                 appState.fileSharingService.p2pManagerProvider = { [weak appState] in
                     appState?.p2pService.manager
                 }
-                appState.p2pService.startIfEnabled()
-                appState.mcpService.startIfEnabled(appState: appState)
+                if !appState.showWidgetGallery && !isWaylandDemo {
+                    if let resumeStep = appState.consumePendingApplicationsResume() {
+                        appState.openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
+                    } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {
+                        appState.openSetupWizard(hideMainWindows: true)
+                    } else {
+                        if appState.showChooser {
+                            appState.autoStartDiscoveryIfNeeded()
+                        }
+                        appState.startPersistedBackgroundServices()
+                    }
+                }
             }
             ScreenshotCapture.startIfRequested(appState: appState)
         },
@@ -343,13 +359,16 @@ MainActor.assumeIsolated {
         },
         onWillTerminate: {
             statusBar.stop()
-            appState.mcpService.stop()
+            appState.mcpService.stop(persistStop: false)
             appState.disconnectAll()
         }
     ) {
         NativeMenu("File") {
             NativeMenuItem("Chooser...", shortcut: "k") {
                 appState.openChooserWindow()
+            }
+            NativeMenuItem("Setup Assistant...") {
+                appState.openSetupWizard()
             }
             NativeMenuItem("Server Address...", shortcut: "k", modifiers: [.command, .shift]) {
                 appState.openServerAddressModal()
@@ -712,6 +731,14 @@ MainActor.assumeIsolated {
                 if anyOpen {
                     NativeMenuSeparator()
                 }
+                if appState.showSetupWizard {
+                    NativeMenuItem("AfterTalk Setup Assistant", isChecked: {
+                        if case .setupWizard = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.setupWizard)
+                    }
+                }
                 if appState.showChooser {
                     NativeMenuItem("Chooser", isChecked: {
                         if case .chooser = appState._focusedWindow { return true }
@@ -907,11 +934,9 @@ MainActor.assumeIsolated {
             appState.applyCurrentAppearance()
             appState.startObservingSystemAppearance()
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
+            let isWaylandDemo = ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1"
             if !appState.showWidgetGallery && !isCapturing {
                 statusBar.start()
-                if appState.showChooser {
-                    appState.autoStartDiscoveryIfNeeded()
-                }
             }
             if !isCapturing {
                 appState.routerService.onRouterStateChanged = { [weak appState] router in
@@ -923,14 +948,24 @@ MainActor.assumeIsolated {
                 appState.fileSharingService.p2pManagerProvider = { [weak appState] in
                     appState?.p2pService.manager
                 }
-                appState.p2pService.startIfEnabled()
-                appState.mcpService.startIfEnabled(appState: appState)
+                if !appState.showWidgetGallery && !isWaylandDemo {
+                    if let resumeStep = appState.consumePendingApplicationsResume() {
+                        appState.openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
+                    } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {
+                        appState.openSetupWizard(hideMainWindows: true)
+                    } else {
+                        if appState.showChooser {
+                            appState.autoStartDiscoveryIfNeeded()
+                        }
+                        appState.startPersistedBackgroundServices()
+                    }
+                }
             }
             ScreenshotCapture.startIfRequested(appState: appState)
         },
         onWillTerminate: {
             statusBar.stop()
-            appState.mcpService.stop()
+            appState.mcpService.stop(persistStop: false)
             appState.disconnectAll()
         }
     )

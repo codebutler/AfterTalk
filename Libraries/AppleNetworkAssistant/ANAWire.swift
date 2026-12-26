@@ -115,9 +115,13 @@ public enum ANAConstants {
     /// `ARD Agent` `FUN_00035ea0`).
     public static let arqPacketSize: Int = 22
 
-    /// Fixed byte length of opcode `0x01` Workstation Status reply (`0xE2` = `226` bytes;
+    /// Fixed byte length of opcode `0x01` Workstation Status reply on Mac OS X ARD 1.0–1.2 (`0xE2` = `226` bytes;
     /// `ARD Agent` `FUN_000072fc @ 0x000072fc`).
     public static let statusReplySize: Int = 226
+    /// Fixed byte length of opcode `0x01` Workstation Status reply on Classic Mac OS ANA 4.0.x (`0xDE` = `222` bytes,
+    /// `structVersion = 0x002C`; omits the trailing 4-byte OS X `osVersionBCD` field at `+222..+225`, verified
+    /// live against Mac OS 8.1 `Network Assistant Startup` v4.0.3).
+    public static let classicStatusReplySize: Int = 222
 
     /// Fixed byte length of opcode `0x06` IP Discovery Poll reply (`0x2A` = `42` bytes;
     /// `ARD Agent` `FUN_0000e7a8 @ 0x0000e7a8`).
@@ -2519,10 +2523,11 @@ public enum ANAWireCodec {
         return out
     }
 
-    /// Decode opcode `0x01` Workstation Status Beacon (`226` bytes = `0xE2`).
+    /// Decode opcode `0x01` Workstation Status Beacon (`222` bytes on Classic ANA 4.0.x `structVersion = 0x002C`,
+    /// or `226` bytes = `0xE2` on Mac OS X ARD 1.0–1.2 `structVersion = 0x002E`).
     public static func decodeWorkstationStatus(_ payload: Data) throws -> ANAWorkstationStatus {
-        guard payload.count >= ANAConstants.statusReplySize else {
-            throw ANAWireError.truncatedData(expected: ANAConstants.statusReplySize, available: payload.count)
+        guard payload.count >= ANAConstants.classicStatusReplySize else {
+            throw ANAWireError.truncatedData(expected: ANAConstants.classicStatusReplySize, available: payload.count)
         }
         let b = payload.startIndex
         return ANAWorkstationStatus(
@@ -2543,7 +2548,7 @@ public enum ANAWireCodec {
             idleTicks: readBE32(payload, at: 206),
             clientVersion: readBE32(payload, at: 210),
             macAddress: Array(payload[(b + 216)..<(b + 222)]),
-            osVersionBCD: readBE32(payload, at: 222)
+            osVersionBCD: payload.count >= ANAConstants.statusReplySize ? readBE32(payload, at: 222) : 0
         )
     }
 

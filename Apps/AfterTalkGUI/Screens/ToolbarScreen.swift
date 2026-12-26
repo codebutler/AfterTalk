@@ -288,6 +288,9 @@ struct ToolbarScreen: Screen {
                     appState.openMCPSettingsWindow()
                 }
                 Separator()
+                MenuItem("Setup Assistant...") {
+                    appState.openSetupWizard()
+                }
                 MenuItem("AppleTalk Settings...") {
                     appState.openAppleTalkSettingsWindow()
                 }

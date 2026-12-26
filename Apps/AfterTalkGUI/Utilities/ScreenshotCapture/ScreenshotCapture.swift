@@ -51,6 +51,8 @@ enum ScreenshotCapture {
         Task { @MainActor in
             if ProcessInfo.processInfo.environment["AFTERTALK_SETTINGS_NAV_CAPTURE"] == "1" {
                 await runSettingsNavCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_SETUP_WIZARD_CAPTURE"] == "1" {
+                await runSetupWizardCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MCP_CAPTURE"] == "1" {
                 await runMCPCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_CHANGE_PASSWORD_CAPTURE"] == "1" {

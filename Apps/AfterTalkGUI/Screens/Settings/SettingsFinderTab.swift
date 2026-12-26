@@ -51,6 +51,14 @@ extension SettingsScreen {
                 Button("Open System Settings...", size: ImVec2(settingsW, 0)) { [self] in
                     fskit.openSystemExtensionSettings()
                 }
+            } else if fskit.extensionStatus == .notInstalled && !fskit.isRunningFromApplications {
+                Spacing()
+                let actionW: Float = 152
+                Dummy(size: ImVec2(0, 0))
+                SameLine(offsetFromStartX: boxInnerWidth - actionW)
+                Button("Enable Driver...", size: ImVec2(actionW, 0)) { [self] in
+                    appState.enableFinderDriverOrMoveToApplications(fromWizard: false)
+                }
             }
         }
 
@@ -67,13 +75,13 @@ extension SettingsScreen {
                 }
             }
 
-            if fskit.helperStatus == .notRegistered {
+            if fskit.helperStatus == .notRegistered || (fskit.helperStatus == .notFound && !fskit.isRunningFromApplications) {
                 Spacing()
                 let actionW: Float = 132
                 Dummy(size: ImVec2(0, 0))
                 SameLine(offsetFromStartX: boxInnerWidth - actionW)
-                Button("Enable Helper", size: ImVec2(actionW, 0)) { [self] in
-                    fskit.registerHelperDaemon()
+                Button("Install Helper", size: ImVec2(actionW, 0)) { [self] in
+                    appState.installHelperOrMoveToApplications(fromWizard: false)
                 }
             } else if fskit.helperStatus == .requiresApproval {
                 Spacing()

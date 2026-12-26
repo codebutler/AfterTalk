@@ -194,6 +194,9 @@ extension AppState {
         case .anaRemoteScreen(let win):
             anaService.disconnectRemoteWindow(win)
             _focusedWindow = nil
+        case .setupWizard:
+            setupWizard.skip(appState: self)
+            _focusedWindow = nil
         case nil:
             if let entry = _focusedGetInfo {
                 entry.isOpen = false
@@ -210,7 +213,7 @@ extension AppState {
     }
 
     var hasAnyUtilityWindowOpen: Bool {
-        showWidgetGallery || showSettings || showAppleShareActivity || showPrinters
+        showWidgetGallery || showSetupWizard || showSettings || showAppleShareActivity || showPrinters
             || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter
             || showProgramLinking || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity

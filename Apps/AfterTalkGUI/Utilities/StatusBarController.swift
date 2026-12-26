@@ -221,6 +221,10 @@ final class StatusBarController {
 
         // Settings & Quit
         items.append(.separator)
+        items.append(.action(title: "Setup Assistant...") {
+            Application.activate()
+            appState.openSetupWizard()
+        })
         items.append(.action(title: "Settings...") {
             Application.activate()
             appState.openSettingsWindow()

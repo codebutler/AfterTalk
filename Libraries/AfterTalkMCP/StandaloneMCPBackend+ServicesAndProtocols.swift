@@ -1200,10 +1200,10 @@ extension StandaloneMCPBackend {
     }
 
     private static func matchPortRec(named portName: String, from ports: [PortInfoRec]) -> PPCPortRec {
-        if let match = ports.first(where: { $0.port.name.caseInsensitiveCompare(portName) == .orderedSame }) {
-            return match.port
+        if let match = PPCClient.matchPort(named: portName, in: ports) {
+            return match
         }
-        return PPCPortRec(name: portName, kind: .creatorAndType(creator: "****", type: "ep01"))
+        return PPCPortRec(name: portName, kind: .string("MACSep01"))
     }
 
     public func ppcListPorts(
@@ -1250,10 +1250,11 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         let auth = Self.resolvePPCAuth(credentials)
         if let (eppcHost, eppcPort) = Self.parseEPPCTarget(target, transport: transport) {
+            // Resolve exact PPCPortRec on a dedicated 'LPRT' connection because Mac OS 9.2.2
+            // closes TCP 3031 immediately after 'LRSP' (`04-ppc-eppc.md` §2.3).
+            let portRec = try await EPPCClient.resolvePort(named: portName, host: eppcHost, port: eppcPort)
             let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
             do {
-                let ports = (try? await client.listPorts()) ?? []
-                let portRec = Self.matchPortRec(named: portName, from: ports)
                 try await client.startSession(targetPort: portRec, auth: auth)
                 let getAETE = AppleEvent(
                     eventClass: AEConstants.classAppleScript,
@@ -1340,10 +1341,9 @@ extension StandaloneMCPBackend {
 
         return try await coordinator.withExclusiveAccess(for: "ppc:\(target)") {
             if let (eppcHost, eppcPort) = Self.parseEPPCTarget(target, transport: transport) {
+                let portRec = try await EPPCClient.resolvePort(named: portName, host: eppcHost, port: eppcPort)
                 let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
                 do {
-                    let ports = (try? await client.listPorts()) ?? []
-                    let portRec = Self.matchPortRec(named: portName, from: ports)
                     try await client.startSession(targetPort: portRec, auth: auth)
                     let reply = try await client.sendAppleEvent(event, expectReply: waitReply)
                     await client.close()

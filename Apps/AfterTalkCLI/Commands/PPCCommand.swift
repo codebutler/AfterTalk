@@ -453,15 +453,17 @@ private func sendEvent(
     mode: RuntimeMode,
     authOptions: PPCAuthOptions
 ) async throws -> PPCToolbox.AppleEvent? {
-    let targetPort = PPCPortRec(name: appName, kind: .string("="))
-
     if host.lowercased().hasPrefix("eppc://") {
         let parsed = try EPPCURL.parse(host)
         let effectiveApp = parsed.applicationName ?? appName
         let auth = try authOptions.resolveAuth(fallbackUser: parsed.username, fallbackPassword: parsed.password)
+        // Resolve the exact server-advertised PPCPortRec (e.g. Finder -> ppcByString "MACSep01")
+        // on a dedicated 'LPRT' connection because Mac OS 9.2.2 closes TCP 3031 after 'LRSP' and
+        // rejects wildcard "=" on 'SREQ' with destPortErr (-906) (`04-ppc-eppc.md` §2.3-§2.4).
+        let targetPort = try await EPPCClient.resolvePort(named: effectiveApp, host: parsed.host, port: parsed.port)
         let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
         defer { Task { await client.close() } }
-        try await client.startSession(targetPort: PPCPortRec(name: effectiveApp, kind: .string("=")), auth: auth)
+        try await client.startSession(targetPort: targetPort, auth: auth)
         return try await client.sendAppleEvent(event, expectReply: expectReply)
     }
 
@@ -471,6 +473,14 @@ private func sendEvent(
     defer { Task { await io.close() } }
 
     let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
+    // Query 'LPRT' first to obtain the exact PPCPortRec (name, portKindSelector, portTypeStr)
+    // required by Classic Mac OS 'SREQ' (`nlib -20987` `FUN_10008518`, `04-ppc-eppc.md` §2.4).
+    let targetPort = try await PPCClient.resolvePort(
+        named: appName,
+        at: targetAddr,
+        over: io,
+        localSocket: 0x9A
+    )
     let session = try await PPCClient.connect(
         to: targetAddr,
         port: targetPort,

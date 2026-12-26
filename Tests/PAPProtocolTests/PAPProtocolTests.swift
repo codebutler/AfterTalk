@@ -663,6 +663,57 @@ struct PAPProtocolTests {
 
         let spoolerResponder = PostScriptQueryResponder(profile: PostScriptPrinterProfile(isSpooler: true))
         #expect(String(decoding: spoolerResponder.respond(to: text1004), as: UTF8.self) == "IMASpooler\r")
+
+        // 3. LaserWriter 8.3.4 Auto Setup & pre-print DSC 3.0 queries (`ADOSpooler`, `ADORamSize`,
+        //    and named `/<Font>:Yes` / `/<Font>:No` `BeginFontQuery`).
+        let lw834Query = Data([
+            "%!PS-Adobe-3.0 Query",
+            "%%?BeginQuery: ADOSpooler",
+            "0 ==",
+            "%%?EndQuery: spooler",
+            "%%?BeginQuery: ADORamSize",
+            "statusdict /ramsize get ==",
+            "%%?EndQuery: 0",
+            "%%?BeginFontQuery: Times-Roman NonExistentFont Helvetica",
+            "{ (/)print dup str cvs print (:)print { (Yes) }{ (No) } ifelse = } forall",
+            "%%?EndFontQuery: *",
+            "%%EOF",
+        ].joined(separator: "\r").utf8)
+        let lw834Reply = String(decoding: printerResponder.respond(to: lw834Query), as: UTF8.self)
+        #expect(lw834Reply == "0\r8388608\r/Times-Roman:Yes\r/NonExistentFont:No\r/Helvetica:Yes\r*\r")
+        #expect(String(decoding: spoolerResponder.respond(to: Data("%!PS-Adobe-3.0 Query\r%%?BeginQuery: ADOSpooler\r%%?EndQuery: spooler\r%%EOF\r".utf8)), as: UTF8.self) == "spooler\r")
+    }
+
+    @Test("Loopback: PAPServer answers Classic LaserWriter 8 DSC 3.0 query sent with PAP EOF=0")
+    func testLoopbackDSCQueryWithoutPAPEOF() async throws {
+        // Real Classic LaserWriter 8.3.4 sends `%!PS-Adobe-3.0 Query ... %%EOF\r` with PAP EOF=0
+        // and immediately waits for the printer's response on the same connection.
+        let hub = VirtualHub()
+        defer { hub.closeAll() }
+
+        let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x09, 0x01])
+        let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x09, 0x02])
+        defer {
+            serverNode.close()
+            clientNode.close()
+        }
+
+        let server = PAPServer(
+            node: serverNode,
+            configuration: PAPServerConfiguration(printerName: "LW834 Test", timing: Self.fastTiming)
+        )
+        let sls = try await server.start()
+        defer { Task { await server.stop() } }
+
+        let client = PAPClient(node: clientNode, timing: Self.fastTiming)
+        _ = try await client.openConnection(to: sls)
+        let query = Data("%!PS-Adobe-3.0 Query\r%%?BeginQuery: ADOSpooler\r0 ==\r%%?EndQuery: spooler\r%%EOF\r".utf8)
+        // Crucial: send with eof: false (matching Classic LaserWriter 8.3.4)!
+        try await client.write(query, eof: false)
+        let reply = try await client.read()
+        #expect(String(decoding: reply.data, as: UTF8.self) == "0\r")
+        await client.close()
+        await server.stop()
     }
 
     @Test("PrintOutputBackend wraps plain text into valid DSC 2.0 PostScript and saves .ps")
@@ -779,6 +830,62 @@ struct PAPProtocolTests {
         // Query jobs must NOT be delivered to print job output handler
         #expect(collector.all.isEmpty)
 
+        await server.stop()
+    }
+
+    @Test("Mac OS 9.2.2 regression: multiple sequential EOF-delimited DSC queries on one PAP connection")
+    func testLoopbackMultiQueryDSCAutoSetupSingleConnection() async throws {
+        let hub = VirtualHub()
+        defer { hub.closeAll() }
+
+        let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x02, 0x11])
+        let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x02, 0x12])
+        defer {
+            serverNode.close()
+            clientNode.close()
+        }
+
+        let collector = JobCollector()
+        let server = PAPServer(
+            node: serverNode,
+            configuration: PAPServerConfiguration(printerName: "LW87 MultiQuery", timing: Self.fastTiming),
+            onJobReceived: { job in collector.append(job) }
+        )
+        let sls = try await server.start()
+
+        // Mac OS 9.2.2 LaserWriter 8.7 Auto Setup sends multiple sequential EOF-delimited DSC
+        // queries over a single PAP connection (starting with RBIUAMListQuery) and expects the
+        // server to keep pulling via SendData rather than closing the connection after Query #1.
+        let client = PAPClient(node: clientNode, timing: Self.fastTiming)
+        _ = try await client.openConnection(to: sls)
+
+        func readUntilEOF() async throws -> Data {
+            var buf = Data()
+            while true {
+                let res = try await client.read()
+                buf.append(res.data)
+                if res.eof { break }
+            }
+            return buf
+        }
+
+        let query1 = Data("%!PS-Adobe-3.0 Query\r%%?BeginQuery: RBIUAMListQuery\r(*)= flush\r%%?EndQuery: *\r%%EOF\r".utf8)
+        try await client.write(query1, eof: true)
+        let reply1 = try await readUntilEOF()
+        #expect(String(decoding: reply1, as: UTF8.self) == "*\r")
+
+        let query2 = Data("%!PS-Adobe-3.0 Query\r%%?BeginQuery: rUaSpooler\rfalse = flush\r%%?EndQuery: true\r%%EOF\r".utf8)
+        try await client.write(query2, eof: true)
+        let reply2 = try await readUntilEOF()
+        #expect(String(decoding: reply2, as: UTF8.self) == "false\r")
+
+        let query3 = Data("%!PS-Adobe-3.0 Query\r%%?BeginFeatureQuery: *ColorDevice\r%%?EndFeatureQuery: false\r%%EOF\r".utf8)
+        try await client.write(query3, eof: true)
+        let reply3 = try await readUntilEOF()
+        #expect(String(decoding: reply3, as: UTF8.self) == "true\r")
+
+        await client.close()
+        #expect(collector.all.isEmpty)
         await server.stop()
     }
 
