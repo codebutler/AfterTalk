@@ -209,6 +209,9 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
 
     /// macOS `TIOCEXCL` ioctl request code (`_IO('t', 13)` from `<sys/ttycom.h>`).
     private static let tiocexclRequest: UInt = 0x2000_740D
+    #elseif os(Linux)
+    /// Linux `TIOCEXCL` ioctl request code (`0x540C` from `<asm-generic/ioctls.h>`).
+    private static let tiocexclRequest: UInt = 0x540C
     #endif
 
     public init(path: String, configuration: SerialPortConfiguration = .tashTalk) {
@@ -337,16 +340,17 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     /// References:
     /// - POSIX `termios(3)` (`cfmakeraw`, `CLOCAL | CREAD | CS8`, `CRTSCTS`, `VMIN=0, VTIME=0`)
     /// - Darwin `<IOKit/serial/ioss.h>` (`IOSSIOSPEED` required after `tcsetattr` for 1 Mbps)
-    /// - Linux `<bits/termios-baud.h>` (`B1000000`) & `flock(2)` (`LOCK_EX | LOCK_NB`)
+    /// - Linux `<bits/termios-baud.h>` (`B1000000`) & `<asm-generic/ioctls.h>` (`TIOCEXCL`)
     /// - `lampmerchant/tashtalk/documentation/protocol.md` ("Flow Control": CTS deasserted at
     ///   half-full 128-byte PIC RX queue; software XON/XOFF would corrupt binary frames).
     private func configurePort(fd: Int32) throws {
-        // Request exclusive access so another daemon (e.g. tashtalkd) cannot collide.
+        // Request exclusive tty access so another daemon (e.g. tashtalkd) cannot collide.
         // Ignore errors for pseudo-terminals used in tests.
         #if canImport(Darwin)
         _ = ioctl(fd, Self.tiocexclRequest)
         #elseif os(Linux)
-        _ = Glibc.flock(fd, LOCK_EX | LOCK_NB)
+        var unused: Int32 = 0
+        _ = ioctl(fd, Self.tiocexclRequest, &unused)
         #endif
 
         var tio = termios()
