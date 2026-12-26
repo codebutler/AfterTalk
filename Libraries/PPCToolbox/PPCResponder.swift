@@ -397,9 +397,14 @@ public actor PPCResponder {
         return Array(matched[start..<end])
     }
 
+    /// Exact `PPCPortRec` lookup matching Classic Mac OS `PPCStart` (`'SREQ'`,
+    /// `nlib -20987` `FUN_10008518`/`FUN_100087ec`, `04-ppc-eppc.md` §2.4).
+    ///
+    /// Classic Mac OS does NOT accept wildcard `"="` on `'SREQ'` (wildcards are valid only in
+    /// `IPCListPorts` `'LPRT'`), rejecting mismatched `(name, portKindSelector, union)` with
+    /// `'SREJ'` code `2` (`destPortErr = -906`).
     private func findApplication(matching port: PPCPortRec) -> PPCVirtualApplication? {
-        applications.first { $0.portInfo.port.matches(template: port) }
-            ?? applications.first { $0.portInfo.port.name.lowercased() == port.name.lowercased() }
+        applications.first { $0.portInfo.port == port }
     }
 
     private func passwordForUser(_ username: String) -> String? {
@@ -724,9 +729,14 @@ public actor EPPCResponder {
         return Array(matched[start..<end])
     }
 
+    /// Exact `PPCPortRec` lookup matching Classic Mac OS `PPCStart` (`'SREQ'`,
+    /// `nlib -20987` `FUN_10008518`/`FUN_100087ec`, `04-ppc-eppc.md` §2.4).
+    ///
+    /// Classic Mac OS does NOT accept wildcard `"="` on `'SREQ'` (wildcards are valid only in
+    /// `IPCListPorts` `'LPRT'`), rejecting mismatched `(name, portKindSelector, union)` with
+    /// `'SREJ'` code `2` (`destPortErr = -906`).
     private func findApplication(matching port: PPCPortRec) -> PPCVirtualApplication? {
-        applications.first { $0.portInfo.port.matches(template: port) }
-            ?? applications.first { $0.portInfo.port.name.lowercased() == port.name.lowercased() }
+        applications.first { $0.portInfo.port == port }
     }
 
     private func passwordForUser(_ username: String) -> String? {

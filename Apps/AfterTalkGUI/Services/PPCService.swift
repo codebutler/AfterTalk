@@ -403,10 +403,11 @@ final class PPCService {
     ) {
         let targetPort: PPCPortRec
         if action.targetsFinder {
-            if let finder = ports.first(where: { $0.port.name.lowercased() == "finder" }) {
-                targetPort = finder.port
+            if let finder = PPCClient.matchPort(named: "Finder", in: ports) {
+                targetPort = finder
             } else {
-                targetPort = PPCPortRec(name: "Finder", kind: .creatorAndType(creator: AEConstants.finderSignature, type: "ep01"))
+                // Mac OS 9.2.2 registers Finder with ppcByString "MACSep01" (`04-ppc-eppc.md` §2.2).
+                targetPort = PPCPortRec(name: "Finder", kind: .string("MACSep01"))
             }
         } else if let selected = selectedPort {
             targetPort = selected.port
@@ -433,7 +434,9 @@ final class PPCService {
             errorMessage = "Event ID must be exactly 4 MacRoman characters."
             return
         }
-        let targetPort = selectedPort?.port ?? PPCClient.matchPort(named: "Finder", from: ports)
+        let targetPort = selectedPort?.port
+            ?? PPCClient.matchPort(named: "Finder", in: ports)
+            ?? PPCPortRec(name: "Finder", kind: .string("MACSep01"))
         var params: [AERecordField] = []
         let trimmedText = customDirectText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedText.isEmpty {
