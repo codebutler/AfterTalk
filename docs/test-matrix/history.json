@@ -2,6 +2,23 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261226-m68k-wave5a",
+      "timestamp": "2026-12-26T20:09:35Z",
+      "gitSha": "5e8a673",
+      "gitBranch": "test/m68k-final-gap-closure",
+      "label": "Wave 5A: Final Phase 1 m68k Gap Closure (+10 live PASS: sys755/sys761/macos81) + ANA Screen Curtain (0x1F) Fix",
+      "resultsFile": "runs/20261226-m68k-wave5a.json",
+      "summary": {
+        "pass": 457,
+        "fail": 0,
+        "skip": 17,
+        "untested": 68,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 84.32
+      }
+    },
+    {
       "runId": "20261226-macos922-completion",
       "timestamp": "2026-12-26T18:45:38Z",
       "gitSha": "0f39a1b",
