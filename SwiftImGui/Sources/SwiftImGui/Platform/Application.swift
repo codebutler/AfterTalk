@@ -595,13 +595,11 @@ public final class Application {
                 var displayW: Int32 = 0
                 var displayH: Int32 = 0
                 SDL_GetWindowSizeInPixels(window, &displayW, &displayH)
-                glViewport(0, 0, displayW, displayH)
                 if PlatinumIsDarkMode() {
-                    glClearColor(32.0 / 255.0, 32.0 / 255.0, 46.0 / 255.0, 1.0)
+                    CImGui_GLClearViewport(displayW, displayH, 32.0 / 255.0, 32.0 / 255.0, 46.0 / 255.0, 1.0)
                 } else {
-                    glClearColor(102.0 / 255.0, 102.0 / 255.0, 153.0 / 255.0, 1.0)
+                    CImGui_GLClearViewport(displayW, displayH, 102.0 / 255.0, 102.0 / 255.0, 153.0 / 255.0, 1.0)
                 }
-                glClear(UInt32(GL_COLOR_BUFFER_BIT))
                 ImGui_ImplOpenGL3_RenderDrawData(ImGui.GetDrawData())
 
                 if let capturePath = Application.pendingFramebufferCapturePath {
@@ -649,7 +647,7 @@ public final class Application {
         guard displayW > 0, displayH > 0 else { return }
         var pixels = [UInt8](repeating: 0, count: Int(displayW * displayH * 4))
         pixels.withUnsafeMutableBytes { ptr in
-            glReadPixels(0, 0, displayW, displayH, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), ptr.baseAddress)
+            CImGui_GLReadPixelsRGBA(displayW, displayH, ptr.baseAddress)
         }
         pixels.withUnsafeBytes { ptr in
             _ = CImGui_WritePNG(path, ptr.baseAddress, displayW, displayH, true)
@@ -664,6 +662,71 @@ public final class Application {
         return strdup(iniURL.path)
     }
 
+    /// Attempts to create an SDL3 window and OpenGL context using Desktop OpenGL 3.3 Core first,
+    /// falling back to OpenGL ES 3.0 (`#version 300 es`) on GPUs that do not expose Desktop GL 3.3
+    /// (such as Raspberry Pi 4 / Pi 5 Broadcom V3D).
+    @MainActor
+    private func createGLWindowAndContext(
+        title: String,
+        width: Int32,
+        height: Int32,
+        flags: SDL_WindowFlags,
+        forceGLES: Bool
+    ) -> (window: OpaquePointer, context: SDL_GLContext, profile: OpenGLContextProfile)? {
+        let profiles = OpenGLContextProfile.fallbackOrder(forceGLES: forceGLES)
+        var lastError = ""
+
+        for (index, profile) in profiles.enumerated() {
+            SDL_GL_ResetAttributes()
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0)
+            SDL_GL_SetAttribute(
+                SDL_GL_CONTEXT_PROFILE_MASK,
+                Int32(profile.isES ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE)
+            )
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, profile.majorVersion)
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, profile.minorVersion)
+            SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1)
+            SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24)
+            SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8)
+
+            guard let candidateWindow = SDL_CreateWindow(title, width, height, flags) else {
+                lastError = SDL_GetError().map { String(cString: $0) } ?? "SDL_CreateWindow failed"
+                continue
+            }
+
+            guard let candidateContext = SDL_GL_CreateContext(candidateWindow) else {
+                lastError = SDL_GetError().map { String(cString: $0) } ?? "SDL_GL_CreateContext failed"
+                SDL_DestroyWindow(candidateWindow)
+                continue
+            }
+
+            guard SDL_GL_MakeCurrent(candidateWindow, candidateContext) else {
+                lastError = SDL_GetError().map { String(cString: $0) } ?? "SDL_GL_MakeCurrent failed"
+                SDL_GL_DestroyContext(candidateContext)
+                SDL_DestroyWindow(candidateWindow)
+                continue
+            }
+
+            guard CImGui_InitOpenGLLoaderForSDL3() else {
+                lastError = "Failed to load OpenGL entry points via SDL_GL_GetProcAddress"
+                SDL_GL_DestroyContext(candidateContext)
+                SDL_DestroyWindow(candidateWindow)
+                continue
+            }
+
+            if index > 0 {
+                fputs(
+                    "AfterTalkGUI: Desktop OpenGL 3.3 Core unavailable (\(lastError)); using \(profile.name) (\(profile.glslVersion))\n",
+                    stderr
+                )
+            }
+            return (candidateWindow, candidateContext, profile)
+        }
+
+        fputs("AfterTalkGUI: Failed to initialize OpenGL 3.3 Core or OpenGL ES 3.0 context: \(lastError)\n", stderr)
+        return nil
+    }
+
     @MainActor
     private func setup(onConfigure: ((Float) -> Void)?) -> Bool {
         // Set consistent Wayland app_id / X11 WM_CLASS ("aftertalk") before SDL_Init.
@@ -674,19 +737,12 @@ public final class Application {
             fputs("SDL_Init failed\n", stderr)
             return false
         }
-        if ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1",
-           let drv = SDL_GetCurrentVideoDriver() {
+        let env = ProcessInfo.processInfo.environment
+        let isWaylandDemo = env["AFTERTALK_WAYLAND_DEMO"] == "1"
+        let forceGLES = env["AFTERTALK_FORCE_GLES"] == "1"
+        if isWaylandDemo, let drv = SDL_GetCurrentVideoDriver() {
             fputs("SDL3 active video driver: \(String(cString: drv))\n", stderr)
         }
-
-        // OpenGL 3.3 Core
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0)
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, Int32(SDL_GL_CONTEXT_PROFILE_CORE))
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3)
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3)
-        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1)
-        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24)
-        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8)
 
         let windowFlags: SDL_WindowFlags = showsMainWindow
             ? (CSDL3_WINDOW_OPENGL() | CSDL3_WINDOW_RESIZABLE() | CSDL3_WINDOW_HIGH_PIXEL_DENSITY())
@@ -695,22 +751,28 @@ public final class Application {
         let title = appName ?? "AfterTalk"
         let winW: Int32 = showsMainWindow ? initialWindowSize.width : 1
         let winH: Int32 = showsMainWindow ? initialWindowSize.height : 1
-        window = SDL_CreateWindow(title, winW, winH, windowFlags)
-        guard let window else {
-            fputs("SDL_CreateWindow failed\n", stderr)
-            SDL_Quit()
-            return false
-        }
 
-        glContext = SDL_GL_CreateContext(window)
-        guard let glContext else {
-            fputs("SDL_GL_CreateContext failed\n", stderr)
-            SDL_DestroyWindow(window)
+        guard let created = createGLWindowAndContext(
+            title: title,
+            width: winW,
+            height: winH,
+            flags: windowFlags,
+            forceGLES: forceGLES
+        ) else {
             SDL_Quit()
             return false
         }
-        SDL_GL_MakeCurrent(window, glContext)
+        let window = created.window
+        let glContext = created.context
+        let glProfile = created.profile
+        self.window = window
+        self.glContext = glContext
         _ = SDL_GL_SetSwapInterval(1)
+
+        if isWaylandDemo {
+            let glVersionStr = CImGui_GLGetVersionString().map { String(cString: $0) } ?? "unknown"
+            fputs("SDL3 active GL profile: \(glProfile.name) (\(glProfile.glslVersion); \(glVersionStr))\n", stderr)
+        }
 
         let rawScale = SDL_GetWindowDisplayScale(window)
         let dpiScale: Float = rawScale > 0.5 ? rawScale : 1.0
@@ -724,7 +786,7 @@ public final class Application {
                 iniFilename: UnsafePointer(iniFilenamePtr)
             )
             ImGui_ImplSDL3_InitForOpenGL(window, UnsafeMutableRawPointer(glContext))
-            ImGui_ImplOpenGL3_Init("#version 330")
+            ImGui_ImplOpenGL3_Init(glProfile.glslVersion)
 
             onConfigure?(dpiScale)
             if ImGuiBootstrap.loadedFontCount == 0 {
@@ -755,7 +817,8 @@ public final class Application {
             let host = LinuxNativeWindowHost(
                 bootstrapWindow: window,
                 sharedGLContext: glContext,
-                dpiScale: dpiScale
+                dpiScale: dpiScale,
+                glslVersion: glProfile.glslVersion
             )
             linuxHost = host
             NativeWindowManager.shared.start(

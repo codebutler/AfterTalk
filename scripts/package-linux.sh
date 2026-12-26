@@ -1,26 +1,34 @@
 #!/usr/bin/env bash
 #
 # package-linux.sh — Build and package AfterTalk for Linux (x86_64 & aarch64):
-#   1. Prebuilt tarball: AfterTalk-<version>-linux-<arch>.tar.gz (matches packaging/arch/PKGBUILD-bin)
-#   2. Debian package:   aftertalk_<deb_version>_<amd64|arm64>.deb (via dpkg-deb)
-#   3. Optional AppImage: AfterTalk-<version>-linux-<arch>.AppImage (if appimagetool is available)
+#   1. Desktop tarball:      AfterTalk-<version>-linux-<arch>.tar.gz (matches packaging/arch/PKGBUILD-bin)
+#   2. Desktop Debian pkg:   aftertalk_<deb_version>_<amd64|arm64>.deb (via dpkg-deb)
+#   3. Headless CLI tarball: AfterTalk-CLI-<version>-linux-<arch>.tar.gz
+#   4. Headless CLI .deb:    aftertalk-cli_<deb_version>_<amd64|arm64>.deb (zero GUI deps)
+#   5. Optional AppImage:    AfterTalk-<version>-linux-<arch>.AppImage (if appimagetool is available)
+#
+# Release binaries are built with `--static-swift-stdlib` by default so they run on
+# fresh Raspberry Pi OS, Debian, Ubuntu, and Arch machines without Swift installed.
 #
 # Usage:
 #   ./scripts/package-linux.sh [options]
 #
 # Options:
-#   --version <ver>       Release version (e.g. 1.0.0 or v1.0.0; default: git tag or 1.0.0)
-#   --arch <arch>         Target architecture: x86_64 or aarch64 (default: uname -m)
-#   --out-dir <dir>       Output directory (default: dist)
-#   --bin-dir <dir>       Prebuilt binary directory containing aft, AfterTalkGUI, and resources
-#   --skip-build          Skip `swift build -c release` (use --bin-dir or existing .build/release)
-#   --stage-only          Stage tarball & .deb control/postinst trees without running dpkg-deb or AppImage
-#   --stage-dir <dir>     Preserve staged packaging trees in <dir> (implies inspecting staged .deb/tar layout)
-#   --no-tar              Skip .tar.gz generation
-#   --no-deb              Skip .deb generation
-#   --no-appimage         Skip optional AppImage generation
-#   --appimage            Require AppImage generation (fail if appimagetool is missing)
-#   --help                Show this help message
+#   --version <ver>         Release version (e.g. 1.0.0 or v1.0.0; default: git tag or 1.0.0)
+#   --arch <arch>           Target architecture: x86_64 or aarch64 (default: uname -m)
+#   --out-dir <dir>         Output directory (default: dist)
+#   --bin-dir <dir>         Prebuilt binary directory containing aft (and AfterTalkGUI + resources)
+#   --cli-only              Build/package only headless CLI artifacts (aftertalk-cli .deb + CLI tarball)
+#   --static-swift-stdlib   Statically link Swift stdlib & Foundation (default)
+#   --dynamic-swift-stdlib  Dynamically link Swift stdlib (debugging opt-out only)
+#   --skip-build            Skip `swift build -c release` (use --bin-dir or existing .build/release)
+#   --stage-only            Stage tarball & .deb control/postinst trees without running dpkg-deb or AppImage
+#   --stage-dir <dir>       Preserve staged packaging trees in <dir> (implies inspecting staged .deb/tar layout)
+#   --no-tar                Skip .tar.gz generation
+#   --no-deb                Skip .deb generation
+#   --no-appimage           Skip optional AppImage generation
+#   --appimage              Require AppImage generation (fail if appimagetool is missing)
+#   --help                  Show this help message
 
 set -euo pipefail
 
@@ -29,6 +37,8 @@ VERSION=""
 ARCH="$(uname -m)"
 OUT_DIR="${ROOT_DIR}/dist"
 BIN_DIR=""
+CLI_ONLY=0
+STATIC_SWIFT_STDLIB=1
 SKIP_BUILD=0
 STAGE_ONLY=0
 KEEP_STAGE_DIR=""
@@ -37,7 +47,7 @@ BUILD_DEB=1
 BUILD_APPIMAGE="auto"
 
 usage() {
-  sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,31p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -57,6 +67,18 @@ while [[ $# -gt 0 ]]; do
     --bin-dir)
       BIN_DIR="$2"
       shift 2
+      ;;
+    --cli-only)
+      CLI_ONLY=1
+      shift
+      ;;
+    --static-swift-stdlib)
+      STATIC_SWIFT_STDLIB=1
+      shift
+      ;;
+    --dynamic-swift-stdlib)
+      STATIC_SWIFT_STDLIB=0
+      shift
       ;;
     --skip-build)
       SKIP_BUILD=1
@@ -134,7 +156,12 @@ LICENSE_SRC="${ROOT_DIR}/LICENSE"
 README_SRC="${ROOT_DIR}/README.md"
 NOTICES_SRC="${ROOT_DIR}/THIRD_PARTY_NOTICES.md"
 
-for req in "$DESKTOP_SRC" "$ICONS_SRC" "$LICENSE_SRC" "$README_SRC"; do
+REQ_ASSETS=("$LICENSE_SRC" "$README_SRC")
+if [[ "$CLI_ONLY" == "0" ]]; then
+  REQ_ASSETS+=("$DESKTOP_SRC" "$ICONS_SRC")
+fi
+
+for req in "${REQ_ASSETS[@]}"; do
   if [[ ! -e "$req" ]]; then
     echo "Error: Required packaging asset missing: $req" >&2
     exit 1
@@ -170,20 +197,128 @@ sha256_file() {
   fi
 }
 
+is_elf_binary() {
+  local magic
+  magic="$(od -An -N4 -tx1 "$1" 2>/dev/null | tr -d ' \n' || true)"
+  [[ "$magic" == "7f454c46" ]]
+}
+
+# Verify shared library linkage on real Linux ELF binaries:
+#   - Rejects any unresolved ("not found") shared libraries
+#   - With --static-swift-stdlib (default), rejects dynamic libswift* / libFoundation* deps
+#   - For the headless `aft` CLI, rejects any accidental GUI shared library deps
+verify_elf_runtime_deps() {
+  local bin_path="$1"
+  local bin_role="$2" # "cli" or "gui"
+
+  if ! is_elf_binary "$bin_path"; then
+    return 0
+  fi
+  if ! command -v ldd >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local ldd_out
+  ldd_out="$(ldd "$bin_path" 2>&1)"
+  echo "==> Runtime shared libraries for $(basename "$bin_path") (${bin_role}):"
+  printf '%s\n' "$ldd_out"
+
+  if printf '%s\n' "$ldd_out" | grep -Fq "not found"; then
+    echo "Error: Unresolved shared library dependency detected in ${bin_path}!" >&2
+    exit 1
+  fi
+
+  if [[ "$STATIC_SWIFT_STDLIB" == "1" ]]; then
+    if printf '%s\n' "$ldd_out" | grep -Eq 'libswift[^[:space:]]*\.so|libFoundation[^[:space:]]*\.so'; then
+      echo "Error: ${bin_path} still dynamically links Swift/Foundation runtime libraries despite --static-swift-stdlib!" >&2
+      exit 1
+    fi
+  fi
+
+  if [[ "$bin_role" == "cli" ]]; then
+    if printf '%s\n' "$ldd_out" | grep -Eq 'libSDL3|libGL\.so|libOpenGL\.so|libEGL\.so|libGLES|libpng'; then
+      echo "Error: Headless CLI binary ${bin_path} unexpectedly links a GUI library!" >&2
+      exit 1
+    fi
+  fi
+}
+
+build_deb_package() {
+  local stage_dir="$1"
+  local deb_path="$2"
+  local deb_name="$3"
+
+  if [[ "$STAGE_ONLY" == "1" ]]; then
+    echo "  OK: Staged .deb tree at ${stage_dir} (--stage-only)"
+    return 0
+  fi
+
+  if ! command -v dpkg-deb >/dev/null 2>&1; then
+    echo "Error: dpkg-deb not found (install dpkg or pass --no-deb / --stage-only)." >&2
+    exit 1
+  fi
+
+  if dpkg-deb --help 2>&1 | grep -q -- '--root-owner-group'; then
+    dpkg-deb --root-owner-group --build "$stage_dir" "$deb_path"
+  else
+    dpkg-deb --build "$stage_dir" "$deb_path"
+  fi
+  sha256_file "$OUT_DIR" "$deb_name"
+  echo "  OK: ${deb_path}"
+}
+
 # ---------------------------------------------------------------------------
-# 1. Build Release binaries (`aft` + `AfterTalkGUI`) unless --skip-build
+# 1. Build Release binaries (`aft`, plus `AfterTalkGUI` unless --cli-only)
 # ---------------------------------------------------------------------------
+SWIFT_BUILD_FLAGS=(-c release)
+SWIFT_GUI_EXTRA_FLAGS=()
+if [[ "$STATIC_SWIFT_STDLIB" == "1" ]]; then
+  SWIFT_BUILD_FLAGS+=(--static-swift-stdlib)
+  # Swift 6.2 on Linux ships C++ interop static archives (`libswiftCxx.a` and
+  # `libswiftCxxStdlib.a`) under `lib/swift/linux/` rather than `lib/swift_static/linux/`.
+  # Expose ONLY those `.a` archives in an isolated search dir so `--static-swift-stdlib`
+  # links AfterTalkGUI cleanly without picking up any dynamic `libswift*.so`.
+  if [[ "$CLI_ONLY" == "0" && "$SKIP_BUILD" == "0" ]] && command -v swift >/dev/null 2>&1; then
+    SWIFT_BIN="$(command -v swift)"
+    SWIFT_BIN="$(readlink -f "$SWIFT_BIN" 2>/dev/null || printf '%s' "$SWIFT_BIN")"
+    SWIFT_ROOT="$(cd "$(dirname "$SWIFT_BIN")/.." && pwd)"
+    SWIFT_LIB_LINUX="${SWIFT_ROOT}/lib/swift/linux"
+    if [[ -f "${SWIFT_LIB_LINUX}/libswiftCxx.a" && ! -f "${SWIFT_ROOT}/lib/swift_static/linux/libswiftCxx.a" ]]; then
+      CXX_STATIC_DIR="${WORK_DIR}/swift-cxx-static"
+      mkdir -p "$CXX_STATIC_DIR"
+      ln -sf "${SWIFT_LIB_LINUX}/libswiftCxx.a" "${CXX_STATIC_DIR}/libswiftCxx.a"
+      if [[ -f "${SWIFT_LIB_LINUX}/libswiftCxxStdlib.a" ]]; then
+        ln -sf "${SWIFT_LIB_LINUX}/libswiftCxxStdlib.a" "${CXX_STATIC_DIR}/libswiftCxxStdlib.a"
+      fi
+      SWIFT_GUI_EXTRA_FLAGS+=(-Xlinker "-L${CXX_STATIC_DIR}")
+    fi
+  fi
+fi
+
 if [[ "$SKIP_BUILD" == "0" ]]; then
-  echo "==> Building Release aft and AfterTalkGUI for Linux (${ARCH})..."
-  export AFTERTALK_ENABLE_LINUX_GUI=1
-  (cd "$ROOT_DIR" && swift build -c release --product aft)
-  (cd "$ROOT_DIR" && swift build -c release --product AfterTalkGUI)
-  if [[ -z "$BIN_DIR" ]]; then
-    BIN_DIR="$(cd "$ROOT_DIR" && AFTERTALK_ENABLE_LINUX_GUI=1 swift build -c release --show-bin-path)"
+  if [[ "$CLI_ONLY" == "1" ]]; then
+    echo "==> Building Release aft (headless CLI) for Linux (${ARCH}, static_stdlib=${STATIC_SWIFT_STDLIB})..."
+    export AFTERTALK_ENABLE_LINUX_GUI=0
+    (cd "$ROOT_DIR" && swift build "${SWIFT_BUILD_FLAGS[@]}" --product aft)
+    if [[ -z "$BIN_DIR" ]]; then
+      BIN_DIR="$(cd "$ROOT_DIR" && AFTERTALK_ENABLE_LINUX_GUI=0 swift build "${SWIFT_BUILD_FLAGS[@]}" --show-bin-path)"
+    fi
+  else
+    echo "==> Building Release aft and AfterTalkGUI for Linux (${ARCH}, static_stdlib=${STATIC_SWIFT_STDLIB})..."
+    export AFTERTALK_ENABLE_LINUX_GUI=1
+    (cd "$ROOT_DIR" && swift build "${SWIFT_BUILD_FLAGS[@]}" --product aft)
+    (cd "$ROOT_DIR" && swift build "${SWIFT_BUILD_FLAGS[@]}" "${SWIFT_GUI_EXTRA_FLAGS[@]}" --product AfterTalkGUI)
+    if [[ -z "$BIN_DIR" ]]; then
+      BIN_DIR="$(cd "$ROOT_DIR" && AFTERTALK_ENABLE_LINUX_GUI=1 swift build "${SWIFT_BUILD_FLAGS[@]}" --show-bin-path)"
+    fi
   fi
 else
   if [[ -z "$BIN_DIR" ]]; then
-    BIN_DIR="$(cd "$ROOT_DIR" && AFTERTALK_ENABLE_LINUX_GUI=1 swift build -c release --show-bin-path)"
+    if [[ "$CLI_ONLY" == "1" ]]; then
+      BIN_DIR="$(cd "$ROOT_DIR" && AFTERTALK_ENABLE_LINUX_GUI=0 swift build "${SWIFT_BUILD_FLAGS[@]}" --show-bin-path)"
+    else
+      BIN_DIR="$(cd "$ROOT_DIR" && AFTERTALK_ENABLE_LINUX_GUI=1 swift build "${SWIFT_BUILD_FLAGS[@]}" --show-bin-path)"
+    fi
   fi
 fi
 
@@ -191,19 +326,25 @@ AFT_BIN="${BIN_DIR}/aft"
 GUI_BIN="${BIN_DIR}/AfterTalkGUI"
 GUI_RES="${BIN_DIR}/AfterTalk_AfterTalkGUI.resources"
 
-for path in "$AFT_BIN" "$GUI_BIN"; do
-  if [[ ! -f "$path" ]]; then
-    echo "Error: Expected binary not found: $path" >&2
-    exit 1
-  fi
-done
-
-if [[ ! -d "$GUI_RES" ]]; then
-  echo "Error: Expected SwiftPM resource bundle not found: $GUI_RES" >&2
+if [[ ! -f "$AFT_BIN" ]]; then
+  echo "Error: Expected binary not found: $AFT_BIN" >&2
   exit 1
 fi
+verify_elf_runtime_deps "$AFT_BIN" "cli"
 
-# Helper: populate standard FHS layout under a given prefix directory (e.g. root or root/usr)
+if [[ "$CLI_ONLY" == "0" ]]; then
+  if [[ ! -f "$GUI_BIN" ]]; then
+    echo "Error: Expected binary not found: $GUI_BIN" >&2
+    exit 1
+  fi
+  if [[ ! -d "$GUI_RES" ]]; then
+    echo "Error: Expected SwiftPM resource bundle not found: $GUI_RES" >&2
+    exit 1
+  fi
+  verify_elf_runtime_deps "$GUI_BIN" "gui"
+fi
+
+# Helper: populate standard FHS layout for the full desktop package under a prefix directory
 install_fhs_payload() {
   local prefix="$1"
   mkdir -p "${prefix}/bin" "${prefix}/share/aftertalk" "${prefix}/share/applications"
@@ -227,16 +368,23 @@ install_fhs_payload() {
   done
 }
 
+# Helper: populate minimal FHS layout for the headless CLI package (zero GUI assets)
+install_cli_payload() {
+  local prefix="$1"
+  mkdir -p "${prefix}/bin"
+  install -m 755 "$AFT_BIN" "${prefix}/bin/aft"
+}
+
 # ---------------------------------------------------------------------------
-# 2. Prebuilt .tar.gz (`AfterTalk-<version>-linux-<arch>.tar.gz`)
+# 2. Desktop .tar.gz (`AfterTalk-<version>-linux-<arch>.tar.gz`)
 #    Matches packaging/arch/PKGBUILD-bin seamlessly.
 # ---------------------------------------------------------------------------
-TAR_ROOT_NAME="AfterTalk-${VERSION}-linux-${ARCH}"
-TAR_STAGE="${WORK_DIR}/tar/${TAR_ROOT_NAME}"
-TAR_NAME="${TAR_ROOT_NAME}.tar.gz"
-TAR_PATH="${OUT_DIR}/${TAR_NAME}"
+if [[ "$CLI_ONLY" == "0" && "$BUILD_TAR" == "1" ]]; then
+  TAR_ROOT_NAME="AfterTalk-${VERSION}-linux-${ARCH}"
+  TAR_STAGE="${WORK_DIR}/tar/${TAR_ROOT_NAME}"
+  TAR_NAME="${TAR_ROOT_NAME}.tar.gz"
+  TAR_PATH="${OUT_DIR}/${TAR_NAME}"
 
-if [[ "$BUILD_TAR" == "1" ]]; then
   echo "==> Packaging ${TAR_NAME}..."
   rm -rf "$TAR_STAGE"
   mkdir -p "$TAR_STAGE"
@@ -253,13 +401,37 @@ if [[ "$BUILD_TAR" == "1" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 3. Debian .deb (`aftertalk_<deb_version>_<amd64|arm64>.deb`)
+# 3. Headless CLI .tar.gz (`AfterTalk-CLI-<version>-linux-<arch>.tar.gz`)
 # ---------------------------------------------------------------------------
-DEB_STAGE="${WORK_DIR}/deb"
-DEB_NAME="aftertalk_${DEB_VERSION}_${DEB_ARCH}.deb"
-DEB_PATH="${OUT_DIR}/${DEB_NAME}"
+if [[ "$BUILD_TAR" == "1" ]]; then
+  CLI_TAR_ROOT_NAME="AfterTalk-CLI-${VERSION}-linux-${ARCH}"
+  CLI_TAR_STAGE="${WORK_DIR}/tar-cli/${CLI_TAR_ROOT_NAME}"
+  CLI_TAR_NAME="${CLI_TAR_ROOT_NAME}.tar.gz"
+  CLI_TAR_PATH="${OUT_DIR}/${CLI_TAR_NAME}"
 
-if [[ "$BUILD_DEB" == "1" ]]; then
+  echo "==> Packaging ${CLI_TAR_NAME}..."
+  rm -rf "$CLI_TAR_STAGE"
+  mkdir -p "$CLI_TAR_STAGE"
+  install_cli_payload "$CLI_TAR_STAGE"
+  install -m 644 "$README_SRC" "${CLI_TAR_STAGE}/README.md"
+  install -m 644 "$LICENSE_SRC" "${CLI_TAR_STAGE}/LICENSE"
+  if [[ -f "$NOTICES_SRC" ]]; then
+    install -m 644 "$NOTICES_SRC" "${CLI_TAR_STAGE}/THIRD_PARTY_NOTICES.md"
+  fi
+
+  tar -czf "$CLI_TAR_PATH" -C "${WORK_DIR}/tar-cli" "$CLI_TAR_ROOT_NAME"
+  sha256_file "$OUT_DIR" "$CLI_TAR_NAME"
+  echo "  OK: ${CLI_TAR_PATH}"
+fi
+
+# ---------------------------------------------------------------------------
+# 4. Desktop Debian .deb (`aftertalk_<deb_version>_<amd64|arm64>.deb`)
+# ---------------------------------------------------------------------------
+if [[ "$CLI_ONLY" == "0" && "$BUILD_DEB" == "1" ]]; then
+  DEB_STAGE="${WORK_DIR}/deb"
+  DEB_NAME="aftertalk_${DEB_VERSION}_${DEB_ARCH}.deb"
+  DEB_PATH="${OUT_DIR}/${DEB_NAME}"
+
   echo "==> Staging Debian package ${DEB_NAME}..."
   rm -rf "$DEB_STAGE"
   mkdir -p "${DEB_STAGE}/DEBIAN" "${DEB_STAGE}/usr/share/doc/aftertalk"
@@ -282,7 +454,9 @@ Installed-Size: ${INSTALLED_SIZE_KB}
 Maintainer: Eric Butler <eric@codebutler.com>
 Homepage: https://github.com/codebutler/AfterTalk
 Depends: libsdl3-0 | libsdl3, libgl1, libpng16-16t64 | libpng16-16, fuse3
-Recommends: ghostscript, cups-client, xdg-utils, zenity, libnotify-bin
+Recommends: libgles2, ghostscript, cups-client, xdg-utils, zenity, libnotify-bin
+Conflicts: aftertalk-cli
+Replaces: aftertalk-cli
 Description: Classic Mac OS AppleTalk, AFP, and PAP toolkit
  AfterTalk connects modern Linux and macOS systems to vintage Macs running
  Classic Mac OS (System 7, 8, or 9) via AFP, AppleTalk, and PAP protocols.
@@ -332,31 +506,79 @@ exit 0
 EOF
   chmod 755 "${DEB_STAGE}/DEBIAN/postrm"
 
-  if [[ "$STAGE_ONLY" == "1" ]]; then
-    echo "  OK: Staged .deb tree at ${DEB_STAGE} (--stage-only)"
-  else
-    if ! command -v dpkg-deb >/dev/null 2>&1; then
-      echo "Error: dpkg-deb not found (install dpkg or pass --no-deb / --stage-only)." >&2
-      exit 1
-    fi
-    if dpkg-deb --help 2>&1 | grep -q -- '--root-owner-group'; then
-      dpkg-deb --root-owner-group --build "$DEB_STAGE" "$DEB_PATH"
-    else
-      dpkg-deb --build "$DEB_STAGE" "$DEB_PATH"
-    fi
-    sha256_file "$OUT_DIR" "$DEB_NAME"
-    echo "  OK: ${DEB_PATH}"
-  fi
+  build_deb_package "$DEB_STAGE" "$DEB_PATH" "$DEB_NAME"
 fi
 
 # ---------------------------------------------------------------------------
-# 4. Optional AppImage (`AfterTalk-<version>-linux-<arch>.AppImage`)
+# 5. Headless CLI Debian .deb (`aftertalk-cli_<deb_version>_<amd64|arm64>.deb`)
+#    Zero GUI dependencies (no SDL3, OpenGL, or libpng).
+# ---------------------------------------------------------------------------
+if [[ "$BUILD_DEB" == "1" ]]; then
+  CLI_DEB_STAGE="${WORK_DIR}/deb-cli"
+  CLI_DEB_NAME="aftertalk-cli_${DEB_VERSION}_${DEB_ARCH}.deb"
+  CLI_DEB_PATH="${OUT_DIR}/${CLI_DEB_NAME}"
+
+  echo "==> Staging headless CLI Debian package ${CLI_DEB_NAME}..."
+  rm -rf "$CLI_DEB_STAGE"
+  mkdir -p "${CLI_DEB_STAGE}/DEBIAN" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli"
+  install_cli_payload "${CLI_DEB_STAGE}/usr"
+  install -m 644 "$README_SRC" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli/README.md"
+  install -m 644 "$LICENSE_SRC" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli/copyright"
+  if [[ -f "$NOTICES_SRC" ]]; then
+    install -m 644 "$NOTICES_SRC" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli/THIRD_PARTY_NOTICES.md"
+  fi
+
+  CLI_INSTALLED_SIZE_KB="$(du -sk "${CLI_DEB_STAGE}/usr" | awk '{print $1}')"
+
+  cat > "${CLI_DEB_STAGE}/DEBIAN/control" <<EOF
+Package: aftertalk-cli
+Version: ${DEB_VERSION}
+Section: net
+Priority: optional
+Architecture: ${DEB_ARCH}
+Installed-Size: ${CLI_INSTALLED_SIZE_KB}
+Maintainer: Eric Butler <eric@codebutler.com>
+Homepage: https://github.com/codebutler/AfterTalk
+Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1
+Recommends: fuse3, ghostscript, cups-client
+Conflicts: aftertalk
+Replaces: aftertalk
+Description: Classic Mac OS AppleTalk, AFP, and PAP toolkit (headless CLI)
+ AfterTalk connects modern Linux and macOS systems to vintage Macs running
+ Classic Mac OS (System 7, 8, or 9) via AFP, AppleTalk, and PAP protocols.
+ This headless package installs only the aft command-line tool with zero GUI
+ dependencies, ideal for Raspberry Pi and headless Linux servers, with
+ rootless native EtherTalk capabilities.
+EOF
+  chmod 644 "${CLI_DEB_STAGE}/DEBIAN/control"
+
+  cat > "${CLI_DEB_STAGE}/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+
+case "$1" in
+  configure)
+    if command -v setcap >/dev/null 2>&1; then
+      setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft 2>/dev/null || true
+    fi
+    ;;
+esac
+
+exit 0
+EOF
+  chmod 755 "${CLI_DEB_STAGE}/DEBIAN/postinst"
+
+  build_deb_package "$CLI_DEB_STAGE" "$CLI_DEB_PATH" "$CLI_DEB_NAME"
+fi
+
+# ---------------------------------------------------------------------------
+# 6. Optional AppImage (`AfterTalk-<version>-linux-<arch>.AppImage`)
 # ---------------------------------------------------------------------------
 APPIMAGETOOL_BIN="${APPIMAGETOOL:-$(command -v appimagetool 2>/dev/null || true)}"
 APPIMAGE_NAME="AfterTalk-${VERSION}-linux-${ARCH}.AppImage"
 APPIMAGE_PATH="${OUT_DIR}/${APPIMAGE_NAME}"
 
-if [[ "$STAGE_ONLY" == "0" && "$BUILD_APPIMAGE" != "no" ]]; then
+if [[ "$CLI_ONLY" == "0" && "$STAGE_ONLY" == "0" && "$BUILD_APPIMAGE" != "no" ]]; then
   if [[ -n "$APPIMAGETOOL_BIN" && -x "$APPIMAGETOOL_BIN" ]]; then
     echo "==> Packaging AppImage ${APPIMAGE_NAME}..."
     APPDIR="${WORK_DIR}/AfterTalk.AppDir"
