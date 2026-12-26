@@ -29,11 +29,13 @@ from vm_profiles import (
     PHASE1_VMS,
     build_overlay_argv,
     build_qemu_argv,
+    default_macemu_dir,
     default_runtime_dir,
     default_vm_dir,
+    detect_backing_format,
     get_profile,
     load_manifest,
-    parse_vm_list,
+    needs_sudo_for_network,
 )
 
 # Apple Event 4CC mappings exposed by scripts/vm-lab/AfterTalkTestAgent.applescript
@@ -80,6 +82,9 @@ def _pid_alive(pid: Optional[int]) -> bool:
     try:
         os.kill(pid, 0)
         return True
+    except PermissionError:
+        # Process exists but is owned by root (e.g. launched via sudo for vmnet-shared)
+        return True
     except OSError:
         return False
 
@@ -88,50 +93,76 @@ def plan_vm_launch(
     vm_ids: List[str],
     *,
     vm_dir: Optional[Path] = None,
+    macemu_dir: Optional[Path] = None,
     runtime_dir: Optional[Path] = None,
     topology: str = "shared",
+    user_net: bool = False,
     cold_boot: bool = False,
+    headed: bool = False,
     host_platform: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Build complete launch plan (CoW overlay, PRAM copy, QEMU argv) for each VM."""
+    """Build complete launch plan (CoW overlay, PRAM copy, ClassicVirtIO, QEMU argv) for each VM."""
     vdir = vm_dir or default_vm_dir()
+    mdir = macemu_dir or default_macemu_dir()
     rdir = runtime_dir or default_runtime_dir(vdir)
-    manifest = load_manifest(vdir)
+    manifest = load_manifest(vdir, macemu_dir=mdir)
     manifest_vms = manifest.get("vms", {}) if isinstance(manifest, dict) else {}
+    requires_sudo = needs_sudo_for_network(
+        topology=topology,
+        user_net=user_net,
+        host_platform=host_platform,
+    )
 
     plans: List[Dict[str, Any]] = []
     for vm_id in vm_ids:
         profile = get_profile(vm_id)
-        ventry = manifest_vms.get(vm_id, {})
+        ventry = manifest_vms.get(profile.id, {})
 
-        base_disk = Path(ventry.get("disk", vdir / vm_id / "disk.qcow2"))
-        rom_path = Path(ventry.get("rom", vdir / vm_id / "q800.rom")) if profile.needs_rom else None
-        base_pram = Path(ventry.get("pram", vdir / vm_id / "pram.img")) if profile.needs_pram else None
+        base_disk = Path(ventry.get("disk", vdir / profile.id / "disk.qcow2"))
+        rom_str = ventry.get("rom")
+        rom_path = Path(rom_str) if (profile.needs_rom and rom_str) else (vdir / profile.id / "quadra.rom" if profile.needs_rom else None)
+        pram_str = ventry.get("pram")
+        base_pram = Path(pram_str) if (profile.needs_pram and pram_str) else None
+        declrom_str = ventry.get("declrom")
+        declrom_path = Path(declrom_str) if declrom_str else None
+        shared_str = ventry.get("sharedDir")
+        shared_dir = Path(shared_str) if shared_str else None
 
-        vm_run_dir = rdir / vm_id
-        overlay_disk = vm_run_dir / f"{vm_id}-overlay.qcow2"
-        pram_copy = vm_run_dir / f"{vm_id}-pram.img" if profile.needs_pram else None
-        qmp_socket = vm_run_dir / f"{vm_id}.qmp"
-        pid_file = vm_run_dir / f"{vm_id}.pid"
-        log_file = vm_run_dir / f"{vm_id}.log"
+        vm_run_dir = rdir / profile.id
+        overlay_disk = vm_run_dir / f"{profile.id}-overlay.qcow2"
+        pram_copy = vm_run_dir / f"{profile.id}-pram.img" if profile.needs_pram else None
+        qmp_socket = vm_run_dir / f"{profile.id}.qmp"
+        pid_file = vm_run_dir / f"{profile.id}.pid"
+        log_file = vm_run_dir / f"{profile.id}.log"
 
-        overlay_argv = build_overlay_argv(base_disk, overlay_disk)
+        # If ClassicVirtIO declrom is present but no shared dir exists yet, use an isolated runtime shared folder
+        if declrom_path is not None and shared_dir is None:
+            shared_dir = vm_run_dir / "shared"
+
+        backing_fmt = detect_backing_format(base_disk)
+        overlay_argv = build_overlay_argv(base_disk, overlay_disk, backing_format=backing_fmt)
         qemu_argv = build_qemu_argv(
             profile,
             overlay_disk=overlay_disk,
             qmp_socket=qmp_socket,
             pid_file=pid_file,
+            base_disk=base_disk,
             topology=topology,
+            user_net=user_net,
             rom_path=rom_path,
             pram_copy=pram_copy,
+            declrom_path=declrom_path,
+            shared_dir=shared_dir,
             cold_boot=cold_boot,
+            headed=headed,
             enable_serial_pty=True,
             host_platform=host_platform,
         )
+        launch_argv = ["sudo", *qemu_argv] if requires_sudo else list(qemu_argv)
 
         plans.append(
             {
-                "id": vm_id,
+                "id": profile.id,
                 "label": profile.label,
                 "phase": profile.phase,
                 "arch": profile.arch,
@@ -139,42 +170,74 @@ def plan_vm_launch(
                 "vncDisplay": profile.vnc_display,
                 "vncPort": profile.vnc_port,
                 "topology": topology,
+                "userNet": user_net,
+                "needsSudo": requires_sudo,
                 "zoneSegment": profile.zone_segment,
-                "coldBoot": cold_boot,
+                "coldBoot": cold_boot or backing_fmt != "qcow2",
+                "backingFormat": backing_fmt,
+                "source": ventry.get("source", "missing"),
                 "baseDisk": str(base_disk),
                 "overlayDisk": str(overlay_disk),
                 "rom": str(rom_path) if rom_path else None,
                 "basePram": str(base_pram) if base_pram else None,
                 "pramCopy": str(pram_copy) if pram_copy else None,
+                "declrom": str(declrom_path) if declrom_path else None,
+                "sharedDir": str(shared_dir) if shared_dir else None,
                 "qmpSocket": str(qmp_socket),
                 "pidFile": str(pid_file),
                 "logFile": str(log_file),
                 "overlayArgv": overlay_argv,
                 "qemuArgv": qemu_argv,
+                "launchArgv": launch_argv,
             }
         )
     return plans
+
+
+def _ensure_qmp_socket_accessible(qmp_sock: Path, used_sudo: bool) -> None:
+    """Ensure the QMP Unix socket created by a sudo-launched QEMU process is readable/writable by the caller."""
+    if not used_sudo or os.geteuid() == 0:
+        return
+    uid = os.getuid()
+    gid = os.getgid()
+    subprocess.run(
+        ["sudo", "chown", f"{uid}:{gid}", str(qmp_sock)],
+        check=False,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["sudo", "chmod", "0660", str(qmp_sock)],
+        check=False,
+        capture_output=True,
+    )
 
 
 def lab_up(
     vm_ids: List[str],
     *,
     vm_dir: Optional[Path] = None,
+    macemu_dir: Optional[Path] = None,
     runtime_dir: Optional[Path] = None,
     topology: str = "shared",
+    user_net: bool = False,
     cold_boot: bool = False,
+    headed: bool = False,
     dry_run: bool = False,
     host_platform: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Prepare CoW overlays and boot all requested Classic Mac VMs concurrently."""
     vdir = vm_dir or default_vm_dir()
+    mdir = macemu_dir or default_macemu_dir()
     rdir = runtime_dir or default_runtime_dir(vdir)
     plans = plan_vm_launch(
         vm_ids,
         vm_dir=vdir,
+        macemu_dir=mdir,
         runtime_dir=rdir,
         topology=topology,
+        user_net=user_net,
         cold_boot=cold_boot,
+        headed=headed,
         host_platform=host_platform,
     )
 
@@ -182,7 +245,9 @@ def lab_up(
         return {
             "dryRun": True,
             "topology": topology,
+            "userNet": user_net,
             "vmDir": str(vdir),
+            "macemuDir": str(mdir),
             "runtimeDir": str(rdir),
             "plans": plans,
         }
@@ -194,6 +259,8 @@ def lab_up(
             missing.append(f"{plan['id']}: missing golden disk {plan['baseDisk']}")
         if plan["rom"] and not Path(plan["rom"]).is_file():
             missing.append(f"{plan['id']}: missing ROM {plan['rom']}")
+        if plan["declrom"] and not Path(plan["declrom"]).is_file():
+            missing.append(f"{plan['id']}: missing ClassicVirtIO declrom {plan['declrom']}")
         qemu_bin = plan["qemuArgv"][0]
         if shutil.which(qemu_bin) is None:
             missing.append(f"{plan['id']}: {qemu_bin} not found in PATH")
@@ -202,6 +269,11 @@ def lab_up(
     if missing:
         raise RuntimeError("Cannot start VM lab:\n  - " + "\n  - ".join(missing))
 
+    any_sudo = any(plan["needsSudo"] for plan in plans) and os.geteuid() != 0
+    if any_sudo:
+        # Refresh sudo credential timestamp once up front before spawning concurrent VMs
+        subprocess.run(["sudo", "-v"], check=True)
+
     state = load_runtime_state(rdir)
     launched: List[Dict[str, Any]] = []
 
@@ -209,12 +281,17 @@ def lab_up(
         vm_id = plan["id"]
         vm_run_dir = Path(plan["overlayDisk"]).parent
         vm_run_dir.mkdir(parents=True, exist_ok=True)
+        if plan["sharedDir"]:
+            Path(plan["sharedDir"]).mkdir(parents=True, exist_ok=True)
 
         # Clean stale overlay/socket from any prior crashed run
         for stale in (plan["overlayDisk"], plan["qmpSocket"], plan["pidFile"]):
             p = Path(stale)
             if p.exists():
-                p.unlink()
+                try:
+                    p.unlink()
+                except PermissionError:
+                    subprocess.run(["sudo", "rm", "-f", str(p)], check=False)
 
         # Create throwaway CoW overlay backed by immutable golden image
         subprocess.run(plan["overlayArgv"], check=True, capture_output=True, text=True)
@@ -227,9 +304,12 @@ def lab_up(
             else:
                 pram_dst.write_bytes(bytes(256))
 
+        use_sudo = bool(plan["needsSudo"]) and os.geteuid() != 0
+        cmd = ["sudo", *plan["qemuArgv"]] if use_sudo else plan["qemuArgv"]
+
         log_fh = open(plan["logFile"], "wb")
         proc = subprocess.Popen(
-            plan["qemuArgv"],
+            cmd,
             stdout=log_fh,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -238,9 +318,11 @@ def lab_up(
 
         serial_pty: Optional[str] = None
         qmp_sock = Path(plan["qmpSocket"])
-        deadline = time.monotonic() + 10.0
+        pid_file = Path(plan["pidFile"])
+        deadline = time.monotonic() + 12.0
         while time.monotonic() < deadline:
             if qmp_sock.exists():
+                _ensure_qmp_socket_accessible(qmp_sock, used_sudo=use_sudo)
                 try:
                     with QMPClient(qmp_sock, timeout=2.0) as client:
                         serial_pty = client.get_serial_pty("serial0")
@@ -249,9 +331,17 @@ def lab_up(
                     pass
             time.sleep(0.2)
 
+        actual_pid = proc.pid
+        if pid_file.is_file():
+            try:
+                actual_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                pass
+
         vm_state = {
             **plan,
-            "pid": proc.pid,
+            "pid": actual_pid,
+            "usedSudo": use_sudo,
             "serialPty": serial_pty,
             "startedAt": utc_now_iso(),
         }
@@ -262,6 +352,7 @@ def lab_up(
     return {
         "dryRun": False,
         "topology": topology,
+        "userNet": user_net,
         "runtimeDir": str(rdir),
         "vms": launched,
     }
@@ -301,7 +392,9 @@ def lab_status(
                 "mac": info.get("mac"),
                 "vnc": f"127.0.0.1:{info.get('vncPort')}",
                 "topology": info.get("topology"),
+                "userNet": info.get("userNet", False),
                 "serialPty": serial_pty,
+                "sharedDir": info.get("sharedDir"),
                 "qmpSocket": info.get("qmpSocket"),
                 "overlayDisk": info.get("overlayDisk"),
             }
@@ -343,16 +436,21 @@ def lab_down(
             if _pid_alive(pid):
                 try:
                     os.kill(pid, signal.SIGTERM)
+                except PermissionError:
+                    subprocess.run(["sudo", "kill", "-TERM", str(pid)], check=False)
                 except OSError:
                     pass
 
-        # Remove ONLY throwaway runtime artifacts (never golden base images)
+        # Remove ONLY throwaway runtime artifacts (never golden base images or ~/macemu/ files)
         for key in ("overlayDisk", "pramCopy", "qmpSocket", "pidFile"):
             p_str = info.get(key)
             if p_str:
                 p = Path(p_str)
                 if p.exists() and str(rdir.resolve()) in str(p.resolve()):
-                    p.unlink()
+                    try:
+                        p.unlink()
+                    except PermissionError:
+                        subprocess.run(["sudo", "rm", "-f", str(p)], check=False)
 
         vms_map.pop(vm_id, None)
         stopped.append(vm_id)
@@ -372,9 +470,10 @@ def lab_screenshot(
     vdir = vm_dir or default_vm_dir()
     rdir = runtime_dir or default_runtime_dir(vdir)
     state = load_runtime_state(rdir)
-    info = state.get("vms", {}).get(vm_id)
+    canonical = get_profile(vm_id).id
+    info = state.get("vms", {}).get(canonical)
     if not info or not info.get("qmpSocket"):
-        raise RuntimeError(f"VM '{vm_id}' is not running (no QMP socket recorded)")
+        raise RuntimeError(f"VM '{canonical}' is not running (no QMP socket recorded)")
 
     tmp_ppm = out_png.with_suffix(".ppm")
     tmp_ppm.parent.mkdir(parents=True, exist_ok=True)
@@ -384,7 +483,10 @@ def lab_screenshot(
         return ppm_to_png(tmp_ppm, out_png)
     finally:
         if tmp_ppm.exists():
-            tmp_ppm.unlink()
+            try:
+                tmp_ppm.unlink()
+            except PermissionError:
+                subprocess.run(["sudo", "rm", "-f", str(tmp_ppm)], check=False)
 
 
 def lab_input(
@@ -399,9 +501,10 @@ def lab_input(
     vdir = vm_dir or default_vm_dir()
     rdir = runtime_dir or default_runtime_dir(vdir)
     state = load_runtime_state(rdir)
-    info = state.get("vms", {}).get(vm_id)
+    canonical = get_profile(vm_id).id
+    info = state.get("vms", {}).get(canonical)
     if not info or not info.get("qmpSocket"):
-        raise RuntimeError(f"VM '{vm_id}' is not running (no QMP socket recorded)")
+        raise RuntimeError(f"VM '{canonical}' is not running (no QMP socket recorded)")
 
     sent: List[str] = []
     with QMPClient(info["qmpSocket"], timeout=5.0) as client:
@@ -416,7 +519,7 @@ def lab_input(
             x, y = int(parts[0].strip()), int(parts[1].strip())
             client.send_mouse_click(x, y)
             sent.append(f"click:{x},{y}")
-    return {"vm": vm_id, "sent": sent}
+    return {"vm": canonical, "sent": sent}
 
 
 def build_exec_argv(
@@ -436,7 +539,7 @@ def build_exec_argv(
     profile = get_profile(vm_id)
     vdir = vm_dir or default_vm_dir()
     manifest = load_manifest(vdir)
-    ventry = manifest.get("vms", {}).get(vm_id, {}) if isinstance(manifest, dict) else {}
+    ventry = manifest.get("vms", {}).get(profile.id, {}) if isinstance(manifest, dict) else {}
     computer_name = ventry.get("computerName", profile.computer_name)
     spec = TEST_AGENT_ACTIONS[action]
 
@@ -468,8 +571,9 @@ def lab_exec(
     dry_run: bool = False,
 ) -> Dict[str, Any]:
     """Invoke an AfterTalkTestAgent Apple Event action on a Classic Mac guest via `aft ppc send`."""
+    canonical = get_profile(vm_id).id
     argv = build_exec_argv(
-        vm_id,
+        canonical,
         action,
         payload=payload,
         interface=interface,
@@ -477,14 +581,14 @@ def lab_exec(
         vm_dir=vm_dir,
     )
     if dry_run:
-        return {"dryRun": True, "vm": vm_id, "action": action, "argv": argv, "command": shlex.join(argv)}
+        return {"dryRun": True, "vm": canonical, "action": action, "argv": argv, "command": shlex.join(argv)}
 
     started = time.monotonic()
     proc = subprocess.run(argv, capture_output=True, text=True)
     elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
     return {
         "dryRun": False,
-        "vm": vm_id,
+        "vm": canonical,
         "action": action,
         "argv": argv,
         "returncode": proc.returncode,
@@ -519,10 +623,11 @@ def lab_run(
 
     if rpath.is_file():
         results_doc = json.loads(rpath.read_text(encoding="utf-8"))
-        # Ensure any new tests from catalog exist in results_doc
         fresh = init_results(catalog, repo_root=root)
         for tid, row in fresh["results"].items():
-            results_doc.setdefault("results", {}).setdefault(tid, row)
+            existing_row = results_doc.setdefault("results", {}).setdefault(tid, row)
+            for col_id, col_val in row.items():
+                existing_row.setdefault(col_id, col_val)
     else:
         results_doc = init_results(catalog, repo_root=root)
 
@@ -561,7 +666,6 @@ def lab_run(
                 continue
 
             if dry_run:
-                # Dry-run validates catalog selection without executing live QEMU VMs or altering pass/fail state
                 executed.append(
                     {
                         "testId": tid,
@@ -572,7 +676,6 @@ def lab_run(
                 )
                 continue
 
-            # Non-dry-run: host automated tests can execute safe commands; VM targets mark skipped if VM not booted
             if target == host_target and test.get("automation") == "automated" and test.get("command"):
                 cmd = test["command"]
                 started = time.monotonic()

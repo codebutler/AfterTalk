@@ -153,13 +153,13 @@
     const tf = state.targetFilter;
     if (tf === "all") return all;
     if (tf === "phase1-m68k") {
-      return all.filter((t) => t.id === "sys761" || t.id === "macos81");
+      return all.filter((t) => t.group === "classic-m68k");
     }
     if (tf === "phase1-all") {
       return all.filter((t) => t.phase === 1);
     }
     if (tf === "phase2-ppc") {
-      return all.filter((t) => t.id === "macos86" || t.id === "macos922");
+      return all.filter((t) => t.group === "classic-ppc");
     }
     return all.filter((t) => t.id === tf);
   }

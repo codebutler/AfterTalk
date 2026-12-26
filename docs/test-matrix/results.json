@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "runId": "baseline-v1",
-  "timestamp": "2026-12-26T05:34:43Z",
-  "gitSha": "481a8f2",
+  "timestamp": "2026-12-26T05:53:41Z",
+  "gitSha": "6d71cb2",
   "gitBranch": "feat/test-matrix-and-m68k-lab",
   "host": {
     "os": "darwin",
@@ -13,14 +13,14 @@
   "notes": "Baseline matrix initialized from catalog.json before live QEMU VM execution.",
   "summary": {
     "totalTests": 106,
-    "totalCells": 742,
-    "applicableCells": 483,
+    "totalCells": 848,
+    "applicableCells": 540,
     "counts": {
       "pass": 0,
       "fail": 0,
       "skip": 0,
-      "untested": 483,
-      "na": 257,
+      "untested": 540,
+      "na": 306,
       "planned": 2
     },
     "passRate": 0.0,
@@ -43,6 +43,16 @@
         "na": 5,
         "planned": 1,
         "applicable": 100,
+        "passRate": 0.0
+      },
+      "sys755": {
+        "pass": 0,
+        "fail": 0,
+        "skip": 0,
+        "untested": 57,
+        "na": 49,
+        "planned": 0,
+        "applicable": 57,
         "passRate": 0.0
       },
       "sys761": {
@@ -114,6 +124,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk resolve --interface vmenet0 <vm-address>",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft talk resolve --interface vmenet0 <vm-address>",
@@ -216,6 +240,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk discover --interface vmenet0 --all",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -292,6 +330,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk zones --interface vmenet0",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft talk zones --interface vmenet0",
@@ -394,6 +446,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk ping --interface vmenet0 --count 5 <vm-name>",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -470,6 +536,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk",
@@ -572,6 +652,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -638,6 +721,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"
@@ -706,6 +792,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -738,6 +827,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk sniff --interface vmenet0 --count 50 --hex",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft talk sniff --interface vmenet0 --count 50 --hex",
@@ -827,6 +930,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter ADSP",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "swift test --filter ADSP",
@@ -940,6 +1057,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ASP|ATP|AppleTalkStack'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -1016,6 +1147,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk discover --interface vmenet0",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft talk discover --interface vmenet0",
@@ -1118,6 +1263,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -1183,6 +1331,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk discover --ltoudp --all",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft talk discover --ltoudp --all",
@@ -1285,6 +1447,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -1317,6 +1482,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AURPTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "swift test --filter AURPTests",
@@ -1408,6 +1587,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -1452,6 +1634,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"
@@ -1520,6 +1705,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -1552,6 +1740,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --guest --command 'ls'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --guest --command 'ls'",
@@ -1654,6 +1856,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'ls'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -1743,6 +1959,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -1786,6 +2005,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'df; ls -la \"AfterTalk Fixtures\"'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'df; ls -la \"AfterTalk Fixtures\"'",
@@ -1888,6 +2121,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'get ...; put ...'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -1964,6 +2211,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'mkdir ...; mv ...; settype ...; rm ...'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'mkdir ...; mv ...; settype ...; rm ...'",
@@ -2066,6 +2327,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'resdump ...; dtdb'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -2142,6 +2417,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter MacRoman",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "swift test --filter MacRoman",
@@ -2244,6 +2533,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'put /tmp/4mb.bin; get 4mb.bin /tmp/4mb-out.bin'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -2320,6 +2623,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFPServerMessage",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "swift test --filter AFPServerMessage",
@@ -2422,6 +2739,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFPServerMessageSessionTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -2498,6 +2829,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --host <vm-addr> --user testuser --password-stdin --command 'passwd'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft afp connect --host <vm-addr> --user testuser --password-stdin --command 'passwd'",
@@ -2600,6 +2945,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk --volume /tmp/share:Share",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -2676,6 +3035,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab exec <vm> mountVolume",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft-vm-lab exec <vm> mountVolume",
@@ -2778,6 +3151,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -2843,6 +3219,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
@@ -2945,6 +3335,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-005",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -3021,6 +3425,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
@@ -3123,6 +3541,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-007",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -3187,7 +3619,7 @@
       "host-macos": {
         "status": "untested",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys761,macos81",
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
@@ -3201,7 +3633,21 @@
       "host-linux": {
         "status": "untested",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys761,macos81",
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
@@ -3215,7 +3661,7 @@
       "sys761": {
         "status": "untested",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys761,macos81",
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
@@ -3229,7 +3675,7 @@
       "macos81": {
         "status": "untested",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys761,macos81",
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
@@ -3243,7 +3689,7 @@
       "macos86": {
         "status": "untested",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys761,macos81",
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
@@ -3257,7 +3703,7 @@
       "macos922": {
         "status": "untested",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys761,macos81",
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
         "stdout": "",
         "stderr": "",
         "packetSnippet": "",
@@ -3300,6 +3746,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"
@@ -3368,6 +3817,9 @@
       "host-linux": {
         "status": "na"
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -3400,6 +3852,9 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "na"
+      },
+      "sys755": {
         "status": "na"
       },
       "sys761": {
@@ -3469,6 +3924,9 @@
       "host-linux": {
         "status": "na"
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -3536,6 +3994,9 @@
       "host-linux": {
         "status": "na"
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -3579,6 +4040,20 @@
         "status": "na"
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp mount /tmp/mac-share --host <vm-ip> --user testuser --password-stdin --volume 'Macintosh HD'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft afp mount /tmp/mac-share --host <vm-ip> --user testuser --password-stdin --volume 'Macintosh HD'",
@@ -3670,6 +4145,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -3724,6 +4202,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter --output-dir /tmp/prints",
@@ -3826,6 +4318,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name 'ImageWriter II' --type imagewriter --green-bar --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -3915,6 +4421,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name 'ImageWriter LQ' --type lq --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -3980,6 +4500,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name 'HP DeskWriter' --type deskwriter --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft print serve --interface vmenet0 --name 'HP DeskWriter' --type deskwriter --output-dir /tmp/prints",
@@ -4082,6 +4616,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name 'Color StyleWriter' --type stylewriter --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -4158,6 +4706,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter,imagewriter,lq,deskwriter,stylewriter --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter,imagewriter,lq,deskwriter,stylewriter --output-dir /tmp/prints",
@@ -4260,6 +4822,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -4338,6 +4903,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -4370,6 +4938,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft router start --port vmenet0:100-105:Engineering,QA",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft router start --port vmenet0:100-105:Engineering,QA",
@@ -4472,6 +5054,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft router start --port vmenet0:softseed:100-105:Engineering",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -4537,6 +5133,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab up --vms sys761,macos81 --topology multi-zone",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft-vm-lab up --vms sys761,macos81 --topology multi-zone",
@@ -4639,6 +5249,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft router start --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -4717,6 +5341,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -4749,6 +5376,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1",
@@ -4851,6 +5492,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite macip --test MIP-002",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -4927,6 +5582,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite macip --test MIP-003",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft-vm-lab run --suite macip --test MIP-003",
@@ -5029,6 +5698,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter MacIPGatewayTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -5083,6 +5766,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft time serve --interface vmenet0",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft time serve --interface vmenet0",
@@ -5185,6 +5882,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -5263,6 +5963,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -5307,6 +6010,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"
@@ -5386,6 +6092,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -5463,6 +6172,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"
@@ -5542,6 +6254,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -5607,6 +6322,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft ppc hosts --interface vmenet0",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft ppc hosts --interface vmenet0",
@@ -5709,6 +6438,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft ppc list --interface vmenet0 <vm-name>",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -5785,6 +6528,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft ppc send --interface vmenet0 <vm-name> SimpleText aevt oapp",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft ppc send --interface vmenet0 <vm-name> SimpleText aevt oapp",
@@ -5887,6 +6644,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -5930,6 +6690,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft ppc dictionary --interface vmenet0 <vm-name> Finder --user testuser --password-stdin",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "aft ppc dictionary --interface vmenet0 <vm-name> Finder --user testuser --password-stdin",
@@ -6032,6 +6806,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab exec <vm> ping",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -6108,6 +6896,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter MacBinaryAndBinHexTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "swift test --filter MacBinaryAndBinHexTests",
@@ -6221,6 +7023,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter MacBinaryAndBinHexTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -6321,6 +7137,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -6376,6 +7195,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"
@@ -6433,6 +7255,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -6489,6 +7314,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -6532,6 +7360,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'MacIconParser|MacPICTDecoder|MacSoundDecoder|MacStyledTextDecoder'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "swift test --filter 'MacIconParser|MacPICTDecoder|MacSoundDecoder|MacStyledTextDecoder'",
@@ -6634,6 +7476,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -6678,6 +7523,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"
@@ -6724,6 +7572,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -6768,6 +7619,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"
@@ -6825,6 +7679,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -6881,6 +7738,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -6925,6 +7785,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"
@@ -6971,6 +7834,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -7015,6 +7881,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"
@@ -7094,6 +7963,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -7172,6 +8044,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -7216,6 +8091,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"
@@ -7262,6 +8140,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -7294,6 +8175,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "./scripts/capture-readme-screenshots.sh macos",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "./scripts/capture-readme-screenshots.sh macos",
@@ -7385,6 +8280,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -7419,6 +8317,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -7440,6 +8341,9 @@
         "status": "na"
       },
       "host-linux": {
+        "status": "na"
+      },
+      "sys755": {
         "status": "na"
       },
       "sys761": {
@@ -7498,6 +8402,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -7543,6 +8450,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "na"
+      },
       "sys761": {
         "status": "na"
       },
@@ -7575,6 +8485,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AppleNetworkAssistant",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "swift test --filter AppleNetworkAssistant",
@@ -7677,6 +8601,20 @@
         "updatedAt": null,
         "notes": ""
       },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AppleNetworkAssistant",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "sys761": {
         "status": "untested",
         "durationMs": null,
@@ -7753,6 +8691,20 @@
         "notes": ""
       },
       "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AppleNetworkAssistant",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
         "status": "untested",
         "durationMs": null,
         "command": "swift test --filter AppleNetworkAssistant",
@@ -7854,6 +8806,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "sys755": {
+        "status": "na"
       },
       "sys761": {
         "status": "na"

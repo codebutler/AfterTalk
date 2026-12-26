@@ -35,41 +35,55 @@ from runner import (  # noqa: E402
 from vm_profiles import (  # noqa: E402
     PHASE1_VMS,
     PROFILES,
+    VM_ALIASES,
+    default_macemu_dir,
     default_runtime_dir,
     default_vm_dir,
     init_vm_dir,
     parse_vm_list,
 )
 
+ALL_VM_CHOICES = list(PROFILES.keys()) + sorted(VM_ALIASES.keys())
+
 
 def cmd_init(args: argparse.Namespace) -> int:
     vm_dir = Path(args.vm_dir).expanduser() if args.vm_dir else default_vm_dir()
-    manifest_path, readiness = init_vm_dir(vm_dir)
+    macemu_dir = Path(args.macemu_dir).expanduser() if args.macemu_dir else default_macemu_dir()
+    manifest_path, readiness = init_vm_dir(vm_dir, macemu_dir=macemu_dir)
     if args.json:
-        print(json.dumps({"manifest": str(manifest_path), "readiness": readiness}, indent=2))
+        print(json.dumps({"manifest": str(manifest_path), "macemuDir": str(macemu_dir), "readiness": readiness}, indent=2))
         return 0
 
-    print(f"Initialized AfterTalk VM Lab manifest: {manifest_path}")
+    print(f"Initialized AfterTalk VM Lab manifest: {manifest_path} (auto-discovery: {macemu_dir})")
     for vm_id, info in readiness.items():
         prof = PROFILES[vm_id]
-        state = "READY" if info["ready"] else "NEEDS IMAGE"
+        state = f"READY ({info['source']})" if info["ready"] else "NEEDS IMAGE"
         missing = [k for k in ("disk", "rom", "pram") if not info[k]]
-        suffix = f" (missing: {', '.join(missing)})" if missing else ""
+        extras = []
+        if info.get("declrom"):
+            extras.append("virtio+9p")
+        if missing:
+            extras.append(f"missing: {', '.join(missing)}")
+        suffix = f" ({'; '.join(extras)})" if extras else ""
         print(f"  - {vm_id:8s} [Phase {prof.phase} {prof.arch:4s} {prof.machine:13s}] MAC={prof.mac}  {state}{suffix}")
     return 0
 
 
 def cmd_up(args: argparse.Namespace) -> int:
     vm_dir = Path(args.vm_dir).expanduser() if args.vm_dir else default_vm_dir()
+    macemu_dir = Path(args.macemu_dir).expanduser() if args.macemu_dir else default_macemu_dir()
     runtime_dir = Path(args.runtime_dir).expanduser() if args.runtime_dir else default_runtime_dir(vm_dir)
     vm_ids = parse_vm_list(args.vms, default=PHASE1_VMS)
 
     res = lab_up(
         vm_ids,
         vm_dir=vm_dir,
+        macemu_dir=macemu_dir,
         runtime_dir=runtime_dir,
         topology=args.topology,
+        user_net=args.user_net,
         cold_boot=args.cold_boot,
+        headed=args.headed,
         dry_run=args.dry_run,
         host_platform=args.host_platform,
     )
@@ -78,14 +92,22 @@ def cmd_up(args: argparse.Namespace) -> int:
         return 0
 
     if args.dry_run:
-        print(f"[dry-run] Multi-VM QEMU launch plan (topology={args.topology}, cold_boot={args.cold_boot}):")
+        print(
+            f"[dry-run] Multi-VM QEMU launch plan "
+            f"(topology={args.topology}, user_net={args.user_net}, cold_boot={args.cold_boot}):"
+        )
         for plan in res["plans"]:
-            print(f"\n== {plan['id']} ({plan['label']}, Phase {plan['phase']}, MAC {plan['mac']}, VNC :{plan['vncDisplay']}) ==")
+            sudo_note = " [requires sudo for vmnet-shared]" if plan["needsSudo"] else ""
+            virtio_note = " + ClassicVirtIO(tablet,9p)" if plan["declrom"] else ""
+            print(
+                f"\n== {plan['id']} ({plan['label']}, Phase {plan['phase']}, "
+                f"MAC {plan['mac']}, VNC :{plan['vncDisplay']}, source={plan['source']}{virtio_note}){sudo_note} =="
+            )
             print("  overlay:", shlex.join(plan["overlayArgv"]))
-            print("  qemu:   ", shlex.join(plan["qemuArgv"]))
+            print("  qemu:   ", shlex.join(plan["launchArgv"]))
         return 0
 
-    print(f"Started {len(res['vms'])} VM(s) (topology={args.topology}):")
+    print(f"Started {len(res['vms'])} VM(s) (topology={args.topology}, user_net={args.user_net}):")
     for vm in res["vms"]:
         print(
             f"  - {vm['id']:8s} pid={vm['pid']} mac={vm['mac']} "
@@ -249,18 +271,21 @@ def build_parser() -> argparse.ArgumentParser:
         description="AfterTalk Multi-VM Classic Mac QEMU Lab & Test Matrix Harness",
     )
     parser.add_argument("--vm-dir", help="Override $AFTERTALK_VM_DIR (default: ~/AfterTalkTestVMs)")
+    parser.add_argument("--macemu-dir", help="Override $AFTERTALK_MACEMU_DIR (default: ~/macemu)")
     parser.add_argument("--runtime-dir", help="Override runtime overlay/socket directory")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_init = sub.add_parser("init", help="Create/verify VM directory & manifest.json")
+    p_init = sub.add_parser("init", help="Create/verify VM directory & manifest.json with ~/macemu auto-discovery")
     p_init.set_defaults(func=cmd_init)
 
     p_up = sub.add_parser("up", help="Boot Classic Mac VMs from throwaway CoW overlays")
-    p_up.add_argument("--vms", default="sys761,macos81", help="Comma-separated VM IDs or phase1|phase2|all")
+    p_up.add_argument("--vms", default="sys755,sys761,macos81", help="Comma-separated VM IDs or phase1|phase2|all")
     p_up.add_argument("--topology", choices=("shared", "multi-zone"), default="shared")
+    p_up.add_argument("--user-net", action="store_true", help="Use unprivileged QEMU user-mode networking (no sudo)")
     p_up.add_argument("--cold-boot", action="store_true", help="Skip -loadvm ready snapshot")
+    p_up.add_argument("--headed", action="store_true", help="Show native macOS cocoa window with CoreAudio instead of headless VNC")
     p_up.add_argument("--dry-run", action="store_true", help="Print QEMU commands without starting VMs")
     p_up.add_argument("--host-platform", help="Override host platform (darwin/linux) for dry-run testing")
     p_up.set_defaults(func=cmd_up)
@@ -273,18 +298,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_down.set_defaults(func=cmd_down)
 
     p_shot = sub.add_parser("screenshot", help="Capture lossless PNG screenshot via QMP screendump")
-    p_shot.add_argument("vm", choices=list(PROFILES.keys()))
+    p_shot.add_argument("vm", choices=ALL_VM_CHOICES)
     p_shot.add_argument("out", help="Destination PNG file path")
     p_shot.set_defaults(func=cmd_screenshot)
 
     p_input = sub.add_parser("input", help="Inject QMP keyboard/mouse input into a VM")
-    p_input.add_argument("vm", choices=list(PROFILES.keys()))
+    p_input.add_argument("vm", choices=ALL_VM_CHOICES)
     p_input.add_argument("--keys", help="Comma-separated QMP qcodes (e.g. ret,spc,a)")
     p_input.add_argument("--click", help="Absolute coordinates 'x,y' (0..32767) to left-click")
     p_input.set_defaults(func=cmd_input)
 
     p_exec = sub.add_parser("exec", help="Invoke AfterTalkTestAgent over PPC Toolbox (aft ppc send)")
-    p_exec.add_argument("vm", choices=list(PROFILES.keys()))
+    p_exec.add_argument("vm", choices=ALL_VM_CHOICES)
     p_exec.add_argument("action", choices=sorted(TEST_AGENT_ACTIONS.keys()))
     p_exec.add_argument("--payload", help="Optional direct object string payload")
     p_exec.add_argument("--interface", default="vmenet0", help="EtherTalk interface (default: vmenet0)")
@@ -295,7 +320,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run = sub.add_parser("run", help="Run test matrix suites and update docs/test-matrix/results.json")
     p_run.add_argument("--suite", default="all", help="Subsystem area ID or 'all'")
     p_run.add_argument("--test", help="Optional single test ID (e.g. AFPC-001)")
-    p_run.add_argument("--vms", default="sys761,macos81", help="Comma-separated VM IDs or phase1|phase2|all")
+    p_run.add_argument("--vms", default="sys755,sys761,macos81", help="Comma-separated VM IDs or phase1|phase2|all")
     p_run.add_argument("--dry-run", action="store_true", help="Validate & emit schema without executing live tests")
     p_run.add_argument("--catalog", help="Path to catalog.json")
     p_run.add_argument("--results", help="Path to results.json")

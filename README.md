@@ -592,7 +592,7 @@ swift test
 
 ### Test Matrix & Classic Mac QEMU Lab
 
-AfterTalk maintains a declarative 16-subsystem test catalog ([`docs/test-matrix/catalog.json`](docs/test-matrix/catalog.json)), a static zero-dependency status dashboard ([`docs/test-matrix/index.html`](docs/test-matrix/index.html)), and a pure-Python multi-VM QEMU lab harness ([`scripts/vm-lab/aft-vm-lab`](scripts/vm-lab/aft-vm-lab)) targeting System 7.6.1 & Mac OS 8.1 (`q800` m68k) and Mac OS 8.6 & Mac OS 9.2.2 (`mac99` PPC). See [Documentation/Testing/VM_LAB_SETUP.md](Documentation/Testing/VM_LAB_SETUP.md) for golden-image preparation and usage.
+AfterTalk maintains a declarative 16-subsystem test catalog ([`docs/test-matrix/catalog.json`](docs/test-matrix/catalog.json)), a static zero-dependency status dashboard ([`docs/test-matrix/index.html`](docs/test-matrix/index.html)), and a pure-Python multi-VM QEMU lab harness ([`scripts/vm-lab/aft-vm-lab`](scripts/vm-lab/aft-vm-lab)) targeting System 7.5.5, System 7.6.1 & Mac OS 8.1 (`q800` m68k) and Mac OS 8.6 & Mac OS 9.2.2 (`mac99` PPC). See [Documentation/Testing/VM_LAB_SETUP.md](Documentation/Testing/VM_LAB_SETUP.md) for golden-image preparation and usage.
 
 ```bash
 # View the interactive Test Matrix dashboard locally

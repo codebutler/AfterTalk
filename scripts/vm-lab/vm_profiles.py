@@ -1,4 +1,4 @@
-"""VM profiles, manifest management, and QEMU argv builders for AfterTalk VM Lab."""
+"""VM profiles, ~/macemu auto-discovery, manifest management, and QEMU argv builders."""
 
 from __future__ import annotations
 
@@ -28,6 +28,11 @@ class VMProfile:
     needs_rom: bool
     needs_pram: bool
     display_geometry: str
+    macemu_subdir: str
+    disk_candidates: Tuple[str, ...]
+    pram_candidates: Tuple[str, ...] = ()
+    rom_candidates: Tuple[str, ...] = ()
+    declrom_filename: Optional[str] = None
     snapshot_name: str = "ready"
     zone_segment: str = "zone-a"
     supports_serial_arap: bool = True
@@ -41,6 +46,29 @@ class VMProfile:
 
 
 PROFILES: Dict[str, VMProfile] = {
+    "sys755": VMProfile(
+        id="sys755",
+        label="System 7.5.5",
+        phase=1,
+        arch="m68k",
+        qemu_binary="qemu-system-m68k",
+        machine="q800",
+        memory_mb=64,
+        nic="dp83932",
+        mac="08:00:07:12:34:75",
+        vnc_display=10,
+        computer_name="AfterTalk-755",
+        needs_rom=True,
+        needs_pram=True,
+        display_geometry="800x600x24",
+        macemu_subdir="macos755",
+        disk_candidates=("MacOS7.5.5.img", "disk.qcow2", "disk.img"),
+        pram_candidates=("pram-32bit.img", "pram.img"),
+        rom_candidates=("quadra.rom", "q800.rom"),
+        declrom_filename="declrom",
+        zone_segment="zone-a",
+        supports_serial_arap=True,
+    ),
     "sys761": VMProfile(
         id="sys761",
         label="System 7.6.1",
@@ -48,14 +76,19 @@ PROFILES: Dict[str, VMProfile] = {
         arch="m68k",
         qemu_binary="qemu-system-m68k",
         machine="q800",
-        memory_mb=128,
+        memory_mb=64,
         nic="dp83932",
-        mac="52:54:00:af:07:61",
+        mac="08:00:07:12:34:76",
         vnc_display=11,
         computer_name="AfterTalk-761",
         needs_rom=True,
         needs_pram=True,
-        display_geometry="800x600x8",
+        display_geometry="800x600x24",
+        macemu_subdir="macos761",
+        disk_candidates=("MacOS7.6.1.hda", "disk.qcow2", "disk.img"),
+        pram_candidates=("pram-24bit.img", "pram.img"),
+        rom_candidates=("quadra.rom", "q800.rom"),
+        declrom_filename="declrom",
         zone_segment="zone-a",
         supports_serial_arap=True,
     ),
@@ -66,14 +99,19 @@ PROFILES: Dict[str, VMProfile] = {
         arch="m68k",
         qemu_binary="qemu-system-m68k",
         machine="q800",
-        memory_mb=128,
+        memory_mb=64,
         nic="dp83932",
-        mac="52:54:00:af:08:10",
+        mac="08:00:07:12:34:81",
         vnc_display=12,
         computer_name="AfterTalk-81",
         needs_rom=True,
         needs_pram=True,
-        display_geometry="800x600x8",
+        display_geometry="800x600x24",
+        macemu_subdir="macos81",
+        disk_candidates=("MacOS8.1.img", "disk.qcow2", "disk.img"),
+        pram_candidates=("pram-24bit.img", "pram.img"),
+        rom_candidates=("quadra.rom", "q800.rom"),
+        declrom_filename="declrom",
         zone_segment="zone-b",
         supports_serial_arap=True,
     ),
@@ -86,12 +124,14 @@ PROFILES: Dict[str, VMProfile] = {
         machine="mac99,via=pmu",
         memory_mb=256,
         nic="sungem",
-        mac="52:54:00:af:08:60",
+        mac="08:00:07:12:34:86",
         vnc_display=13,
         computer_name="AfterTalk-86",
         needs_rom=False,
         needs_pram=False,
         display_geometry="1024x768x32",
+        macemu_subdir="macos86",
+        disk_candidates=("MacOS8.6.img", "disk.qcow2", "disk.img"),
         zone_segment="zone-a",
         supports_serial_arap=True,
     ),
@@ -104,30 +144,50 @@ PROFILES: Dict[str, VMProfile] = {
         machine="mac99,via=pmu",
         memory_mb=512,
         nic="sungem",
-        mac="52:54:00:af:09:22",
+        mac="08:00:07:12:34:92",
         vnc_display=14,
         computer_name="AfterTalk-922",
         needs_rom=False,
         needs_pram=False,
         display_geometry="1024x768x32",
+        macemu_subdir="macos922",
+        disk_candidates=("MacOS9.2.2.img", "disk.qcow2", "disk.img"),
         zone_segment="zone-b",
         supports_serial_arap=True,
     ),
 }
 
-PHASE1_VMS: Tuple[str, ...] = ("sys761", "macos81")
+VM_ALIASES: Dict[str, str] = {
+    "macos755": "sys755",
+    "755": "sys755",
+    "macos761": "sys761",
+    "761": "sys761",
+    "81": "macos81",
+    "86": "macos86",
+    "922": "macos922",
+}
+
+PHASE1_VMS: Tuple[str, ...] = ("sys755", "sys761", "macos81")
 PHASE2_VMS: Tuple[str, ...] = ("macos86", "macos922")
 ALL_VMS: Tuple[str, ...] = tuple(PROFILES.keys())
 
+HOMEBREW_QEMU_SHARE = Path("/opt/homebrew/share/qemu")
+
 
 def default_vm_dir() -> Path:
-    """Return the local directory storing immutable golden VM images."""
+    """Return the local directory storing VM lab manifest & optional golden images."""
     raw = os.environ.get("AFTERTALK_VM_DIR", "~/AfterTalkTestVMs")
     return Path(raw).expanduser()
 
 
+def default_macemu_dir() -> Path:
+    """Return the local ~/macemu directory used for auto-discovering m68k/PPC VMs."""
+    raw = os.environ.get("AFTERTALK_MACEMU_DIR", "~/macemu")
+    return Path(raw).expanduser()
+
+
 def default_runtime_dir(vm_dir: Optional[Path] = None) -> Path:
-    """Return the directory for throwaway CoW overlays, QMP sockets, and PIDs."""
+    """Return the directory for throwaway CoW overlays, copied PRAM, QMP sockets, and PIDs."""
     override = os.environ.get("AFTERTALK_VM_RUNTIME_DIR")
     if override:
         return Path(override).expanduser()
@@ -136,10 +196,11 @@ def default_runtime_dir(vm_dir: Optional[Path] = None) -> Path:
 
 
 def get_profile(vm_id: str) -> VMProfile:
-    if vm_id not in PROFILES:
+    canonical = VM_ALIASES.get(vm_id.lower(), vm_id.lower())
+    if canonical not in PROFILES:
         valid = ", ".join(ALL_VMS)
         raise ValueError(f"Unknown VM profile '{vm_id}'. Valid profiles: {valid}")
-    return PROFILES[vm_id]
+    return PROFILES[canonical]
 
 
 def parse_vm_list(raw: Optional[str], default: Tuple[str, ...] = PHASE1_VMS) -> List[str]:
@@ -156,19 +217,80 @@ def parse_vm_list(raw: Optional[str], default: Tuple[str, ...] = PHASE1_VMS) -> 
         elif tok == "phase2":
             expanded = list(PHASE2_VMS)
         else:
-            get_profile(tok)
-            expanded = [tok]
+            expanded = [get_profile(tok).id]
         for vm_id in expanded:
             if vm_id not in result:
                 result.append(vm_id)
     return result
 
 
-def build_manifest(vm_dir: Path) -> Dict[str, object]:
-    """Construct the manifest dictionary for all configured VM profiles."""
+def _first_existing(search_dirs: List[Path], names: Tuple[str, ...]) -> Optional[Path]:
+    for directory in search_dirs:
+        if not directory.is_dir():
+            continue
+        for name in names:
+            cand = directory / name
+            if cand.is_file():
+                return cand
+    return None
+
+
+def discover_vm_assets(
+    profile: VMProfile,
+    vm_dir: Path,
+    macemu_dir: Optional[Path] = None,
+) -> Dict[str, Optional[str]]:
+    """Auto-discover golden disk, ROM, PRAM, ClassicVirtIO declrom, and shared dir.
+
+    Checks $AFTERTALK_VM_DIR/<vm_id> first, then falls back to ~/macemu/<macemu_subdir>
+    (never mutating any discovered files).
+    """
+    mdir = macemu_dir if macemu_dir is not None else default_macemu_dir()
+    vm_subdir = vm_dir / profile.id
+    macemu_subdir = mdir / profile.macemu_subdir
+    search_dirs = [vm_subdir, macemu_subdir]
+
+    disk = _first_existing(search_dirs, profile.disk_candidates)
+    default_disk = vm_subdir / "disk.qcow2"
+    source = "missing"
+    if disk is not None:
+        source = "vm_dir" if disk.parent == vm_subdir else "macemu"
+
+    rom: Optional[Path] = None
+    if profile.needs_rom:
+        rom = _first_existing(search_dirs, profile.rom_candidates) or (vm_subdir / profile.rom_candidates[0])
+
+    pram: Optional[Path] = None
+    if profile.needs_pram:
+        pram = _first_existing(search_dirs, profile.pram_candidates) or (vm_subdir / profile.pram_candidates[0])
+
+    declrom: Optional[Path] = None
+    if profile.declrom_filename:
+        declrom = _first_existing(search_dirs, (profile.declrom_filename,))
+
+    shared_dir: Optional[Path] = None
+    for d in search_dirs:
+        cand = d / "shared"
+        if cand.is_dir():
+            shared_dir = cand
+            break
+
+    return {
+        "source": source,
+        "disk": str(disk or default_disk),
+        "rom": str(rom) if rom is not None else None,
+        "pram": str(pram) if pram is not None else None,
+        "declrom": str(declrom) if declrom is not None else None,
+        "sharedDir": str(shared_dir) if shared_dir is not None else None,
+    }
+
+
+def build_manifest(vm_dir: Path, macemu_dir: Optional[Path] = None) -> Dict[str, object]:
+    """Construct the manifest dictionary for all configured VM profiles with auto-discovery."""
+    mdir = macemu_dir if macemu_dir is not None else default_macemu_dir()
     vms_section: Dict[str, object] = {}
     for vm_id, profile in PROFILES.items():
-        subdir = vm_dir / vm_id
+        discovered = discover_vm_assets(profile, vm_dir, macemu_dir=mdir)
         entry: Dict[str, object] = {
             "id": profile.id,
             "label": profile.label,
@@ -184,7 +306,8 @@ def build_manifest(vm_dir: Path) -> Dict[str, object]:
             "computerName": profile.computer_name,
             "snapshotName": profile.snapshot_name,
             "zoneSegment": profile.zone_segment,
-            "disk": str(subdir / "disk.qcow2"),
+            "source": discovered["source"],
+            "disk": discovered["disk"],
             "credentials": {
                 "user": profile.default_user,
                 "password": profile.default_password,
@@ -192,30 +315,37 @@ def build_manifest(vm_dir: Path) -> Dict[str, object]:
             },
         }
         if profile.needs_rom:
-            entry["rom"] = str(subdir / "q800.rom")
+            entry["rom"] = discovered["rom"]
         if profile.needs_pram:
-            entry["pram"] = str(subdir / "pram.img")
+            entry["pram"] = discovered["pram"]
+        if discovered["declrom"]:
+            entry["declrom"] = discovered["declrom"]
+        if discovered["sharedDir"]:
+            entry["sharedDir"] = discovered["sharedDir"]
         vms_section[vm_id] = entry
 
     return {
         "schemaVersion": 1,
         "vmDir": str(vm_dir),
+        "macemuDir": str(mdir),
         "netbootDir": str(vm_dir / "netboot"),
         "vms": vms_section,
     }
 
 
-def init_vm_dir(vm_dir: Path) -> Tuple[Path, Dict[str, Dict[str, bool]]]:
-    """Create VM directory layout and manifest.json without mutating existing images."""
+def init_vm_dir(
+    vm_dir: Path,
+    macemu_dir: Optional[Path] = None,
+) -> Tuple[Path, Dict[str, Dict[str, object]]]:
+    """Create VM directory layout and manifest.json without mutating existing golden images."""
     vm_dir.mkdir(parents=True, exist_ok=True)
     for vm_id in ALL_VMS:
         (vm_dir / vm_id).mkdir(parents=True, exist_ok=True)
     (vm_dir / "netboot").mkdir(parents=True, exist_ok=True)
 
     manifest_path = vm_dir / "manifest.json"
-    manifest = build_manifest(vm_dir)
+    manifest = build_manifest(vm_dir, macemu_dir=macemu_dir)
     if manifest_path.exists():
-        # Preserve any custom user overrides in existing manifest while ensuring all 4 VMs exist.
         try:
             existing = json.loads(manifest_path.read_text(encoding="utf-8"))
             existing_vms = existing.get("vms", {}) if isinstance(existing, dict) else {}
@@ -223,7 +353,13 @@ def init_vm_dir(vm_dir: Path) -> Tuple[Path, Dict[str, Dict[str, bool]]]:
             for vm_id, custom in existing_vms.items():
                 if vm_id in merged_vms and isinstance(custom, dict):
                     merged = dict(merged_vms[vm_id])
-                    merged.update(custom)
+                    # Only keep custom paths that still exist on disk; otherwise prefer fresh auto-discovery
+                    for key, val in custom.items():
+                        if key in ("disk", "rom", "pram", "declrom", "sharedDir"):
+                            if val and Path(str(val)).exists():
+                                merged[key] = val
+                        else:
+                            merged[key] = val
                     merged_vms[vm_id] = merged
             manifest["vms"] = merged_vms
         except (OSError, json.JSONDecodeError):
@@ -231,27 +367,30 @@ def init_vm_dir(vm_dir: Path) -> Tuple[Path, Dict[str, Dict[str, bool]]]:
 
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    readiness: Dict[str, Dict[str, bool]] = {}
+    readiness: Dict[str, Dict[str, object]] = {}
     for vm_id, profile in PROFILES.items():
         vm_entry = manifest["vms"][vm_id]
-        disk_ok = Path(vm_entry["disk"]).is_file()
-        rom_ok = True if not profile.needs_rom else Path(vm_entry["rom"]).is_file()
-        pram_ok = True if not profile.needs_pram else Path(vm_entry["pram"]).is_file()
+        disk_ok = bool(vm_entry.get("disk")) and Path(vm_entry["disk"]).is_file()
+        rom_ok = True if not profile.needs_rom else (bool(vm_entry.get("rom")) and Path(vm_entry["rom"]).is_file())
+        pram_ok = True if not profile.needs_pram else (bool(vm_entry.get("pram")) and Path(vm_entry["pram"]).is_file())
+        declrom_ok = bool(vm_entry.get("declrom")) and Path(vm_entry["declrom"]).is_file()
         readiness[vm_id] = {
             "disk": disk_ok,
             "rom": rom_ok,
             "pram": pram_ok,
+            "declrom": declrom_ok,
+            "source": vm_entry.get("source", "missing"),
             "ready": disk_ok and rom_ok,
         }
     return manifest_path, readiness
 
 
-def load_manifest(vm_dir: Path) -> Dict[str, object]:
-    """Load manifest.json from vm_dir, falling back to default manifest in memory."""
+def load_manifest(vm_dir: Path, macemu_dir: Optional[Path] = None) -> Dict[str, object]:
+    """Load manifest.json from vm_dir, falling back to auto-discovered manifest in memory."""
     manifest_path = vm_dir / "manifest.json"
     if manifest_path.is_file():
         return json.loads(manifest_path.read_text(encoding="utf-8"))
-    return build_manifest(vm_dir)
+    return build_manifest(vm_dir, macemu_dir=macemu_dir)
 
 
 def detect_backing_format(base_disk: Path) -> str:
@@ -278,32 +417,53 @@ def build_overlay_argv(base_disk: Path, overlay_disk: Path, backing_format: Opti
     ]
 
 
+def needs_sudo_for_network(
+    *,
+    topology: str = "shared",
+    user_net: bool = False,
+    host_platform: Optional[str] = None,
+) -> bool:
+    """Return True when vmnet-shared on macOS requires root privileges."""
+    plat = (host_platform or sys.platform).lower()
+    return plat.startswith("darwin") and topology == "shared" and not user_net
+
+
 def build_netdev_args(
     profile: VMProfile,
     topology: str,
+    *,
+    user_net: bool = False,
     host_platform: Optional[str] = None,
 ) -> List[str]:
-    """Build QEMU -netdev and -device arguments for shared or multi-zone L2 topologies."""
+    """Build QEMU networking arguments matching ~/macemu/*/boot.sh and multi-zone topologies."""
     if topology not in ("shared", "multi-zone"):
         raise ValueError(f"Unsupported topology '{topology}'. Expected 'shared' or 'multi-zone'.")
+
+    if user_net:
+        return ["-nic", f"user,model={profile.nic},mac={profile.mac}"]
 
     plat = (host_platform or sys.platform).lower()
     is_darwin = plat.startswith("darwin")
 
     if topology == "shared":
         if is_darwin:
-            netdev = "vmnet-shared,id=net0"
-        else:
-            netdev = f"tap,id=net0,ifname=tap-{profile.id},script=no,downscript=no"
+            # Matches ~/macemu/macos*/boot.sh directly
+            return ["-nic", f"vmnet-shared,model={profile.nic},mac={profile.mac}"]
+        return [
+            "-netdev",
+            f"tap,id=net0,ifname=tap-{profile.id},script=no,downscript=no",
+            "-device",
+            f"{profile.nic},netdev=net0,mac={profile.mac}",
+        ]
+
+    # Multi-zone places zone-a VMs and zone-b VMs on isolated L2 broadcast domains
+    # so `aft router` can bridge them across separate AppleTalk zones.
+    if is_darwin:
+        mcast = "230.0.0.1:1234" if profile.zone_segment == "zone-a" else "230.0.0.2:1235"
+        netdev = f"socket,id=net0,mcast={mcast}"
     else:
-        # Multi-zone places zone-a VMs and zone-b VMs on isolated L2 broadcast domains
-        # so `aft router` can bridge them across separate AppleTalk zones.
-        if is_darwin:
-            mcast = "230.0.0.1:1234" if profile.zone_segment == "zone-a" else "230.0.0.2:1235"
-            netdev = f"socket,id=net0,mcast={mcast}"
-        else:
-            prefix = "tapa" if profile.zone_segment == "zone-a" else "tapb"
-            netdev = f"tap,id=net0,ifname={prefix}-{profile.id},script=no,downscript=no"
+        prefix = "tapa" if profile.zone_segment == "zone-a" else "tapb"
+        netdev = f"tap,id=net0,ifname={prefix}-{profile.id},script=no,downscript=no"
 
     return [
         "-netdev",
@@ -319,26 +479,49 @@ def build_qemu_argv(
     overlay_disk: Path,
     qmp_socket: Path,
     pid_file: Path,
+    base_disk: Optional[Path] = None,
     topology: str = "shared",
+    user_net: bool = False,
     rom_path: Optional[Path] = None,
     pram_copy: Optional[Path] = None,
+    declrom_path: Optional[Path] = None,
+    shared_dir: Optional[Path] = None,
     cold_boot: bool = False,
+    headed: bool = False,
     enable_serial_pty: bool = True,
     host_platform: Optional[str] = None,
     extra_iso: Optional[Path] = None,
+    qemu_share_dir: Optional[Path] = None,
 ) -> List[str]:
     """Construct the exact QEMU argv for launching a Classic Mac VM safely from a CoW overlay."""
-    argv: List[str] = [
-        profile.qemu_binary,
+    plat = (host_platform or sys.platform).lower()
+    is_darwin = plat.startswith("darwin")
+
+    argv: List[str] = [profile.qemu_binary]
+
+    share = qemu_share_dir if qemu_share_dir is not None else (HOMEBREW_QEMU_SHARE if is_darwin and HOMEBREW_QEMU_SHARE.is_dir() else None)
+    if share is not None:
+        argv.extend(["-L", str(share)])
+
+    machine_arg = f"{profile.machine},audiodev=audio0" if (headed and is_darwin and profile.arch == "m68k") else profile.machine
+    argv.extend([
         "-name",
-        f"aftertalk-{profile.id}",
+        f"{profile.label} (QEMU {profile.machine.split(',')[0]})",
         "-M",
-        profile.machine,
+        machine_arg,
+        "-accel",
+        "tcg,tb-size=256",
+    ])
+
+    if headed and is_darwin and profile.arch == "m68k":
+        argv.extend(["-audiodev", "coreaudio,id=audio0"])
+
+    argv.extend([
         "-m",
         str(profile.memory_mb),
         "-g",
         profile.display_geometry,
-    ]
+    ])
 
     if profile.needs_rom:
         if rom_path is None:
@@ -355,7 +538,7 @@ def build_qemu_argv(
             "-device",
             "scsi-hd,scsi-id=0,drive=hd0",
             "-drive",
-            f"file={overlay_disk},media=disk,format=qcow2,if=none,id=hd0",
+            f"file={overlay_disk},media=disk,format=qcow2,if=none,id=hd0,cache=writeback",
         ])
         if extra_iso is not None:
             argv.extend([
@@ -364,10 +547,26 @@ def build_qemu_argv(
                 "-drive",
                 f"file={extra_iso},media=cdrom,format=raw,readonly=on,if=none,id=cd0",
             ])
+        # ClassicVirtIO NuBus devices (matches ~/macemu/macos*/boot.sh):
+        # enables absolute QMP mouse coordinates (virtio-tablet) and host<->guest 9p Shared folder.
+        if declrom_path is not None:
+            argv.extend([
+                "-device",
+                f"nubus-virtio-mmio,romfile={declrom_path}",
+                "-device",
+                "virtio-tablet-device",
+            ])
+            if shared_dir is not None:
+                argv.extend([
+                    "-device",
+                    "virtio-9p-device,fsdev=qemu-m68k-share,mount_tag=Shared",
+                    "-fsdev",
+                    f"local,id=qemu-m68k-share,security_model=none,path={shared_dir}",
+                ])
     else:
         argv.extend([
             "-drive",
-            f"file={overlay_disk},format=qcow2,media=disk",
+            f"file={overlay_disk},format=qcow2,media=disk,cache=writeback",
         ])
         if extra_iso is not None:
             argv.extend([
@@ -375,14 +574,21 @@ def build_qemu_argv(
                 f"file={extra_iso},format=raw,media=cdrom,readonly=on",
             ])
 
-    argv.extend(build_netdev_args(profile, topology=topology, host_platform=host_platform))
+    argv.extend(build_netdev_args(profile, topology=topology, user_net=user_net, host_platform=host_platform))
 
-    # Headless VNC + QMP control socket
+    # Display: headed cocoa (matching boot.sh) or headless VNC
+    if headed and is_darwin:
+        argv.extend(["-display", "cocoa,swap-opt-cmd=on"])
+    else:
+        argv.extend([
+            "-display",
+            "none",
+            "-vnc",
+            f"127.0.0.1:{profile.vnc_display}",
+        ])
+
+    # QMP control socket + PID file
     argv.extend([
-        "-display",
-        "none",
-        "-vnc",
-        f"127.0.0.1:{profile.vnc_display}",
         "-qmp",
         f"unix:{qmp_socket},server=on,wait=off",
         "-pidfile",
@@ -398,8 +604,9 @@ def build_qemu_argv(
             "chardev:serial0",
         ])
 
-    # Fast-resume snapshot unless explicitly cold-booting
-    if not cold_boot and profile.snapshot_name:
+    # Fast-resume snapshot only applies when backing disk is qcow2 (raw ~/macemu images boot cold)
+    backing_is_qcow2 = base_disk is None or detect_backing_format(base_disk) == "qcow2"
+    if not cold_boot and profile.snapshot_name and backing_is_qcow2:
         argv.extend(["-loadvm", profile.snapshot_name])
 
     return argv

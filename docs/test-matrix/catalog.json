@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "project": "AfterTalk",
   "title": "AfterTalk Exhaustive Test Matrix",
-  "description": "Declarative test catalog covering all 16 AfterTalk subsystems across modern hosts (macOS, Linux), Phase 1 m68k Classic Mac QEMU VMs (System 7.6.1, Mac OS 8.1 on q800), Phase 2 PowerPC Classic Mac QEMU VMs (Mac OS 8.6, Mac OS 9.2.2 on mac99), and WebAssembly (WASI).",
+  "description": "Declarative test catalog covering all 16 AfterTalk subsystems across modern hosts (macOS, Linux), Phase 1 m68k Classic Mac QEMU VMs (System 7.5.5, System 7.6.1, Mac OS 8.1 on q800 with ClassicVirtIO), Phase 2 PowerPC Classic Mac QEMU VMs (Mac OS 8.6, Mac OS 9.2.2 on mac99), and WebAssembly (WASI).",
   "targets": [
     {
       "id": "host-macos",
@@ -25,6 +25,16 @@
       "description": "aft CLI, AfterTalkGUI (SDL3/OpenGL, native Wayland/Sway), AFPFuse (/dev/fuse), Arch/Omarchy & .deb/.tar.gz packaging"
     },
     {
+      "id": "sys755",
+      "label": "System 7.5.5",
+      "shortLabel": "7.5.5",
+      "group": "classic-m68k",
+      "phase": 1,
+      "arch": "m68k",
+      "machine": "qemu-system-m68k -M q800",
+      "description": "Phase 1 m68k: Quadra 800 (-m 64, 800x600x24, pram-32bit.img, ClassicVirtIO declrom+9p), dp83932 (08:00:07:12:34:75), MacTCP/OT, EtherTalk Phase 2, AFP 2.1, ADSP PPC, PAP, MacIP, TimeLord"
+    },
+    {
       "id": "sys761",
       "label": "System 7.6.1",
       "shortLabel": "7.6.1",
@@ -32,7 +42,7 @@
       "phase": 1,
       "arch": "m68k",
       "machine": "qemu-system-m68k -M q800",
-      "description": "Phase 1 m68k: Quadra 800, dp83932 Ethernet, Open Transport 1.1.2 / MacTCP, EtherTalk Phase 2, AFP 2.1, ADSP PPC, PAP, MacIP, TimeLord"
+      "description": "Phase 1 m68k: Quadra 800 (-m 64, 800x600x24, pram-24bit.img, ClassicVirtIO declrom+9p), dp83932 (08:00:07:12:34:76), Open Transport 1.1.2 / MacTCP, EtherTalk Phase 2, AFP 2.1, ADSP PPC, PAP, MacIP, TimeLord"
     },
     {
       "id": "macos81",
@@ -42,7 +52,7 @@
       "phase": 1,
       "arch": "m68k",
       "machine": "qemu-system-m68k -M q800",
-      "description": "Phase 1 m68k: Quadra 800, dp83932 Ethernet, Open Transport 1.3, Platinum Appearance, AFP 2.2 (EtherTalk + TCP/DSI), ADSP PPC, PAP/LPR, MacIP, TimeLord, ARAP"
+      "description": "Phase 1 m68k: Quadra 800 (-m 64, 800x600x24, pram-24bit.img, ClassicVirtIO declrom+9p), dp83932 (08:00:07:12:34:81), OT 1.3, Platinum Appearance, AFP 2.2 (EtherTalk + TCP/DSI), ADSP PPC, PAP/LPR, MacIP, TimeLord, ARAP"
     },
     {
       "id": "macos86",
@@ -76,125 +86,222 @@
     }
   ],
   "statuses": {
-    "pass": { "label": "PASS", "description": "Test executed and passed all assertions" },
-    "fail": { "label": "FAIL", "description": "Test executed and failed one or more assertions" },
-    "skip": { "label": "SKIP", "description": "Test skipped due to missing prerequisite or filter" },
-    "untested": { "label": "UNTESTED", "description": "Applicable on this target, not yet executed" },
-    "na": { "label": "N/A", "description": "Not applicable to this target OS or platform" },
-    "planned": { "label": "PLANNED", "description": "Tracked future feature not yet implemented" }
+    "pass": {
+      "label": "PASS",
+      "description": "Test executed and passed all assertions"
+    },
+    "fail": {
+      "label": "FAIL",
+      "description": "Test executed and failed one or more assertions"
+    },
+    "skip": {
+      "label": "SKIP",
+      "description": "Test skipped due to missing prerequisite or filter"
+    },
+    "untested": {
+      "label": "UNTESTED",
+      "description": "Applicable on this target, not yet executed"
+    },
+    "na": {
+      "label": "N/A",
+      "description": "Not applicable to this target OS or platform"
+    },
+    "planned": {
+      "label": "PLANNED",
+      "description": "Tracked future feature not yet implemented"
+    }
   },
   "areas": [
     {
       "id": "appletalk-core",
       "number": 1,
       "name": "AppleTalk Core, Discovery, AEP, SLP, Bonjour, Dissector & ADSP",
-      "libraries": ["AppleTalkCore", "AFPProtocol"],
-      "cli": ["aft talk"]
+      "libraries": [
+        "AppleTalkCore",
+        "AFPProtocol"
+      ],
+      "cli": [
+        "aft talk"
+      ]
     },
     {
       "id": "transports",
       "number": 2,
       "name": "Transports (EtherTalk, DSI/TCP, LToUDP, TashTalk, AURP, P2P Trusted Peers)",
-      "libraries": ["AppleTalkCore", "AFPProtocol", "AppleTalkP2P"],
-      "cli": ["aft talk", "aft afp", "aft p2p"]
+      "libraries": [
+        "AppleTalkCore",
+        "AFPProtocol",
+        "AppleTalkP2P"
+      ],
+      "cli": [
+        "aft talk",
+        "aft afp",
+        "aft p2p"
+      ]
     },
     {
       "id": "afp-client",
       "number": 3,
       "name": "AFP Client (UAMs, REPL/CLI, Dual-Fork, MacRoman, 4MB Transfer, Notices, FPChangePassword)",
-      "libraries": ["AFPProtocol", "AFPSession", "AfterTalkClient"],
-      "cli": ["aft afp connect"]
+      "libraries": [
+        "AFPProtocol",
+        "AFPSession",
+        "AfterTalkClient"
+      ],
+      "cli": [
+        "aft afp connect"
+      ]
     },
     {
       "id": "afp-server",
       "number": 4,
       "name": "AFP Server (Chooser/SLP Discovery, EtherTalk + DSI Mounts, Finder Ops, Multi-Mac)",
-      "libraries": ["AFPServer"],
-      "cli": ["aft afp serve"]
+      "libraries": [
+        "AFPServer"
+      ],
+      "cli": [
+        "aft afp serve"
+      ]
     },
     {
       "id": "native-mounts",
       "number": 5,
       "name": "Native OS Mounts (macOS FSKit + AfterTalkHelper, Linux AFPFuse)",
-      "libraries": ["AfterTalkFS", "AfterTalkHelper", "AFPFuse"],
-      "cli": ["mount -F -t aft", "aft afp mount"]
+      "libraries": [
+        "AfterTalkFS",
+        "AfterTalkHelper",
+        "AFPFuse"
+      ],
+      "cli": [
+        "mount -F -t aft",
+        "aft afp mount"
+      ]
     },
     {
       "id": "printing",
       "number": 6,
       "name": "AppleTalk & LPR Printing (LaserWriter 8, ImageWriter II/LQ, DeskWriter, GrayShare, LPR)",
-      "libraries": ["PAPProtocol"],
-      "cli": ["aft print"]
+      "libraries": [
+        "PAPProtocol"
+      ],
+      "cli": [
+        "aft print"
+      ]
     },
     {
       "id": "router",
       "number": 7,
       "name": "AppleTalk Internet Router (Seed/Soft-Seed/Non-Seed, Multi-Zone, Cross-Transport)",
-      "libraries": ["AppleTalkRouter"],
-      "cli": ["aft router"]
+      "libraries": [
+        "AppleTalkRouter"
+      ],
+      "cli": [
+        "aft router"
+      ]
     },
     {
       "id": "macip",
       "number": 8,
       "name": "MacIP Gateway (IPGATEWAY NBP, IPGP_SERVER, ICMP/DNS/TCP NAT, Manual-IP Probe)",
-      "libraries": ["MacIPGateway"],
-      "cli": ["aft macip"]
+      "libraries": [
+        "MacIPGateway"
+      ],
+      "cli": [
+        "aft macip"
+      ]
     },
     {
       "id": "time-server",
       "number": 9,
       "name": "Network Time Server (TimeLord ATP .local & tardis 1.6, SNTP/NTP)",
-      "libraries": ["TimeServer"],
-      "cli": ["aft time"]
+      "libraries": [
+        "TimeServer"
+      ],
+      "cli": [
+        "aft time"
+      ]
     },
     {
       "id": "retro-proxy",
       "number": 10,
       "name": "Retro HTTP Proxy & TLS Bridge (HTTP, HTTPS->HTTP TLS 1.3, HTML5/CSS, Image Transcoding)",
-      "libraries": ["RetroProxy"],
-      "cli": ["aft proxy"]
+      "libraries": [
+        "RetroProxy"
+      ],
+      "cli": [
+        "aft proxy"
+      ]
     },
     {
       "id": "ppc-toolbox",
       "number": 11,
       "name": "Program Linking / PPC Toolbox (NBP PPCToolBox, IPCListPorts, ADSP, eppc://, GetAETE)",
-      "libraries": ["PPCToolbox"],
-      "cli": ["aft ppc"]
+      "libraries": [
+        "PPCToolbox"
+      ],
+      "cli": [
+        "aft ppc"
+      ]
     },
     {
       "id": "archives-media",
       "number": 12,
       "name": "Classic Mac Archives & Rich Media Viewers (MacBinary, BinHex, StuffIt, HFS/DC42/APM, Resources/dcmp)",
-      "libraries": ["ClassicMacArchives", "Utilities"],
-      "cli": ["AfterTalkGUI"]
+      "libraries": [
+        "ClassicMacArchives",
+        "Utilities"
+      ],
+      "cli": [
+        "AfterTalkGUI"
+      ]
     },
     {
       "id": "netboot",
       "number": 13,
       "name": "Classic Mac NetBoot Server (.nbi, TFTP OACK, BSDP ProxyDHCP + Top-Level macnc 230-239)",
-      "libraries": ["NetBootServer"],
-      "cli": ["aft netboot"]
+      "libraries": [
+        "NetBootServer"
+      ],
+      "cli": [
+        "aft netboot"
+      ]
     },
     {
       "id": "arap",
       "number": 14,
       "name": "ARAP Dial-In / Serial Server (AT Modem CCL, MNP4 0x01 0x1B 0x02, ARAP 1.0/2.0 DES, PTY, ServerFwd)",
-      "libraries": ["ARAPServer"],
-      "cli": ["aft talk arap"]
+      "libraries": [
+        "ARAPServer"
+      ],
+      "cli": [
+        "aft talk arap"
+      ]
     },
     {
       "id": "platinum-gui",
       "number": 15,
       "name": "Platinum GUI (Light/Dark Platinum, Accents, Toolbar, Monitor Windows, 10-Tab Settings HIG, Wayland)",
-      "libraries": ["AfterTalkGUI", "SwiftImGui"],
-      "cli": ["AfterTalkGUI"]
+      "libraries": [
+        "AfterTalkGUI",
+        "SwiftImGui"
+      ],
+      "cli": [
+        "AfterTalkGUI"
+      ]
     },
     {
       "id": "wasm-packaging-planned",
       "number": 16,
       "name": "WASM Embed, Packaging, NetCommander ANA & Planned Tickets",
-      "libraries": ["Embed", "AppleNetworkAssistant", "AfterTalkMCP"],
-      "cli": ["Embed/build.sh", "scripts/package-*.sh"]
+      "libraries": [
+        "Embed",
+        "AppleNetworkAssistant",
+        "AfterTalkMCP"
+      ],
+      "cli": [
+        "Embed/build.sh",
+        "scripts/package-*.sh"
+      ]
     }
   ],
   "tests": [
@@ -203,14 +310,28 @@
       "area": "appletalk-core",
       "title": "AARP address acquisition, 200ms probe cadence, & conflict defense",
       "description": "Acquires an EtherTalk Phase 2 node address in 0xFF00..0xFFFE using EtherTalk2 10x200ms AARP probes, defends against address conflicts, drops unresolved unicast packets instead of broadcasting, and resolves each VM's AppleTalk address to its deterministic QEMU MAC.",
-      "verification": "aft talk resolve resolves each booted VM AppleTalk address to expected QEMU MAC (52:54:00:af:07:61, 08:10, 08:60, 09:22); unit tests verify 200ms cadence and drop-on-unresolved.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "verification": "aft talk resolve resolves each booted VM AppleTalk address to expected Apple OUI MAC (08:00:07:12:34:75, 76, 81, 86, 92); unit tests verify 200ms cadence and drop-on-unresolved.",
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft talk resolve --interface vmenet0 <vm-address>",
-      "swiftTestFilters": ["AppleTalkAddressAcquirerTests", "AppleTalkAddressTests", "AppleTalkNodeTests"],
+      "swiftTestFilters": [
+        "AppleTalkAddressAcquirerTests",
+        "AppleTalkAddressTests",
+        "AppleTalkNodeTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/09-appletalk-core-aurp.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/09-appletalk-core-aurp.md"
+      ]
     },
     {
       "id": "AT-002",
@@ -218,13 +339,26 @@
       "title": "NBP discovery (AFPServer, Workstation, --all, --watch)",
       "description": "Discovers all booted Classic Mac VMs via NBP LkUp/BrRq queries across AFPServer, Workstation, PPCToolBox, and wildcard (=) entity types including live --watch updates.",
       "verification": "Discovers every booted VM with exact NBP object, type, zone, and DDP socket.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft talk discover --interface vmenet0 --all",
-      "swiftTestFilters": ["DiscoveryTests", "NBPZoneInspectorTests"],
+      "swiftTestFilters": [
+        "DiscoveryTests",
+        "NBPZoneInspectorTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Inside AppleTalk Ch. 7"]
+      "refs": [
+        "Inside AppleTalk Ch. 7"
+      ]
     },
     {
       "id": "AT-003",
@@ -232,13 +366,26 @@
       "title": "ZIP zone enumeration (GetNetInfo, GetMyZone, GetZoneList, GetLocalZones)",
       "description": "Queries router zone tables via ZIP GetNetInfo, GetMyZone, GetZoneList, and GetLocalZones across single-zone and multi-zone segments.",
       "verification": "aft talk zones returns exact router zones, default zone, and local zone list without truncation.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft talk zones --interface vmenet0",
-      "swiftTestFilters": ["AppleTalkRoutingTests", "RoutedZonesEndToEndTests"],
+      "swiftTestFilters": [
+        "AppleTalkRoutingTests",
+        "RoutedZonesEndToEndTests"
+      ],
       "automation": "hybrid",
       "topology": "multi-zone",
-      "refs": ["Inside AppleTalk Ch. 8"]
+      "refs": [
+        "Inside AppleTalk Ch. 8"
+      ]
     },
     {
       "id": "AT-004",
@@ -246,13 +393,27 @@
       "title": "AEP Echo (aft talk ping host -> Classic Mac)",
       "description": "Sends AppleTalk Echo Protocol (DDP type 4, function 1) requests from AfterTalk to each Classic Mac VM and validates echoed payloads and RTT measurement.",
       "verification": "0% packet loss, valid RTT, and exact payload byte echo match across all booted VMs.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft talk ping --interface vmenet0 --count 5 <vm-name>",
-      "swiftTestFilters": ["AEPTests", "AEPPacketBuilderTests"],
+      "swiftTestFilters": [
+        "AEPTests",
+        "AEPPacketBuilderTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Inside AppleTalk Ch. 6", "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"]
+      "refs": [
+        "Inside AppleTalk Ch. 6",
+        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+      ]
     },
     {
       "id": "AT-005",
@@ -260,13 +421,25 @@
       "title": "AEP Echo Responder (Classic Mac InterPoll -> AfterTalk)",
       "description": "Classic Mac InterPoll utility sends AEP Echo Requests to AfterTalk's static socket 4 and verifies Echo Replies (function 2).",
       "verification": "InterPoll reports 100% echo replies from AfterTalk node with valid RTT.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk",
-      "swiftTestFilters": ["AEPTests"],
+      "swiftTestFilters": [
+        "AEPTests"
+      ],
       "automation": "vm-assisted",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+      ]
     },
     {
       "id": "AT-006",
@@ -274,13 +447,22 @@
       "title": "SLPv1/v2 discovery (aft talk discover --slp)",
       "description": "Discovers Mac OS 8.6/9.2.2 AFP-over-TCP services over UDP 427 via SLPv1 (empty default scope per RFC 2165) and SLPv2 (RFC 2608, 239.255.255.253).",
       "verification": "aft talk discover --slp lists booted Mac OS 8.6 and 9.2.2 AFP services with accurate IP and port 548.",
-      "targets": ["host-macos", "host-linux", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft talk discover --slp",
-      "swiftTestFilters": ["SLPTests"],
+      "swiftTestFilters": [
+        "SLPTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/07-netboot-slp.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/07-netboot-slp.md"
+      ]
     },
     {
       "id": "AT-007",
@@ -288,13 +470,22 @@
       "title": "SLPv1/v2 advertisement (AfterTalk -> Mac Network Browser)",
       "description": "AfterTalk AFP server advertises bare 'afp' and 'afp:/at/' SLPv1/v2 service URLs and SAAdvert replies visible in Classic Mac Network Browser.",
       "verification": "Mac OS 8.6 and 9.2.2 Network Browser lists AfterTalk AFP server under Local Network via SLP.",
-      "targets": ["host-macos", "host-linux", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp serve --tcp-only --tcp-port 548 --name AfterTalk --volume /tmp/share:Share",
-      "swiftTestFilters": ["SLPTests"],
+      "swiftTestFilters": [
+        "SLPTests"
+      ],
       "automation": "vm-assisted",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/07-netboot-slp.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/07-netboot-slp.md"
+      ]
     },
     {
       "id": "AT-008",
@@ -302,13 +493,20 @@
       "title": "Bonjour (_afpovertcp._tcp) discovery & advertisement",
       "description": "Advertises AfterTalk AFP-over-TCP via Bonjour/mDNS and discovers local _afpovertcp._tcp services in Chooser and CLI.",
       "verification": "Local _afpovertcp._tcp service resolves with expected hostname, TXT record, and port.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp serve --tcp-only --tcp-port 548 --name AfterTalk --volume /tmp/share:Share",
-      "swiftTestFilters": ["DiscoveryTests"],
+      "swiftTestFilters": [
+        "DiscoveryTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "AT-009",
@@ -316,13 +514,27 @@
       "title": "Live Packet Dissector (aft talk sniff & GUI Packet Monitor)",
       "description": "Captures and decodes AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, and ADSP frames with protocol filtering and hex/ASCII dumps.",
       "verification": "Decodes live Classic Mac traffic cleanly with zero malformed-frame false positives; --filter and --hex output verified.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft talk sniff --interface vmenet0 --count 50 --hex",
-      "swiftTestFilters": ["AppleTalkPacketDecoderTests", "AppleTalkPacketTests", "AppleTalkDatagramTests"],
+      "swiftTestFilters": [
+        "AppleTalkPacketDecoderTests",
+        "AppleTalkPacketTests",
+        "AppleTalkDatagramTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "AT-010",
@@ -330,13 +542,29 @@
       "title": "ADSP stream lifecycle (open, EOM, attention recvWdw==0, RTT/cwnd, close)",
       "description": "Verifies ADSP connection open, reliable streaming with EOM markers, Attention/AttentionAck with PktAttnRecvWdw==0, Jacobson SRTT/RTTVAR + cwnd adaptation, and graceful close.",
       "verification": "Unit/loopback state machine tests pass on macOS/Linux/WASM and live ADSP streams succeed against Classic Mac PPCToolBox.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922", "wasm"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922",
+        "wasm"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter ADSP",
-      "swiftTestFilters": ["ADSPStateMachineTests", "ADSPTransportTests", "ADSPWireTests"],
+      "swiftTestFilters": [
+        "ADSPStateMachineTests",
+        "ADSPTransportTests",
+        "ADSPWireTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Inside AppleTalk Ch. 12", "Documentation/ReverseEngineering/09-appletalk-core-aurp.md"]
+      "refs": [
+        "Inside AppleTalk Ch. 12",
+        "Documentation/ReverseEngineering/09-appletalk-core-aurp.md"
+      ]
     },
     {
       "id": "AT-011",
@@ -344,13 +572,34 @@
       "title": "ATP/ASP & DDP wire quirks (no Tickle TResp, bitmap 0x00, raw ASPWrite, DDP csum)",
       "description": "Validates verified .XPP/.ATP/OTLib$ddp wire behaviors: inbound ASP Tickle never sends TResp, outbound Tickle bitmap is 0x00, ASPWrite sends raw commandBlock with retryCount, partial TResp resets retry timer, TRel timeout bits 2..0, and RX DDP checksum/lapType validation.",
       "verification": "Unit tests verify every wire invariant and sustained idle Classic Mac AFP sessions remain alive past 180s.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter 'ASP|ATP|AppleTalkStack'",
-      "swiftTestFilters": ["ASPPacketBuilderTests", "ASPRequestValidatorTests", "ASPWriteChunkCalculatorTests", "ATPPacketBuilderTests", "ATPPacketValidatorTests", "ATPResponseAssemblerTests", "ATPResponseSequenceTests", "ATPRetryPolicyTests", "ATPCompletionTests", "AppleTalkStackTests"],
+      "swiftTestFilters": [
+        "ASPPacketBuilderTests",
+        "ASPRequestValidatorTests",
+        "ASPWriteChunkCalculatorTests",
+        "ATPPacketBuilderTests",
+        "ATPPacketValidatorTests",
+        "ATPResponseAssemblerTests",
+        "ATPResponseSequenceTests",
+        "ATPRetryPolicyTests",
+        "ATPCompletionTests",
+        "AppleTalkStackTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/09-appletalk-core-aurp.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/09-appletalk-core-aurp.md"
+      ]
     },
     {
       "id": "TR-001",
@@ -358,13 +607,26 @@
       "title": "Native EtherTalk (BPF on macOS / AF_PACKET on Linux)",
       "description": "End-to-end AppleTalk Phase 2 ELAP/SNAP communication over native OS raw Ethernet sockets against real Classic Mac VMs.",
       "verification": "Full NBP discovery, AEP ping, and AFP file transfer succeed over BPF (vmenet0) and AF_PACKET (tap0/br-aftertalk).",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft talk discover --interface vmenet0",
-      "swiftTestFilters": ["QueuedFrameDeviceTests", "AppleTalkPacketRouterTests"],
+      "swiftTestFilters": [
+        "QueuedFrameDeviceTests",
+        "AppleTalkPacketRouterTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Inside AppleTalk Ch. 3"]
+      "refs": [
+        "Inside AppleTalk Ch. 3"
+      ]
     },
     {
       "id": "TR-002",
@@ -372,13 +634,29 @@
       "title": "AFP over TCP/IP (DSI, port 548)",
       "description": "Connects, lists directories, and transfers files over DSI TCP port 548 against Classic Mac TCP File Sharing (Mac OS 8.1+ with AppleShare IP / OT TCP File Sharing, 8.6, 9.2.2).",
       "verification": "DSI OpenSession, GetStatus, commands, write quantum, and CloseSession pass cleanly.",
-      "targets": ["host-macos", "host-linux", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp connect --host <vm-ip> --user testuser --password-stdin --command 'ls'",
-      "swiftTestFilters": ["DSIFramerTests", "DSIHeaderTests", "DSIPacketBuilderTests", "DSIResponseParserTests", "DSITypesTests", "DSIWriteQuantumTests", "DSIServerTests"],
+      "swiftTestFilters": [
+        "DSIFramerTests",
+        "DSIHeaderTests",
+        "DSIPacketBuilderTests",
+        "DSIResponseParserTests",
+        "DSITypesTests",
+        "DSIWriteQuantumTests",
+        "DSIServerTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "TR-003",
@@ -386,13 +664,25 @@
       "title": "LToUDP (239.192.76.84:1954) transport & EtherTalk bridge",
       "description": "Runs zero-privilege LocalTalk-over-UDP discovery and AFP sessions and bridges LToUDP nodes to EtherTalk Classic Macs via AppleTalkRouter.",
       "verification": "Two-node LToUDP session passes and LToUDP client discovers and mounts bridged Classic Mac AFP server.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft talk discover --ltoudp --all",
-      "swiftTestFilters": ["LToUDPTests"],
+      "swiftTestFilters": [
+        "LToUDPTests"
+      ],
       "automation": "hybrid",
       "topology": "multi-zone",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "TR-004",
@@ -400,13 +690,21 @@
       "title": "TashTalk USB LocalTalk (--transport tashtalk, #87)",
       "description": "Validates native 1 Mbps / 8N1 / RTS-CTS TashTalk framing, VirtualTashTalkBus / PTY loopback, and Phase 1 LocalTalk router port integration.",
       "verification": "VirtualTashTalkBus and PTY loopback frame exchange, CRC checks, and router bridging pass.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter TashTalkTests",
-      "swiftTestFilters": ["TashTalkTests"],
+      "swiftTestFilters": [
+        "TashTalkTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#87", "README.md"]
+      "refs": [
+        "#87",
+        "README.md"
+      ]
     },
     {
       "id": "TR-005",
@@ -414,13 +712,25 @@
       "title": "AURP tunnel (RFC 1504, UDP 387, Zone-Req, Router-Down, MTU pagination)",
       "description": "Establishes an AURP exterior router tunnel over UDP 387 verifying Open-Req, RI-Req/RI-Rsp/RI-Upd/ZC/SZI, Zone-Req subcode 2, Router-Down on senderConnID, 90s LastHeard, and cross-tunnel Classic Mac AFP access.",
       "verification": "AURP unit suite passes and Classic Mac behind Router A discovers and mounts Classic Mac behind Router B over AURP.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter AURPTests",
-      "swiftTestFilters": ["AURPTests"],
+      "swiftTestFilters": [
+        "AURPTests"
+      ],
       "automation": "hybrid",
       "topology": "multi-zone",
-      "refs": ["RFC 1504", "Documentation/ReverseEngineering/09-appletalk-core-aurp.md"]
+      "refs": [
+        "RFC 1504",
+        "Documentation/ReverseEngineering/09-appletalk-core-aurp.md"
+      ]
     },
     {
       "id": "TR-006",
@@ -428,13 +738,20 @@
       "title": "P2P Trusted Peers identity, Peer Code (aft1...), & invite links",
       "description": "Generates persistent Ed25519/X25519 identities, encodes/decodes aft1... Peer Codes, verifies 64-char fingerprints, creates/accepts single-use 7-day invite links, and tests encrypted backup/restore.",
       "verification": "aft p2p id/invite/export/import and unit tests pass with deterministic fingerprint verification.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "aft p2p id",
-      "swiftTestFilters": ["AppleTalkP2PTests"],
+      "swiftTestFilters": [
+        "AppleTalkP2PTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "TR-007",
@@ -442,13 +759,23 @@
       "title": "P2P live encrypted AppleTalk session & net-range collision remapping",
       "description": "Two peers exchange NBP and AFP traffic over forward-secret encrypted UDP with colliding network ranges remapped into 40000-64999.",
       "verification": "Live P2P loopback/integration tests and WASM browser client interoperate cleanly with zero net collisions.",
-      "targets": ["host-macos", "host-linux", "macos922", "wasm"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos922",
+        "wasm"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter LiveP2PIntegrationTests",
-      "swiftTestFilters": ["LiveP2PIntegrationTests", "AppleTalkP2PTests"],
+      "swiftTestFilters": [
+        "LiveP2PIntegrationTests",
+        "AppleTalkP2PTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "TR-008",
@@ -456,13 +783,21 @@
       "title": "P2P per-folder ACLs, per-peer overrides, & default-off transit isolation",
       "description": "Verifies per-folder P2P ACLs and per-peer overrides in AppleShare and confirms transit between two peers is blocked when transit is off.",
       "verification": "Unauthorized peer receives access denied; third-party peer transit frames are dropped.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter AppleTalkP2PTests",
-      "swiftTestFilters": ["AppleTalkP2PTests", "SessionHandlerAccessTests"],
+      "swiftTestFilters": [
+        "AppleTalkP2PTests",
+        "SessionHandlerAccessTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "AFPC-001",
@@ -470,13 +805,26 @@
       "title": "Guest (No User Authent) login & volume enumeration",
       "description": "Connects as Guest to Classic Mac File Sharing over EtherTalk/ASP and TCP/DSI, enumerates volumes, and reads public fixtures.",
       "verification": "Macintosh HD listed and public fixture file downloaded with matching SHA-256.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --guest --command 'ls'",
-      "swiftTestFilters": ["AFPVersionNegotiatorTests", "AFPClientAndFramingTests"],
+      "swiftTestFilters": [
+        "AFPVersionNegotiatorTests",
+        "AFPClientAndFramingTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Inside AppleTalk Ch. 13"]
+      "refs": [
+        "Inside AppleTalk Ch. 13"
+      ]
     },
     {
       "id": "AFPC-002",
@@ -484,13 +832,28 @@
       "title": "Cleartext, Randnum, & 2-Way Randnum auth (LSL DES key)",
       "description": "Authenticates as testuser using server-negotiated Cleartext, Randnum Exchange, and 2-Way Randnum Exchange (byte << 1 DES key); rejects invalid password cleanly.",
       "verification": "Valid login succeeds on all 4 Classic Mac OS versions; wrong password returns kFPUserNotAuth (-5023) without hanging.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'ls'",
-      "swiftTestFilters": ["RandNumAuthTests", "DESEncryptorTests", "DESSoftwareTests", "PasswordKeyPreparerTests"],
+      "swiftTestFilters": [
+        "RandNumAuthTests",
+        "DESEncryptorTests",
+        "DESSoftwareTests",
+        "PasswordKeyPreparerTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "AFPC-003",
@@ -498,13 +861,22 @@
       "title": "DHCAST128 (Stage 1 zero-pad check) & DHX2 + AFP 3.x UTF-8 (FPLoginExt)",
       "description": "Authenticates with DHCAST128 (enforcing 16 zero bytes in decrypted Stage 1 reply bytes 16..31) against Mac OS 9.2.2 and DHX2 + UTF-8 FPLoginExt against AFP 3.x servers.",
       "verification": "DHXAuthTests & DHXSessionTests pass; DHCAST128 succeeds live against macos922.",
-      "targets": ["host-macos", "host-linux", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter DHX",
-      "swiftTestFilters": ["DHXAuthTests", "DHXSessionTests"],
+      "swiftTestFilters": [
+        "DHXAuthTests",
+        "DHXSessionTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "AFPC-004",
@@ -512,13 +884,27 @@
       "title": "REPL/CLI navigation & metadata (ls, cd, stat, size, df, cat)",
       "description": "Exercises read-only AFP REPL/CLI inspection commands against Classic Mac fixtures and compares reported metadata against guest state.",
       "verification": "Output matches exact fixture sizes, HFS Type/Creator codes, dates, and volume free space.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'df; ls -la \"AfterTalk Fixtures\"'",
-      "swiftTestFilters": ["AFPBinaryDecoderTests", "AFPBinaryEncoderTests", "AFPDateConverterTests"],
+      "swiftTestFilters": [
+        "AFPBinaryDecoderTests",
+        "AFPBinaryEncoderTests",
+        "AFPDateConverterTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "AFPC-005",
@@ -526,13 +912,27 @@
       "title": "Dual-fork get & put round-trip (Data + Resource fork + FinderInfo)",
       "description": "Downloads and re-uploads dual-fork Classic Mac files (styled SimpleText docs, classic apps with BNDL/ICN#) verifying both forks and 32-byte FinderInfo.",
       "verification": "SHA-256 of both data fork and resource fork match bit-for-bit; Type, Creator, and Finder label preserved.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'get ...; put ...'",
-      "swiftTestFilters": ["AppleDoubleTests", "MetadataWriterTests", "TransferContractsTests"],
+      "swiftTestFilters": [
+        "AppleDoubleTests",
+        "MetadataWriterTests",
+        "TransferContractsTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Inside AppleTalk Ch. 13"]
+      "refs": [
+        "Inside AppleTalk Ch. 13"
+      ]
     },
     {
       "id": "AFPC-006",
@@ -540,13 +940,26 @@
       "title": "Directory & file mutations (mkdir, mv, rm, settype, detecttype, ldetecttype)",
       "description": "Creates folders, renames/moves files, updates HFS Type/Creator codes, detects types, and removes test items against Classic Mac volumes.",
       "verification": "Mutations immediately reflected inside Classic Mac Finder via AfterTalkTestAgent fileInfo.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'mkdir ...; mv ...; settype ...; rm ...'",
-      "swiftTestFilters": ["CreateFileFlagTests", "HFSTypeCreatorTests"],
+      "swiftTestFilters": [
+        "CreateFileFlagTests",
+        "HFSTypeCreatorTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "AFPC-007",
@@ -554,13 +967,26 @@
       "title": "Resource dump & Desktop Database (resdump, dtdb, FPAddIcon/FPGetIcon)",
       "description": "Inspects remote resource forks with resdump, queries Desktop Database icons/APPL mappings with dtdb, and validates FPAddIcon 1..1024B and FPGetIcon <=32767 bounds.",
       "verification": "resdump enumerates ICN#/snd /PICT resources; dtdb returns expected app creator mappings.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'resdump ...; dtdb'",
-      "swiftTestFilters": ["ResourceForkTests", "MacIconParserTests"],
+      "swiftTestFilters": [
+        "ResourceForkTests",
+        "MacIconParserTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "AFPC-008",
@@ -568,13 +994,28 @@
       "title": "MacRoman special characters, FastRelString NBSP folding, & 31-byte filename boundary",
       "description": "Round-trips accented MacRoman filenames (Cafe resume, trademark/pound/copyright symbols), 31-byte maximum HFS names, and verifies authentic ASIP 6.2.0 FastRelString (including 0xCA NBSP <-> 0x20 Space folding).",
       "verification": "Filenames round-trip losslessly across MacRoman codecs and live Classic Mac volumes.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter MacRoman",
-      "swiftTestFilters": ["MacRomanCodecTests", "MacRomanTableTests", "ClassicMacPathTests", "AFPPathTests"],
+      "swiftTestFilters": [
+        "MacRomanCodecTests",
+        "MacRomanTableTests",
+        "ClassicMacPathTests",
+        "AFPPathTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "AFPC-009",
@@ -582,13 +1023,27 @@
       "title": "Large file (4 MB+) transfer integrity & throughput",
       "description": "Uploads and re-downloads a 4 MB binary fixture over EtherTalk/ASP and DSI/TCP to stress ATP/ASP multi-quantum writes and DSI framing.",
       "verification": "Uploaded and re-downloaded 4 MB files match reference SHA-256 with zero timeouts or truncation.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'put /tmp/4mb.bin; get 4mb.bin /tmp/4mb-out.bin'",
-      "swiftTestFilters": ["ASPWriteContinueTests", "ASPWriteChunkCalculatorTests", "DSIWriteQuantumTests"],
+      "swiftTestFilters": [
+        "ASPWriteContinueTests",
+        "ASPWriteChunkCalculatorTests",
+        "DSIWriteQuantumTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Inside AppleTalk Ch. 11"]
+      "refs": [
+        "Inside AppleTalk Ch. 11"
+      ]
     },
     {
       "id": "AFPC-010",
@@ -596,13 +1051,27 @@
       "title": "Server Messages (FPGetSrvrMsg greeting, 0x3001 notify, DSI Attention reply, #93)",
       "description": "Receives login greetings, live admin broadcasts, and 0x3001 server notifications over ASP/DSI Attention (sending the mandatory 16-byte DSI Reply to DSIAttention).",
       "verification": "CLI emits notices to stderr; GUI renders inline Platinum banner and logs history in Connection & Volume Info.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter AFPServerMessage",
-      "swiftTestFilters": ["AFPServerMessageTests", "AFPServerMessageSessionTests"],
+      "swiftTestFilters": [
+        "AFPServerMessageTests",
+        "AFPServerMessageSessionTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#93", "Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "#93",
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "AFPC-011",
@@ -610,13 +1079,27 @@
       "title": "Server Shutdown countdown, cancellation (0x8FFF/0xAFFF), & abrupt disconnect (#93)",
       "description": "Handles timed server shutdown Attention codes, skips FPGetSrvrMsg on 0-minute shutdown, clears banner on 0x8FFF/0xAFFF cancellation, and surfaces clean disconnect notices.",
       "verification": "Countdown banner updates, clears on cancel, and abrupt File Sharing stop triggers reconnect notice.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter AFPServerMessageSessionTests",
-      "swiftTestFilters": ["AFPServerMessageTests", "AFPServerMessageSessionTests"],
+      "swiftTestFilters": [
+        "AFPServerMessageTests",
+        "AFPServerMessageSessionTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#93", "Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "#93",
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "AFPC-012",
@@ -624,13 +1107,28 @@
       "title": "FPChangePassword (0x24: Cleartext, Randnum, 2-Way fallback, DHCAST128, #91)",
       "description": "Changes AFP user password via FPChangePassword across Cleartext (old[8]|new[8]), Randnum (unshifted DES), 2-Way Randnum fallback to Randnum Exchange, and DHCAST128 2-RT (newPwd first).",
       "verification": "Password change succeeds and subsequent login works with new password while rejecting old password.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp connect --host <vm-addr> --user testuser --password-stdin --command 'passwd'",
-      "swiftTestFilters": ["PasswordLogTests", "DHXAuthTests", "RandNumAuthTests"],
+      "swiftTestFilters": [
+        "PasswordLogTests",
+        "DHXAuthTests",
+        "RandNumAuthTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#91", "Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "#91",
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "AFPS-001",
@@ -638,13 +1136,26 @@
       "title": "Classic Mac Chooser discovers AfterTalk AFP server (EtherTalk)",
       "description": "Starts AfterTalk AFP server on EtherTalk and verifies NBP registration and FPGetSrvrInfo flags/offsets are cleanly discovered in Classic Mac Chooser -> AppleShare.",
       "verification": "Server appears in Chooser on System 7.6.1, Mac OS 8.1, 8.6, and 9.2.2 (confirmed via QMP screenshot/OCR).",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk --volume /tmp/share:Share",
-      "swiftTestFilters": ["AFPServerTransportTests", "AppleTalkASPTests"],
+      "swiftTestFilters": [
+        "AFPServerTransportTests",
+        "AppleTalkASPTests"
+      ],
       "automation": "vm-assisted",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "AFPS-002",
@@ -652,13 +1163,26 @@
       "title": "Classic Mac mounts AfterTalk volume over EtherTalk/ASP (Guest & Auth)",
       "description": "Mounts AfterTalk AFP share from Classic Mac via AfterTalkTestAgent mountVolume over EtherTalk/ASP using Guest and authenticated UAMs.",
       "verification": "Volume mounts cleanly on Classic Mac desktop and appears in Finder disk list.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab exec <vm> mountVolume",
-      "swiftTestFilters": ["AppleTalkASPTests", "TwoStationLoopbackTests"],
+      "swiftTestFilters": [
+        "AppleTalkASPTests",
+        "TwoStationLoopbackTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Inside AppleTalk Ch. 13"]
+      "refs": [
+        "Inside AppleTalk Ch. 13"
+      ]
     },
     {
       "id": "AFPS-003",
@@ -666,13 +1190,24 @@
       "title": "Classic Mac mounts AfterTalk volume over TCP/IP (DSI 548 & SLP)",
       "description": "Serves AFP over TCP/DSI port 548 (and dual EtherTalk + --tcp upgrade) and verifies Classic Mac mounts by IP address and via SLP Network Browser.",
       "verification": "Mac OS 8.1, 8.6, and 9.2.2 mount AfterTalk volume over TCP/DSI cleanly.",
-      "targets": ["host-macos", "host-linux", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp serve --transport ethertalk --interface vmenet0 --tcp --name AfterTalk --volume /tmp/share:Share",
-      "swiftTestFilters": ["DSIServerTests", "AFPServerTransportTests"],
+      "swiftTestFilters": [
+        "DSIServerTests",
+        "AFPServerTransportTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "AFPS-004",
@@ -680,13 +1215,26 @@
       "title": "Classic Mac Finder dual-fork copy TO & FROM AfterTalk share",
       "description": "Copies Classic Mac applications and styled SimpleText documents with resource forks to AfterTalk share and back to Macintosh HD.",
       "verification": "AppleDouble sidecars preserve resource fork & FinderInfo; copied app retains custom icon and launches cleanly.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
-      "swiftTestFilters": ["AFPServerVolumeTests", "AppleDoubleTests"],
+      "swiftTestFilters": [
+        "AFPServerVolumeTests",
+        "AppleDoubleTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "AFPS-005",
@@ -694,13 +1242,25 @@
       "title": "Classic Mac Finder mutations (New Folder, Rename, Move, Duplicate, Trash)",
       "description": "Performs Finder folder creation, rename, move, duplicate, and delete operations on mounted AfterTalk share.",
       "verification": "Host filesystem and AppleDouble sidecars match guest Finder state with no orphan sidecars or stale CNIDs.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab run --suite afp-server --test AFPS-005",
-      "swiftTestFilters": ["AFPServerVolumeTests"],
+      "swiftTestFilters": [
+        "AFPServerVolumeTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "AFPS-006",
@@ -708,13 +1268,27 @@
       "title": "Read-only share enforcement, per-user permissions, & per-client DSI login throttling",
       "description": "Verifies read-only shares reject Classic Mac writes with -5000 (kFPAccessDenied) and confirms per-client DSI login throttling resets loginFailures on success and isolates clients by IP.",
       "verification": "RO write fails with -5000; failed logins on one IP do not throttle another client IP.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
-      "swiftTestFilters": ["ServerHardeningTests", "SessionHandlerAccessTests", "AFPServerConfigTests"],
+      "swiftTestFilters": [
+        "ServerHardeningTests",
+        "SessionHandlerAccessTests",
+        "AFPServerConfigTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "AFPS-007",
@@ -722,27 +1296,53 @@
       "title": "AfterTalk admin message & ASIP-cadence shutdown broadcast/cancel -> Classic Mac",
       "description": "Sends admin broadcast messages and timed shutdowns (ASIP 6.2.0 cadence: hourly -> 10m -> 5m login block -5027 -> 2m -> 1m -> 0m) and cancellations (0x8FFF/0xAFFF) to connected Classic Macs.",
       "verification": "Classic Mac displays system alert with exact broadcast text (verified via QMP screenshot/OCR); cancel clears shutdown.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab run --suite afp-server --test AFPS-007",
-      "swiftTestFilters": ["AFPServerMessageSessionTests", "ServerLifecycleTests", "StopOrderTests"],
+      "swiftTestFilters": [
+        "AFPServerMessageSessionTests",
+        "ServerLifecycleTests",
+        "StopOrderTests"
+      ],
       "automation": "vm-assisted",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "AFPS-008",
       "area": "afp-server",
-      "title": "Concurrent multi-Mac mount (sys761 + macos81 + macos86 + macos922)",
+      "title": "Concurrent multi-Mac mount (sys755 + sys761 + macos81 + macos86 + macos922)",
       "description": "Mounts the same AfterTalk AFP server simultaneously from multiple booted Classic Mac VMs performing concurrent reads and writes.",
       "verification": "All concurrent VMs complete transfers with zero fork/CNID corruption, deadlocks, or dropped sessions.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
-      "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys761,macos81",
-      "swiftTestFilters": ["ConcurrentSessionTests"],
+      "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
+      "swiftTestFilters": [
+        "ConcurrentSessionTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "AFPS-009",
@@ -750,13 +1350,25 @@
       "title": "Server-side FPChangePassword (0x24, #91) & DHCAST128 UAM",
       "description": "Validates AfterTalk AFPServer DHCAST128 UAM negotiation (preferred by AppleShare Client 3.8.8/3.9.4) and server-side FPChangePassword across supported UAMs.",
       "verification": "Classic Mac logs in via DHCAST128 and updates its password via Chooser/Change Password cleanly.",
-      "targets": ["host-macos", "host-linux", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter 'AFPServerConfigTests|DHX'",
-      "swiftTestFilters": ["AFPServerConfigTests", "DHXSessionTests"],
+      "swiftTestFilters": [
+        "AFPServerConfigTests",
+        "DHXSessionTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#91", "Documentation/ReverseEngineering/06-afp-appleshare.md"]
+      "refs": [
+        "#91",
+        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+      ]
     },
     {
       "id": "FS-001",
@@ -764,13 +1376,22 @@
       "title": "macOS AfterTalkHelper XPC daemon & AfterTalkFS registration",
       "description": "Verifies AfterTalkHelper launchd system daemon is active in the global bootstrap namespace and AfterTalkFS.appex is registered via pluginkit with zero crash reports.",
       "verification": "launchctl lists AfterTalkHelper running, pluginkit lists AfterTalkFS enabled, XPC ping succeeds.",
-      "targets": ["host-macos"],
+      "targets": [
+        "host-macos"
+      ],
       "defaultStatus": "untested",
       "command": "pluginkit -m -v | grep -i aftertalk",
-      "swiftTestFilters": ["XPCConnectionInfoTests", "XPCLogMessageTests", "XPCTransportFixesTests", "MountPlatformSupportTests"],
+      "swiftTestFilters": [
+        "XPCConnectionInfoTests",
+        "XPCLogMessageTests",
+        "XPCTransportFixesTests",
+        "MountPlatformSupportTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["AGENTS.md"]
+      "refs": [
+        "AGENTS.md"
+      ]
     },
     {
       "id": "FS-002",
@@ -778,13 +1399,24 @@
       "title": "macOS FSKit mount (mount -F -t aft) & POSIX/Finder file ops",
       "description": "Mounts a Classic Mac AFP share via macOS FSKit (mount -F -t aft) and exercises POSIX read, write, mkdir, rename, delete, and clean umount.",
       "verification": "All POSIX operations succeed with matching checksums and umount exits 0.",
-      "targets": ["host-macos", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "mount -F -t aft 'aft://testuser@<vm-ip>:548/' /tmp/afpmount",
-      "swiftTestFilters": ["HostVolumeStatusTests", "MountPlatformSupportTests"],
+      "swiftTestFilters": [
+        "HostVolumeStatusTests",
+        "MountPlatformSupportTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["AGENTS.md", "README.md"]
+      "refs": [
+        "AGENTS.md",
+        "README.md"
+      ]
     },
     {
       "id": "FS-003",
@@ -792,13 +1424,22 @@
       "title": "macOS FSKit extended attributes (FinderInfo, ResourceFork)",
       "description": "Verifies com.apple.FinderInfo and com.apple.ResourceFork extended attributes on FSKit-mounted Classic Mac files.",
       "verification": "xattr -l exposes FinderInfo and ResourceFork matching Classic Mac fixtures; Finder displays classic icons.",
-      "targets": ["host-macos", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "xattr -l /tmp/afpmount/'AfterTalk Fixtures'/*",
-      "swiftTestFilters": ["MetadataWriterTests"],
+      "swiftTestFilters": [
+        "MetadataWriterTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "FS-004",
@@ -806,13 +1447,21 @@
       "title": "macOS FSKit auto-reconnect after transient server drop",
       "description": "Interrupts and restores Classic Mac File Sharing while mounted via FSKit and verifies transparent recovery on subsequent reads.",
       "verification": "Reads recover cleanly after server returns without stale handle lockup or AfterTalkFS crash.",
-      "targets": ["host-macos", "macos81", "macos922"],
+      "targets": [
+        "host-macos",
+        "macos81",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab run --suite native-mounts --test FS-004",
-      "swiftTestFilters": ["XPCTransportFixesTests"],
+      "swiftTestFilters": [
+        "XPCTransportFixesTests"
+      ],
       "automation": "vm-assisted",
       "topology": "shared",
-      "refs": ["AGENTS.md"]
+      "refs": [
+        "AGENTS.md"
+      ]
     },
     {
       "id": "FS-005",
@@ -820,13 +1469,24 @@
       "title": "Linux AFPFuse mount (aft afp mount) & POSIX/xattr ops",
       "description": "Mounts Classic Mac AFP volumes into Linux VFS via pure-Swift /dev/fuse driver exposing user.com.apple.ResourceFork and user.com.apple.FinderInfo.",
       "verification": "POSIX read/write/mkdir/rename/unlink, getfattr xattrs, and fusermount3 -u succeed cleanly.",
-      "targets": ["host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft afp mount /tmp/mac-share --host <vm-ip> --user testuser --password-stdin --volume 'Macintosh HD'",
-      "swiftTestFilters": ["AFPFuseTests"],
+      "swiftTestFilters": [
+        "AFPFuseTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "FS-006",
@@ -834,13 +1494,22 @@
       "title": "Linux AFPFuse single-flight auto-reconnect resilience (#59)",
       "description": "Simulates transport/session loss on an active Linux FUSE mount and validates single-flight reconnect, volume reopen, and transparent fork reopen.",
       "verification": "AFPFuseReconnectAndMountTests pass and live mount recovers after transient server drop.",
-      "targets": ["host-linux", "macos81", "macos922"],
+      "targets": [
+        "host-linux",
+        "macos81",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter AFPFuseReconnectAndMountTests",
-      "swiftTestFilters": ["AFPFuseReconnectAndMountTests"],
+      "swiftTestFilters": [
+        "AFPFuseReconnectAndMountTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#59", "README.md"]
+      "refs": [
+        "#59",
+        "README.md"
+      ]
     },
     {
       "id": "PRT-001",
@@ -848,13 +1517,25 @@
       "title": "Virtual LaserWriter 8 (PAP + *? PPD queries + empty %%?BeginQuery:) -> PDF",
       "description": "Hosts a virtual LaserWriter over PAP handling LaserWriter 8.5.1 *? feature queries, empty %%?BeginQuery: defaults, *Resolution, *InstalledMemory, *Duplex, and ADOIsBinaryOK?.",
       "verification": "Classic Mac prints SimpleText document via LaserWriter 8; AfterTalk writes a valid non-empty PDF.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter --output-dir /tmp/prints",
-      "swiftTestFilters": ["PAPProtocolTests"],
+      "swiftTestFilters": [
+        "PAPProtocolTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/05-printers.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/05-printers.md"
+      ]
     },
     {
       "id": "PRT-002",
@@ -862,13 +1543,26 @@
       "title": "Virtual ImageWriter II (PAP 2-byte binary status + 8-pin/CMYK + green-bar) -> PNG/PDF",
       "description": "Hosts a virtual ImageWriter II returning authentic 2-byte binary PAP status bitmasks ([0x80,0x00] idle color / [0x00,0x00] mono / [0x80,0x80] busy) and decoding 8-pin + CMYK ribbon graphics with optional green-bar paper.",
       "verification": "Classic Mac ImageWriter driver completes job without Out-of-Paper/Cover-Open errors; rendered PNG/PDF verified non-blank.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft print serve --interface vmenet0 --name 'ImageWriter II' --type imagewriter --green-bar --output-dir /tmp/prints",
-      "swiftTestFilters": ["ClassicPrintersTests"],
+      "swiftTestFilters": [
+        "ClassicPrintersTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#90", "Documentation/ReverseEngineering/05-printers.md"]
+      "refs": [
+        "#90",
+        "Documentation/ReverseEngineering/05-printers.md"
+      ]
     },
     {
       "id": "PRT-003",
@@ -876,13 +1570,25 @@
       "title": "Virtual ImageWriter LQ (PAP binary status + interactive ESC ? + ESC U 24-pin) -> PNG/PDF",
       "description": "Hosts a virtual ImageWriter LQ answering interactive ESC ? (0x1B 0x3F) with 'LQC...\\r' to avoid Alert -8136 and decoding 24-pin 216 dpi + ESC U repeated columns.",
       "verification": "ClassicPrintersTests pass and live LQ job decodes cleanly to PNG/PDF.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86"
+      ],
       "defaultStatus": "untested",
       "command": "aft print serve --interface vmenet0 --name 'ImageWriter LQ' --type lq --output-dir /tmp/prints",
-      "swiftTestFilters": ["ClassicPrintersTests"],
+      "swiftTestFilters": [
+        "ClassicPrintersTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#90", "Documentation/ReverseEngineering/05-printers.md"]
+      "refs": [
+        "#90",
+        "Documentation/ReverseEngineering/05-printers.md"
+      ]
     },
     {
       "id": "PRT-004",
@@ -890,13 +1596,26 @@
       "title": "Virtual HP DeskWriter (PAP status:idle\\r + PCL3 modes 0-3 + ESC * b <n> X) -> PNG/PDF",
       "description": "Hosts a virtual HP DeskWriter returning CR-terminated 'status:idle\\r'/'status:busy\\r' (no space after colon) and decoding PCL3 modes 0-3 + horizontal X-offset ESC * b <n> X + color.",
       "verification": "Classic Mac DeskWriter driver discovers printer, submits PCL3 job, and AfterTalk renders valid PNG/PDF.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft print serve --interface vmenet0 --name 'HP DeskWriter' --type deskwriter --output-dir /tmp/prints",
-      "swiftTestFilters": ["ClassicPrintersTests"],
+      "swiftTestFilters": [
+        "ClassicPrintersTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#90", "Documentation/ReverseEngineering/05-printers.md"]
+      "refs": [
+        "#90",
+        "Documentation/ReverseEngineering/05-printers.md"
+      ]
     },
     {
       "id": "PRT-005",
@@ -904,13 +1623,26 @@
       "title": "Virtual Color StyleWriter / GrayShare (ADSP 12-opcode RPC + spaceless NBP + strm .swraw)",
       "description": "Advertises authentic spaceless GrayShare NBP types (ColorStyleWriter2400, StyleWriter1200, ColorStyleWriterPro) over ADSP implementing Printer Share v1.1.3 12-opcode RPC (0x00..0x17) and capturing dual-fork QuickDraw strm spool files.",
       "verification": "Classic Mac Chooser discovers GrayShare printer, completes ADSP spool transfer, and preserves .swraw cleanly.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft print serve --interface vmenet0 --name 'Color StyleWriter' --type stylewriter --output-dir /tmp/prints",
-      "swiftTestFilters": ["ClassicPrintersTests"],
+      "swiftTestFilters": [
+        "ClassicPrintersTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#90", "Documentation/ReverseEngineering/05-printers.md"]
+      "refs": [
+        "#90",
+        "Documentation/ReverseEngineering/05-printers.md"
+      ]
     },
     {
       "id": "PRT-006",
@@ -918,13 +1650,27 @@
       "title": "Simultaneous multi-printer PAP/ADSP server on distinct sockets",
       "description": "Runs LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and Color StyleWriter simultaneously on distinct ATP/PAP and ADSP sockets.",
       "verification": "All virtual printers appear simultaneously in Classic Mac Chooser and accept concurrent print jobs.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter,imagewriter,lq,deskwriter,stylewriter --output-dir /tmp/prints",
-      "swiftTestFilters": ["PAPProtocolTests", "ClassicPrintersTests"],
+      "swiftTestFilters": [
+        "PAPProtocolTests",
+        "ClassicPrintersTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#125", "README.md"]
+      "refs": [
+        "#125",
+        "README.md"
+      ]
     },
     {
       "id": "PRT-007",
@@ -932,13 +1678,24 @@
       "title": "Virtual LPR (TCP 515, RFC 1179) print server (#62)",
       "description": "Accepts RFC 1179 LPR jobs (queue 'lp', 6-line control file, 'o' default format, 0-length streaming + TCP FIN + 0x00 ACK) from Classic Mac Desktop Printer Utility.",
       "verification": "LPRServerTests pass and Mac OS 8.1/8.6/9.2.2 Desktop Printer prints valid PDF to AfterTalk.",
-      "targets": ["host-macos", "host-linux", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft print serve --lpr --output-dir /tmp/prints",
-      "swiftTestFilters": ["LPRServerTests"],
+      "swiftTestFilters": [
+        "LPRServerTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#62", "Documentation/ReverseEngineering/05-printers.md"]
+      "refs": [
+        "#62",
+        "Documentation/ReverseEngineering/05-printers.md"
+      ]
     },
     {
       "id": "PRT-008",
@@ -946,13 +1703,20 @@
       "title": "AfterTalk client printing (aft print discover/status/send) to PAP printer",
       "description": "Discovers PAP printers, queries PAPSendStatus, and transmits PostScript, text, ImageWriter, and PCL3 jobs via aft print send.",
       "verification": "PAP client discovers virtual/real PAP printer, prints status string, and delivers complete job.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "aft print discover --interface vmenet0",
-      "swiftTestFilters": ["PAPProtocolTests"],
+      "swiftTestFilters": [
+        "PAPProtocolTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "RTR-001",
@@ -960,13 +1724,26 @@
       "title": "Seed router: advertises net range & multiple zones via RTMP & ZIP",
       "description": "Starts AppleTalkRouter in Seed mode advertising a configured network range and multiple zones via periodic RTMP Data and ZIP GetNetInfo/GetZoneList replies.",
       "verification": "All booted Classic Mac VMs acquire addresses within the seeded net range and display all zones in Chooser.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft router start --port vmenet0:100-105:Engineering,QA",
-      "swiftTestFilters": ["AppleTalkRouterUnitTests", "AppleTalkRouterEndToEndTests"],
+      "swiftTestFilters": [
+        "AppleTalkRouterUnitTests",
+        "AppleTalkRouterEndToEndTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Inside AppleTalk Ch. 5 & 8"]
+      "refs": [
+        "Inside AppleTalk Ch. 5 & 8"
+      ]
     },
     {
       "id": "RTR-002",
@@ -974,13 +1751,25 @@
       "title": "Soft-Seed & Non-Seed router modes (AIR 3.0.1 RDR 0x02 probe)",
       "description": "Starts AppleTalkRouter in Soft-Seed and Non-Seed modes sending authentic AIR 3.0.1 RDR 0x02 initial probes and adopting existing network range/zones without conflict.",
       "verification": "Router adopts live seed router range/zones cleanly and falls back to soft-seed config when network is unseeded.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft router start --port vmenet0:softseed:100-105:Engineering",
-      "swiftTestFilters": ["AppleTalkRouterUnitTests", "AppleTalkRouterEndToEndTests"],
+      "swiftTestFilters": [
+        "AppleTalkRouterUnitTests",
+        "AppleTalkRouterEndToEndTests"
+      ],
       "automation": "hybrid",
       "topology": "multi-zone",
-      "refs": ["Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+      ]
     },
     {
       "id": "RTR-003",
@@ -988,13 +1777,26 @@
       "title": "Multi-segment EtherTalk <-> EtherTalk cross-zone routing",
       "description": "Places sys761 in Zone A (net 100-105) and macos81/macos922 in Zone B (net 200-205) bridged by AfterTalk Router.",
       "verification": "sys761 in Zone A browses Zone B in Chooser via NBP BrRq/FwdReq and mounts macos81/macos922 AFP share.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab up --vms sys761,macos81 --topology multi-zone",
-      "swiftTestFilters": ["AppleTalkRouterEndToEndTests", "RoutedZonesEndToEndTests"],
+      "swiftTestFilters": [
+        "AppleTalkRouterEndToEndTests",
+        "RoutedZonesEndToEndTests"
+      ],
       "automation": "hybrid",
       "topology": "multi-zone",
-      "refs": ["Inside AppleTalk Ch. 5"]
+      "refs": [
+        "Inside AppleTalk Ch. 5"
+      ]
     },
     {
       "id": "RTR-004",
@@ -1002,13 +1804,26 @@
       "title": "Cross-transport bridging (EtherTalk <-> LToUDP / TashTalk / AURP / P2P / ARAP)",
       "description": "Bridges heterogeneous router ports (EtherTalk, LToUDP, TashTalk, AURP, P2P, ARAP) into a single AppleTalk internet.",
       "verification": "End-to-end NBP discovery and AFP traffic traverse heterogeneous router ports cleanly.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft router start --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk",
-      "swiftTestFilters": ["AppleTalkRouterEndToEndTests", "LToUDPTests", "TashTalkTests"],
+      "swiftTestFilters": [
+        "AppleTalkRouterEndToEndTests",
+        "LToUDPTests",
+        "TashTalkTests"
+      ],
       "automation": "hybrid",
       "topology": "multi-zone",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "RTR-005",
@@ -1016,13 +1831,21 @@
       "title": "Router RTMP aging, split-horizon poisoning, & ZIP BrRq forwarding",
       "description": "Verifies RTMP entry aging (suspect -> bad -> delete), split-horizon route advertisements, hop count >= 15 unreachability, and ZIP/NBP forwarding.",
       "verification": "Unit and end-to-end router tests pass with zero routing loops.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter AppleTalkRouter",
-      "swiftTestFilters": ["AppleTalkRouterUnitTests", "AppleTalkRouterEndToEndTests"],
+      "swiftTestFilters": [
+        "AppleTalkRouterUnitTests",
+        "AppleTalkRouterEndToEndTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Inside AppleTalk Ch. 5"]
+      "refs": [
+        "Inside AppleTalk Ch. 5"
+      ]
     },
     {
       "id": "MIP-001",
@@ -1030,13 +1853,25 @@
       "title": "IPGATEWAY dotted-decimal NBP reply & dynamic IP lease (IPGP_ASSIGN + opcode 3 IPGP_SERVER)",
       "description": "Replies to wildcard =:IPGATEWAY@* with dotted-decimal <gatewayIP>:IPGATEWAY@* (required by MacTCP findKIP) and handles IPGP_ASSIGN followed by opcode 3 IPGP_SERVER without revoking the lease.",
       "verification": "Classic Mac configured for MacIP receives valid IPv4 address, subnet mask, DNS server, and gateway lease.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1",
-      "swiftTestFilters": ["MacIPGatewayTests"],
+      "swiftTestFilters": [
+        "MacIPGatewayTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+      ]
     },
     {
       "id": "MIP-002",
@@ -1044,13 +1879,25 @@
       "title": "MacIP ICMP ping & UDP DNS resolution over AppleTalk (DDP type 22)",
       "description": "Forwards Classic Mac ICMP echo and UDP DNS queries encapsulated in DDP type 22 frames (MTU 576, socket 72) through MacIPGateway.",
       "verification": "Classic Mac resolves test hostname via DNS and receives ICMP echo replies purely over AppleTalk.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab run --suite macip --test MIP-002",
-      "swiftTestFilters": ["MacIPGatewayTests"],
+      "swiftTestFilters": [
+        "MacIPGatewayTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+      ]
     },
     {
       "id": "MIP-003",
@@ -1058,13 +1905,25 @@
       "title": "MacIP userspace TCP NAT (HTTP fetch over AppleTalk) & GUI MacIP Leases",
       "description": "Classic Mac opens TCP connections over MacIP userspace NAT to fetch a local HTTP test endpoint while active lease appears in GUI AppleTalk Tools -> MacIP Leases.",
       "verification": "HTTP response matches expected fixture bytes and GUI lease table displays active MacIP client.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab run --suite macip --test MIP-003",
-      "swiftTestFilters": ["MacIPGatewayTests"],
+      "swiftTestFilters": [
+        "MacIPGatewayTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "MIP-004",
@@ -1072,13 +1931,23 @@
       "title": "MacTCP Manual-IP Atlk_probe safety (Proxy ARP restricted to gateway & off-subnet)",
       "description": "Verifies MacIP NBP Proxy ARP only answers for gatewayIP and off-subnet IPs so MacTCP 2.0.6 Manual-IP Atlk_probe does not receive false duplicate-IP collisions.",
       "verification": "Manual-IP Classic Mac acquires static on-subnet IP cleanly without collision dialog.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter MacIPGatewayTests",
-      "swiftTestFilters": ["MacIPGatewayTests"],
+      "swiftTestFilters": [
+        "MacIPGatewayTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+      ]
     },
     {
       "id": "TIM-001",
@@ -1086,13 +1955,26 @@
       "title": "TimeLord (ATP) clock sync defaulting to .local (Timelord 1.4 & tardis 1.6 periodic 0x02)",
       "description": "Serves Mac epoch local time over ATP (matching Timelord 1.4 DRVR 45 and tardis 1.6 raw _SetDateTime, including periodic context byte 0x02).",
       "verification": "After skewing Classic Mac clock by 1 hour, TimeLord/tardis syncs Mac clock within +/-2 seconds of host local time.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft time serve --interface vmenet0",
-      "swiftTestFilters": ["TimeServerTests"],
+      "swiftTestFilters": [
+        "TimeServerTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#79", "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"]
+      "refs": [
+        "#79",
+        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+      ]
     },
     {
       "id": "TIM-002",
@@ -1100,13 +1982,24 @@
       "title": "SNTP / NTP (UDP 123) clock sync from AfterTalk",
       "description": "Serves RFC 4330 SNTP/NTP replies on UDP 123 to Classic Mac Date & Time Control Panel.",
       "verification": "Mac OS 8.1/8.6/9.2.2 Date & Time Control Panel syncs clock within +/-2 seconds of host.",
-      "targets": ["host-macos", "host-linux", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft time serve --sntp",
-      "swiftTestFilters": ["TimeServerTests"],
+      "swiftTestFilters": [
+        "TimeServerTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#79", "RFC 4330"]
+      "refs": [
+        "#79",
+        "RFC 4330"
+      ]
     },
     {
       "id": "TIM-003",
@@ -1114,13 +2007,21 @@
       "title": "TimeLord timezone / GMT offset option & CLI aft time query",
       "description": "Verifies TimeLord explicit GMT mode option, timezone offset replies, and client-side aft time query against TimeLord servers.",
       "verification": "TimeServerTests pass for .local, .gmt, and tardis 1.6 context codes.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter TimeServerTests",
-      "swiftTestFilters": ["TimeServerTests"],
+      "swiftTestFilters": [
+        "TimeServerTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#79", "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"]
+      "refs": [
+        "#79",
+        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+      ]
     },
     {
       "id": "PRX-001",
@@ -1128,13 +2029,24 @@
       "title": "Plain HTTP proxy passthrough & request logging (RetroProxyLogScreen)",
       "description": "Proxies plain HTTP/1.0-1.1 requests from Classic Mac browsers (Netscape, IE, Classilla) through aft proxy and records request telemetry.",
       "verification": "Classic browser loads local HTTP test page cleanly and request appears in RetroProxyLogScreen.",
-      "targets": ["host-macos", "host-linux", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft proxy start --port 8080",
-      "swiftTestFilters": ["RetroProxyTests"],
+      "swiftTestFilters": [
+        "RetroProxyTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#86", "README.md"]
+      "refs": [
+        "#86",
+        "README.md"
+      ]
     },
     {
       "id": "PRX-002",
@@ -1142,13 +2054,23 @@
       "title": "HTTPS -> HTTP TLS 1.3 bridge (upgrade/rewrite for Classic browsers)",
       "description": "Terminates modern TLS 1.3 upstream connections on the host and rewrites https:// links so Classic Mac browsers can reach modern HTTPS sites over plain HTTP.",
       "verification": "Classic browser fetches TLS-protected test origin cleanly via proxy without SSL/TLS errors.",
-      "targets": ["host-macos", "host-linux", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter RetroProxyTests",
-      "swiftTestFilters": ["RetroProxyTests"],
+      "swiftTestFilters": [
+        "RetroProxyTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#86"]
+      "refs": [
+        "#86"
+      ]
     },
     {
       "id": "PRX-003",
@@ -1156,13 +2078,23 @@
       "title": "HTML5 DOM simplification (SwiftSoup) & CSS Level 3 stripping",
       "description": "Uses SwiftSoup DOM parsing (no regex hacks) to strip modern scripts/CSS3/unsupported tags and produce clean HTML 3.2/4.0 output for Classic browsers.",
       "verification": "Modern HTML5 fixture renders readably in IE/Classilla with zero script errors.",
-      "targets": ["host-macos", "host-linux", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter RetroProxyTests",
-      "swiftTestFilters": ["RetroProxyTests"],
+      "swiftTestFilters": [
+        "RetroProxyTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#86"]
+      "refs": [
+        "#86"
+      ]
     },
     {
       "id": "PRX-004",
@@ -1170,13 +2102,23 @@
       "title": "Modern image transcoding (WebP/PNG -> Classic GIF/JPEG)",
       "description": "Transcodes WebP and modern PNG images into Classic-compatible GIF/baseline JPEG responses with rewritten Content-Type.",
       "verification": "Classic browser decodes and renders transcoded GIF/JPEG image cleanly.",
-      "targets": ["host-macos", "host-linux", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter RetroProxyTests",
-      "swiftTestFilters": ["RetroProxyTests"],
+      "swiftTestFilters": [
+        "RetroProxyTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#86"]
+      "refs": [
+        "#86"
+      ]
     },
     {
       "id": "PPC-001",
@@ -1184,13 +2126,27 @@
       "title": "Discover Program Linking hosts (aft ppc hosts / NBP PPCToolBox)",
       "description": "Discovers all Classic Mac VMs with Program Linking enabled via NBP type PPCToolBox.",
       "verification": "aft ppc hosts lists every booted VM with Program Linking enabled.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft ppc hosts --interface vmenet0",
-      "swiftTestFilters": ["PPCWireTests", "PPCLoopbackTests"],
+      "swiftTestFilters": [
+        "PPCWireTests",
+        "PPCLoopbackTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#83", "Documentation/ReverseEngineering/04-ppc-eppc.md"]
+      "refs": [
+        "#83",
+        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+      ]
     },
     {
       "id": "PPC-002",
@@ -1198,13 +2154,27 @@
       "title": "List remote applications (aft ppc list / IPCListPorts 2-EOM LRSP)",
       "description": "Sends IPCListPorts ('LPRT') and parses the authentic two-EOM response: PortInfoRec[] (74*N B) followed by 6-byte 'LRSP' + UInt16 BE actualCount.",
       "verification": "Lists live Finder, SimpleText, and AfterTalkTestAgent ports on all booted VMs.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft ppc list --interface vmenet0 <vm-name>",
-      "swiftTestFilters": ["PPCWireTests", "PPCLoopbackTests"],
+      "swiftTestFilters": [
+        "PPCWireTests",
+        "PPCLoopbackTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#83", "Documentation/ReverseEngineering/04-ppc-eppc.md"]
+      "refs": [
+        "#83",
+        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+      ]
     },
     {
       "id": "PPC-003",
@@ -1212,13 +2182,28 @@
       "title": "Remote Apple Event over ADSP (12B PPCWrite, HighLevelEventMsg + Classic aevt, Guest/DES)",
       "description": "Authenticates via Guest or unshifted DES, exchanges 8B 'SAPT'/'SREJ', streams 12-byte PPCWrite header + 36B HighLevelEventMsg + Classic wire 'aevt' over ADSP, and closes via dspClose (no 'PEND').",
       "verification": "aft ppc send reaches stock Finder and SimpleText on 7.6.1, 8.1, 8.6, and 9.2.2 and returns valid Apple Event reply.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft ppc send --interface vmenet0 <vm-name> SimpleText aevt oapp",
-      "swiftTestFilters": ["PPCWireTests", "PPCLoopbackTests", "AEDescCodecTests"],
+      "swiftTestFilters": [
+        "PPCWireTests",
+        "PPCLoopbackTests",
+        "AEDescCodecTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#83", "Documentation/ReverseEngineering/04-ppc-eppc.md"]
+      "refs": [
+        "#83",
+        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+      ]
     },
     {
       "id": "PPC-004",
@@ -1226,13 +2211,23 @@
       "title": "Remote Apple Event over eppc:// TCP 3031 (symmetric PPCT, COBS-ZPE, 16B inner-SHA1)",
       "description": "Performs symmetric 12-byte 'PPCT' handshake, Mac OS 9.2.2 COBS-ZPE encoding (all zero-emitting codes suppress trailing zero), 20-byte trailer, and authentic 16-byte inner-SHA1 PBKDF2/HMAC-SHA1 auth over TCP 3031.",
       "verification": "Authenticated eppc:// Apple Event succeeds against Mac OS 9.2.2; guest is rejected with SREJ code 6 (-932).",
-      "targets": ["host-macos", "host-linux", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft ppc list eppc://<vm-ip>:3031",
-      "swiftTestFilters": ["PPCWireTests", "PPCLoopbackTests"],
+      "swiftTestFilters": [
+        "PPCWireTests",
+        "PPCLoopbackTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#83", "Documentation/ReverseEngineering/04-ppc-eppc.md"]
+      "refs": [
+        "#83",
+        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+      ]
     },
     {
       "id": "PPC-005",
@@ -1240,13 +2235,26 @@
       "title": "Scripting Dictionary fetch & decode (aft ppc dictionary / GetAETE)",
       "description": "Sends 'ascr'/'gdte' (GetAETE) to Classic Mac Finder and decodes live 'aete' suites, events, parameters, and classes.",
       "verification": "aft ppc dictionary prints decoded Finder suites/events cleanly across Classic Mac OS versions.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft ppc dictionary --interface vmenet0 <vm-name> Finder --user testuser --password-stdin",
-      "swiftTestFilters": ["AETEDecoderTests"],
+      "swiftTestFilters": [
+        "AETEDecoderTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#83", "Documentation/ReverseEngineering/04-ppc-eppc.md"]
+      "refs": [
+        "#83",
+        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+      ]
     },
     {
       "id": "PPC-006",
@@ -1254,13 +2262,27 @@
       "title": "Built-in remote Finder actions (empty-trash, quit, open, sleep/'snoz') & TestAgent RPC",
       "description": "Executes built-in aft ppc action commands (including System 7.6.1 Finder 'fndr'/'snoz' sleep code) and validates AfterTalkTestAgent RPC ping/fileInfo/getClock.",
       "verification": "Remote actions execute cleanly on guest VMs and AfterTalkTestAgent replies with structured status.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab exec <vm> ping",
-      "swiftTestFilters": ["AEDescCodecTests", "PPCLoopbackTests"],
+      "swiftTestFilters": [
+        "AEDescCodecTests",
+        "PPCLoopbackTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#83", "Documentation/ReverseEngineering/04-ppc-eppc.md"]
+      "refs": [
+        "#83",
+        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+      ]
     },
     {
       "id": "ARC-001",
@@ -1268,13 +2290,26 @@
       "title": "MacBinary I/II/III (.bin) auto-decode on upload & export from AFP",
       "description": "Decodes MacBinary I/II/III archives on upload to native dual-fork Classic Mac files and exports AFP files back to valid MacBinary III with matching CRC-16.",
       "verification": "Classic Mac sees native dual-fork file after .bin upload; exported .bin matches CRC-16-CCITT and fork SHA-256.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922", "wasm"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922",
+        "wasm"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter MacBinaryAndBinHexTests",
-      "swiftTestFilters": ["MacBinaryAndBinHexTests"],
+      "swiftTestFilters": [
+        "MacBinaryAndBinHexTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/08-archives-media.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/08-archives-media.md"
+      ]
     },
     {
       "id": "ARC-002",
@@ -1282,13 +2317,26 @@
       "title": "BinHex 4.0 (.hqx) decode on upload with intact forks & FinderInfo",
       "description": "Decodes BinHex 4.0 ASCII-armored files verifying RLE90, CRC-16, data fork, resource fork, and Type/Creator metadata.",
       "verification": "Decoded file uploaded to Classic Mac retains both forks and Finder metadata.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922", "wasm"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922",
+        "wasm"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter MacBinaryAndBinHexTests",
-      "swiftTestFilters": ["MacBinaryAndBinHexTests"],
+      "swiftTestFilters": [
+        "MacBinaryAndBinHexTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/08-archives-media.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/08-archives-media.md"
+      ]
     },
     {
       "id": "ARC-003",
@@ -1296,13 +2344,21 @@
       "title": "StuffIt Classic (.sit, Methods 0-3, 5, encryption flags 0x10/0x80/48/49)",
       "description": "Lists and extracts StuffIt Classic archives across Methods 0 (Store), 1 (RLE), 2 (LZW), 3 (Huffman), and 5 (LZHUF) while properly detecting encrypted items/folders.",
       "verification": "Extracted files match original Classic Mac data/resource fork checksums and FinderInfo.",
-      "targets": ["host-macos", "host-linux", "wasm"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "wasm"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter StuffItTests",
-      "swiftTestFilters": ["StuffItTests"],
+      "swiftTestFilters": [
+        "StuffItTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/08-archives-media.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/08-archives-media.md"
+      ]
     },
     {
       "id": "ARC-004",
@@ -1310,13 +2366,21 @@
       "title": "StuffIt 5 (.sit, 36B Mac sec-hdr, folder +34, Method 13 ROM table, Method 15 Arsenic)",
       "description": "Parses StuffIt 5 Mac (36B) and Unix (32B) secondary headers, folder firstChildOffset (+34), header CRCs, Method 13 fixed 37-sym ROM table & 321 symbols, and Method 15 Arsenic last-symbol range remainder.",
       "verification": "Extracts real StuffIt 5.5/7.0 Mac archives with nested folders and dual forks cleanly.",
-      "targets": ["host-macos", "host-linux", "wasm"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "wasm"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter StuffItTests",
-      "swiftTestFilters": ["StuffItTests"],
+      "swiftTestFilters": [
+        "StuffItTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/08-archives-media.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/08-archives-media.md"
+      ]
     },
     {
       "id": "ARC-005",
@@ -1324,13 +2388,21 @@
       "title": "HFS / Disk Copy 4.2 (data+tag csum) / Disk Copy 6 (dimg/rohd/hdro) / APM browser",
       "description": "Browses and extracts dual-fork files from raw HFS, Disk Copy 4.2 (validating data & tag checksums skipping first 12 tag bytes), Disk Copy 6 / NDIF bcem, and Apple Partition Map disk images.",
       "verification": "HFSDiskImageTests pass and DiskImageBrowserScreen extracts files matching Classic Mac-created images.",
-      "targets": ["host-macos", "host-linux", "wasm"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "wasm"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter HFSDiskImageTests",
-      "swiftTestFilters": ["HFSDiskImageTests"],
+      "swiftTestFilters": [
+        "HFSDiskImageTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/08-archives-media.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/08-archives-media.md"
+      ]
     },
     {
       "id": "ARC-006",
@@ -1338,13 +2410,22 @@
       "title": "System dcmp 0-3 resource decompression (including Type 9 dcmp 2 header)",
       "description": "Decompresses Classic Mac System 7/8/9 compressed resources using dcmp 0, 1, 2 (verified Type 9 header layout at +7/+14/+16/+17), and 3, plus malformed input guards.",
       "verification": "ResourceDecompressionTests and ResourceDecompressionMalformedTests pass across authentic System resources.",
-      "targets": ["host-macos", "host-linux", "wasm"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "wasm"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter ResourceDecompression",
-      "swiftTestFilters": ["ResourceDecompressionTests", "ResourceDecompressionMalformedTests"],
+      "swiftTestFilters": [
+        "ResourceDecompressionTests",
+        "ResourceDecompressionMalformedTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/10-utilities-dcmp-media.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/10-utilities-dcmp-media.md"
+      ]
     },
     {
       "id": "ARC-007",
@@ -1352,13 +2433,29 @@
       "title": "Resource Browser (ICN#/icl8/clut 4), snd , PICT v1/v2 (DirectBits), & styl viewers",
       "description": "Decodes and renders Classic Mac icons (authentic quadra.rom clut 4 & clut 8), 'snd ' audio, QuickDraw PICT v1/v2 (DirectBits packType==0 default packing & reserved opcode skips), and 'styl' styled text (Charcoal 1792, Chicago 16383).",
       "verification": "All Utilities viewer decoder tests pass and GUI renders fixtures captured from Classic Mac VMs without crash.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter 'MacIconParser|MacPICTDecoder|MacSoundDecoder|MacStyledTextDecoder'",
-      "swiftTestFilters": ["MacIconParserTests", "MacPICTDecoderTests", "MacSoundDecoderTests", "MacStyledTextDecoderTests", "ResourceForkTests"],
+      "swiftTestFilters": [
+        "MacIconParserTests",
+        "MacPICTDecoderTests",
+        "MacSoundDecoderTests",
+        "MacStyledTextDecoderTests",
+        "ResourceForkTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["Documentation/ReverseEngineering/10-utilities-dcmp-media.md"]
+      "refs": [
+        "Documentation/ReverseEngineering/10-utilities-dcmp-media.md"
+      ]
     },
     {
       "id": "NBT-001",
@@ -1366,13 +2463,21 @@
       "title": ".nbi (NBImageInfo.plist SharedImage/PrivateImage) discovery & 'dimg' shadow provisioning",
       "description": "Discovers official Classic .nbi bundles using SharedImage/PrivateImage keys (not alphabetical fallback) and provisions per-client writable shadow .img files with HFS File Type 'dimg' required by .LANDisk.",
       "verification": "aft netboot list selects NetBoot HD.img accurately and provisioned shadow images expose HFS type 'dimg'.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "aft netboot list --images-dir ~/AfterTalkTestVMs/netboot",
-      "swiftTestFilters": ["NetBootServerTests"],
+      "swiftTestFilters": [
+        "NetBootServerTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#119", "Documentation/ReverseEngineering/07-netboot-slp.md"]
+      "refs": [
+        "#119",
+        "Documentation/ReverseEngineering/07-netboot-slp.md"
+      ]
     },
     {
       "id": "NBT-002",
@@ -1380,13 +2485,21 @@
       "title": "TFTP server (RFC 1350 + OACK blksize/tsize/timeout + path traversal & WRQ guard)",
       "description": "Serves read-only boot files (Mac OS ROM) via RFC 1350 TFTP with RFC 2347/2348/2349 OACK negotiation while rejecting WRQ and ../ path traversal.",
       "verification": "Real TFTP client downloads booter cleanly with negotiated blksize/tsize; WRQ and traversal attempts rejected.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter NetBootServerTests",
-      "swiftTestFilters": ["NetBootServerTests"],
+      "swiftTestFilters": [
+        "NetBootServerTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#119", "Documentation/ReverseEngineering/07-netboot-slp.md"]
+      "refs": [
+        "#119",
+        "Documentation/ReverseEngineering/07-netboot-slp.md"
+      ]
     },
     {
       "id": "NBT-003",
@@ -1394,13 +2507,21 @@
       "title": "BSDP ProxyDHCP (AAPLBSDPC LIST/SELECT, yiaddr==0.0.0.0, Option 43 boundary split)",
       "description": "Responds to Apple BSDP LIST/SELECT with yiaddr=0.0.0.0, splits >255B Option 43 replies strictly on sub-option boundaries for Startup Disk 9.2.6, and silently ignores non-Apple DHCP traffic.",
       "verification": "Protocol tests and packet capture verify non-Apple DHCP requests receive zero responses.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter NetBootServerTests",
-      "swiftTestFilters": ["NetBootServerTests"],
+      "swiftTestFilters": [
+        "NetBootServerTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#119", "Documentation/ReverseEngineering/07-netboot-slp.md"]
+      "refs": [
+        "#119",
+        "Documentation/ReverseEngineering/07-netboot-slp.md"
+      ]
     },
     {
       "id": "NBT-004",
@@ -1408,13 +2529,22 @@
       "title": "Classic Mac OS 9 top-level DHCP macnc tags 230-239 & MacNCAFPPath + Cleartext AFP",
       "description": "Encodes macnc tags 230-239 as top-level DHCP options (never inside Option 43) with authentic MacNCAFPPath (no leading 0x00, mandatory 0x02 kFPLongName) and serves Cleartxt Passwrd AFP2.2 login for .LANDisk.",
       "verification": "Wire encoder/decoder unit tests match Mac OS ROM FUN_0020c980 and .LANDisk afp_login.",
-      "targets": ["host-macos", "host-linux", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter NetBootServerTests",
-      "swiftTestFilters": ["NetBootServerTests"],
+      "swiftTestFilters": [
+        "NetBootServerTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#119", "Documentation/ReverseEngineering/07-netboot-slp.md"]
+      "refs": [
+        "#119",
+        "Documentation/ReverseEngineering/07-netboot-slp.md"
+      ]
     },
     {
       "id": "NBT-005",
@@ -1422,13 +2552,20 @@
       "title": "Live Mac OS 9.2.2 (mac99) Open Firmware NetBoot (boot enet:0)",
       "description": "Cold-boots a QEMU mac99 PowerPC VM into Open Firmware 'boot enet:0', fetches Mac OS ROM over TFTP, and mounts NetBoot shared/shadow AFP volumes.",
       "verification": "Diskless mac99 reaches Mac OS 9 Finder desktop over AfterTalk NetBoot server (verified via QMP screenshot).",
-      "targets": ["host-macos", "host-linux", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab up --vms macos922 --cold-boot",
       "swiftTestFilters": [],
       "automation": "vm-assisted",
       "topology": "shared",
-      "refs": ["#119", "Documentation/ReverseEngineering/07-netboot-slp.md"]
+      "refs": [
+        "#119",
+        "Documentation/ReverseEngineering/07-netboot-slp.md"
+      ]
     },
     {
       "id": "ARP-001",
@@ -1436,13 +2573,22 @@
       "title": "Hayes AT modem emulator (multi-part ATD...;, stock Apple CCL modifiers, RING/ATA/CONNECT)",
       "description": "Handles stock Apple CCL script sequences including multi-part ATD...; returning OK\\r\\n, extended modifiers (=,@,>,*,+,%C0), and physical modem RING -> ATA -> CONNECT answer flow.",
       "verification": "ATModemResponderTests pass against all 60 stock Apple CCL command patterns.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter ATModemResponderTests",
-      "swiftTestFilters": ["ATModemResponderTests"],
+      "swiftTestFilters": [
+        "ATModemResponderTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#89", "#123", "Documentation/ReverseEngineering/03-arap.md"]
+      "refs": [
+        "#89",
+        "#123",
+        "Documentation/ReverseEngineering/03-arap.md"
+      ]
     },
     {
       "id": "ARP-002",
@@ -1450,13 +2596,22 @@
       "title": "AR2/MNP4 framing (0x01 0x1B 0x02, 0x1B 0x03, LT 0x84/0x04, CRC-16-IBM) & 22B greeting",
       "description": "Implements authentic OTLib_AR2.pef framing (SOH ESC STX / ESC ETX, escape 0x1B, asymmetric client 0x84 / server 0x04 LT type, CRC-16-IBM) and mandatory 22-byte Remote Access startup greeting.",
       "verification": "MNP4FramingTests pass with zero frame or CRC mismatches.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter MNP4FramingTests",
-      "swiftTestFilters": ["MNP4FramingTests"],
+      "swiftTestFilters": [
+        "MNP4FramingTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#89", "#123", "Documentation/ReverseEngineering/03-arap.md"]
+      "refs": [
+        "#89",
+        "#123",
+        "Documentation/ReverseEngineering/03-arap.md"
+      ]
     },
     {
       "id": "ARP-003",
@@ -1464,13 +2619,22 @@
       "title": "ARAP 1.0/2.0 (0x01008000/0x02002008) internal opcodes, LSL DES auth, & ServerFwd",
       "description": "Implements outer flags 0x10/0x50, 4-byte reliable internal header + ACK, opcodes 0x0006/0x0007/0x000A/0x000D, byte << 1 DES auth, [0x50,0x00,0x00,0x02] LLAP data prefix, and ServerFwd RTMP drop + NBP BrRq<->LkUp rewriting.",
       "verification": "ARAPWireAndSessionTests pass for ARAP 1.0 & 2.0 auth, invalid password rejection, and AppleTalk forwarding.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter ARAPWireAndSessionTests",
-      "swiftTestFilters": ["ARAPWireAndSessionTests"],
+      "swiftTestFilters": [
+        "ARAPWireAndSessionTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#89", "#123", "Documentation/ReverseEngineering/03-arap.md"]
+      "refs": [
+        "#89",
+        "#123",
+        "Documentation/ReverseEngineering/03-arap.md"
+      ]
     },
     {
       "id": "ARP-004",
@@ -1478,13 +2642,23 @@
       "title": "Live Classic Mac Remote Access dial-in over QEMU virtual serial PTY",
       "description": "Classic Mac Remote Access client dials AfterTalk aft talk arap over a QEMU -serial pty null-modem link, authenticates via ARAP 2.0 DES, and browses bridged AppleTalk zones and AFP shares.",
       "verification": "Remote Access connects over PTY, acquires ARAP AppleTalk address, and mounts bridged AFP volume.",
-      "targets": ["host-macos", "host-linux", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft talk arap --serial <qemu-pty> --baud 57600 --user testuser --network 500 --zone Dial-In",
       "swiftTestFilters": [],
       "automation": "vm-assisted",
       "topology": "shared",
-      "refs": ["#89", "#123", "Documentation/ReverseEngineering/03-arap.md"]
+      "refs": [
+        "#89",
+        "#123",
+        "Documentation/ReverseEngineering/03-arap.md"
+      ]
     },
     {
       "id": "ARP-005",
@@ -1492,13 +2666,24 @@
       "title": "Dial-In Activity monitor window (ARAPActivityScreen) & graceful AR2 LD disconnect",
       "description": "Monitors connected dial-in clients, live traffic counters, and session logs in Dial-In Activity and verifies clean session teardown via AR2 LD frame on hangup.",
       "verification": "Connected client displays live counters in ARAPActivityScreen and disconnects cleanly with zero leaked descriptors.",
-      "targets": ["host-macos", "host-linux", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab run --suite arap --test ARP-005",
-      "swiftTestFilters": ["ARAPWireAndSessionTests"],
+      "swiftTestFilters": [
+        "ARAPWireAndSessionTests"
+      ],
       "automation": "vm-assisted",
       "topology": "shared",
-      "refs": ["#123", "README.md"]
+      "refs": [
+        "#123",
+        "README.md"
+      ]
     },
     {
       "id": "GUI-001",
@@ -1506,13 +2691,21 @@
       "title": "Deterministic Platinum UI QA capture suite (Light + Dark Platinum + 21 Variations)",
       "description": "Runs the deterministic AfterTalkGUI screenshot capture suite verifying Light Platinum, Dark Platinum, and Classic Platinum Variations across all windows.",
       "verification": "scripts/capture-readme-screenshots.sh qa exits 0 and renders all ~30 expected window PNGs cleanly.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "./scripts/capture-readme-screenshots.sh qa",
-      "swiftTestFilters": ["SwiftImGuiTests"],
+      "swiftTestFilters": [
+        "SwiftImGuiTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md", "AGENTS.md"]
+      "refs": [
+        "README.md",
+        "AGENTS.md"
+      ]
     },
     {
       "id": "GUI-002",
@@ -1520,13 +2713,23 @@
       "title": "Toolbar & dedicated Monitor/Activity windows (10 dedicated monitor screens)",
       "description": "Opens, renders live state, and cleanly closes via Cmd+W all dedicated monitor windows: Mounted Volumes, AppleShare Activity, Printers, AppleTalk Router, AppleTalk Tools, Peers, Program Linking, Retro Proxy Log, NetBoot Activity, and Dial-In Activity.",
       "verification": "Every monitor window opens without layout clipping, updates live telemetry, and closes cleanly.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "AFTERTALK_CAPTURE_DIR=/tmp/aftertalk-shots .build/debug/AfterTalkGUI",
-      "swiftTestFilters": ["SwiftImGuiTests", "BrowserItemTreeTests", "SavedServerStoreTests"],
+      "swiftTestFilters": [
+        "SwiftImGuiTests",
+        "BrowserItemTreeTests",
+        "SavedServerStoreTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#125", "AGENTS.md"]
+      "refs": [
+        "#125",
+        "AGENTS.md"
+      ]
     },
     {
       "id": "GUI-003",
@@ -1534,13 +2737,21 @@
       "title": "Settings 10-tab HIG consistency (config-only + compact status + Show <Monitor>...)",
       "description": "Audits all 10 Settings tabs (AppleTalk, Finder/FUSE Mounts, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Appearance) for authentic Mac OS 8/9 Platinum HIG compliance with zero modern web styling.",
       "verification": "Every Settings tab contains config controls + 1-line status + Show <Monitor>... button; no tinted banners, pills, or accent bars.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "./scripts/capture-readme-screenshots.sh qa",
-      "swiftTestFilters": ["SwiftImGuiTests"],
+      "swiftTestFilters": [
+        "SwiftImGuiTests"
+      ],
       "automation": "vm-assisted",
       "topology": "shared",
-      "refs": ["#125", "AGENTS.md"]
+      "refs": [
+        "#125",
+        "AGENTS.md"
+      ]
     },
     {
       "id": "GUI-004",
@@ -1548,13 +2759,26 @@
       "title": "Live Finder spatial browsing, Chooser zones, Get Info, notices, & drag/drop transfer",
       "description": "Connects live AfterTalkGUI to booted Classic Mac VMs over EtherTalk/TCP to browse Finder windows, switch Chooser zones, open Get Info, render inline server notice banners, and transfer files.",
       "verification": "Live windows render real Classic Mac icons, metadata, and transfers with zero UI stalls.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "./scripts/capture-readme-screenshots.sh macos",
-      "swiftTestFilters": ["BrowserItemTreeTests", "TransferContractsTests"],
+      "swiftTestFilters": [
+        "BrowserItemTreeTests",
+        "TransferContractsTests"
+      ],
       "automation": "vm-assisted",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "GUI-005",
@@ -1562,13 +2786,18 @@
       "title": "Linux native Wayland (Sway) headless multi-window & xdg_popup menus",
       "description": "Builds and launches AfterTalkGUI under SDL_VIDEODRIVER=wayland inside headless Sway verifying independent xdg_shell toplevels, zero-config auto-floating dialogs, overflowing xdg_popup menus, and grim capture.",
       "verification": "scripts/test-wayland-headless.sh passes and produces valid multi-window Wayland screenshot.",
-      "targets": ["host-linux"],
+      "targets": [
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "./scripts/test-wayland-headless.sh --out /tmp/wayland-sway-multiwindow.png",
       "swiftTestFilters": [],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["AGENTS.md", "README.md"]
+      "refs": [
+        "AGENTS.md",
+        "README.md"
+      ]
     },
     {
       "id": "GUI-006",
@@ -1576,13 +2805,20 @@
       "title": "Linux Omarchy theme accent sync & xdg-open FUSE integration (#65)",
       "description": "Reads ~/.config/omarchy/current/theme/ (colors.toml, hyprland.conf, waybar.css, alacritty.toml) to derive Classic Platinum highlight ramps in Light/Dark modes and launches mounted FUSE paths via xdg-open.",
       "verification": "OmarchyThemeAccentTests pass across all supported theme file formats.",
-      "targets": ["host-linux"],
+      "targets": [
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter OmarchyThemeAccentTests",
-      "swiftTestFilters": ["OmarchyThemeAccentTests"],
+      "swiftTestFilters": [
+        "OmarchyThemeAccentTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#65", "README.md"]
+      "refs": [
+        "#65",
+        "README.md"
+      ]
     },
     {
       "id": "PKG-001",
@@ -1590,13 +2826,20 @@
       "title": "AfterTalkEmbed.wasm build + wasm-opt -Oz + two-station proof + Embed/web/",
       "description": "Builds AfterTalkEmbed.wasm for wasm32-wasi, optimizes with wasm-opt -Oz, runs two-station loopback/scripted client proofs, and validates Embed/web/ browser P2P client assets.",
       "verification": "Embed/build.sh and EmbedClientOpsTests/EmbedClientScriptedTests succeed cleanly.",
-      "targets": ["wasm"],
+      "targets": [
+        "wasm"
+      ],
       "defaultStatus": "untested",
       "command": "./scripts/package-wasm.sh",
-      "swiftTestFilters": ["EmbedClientOpsTests", "EmbedClientScriptedTests"],
+      "swiftTestFilters": [
+        "EmbedClientOpsTests",
+        "EmbedClientScriptedTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["README.md"]
+      "refs": [
+        "README.md"
+      ]
     },
     {
       "id": "PKG-002",
@@ -1604,13 +2847,22 @@
       "title": "Release packaging & Arch/Omarchy validators (#60, #65)",
       "description": "Runs release packaging validation scripts verifying .deb metadata, GitHub release workflow YAML, PKGBUILD / PKGBUILD-bin alignment, .desktop entry, and setcap install script.",
       "verification": "scripts/validate-release-packaging.sh and ArchPackagingValidationTests pass with 0 errors.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "./scripts/validate-release-packaging.sh",
-      "swiftTestFilters": ["ArchPackagingValidationTests"],
+      "swiftTestFilters": [
+        "ArchPackagingValidationTests"
+      ],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#60", "#65", "README.md"]
+      "refs": [
+        "#60",
+        "#65",
+        "README.md"
+      ]
     },
     {
       "id": "PKG-003",
@@ -1618,13 +2870,19 @@
       "title": "Unsigned macOS .dmg & Linux .tar.gz/.deb smoke build",
       "description": "Produces installable unsigned macOS .dmg and Linux .tar.gz/.deb release bundles and checks SHA256SUMS integrity.",
       "verification": "package-macos.sh --unsigned and package-linux.sh generate valid, extractable archives with matching SHA-256.",
-      "targets": ["host-macos", "host-linux"],
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "untested",
       "command": "./scripts/package-macos.sh --unsigned --dry-run",
       "swiftTestFilters": [],
       "automation": "automated",
       "topology": "shared",
-      "refs": ["#60", "README.md"]
+      "refs": [
+        "#60",
+        "README.md"
+      ]
     },
     {
       "id": "ANA-001",
@@ -1632,13 +2890,27 @@
       "title": "NetCommander ANA 3.6-4.0 / ARD 1.0-1.2 discovery (MLS 2.0, DDP 0x27/0xAF, UDP 3283, #127)",
       "description": "Discovers authentic Apple Network Assistant / ARD Classic clients via NBP type 'MLS 2.0', raw DDP socket 0x27 / DDP type 0xAF, and UDP port 3283 using 4-byte BE header (handlerID, payloadLen) and opcodes 0x14->0x01 / 0x15->0x06.",
       "verification": "Discovers real ANA 3.6-4.0 / ARD 1.0-1.2 client on Classic Mac and decodes 226B status reply.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter AppleNetworkAssistant",
-      "swiftTestFilters": ["AppleNetworkAssistantTests"],
+      "swiftTestFilters": [
+        "AppleNetworkAssistantTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#84", "#127", "Documentation/ReverseEngineering/01-ana-ard.md"]
+      "refs": [
+        "#84",
+        "#127",
+        "Documentation/ReverseEngineering/01-ana-ard.md"
+      ]
     },
     {
       "id": "ANA-002",
@@ -1646,13 +2918,27 @@
       "title": "NetCommander auth (0x7D01 Hash32+'Mike' / ARD 1.2 DHEX) & admin actions (#127)",
       "description": "Completes authentic 0x7D01->0x7D00/0x7D02 auth (32-bit challenge + Hash32 seed 0x797531E5 + 'Mike' trailer for ANA 4.0/ARD Classic; 512-bit DH + AES-128-ECB for ARD 1.2 OS X) and remote admin opcodes (0x1E Message, 0x1F Lock Screen, 0x3D Power, 0x26 Empty Trash).",
       "verification": "Authenticated admin message displays on Classic Mac and Lock/Report/Ping opcodes return authentic replies.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter AppleNetworkAssistant",
-      "swiftTestFilters": ["AppleNetworkAssistantTests"],
+      "swiftTestFilters": [
+        "AppleNetworkAssistantTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#84", "#127", "Documentation/ReverseEngineering/01-ana-ard.md"]
+      "refs": [
+        "#84",
+        "#127",
+        "Documentation/ReverseEngineering/01-ana-ard.md"
+      ]
     },
     {
       "id": "ANA-003",
@@ -1660,27 +2946,46 @@
       "title": "NetCommander screen sharing (0x23, 0x03 32x32 RGB555 tiles + RLE, 0x05 ARQ, 0x20 input, #127)",
       "description": "Negotiates screen observation/control (0x23), decodes 0x03 32x32 adaptive-palette RGB555 tiles with 4000-slot cache + bit-15 2-pixel RLE + 0xFFFF trailer over 0x05 32-packet ARQ, and sends 0x20 keyboard/mouse events.",
       "verification": "Captured Classic Mac framebuffer matches live QEMU screen and injected 0x20 click/keystroke registers on guest.",
-      "targets": ["host-macos", "host-linux", "sys761", "macos81", "macos86", "macos922"],
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "sys761",
+        "macos81",
+        "macos86",
+        "macos922"
+      ],
       "defaultStatus": "untested",
       "command": "swift test --filter AppleNetworkAssistant",
-      "swiftTestFilters": ["AppleNetworkAssistantTests"],
+      "swiftTestFilters": [
+        "AppleNetworkAssistantTests"
+      ],
       "automation": "hybrid",
       "topology": "shared",
-      "refs": ["#84", "#127", "Documentation/ReverseEngineering/01-ana-ard.md"]
+      "refs": [
+        "#84",
+        "#127",
+        "Documentation/ReverseEngineering/01-ana-ard.md"
+      ]
     },
     {
       "id": "FUT-001",
       "area": "wasm-packaging-planned",
       "title": "#94 AfterTalkMCP standalone & GUI-integrated MCP server",
       "description": "Exposes AfterTalk discovery, AFP file browsing/transfers, printing, PPC Toolbox, and network inspection as Model Context Protocol (MCP) tools.",
-      "verification": "Tracked planned feature — awaiting implementation of AfterTalkMCP (#94).",
-      "targets": ["host-macos", "host-linux"],
+      "verification": "Tracked planned feature \u2014 awaiting implementation of AfterTalkMCP (#94).",
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
       "defaultStatus": "planned",
       "command": "aft mcp serve",
       "swiftTestFilters": [],
       "automation": "planned",
       "topology": "shared",
-      "refs": ["#94"]
+      "refs": [
+        "#94"
+      ]
     }
   ]
 }
