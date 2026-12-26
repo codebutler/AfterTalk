@@ -5,6 +5,7 @@
 
 import Foundation
 import CImGui
+import AfterTalkClient
 import AFPProtocol
 import Utilities
 
@@ -39,6 +40,18 @@ final class SystemIconTextures {
     private(set) var proxy32: ImTextureID = ImTextureID_Invalid
     private(set) var router32: ImTextureID = ImTextureID_Invalid
     private(set) var modem32: ImTextureID = ImTextureID_Invalid
+
+    // 32x32 50% checkerboard disabled icons (Classic Mac OS kTransformDisabled)
+    private(set) var appleShare32Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var laserWriter32Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var peers32Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var proxy32Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var router32Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var macip32Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var time32Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var volume32Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var modem32Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var mcp32Disabled: ImTextureID = ImTextureID_Invalid
 
     // 16x16 icons
     private(set) var folder16: ImTextureID = ImTextureID_Invalid
@@ -102,6 +115,18 @@ final class SystemIconTextures {
         router32 = loadIcon("router_32")
         modem32 = loadIcon("modem_32")
 
+        // Classic Mac OS kTransformDisabled 50% checkerboard-masked 32x32 service icons
+        appleShare32Disabled = loadCheckerboardDisabledIcon("appleShare_32")
+        laserWriter32Disabled = loadCheckerboardDisabledIcon("laserWriter_32")
+        peers32Disabled = loadCheckerboardDisabledIcon("peers_32")
+        proxy32Disabled = loadCheckerboardDisabledIcon("proxy_32")
+        router32Disabled = loadCheckerboardDisabledIcon("router_32")
+        macip32Disabled = loadCheckerboardDisabledIcon("macip_32")
+        time32Disabled = loadCheckerboardDisabledIcon("time_32")
+        volume32Disabled = loadCheckerboardDisabledIcon("volume_32")
+        modem32Disabled = loadCheckerboardDisabledIcon("modem_32")
+        mcp32Disabled = loadCheckerboardDisabledIcon("mcp_32")
+
         // Open folder: load the normal folder and apply the ttOpen silhouette transform
         if let (rgba, w, h) = loadIconRGBA("folder_32") {
             var transformed = Self.applyTransform(rgba, width: w, height: h, transform: .open)
@@ -144,6 +169,39 @@ final class SystemIconTextures {
         }
     }
 
+    /// Returns the 32x32 full-color icon when a toolbar service is running/starting,
+    /// or the Classic Mac OS `kTransformDisabled` 50% checkerboard icon when stopped.
+    func serviceIcon32(for service: ToolbarServiceButton, active: Bool) -> ImTextureID {
+        switch service {
+        case .appleShare: return active ? appleShare32 : appleShare32Disabled
+        case .printing: return active ? laserWriter32 : laserWriter32Disabled
+        case .peers: return active ? peers32 : peers32Disabled
+        case .proxy: return active ? proxy32 : proxy32Disabled
+        case .router: return active ? router32 : router32Disabled
+        case .macIP: return active ? macip32 : macip32Disabled
+        case .time: return active ? time32 : time32Disabled
+        case .netBoot: return active ? volume32 : volume32Disabled
+        case .dialIn: return active ? modem32 : modem32Disabled
+        case .mcp: return active ? mcp32 : mcp32Disabled
+        }
+    }
+
+    /// Returns the 16x16 full-color icon for a toolbar service (used in Customize Toolbar).
+    func serviceIcon16(for service: ToolbarServiceButton) -> ImTextureID {
+        switch service {
+        case .appleShare: return appleShare16
+        case .printing: return laserWriter16
+        case .peers: return peers16
+        case .proxy: return proxy16
+        case .router: return router16
+        case .macIP: return macip16
+        case .time: return time16
+        case .netBoot: return volume16
+        case .dialIn: return modem16
+        case .mcp: return mcp16
+        }
+    }
+
     /// Get the appropriate fallback icon for a file info entry
     func textureFor(item: AFPFileInfo, large: Bool, transform: IconTransform = []) -> ImTextureID {
         if item.isDirectory {
@@ -181,6 +239,35 @@ final class SystemIconTextures {
         return rgba.withUnsafeBufferPointer { ptr in
             CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
         }
+    }
+
+    /// Create a Classic Mac OS `kTransformDisabled` 50% checkerboard-masked GPU texture
+    /// from an already-loaded (or bundled) icon PNG.
+    private func loadCheckerboardDisabledIcon(_ name: String) -> ImTextureID {
+        guard let source = rgbaStore[name] ?? loadIconRGBA(name) else { return ImTextureID_Invalid }
+        let masked = Self.applyCheckerboardDisabledMask(source.rgba, width: source.width, height: source.height)
+        return masked.withUnsafeBufferPointer { ptr in
+            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(source.width), Int32(source.height))
+        }
+    }
+
+    /// Applies the Classic Mac OS `kTransformDisabled` 50% checkerboard alpha mask:
+    /// every odd pixel `((x + y) & 1) == 1` becomes fully transparent (`rgba = 0, 0, 0, 0`),
+    /// leaving even icon pixels crisp and completely untouched with zero chrome bleed.
+    static func applyCheckerboardDisabledMask(_ rgba: [UInt8], width: Int, height: Int) -> [UInt8] {
+        var result = rgba
+        for y in 0..<height {
+            for x in 0..<width where ((x + y) & 1) == 1 {
+                let i = (y * width + x) * 4
+                if i + 3 < result.count {
+                    result[i] = 0
+                    result[i + 1] = 0
+                    result[i + 2] = 0
+                    result[i + 3] = 0
+                }
+            }
+        }
+        return result
     }
 
     /// Get RGBA pixel data for a system icon (for hit testing)

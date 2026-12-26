@@ -6,6 +6,7 @@
 
 import Foundation
 import MCP
+import AfterTalkClient
 import AfterTalkMCP
 import SwiftImGui
 
@@ -30,6 +31,7 @@ extension AppState {
         let focusedName: String = {
             switch _focusedWindow {
             case .toolbar: return "toolbar"
+            case .customizeToolbar: return "customize_toolbar"
             case .chooser: return "chooser"
             case .serverAddress: return "server_address"
             case .login: return "login"
@@ -95,6 +97,7 @@ extension AppState {
             "focused": .string(focusedName),
             "windows": .object([
                 "toolbar": .bool(showToolbar),
+                "customize_toolbar": .bool(showCustomizeToolbar),
                 "chooser": .bool(showChooser),
                 "setup_wizard": .bool(showSetupWizard),
                 "settings": .bool(showSettings),
@@ -134,6 +137,11 @@ extension AppState {
                 "telemetry_enabled": .bool(telemetryEnabled),
                 "scheme_index": .int(currentSchemeIndex),
                 "appearance_mode": .int(Int(appearanceMode)),
+                "pinned_toolbar_services": .array(
+                    ToolbarServiceButton.allCases
+                        .filter { pinnedToolbarServices.contains($0) }
+                        .map { .string($0.rawValue) }
+                ),
             ]),
             "diagnostics": .object([
                 "error_alert_visible": .bool(showErrorAlert),
@@ -178,6 +186,7 @@ extension AppState {
     func focusWindowByMCPName(_ name: String) {
         switch name.lowercased() {
         case "toolbar": openToolbarWindow()
+        case "customize_toolbar": openCustomizeToolbarDialog()
         case "chooser": openChooserWindow()
         case "setup_wizard", "setup_assistant": openSetupWizard()
         case "settings": openSettingsWindow()
@@ -221,6 +230,7 @@ extension AppState {
             if let target = params["window"]?.stringValue?.lowercased() {
                 switch target {
                 case "chooser": showChooser = false
+                case "customize_toolbar": showCustomizeToolbar = false
                 case "setup_wizard", "setup_assistant": setupWizard.skip(appState: self)
                 case "settings": showSettings = false
                 case "mcp_activity": showMCPActivity = false

@@ -205,22 +205,26 @@ public struct PopupContextItem: UIComponent {
 public struct PopupContextWindow: UIComponent {
     private var strId: String?
     private var mouseButton: Int32
+    private var allowOverItems: Bool
     private let content: () -> Void
 
     public init(
         _ strId: String? = nil,
         mouseButton: Int32 = 1,
+        allowOverItems: Bool = false,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.strId = strId
         self.mouseButton = mouseButton
+        self.allowOverItems = allowOverItems
         self.content = content
     }
 
     public func render() {
         if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
             let popupKey = strId ?? "##ctx_window"
-            if ImGui.IsWindowHovered(0) && !ImGui.IsAnyItemHovered() && ImGui.IsMouseReleased(mouseButton) {
+            let overItemOK = allowOverItems || !ImGui.IsAnyItemHovered()
+            if ImGui.IsWindowHovered(0) && overItemOK && ImGui.IsMouseReleased(mouseButton) {
                 NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
             }
             if NativeWindowManager.shared.isPopupOpen(id: popupKey) {
@@ -228,7 +232,11 @@ public struct PopupContextWindow: UIComponent {
             }
             return
         }
-        if ImGui.BeginPopupContextWindow(strId, mouseButton) {
+        var popupFlags = mouseButton
+        if !allowOverItems {
+            popupFlags |= Int32(ImGuiPopupFlags_NoOpenOverItems.rawValue)
+        }
+        if ImGui.BeginPopupContextWindow(strId, popupFlags) {
             content()
             ImGui.EndPopup()
         }

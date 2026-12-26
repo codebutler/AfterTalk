@@ -130,7 +130,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
                 // Dismiss menu/combo popups if focus moved to a different non-popup window.
                 if NativeWindowManager.shared.hasOpenMenuOrComboPopup,
                    !NativeWindowManager.shared.isMenuOrComboPopup(windowKey: handle.key) {
-                    NativeWindowManager.shared.dismissAllPopups()
+                    NativeWindowManager.shared.dismissAllPopups(recordForToggleSuppression: true)
                 }
             }
 
@@ -181,7 +181,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
             if let handle = handlesByWindowID[wid] {
                 if NativeWindowManager.shared.hasOpenMenuOrComboPopup,
                    !NativeWindowManager.shared.isMenuOrComboPopup(windowKey: handle.key) {
-                    NativeWindowManager.shared.dismissAllPopups()
+                    NativeWindowManager.shared.dismissAllPopups(recordForToggleSuppression: true)
                 }
                 // Double-click in the Platinum titlebar toggles WindowShade collapse.
                 if event.button.button == UInt8(SDL_BUTTON_LEFT),

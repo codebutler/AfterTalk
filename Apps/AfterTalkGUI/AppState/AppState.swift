@@ -40,6 +40,9 @@ final class AppState {
     // MARK: - Window Visibility State
 
     @State var showToolbar: Bool = true
+    @State var showCustomizeToolbar: Bool = false
+    /// Persisted set of 1:1 service buttons pinned on the floating toolbar (and mirrored in the menu bar).
+    @State var pinnedToolbarServices: Set<ToolbarServiceButton> = ToolbarServiceButton.defaultPinned
     /// Non-persisted hook used only by automated screenshot QA to open a toolbar popup menu.
     var demoOpenToolbarPopupID: String?
     @State var showChooser: Bool = true
@@ -313,6 +316,7 @@ final class AppState {
             openToolbarOnLaunch = defaults.bool(forKey: Self.openToolbarOnLaunchDefaultsKey)
             showToolbar = openToolbarOnLaunch
         }
+        pinnedToolbarServices = ToolbarServiceButton.loadPinned(from: defaults)
         loginItemState = PlatformBridge.loginItemState()
         telemetryEnabled = UserDefaultsTelemetryPreferencesStore(defaults: defaults).isTelemetryEnabled
         hasCompletedSetupWizard = defaults.bool(forKey: Self.hasCompletedSetupWizardDefaultsKey)
