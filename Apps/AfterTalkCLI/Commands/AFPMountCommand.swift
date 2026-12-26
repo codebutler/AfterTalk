@@ -212,7 +212,7 @@ struct AFPMountCommand: AsyncParsableCommand {
                     password = envPass
                 } else {
                     print("Password: ", terminator: "")
-                    fflush(stdout)
+                    fflush(nil)
                     guard let prompted = await TerminalHelpers.readPasswordAsync() else {
                         await client.disconnect()
                         return

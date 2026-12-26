@@ -226,7 +226,7 @@ struct AFPCommand: AsyncParsableCommand {
                     } else {
                         // Prompt for password
                         print("Password: ", terminator: "")
-                        fflush(stdout)
+                        fflush(nil)
                         guard let prompted = await TerminalHelpers.readPasswordAsync() else {
                             await state.disconnect()
                             serverEventTask.cancel()
@@ -295,7 +295,7 @@ struct AFPCommand: AsyncParsableCommand {
                         print("  \(index + 1). \(vol.name)\(passwordIndicator)")
                     }
                     print("\nSelect volume (1-\(volumes.count)): ", terminator: "")
-                    fflush(stdout)
+                    fflush(nil)
                     if let input = await TerminalHelpers.readLineAsync(), let idx = Int(input), idx >= 1, idx <= volumes.count {
                         selectedVolumeName = volumes[idx - 1].name
                     } else {

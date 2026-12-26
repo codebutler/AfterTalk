@@ -462,12 +462,18 @@ public final class FuseMountSession: @unchecked Sendable {
         let requestStream = AsyncStream<Data> { cont in
             capturedCont = cont
         }
+        let streamCont = capturedCont!
 
+        final class ReadSourceBox: @unchecked Sendable {
+            let source: DispatchSourceRead
+            init(_ source: DispatchSourceRead) { self.source = source }
+        }
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
+        let sourceBox = ReadSourceBox(source)
         source.setEventHandler { [weak self] in
             guard let self else {
-                capturedCont.finish()
-                source.cancel()
+                streamCont.finish()
+                sourceBox.source.cancel()
                 return
             }
             var readBuffer = [UInt8](repeating: 0, count: bufSize)
@@ -476,10 +482,10 @@ public final class FuseMountSession: @unchecked Sendable {
                     Glibc.read(fd, raw.baseAddress, bufSize)
                 }
                 if bytesRead > 0 {
-                    capturedCont.yield(Data(readBuffer[0..<bytesRead]))
+                    streamCont.yield(Data(readBuffer[0..<bytesRead]))
                 } else if bytesRead == 0 {
-                    capturedCont.finish()
-                    source.cancel()
+                    streamCont.finish()
+                    sourceBox.source.cancel()
                     return
                 } else {
                     let err = errno
@@ -497,13 +503,13 @@ public final class FuseMountSession: @unchecked Sendable {
                     } else {
                         self.logger.warning("FUSE read error: errno=\(err)")
                     }
-                    capturedCont.finish()
-                    source.cancel()
+                    streamCont.finish()
+                    sourceBox.source.cancel()
                     return
                 }
             }
-            capturedCont.finish()
-            source.cancel()
+            streamCont.finish()
+            sourceBox.source.cancel()
         }
         // Close `/dev/fuse` strictly after GCD unregisters it from epoll.
         source.setCancelHandler {
@@ -513,11 +519,11 @@ public final class FuseMountSession: @unchecked Sendable {
         let alreadyStopped: Bool = stateLock.withLock {
             if stopRequested { return true }
             readSource = source
-            frameContinuation = capturedCont
+            frameContinuation = streamCont
             return false
         }
         if alreadyStopped {
-            capturedCont.finish()
+            streamCont.finish()
             source.cancel()
             return
         }

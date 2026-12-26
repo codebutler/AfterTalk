@@ -476,18 +476,29 @@ public actor UserspaceNATEngine {
         }
 
         return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
-            let readSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-            let timer = DispatchSource.makeTimerSource(queue: queue)
             final class PingCompletionState: @unchecked Sendable {
                 var finished = false
+                let readSource: DispatchSourceRead
+                let timer: DispatchSourceTimer
+
+                init(readSource: DispatchSourceRead, timer: DispatchSourceTimer) {
+                    self.readSource = readSource
+                    self.timer = timer
+                }
+
+                func cancelSources() {
+                    timer.cancel()
+                    readSource.cancel()
+                }
             }
-            let state = PingCompletionState()
+            let readSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            let state = PingCompletionState(readSource: readSource, timer: timer)
 
             let complete: @Sendable (Data?) -> Void = { result in
                 guard !state.finished else { return }
                 state.finished = true
-                timer.cancel()
-                readSource.cancel()
+                state.cancelSources()
                 continuation.resume(returning: result)
             }
 
