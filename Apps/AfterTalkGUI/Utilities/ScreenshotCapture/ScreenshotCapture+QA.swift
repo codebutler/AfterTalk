@@ -387,13 +387,14 @@ extension ScreenshotCapture {
             await snap("11c-server-address-aurp.png", in: outputDir, focusedOnly: true)
             appState.showServerAddressModal = false
 
-            // 12. Settings — AppleTalk tab (with LToUDP enabled + sample AURP peers)
-            let savedAURPPeers = appState.aurpPeers
-            let savedAURPIndex = appState.selectedAURPPeerIndex
+            // 12. Settings — Network tab (with LToUDP enabled + sample AURP tunnels in Router)
+            let savedRouterPorts = appState.routerService.ports
+            let savedAURPIndex = appState.routerService.selectedAURPIndex
             let savedLToUDP = appState.enableLToUDP
             appState.enableLToUDP = true
-            appState.aurpPeers = ["air.globaltalk.example", "192.168.1.50:387"]
-            appState.selectedAURPPeerIndex = 0
+            appState.routerService.addAURPTunnel(peer: "air.globaltalk.example")
+            appState.routerService.addAURPTunnel(peer: "192.168.1.50:387")
+            appState.routerService.selectedAURPIndex = 0
             appState.selectedSettingsTab = 0
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
@@ -535,8 +536,8 @@ extension ScreenshotCapture {
             appState.printSharingService.lprPort = savedLPRPort
             appState.printSharingService.receivedJobs = savedPrintJobs
             appState.printSharingService.selectedJobIndex = savedJobIndex
-            appState.aurpPeers = savedAURPPeers
-            appState.selectedAURPPeerIndex = savedAURPIndex
+            appState.routerService.ports = savedRouterPorts
+            appState.routerService.selectedAURPIndex = savedAURPIndex
             appState.enableLToUDP = savedLToUDP
 
             // 14b. Settings — MacIP Gateway tab (populated with active Classic Mac leases)
@@ -627,10 +628,12 @@ extension ScreenshotCapture {
             appState.netBootService.clearDemo()
             appState.showSettings = true
 
-            // 15b. Settings — Appearance tab (with color swatches!)
+            // 15b. Settings — Application -> Appearance tab (with color swatches!)
             appState.selectedSettingsTab = 9
+            appState.selectedApplicationSettingsTab = 1
             await waitFrames(300)
             await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
+            appState.selectedApplicationSettingsTab = 0
             appState.showSettings = false
 
             // 16. Mounted Volumes (with sample mounted volumes to show 4-column Geneva table)
@@ -682,12 +685,12 @@ extension ScreenshotCapture {
             appState.resolverService.selectedTabIndex = 0
             appState.showAppleTalkTools = false
 
-            // 17c. AppleTalk Router (Ports, Routing Table, Zones)
+            // 17c. Router Activity (Ports, Routing Table, Zones, Log)
             let routerIface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
             appState.routerService.seedDemo(primaryInterface: routerIface)
             appState.routerService.selectedTabIndex = 0
-            appState.showAppleTalkRouter = true
-            SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+            appState.showRouterActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.routerActivity)
             await waitFrames(300)
             await snap("17c-router-ports.png", in: outputDir, focusedOnly: true)
             appState.routerService.selectedTabIndex = 1
@@ -696,8 +699,11 @@ extension ScreenshotCapture {
             appState.routerService.selectedTabIndex = 2
             await waitFrames(250)
             await snap("17e-router-zones.png", in: outputDir, focusedOnly: true)
+            appState.routerService.selectedTabIndex = 3
+            await waitFrames(250)
+            await snap("17f-router-log.png", in: outputDir, focusedOnly: true)
             appState.routerService.clearDemo()
-            appState.showAppleTalkRouter = false
+            appState.showRouterActivity = false
 
             // 18. Helper Monitor (with sample active AFP TCP / AppleTalk sessions)
             appState.helperMonitor.isConnected = true

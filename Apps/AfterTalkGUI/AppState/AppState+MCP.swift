@@ -50,10 +50,10 @@ extension AppState {
             case .printers: return "printers"
             case .mountedVolumes: return "mounted_volumes"
             case .appleTalkTools: return "appletalk_tools"
-            case .appleTalkRouter: return "appletalk_router"
+            case .routerActivity: return "router_activity"
             case .programLinking: return "program_linking"
             case .helperMonitor: return "helper_monitor"
-            case .peers: return "peers"
+            case .p2pActivity: return "p2p_activity"
             case .retroProxyLog: return "retro_proxy_log"
             case .netBootActivity: return "netboot_activity"
             case .arapActivity: return "arap_activity"
@@ -103,10 +103,10 @@ extension AppState {
                 "printers": .bool(showPrinters),
                 "mounted_volumes": .bool(showMountedVolumes),
                 "appletalk_tools": .bool(showAppleTalkTools),
-                "appletalk_router": .bool(showAppleTalkRouter),
+                "router_activity": .bool(showRouterActivity),
                 "program_linking": .bool(showProgramLinking),
                 "helper_monitor": .bool(showHelperMonitor),
-                "peers": .bool(showPeers),
+                "p2p_activity": .bool(showP2PActivity),
                 "retro_proxy_log": .bool(showRetroProxyLog),
                 "netboot_activity": .bool(showNetBootActivity),
                 "arap_activity": .bool(showARAPActivity),
@@ -185,10 +185,12 @@ extension AppState {
         case "mounted_volumes": openMountedVolumesWindow()
         case "appletalk_tools", "network_inspector": openNetworkInspectorWindow()
         case "packet_monitor": openPacketMonitorWindow()
-        case "appletalk_router", "router": openAppleTalkRouterWindow()
+        case "appletalk_router", "router", "router_activity": openRouterActivityWindow()
+        case "router_settings": openRouterSettingsWindow()
         case "program_linking", "ppc": openProgramLinkingWindow()
         case "helper_monitor": openHelperMonitorWindow()
-        case "peers", "p2p": openPeersWindow()
+        case "p2p_activity", "peers_activity": openP2PActivityWindow()
+        case "peers", "p2p", "p2p_settings", "peers_settings": openP2PSettingsWindow()
         case "retro_proxy_log", "proxy_activity": openRetroProxyLogWindow()
         case "netboot_activity": openNetBootActivityWindow()
         case "arap_activity": openARAPActivityWindow()
@@ -225,9 +227,9 @@ extension AppState {
                 case "printers", "printing_activity": showPrinters = false
                 case "mounted_volumes": showMountedVolumes = false
                 case "appletalk_tools", "packet_monitor": showAppleTalkTools = false
-                case "appletalk_router", "router": showAppleTalkRouter = false
+                case "appletalk_router", "router", "router_activity": showRouterActivity = false
                 case "program_linking": showProgramLinking = false
-                case "peers": showPeers = false
+                case "peers", "p2p", "p2p_activity", "peers_activity": showP2PActivity = false
                 case "retro_proxy_log", "proxy_activity": showRetroProxyLog = false
                 case "netboot_activity": showNetBootActivity = false
                 case "arap_activity": showARAPActivity = false

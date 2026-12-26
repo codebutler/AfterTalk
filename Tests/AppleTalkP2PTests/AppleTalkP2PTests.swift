@@ -683,4 +683,37 @@ struct P2PEndToEndTests {
         await aliceMgr.stop()
         await bobMgr.stop()
     }
+
+    @Test("P2PSnapshot exposes per-relay connection status before and after stop")
+    func snapshotReportsPerRelayStatuses() async throws {
+        let id = try NodeIdentity()
+        let hub = InMemorySignalingHub()
+        let store = TrustStore(storageURL: nil)
+        let mgr = P2PManager(
+            identity: id,
+            trustStore: store,
+            config: P2PNodeConfig(displayName: "RelayTest", zoneName: "Test", visibility: .unlisted, powDifficulty: 4),
+            signaling: await hub.makeClient(),
+            inMemoryPeerNetwork: InMemoryPeerNetwork()
+        )
+
+        let beforeSnap = await mgr.snapshot()
+        #expect(beforeSnap.connectedRelayCount == 0)
+        #expect(beforeSnap.relayStatuses.count == 1)
+        #expect(beforeSnap.relayStatuses.first?.state == .disconnected)
+
+        await mgr.start()
+        let runningSnap = await mgr.snapshot()
+        #expect(runningSnap.isRunning)
+        #expect(runningSnap.connectedRelayCount == 1)
+        #expect(runningSnap.relayStatuses.count == 1)
+        #expect(runningSnap.relayStatuses.first?.url == "in-memory://local")
+        #expect(runningSnap.relayStatuses.first?.state == .connected)
+
+        await mgr.stop()
+        let stoppedSnap = await mgr.snapshot()
+        #expect(!stoppedSnap.isRunning)
+        #expect(stoppedSnap.connectedRelayCount == 0)
+        #expect(stoppedSnap.relayStatuses.first?.state == .disconnected)
+    }
 }

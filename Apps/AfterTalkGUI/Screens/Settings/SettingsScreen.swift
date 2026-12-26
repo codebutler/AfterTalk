@@ -34,6 +34,8 @@ enum SettingsPane: Int32 {
     case dialIn = 8
     case appearance = 9
     case mcp = 10
+    case p2p = 11
+    case router = 12
 }
 
 /// Service runtime indicator shown as a right-aligned status dot in the left nav list.
@@ -72,6 +74,8 @@ struct SettingsScreen: Screen {
     var timeServer: TimeServerService { appState.timeServerService }
     var netBoot: NetBootSharingService { appState.netBootService }
     var proxy: RetroProxyService { appState.retroProxyService }
+    var p2p: P2PService { appState.p2pService }
+    var router: AppleTalkRouterService { appState.routerService }
 
     // Fixed comfortable Platinum Preferences dimensions (no vertical jump when switching panes)
     private let panelWidth: Float = 900
@@ -95,21 +99,35 @@ struct SettingsScreen: Screen {
         case pane(SettingsPane)
     }
 
-    private static let navRows: [NavRow] = [
-        .sectionHeader("General"),
-        .pane(.appleTalk),
-        .pane(.finder),
-        .pane(.appearance),
-        .sectionHeader("Services"),
-        .pane(.appleShare),
-        .pane(.printing),
-        .pane(.macIP),
-        .pane(.time),
-        .pane(.proxy),
-        .pane(.netBoot),
-        .pane(.dialIn),
-        .pane(.mcp),
+    private static let generalPanes: [SettingsPane] = [
+        .appearance,
+        .finder,
+        .appleTalk,
     ]
+
+    private static let servicePanes: [SettingsPane] = [
+        .appleShare,
+        .dialIn,
+        .macIP,
+        .mcp,
+        .netBoot,
+        .p2p,
+        .printing,
+        .proxy,
+        .router,
+        .time,
+    ]
+
+    private func buildNavRows() -> [NavRow] {
+        let sortedGeneral = Self.generalPanes.sorted {
+            navTitle(for: $0).localizedCaseInsensitiveCompare(navTitle(for: $1)) == .orderedAscending
+        }
+        let sortedServices = Self.servicePanes.sorted {
+            navTitle(for: $0).localizedCaseInsensitiveCompare(navTitle(for: $1)) == .orderedAscending
+        }
+        return [.sectionHeader("General")] + sortedGeneral.map(NavRow.pane)
+            + [.sectionHeader("Services")] + sortedServices.map(NavRow.pane)
+    }
 
     private var activePane: SettingsPane {
         SettingsPane(rawValue: appState.selectedSettingsTab) ?? .appleTalk
@@ -142,7 +160,7 @@ struct SettingsScreen: Screen {
     // MARK: - Left Navigation List
 
     @UIBuilder private func renderLeftNavList(width: Float, height: Float) -> Void {
-        let rows = Self.navRows
+        let rows = buildNavRows()
         let selectedRowIndex: Int32 = Int32(
             rows.firstIndex(where: {
                 if case .pane(let p) = $0 { return p == activePane }
@@ -204,14 +222,26 @@ struct SettingsScreen: Screen {
             )
         }
 
-        // Vertically centered Charcoal title
+        // Vertically centered Charcoal title + inline Classic Mac OS 9 counter badge (when pending)
         let textH = UI.fontSize
         let textY = (origin.y + (navRowHeight - textH) * 0.5).rounded()
         let textX = iconX + 22
         let textCol: ImU32 = UI.colorU32(UI.platinumRowTextColor(selected: isSelected))
+        let badgeCount = pendingBadgeCount(for: pane)
+        let titleW = badgeCount > 0 ? UI.calcTextSize(title).x : 0
         DrawList(.window) { dl in
             title.withCString { cstr in
                 dl.pointee.AddText(ImVec2(textX, textY), textCol, cstr, nil)
+            }
+            if badgeCount > 0 {
+                let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
+                PlatinumBevelButton.drawClassicPixelBadge(
+                    dl: dl,
+                    label: badgeLabel,
+                    leftEdge: (textX + titleW + 6).rounded(),
+                    topEdge: (origin.y + (navRowHeight - 9.0) * 0.5).rounded(),
+                    active: winActive
+                )
             }
         }
 
@@ -273,9 +303,9 @@ struct SettingsScreen: Screen {
 
     private func navTitle(for pane: SettingsPane) -> String {
         switch pane {
-        case .appleTalk: return "AppleTalk"
+        case .appleTalk: return "Network"
         case .finder: return appState.mountLabels.settingsTabTitle
-        case .appearance: return "Appearance"
+        case .appearance: return "Application"
         case .appleShare: return "AppleShare"
         case .printing: return "Printing"
         case .macIP: return "MacIP"
@@ -283,6 +313,8 @@ struct SettingsScreen: Screen {
         case .proxy: return "Proxy"
         case .netBoot: return "NetBoot"
         case .dialIn: return "Dial-In"
+        case .p2p: return "Peers"
+        case .router: return "Router"
         case .mcp: return "MCP"
         }
     }
@@ -292,15 +324,28 @@ struct SettingsScreen: Screen {
         switch pane {
         case .appleTalk: return icons.appleTalk16
         case .finder: return appState.mountUIPlatform == .linux ? icons.volume16 : icons.finder16
-        case .appearance: return icons.monitor16
+        case .appearance: return icons.application16
         case .appleShare: return icons.appleShare16
         case .printing: return icons.laserWriter16
-        case .macIP: return icons.devices16
-        case .time: return icons.appleTalk16
-        case .proxy: return icons.tools16
+        case .macIP: return icons.macip16
+        case .time: return icons.time16
+        case .proxy: return icons.proxy16
         case .netBoot: return icons.volume16
-        case .dialIn: return icons.chooser16
+        case .dialIn: return icons.modem16
+        case .p2p: return icons.peers16
+        case .router: return icons.router16
         case .mcp: return icons.mcp16
+        }
+    }
+
+    private func pendingBadgeCount(for pane: SettingsPane) -> Int {
+        switch pane {
+        case .p2p:
+            return p2p.snapshot.pendingRequestCount
+        case .mcp:
+            return appState.mcpService.pendingApprovals.count
+        default:
+            return 0
         }
     }
 
@@ -343,6 +388,16 @@ struct SettingsScreen: Screen {
             if arap.isRunning { return .running }
             if arap.isStarting { return .starting }
             if !arap.errorMessage.isEmpty { return .error }
+            return .stopped
+        case .p2p:
+            if p2p.snapshot.isRunning { return .running }
+            if p2p.isStarting { return .starting }
+            if !p2p.errorMessage.isEmpty { return .error }
+            return .stopped
+        case .router:
+            if router.isRunning { return .running }
+            if router.isStarting { return .starting }
+            if !router.errorMessage.isEmpty { return .error }
             return .stopped
         case .mcp:
             let mcp = appState.mcpService
@@ -392,12 +447,15 @@ struct SettingsScreen: Screen {
                     renderNetBootBody(width: paneWidth)
                 case .dialIn:
                     renderARAPBody(width: paneWidth)
+                case .p2p:
+                    renderP2PBody(width: paneWidth)
+                case .router:
+                    renderRouterBody(width: paneWidth)
                 case .appearance:
                     renderAppearanceBody(width: paneWidth)
                 case .mcp:
                     renderMCPBody(width: paneWidth)
                 }
-                Dummy(size: ImVec2(0, 4))
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
@@ -427,6 +485,10 @@ struct SettingsScreen: Screen {
             renderNetBootHeader(width: width)
         case .dialIn:
             renderARAPHeader(width: width)
+        case .p2p:
+            renderP2PHeader(width: width)
+        case .router:
+            renderRouterHeader(width: width)
         case .appearance:
             renderAppearanceHeader(width: width)
         case .mcp:
@@ -456,6 +518,18 @@ struct SettingsScreen: Screen {
             secondaryAction: monitor,
             serviceControl: serviceControl
         )
+    }
+
+    /// Anchors a `ClassicSoftwareLinks` footer consistently at the very bottom of any Settings pane or tab.
+    @UIBuilder func renderBottomSoftwareLinks(prefix: String, links: [ExternalLinkItem]) -> Void {
+        let linkRowH: Float = 18
+        let pad = UI.contentRegionAvail.y - linkRowH
+        if pad > 6 {
+            Dummy(size: ImVec2(0, (pad - 4).rounded(.down)))
+        } else {
+            Spacing()
+        }
+        ClassicSoftwareLinks(prefix: prefix, links: links)
     }
 
     /// Consistent wrapped error text footer for any Settings pane.

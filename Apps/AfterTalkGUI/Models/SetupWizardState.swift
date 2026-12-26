@@ -34,7 +34,7 @@ enum SetupWizardStep: Int, CaseIterable {
         case .fileSharing: return "File Sharing"
         case .printing: return "Virtual Printers"
         case .retroProxy: return "Web Proxy"
-        case .p2p: return "Peer-to-Peer Sharing"
+        case .p2p: return "Peer Sharing"
         case .mcp: return "AI Assistants (MCP)"
         case .extras: return "Additional Services"
         case .summary: return "Ready to Go"
@@ -49,7 +49,7 @@ enum SetupWizardStep: Int, CaseIterable {
         case .fileSharing: return "Turn on File Sharing (~/Public)"
         case .printing: return "Turn on Virtual Printers"
         case .retroProxy: return "Turn on Web Proxy for older browsers"
-        case .p2p: return "Join Peer-to-Peer sharing"
+        case .p2p: return "Join Peer Sharing"
         case .mcp: return "Connect AI assistants (MCP)"
         case .extras: return "Choose optional services"
         case .summary: return "Review and start"
@@ -71,9 +71,9 @@ enum SetupWizardStep: Int, CaseIterable {
         case .retroProxy:
             return "Older Classic Mac web browsers can't load modern secure (HTTPS) websites on their own. The Web Proxy fetches modern websites for them on this computer and sends clean pages back to your Classic Mac."
         case .p2p:
-            return "Peer-to-Peer lets you securely share files and printers with trusted friends' Classic Macs over the internet without configuring your home router. Discoverable lists you in the Directory, and anyone new must ask your approval before connecting."
+            return "Peer Sharing lets you securely share files and printers with trusted friends' Classic Macs over the internet without configuring your home router. Discoverable lists you in the Directory, and anyone new must ask your approval before connecting."
         case .mcp:
-            return "The MCP server lets AI assistants like Claude Desktop, Claude Code, and Cursor inspect your Classic Macs, transfer files, and help control AfterTalk. Every new assistant requires your one-time approval in MCP Activity."
+            return "The MCP server lets AI assistants like Claude Desktop, Claude Code, and Cursor inspect your Classic Macs, transfer files, and help control AfterTalk. Every new assistant requires your one-time approval in Settings → MCP."
         case .extras:
             return "These optional services start off by default. Check any you want running now, or click [i] for more details. You can turn them on anytime later in Settings."
         case .summary:
@@ -87,12 +87,12 @@ enum SetupWizardStep: Int, CaseIterable {
         switch self {
         case .welcome: return icons.appleTalk32
         case .systemNetwork: return icons.finder32
-        case .router: return icons.devices32
+        case .router: return icons.router32
         case .fileSharing: return icons.appleShare32
         case .printing: return icons.laserWriter32
-        case .retroProxy: return icons.monitor32
+        case .retroProxy: return icons.proxy32
         case .p2p: return icons.peers32
-        case .mcp: return icons.tools32
+        case .mcp: return icons.mcp32
         case .extras: return icons.suitcase32
         case .summary: return icons.chooser32
         }
@@ -192,8 +192,8 @@ final class SetupWizardState {
 
         draft = nextDraft
         browseScope = appState.browseScope
-        if case .interface(let bsd) = browseScope {
-            selectedInterface = bsd
+        if case .interfaces(let set) = browseScope, let first = set.sorted().first {
+            selectedInterface = first
         } else {
             selectedInterface = appState.selectedInterfaceName.isEmpty
                 ? (appState.availableInterfaces.first ?? "")
@@ -321,9 +321,11 @@ final class SetupWizardState {
             if selectedInterface.isEmpty, let first = appState.availableInterfaces.first {
                 selectedInterface = first
             }
-        case .interface(let bsd):
-            selectedInterface = bsd
-            appState.selectedInterfaceName = bsd
+        case .interfaces(let set):
+            if let first = set.sorted().first {
+                selectedInterface = first
+                appState.selectedInterfaceName = first
+            }
         }
         appState.enableLToUDP = enableLToUDP
         appState.persistAppleTalkPreferences()

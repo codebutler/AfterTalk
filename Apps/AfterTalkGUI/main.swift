@@ -64,8 +64,8 @@ struct AfterTalkScene: Scene {
                 state.packetMonitor.stop()
             }
         }
-        if state.showAppleTalkRouter {
-            AppleTalkRouterScreen(appState: state).render()
+        if state.showRouterActivity {
+            RouterActivityScreen(appState: state).render()
         }
         if state.showProgramLinking {
             ProgramLinkingScreen(appState: state).render()
@@ -73,8 +73,8 @@ struct AfterTalkScene: Scene {
                 state.ppcService.stop()
             }
         }
-        if state.showPeers {
-            PeersScreen(appState: state).render()
+        if state.showP2PActivity {
+            P2PActivityScreen(appState: state).render()
         }
         #if os(macOS)
         if state.showHelperMonitor {
@@ -689,6 +689,18 @@ MainActor.assumeIsolated {
             NativeMenuItem("Dial-In Activity...") {
                 appState.openARAPActivityWindow()
             }
+            NativeMenuItem("Peers Settings...") {
+                appState.openP2PSettingsWindow()
+            }
+            NativeMenuItem("Peers Activity...") {
+                appState.openP2PActivityWindow()
+            }
+            NativeMenuItem("Router Settings...") {
+                appState.openRouterSettingsWindow()
+            }
+            NativeMenuItem("Router Activity...") {
+                appState.openRouterActivityWindow()
+            }
             NativeMenuSeparator()
             NativeMenuItem("Network Assistant...") {
                 appState.openNetworkAssistantWindow()
@@ -698,9 +710,6 @@ MainActor.assumeIsolated {
             }
             NativeMenuItem("Packet Monitor...") {
                 appState.openPacketMonitorWindow()
-            }
-            NativeMenuItem("AppleTalk Router...") {
-                appState.openAppleTalkRouterWindow()
             }
             NativeMenuItem("Program Linking...") {
                 appState.openProgramLinkingWindow()
@@ -803,12 +812,20 @@ MainActor.assumeIsolated {
                         SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
                     }
                 }
-                if appState.showAppleTalkRouter {
-                    NativeMenuItem("AppleTalk Router", isChecked: {
-                        if case .appleTalkRouter = appState._focusedWindow { return true }
+                if appState.showP2PActivity {
+                    NativeMenuItem("Peers Activity", isChecked: {
+                        if case .p2pActivity = appState._focusedWindow { return true }
                         return false
                     }) {
-                        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+                        SetWindowFocus.now(AfterTalkWindowID.p2pActivity)
+                    }
+                }
+                if appState.showRouterActivity {
+                    NativeMenuItem("Router Activity", isChecked: {
+                        if case .routerActivity = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
                     }
                 }
                 if appState.showRetroProxyLog {

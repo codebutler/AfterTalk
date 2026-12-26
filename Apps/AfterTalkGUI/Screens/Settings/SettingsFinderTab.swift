@@ -31,6 +31,7 @@ extension SettingsScreen {
 
     @UIBuilder func renderFinderBody(width: Float) -> Void {
         let boxInnerWidth = width - 20
+        let actionBtnW: Float = 164
 
         PlatinumGroupBox("AfterTalk File System", width: width) { [self] in
             Image(textureID: SystemIconTextures.shared.extension32, size: ImVec2(32, 32))
@@ -45,18 +46,16 @@ extension SettingsScreen {
 
             if fskit.extensionStatus == .disabled {
                 Spacing()
-                let settingsW: Float = 164
                 Dummy(size: ImVec2(0, 0))
-                SameLine(offsetFromStartX: boxInnerWidth - settingsW)
-                Button("Open System Settings...", size: ImVec2(settingsW, 0)) { [self] in
+                SameLine(offsetFromStartX: boxInnerWidth - actionBtnW)
+                Button("Open System Settings...", size: ImVec2(actionBtnW, 0)) { [self] in
                     fskit.openSystemExtensionSettings()
                 }
             } else if fskit.extensionStatus == .notInstalled && !fskit.isRunningFromApplications {
                 Spacing()
-                let actionW: Float = 152
                 Dummy(size: ImVec2(0, 0))
-                SameLine(offsetFromStartX: boxInnerWidth - actionW)
-                Button("Enable Driver...", size: ImVec2(actionW, 0)) { [self] in
+                SameLine(offsetFromStartX: boxInnerWidth - actionBtnW)
+                Button("Enable Driver...", size: ImVec2(actionBtnW, 0)) { [self] in
                     appState.enableFinderDriverOrMoveToApplications(fromWizard: false)
                 }
             }
@@ -77,26 +76,23 @@ extension SettingsScreen {
 
             if fskit.helperStatus == .notRegistered || (fskit.helperStatus == .notFound && !fskit.isRunningFromApplications) {
                 Spacing()
-                let actionW: Float = 132
                 Dummy(size: ImVec2(0, 0))
-                SameLine(offsetFromStartX: boxInnerWidth - actionW)
-                Button("Install Helper", size: ImVec2(actionW, 0)) { [self] in
+                SameLine(offsetFromStartX: boxInnerWidth - actionBtnW)
+                Button("Install Helper", size: ImVec2(actionBtnW, 0)) { [self] in
                     appState.installHelperOrMoveToApplications(fromWizard: false)
                 }
             } else if fskit.helperStatus == .requiresApproval {
                 Spacing()
-                let actionW: Float = 164
                 Dummy(size: ImVec2(0, 0))
-                SameLine(offsetFromStartX: boxInnerWidth - actionW)
-                Button("Open System Settings...", size: ImVec2(actionW, 0)) { [self] in
+                SameLine(offsetFromStartX: boxInnerWidth - actionBtnW)
+                Button("Open System Settings...", size: ImVec2(actionBtnW, 0)) { [self] in
                     fskit.openSystemExtensionSettings()
                 }
             } else if fskit.helperStatus == .enabled {
                 Spacing()
-                let monitorW: Float = 136
                 Dummy(size: ImVec2(0, 0))
-                SameLine(offsetFromStartX: boxInnerWidth - monitorW)
-                Button("Helper Monitor...", size: ImVec2(monitorW, 0)) { [self] in
+                SameLine(offsetFromStartX: boxInnerWidth - actionBtnW)
+                Button("Helper Monitor...", size: ImVec2(actionBtnW, 0)) { [self] in
                     appState.openHelperMonitorWindow()
                 }
             }

@@ -546,30 +546,35 @@ extension ScreenshotCapture {
         let iface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
         appState.routerService.seedDemo(primaryInterface: iface)
 
-        // 1. Router — Ports tab
+        // 1. Router Activity — Ports tab
         appState.routerService.selectedTabIndex = 0
-        appState.showAppleTalkRouter = true
-        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+        appState.showRouterActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
         await waitFrames(450)
         await snap("router-ports.png", in: outputDir, focusedOnly: true)
 
-        // 2. Router — Routing Table tab
+        // 2. Router Activity — Routing Table tab
         appState.routerService.selectedTabIndex = 1
         await waitFrames(300)
         await snap("router-routes.png", in: outputDir, focusedOnly: true)
 
-        // 3. Router — Zones tab
+        // 3. Router Activity — Zones tab
         appState.routerService.selectedTabIndex = 2
         await waitFrames(300)
         await snap("router-zones.png", in: outputDir, focusedOnly: true)
-        appState.showAppleTalkRouter = false
 
-        // 4. Settings — AppleTalk tab showing live Router status card
-        appState.selectedSettingsTab = 0
+        // 3b. Router Activity — Log tab
+        appState.routerService.selectedTabIndex = 3
+        await waitFrames(300)
+        await snap("router-log.png", in: outputDir, focusedOnly: true)
+        appState.showRouterActivity = false
+
+        // 4. Settings — Router pane showing port configuration
+        appState.selectedSettingsTab = 12
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
-        await snap("settings-appletalk-router.png", in: outputDir, focusedOnly: true)
+        await snap("settings-router.png", in: outputDir, focusedOnly: true)
         appState.showSettings = false
 
         appState.routerService.clearDemo()
@@ -587,11 +592,9 @@ extension ScreenshotCapture {
         let savedEnableTT = appState.enableTashTalk
         let savedPath = appState.tashTalkDevicePath
         let savedDevices = appState.availableSerialDevices
-        let savedShowTT = appState.showAppleTalkTashTalkSection
-        let savedShowAURP = appState.showAppleTalkAURPSection
-        let savedShowAdv = appState.showAppleTalkAdvancedSection
+        let savedNetworkTab = appState.selectedNetworkSettingsTab
 
-        // 1. Settings -> AppleTalk with detected USB serial adapter enabled
+        // 1. Settings -> Network (TashTalk tab) with detected USB serial adapter enabled
         let demoDevices = [
             SerialPortDevice(path: "/dev/cu.usbserial-FT8A1B2C", name: "cu.usbserial-FT8A1B2C", kind: .usbSerial),
             SerialPortDevice(path: "/dev/cu.usbmodem14101", name: "cu.usbmodem14101", kind: .usbModem),
@@ -599,9 +602,7 @@ extension ScreenshotCapture {
         appState.availableSerialDevices = demoDevices
         appState.tashTalkDevicePath = demoDevices[0].path
         appState.enableTashTalk = true
-        appState.showAppleTalkTashTalkSection = true
-        appState.showAppleTalkAURPSection = false
-        appState.showAppleTalkAdvancedSection = false
+        appState.selectedNetworkSettingsTab = 1
         appState.nbpBrowser.seedDemo(
             entries: [
                 DiscoveredServer(object: "Macintosh SE", type: "AFPServer", zone: "LocalTalk", network: 300, node: 42, socket: 254, interface: TashTalkConstants.interfaceString(device: demoDevices[0].path)),
@@ -649,21 +650,19 @@ extension ScreenshotCapture {
             )
         )
         appState.routerService.selectedPortIndex = Int32(appState.routerService.ports.count - 1)
-        appState.routerService.selectedTabIndex = 0
-        appState.showAppleTalkRouter = true
-        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+        appState.selectedSettingsTab = 12
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(450)
         await snap("tashtalk-router-port.png", in: outputDir, focusedOnly: true)
-        appState.showAppleTalkRouter = false
+        appState.showSettings = false
 
         // Restore persisted state
         appState.routerService.clearDemo()
         appState.availableSerialDevices = savedDevices
         appState.tashTalkDevicePath = savedPath
         appState.enableTashTalk = savedEnableTT
-        appState.showAppleTalkTashTalkSection = savedShowTT
-        appState.showAppleTalkAURPSection = savedShowAURP
-        appState.showAppleTalkAdvancedSection = savedShowAdv
+        appState.selectedNetworkSettingsTab = savedNetworkTab
         await waitFrames(150)
         Application.quit()
     }
@@ -742,13 +741,13 @@ extension ScreenshotCapture {
         await waitFrames(300)
         await snap("03-settings-linux-fuse-unavailable.png", in: outputDir, focusedOnly: true)
 
-        // 4. Linux Settings -> AppleTalk tab (no macOS Helper / Network Access controls)
-        let savedAdvancedOpen = appState.showAppleTalkAdvancedSection
-        appState.showAppleTalkAdvancedSection = true
+        // 4. Linux Settings -> Network (Advanced tab, no macOS Helper / Network Access controls)
+        let savedNetworkTab = appState.selectedNetworkSettingsTab
+        appState.selectedNetworkSettingsTab = 2
         appState.selectedSettingsTab = 0
         await waitFrames(300)
         await snap("04-settings-linux-appletalk.png", in: outputDir, focusedOnly: true)
-        appState.showAppleTalkAdvancedSection = savedAdvancedOpen
+        appState.selectedNetworkSettingsTab = savedNetworkTab
         appState.showSettings = false
 
         // 5. Linux Mounted Volumes window

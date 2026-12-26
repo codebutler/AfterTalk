@@ -38,7 +38,7 @@ extension SettingsScreen {
 
         renderPaneHeader(
             id: "arap",
-            icon: SystemIconTextures.shared.chooser32,
+            icon: SystemIconTextures.shared.modem32,
             title: title,
             subtitle: subtitle,
             width: width,
@@ -255,15 +255,13 @@ extension SettingsScreen {
             }
         }
 
-        Spacing()
+        renderPaneError(arap.errorMessage)
 
-        ClassicSoftwareLinks(
+        renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",
             links: [
                 ExternalLinkItem(label: "Apple Remote Access Client 2.1", url: "https://macintoshgarden.org/apps/apple-remote-access"),
             ]
         )
-
-        renderPaneError(arap.errorMessage)
     }
 }

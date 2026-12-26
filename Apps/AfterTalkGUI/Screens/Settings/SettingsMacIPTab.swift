@@ -61,7 +61,7 @@ extension SettingsScreen {
 
         renderPaneHeader(
             id: "macip",
-            icon: SystemIconTextures.shared.devices32,
+            icon: SystemIconTextures.shared.macip32,
             title: title,
             subtitle: subtitle,
             width: width,
@@ -145,16 +145,15 @@ extension SettingsScreen {
             }
         }
 
-        Spacing()
-        ClassicSoftwareLinks(
+        renderPaneError(macip.errorMessage)
+
+        renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",
             links: [
                 ExternalLinkItem(label: "MacTCP", url: "https://macintoshgarden.org/apps/mactcp-206"),
                 ExternalLinkItem(label: "Open Transport", url: "https://macintoshgarden.org/apps/open-transport"),
             ]
         )
-
-        renderPaneError(macip.errorMessage)
     }
 
 }

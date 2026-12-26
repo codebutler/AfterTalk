@@ -204,9 +204,13 @@ final class StatusBarController {
                 Application.activate()
                 appState.openAppleTalkToolsWindow()
             },
-            .action(title: "AppleTalk Router...") {
+            .action(title: "Peers Activity...") {
                 Application.activate()
-                appState.openAppleTalkRouterWindow()
+                appState.openP2PActivityWindow()
+            },
+            .action(title: "Router Activity...") {
+                Application.activate()
+                appState.openRouterActivityWindow()
             },
             .action(title: "Helper Monitor...") {
                 Application.activate()

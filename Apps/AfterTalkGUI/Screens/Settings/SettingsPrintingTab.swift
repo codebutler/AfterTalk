@@ -277,16 +277,15 @@ extension SettingsScreen {
             }
         }
 
-        Spacing()
-        ClassicSoftwareLinks(
-            prefix: "Classic Mac drivers:",
+        renderPaneError(printing.errorMessage)
+
+        renderBottomSoftwareLinks(
+            prefix: "Classic Mac software:",
             links: [
                 ExternalLinkItem(label: "LaserWriter 8", url: "https://macintoshgarden.org/apps/laserwriter-driverssofts"),
                 ExternalLinkItem(label: "ImageWriter", url: "https://macintoshgarden.org/apps/appletalk-imagewriter-701"),
             ]
         )
-
-        renderPaneError(printing.errorMessage)
     }
 
 }

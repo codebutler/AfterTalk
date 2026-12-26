@@ -30,8 +30,9 @@ final class AppState {
     private static let enableLToUDPDefaultsKey = "AfterTalkGUI.EnableLToUDP"
     private static let enableTashTalkDefaultsKey = "AfterTalkGUI.EnableTashTalk"
     private static let tashTalkDeviceDefaultsKey = "AfterTalkGUI.TashTalkDevice"
-    private static let aurpPeersDefaultsKey = "AfterTalkGUI.AURPPeers"
     private static let autoDecodeArchivesDefaultsKey = "AfterTalkGUI.AutoDecodeArchivesOnUpload"
+    private static let openChooserOnLaunchDefaultsKey = "AfterTalkGUI.OpenChooserOnLaunch"
+    private static let openToolbarOnLaunchDefaultsKey = "AfterTalkGUI.OpenToolbarOnLaunch"
     private static let hasCompletedSetupWizardDefaultsKey = "AfterTalkGUI.HasCompletedSetupWizard.v1"
     private static let resumeSetupStepDefaultsKey = "AfterTalkGUI.ResumeSetupWizardStep.v1"
     private static let resumePendingActionDefaultsKey = "AfterTalkGUI.ResumePendingAction.v1"
@@ -50,17 +51,20 @@ final class AppState {
     @State var showWidgetGallery: Bool = false
     @State var showSettings: Bool = false
     @State var selectedSettingsTab: Int32 = 0
-    @State var showAppleTalkTashTalkSection: Bool = false
-    @State var showAppleTalkAURPSection: Bool = false
-    @State var showAppleTalkAdvancedSection: Bool = false
+    @State var selectedNetworkSettingsTab: Int32 = 0 // 0 = Interfaces, 1 = LocalTalk, 2 = Advanced
+    @State var selectedApplicationSettingsTab: Int32 = 0 // 0 = General, 1 = Appearance
+    @State var loginItemState: LoginItemState = .disabled
+    @State var loginItemError: String = ""
+    @State var openChooserOnLaunch: Bool = true
+    @State var openToolbarOnLaunch: Bool = true
     @State var showAppleShareActivity: Bool = false
     @State var showPrinters: Bool = false
     @State var showMountedVolumes: Bool = false
     @State var showAppleTalkTools: Bool = false
-    @State var showAppleTalkRouter: Bool = false
+    @State var showRouterActivity: Bool = false
     @State var showProgramLinking: Bool = false
     @State var showHelperMonitor: Bool = false
-    @State var showPeers: Bool = false
+    @State var showP2PActivity: Bool = false
     @State var showRetroProxyLog: Bool = false
     @State var showNetBootActivity: Bool = false
     @State var showARAPActivity: Bool = false
@@ -127,12 +131,13 @@ final class AppState {
     @State var enableTashTalk: Bool = false
     @State var tashTalkDevicePath: String = ""
     @State var availableSerialDevices: [SerialPortDevice] = []
-    @State var aurpPeers: [String] = []
-    @State var aurpPeerDraft: String = ""
-    @State var selectedAURPPeerIndex: Int32 = -1
+    /// Unified AURP peer specs backed by `routerService`'s AURP tunnel ports (single source of truth).
+    var aurpPeers: [String] {
+        routerService.aurpPeerSpecs
+    }
     @State var globalLocalNode: String = "1"
-    @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
-    @State var useSystemAccentScheme: Bool = false
+    @State var currentSchemeIndex: Int = 10  // Fallback when System variation is off: Lavender (index 10)
+    @State var useSystemAccentScheme: Bool = true
     /// Cached Platinum scheme derived from the host OS accent color (Omarchy on Linux, NSColor.controlAccentColor on macOS).
     var systemAccentScheme: PlatinumScheme = PlatinumScheme.fromSystemAccent(rgb: (0x00, 0x7A, 0xFF))
     @State var omarchyThemeAccent: OmarchyThemeAccent? = nil
@@ -284,15 +289,10 @@ final class AppState {
         }
         if defaults.object(forKey: Self.enableTashTalkDefaultsKey) != nil {
             enableTashTalk = defaults.bool(forKey: Self.enableTashTalkDefaultsKey)
-            if enableTashTalk { showAppleTalkTashTalkSection = true }
         }
         if let storedSerial = defaults.string(forKey: Self.tashTalkDeviceDefaultsKey) {
             tashTalkDevicePath = storedSerial
             addressDraftTashTalkDevice = storedSerial
-        }
-        if let storedPeers = defaults.stringArray(forKey: Self.aurpPeersDefaultsKey) {
-            aurpPeers = storedPeers
-            selectedAURPPeerIndex = storedPeers.isEmpty ? -1 : 0
         }
         if let storedTx = defaults.object(forKey: Self.addressTransportDefaultsKey) as? Int,
            let tx = ServerAddressTransport(rawValue: Int32(storedTx)) {
@@ -301,6 +301,15 @@ final class AppState {
         if defaults.object(forKey: Self.autoDecodeArchivesDefaultsKey) != nil {
             autoDecodeArchivesOnUpload = defaults.bool(forKey: Self.autoDecodeArchivesDefaultsKey)
         }
+        if defaults.object(forKey: Self.openChooserOnLaunchDefaultsKey) != nil {
+            openChooserOnLaunch = defaults.bool(forKey: Self.openChooserOnLaunchDefaultsKey)
+            showChooser = openChooserOnLaunch
+        }
+        if defaults.object(forKey: Self.openToolbarOnLaunchDefaultsKey) != nil {
+            openToolbarOnLaunch = defaults.bool(forKey: Self.openToolbarOnLaunchDefaultsKey)
+            showToolbar = openToolbarOnLaunch
+        }
+        loginItemState = PlatformBridge.loginItemState()
         hasCompletedSetupWizard = defaults.bool(forKey: Self.hasCompletedSetupWizardDefaultsKey)
 
         nbpBrowser.onUpdate = { [weak self] in
@@ -356,7 +365,6 @@ final class AppState {
         defaults.set(enableLToUDP, forKey: Self.enableLToUDPDefaultsKey)
         defaults.set(enableTashTalk, forKey: Self.enableTashTalkDefaultsKey)
         defaults.set(tashTalkDevicePath, forKey: Self.tashTalkDeviceDefaultsKey)
-        defaults.set(aurpPeers, forKey: Self.aurpPeersDefaultsKey)
     }
 
     func persistAddressDraftTransport() {

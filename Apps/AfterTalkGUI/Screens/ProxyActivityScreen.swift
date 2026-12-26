@@ -82,7 +82,7 @@ struct ProxyActivityScreen: Screen {
 
                 ServiceHeaderBar(
                     id: "proxy_act",
-                    icon: SystemIconTextures.shared.tools32,
+                    icon: SystemIconTextures.shared.proxy32,
                     title: headerTitle,
                     subtitle: headerSubtitle,
                     width: avail.x,

@@ -224,16 +224,19 @@ struct ToolbarScreen: Screen {
                 "tb_peers",
                 icon: icons.peers32,
                 size: btnSize,
-                toggled: appState.showPeers || p2pSnap.isRunning,
+                toggled: appState.showP2PActivity || p2pSnap.isRunning,
                 badgeCount: pendingCount,
                 tooltip: peersTooltip
             ) { [self] in
-                MenuItem("Open Peers...") {
-                    appState.openPeersWindow(tab: 0)
+                MenuItem("Peers Activity...") {
+                    appState.openP2PActivityWindow()
+                }
+                MenuItem("Peers Settings...") {
+                    appState.openP2PSettingsWindow(tab: 0)
                 }
                 if pendingCount > 0 {
                     MenuItem("Pending Requests (\(pendingCount))...") {
-                        appState.openPeersWindow(tab: 1)
+                        appState.openP2PSettingsWindow(tab: 1)
                     }
                 }
                 Separator()
@@ -241,7 +244,7 @@ struct ToolbarScreen: Screen {
                     p2p.copyMyPeerCode()
                 }
                 MenuItem("Create Invite Link...") {
-                    appState.openPeersWindow(tab: 0)
+                    appState.openP2PSettingsWindow(tab: 0)
                     p2p.openCreateInviteModal()
                 }
             }
@@ -256,7 +259,7 @@ struct ToolbarScreen: Screen {
                 "tb_utilities",
                 icon: icons.appleTalk32,
                 size: btnSize,
-                toggled: appState.showAppleTalkTools || appState.showAppleTalkRouter || appState.showProgramLinking || appState.showNetworkAssistant || appState.showMCPActivity || helperOpen || router.isRunning,
+                toggled: appState.showAppleTalkTools || appState.showRouterActivity || appState.showProgramLinking || appState.showNetworkAssistant || appState.showMCPActivity || helperOpen || router.isRunning,
                 badgeCount: mcp.pendingApprovals.count,
                 tooltip: router.isRunning ? "Network Utilities (Router Running)" : "Network Utilities"
             ) { [self] in
@@ -269,9 +272,6 @@ struct ToolbarScreen: Screen {
                 MenuItem("Packet Monitor...") {
                     appState.openPacketMonitorWindow()
                 }
-                MenuItem("AppleTalk Router...") {
-                    appState.openAppleTalkRouterWindow()
-                }
                 MenuItem("Program Linking...") {
                     appState.openProgramLinkingWindow()
                 }
@@ -281,17 +281,29 @@ struct ToolbarScreen: Screen {
                     }
                 }
                 Separator()
+                MenuItem("Router Activity...") {
+                    appState.openRouterActivityWindow()
+                }
+                MenuItem("Router Settings...") {
+                    appState.openRouterSettingsWindow()
+                }
+                Separator()
                 MenuItem("MCP Activity...") {
                     appState.openMCPActivityWindow()
                 }
                 MenuItem("MCP Settings...") {
                     appState.openMCPSettingsWindow()
                 }
+                if !mcp.pendingApprovals.isEmpty {
+                    MenuItem("Pending MCP Approvals (\(mcp.pendingApprovals.count))...") {
+                        appState.openMCPSettingsWindow()
+                    }
+                }
                 Separator()
                 MenuItem("Setup Assistant...") {
                     appState.openSetupWizard()
                 }
-                MenuItem("AppleTalk Settings...") {
+                MenuItem("Network Settings...") {
                     appState.openAppleTalkSettingsWindow()
                 }
             }
