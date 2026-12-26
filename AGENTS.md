@@ -120,11 +120,19 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 3. **Upload & embed directly in GitHub**: **MUST** upload and embed the actual images/videos directly in the GitHub PR description using `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit <num> --attach '<path>#<alt text>'`) — do NOT leave text-only notes, unattached filenames, or local `/tmp/...` paths.
 4. **Purely non-UI, non-bug-fix PRs** (e.g., docs-only, CI config, internal refactors): must explicitly note `Screenshots / Media: N/A (no UI changes or visual bug fix)` in the PR description.
 
-### README & Documentation - ALWAYS Keep `README.md` Up to Date
-**IMPORTANT**: Every PR that adds or modifies user-facing features, CLI commands/flags, transports, protocols, GUI screens/dialogs, platforms, or library targets:
-1. **MUST** update `README.md` in the same PR (Overview / Key Capabilities, CLI examples, Supported Features, and Project Structure).
-2. **MUST** verify every CLI command and flag documented in `README.md` matches the actual `ArgumentParser` definitions in `Apps/AfterTalkCLI/`.
-3. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible surface change) do not need `README.md` edits.
+### Documentation & Screenshots — Keep In Sync
+**IMPORTANT**: AfterTalk maintains a clean separation between its human-facing front door (`README.md`) and its dense technical, CLI, packaging, and protocol reference (`Documentation/REFERENCE.md`). Every PR that adds or modifies user-facing features, CLI commands/flags, MCP tools, transports, protocols, services, GUI screens/dialogs, platforms, or library targets:
+1. **Keep `README.md` concise and human-readable (~120–200 lines max, leading with file sharing)**:
+   - **NEVER** dump walls of CLI flags, protocol tables, or low-level specs back into `README.md`.
+   - Only update `README.md` when top-level capabilities, installation steps, featured workflows, or showcase links/screenshots change.
+2. **Keep `Documentation/REFERENCE.md` complete and accurate**:
+   - Put exhaustive CLI, REPL, protocol, packaging, and project structure details in `Documentation/REFERENCE.md`.
+   - **MUST** verify every CLI command and flag documented in `README.md` and `Documentation/REFERENCE.md` matches the actual `ArgumentParser` definitions in `Apps/AfterTalkCLI/`.
+3. **Keep `docs/screenshots/` clean and theme-paired**:
+   - Every `AfterTalkGUI` screenshot in `docs/screenshots/` **MUST** be paired in **both Light and Dark Platinum** (`--light` / `--dark`), captured with an isolated clean `$HOME` (no personal servers, IPs, or usernames), and embedded in `README.md` with a theme-aware `<picture>` element.
+   - Keep real Classic Mac OS captures unchanged from `docs/test-matrix/artifacts/`.
+   - **Modern native Wayland only for Linux screenshots (NEVER X11)**: Every Linux desktop screenshot used in `README.md`, documentation, or PRs **MUST** be captured on a **modern native Wayland** compositor (`SDL_VIDEODRIVER=wayland`, Sway + `grim` via `./scripts/test-wayland-headless.sh`) — **never** X11, XWayland, or XFCE/Xvfb.
+4. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible behavior change) do not need `README.md` or `Documentation/REFERENCE.md` updates.
 
 ### Classic Mac OS 8/9 Platinum Visual Design Rules (HIG)
 **IMPORTANT**: `AfterTalkGUI` must strictly follow period-authentic **Mac OS 8/9 Appearance Manager / Platinum HIG** — never modern web or Electron styling.
