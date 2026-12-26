@@ -499,8 +499,7 @@ struct AFPCommand: AsyncParsableCommand {
             } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
                 currentPwd = envPass
             } else {
-                print("Current password for \(user.sanitizedForDisplay()): ", terminator: "")
-                fflush(stdout)
+                FileHandle.standardOutput.write(Data("Current password for \(user.sanitizedForDisplay()): ".utf8))
                 guard let prompted = TerminalHelpers.readPassword() else {
                     throw ValidationError("Cancelled.")
                 }
@@ -513,13 +512,11 @@ struct AFPCommand: AsyncParsableCommand {
             } else if let envNew = ProcessInfo.processInfo.environment["AFTERTALK_NEW_PASSWORD"] {
                 updatedPwd = envNew
             } else {
-                print("New password: ", terminator: "")
-                fflush(stdout)
+                FileHandle.standardOutput.write(Data("New password: ".utf8))
                 guard let first = TerminalHelpers.readPassword() else {
                     throw ValidationError("Cancelled.")
                 }
-                print("Verify new password: ", terminator: "")
-                fflush(stdout)
+                FileHandle.standardOutput.write(Data("Verify new password: ".utf8))
                 guard let second = TerminalHelpers.readPassword() else {
                     throw ValidationError("Cancelled.")
                 }

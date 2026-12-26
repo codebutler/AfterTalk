@@ -43,8 +43,7 @@ struct Passwd: AsyncParsableCommand {
         if let provided = oldPassword {
             currentPwd = provided
         } else {
-            print("Current password: ", terminator: "")
-            fflush(stdout)
+            FileHandle.standardOutput.write(Data("Current password: ".utf8))
             guard let prompted = TerminalHelpers.readPassword() else {
                 print("Cancelled.")
                 return
@@ -56,14 +55,12 @@ struct Passwd: AsyncParsableCommand {
         if let provided = newPassword {
             updatedPwd = provided
         } else {
-            print("New password: ", terminator: "")
-            fflush(stdout)
+            FileHandle.standardOutput.write(Data("New password: ".utf8))
             guard let first = TerminalHelpers.readPassword() else {
                 print("Cancelled.")
                 return
             }
-            print("Verify new password: ", terminator: "")
-            fflush(stdout)
+            FileHandle.standardOutput.write(Data("Verify new password: ".utf8))
             guard let second = TerminalHelpers.readPassword() else {
                 print("Cancelled.")
                 return
