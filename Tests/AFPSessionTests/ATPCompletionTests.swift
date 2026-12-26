@@ -266,20 +266,21 @@ struct ATPCompletionTests {
         let dispatcher = await startedDispatcher(io)
         defer { Task { await dispatcher.stop() } }
         let atp = ATPClient(dispatcher: dispatcher, sourceSocket: 130)
-        let policy = ATPRetryPolicy(maxRetries: 0, baseTimeout: 0.35, finalAttemptTimeout: 0.35, strategy: .constant)
+        let policy = ATPRetryPolicy(maxRetries: 0, baseTimeout: 1.5, finalAttemptTimeout: 1.5, strategy: .constant)
 
-        // Deliver 3 packets spaced 200 ms apart (total 600 ms > 350 ms baseTimeout).
+        // Deliver 3 packets spaced 650 ms apart (total 1.95 s > 1.5 s baseTimeout, with 850 ms
+        // scheduler headroom per hop under heavy parallel CI load).
         // With maxRetries == 0, this succeeds ONLY if each partial TResp resets the retry timer!
         let feeder = Task {
             while io.sent.filter(\.isRequest).isEmpty {
                 try? await Task.sleep(for: .milliseconds(10))
             }
             let tid = io.sent.first(where: \.isRequest)!.transactionID
-            try? await Task.sleep(for: .milliseconds(200))
+            try? await Task.sleep(for: .milliseconds(650))
             io.deliver(tresp(tid, seq: 0, [0x10]), from: sss)
-            try? await Task.sleep(for: .milliseconds(200))
+            try? await Task.sleep(for: .milliseconds(650))
             io.deliver(tresp(tid, seq: 1, [0x20]), from: sss)
-            try? await Task.sleep(for: .milliseconds(200))
+            try? await Task.sleep(for: .milliseconds(650))
             io.deliver(tresp(tid, seq: 2, eom: true, [0x30]), from: sss)
         }
         defer { feeder.cancel() }
