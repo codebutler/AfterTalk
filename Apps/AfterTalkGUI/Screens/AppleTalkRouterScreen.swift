@@ -270,13 +270,15 @@ struct AppleTalkRouterScreen: Screen {
                                 p.seedMode = .nonSeed
                             case .p2p:
                                 p.seedMode = .nonSeed
+                            case .arap:
+                                p.seedMode = .seed
                             }
                         }
                     }
                 )
                 Text("Type:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
-                if draft.kind == .p2p {
+                if draft.kind == .p2p || draft.kind == .arap {
                     Text(draft.kind.displayName).alignTextToFramePadding()
                 } else {
                     Combo(
@@ -409,6 +411,11 @@ struct AppleTalkRouterScreen: Screen {
                     Text("Peer:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
                     Text("Managed automatically by Trusted Peers.").alignTextToFramePadding()
+
+                case .arap:
+                    Text("Dial-In:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    Text("Managed automatically by ARAP Dial-In Server.").alignTextToFramePadding()
                 }
 
                 // Row 3 & 4: Network Range + Zones (only when seeding/soft-seeding EtherTalk, LToUDP, or TashTalk)

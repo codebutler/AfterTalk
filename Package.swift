@@ -125,6 +125,21 @@ var packageTargets: [Target] = [
         path: "Libraries/TimeServer"
     ),
 
+    // AppleTalk Remote Access Protocol (ARAP 1.0/2.0) dial-in & serial server (MNP4 + AT modem + RouterPort)
+    .target(
+        name: "ARAPServer",
+        dependencies: [
+            "AppleTalkCore",
+            "AppleTalkRouter",
+            "AFPProtocol",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/ARAPServer"
+    ),
+
     // Program Linking / PPC Toolbox (Remote Apple Events over ADSP & eppc://)
     .target(
         name: "PPCToolbox",
@@ -138,7 +153,6 @@ var packageTargets: [Target] = [
         ],
         path: "Libraries/PPCToolbox"
     ),
-
     // Classic Mac NetBoot Server (TFTP + BSDP ProxyDHCP + optional NetBoot 1.0 BOOTP backed by AFPServer)
     .target(
         name: "NetBootServer",
@@ -150,6 +164,7 @@ var packageTargets: [Target] = [
         ],
         path: "Libraries/NetBootServer"
     ),
+
     // Retro HTTP Proxy & TLS Downgrade Bridge (mini stunnel) for Classic Mac internet apps
     .target(
         name: "RetroProxy",
@@ -282,6 +297,7 @@ var packageTargets: [Target] = [
             "PAPProtocol",
             "PPCToolbox",
             "TimeServer",
+            "ARAPServer",
             "NetBootServer",
             "RetroProxy",
             "Utilities",
@@ -381,6 +397,16 @@ var packageTargets: [Target] = [
         path: "Tests/TimeServerTests"
     ),
     .testTarget(
+        name: "ARAPServerTests",
+        dependencies: [
+            "ARAPServer", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Tests/ARAPServerTests"
+    ),
+    .testTarget(
         name: "NetBootServerTests",
         dependencies: [
             "NetBootServer", "AFPServer",
@@ -453,6 +479,7 @@ if enableGUI {
                 "PAPProtocol",
                 "PPCToolbox",
                 "TimeServer",
+                "ARAPServer",
                 "NetBootServer",
                 "RetroProxy",
                 "Utilities",
@@ -563,6 +590,11 @@ let package = Package(
         .library(
             name: "TimeServer",
             targets: ["TimeServer"]
+        ),
+        // AppleTalk Remote Access Protocol (ARAP) dial-in & serial server
+        .library(
+            name: "ARAPServer",
+            targets: ["ARAPServer"]
         ),
         // Classic Mac NetBoot Server (TFTP + BSDP ProxyDHCP + NetBoot 1.0 BOOTP)
         .library(

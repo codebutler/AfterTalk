@@ -53,6 +53,8 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
             return interface.isEmpty ? "Peer" : interface
         case .p2p:
             return interface.isEmpty ? "P2P Peer" : interface
+        case .arap:
+            return interface.isEmpty ? "ARAP Dial-In" : interface
         }
     }
 
@@ -169,6 +171,19 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
                 interface: trimmedIface.isEmpty ? "p2p" : trimmedIface,
                 seedMode: .nonSeed
             )
+
+        case .arap:
+            let range = try RouterPortConfig.parseNetworkRange(rangeStart.isEmpty ? "500" : rangeStart)
+            let zoneList = parsedZones.isEmpty ? ["Dial-In"] : parsedZones
+            return RouterPortConfig(
+                id: "arap-\(index)",
+                kind: .arap,
+                interface: trimmedIface.isEmpty ? "arap" : trimmedIface,
+                seedMode: .seed,
+                networkRange: AppleTalkNetworkRange(start: range.start, end: range.start),
+                zones: zoneList,
+                defaultZone: zoneList.first
+            )
         }
     }
 
@@ -196,6 +211,11 @@ final class AppleTalkRouterService {
     private var pollTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
     var onRouterStateChanged: ((AppleTalkRouter?) -> Void)?
+
+    /// Currently running `AppleTalkRouter` instance (for hot-plugging ARAP dial-in ports).
+    var activeRouter: AppleTalkRouter? {
+        isRunning ? router : nil
+    }
 
     init() {
         loadPersistedPorts()

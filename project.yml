@@ -100,6 +100,7 @@ targets:
           - "-lPAPProtocol"
           - "-lPPCToolbox"
           - "-lTimeServer"
+          - "-lARAPServer"
           - "-lNetBootServer"
           - "-lRetroProxy"
           - "-lShared"
@@ -121,6 +122,7 @@ targets:
       - target: PAPProtocol
       - target: PPCToolbox
       - target: TimeServer
+      - target: ARAPServer
       - target: NetBootServer
       - target: RetroProxy
       - target: Utilities
@@ -626,6 +628,50 @@ targets:
       - package: swift-nio
         product: NIOPosix
 
+  ARAPServer:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/ARAPServer
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: ARAPServer
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+    dependencies:
+      - target: AppleTalkCore
+      - target: AppleTalkRouter
+      - target: AFPProtocol
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+
   NetBootServer:
     type: library.static
     platform: macOS
@@ -666,7 +712,6 @@ targets:
         product: NIOCore
       - package: swift-nio
         product: NIOPosix
-
   RetroProxy:
     type: library.static
     platform: macOS
@@ -827,6 +872,7 @@ schemes:
         PAPProtocol: all
         PPCToolbox: all
         TimeServer: all
+        ARAPServer: all
         NetBootServer: all
         RetroProxy: all
         Utilities: all

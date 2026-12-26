@@ -23,6 +23,8 @@ public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
     case aurp = "aurp"
     /// Encrypted P2P Trusted Peer tunnel (WebRTC / STUN-UDP over Trystero/Nostr).
     case p2p = "p2p"
+    /// AppleTalk Remote Access Protocol (ARAP 1.0/2.0) async serial / TCP dial-in port.
+    case arap = "arap"
 
     public var displayName: String {
         switch self {
@@ -31,6 +33,7 @@ public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
         case .tashTalk: return "TashTalk (LocalTalk)"
         case .aurp: return "AURP"
         case .p2p: return "Peer-to-Peer"
+        case .arap: return "ARAP Dial-In"
         }
     }
 

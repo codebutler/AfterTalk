@@ -85,6 +85,9 @@ struct AfterTalkScene: Scene {
         if state.showNetBootActivity {
             NetBootActivityScreen(appState: state).render()
         }
+        if state.showARAPActivity {
+            ARAPActivityScreen(appState: state).render()
+        }
 
         // Render Chooser window if open
         if state.showChooser {
@@ -639,6 +642,12 @@ MainActor.assumeIsolated {
             NativeMenuItem("NetBoot Activity...") {
                 appState.openNetBootActivityWindow()
             }
+            NativeMenuItem("Dial-In Settings...") {
+                appState.openARAPSettingsWindow()
+            }
+            NativeMenuItem("Dial-In Activity...") {
+                appState.openARAPActivityWindow()
+            }
             NativeMenuSeparator()
             NativeMenuItem("Network Inspector...") {
                 appState.openNetworkInspectorWindow()
@@ -764,6 +773,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
+                    }
+                }
+                if appState.showARAPActivity {
+                    NativeMenuItem("Dial-In Activity", isChecked: {
+                        if case .arapActivity = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.arapActivity)
                     }
                 }
                 if appState.showHelperMonitor {

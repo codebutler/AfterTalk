@@ -387,8 +387,8 @@ public actor AppleTalkRouter {
                 #else
                 ports.append(AURPRouterPort(config: cfg, passiveOnly: cfg.passiveOnly))
                 #endif
-            case .p2p:
-                // P2P ports are attached dynamically via attachPort(_:) by P2PManager.
+            case .p2p, .arap:
+                // P2P and ARAP ports are attached dynamically via attachPort(_:) or injected.
                 break
             }
         }

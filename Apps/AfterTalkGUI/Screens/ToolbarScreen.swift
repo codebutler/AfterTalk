@@ -148,6 +148,12 @@ struct ToolbarScreen: Screen {
                 MenuItem("NetBoot Activity...") {
                     appState.openNetBootActivityWindow()
                 }
+                MenuItem("Dial-In Settings...") {
+                    appState.openARAPSettingsWindow()
+                }
+                MenuItem("Dial-In Activity...") {
+                    appState.openARAPActivityWindow()
+                }
             }
 
             SameLine(spacing: 0)

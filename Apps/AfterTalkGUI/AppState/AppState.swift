@@ -55,6 +55,7 @@ final class AppState {
     @State var showPeers: Bool = false
     @State var showRetroProxyLog: Bool = false
     @State var showNetBootActivity: Bool = false
+    @State var showARAPActivity: Bool = false
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
     @State var showServerAddressModal: Bool = false
@@ -90,6 +91,7 @@ final class AppState {
     let timeServerService = TimeServerService()
     let netBootService = NetBootSharingService()
     let retroProxyService = RetroProxyService()
+    let arapService = ARAPSharingService()
     let helperMonitor = HelperMonitorService()
     let networkInspector = AppleTalkInspectorService()
     let resolverService = AppleTalkResolverService()

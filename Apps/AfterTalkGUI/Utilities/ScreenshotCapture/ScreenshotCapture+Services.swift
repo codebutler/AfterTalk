@@ -817,7 +817,7 @@ extension ScreenshotCapture {
         appState.useSystemAccentScheme = false
         appState.omarchyThemeAccent = nil
         appState.applyCurrentScheme()
-        appState.selectedSettingsTab = 8
+        appState.selectedSettingsTab = 9
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
