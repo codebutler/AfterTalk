@@ -26,13 +26,14 @@ struct SettingsScreen: Screen {
     var printing: PrintSharingService { appState.printSharingService }
     var macip: MacIPGatewayService { appState.macIPGatewayService }
     var timeServer: TimeServerService { appState.timeServerService }
+    var netBoot: NetBootSharingService { appState.netBootService }
     var proxy: RetroProxyService { appState.retroProxyService }
 
-    // Outer 728pt -> usable content width = 728 - 29 = 699pt (fits all 9 top tabs cleanly on one row)
-    private let panelWidth: Float = 728
-    private let contentWidth: Float = 699
-    // Inside PlatinumTabView (panePadX = 12 each side): 699 - 24 = 675pt
-    let tabInnerWidth: Float = 675
+    // Outer 808pt -> usable content width = 808 - 29 = 779pt (fits all 10 top tabs cleanly on one row)
+    private let panelWidth: Float = 808
+    private let contentWidth: Float = 779
+    // Inside PlatinumTabView (panePadX = 12 each side): 779 - 24 = 755pt
+    let tabInnerWidth: Float = 755
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
@@ -55,14 +56,16 @@ struct SettingsScreen: Screen {
                     appState.selectedSettingsTab = newValue
                     if (newValue == 0 || newValue == 2 || newValue == 3 || newValue == 4 || newValue == 5) && appState.availableInterfaces.isEmpty {
                         appState.refreshInterfaces()
-                    } else if newValue == 0 || newValue == 7 {
+                    } else if newValue == 0 || newValue == 8 {
                         appState.refreshSerialDevices()
                     } else if newValue == 1 {
                         appState.fskitService.refreshAll()
                     }
                     if newValue == 3 {
                         appState.printSharingService.refreshCUPSPrinters()
-                    } else if newValue == 8 {
+                    } else if newValue == 7 {
+                        appState.netBootService.rescanImages()
+                    } else if newValue == 9 {
                         appState.refreshOmarchyThemeAccent()
                     }
                 }
@@ -71,7 +74,7 @@ struct SettingsScreen: Screen {
             let labels = appState.mountLabels
             PlatinumTabView(
                 "##aftertalk_settings_tabs",
-                tabs: ["AppleTalk", labels.settingsTabTitle, "AppleShare", "Printing", "MacIP", "Time", "Proxy", "Dial-In", "Appearance"],
+                tabs: ["AppleTalk", labels.settingsTabTitle, "AppleShare", "Printing", "MacIP", "Time", "Proxy", "NetBoot", "Dial-In", "Appearance"],
                 selection: tabBinding,
                 width: contentWidth
             ) { [self] in
@@ -95,6 +98,8 @@ struct SettingsScreen: Screen {
                 case 6:
                     renderProxyTab()
                 case 7:
+                    renderNetBootTab()
+                case 8:
                     renderARAPTab()
                 default:
                     renderAppearanceTab()

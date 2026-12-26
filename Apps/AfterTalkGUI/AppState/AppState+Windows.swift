@@ -147,6 +147,9 @@ extension AppState {
         case .appleShareActivity:
             showAppleShareActivity = false
             _focusedWindow = nil
+        case .printers:
+            showPrinters = false
+            _focusedWindow = nil
         case .mountedVolumes:
             showMountedVolumes = false
             _focusedWindow = nil
@@ -173,6 +176,9 @@ extension AppState {
         case .retroProxyLog:
             showRetroProxyLog = false
             _focusedWindow = nil
+        case .netBootActivity:
+            showNetBootActivity = false
+            _focusedWindow = nil
         case .arapActivity:
             showARAPActivity = false
             _focusedWindow = nil
@@ -192,9 +198,10 @@ extension AppState {
     }
 
     var hasAnyUtilityWindowOpen: Bool {
-        showWidgetGallery || showSettings || showAppleShareActivity
+        showWidgetGallery || showSettings || showAppleShareActivity || showPrinters
             || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter
-            || showProgramLinking || showHelperMonitor || showRetroProxyLog || showARAPActivity
+            || showProgramLinking || showHelperMonitor || showRetroProxyLog
+            || showNetBootActivity || showARAPActivity
     }
 
     /// Show (or bring to front) the floating AfterTalk Toolbar palette.
@@ -268,6 +275,18 @@ extension AppState {
     func openAppleShareActivityWindow() {
         showAppleShareActivity = true
         SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+    }
+
+    func openPrintersWindow() {
+        if availableInterfaces.isEmpty {
+            refreshInterfaces()
+        }
+        showPrinters = true
+        SetWindowFocus.now(AfterTalkWindowID.printers)
+    }
+
+    func openMacIPLeasesWindow() {
+        openAppleTalkToolsWindow(tab: 2)
     }
 
     func openMountedVolumesWindow() {

@@ -276,57 +276,19 @@ extension SettingsScreen {
 
         Spacing()
 
-        PlatinumGroupBox("Recent Print Jobs", width: tabInnerWidth) { [self] in
-            Child("##pap_recent_jobs", size: ImVec2(boxInnerWidth, 96),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+        PlatinumGroupBox("Print Monitor", width: tabInnerWidth) { [self] in
+            let summaryText: String = {
                 if printing.receivedJobs.isEmpty {
-                    TextDisabled("No print jobs received yet.")
-                } else {
-                    ListFontScope { [self] in
-                        SelectableList(count: printing.receivedJobs.count, selection: printing.$selectedJobIndex) { [self] i in
-                            let job = printing.receivedJobs[i]
-                            Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(16, 16))
-                            SameLine(spacing: 6)
-                            let printerLabel = job.printerType.displayName
-                            if job.transport == .lpr {
-                                let source = job.userHost ?? job.fromAddress
-                                let queueName = (job.queue?.isEmpty == false) ? job.queue! : "lp"
-                                Text("\(job.title)  —  \(printerLabel) · \(job.format) · LPR (\(source), \(queueName))")
-                                    .tooltip("Printer: \(printerLabel) · Transport: LPR · Queue: \(queueName) · From: \(source)\n\(job.detail)")
-                            } else {
-                                Text("\(job.title)  —  \(printerLabel) · \(job.format) · PAP (\(job.fromAddress))")
-                                    .tooltip("Printer: \(printerLabel) · Transport: PAP · From: \(job.fromAddress)\n\(job.detail)")
-                            }
-                        }
-                        .onDoubleClick { [self] i in
-                            guard i >= 0, i < printing.receivedJobs.count else { return }
-                            printing.selectedJobIndex = Int32(i)
-                            printing.openSelectedJob()
-                        }
-                    }
+                    return "No print jobs received yet."
                 }
-            }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-
-            Spacing()
-
-            let canOpenJob = (printing.selectedJob?.outputPath != nil)
-            BeginDisabled(!canOpenJob) { [self] in
-                Button("Open File", size: ImVec2(88, 0)) { [self] in
-                    printing.openSelectedJob()
-                }
-            }
-            if destKind != .cupsPrinter {
-                SameLine(spacing: 8)
-                Button("Open Folder", size: ImVec2(96, 0)) { [self] in
-                    printing.openOutputFolder()
-                }
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(printing.receivedJobs.isEmpty) { [self] in
-                Button("Clear", size: ImVec2(68, 0)) { [self] in
-                    printing.clearJobHistory()
-                }
+                return "\(PlatinumForm.plural(printing.receivedJobs.count, "recent print job"))."
+            }()
+            let buttonLabel = "Show Printers..."
+            let buttonW = max(136, ceil(UI.calcTextSize(buttonLabel).x + 24))
+            Text(summaryText).alignTextToFramePadding()
+            SameLine(offsetFromStartX: boxInnerWidth - buttonW)
+            Button(buttonLabel, size: ImVec2(buttonW, 0)) { [self] in
+                appState.openPrintersWindow()
             }
         }
 

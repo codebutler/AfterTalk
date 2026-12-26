@@ -499,6 +499,23 @@ extension ScreenshotCapture {
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
             await snap("14-printing-settings.png", in: outputDir, focusedOnly: true)
+            appState.showSettings = false
+
+            // 14a. Dedicated Printers monitor window
+            appState.printSharingService.isRunning = true
+            appState.printSharingService.boundInterface = LToUDPConstants.interfaceString()
+            appState.printSharingService.boundAddress = "65280.1"
+            appState.printSharingService.boundLPRAddress = "192.168.1.42:515"
+            appState.showPrinters = true
+            SetWindowFocus.now(AfterTalkWindowID.printers)
+            await waitFrames(300)
+            await snap("14a-printers.png", in: outputDir, focusedOnly: true)
+            appState.showPrinters = false
+            appState.printSharingService.isRunning = false
+            appState.printSharingService.boundInterface = ""
+            appState.printSharingService.boundAddress = ""
+            appState.printSharingService.boundLPRAddress = ""
+
             appState.printSharingService.selectedInterface = savedPrintIface
             appState.printSharingService.enableLPR = savedEnableLPR
             appState.printSharingService.lprPort = savedLPRPort
@@ -557,9 +574,9 @@ extension ScreenshotCapture {
             appState.retroProxyService.clearDemo()
             appState.showSettings = true
 
-            // 14f. Settings — ARAP Dial-In Server tab + dedicated ARAP Activity monitor window
+            // 14f. Settings — Dial-In (ARAP) tab + dedicated Dial-In Activity monitor window
             appState.arapService.seedDemo(active: true)
-            appState.selectedSettingsTab = 7
+            appState.selectedSettingsTab = 8
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
@@ -579,8 +596,25 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
+            // 15a. Settings — NetBoot tab + dedicated NetBoot Activity monitor window
+            appState.netBootService.seedDemo(withNetBoot1: false)
+            appState.selectedSettingsTab = 7
+            await waitFrames(300)
+            await snap("15a-settings-netboot.png", in: outputDir, focusedOnly: true)
+            appState.showSettings = false
+
+            appState.netBootService.seedDemo(withNetBoot1: true)
+            appState.netBootService.activityFilterIndex = 0
+            appState.showNetBootActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
+            await waitFrames(300)
+            await snap("15aa-netboot-activity.png", in: outputDir, focusedOnly: true)
+            appState.showNetBootActivity = false
+            appState.netBootService.clearDemo()
+            appState.showSettings = true
+
             // 15b. Settings — Appearance tab (with color swatches!)
-            appState.selectedSettingsTab = 8
+            appState.selectedSettingsTab = 9
             await waitFrames(300)
             await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
             appState.showSettings = false

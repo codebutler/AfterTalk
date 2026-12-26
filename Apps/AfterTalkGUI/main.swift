@@ -48,6 +48,9 @@ struct AfterTalkScene: Scene {
         if state.showAppleShareActivity {
             AppleShareActivityScreen(appState: state).render()
         }
+        if state.showPrinters {
+            PrintersScreen(appState: state).render()
+        }
         if state.showAppleTalkTools {
             AppleTalkToolsScreen(appState: state).render()
             if !state.showAppleTalkTools {
@@ -78,6 +81,9 @@ struct AfterTalkScene: Scene {
         #endif
         if state.showRetroProxyLog {
             RetroProxyLogScreen(appState: state).render()
+        }
+        if state.showNetBootActivity {
+            NetBootActivityScreen(appState: state).render()
         }
         if state.showARAPActivity {
             ARAPActivityScreen(appState: state).render()
@@ -612,6 +618,9 @@ MainActor.assumeIsolated {
             NativeMenuItem("AppleShare Activity...") {
                 appState.openAppleShareActivityWindow()
             }
+            NativeMenuItem("Printers...") {
+                appState.openPrintersWindow()
+            }
             NativeMenuItem("Printing Settings...") {
                 appState.openPrintingSettingsWindow()
             }
@@ -626,6 +635,12 @@ MainActor.assumeIsolated {
             }
             NativeMenuItem("Retro Proxy Log...") {
                 appState.openRetroProxyLogWindow()
+            }
+            NativeMenuItem("NetBoot Settings...") {
+                appState.openNetBootSettingsWindow()
+            }
+            NativeMenuItem("NetBoot Activity...") {
+                appState.openNetBootActivityWindow()
             }
             NativeMenuItem("Dial-In Settings...") {
                 appState.openARAPSettingsWindow()
@@ -712,6 +727,14 @@ MainActor.assumeIsolated {
                         SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
                     }
                 }
+                if appState.showPrinters {
+                    NativeMenuItem("Printers", isChecked: {
+                        if case .printers = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.printers)
+                    }
+                }
                 if appState.showMountedVolumes {
                     NativeMenuItem("Mounted Volumes", isChecked: {
                         if case .mountedVolumes = appState._focusedWindow { return true }
@@ -742,6 +765,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+                    }
+                }
+                if appState.showNetBootActivity {
+                    NativeMenuItem("NetBoot Activity", isChecked: {
+                        if case .netBootActivity = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
                     }
                 }
                 if appState.showARAPActivity {

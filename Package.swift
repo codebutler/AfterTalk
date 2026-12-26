@@ -153,6 +153,18 @@ var packageTargets: [Target] = [
         ],
         path: "Libraries/PPCToolbox"
     ),
+    // Classic Mac NetBoot Server (TFTP + BSDP ProxyDHCP + optional NetBoot 1.0 BOOTP backed by AFPServer)
+    .target(
+        name: "NetBootServer",
+        dependencies: [
+            "AFPServer",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/NetBootServer"
+    ),
+
     // Retro HTTP Proxy & TLS Downgrade Bridge (mini stunnel) for Classic Mac internet apps
     .target(
         name: "RetroProxy",
@@ -286,6 +298,7 @@ var packageTargets: [Target] = [
             "PPCToolbox",
             "TimeServer",
             "ARAPServer",
+            "NetBootServer",
             "RetroProxy",
             "Utilities",
             "Shared",
@@ -394,6 +407,15 @@ var packageTargets: [Target] = [
         path: "Tests/ARAPServerTests"
     ),
     .testTarget(
+        name: "NetBootServerTests",
+        dependencies: [
+            "NetBootServer", "AFPServer",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Tests/NetBootServerTests"
+    ),
+    .testTarget(
         name: "AppleTalkRouterTests",
         dependencies: [
             "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
@@ -458,6 +480,7 @@ if enableGUI {
                 "PPCToolbox",
                 "TimeServer",
                 "ARAPServer",
+                "NetBootServer",
                 "RetroProxy",
                 "Utilities",
                 "Shared",
@@ -572,6 +595,11 @@ let package = Package(
         .library(
             name: "ARAPServer",
             targets: ["ARAPServer"]
+        ),
+        // Classic Mac NetBoot Server (TFTP + BSDP ProxyDHCP + NetBoot 1.0 BOOTP)
+        .library(
+            name: "NetBootServer",
+            targets: ["NetBootServer"]
         ),
         // Retro HTTP Proxy & TLS Downgrade Bridge
         .library(

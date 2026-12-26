@@ -100,6 +100,9 @@ grep -i "error\|fail\|timeout" /tmp/test.log
    - Follow Finder, Chooser, Get Info, Control Panels, and AppleShare IP 6.x patterns: multi-column Geneva lists with beveled headers, classic group boxes, tab wells, right-aligned Charcoal field labels, and standard dialog button bars.
 5. **Enforce during screenshot inspection**:
    - When visually inspecting PR screenshots, explicitly check for and reject any non-Platinum or modern-web styling before opening or merging.
+6. **Settings vs. Monitor/Activity Window Separation**:
+   - **Settings tabs are for configuration only** (plus a compact 1-line status summary and a `Show <Monitor/Activity>…` button).
+   - **Live runtime lists, queues, leases, and logs always belong in their own dedicated Classic Mac OS 9 Monitor/Activity window** (accessible from the Toolbar and via the `Show …` button in Settings — e.g. `Mounted Volumes`, `AppleShare Activity`, `Printers`, `AppleTalk Tools`, `Retro Proxy Log`, `NetBoot Activity`, `ARAP Activity`).
 
 ### Linux GUI & Headless Wayland Testing (Sway)
 To build `AfterTalkGUI` on Linux and verify native Wayland multi-window (`SDL_VIDEODRIVER=wayland`, `xdg_shell`, zero-config Sway auto-floating for fixed-size windows, overflowing `xdg_popup` menus, and a live `grim` compositor screenshot):

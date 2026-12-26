@@ -10,11 +10,12 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, Dial-In, Appearance with **System / Light / Dark Platinum** modes and **System** + 21 Classic Platinum Variations) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), dedicated **Printers**, **NetBoot Activity**, & **Dial-In Activity** monitors, Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Appearance with **System / Light / Dark Platinum** modes and **System** + 21 Classic Platinum Variations) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
 - **Serverless P2P Trusted Peers (`Libraries/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
 - **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), **TashTalk** USB LocalTalk, **ARAP Dial-In**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
 - **ARAP Dial-In / Serial Server (`Libraries/ARAPServer`, `aft talk arap`)** - AppleTalk Remote Access Protocol (ARAP 1.0/2.0) server with MNP4 async framing (ITU-T V.42 Annex A `SYN DLE STX` / `DLE ETX` + CRC-16-IBM), mutual DES challenge-response & guest authentication, regex-free Hayes AT modem emulator/answerer, direct USB-to-serial (`/dev/cu.*`, `/dev/ttyUSB*`), and TCP dial-in (WiModem232 / emulator serial-over-TCP) routed directly into `AppleTalkRouter`
 - **MacIP Gateway (`Libraries/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk
+- **Classic Mac NetBoot Server (`Libraries/NetBootServer`, `aft netboot`)** - Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook G3/G4) diskless over Ethernet (hold `N` at startup) with a read-only RFC 1350 + RFC 2347/2348/2349 TFTP server (`Mac OS ROM`), safe ProxyDHCP Apple BSDP responder (`AAPLBSDPC`, `yiaddr = 0.0.0.0` so your LAN DHCP server is never disrupted), optional strictly-filtered NetBoot 1.0 BOOTP (`macnc`, off by default), and integrated `AFPServer` over TCP/DSI serving shared read-only system `.img` and per-client writable shadow `.img` files
 - **Live AppleTalk Packet Inspector (`aft talk sniff`, `AppleTalk Tools → Packet Monitor`)** - Real-time protocol dissector (AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, ADSP) with filtering and side-by-side hex/ASCII dump across EtherTalk, LToUDP, TashTalk, and AURP
 - **Modern & Vintage Transports** - TCP/IP (DSI, port 548), native EtherTalk (BPF / `AF_PACKET`), zero-privilege LocalTalk over UDP (**LToUDP**, `239.192.76.84:1954`), native **TashTalk USB LocalTalk** (1 Mbps UART + RTS/CTS hardware flow control directly over USB serial with no `tashtalkd` required), and **AURP** (RFC 1504 over UDP port 387 for Apple Internet Router, `jrouter`, and GlobalTalk)
 - **AppleTalk Zones & Routing** - Full Phase 2 RTMP, ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` routed zone browsing across multi-zone AppleTalk internets
@@ -237,7 +238,7 @@ aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 aft macip start --interface ltoudp --name "AfterTalk MacIP"
 ```
 
-In `AfterTalkGUI`, configure the MacIP Gateway and monitor active client IP leases in **Settings → MacIP**.
+In `AfterTalkGUI`, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Show MacIP Leases…** button).
 
 ### AppleTalk Printing (`aft print`)
 
@@ -267,7 +268,7 @@ aft print serve --ltoudp --name "Virtual LaserWriter" --cups-printer My_Printer
 
 > **Color StyleWriter / GrayShare scope:** Virtual `Color StyleWriter` / `StyleWriter` / `GrayShare` registers NBP, answers PAP `SendStatus`, renders plain-text and PCL3 streams (e.g. Color StyleWriter Pro) to PDF/PNG, and losslessly captures proprietary Apple PrinterShare/GrayShare QuickDraw spool streams as `.swraw` files.
 
-In `AfterTalkGUI`, discovered AppleTalk printers appear in **Chooser → LaserWriter** with live status and file printing, and simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option can be configured in **Settings → Printing**.
+In `AfterTalkGUI`, discovered AppleTalk printers appear in **Chooser → LaserWriter** with live status and file printing, simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option are configured in **Settings → Printing**, and live virtual printer status & recent print jobs are monitored in the dedicated **Printers** window (accessible from the floating toolbar or **Settings → Printing → Show Printers…**).
 
 ### Program Linking / Remote Apple Events (`aft ppc`)
 
@@ -363,6 +364,29 @@ aft afp serve --transport tashtalk --serial-device /dev/cu.usbserial-FT1234 \
   --name "AfterTalk" --volume /path/to/share:Share
 ```
 
+### Classic Mac NetBoot Server (`aft netboot`)
+
+Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook G3/G4) diskless over Ethernet (hold `N` at startup) using ProxyDHCP Apple BSDP (`AAPLBSDPC`), read-only TFTP (`Mac OS ROM`), and AfterTalk's integrated `AFPServer` over TCP/DSI:
+
+```bash
+# List discovered .nbi bundles or Mac OS ROM + .img boot sets
+aft netboot list --images-dir ~/NetBoot
+
+# Start ProxyDHCP BSDP (UDP 67, yiaddr=0.0.0.0) + TFTP (UDP 69) + AFP-over-TCP (548)
+# (Use sudo on macOS/Linux to bind privileged ports 67 and 69)
+sudo aft netboot serve --images-dir ~/NetBoot
+
+# Optional: enable strictly-filtered Classic NetBoot 1.0 BOOTP (macnc) for 1999 B&W G3 / early iMac G3
+# (disabled by default; strictly ignores non-Apple DHCP/BOOTP traffic)
+sudo aft netboot serve --images-dir ~/NetBoot \
+  --enable-netboot1 \
+  --reservation 00:05:02:8a:14:c2=192.168.1.241 \
+  --netboot1-range 192.168.1.240-192.168.1.249 \
+  --netboot1-mask 255.255.255.0
+```
+
+In `AfterTalkGUI`, open **Settings → NetBoot** (or **Network → NetBoot Settings...**) to select your NetBoot images folder, inspect discovered `.nbi` / `Mac OS ROM` sets, and configure optional NetBoot 1.0 BOOTP reservations, and open **NetBoot Activity** (**Network → NetBoot Activity...** or **Show NetBoot Activity...**) to monitor live BSDP, NetBoot 1.0, TFTP, and AFP boot events.
+
 ### Mounting AFP Volumes on Linux (FUSE 3)
 
 Mount an AFP volume directly into the Linux VFS (requires `fuse3` / `fusermount3` and `/dev/fuse`, no root required for TCP/IP, LToUDP, or AURP). `AFPFuse` automatically detects transport/session loss, runs a single-flight reconnect with bounded exponential backoff, reopens the AFP volume, clears stale open forks, and transparently reopens forks on subsequent reads:
@@ -423,6 +447,7 @@ When connected to an AFP server, the following commands are available:
 - **Serverless P2P (Trystero/Nostr)** - Mutual-consent encrypted peer-to-peer AppleTalk tunneling over UDP hole-punching / optional TURN relay, with automatic network-number collision remapping (`40000–64999`)
 - **AppleTalk Routing & Zones** - Built-in Phase 2 RTMP/ZIP router (Seed, Soft-Seed, Non-Seed), ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`
 - **MacIP (`IPGATEWAY`)** - IP-over-AppleTalk (DDP type 22) gateway with userspace TCP/UDP/ICMP NAT for MacTCP & Open Transport
+- **Classic Mac NetBoot (`NetBootServer`)** - Read-only RFC 1350 + RFC 2347/2348/2349 TFTP (`blksize`/`tsize`/`timeout`), safe ProxyDHCP BSDP (`AAPLBSDPC`, `yiaddr = 0.0.0.0`), optional strictly-filtered NetBoot 1.0 BOOTP (`macnc`), `.nbi` discovery (`NBImageInfo.plist`), and per-client writable shadow `.img` provisioning backed by `AFPServer` over TCP/DSI
 - **PAP (Printer Access Protocol) & Vintage Printers** - Full PAP client & simultaneous multi-printer virtual server (`LaserWriter` PostScript DSC 2.0, `ImageWriter` 8-pin 72/144 dpi + 4-color CMYK ribbon + green-bar paper, `LQ` 24-pin 216 dpi, `DeskWriter` HP PCL3 modes 0–3 + CMY/KCMY/RGB, `Color StyleWriter` / `GrayShare` capture, pure-Swift PNG & multi-page PDF output, and RFC 1179 LPR)
 - **Program Linking (PPC Toolbox & `eppc://`)** - Remote Apple Events over ADSP (`PPCToolBox`, `IPCListPorts`, `PPCStart`/`PPCWrite`/`PPCRead`/`PPCEnd`) and Mac OS 9 `eppc://` TCP port 3031, `AEDesc`/`'aevt'` binary codec, and `GetAETE` (`'aete'`) scripting dictionary decoder
 - **Packet Dissector** - Live inspection of AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, and ADSP packets in CLI and GUI
@@ -459,7 +484,7 @@ mount -F -t aft "aft://<username>@192.168.1.100:548/" /tmp/afpmount
 AfterTalk/
 ├── Apps/
 │   ├── AfterTalk/           # SwiftUI FSKit host app
-│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print, ppc, macip, router, p2p)
+│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy)
 │   ├── AfterTalkFS/         # FSKit extension
 │   ├── AfterTalkGUI/        # Classic Mac OS 9 Platinum Finder/Chooser GUI
 │   └── AfterTalkHelper/     # XPC helper daemon
@@ -475,6 +500,7 @@ AfterTalk/
 │   ├── ARAPServer/          # ARAP 1.0/2.0 dial-in server (MNP4 async framing, DES auth, AT modem, RouterPort)
 │   ├── ClassicMacArchives/  # MacBinary I/II/III, BinHex 4.0, StuffIt Classic/5, & HFS/DC42/APM disk images
 │   ├── MacIPGateway/        # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
+│   ├── NetBootServer/       # Classic Mac NetBoot (TFTP + BSDP ProxyDHCP + NetBoot 1.0 BOOTP + AFP shadows)
 │   ├── PAPProtocol/         # AppleTalk PAP (LaserWriter, ImageWriter II/LQ, DeskWriter PCL3, StyleWriter) & LPR
 │   ├── PPCToolbox/          # Program Linking / PPC Toolbox client (ADSP & eppc://), AEDesc & 'aete' codecs
 │   ├── Shared/              # Common networking types

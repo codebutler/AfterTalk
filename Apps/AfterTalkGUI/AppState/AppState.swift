@@ -46,6 +46,7 @@ final class AppState {
     @State var showAppleTalkAURPSection: Bool = false
     @State var showAppleTalkAdvancedSection: Bool = false
     @State var showAppleShareActivity: Bool = false
+    @State var showPrinters: Bool = false
     @State var showMountedVolumes: Bool = false
     @State var showAppleTalkTools: Bool = false
     @State var showAppleTalkRouter: Bool = false
@@ -53,6 +54,7 @@ final class AppState {
     @State var showHelperMonitor: Bool = false
     @State var showPeers: Bool = false
     @State var showRetroProxyLog: Bool = false
+    @State var showNetBootActivity: Bool = false
     @State var showARAPActivity: Bool = false
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
@@ -87,6 +89,7 @@ final class AppState {
     let printSharingService = PrintSharingService()
     let macIPGatewayService = MacIPGatewayService()
     let timeServerService = TimeServerService()
+    let netBootService = NetBootSharingService()
     let retroProxyService = RetroProxyService()
     let arapService = ARAPSharingService()
     let helperMonitor = HelperMonitorService()
@@ -398,7 +401,7 @@ final class AppState {
     }
 
     var hasActiveBackgroundServices: Bool {
-        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning || timeServerService.isRunning || routerService.isRunning || retroProxyService.isAnyRunning
+        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning || timeServerService.isRunning || netBootService.isRunning || routerService.isRunning || retroProxyService.isAnyRunning
     }
 
 

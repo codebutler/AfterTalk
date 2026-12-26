@@ -70,6 +70,15 @@ enum PlatformBridge {
         #endif
     }
 
+    /// Reveal a file in macOS Finder (or open its containing folder in the Linux file manager).
+    static func revealInFileManager(_ url: URL) {
+        #if os(macOS)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        #else
+        openURL(url.deletingLastPathComponent())
+        #endif
+    }
+
     /// Present an OS open panel to choose files or directories.
     static func chooseOpenURLs(
         title: String,

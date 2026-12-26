@@ -21,9 +21,9 @@ extension ScreenshotCapture {
             SerialPortDevice(path: "/dev/cu.usbmodem14201", name: "cu.usbmodem14201", kind: .usbModem),
         ]
 
-        // 1. Settings -> ARAP (Config-only, Running state with compact status + Show ARAP Activity...)
+        // 1. Settings -> Dial-In (Config-only, Running state with compact status + Show Dial-In Activity...)
         appState.arapService.seedDemo(active: true)
-        appState.selectedSettingsTab = 7
+        appState.selectedSettingsTab = 8
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(400)
@@ -37,9 +37,9 @@ extension ScreenshotCapture {
         await snap("arap-activity.png", in: outputDir, focusedOnly: true)
         appState.showARAPActivity = false
 
-        // 3. Settings -> ARAP (Idle / Off configuration state)
+        // 3. Settings -> Dial-In (Idle / Off configuration state)
         appState.arapService.seedDemo(active: false)
-        appState.selectedSettingsTab = 7
+        appState.selectedSettingsTab = 8
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
