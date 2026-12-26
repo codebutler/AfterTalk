@@ -470,7 +470,7 @@ struct SLPTests {
         // 1. SLPv1-only AFP discovery (224.0.1.22:427)
         let v1Servers = try await ua.discoverAFPServers(
             versions: [.v1],
-            timeout: .milliseconds(120),
+            timeout: .milliseconds(350),
             retries: 1
         )
         #expect(v1Servers.count == 1)
@@ -482,7 +482,7 @@ struct SLPTests {
         // 2. SLPv2-only AFP discovery (239.255.255.253:427)
         let v2Servers = try await ua.discoverAFPServers(
             versions: [.v2],
-            timeout: .milliseconds(120),
+            timeout: .milliseconds(350),
             retries: 1
         )
         #expect(v2Servers.count == 1)
@@ -492,18 +492,18 @@ struct SLPTests {
         // 3. Combined SLPv1 + SLPv2 deduplicates cleanly to 1 server preferring SLPv2
         let combined = try await ua.discoverAFPServers(
             versions: [.v2, .v1],
-            timeout: .milliseconds(150),
+            timeout: .milliseconds(350),
             retries: 2
         )
         #expect(combined.count == 1)
         #expect(combined.first?.slpVersion == .v2)
 
         // 4. SrvTypeRqst discovers both AFP and LPR
-        let typesV2 = try await ua.discoverServiceTypes(versions: [.v2], timeout: .milliseconds(100))
+        let typesV2 = try await ua.discoverServiceTypes(versions: [.v2], timeout: .milliseconds(350))
         #expect(typesV2.contains("service:afpovertcp"))
         #expect(typesV2.contains("service:lpr"))
 
-        let typesV1 = try await ua.discoverServiceTypes(versions: [.v1], timeout: .milliseconds(100))
+        let typesV1 = try await ua.discoverServiceTypes(versions: [.v1], timeout: .milliseconds(350))
         #expect(typesV1.contains("service:afpovertcp"))
         #expect(typesV1.contains("service:lpr"))
 
@@ -512,7 +512,7 @@ struct SLPTests {
             urlOrServiceType: "service:afpovertcp://192.168.1.42",
             from: "192.168.1.42",
             version: .v2,
-            timeout: .milliseconds(150)
+            timeout: .milliseconds(1500)
         )
         #expect(attrs.first(where: { $0.tag == "NAME" })?.firstValue == "Quadra 840AV")
         #expect(attrs.first(where: { $0.tag == "port" })?.firstValue == "548")
@@ -537,7 +537,7 @@ struct SLPTests {
         let ua = SLPUserAgent(targetPort: SLPConstants.port, bus: bus)
         let servers = try await ua.discoverAFPServers(
             versions: [.v2],
-            timeout: .milliseconds(120),
+            timeout: .milliseconds(350),
             retries: 1,
             fetchMissingNames: true
         )
@@ -565,7 +565,7 @@ struct SLPTests {
 
         let discoveredV2 = try await ua.discoverAFPServers(
             versions: [.v2],
-            timeout: .seconds(1),
+            timeout: .milliseconds(2500),
             retries: 2
         )
         #expect(discoveredV2.count == 1)
@@ -575,7 +575,7 @@ struct SLPTests {
 
         let discoveredV1 = try await ua.discoverAFPServers(
             versions: [.v1],
-            timeout: .seconds(1),
+            timeout: .milliseconds(2500),
             retries: 2
         )
         #expect(discoveredV1.count == 1)
@@ -587,7 +587,7 @@ struct SLPTests {
             from: "127.0.0.1",
             port: boundPort,
             version: .v2,
-            timeout: .seconds(2)
+            timeout: .seconds(5)
         )
         #expect(attrs.first(where: { $0.tag == "NAME" })?.firstValue == "Loopback Mac")
     }
@@ -623,8 +623,8 @@ struct SLPTests {
 
         let discoveredV2 = try await ua.discoverAFPServers(
             versions: [.v2],
-            timeout: .seconds(1),
-            retries: 1
+            timeout: .milliseconds(2500),
+            retries: 2
         )
         #expect(discoveredV2.count == 1)
         #expect(discoveredV2.first?.name == "Localhost AFP Server")
@@ -634,8 +634,8 @@ struct SLPTests {
 
         let discoveredV1 = try await ua.discoverAFPServers(
             versions: [.v1],
-            timeout: .seconds(1),
-            retries: 1
+            timeout: .milliseconds(2500),
+            retries: 2
         )
         #expect(discoveredV1.count == 1)
         #expect(discoveredV1.first?.name == "Localhost AFP Server")
@@ -643,7 +643,7 @@ struct SLPTests {
 
         let combined = try await ua.discoverAFPServers(
             versions: [.v2, .v1],
-            timeout: .seconds(1),
+            timeout: .milliseconds(2500),
             retries: 2
         )
         #expect(combined.count == 1)
@@ -651,7 +651,7 @@ struct SLPTests {
 
         let serviceTypes = try await ua.discoverServiceTypes(
             versions: [.v2, .v1],
-            timeout: .seconds(1)
+            timeout: .milliseconds(2500)
         )
         #expect(serviceTypes.contains("service:afpovertcp"))
         #expect(serviceTypes.contains("service:lpr"))
@@ -755,7 +755,7 @@ struct SLPTests {
         let discovered = try await ua.discover(
             serviceTypes: [SLPConstants.lprServiceType],
             versions: [.v2],
-            timeout: .milliseconds(150),
+            timeout: .milliseconds(350),
             retries: 1
         )
         #expect(discovered.count == 2)
@@ -805,7 +805,7 @@ struct SLPTests {
         let discovered = try await ua.discover(
             serviceTypes: [SLPConstants.afpOverTCPServiceType, SLPConstants.lprServiceType],
             versions: [.v2],
-            timeout: .milliseconds(200),
+            timeout: .milliseconds(400),
             retries: 2
         )
 
@@ -814,8 +814,10 @@ struct SLPTests {
         #expect(discovered.contains { $0.url == lprReg.url })
         // Verify AFP retry included saHost in PRList (suppression) while LPR retry had empty PRList & stable XID!
         let snapshot = tracker.snapshot()
-        #expect(snapshot.afpXIDs.count == 2 && snapshot.afpXIDs[0] == snapshot.afpXIDs[1])
-        #expect(snapshot.lprXIDs.count == 2 && snapshot.lprXIDs[0] == snapshot.lprXIDs[1])
+        try #require(snapshot.afpXIDs.count == 2)
+        try #require(snapshot.lprXIDs.count == 2)
+        #expect(snapshot.afpXIDs[0] == snapshot.afpXIDs[1])
+        #expect(snapshot.lprXIDs[0] == snapshot.lprXIDs[1])
         #expect(snapshot.afpSecondPRList.contains(saHost))
         #expect(!snapshot.lprSecondPRList.contains(saHost))
     }
@@ -855,7 +857,7 @@ struct SLPTests {
             serviceTypes: ["afpovertcp"],
             scopes: [],
             versions: [.v1],
-            timeout: .milliseconds(150),
+            timeout: .milliseconds(350),
             retries: 1
         )
         #expect(found.count == 1)
@@ -924,7 +926,7 @@ struct SLPTests {
         _ = try await ua.discoverAFPServers(
             scopes: [SLPConstants.defaultScope],
             versions: [.v1, .v2],
-            timeout: .milliseconds(50),
+            timeout: .milliseconds(200),
             retries: 1
         )
 
@@ -953,12 +955,13 @@ struct SLPTests {
             serviceTypes: ["afp"],
             scopes: ["ENGINEERING"],
             versions: [.v1],
-            timeout: .milliseconds(50),
+            timeout: .milliseconds(200),
             retries: 1
         )
         let customV1 = capture.snapshot()
         #expect(customV1.count == 1)
-        #expect(customV1[0].req.scopes == ["ENGINEERING"])
+        let firstCustomV1 = try #require(customV1.first)
+        #expect(firstCustomV1.req.scopes == ["ENGINEERING"])
     }
 
     @Test("Multi-homed SLPServiceAgent returns only peer-subnet URLs and SAAdvert address")

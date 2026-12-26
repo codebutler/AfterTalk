@@ -40,6 +40,7 @@ final class SystemIconTextures {
     private(set) var proxy32: ImTextureID = ImTextureID_Invalid
     private(set) var router32: ImTextureID = ImTextureID_Invalid
     private(set) var modem32: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteControl32: ImTextureID = ImTextureID_Invalid
 
     // 32x32 50% checkerboard disabled icons (Classic Mac OS kTransformDisabled)
     private(set) var appleShare32Disabled: ImTextureID = ImTextureID_Invalid
@@ -79,6 +80,7 @@ final class SystemIconTextures {
     private(set) var proxy16: ImTextureID = ImTextureID_Invalid
     private(set) var router16: ImTextureID = ImTextureID_Invalid
     private(set) var modem16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteControl16: ImTextureID = ImTextureID_Invalid
 
     private var loaded = false
 
@@ -114,6 +116,7 @@ final class SystemIconTextures {
         proxy32 = loadIcon("proxy_32")
         router32 = loadIcon("router_32")
         modem32 = loadIcon("modem_32")
+        remoteControl32 = loadIcon("remoteControl_32")
 
         // Classic Mac OS kTransformDisabled 50% checkerboard-masked 32x32 service icons
         appleShare32Disabled = loadCheckerboardDisabledIcon("appleShare_32")
@@ -159,6 +162,7 @@ final class SystemIconTextures {
         proxy16 = loadIcon("proxy_16")
         router16 = loadIcon("router_16")
         modem16 = loadIcon("modem_16")
+        remoteControl16 = loadIcon("remoteControl_16")
 
         // Open folder 16: apply ttOpen silhouette transform
         if let (rgba, w, h) = loadIconRGBA("folder_16") {

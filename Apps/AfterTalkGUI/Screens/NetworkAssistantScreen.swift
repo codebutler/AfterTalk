@@ -15,6 +15,7 @@
 import Foundation
 import SwiftImGui
 import CImGui
+import AfterTalkClient
 import AppleTalkCore
 import AppleNetworkAssistant
 import Utilities
@@ -93,16 +94,41 @@ struct ANAActionModals: Screen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal("Add Computer by IP###ana_connect_ip_modal", flags: modalFlags) { [self] in
-            let modalW: Float = 360
-            Text("Enter the IPv4 address of an ANA 4.0 or ARD 1.x workstation (UDP 3283):")
+            let modalW: Float = 396
+            let protocolBinding = Binding<Int32>(
+                get: { ana.connectIPProtocol },
+                set: { newValue in
+                    guard ana.connectIPProtocol != newValue else { return }
+                    ana.connectIPProtocol = newValue
+                    let trimmedPort = ana.connectIPPortDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if newValue == 1 && (trimmedPort.isEmpty || trimmedPort == "3283") {
+                        ana.connectIPPortDraft = "3031"
+                    } else if newValue == 0 && (trimmedPort.isEmpty || trimmedPort == "3031") {
+                        ana.connectIPPortDraft = "3283"
+                    }
+                }
+            )
+            let isEPPC = (ana.connectIPProtocol == 1)
+
+            Text("Add a Classic Mac workstation by IP address or hostname:")
             Spacing()
+
+            Text("Protocol:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: 76)
+            RadioButtonInt("ANA / ARD (UDP)", value: protocolBinding, buttonValue: 0)
+            SameLine(spacing: 12)
+            RadioButtonInt("Program Linking (eppc://)", value: protocolBinding, buttonValue: 1)
 
             Text("Address:").alignTextToFramePadding()
             SameLine(offsetFromStartX: 76)
             SetNextItemWidth(modalW - 76)
-            InputText("##ana_ip_host", text: ana.$connectIPHostDraft)
+            InputTextWithHint(
+                "##ana_ip_host",
+                hint: isEPPC ? "192.168.1.50 or eppc://192.168.1.50" : "192.168.1.50",
+                text: ana.$connectIPHostDraft
+            )
 
-            Text("UDP Port:").alignTextToFramePadding()
+            Text(isEPPC ? "TCP Port:" : "UDP Port:").alignTextToFramePadding()
             SameLine(offsetFromStartX: 76)
             SetNextItemWidth(96)
             InputText("##ana_ip_port", text: ana.$connectIPPortDraft)
@@ -117,7 +143,19 @@ struct ANAActionModals: Screen {
             SameLine(spacing: 8)
             BeginDisabled(ana.connectIPHostDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { [self] in
                 Button("Add", size: ImVec2(btnW, 0)) { [self] in
-                    ana.addUDPWorkstation(host: ana.connectIPHostDraft, portString: ana.connectIPPortDraft)
+                    let parsed = RemoteControlHost.parseAddressInput(
+                        ana.connectIPHostDraft,
+                        portText: ana.connectIPPortDraft,
+                        selectedProtocol: isEPPC ? .programLinking : .anaARD
+                    )
+                    if !parsed.host.isEmpty {
+                        switch parsed.resolvedProtocol {
+                        case .anaARD:
+                            ana.addUDPWorkstation(host: parsed.host, portString: "\(parsed.port)")
+                        case .programLinking:
+                            appState.addRemoteControlEPPCHost(host: parsed.host, port: parsed.port)
+                        }
+                    }
                     ana.showConnectIPModal = false
                     CloseCurrentPopup.now()
                 }

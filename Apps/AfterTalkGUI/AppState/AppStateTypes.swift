@@ -15,8 +15,8 @@ import Shared
 /// Active Chooser service tile on the left icon well.
 enum ChooserServiceKind: Int32, CaseIterable {
     case appleShare = 0
-    case laserWriter = 1
-    case networkAssistant = 2
+    case printers = 1
+    case remoteControl = 2
 }
 
 /// Global network access mode for AppleTalk and AFP connections (configured in AppleTalk Control Panel).

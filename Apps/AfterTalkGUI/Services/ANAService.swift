@@ -210,6 +210,7 @@ final class ANAService {
     var pendingAuthAction: PendingAuthAction?
 
     @State var showConnectIPModal: Bool = false
+    @State var connectIPProtocol: Int32 = 0 // 0 = ANA/ARD (UDP 3283), 1 = Program Linking (eppc:// TCP 3031)
     @State var connectIPHostDraft: String = ""
     @State var connectIPPortDraft: String = "3283"
 

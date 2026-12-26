@@ -237,8 +237,12 @@ extension AppState {
         if appleTalkBrowsingMode == 1 && !isDiscovering {
             startDiscovery()
         }
-        if selectedChooserService == .networkAssistant && anaService.machines.isEmpty && !anaService.isDiscovering && !anaService.isDemoMode {
-            refreshNetworkAssistantClients()
+        if selectedChooserService == .remoteControl
+            && (anaService.machines.isEmpty || ppcService.hosts.isEmpty)
+            && !isDiscoveringRemoteControl
+            && !anaService.isDemoMode
+            && !ppcService.isDemoMode {
+            refreshRemoteControlHosts()
         }
         SetWindowFocus.now(AfterTalkWindowID.chooser)
     }

@@ -2,14 +2,16 @@
 // AfterTalkGUI
 //
 // Automated Retina screenshot capture sequence for the redesigned resizable Classic Mac OS 9
-// Platinum Chooser (AppleShare with single-zone hidden, Network Assistant integrated tile,
-// multi-zone split left column, Computer Info sheet, and live Remote Screen Control window).
+// Platinum Chooser (AppleShare with single-zone hidden, Printers tile, unified Remote Control
+// tile with TV remote icon + ANA/ARD & Program Linking hosts, multi-zone split left column,
+// Computer Info sheet, and live Remote Screen Control window).
 // Activated via: AFTERTALK_CAPTURE_DIR=/tmp/ana-shots AFTERTALK_ANA_CAPTURE=1
 
 import Foundation
 import SwiftImGui
 import AppleTalkCore
 import AppleNetworkAssistant
+import PPCToolbox
 
 extension ScreenshotCapture {
     static func runANACaptureSequence(appState: AppState, outputDir: URL) async {
@@ -24,7 +26,40 @@ extension ScreenshotCapture {
         let ana = appState.anaService
         ana.seedDemoLab()
 
-        // 1. Chooser with AppleShare selected + single zone (verifies AppleTalk Zones list is hidden when zones.count <= 1)
+        // Seed realistic Program Linking (PPCToolBox) hosts alongside ANA/ARD demo machines
+        // to exercise dual-protocol deduplication (Lab PowerMac G3, iMac DV 400) plus a
+        // standalone Program Linking-only Classic Mac (Quadra 800).
+        let ppc = appState.ppcService
+        ppc.isDemoMode = true
+        ppc.hosts = [
+            PPCHostEntry(
+                host: PPCHost(
+                    name: "Lab PowerMac G3",
+                    zone: "Computer Lab",
+                    address: AppleTalkAddress(network: 100, node: 21, socket: 249)
+                ),
+                interface: "en0"
+            ),
+            PPCHostEntry(
+                host: PPCHost(
+                    name: "iMac DV 400",
+                    zone: "Computer Lab",
+                    address: AppleTalkAddress(network: 100, node: 34, socket: 249)
+                ),
+                interface: "en0"
+            ),
+            PPCHostEntry(
+                host: PPCHost(
+                    name: "Quadra 800",
+                    zone: "Computer Lab",
+                    address: AppleTalkAddress(network: 100, node: 61, socket: 251)
+                ),
+                interface: "vmenet0"
+            ),
+        ]
+        ppc.manualEPPCHosts = []
+
+        // 1. Chooser with AppleShare selected + single zone (shows AppleShare, Printers, Remote Control TV icon)
         appState.appleTalkBrowsingMode = 1
         appState.browseScope = .automatic
         appState.selectedChooserService = .appleShare
@@ -33,6 +68,9 @@ extension ScreenshotCapture {
                 DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "Home", network: 65280, node: 142, socket: 254, interface: "vmenet0"),
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Home", network: 65280, node: 88, socket: 254, interface: "vmenet0"),
                 DiscoveredServer(object: "Quadra 840AV", type: "AFPServer", zone: "Home", network: 65280, node: 201, socket: 254, interface: "en0"),
+                DiscoveredServer(object: "LaserWriter 16/600 PS", type: "LaserWriter", zone: "Home", network: 65280, node: 40, socket: 251, interface: "en0"),
+                DiscoveredServer(object: "ImageWriter II", type: "ImageWriter", zone: "Home", network: 65280, node: 41, socket: 251, interface: "en0"),
+                DiscoveredServer(object: "DeskWriter 560C", type: "DeskWriter", zone: "Home", network: 65280, node: 42, socket: 251, interface: "en0"),
             ],
             statuses: [
                 InterfaceBrowseStatus(interface: "vmenet0", state: .browsing),
@@ -50,12 +88,30 @@ extension ScreenshotCapture {
         await waitFrames(350)
         await snap("chooser-appleshare-single-zone.png", in: outputDir, focusedOnly: true)
 
-        // 2. Chooser with Network Assistant selected (integrated tile + multi-interface machines + footer actions)
-        appState.selectChooserService(.networkAssistant)
+        // 2. Chooser with Printers selected (multi-type Classic printers)
+        appState.selectChooserService(.printers)
+        appState.selectedPrinterIndex = 0
+        appState.selectedPrinterID = appState.discoveredPrinters.first?.id
+        appState.selectedPrinterStatus = "Ready (Idle)"
         await waitFrames(350)
-        await snap("chooser-network-assistant.png", in: outputDir, focusedOnly: true)
+        await snap("chooser-printers.png", in: outputDir, focusedOnly: true)
 
-        // 3. Chooser with 2+ AppleTalk Zones (verifies split left column with AppleTalk Zones list)
+        // 3. Chooser with Remote Control selected (unified ANA/ARD + Program Linking list, dual-protocol selected)
+        appState.selectChooserService(.remoteControl)
+        if let dualHost = appState.remoteControlHosts.first(where: { $0.name == "iMac DV 400" }) {
+            appState.selectRemoteControlHost(dualHost)
+        }
+        await waitFrames(350)
+        await snap("chooser-remote-control.png", in: outputDir, focusedOnly: true)
+
+        // 3b. Chooser with Remote Control selected and Program Linking-only host highlighted
+        if let ppcOnly = appState.remoteControlHosts.first(where: \.isProgramLinkingOnly) {
+            appState.selectRemoteControlHost(ppcOnly)
+        }
+        await waitFrames(350)
+        await snap("chooser-remote-control-ppc-only.png", in: outputDir, focusedOnly: true)
+
+        // 4. Chooser with 2+ AppleTalk Zones (verifies split left column with AppleTalk Zones list)
         appState.nbpBrowser.seedDemo(
             entries: [
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 200, node: 88, socket: 254, interface: "en0"),
@@ -75,8 +131,11 @@ extension ScreenshotCapture {
         await waitFrames(350)
         await snap("chooser-zones.png", in: outputDir, focusedOnly: true)
 
-        // 4. Hardware & Software Inventory sheet over Chooser (Network Assistant selected)
-        appState.selectChooserService(.networkAssistant)
+        // 5. Hardware & Software Inventory sheet over Chooser (Remote Control selected)
+        appState.selectChooserService(.remoteControl)
+        if let firstHost = appState.remoteControlHosts.first(where: \.supportsANA) {
+            appState.selectRemoteControlHost(firstHost)
+        }
         await waitFrames(200)
         if let first = ana.machines.first {
             ana.requestInventory(for: first, useHelper: false)
@@ -86,7 +145,7 @@ extension ScreenshotCapture {
         ana.showInventoryModal = false
         await waitFrames(200)
 
-        // 5. Dedicated Remote Screen Control window (640x480 Classic Mac OS 9 desktop)
+        // 6. Dedicated Remote Screen Control window (640x480 Classic Mac OS 9 desktop)
         appState.showChooser = false
         if let first = ana.machines.first {
             ana.openRemoteScreen(for: first, controlMode: true, useHelper: false)
@@ -96,6 +155,8 @@ extension ScreenshotCapture {
 
         ana.remoteWindows.removeAll()
         ana.stopAll()
+        ppc.isDemoMode = false
+        ppc.hosts = []
         await waitFrames(150)
         Application.quit()
     }

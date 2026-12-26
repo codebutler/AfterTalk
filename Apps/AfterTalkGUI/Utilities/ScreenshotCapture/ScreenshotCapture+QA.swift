@@ -16,6 +16,7 @@ import AFPProtocol
 import AFPServer
 import AppleTalkCore
 import AppleTalkRouter
+import PPCToolbox
 import RetroProxy
 import ClassicMacArchives
 import Utilities
@@ -172,15 +173,28 @@ extension ScreenshotCapture {
         await waitFrames(300)
         await snap("01b-chooser-zones.png", in: outputDir)
 
-        // 1c. Classic Mac OS 9 Chooser with Network Assistant selected
+        // 1c. Classic Mac OS 9 Chooser with Remote Control selected (unified ANA/ARD + Program Linking)
         appState.anaService.seedDemoLab()
-        appState.selectChooserService(.networkAssistant)
+        appState.ppcService.isDemoMode = true
+        appState.ppcService.hosts = [
+            PPCHostEntry(
+                host: PPCHost(name: "Lab PowerMac G3", zone: "Computer Lab", address: AppleTalkAddress(network: 100, node: 21, socket: 249)),
+                interface: "en0"
+            ),
+            PPCHostEntry(
+                host: PPCHost(name: "Quadra 800", zone: "Computer Lab", address: AppleTalkAddress(network: 100, node: 61, socket: 251)),
+                interface: "vmenet0"
+            ),
+        ]
+        appState.selectChooserService(.remoteControl)
         await waitFrames(300)
-        await snap("01c-chooser-network-assistant.png", in: outputDir)
+        await snap("01c-chooser-remote-control.png", in: outputDir)
         appState.selectChooserService(.appleShare)
         appState.anaService.stopAll()
         appState.anaService.machines = []
         appState.anaService.isDemoMode = false
+        appState.ppcService.hosts = []
+        appState.ppcService.isDemoMode = false
 
         // Restore zoneless demo state for subsequent captures
         appState.nbpBrowser.seedDemo(
