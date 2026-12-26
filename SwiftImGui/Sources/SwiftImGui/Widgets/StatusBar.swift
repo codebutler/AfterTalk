@@ -53,7 +53,7 @@ public struct StatusBar: UIComponent {
         let textColor: ImU32 = isActive
             ? ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1.0)
             : ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)
-        drawList.pointee.AddText(nil, 0, ImVec2(textX, textY), textColor, text, nil)
+        drawList.pointee.AddText(nil, 0, ImVec2(textX, textY), textColor, text, nil, 0.0, nil)
 
         // Advance cursor
         ImGui.Dummy(ImVec2(availWidth, height))

@@ -178,6 +178,10 @@ extern "C" {
 ImTextureID CImGui_CreateTextureRGBA(const void* pixels, int width, int height);
 void CImGui_DestroyTexture(ImTextureID texID);
 #if !defined(__APPLE__)
+bool CImGui_InitOpenGLLoaderForSDL3(void);
+const char* CImGui_GLGetVersionString(void);
+void CImGui_GLClearViewport(int width, int height, float r, float g, float b, float a);
+void CImGui_GLReadPixelsRGBA(int width, int height, void* outPixels);
 uint8_t* CImGui_DecodePNG(const void* data, size_t len, int* outWidth, int* outHeight);
 void CImGui_FreeBuffer(void* ptr);
 bool CImGui_WritePNG(const char* path, const void* rgba, int width, int height, bool flipVertical);
