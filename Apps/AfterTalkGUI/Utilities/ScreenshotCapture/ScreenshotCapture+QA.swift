@@ -21,7 +21,7 @@ import ClassicMacArchives
 import Utilities
 
 extension ScreenshotCapture {
-    /// Populates a live multi-window demo desktop (Finder resizable + Chooser/Get Info/Toolbar fixed-size
+    /// Populates a live multi-window demo desktop (Finder/Chooser resizable + Get Info/Toolbar fixed-size
     /// + overflowing Toolbar dropdown menu) without exiting, for interactive or Sway/Wayland QA.
     static func setupMultiWindowDemo(appState: AppState) async {
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
