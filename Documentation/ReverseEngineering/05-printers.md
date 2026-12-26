@@ -298,27 +298,28 @@ Decoded from `Printer Share` `CODE_12_adspRecipient_Seg` (`FUN_000000b2` dispatc
    - `%%?BeginFontListQuery` / `%%?EndFontListQuery: unknown` -> expects one font name per CR-terminated line ending with `*\r`. **MATCH** (`PostScriptDSC.swift:388`).
 
 ### 5.3 Classic Mac OS LPR (RFC 1179) (`PCFSharedLib68K.pef` & `PCFSharedLibPPC.pef`)
-Verified from unstripped 68k symbols (`allocLPRConnData`, `OpenLPRPrinter`, `send_LPRHandshake`, `send_LPRClosingData`, `CreateLPRCtrlFileData`, `CreateLPRCommandData`, `GetLPRPrinterStatus`) and PPC decompilation (`FUN_10012e0c`, `LPRConnData` initialization):
+Verified from `PrintingLib` v8.5.1 (`vers 2 = "Mac OS 8.1"`, SHA-256 `bca2446e01333144edc03f109f1c05eb3be109ff3503ab71a5d859289e9db12e`), unstripped 68k CFM fragment `PCFSharedLib68K.pef` (SHA-256 `e58d6c1da78347d4dcffb8b9bee01fb212bfc1281a78a3cb166a7d60a4f2479c`: `allocLPRConnData`, `OpenLPRPrinter`, `WriteLPRPrinter`, `xTCPSend`, `myTCPWriteSyncCompletionRoutine`, `CloseLPRPrinter`, `tcpip_Close`, `send_LPRHandshake`, `send_LPRClosingData`, `CreateLPRCtrlFileData`, `CreateLPRCommandData`, `GetLPRPrinterStatus`), and PPC fragment `PCFSharedLibPPC.pef` (SHA-256 `a083c9f47de650b3c17062076dd58d1113bd05411ae8d252216b353917c10b15`):
 
 1. **Desktop Printer `PAPA -8192` Extended Tags (`PCFSharedLibPPC` `FUN_10012e0c`):**
    - Magic `'TAGS'` (`0x54414753`) at offset `0x68`, version `2` (`0x0002`) at offset `0x6C`, followed by tagged records:
      - `'TCP '`: IP address or DNS hostname of LPR server
      - `'Q   '`: LPR queue name
      - `'TYPE'`: `'=LPR'` (selects LPR transport in `PrintingLib`)
-2. **TCP Connection (`allocLPRConnData` `0x42fc`):**
-   - Connects to remote TCP port **`515` (`0x0203`)** from an **ephemeral local port (`0`)** — Classic Mac OS LPR does NOT bind privileged RFC 1179 source ports 721–731. (**MATCH** `LPRServer.swift`)
+2. **Transport & Ports (`PCFSharedLib68K` `xTCPSend` `0x44aa`, `PCFSharedLibPPC` `FUN_100144cc`):**
+   - `PCFSharedLib68K.pef` imports **only `InterfaceLib`** (zero Open Transport imports) and drives MacTCP (`.IPP`) via `PBControlAsync`/`PBControlSync` (`csCode` `0x1e` TCPCreate, `0x20` TCPActiveOpen, `0x22` TCPSend, `0x25` TCPRcv, `0x26` TCPClose, `0x2a` TCPRelease). `PCFSharedLibPPC.pef` uses Open Transport when available, falling back to MacTCP.
+   - Connects to remote TCP port **`515` (`0x0203`)** from local source ports `1007..1023` (`0x3ef..0x3ff` decrementing wraparound in `FUN_100144cc`, not strictly RFC 1179 721–731). (**MATCH** `LPRServer.swift`)
 3. **Default Queue & Job Names (`PrintingLib` `STR# 1011` = `0x03F3`):**
-   - Index 3 (default queue): **`"lp"`** (**MATCH** `LPRProtocol.swift`)
+   - Index 3 (default queue): **`"lp"`** (`0x02 "lp"`) (**MATCH** `LPRProtocol.swift`)
    - Index 4 (fallback document name): **`"postscriptJob.ps"`**
-4. **Exact Handshake & EOF Flow (`send_LPRHandshake` `0x4a3a..0x4b02`, `send_LPRClosingData` `0x49c2..0x4a18`):**
+4. **Exact Handshake & Completion Flow (`OpenLPRPrinter` `0x39b6`, `myTCPOpenPart1..5CompletionRoutine` `0x4c70..0x4fa0`, `tcpip_Close` `0x48d0..0x4988`, `send_LPRClosingData` `0x4b8a..0x4c52`, `send_LPRHandshake` `0x4afa..0x4b70`):**
+   - **`dataLen == 0` is rejected in LaserWriter 8.5.1:** `OpenLPRPrinter` (`68k: 0x39b6..0x39c0`, `PPC: FUN_1000afac`) returns `-0x1ba8` (`-7080`) if `dataLen == 0`; `PCFSyncDownloadPSFile` (`68k: 0x679e..0x6816`) precomputes fixed `dataLen = exitServerLen + headerLen + GetFileLength(psFile) + trailerLen` and sets control-file format `'l'` (`0x6c`, raw) at `0x6816`.
    - Step 1: Send `0x02 <queue>\n` (Receive a printer job) -> read 1-byte `0x00` ACK.
-   - Step 2 (**Control file FIRST**): Send `0x02 <ctrlLen> cfA<nnn><hostname>\n` -> read `0x00` ACK -> send `<ctrlFileBytes>` + `0x00` -> read `0x00` ACK.
-   - Step 3 (**Data file SECOND**): Send `0x03 <dataLen> dfA<nnn><hostname>\n` -> read `0x00` ACK -> stream PostScript data.
-   - Step 4 (**Completion**):
-     - If fixed-length (`dataLen > 0`): send trailing `0x00` byte -> read `0x00` ACK.
-     - If streaming (`dataLen == 0`, Apple LaserWriter 8.5.1+ streaming mode): perform TCP half-close (FIN on write side) -> read final `0x00` ACK before closing.
-   - (**MATCH** `LPRProtocol.swift:636,715,746` & `LPRServer.swift:195,345`)
-5. **Exact 6-Line Control File Format (`CreateLPRCtrlFileData` `0x985a..0x9a10`, LF `0x0A` terminated):**
+   - Step 2 (**Data file FIRST**): Send `0x03 <dataLen> dfA<nnn><hostname>\n` -> read `0x00` ACK -> stream PostScript data in `0x1000`-byte `FSRead` chunks (`GenericSyncDownloadPSFile` `0x0620..0x0a44` -> `WriteLPRPrinter` `0x3ce0` -> `xTCPSend` `0x44aa`).
+   - Step 3 (**Data Terminator & Blind Byte Accounting Quirk**): `myTCPWriteSyncCompletionRoutine` (`68k: 0x788c..0x789a`) blindly credits `bytesWritten += wds[0].length` (requested length, not actual bytes transmitted by `.IPP`). `tcpip_Close` (`0x48fe..0x4930`) checks `bytesWritten == declaredDataLen` and then calls `send_LPRClosingData` -> `send_LPRHandshake(conn, 1)` (`0x4afa`), which sends the trailing `0x00` terminator and **blocks in `tcpip_ReadDataSync(1)` awaiting the server's `0x00` ACK** (keeping TCP `ESTABLISHED` with no FIN).
+     - Live PR #142 capture against Mac OS 8.1 demonstrated a guest shortfall (`314071` data bytes ending in `%%EO\r` + `0x00` = `314072` vs declared `314073`), deadlocking a strict RFC 1179 receiver in `ESTABLISHED` state. AfterTalk's `LPRSessionStateMachine` + `LPRServer` recover via bounded shortfall idle confirmation (`finishShortfallOnIdle()`) and peer-EOF salvage (`finishEOF()`), returning `0x00` ACK so LW 8.5.1 proceeds to Step 4.
+   - Step 4 (**Control file SECOND**): Send `0x02 <ctrlLen> cfA<nnn><hostname>\n` -> read `0x00` ACK -> send `<ctrlFileBytes>` + `0x00` -> read `0x00` ACK -> close TCP.
+   - (Later streaming LPR clients that send `0x03 0 <name>\n` + TCP write half-close FIN are also supported in `LPRProtocol.swift` / `LPRServer.swift`.)
+5. **Exact 6-Line Control File Format (`CreateLPRCtrlFileData` `0x985a..0x9b11` / `FUN_10013c4c`, LF `0x0A` terminated):**
    ```text
    H<hostname>
    P<username>
@@ -328,9 +329,9 @@ Verified from unstripped 68k symbols (`allocLPRConnData`, `OpenLPRPrinter`, `sen
    J<docName>
    ```
    - Job number `<nnn>` is 3-digit zero-padded `000..999` computed via `(jobID % 1000) + 1000` with leading `'1'` stripped (`PCFSharedLibPPC` line 9985).
-   - Default format specifier `<fmt>` initialized at `LPRConnData + 0x40` (`PCFSharedLibPPC` line 8418: `*(undefined1 *)(local_38[0] + 0x10) = 0x6f`) is **`'o'`** (RFC 1179 §7.24 — Print PostScript output file), configurable via `LPRParams` (e.g., `'l'` raw / `'f'` formatted).
+   - Initial default format specifier `<fmt>` at `LPRConnData + 0x40` (`PCFSharedLibPPC` line 8418) is `'o'` (`0x6f`), overridden to **`'l'` (`0x6c`, raw)** by `PCFSyncDownloadPSFile` (`68k: 0x6816`).
    - `<docName>` is truncated to at most **33 bytes (`0x21`)**.
-   - (**MATCH** `LPRControlFile.parse` in `LPRProtocol.swift:283-335`!)
+   - (**MATCH** `LPRControlFile.parse` in `LPRProtocol.swift`!)
 
 ---
 
