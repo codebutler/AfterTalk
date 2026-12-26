@@ -31,8 +31,21 @@ Quick reference for which spec to consult:
 - **NTLM auth**: `Documentation/[MS-NLMP].txt`
 - **DCE/RPC**: `Documentation/[MS-RPCE].txt`
 
+### Undocumented & Classic Mac OS Protocols - Decompile Original Binaries First
+**IMPORTANT**: Whenever a Classic Mac OS protocol, driver, or wire format is undocumented, partially documented, or suspected of having OS-specific quirks (e.g., Apple Network Assistant, PPC Toolbox / `eppc://`, ARAP / Remote Access, Color StyleWriter / GrayShare, ImageWriter / DeskWriter drivers, NetBoot, File Sharing, Network Browser SLP, TimeLord):
+1. **NEVER** invent clean-room/placeholder wire protocols, guess undocumented fields, or rely solely on black-box packet sniffing when the original Classic Mac OS binary is available.
+2. **ALWAYS** decompile and inspect the original Classic Mac OS 68k/PPC binary (system extension, control panel, driver, shared library, or resource `CODE`/PEF fragment extracted from local System 7.x / Mac OS 8.x / Mac OS 9.x disk images) **before** sniffing or writing protocol code, to confirm exact wire structs, opcodes, auth transforms, padding, and state machines.
+3. **THEN** cross-verify the implementation against live packet captures and real Classic Mac OS VMs in QEMU.
+4. **NEVER** merge or advertise an implementation as interoperable if its wire format has not been verified against authoritative specifications or the original binary; any prototype with unverified framing **MUST** remain a Draft PR with an explicit note.
+5. **Cite binary findings** in your 3-level protocol doc comments (e.g., exact Classic Mac OS version, extension/driver filename, fragment/resource ID, function symbol or offset).
+
+**Local reverse-engineering tools available on macOS:**
+- **Ghidra (Homebrew Cask):** `/opt/homebrew/Caskroom/ghidra/*/ghidra_*_PUBLIC/support/analyzeHeadless` (and `ghidraRun` for GUI) — supports Motorola 68k and PowerPC (PEF/CFM & Classic `CODE` resources)
+- **radare2:** `r2` (`/opt/homebrew/bin/r2`)
+- **Resource & binary utilities:** `derez`, `otool`, `objdump`, plus AfterTalk's own `aft` resource/HFS tools
+
 ### Protocol & Codec Documentation - Extensive Spec Citations at All Levels
-**IMPORTANT**: Every protocol, wire-format, codec, framing, state-machine, or file-format implementation (AppleTalk, DDP, LLAP, AARP, NBP, ZIP, RTMP, AEP, ATP, ASP, ADSP, AFP, PAP, LPR, SLP, TimeLord, SNTP, SMB, NTLM, SPNEGO, DCE/RPC, MacBinary, BinHex, StuffIt, HFS, PICT, `snd`, `styl`, HTTP, TLS, STARTTLS, TashTalk, etc.) **MUST** extensively document *what* it is doing and *why*, citing the exact section of the authoritative specification whenever a spec exists (e.g., *Inside AppleTalk, 2nd Ed.* chapter/section/figure/table/page, *AFP 2.1* page/section, *Inside Macintosh* volume/chapter/page, RFC number & section, `[MS-SMB2]`/`[MS-NLMP]` section, Netatalk/CAP/TashTalk reference, or Apple Technical Note).
+**IMPORTANT**: Every protocol, wire-format, codec, framing, state-machine, or file-format implementation (AppleTalk, DDP, LLAP, AARP, NBP, ZIP, RTMP, AEP, ATP, ASP, ADSP, AFP, PAP, LPR, SLP, TimeLord, SNTP, SMB, NTLM, SPNEGO, DCE/RPC, MacBinary, BinHex, StuffIt, HFS, PICT, `snd`, `styl`, HTTP, TLS, STARTTLS, TashTalk, etc.) **MUST** extensively document *what* it is doing and *why*, citing the exact section of the authoritative specification whenever a spec exists (e.g., *Inside AppleTalk, 2nd Ed.* chapter/section/figure/table/page, *AFP 2.1* page/section, *Inside Macintosh* volume/chapter/page, RFC number & section, `[MS-SMB2]`/`[MS-NLMP]` section, Netatalk/CAP/TashTalk reference, Apple Technical Note, or verified Classic Mac OS binary/extension analysis).
 
 Documentation is mandatory at **all three levels**:
 1. **Top-level types** (`struct`, `class`, `actor`, `enum`, `protocol`): `///` doc comments explaining the type's role in the protocol, wire layout or state model, and exact spec citation(s).
