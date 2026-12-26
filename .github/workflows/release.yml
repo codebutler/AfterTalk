@@ -1,0 +1,448 @@
+name: Release Packaging
+
+permissions:
+  contents: read
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to package (e.g. v1.0.0); defaults to v0.0.0-dryrun"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Build & upload artifacts without publishing a GitHub Release (gracefully skips signing/notarization when secrets are unset)"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Resolve version and release mode
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$REF_NAME"
+            dry_run="false"
+          else
+            tag="${INPUT_TAG:-v0.0.0-dryrun}"
+            case "$tag" in
+              v*) ;;
+              *) tag="v${tag}" ;;
+            esac
+            if [ "$INPUT_DRY_RUN" = "false" ]; then
+              dry_run="false"
+            else
+              dry_run="true"
+            fi
+          fi
+
+          version="${tag#v}"
+          prerelease="false"
+          case "$version" in
+            *-*) prerelease="true" ;;
+          esac
+
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${dry_run}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+          echo "Release plan: tag=${tag} version=${version} dry_run=${dry_run} prerelease=${prerelease}"
+
+  macos-dmg:
+    name: macOS .dmg (Developer ID + Notarize)
+    needs: prepare
+    # Matches .github/workflows/swift.yml and project.yml's macOS 26.0 FSKit deployment target.
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ensure XcodeGen is installed
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          swift --version
+          xcodebuild -version
+
+      - name: Evaluate signing & notarization secrets
+        id: signing
+        env:
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+          HAS_CERT_P12: ${{ secrets.MACOS_CERT_P12 != '' }}
+          HAS_CERT_PASS: ${{ secrets.MACOS_CERT_PASSWORD != '' }}
+          HAS_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY_P8 != '' }}
+          HAS_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID != '' }}
+          HAS_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER_ID != '' }}
+        run: |
+          can_sign="false"
+          can_notarize="false"
+          if [ "$HAS_CERT_P12" = "true" ] && [ "$HAS_CERT_PASS" = "true" ]; then
+            can_sign="true"
+          fi
+          if [ "$can_sign" = "true" ] && [ "$HAS_NOTARY_KEY" = "true" ] && [ "$HAS_NOTARY_KEY_ID" = "true" ] && [ "$HAS_NOTARY_ISSUER" = "true" ]; then
+            can_notarize="true"
+          fi
+
+          if [ "$DRY_RUN" != "true" ] && [ "$can_notarize" != "true" ]; then
+            echo "::error::Tagged macOS release requires MACOS_CERT_P12, MACOS_CERT_PASSWORD, APPLE_NOTARY_KEY_P8, APPLE_NOTARY_KEY_ID, and APPLE_NOTARY_ISSUER_ID secrets (Developer ID signing + notarization is required for FSKit)."
+            exit 1
+          fi
+
+          if [ "$can_sign" != "true" ]; then
+            echo "Signing secrets not configured during dry-run; building unsigned .dmg."
+          elif [ "$can_notarize" != "true" ]; then
+            echo "Notarization secrets not configured during dry-run; signing with Developer ID and skipping notarization."
+          fi
+
+          echo "can_sign=${can_sign}" >> "$GITHUB_OUTPUT"
+          echo "can_notarize=${can_notarize}" >> "$GITHUB_OUTPUT"
+
+      - name: Import Developer ID certificate into temporary keychain
+        if: steps.signing.outputs.can_sign == 'true'
+        id: keychain
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          CAN_NOTARIZE: ${{ steps.signing.outputs.can_notarize }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="${RUNNER_TEMP}/aftertalk-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          CERT_PATH="${RUNNER_TEMP}/developer-id.p12"
+          NOTARY_KEY_PATH="${RUNNER_TEMP}/notary-key.p8"
+
+          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$CERT_PATH"
+          chmod 600 "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" \
+            -P "$MACOS_CERT_PASSWORD" \
+            -A \
+            -t cert \
+            -f pkcs12 \
+            -k "$KEYCHAIN_PATH"
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s \
+            -k "$KEYCHAIN_PASSWORD" \
+            "$KEYCHAIN_PATH"
+
+          # Prepend temporary keychain while keeping existing search list intact
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r kc; do
+            kc="${kc//\"/}"
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            if [ -n "$kc" ] && [ "$kc" != "$KEYCHAIN_PATH" ]; then
+              EXISTING_KEYCHAINS+=("$kc")
+            fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
+
+          SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+            | awk -F'"' '/Developer ID Application:/ { print $2; exit }')"
+          if [ -z "$SIGN_IDENTITY" ]; then
+            echo "::error::No 'Developer ID Application' identity found in imported .p12 certificate."
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+            exit 1
+          fi
+          echo "Discovered signing identity: ${SIGN_IDENTITY}"
+
+          if [ "$CAN_NOTARIZE" = "true" ]; then
+            if printf '%s' "$APPLE_NOTARY_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+              printf '%s\n' "$APPLE_NOTARY_KEY_P8" > "$NOTARY_KEY_PATH"
+            else
+              printf '%s' "$APPLE_NOTARY_KEY_P8" | base64 --decode > "$NOTARY_KEY_PATH"
+            fi
+            chmod 600 "$NOTARY_KEY_PATH"
+            echo "notary_key_path=${NOTARY_KEY_PATH}" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "keychain_path=${KEYCHAIN_PATH}" >> "$GITHUB_OUTPUT"
+          echo "sign_identity=${SIGN_IDENTITY}" >> "$GITHUB_OUTPUT"
+
+      - name: Build, sign, package, and notarize macOS .dmg
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CAN_SIGN: ${{ steps.signing.outputs.can_sign }}
+          CAN_NOTARIZE: ${{ steps.signing.outputs.can_notarize }}
+          KEYCHAIN_PATH: ${{ steps.keychain.outputs.keychain_path }}
+          SIGN_IDENTITY: ${{ steps.keychain.outputs.sign_identity }}
+          NOTARY_KEY_PATH: ${{ steps.keychain.outputs.notary_key_path }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || 'ZJ9GEQ36AH' }}
+        run: |
+          args=(
+            --version "$VERSION"
+            --build-number "$GITHUB_RUN_NUMBER"
+            --team-id "$APPLE_TEAM_ID"
+            --out-dir dist/macos
+          )
+          if [ "$CAN_SIGN" != "true" ]; then
+            args+=(--unsigned)
+          else
+            args+=(--sign-identity "$SIGN_IDENTITY" --keychain "$KEYCHAIN_PATH")
+            if [ "$CAN_NOTARIZE" = "true" ]; then
+              args+=(
+                --notary-key "$NOTARY_KEY_PATH"
+                --notary-key-id "$APPLE_NOTARY_KEY_ID"
+                --notary-issuer-id "$APPLE_NOTARY_ISSUER_ID"
+              )
+            else
+              args+=(--skip-notarize)
+            fi
+          fi
+          ./scripts/package-macos.sh "${args[@]}"
+
+      - name: Clean up temporary keychain and secrets
+        if: always()
+        run: |
+          if [ -f "${RUNNER_TEMP}/aftertalk-signing.keychain-db" ]; then
+            security delete-keychain "${RUNNER_TEMP}/aftertalk-signing.keychain-db" 2>/dev/null || true
+          fi
+          rm -f "${RUNNER_TEMP}/developer-id.p12" "${RUNNER_TEMP}/notary-key.p8"
+
+      - name: Upload macOS .dmg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-dmg
+          path: dist/macos/AfterTalk-*.dmg
+          if-no-files-found: error
+
+  linux-packages:
+    name: Linux packages (${{ matrix.arch }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      SDL3_VERSION: "3.2.8"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Swift
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.2"
+
+      - name: Install Linux GUI, FUSE3 & packaging dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config dpkg-dev \
+            libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev \
+            libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
+            libdbus-1-dev libfuse3-dev libpng-dev
+
+      - name: Cache SDL3
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/sdl3
+          key: linux-sdl3-${{ env.SDL3_VERSION }}-${{ runner.arch }}
+
+      - name: Build & install SDL3
+        run: |
+          if [ ! -f "$HOME/.local/sdl3/lib/pkgconfig/sdl3.pc" ]; then
+            curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz" \
+              | tar -xz -C /tmp
+            cmake -S "/tmp/SDL3-${SDL3_VERSION}" -B /tmp/sdl3-build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX=/usr/local \
+              -DSDL_WAYLAND=ON -DSDL_X11=ON -DSDL_OPENGL=ON \
+              -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+            cmake --build /tmp/sdl3-build -j
+            DESTDIR=/tmp/sdl3-install cmake --install /tmp/sdl3-build
+            mkdir -p "$HOME/.local/sdl3"
+            cp -a /tmp/sdl3-install/usr/local/. "$HOME/.local/sdl3/"
+            rm -rf "/tmp/SDL3-${SDL3_VERSION}" /tmp/sdl3-build /tmp/sdl3-install
+          fi
+          sudo cp -a "$HOME/.local/sdl3/." /usr/local/
+          sudo ldconfig
+          pkg-config --modversion sdl3
+
+      - name: Cache SwiftPM dependencies (Linux Release ${{ matrix.arch }})
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-release-${{ matrix.arch }}-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-release-${{ matrix.arch }}-${{ github.repository }}-spm-
+
+      - name: Build & package Linux artifacts (.tar.gz & .deb)
+        run: |
+          ./scripts/package-linux.sh \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --arch "${{ matrix.arch }}" \
+            --out-dir dist/linux
+
+      - name: Inspect generated Debian package metadata
+        run: |
+          for deb in dist/linux/*.deb; do
+            dpkg-deb --info "$deb"
+            dpkg-deb --contents "$deb" | head -n 40
+          done
+
+      - name: Upload Linux release artifacts (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            dist/linux/AfterTalk-*.tar.gz
+            dist/linux/aftertalk_*.deb
+            dist/linux/AfterTalk-*.AppImage
+          if-no-files-found: error
+
+  wasm-embed:
+    name: WebAssembly embed (AfterTalkEmbed.wasm)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    # Pinned to match .github/workflows/swift.yml's build-wasm job.
+    container: swift:6.4.2-noble
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install the wasm SDK
+        run: |
+          swift sdk install \
+            https://download.swift.org/swift-6.4.2-release/wasm-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_wasm.artifactbundle.tar.gz \
+            --checksum 83baca83553f8c443cda7b84800912e6e709c3acd2e7ebf277794ca5836c0da5
+
+      - name: Install wasm-opt (binaryen)
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
+          curl -fsSL -o binaryen.tar.gz \
+            https://github.com/WebAssembly/binaryen/releases/download/version_132/binaryen-version_132-x86_64-linux.tar.gz
+          echo "195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572  binaryen.tar.gz" | sha256sum -c -
+          tar xzf binaryen.tar.gz
+          echo "$PWD/binaryen-version_132/bin" >> "$GITHUB_PATH"
+
+      - name: Build, shrink, verify, and version AfterTalkEmbed.wasm
+        run: |
+          ./scripts/package-wasm.sh \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --out-dir dist/wasm
+
+      - name: Upload WebAssembly release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-wasm-embed
+          path: dist/wasm/AfterTalkEmbed-*.wasm
+          if-no-files-found: error
+
+  github-release:
+    name: Publish GitHub Release
+    needs: [prepare, macos-dmg, linux-packages, wasm-embed]
+    if: ${{ needs.prepare.outputs.dry_run != 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          shopt -s nullglob
+          files=(AfterTalk-*.dmg AfterTalk-*.tar.gz aftertalk_*.deb AfterTalk-*.AppImage AfterTalkEmbed-*.wasm)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No release assets found to publish."
+            exit 1
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          DEB_VERSION="${VERSION//-/\~}"
+          cat > release-notes.md <<EOF
+          ## AfterTalk ${TAG}
+
+          ### Downloads & Installation
+
+          - **macOS (Developer ID Signed & Notarized):** Download \`AfterTalk-${VERSION}-macOS.dmg\`, drag **AfterTalk.app** to **Applications**, and enable **AfterTalk File System** in **System Settings → General → Login Items & Extensions → File System Extensions** for native Finder FSKit mounting. The \`aft\` CLI is bundled at \`/Applications/AfterTalk.app/Contents/MacOS/aft\`.
+          - **Debian / Ubuntu (\`amd64\` & \`arm64\`):**
+            \`\`\`bash
+            sudo apt install ./aftertalk_${DEB_VERSION}_amd64.deb   # or _arm64.deb
+            \`\`\`
+          - **Arch Linux / Omarchy (\`x86_64\` & \`aarch64\`):** Uses \`AfterTalk-${VERSION}-linux-<arch>.tar.gz\` via \`packaging/arch/PKGBUILD-bin\` (\`aftertalk-bin\`).
+          - **Generic Linux Tarball:** Extract \`AfterTalk-${VERSION}-linux-x86_64.tar.gz\` or \`AfterTalk-${VERSION}-linux-aarch64.tar.gz\`. To enable rootless native EtherTalk (\`AF_PACKET\`), run \`sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft /usr/bin/AfterTalkGUI\`.
+          - **WebAssembly Embed:** \`AfterTalkEmbed-${VERSION}.wasm\` (shrunk with \`wasm-opt -Oz\` and verified against all station proofs).
+
+          ### Checksum Verification
+
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt --ignore-missing
+          \`\`\`
+          EOF
+
+          shopt -s nullglob
+          assets=(release-assets/AfterTalk-*.dmg release-assets/AfterTalk-*.tar.gz release-assets/aftertalk_*.deb release-assets/AfterTalk-*.AppImage release-assets/AfterTalkEmbed-*.wasm release-assets/SHA256SUMS.txt)
+
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; uploading assets with --clobber..."
+            gh release upload "$TAG" "${assets[@]}" --clobber --repo "$REPO"
+          else
+            create_args=(
+              "$TAG"
+              "${assets[@]}"
+              --repo "$REPO"
+              --title "AfterTalk ${TAG}"
+              --notes-file release-notes.md
+              --generate-notes
+            )
+            if [ "$PRERELEASE" = "true" ]; then
+              create_args+=(--prerelease)
+            fi
+            gh release create "${create_args[@]}"
+          fi
