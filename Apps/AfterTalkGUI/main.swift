@@ -59,6 +59,12 @@ struct AfterTalkScene: Scene {
         if state.showAppleTalkRouter {
             AppleTalkRouterScreen(appState: state).render()
         }
+        if state.showProgramLinking {
+            ProgramLinkingScreen(appState: state).render()
+            if !state.showProgramLinking {
+                state.ppcService.stop()
+            }
+        }
         if state.showPeers {
             PeersScreen(appState: state).render()
         }
@@ -609,6 +615,9 @@ MainActor.assumeIsolated {
             }
             NativeMenuItem("AppleTalk Router...") {
                 appState.openAppleTalkRouterWindow()
+            }
+            NativeMenuItem("Program Linking...") {
+                appState.openProgramLinkingWindow()
             }
             NativeMenuItem("Helper Monitor...") {
                 appState.openHelperMonitorWindow()

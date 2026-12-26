@@ -98,6 +98,7 @@ targets:
           - "-lClassicMacArchives"
           - "-lMacIPGateway"
           - "-lPAPProtocol"
+          - "-lPPCToolbox"
           - "-lTimeServer"
           - "-lRetroProxy"
           - "-lShared"
@@ -117,6 +118,7 @@ targets:
       - target: ClassicMacArchives
       - target: MacIPGateway
       - target: PAPProtocol
+      - target: PPCToolbox
       - target: TimeServer
       - target: RetroProxy
       - target: Utilities
@@ -537,6 +539,49 @@ targets:
       - package: swift-nio
         product: NIOPosix
 
+  PPCToolbox:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/PPCToolbox
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: PPCToolbox
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+    dependencies:
+      - target: AFPProtocol
+      - target: AppleTalkCore
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+
   TimeServer:
     type: library.static
     platform: macOS
@@ -737,6 +782,7 @@ schemes:
         ClassicMacArchives: all
         MacIPGateway: all
         PAPProtocol: all
+        PPCToolbox: all
         TimeServer: all
         RetroProxy: all
         Utilities: all

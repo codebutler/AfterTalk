@@ -47,6 +47,7 @@ final class AppState {
     @State var showMountedVolumes: Bool = false
     @State var showAppleTalkTools: Bool = false
     @State var showAppleTalkRouter: Bool = false
+    @State var showProgramLinking: Bool = false
     @State var showHelperMonitor: Bool = false
     @State var showPeers: Bool = false
     @State var showRetroProxyLog: Bool = false
@@ -90,6 +91,7 @@ final class AppState {
     let pingService = AppleTalkPingService()
     let packetMonitor = AppleTalkPacketMonitorService()
     let routerService = AppleTalkRouterService()
+    let ppcService = PPCService()
     let p2pService = P2PService()
     let nbpBrowser = NBPBrowseService()
     let bonjourBrowser = BonjourAFPBrowser()

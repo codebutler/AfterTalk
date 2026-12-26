@@ -125,6 +125,20 @@ var packageTargets: [Target] = [
         path: "Libraries/TimeServer"
     ),
 
+    // Program Linking / PPC Toolbox (Remote Apple Events over ADSP & eppc://)
+    .target(
+        name: "PPCToolbox",
+        dependencies: [
+            "AFPProtocol",
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/PPCToolbox"
+    ),
+
     // Retro HTTP Proxy & TLS Downgrade Bridge (mini stunnel) for Classic Mac internet apps
     .target(
         name: "RetroProxy",
@@ -255,6 +269,7 @@ var packageTargets: [Target] = [
             "AppleTalkP2P",
             "MacIPGateway",
             "PAPProtocol",
+            "PPCToolbox",
             "TimeServer",
             "RetroProxy",
             "Utilities",
@@ -336,6 +351,15 @@ var packageTargets: [Target] = [
         path: "Tests/MacIPGatewayTests"
     ),
     .testTarget(
+        name: "PPCToolboxTests",
+        dependencies: [
+            "PPCToolbox", "AppleTalkCore", "AFPProtocol", "Utilities",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Tests/PPCToolboxTests"
+    ),
+    .testTarget(
         name: "TimeServerTests",
         dependencies: [
             "TimeServer", "AppleTalkCore", "Utilities",
@@ -406,6 +430,7 @@ if enableGUI {
                 "ClassicMacArchives",
                 "MacIPGateway",
                 "PAPProtocol",
+                "PPCToolbox",
                 "TimeServer",
                 "RetroProxy",
                 "Utilities",
@@ -501,6 +526,11 @@ let package = Package(
         .library(
             name: "PAPProtocol",
             targets: ["PAPProtocol"]
+        ),
+        // Program Linking / PPC Toolbox (Remote Apple Events over ADSP & eppc://)
+        .library(
+            name: "PPCToolbox",
+            targets: ["PPCToolbox"]
         ),
         // MacIP Gateway (IP over AppleTalk + zero-root userspace NAT)
         .library(

@@ -1,0 +1,165 @@
+// AEDescCodecTests.swift
+// PPCToolboxTests
+//
+// Unit tests for AEDesc, AppleEvent, and AEDescCodec binary serialization
+// (flattened 'dle2' envelope and raw Classic 'aevt' wire layouts).
+
+import Foundation
+import Testing
+@testable import PPCToolbox
+
+private typealias AEDesc = PPCToolbox.AEDesc
+private typealias AppleEvent = PPCToolbox.AppleEvent
+
+@Suite("AEDesc & Apple Event Wire Codec")
+struct AEDescCodecTests {
+    @Test func scalarDescriptorsRoundTrip() throws {
+        let samples: [AEDesc] = [
+            .null,
+            .boolean(true),
+            .boolean(false),
+            .int16(-12345),
+            .uint16(54321),
+            .int32(-1_234_567_890),
+            .uint32(3_456_789_012),
+            .int64(-9_000_000_000_000),
+            .uint64(12_345_678_901_234_567),
+            .float32(3.25),
+            .float64(2.718281828459045),
+            .text("Café Classic Mac OS 9"),
+            .unicodeText("Hello Macintosh — 日本語"),
+            .utf8Text("UTF-8 payload ✓"),
+            .type("cwin"),
+            .enumerated("yes "),
+            .keyword("----"),
+            .signature("MACS"),
+            .psn(high: 0, low: 0x0000_2001),
+            .alias(Data([0x00, 0x01, 0x02, 0x03, 0x04])),
+            .aete(Data([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])),
+            .raw(type: "CUST", data: Data([0xDE, 0xAD, 0xBE, 0xEF, 0x42])),
+        ]
+
+        for sample in samples {
+            let encoded = try AEDescCodec.encodeFlattened(sample)
+            #expect(encoded.prefix(4) == Data("dle2".utf8))
+            let decoded = try AEDescCodec.decodeFlattened(encoded)
+            #expect(decoded == sample, "Round-trip failed for \(sample.descriptorType.quotedDescription)")
+        }
+    }
+
+    @Test func topLevelAndNestedContainersHonorHeadersAndOddPadding() throws {
+        // Odd-length items ('bool' = 1B, 'TEXT' = 3B, 'TEXT' = 5B) must be word-aligned inside containers.
+        let nestedList = AEDesc.list([
+            .boolean(true),
+            .text("odd"),
+            .int32(42),
+            .record([
+                AERecordField(keyword: "k1  ", value: .text("abcde")),
+                AERecordField(keyword: "k2  ", value: .list([.int16(7), .text("x")])),
+            ]),
+        ])
+
+        let encoded = try AEDescCodec.encodeFlattened(nestedList)
+        // Top-level 'list' starts after 16-byte 'dle2' header with 8 zero bytes + BE32(24) + 'list'.
+        #expect(encoded.count >= 40)
+        #expect(encoded[16..<24] == Data(repeating: 0, count: 8))
+        #expect(encoded[24..<28] == Data([0x00, 0x00, 0x00, 0x18]))
+        #expect(encoded[28..<32] == Data("list".utf8))
+
+        let decoded = try AEDescCodec.decodeFlattened(encoded)
+        #expect(decoded == nestedList)
+
+        // Top-level 'reco'
+        let topRecord = AEDesc.record([
+            AERecordField(keyword: "pnam", value: .text("Macintosh HD")),
+            AERecordField(keyword: "istd", value: .boolean(true)),
+        ])
+        let encodedRec = try AEDescCodec.encodeFlattened(topRecord)
+        #expect(encodedRec[28..<32] == Data("reco".utf8))
+        #expect(try AEDescCodec.decodeFlattened(encodedRec) == topRecord)
+    }
+
+    @Test func objectSpecifierTopLevelAndNestedRoundTrip() throws {
+        // Nested object specifier: property 'pnam' of window 1 of application
+        let win1 = AEObjectSpecifier.element("cwin", index: 1, of: .null)
+        let winName = AEObjectSpecifier.property("pnam", of: .objectSpecifier(win1))
+
+        // Top-level 'obj ' omits the 16-byte top-level prefix (starts with count=4, reserved=0).
+        let encoded = try AEDescCodec.encodeFlattened(.objectSpecifier(winName))
+        #expect(encoded[8..<12] == Data("obj ".utf8))
+        #expect(encoded[16..<20] == Data([0x00, 0x00, 0x00, 0x04]))
+        #expect(encoded[20..<24] == Data([0x00, 0x00, 0x00, 0x00]))
+
+        let decoded = try AEDescCodec.decodeFlattened(encoded)
+        #expect(decoded == .objectSpecifier(winName))
+    }
+
+    @Test func appleEventFlattenedAndRawRoundTrip() throws {
+        let obj = AEObjectSpecifier.property("vers", of: .null)
+        let event = AppleEvent(
+            eventClass: AEConstants.classCore,
+            eventID: AEConstants.eventGetData,
+            returnID: 0x1234,
+            transactionID: 77,
+            attributes: [
+                AERecordField(keyword: AEConstants.keyAddressAttr, value: .signature("MACS")),
+                AERecordField(keyword: AEConstants.keyReplyRequestedAttr, value: .int32(1)),
+            ],
+            parameters: [
+                AERecordField(keyword: AEConstants.keyDirectObject, value: .objectSpecifier(obj)),
+                AERecordField(keyword: "rtyp", value: .type(AEConstants.typeChar)),
+            ]
+        )
+
+        // 1. Raw Classic 'aevt' payload
+        let rawBytes = try AEDescCodec.encodeRawAppleEvent(event)
+        // Verify exact verified header offsets: +0x20 eventClass, +0x24 eventID, +0x28 returnID, +0x80 'aevt', +0x84 0x00010001.
+        #expect(rawBytes[0x20..<0x24] == Data("core".utf8))
+        #expect(rawBytes[0x24..<0x28] == Data("getd".utf8))
+        #expect(rawBytes[0x28..<0x2C] == Data([0x00, 0x00, 0x12, 0x34]))
+        #expect(rawBytes[0x80..<0x84] == Data("aevt".utf8))
+        #expect(rawBytes[0x84..<0x88] == Data([0x00, 0x01, 0x00, 0x01]))
+
+        let decodedRaw = try AEDescCodec.decodeAppleEvent(rawBytes)
+        #expect(decodedRaw.eventClass == AEConstants.classCore)
+        #expect(decodedRaw.eventID == AEConstants.eventGetData)
+        #expect(decodedRaw.returnID == 0x1234)
+        #expect(decodedRaw.transactionID == 77)
+        #expect(decodedRaw.targetAddress == .signature("MACS"))
+        #expect(decodedRaw.directObject == .objectSpecifier(obj))
+        #expect(decodedRaw.parameter(for: "rtyp") == .type(AEConstants.typeChar))
+
+        // 2. Flattened 'dle2' envelope
+        let flatBytes = try AEDescCodec.encodeFlattened(.appleEvent(event))
+        let decodedFlat = try AEDescCodec.decodeAppleEvent(flatBytes)
+        #expect(decodedFlat == decodedRaw)
+    }
+
+    @Test func replyEventWithErrorNumberAndStringRoundTrips() throws {
+        let req = AppleEvent.restart(returnID: 99)
+        let reply = AppleEvent.reply(
+            to: req,
+            errorNumber: -1708,
+            errorString: "Finder refused restart while copy in progress"
+        )
+        let bytes = try AEDescCodec.encodeFlattened(.appleEvent(reply))
+        let decoded = try AEDescCodec.decodeAppleEvent(bytes)
+
+        #expect(decoded.isReply)
+        #expect(decoded.returnID == 99)
+        #expect(decoded.errorNumber == -1708)
+        #expect(decoded.errorString == "Finder refused restart while copy in progress")
+    }
+
+    @Test func malformedInputsThrowCleanErrors() {
+        #expect(throws: AEDescCodecError.self) {
+            _ = try AEDescCodec.decodeFlattened(Data([0x01, 0x02]))
+        }
+        #expect(throws: AEDescCodecError.self) {
+            _ = try AEDescCodec.decodeFlattened(Data("BAD!0000null0000".utf8))
+        }
+        #expect(throws: AEDescCodecError.self) {
+            _ = try AEDescCodec.decodeAppleEvent(Data(repeating: 0, count: 140))
+        }
+    }
+}
