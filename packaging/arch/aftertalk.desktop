@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=AfterTalk
+GenericName=AppleTalk & AFP Client
+Comment=Connect to Classic Mac OS file servers, routers, and LaserWriters via AppleTalk and AFP
+Exec=AfterTalkGUI
+Icon=aftertalk
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+Keywords=AppleTalk;AFP;Macintosh;Classic Mac;Finder;Chooser;LaserWriter;FileTransfer;
+StartupWMClass=AfterTalkGUI
+StartupNotify=true

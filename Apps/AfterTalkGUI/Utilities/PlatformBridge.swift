@@ -5,6 +5,7 @@
 // Uses AppKit/CoreGraphics/Darwin on macOS and SDL3/libpng/xdg-open/Glibc on Linux.
 
 import Foundation
+import AfterTalkClient
 import CImGui
 import SwiftImGui
 #if os(macOS)
@@ -50,13 +51,21 @@ enum PlatformBridge {
     }
 
     /// Open a file URL or web URL using the host desktop handler.
+    ///
+    /// On Linux (including Omarchy / Hyprland / Sway), delegates to freedesktop
+    /// `xdg-open(1)` with detached stdio so graphical file managers opening
+    /// FUSE-mounted AFP directories never block on or pollute AfterTalk's
+    /// terminal streams.
     static func openURL(_ url: URL) {
         #if os(macOS)
         NSWorkspace.shared.open(url)
         #else
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["xdg-open", url.isFileURL ? url.path : url.absoluteString]
+        process.executableURL = URL(fileURLWithPath: LinuxDesktopOpenCommand.executablePath)
+        process.arguments = LinuxDesktopOpenCommand.arguments(for: url)
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         try? process.run()
         #endif
     }

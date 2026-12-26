@@ -43,9 +43,29 @@ When connected to an AFP server, login greetings, live server broadcast messages
 - **Swift 6.2+** (uses `swift-binary-parsing` which requires Swift 6.2)
 - **macOS 14+** for CLI tool and `AfterTalkGUI`
 - **macOS 26 (Tahoe)** for the FSKit extension app
-- **Linux** - Swift 6.2+ (Ubuntu 22.04+); root privileges (or `CAP_NET_RAW`) required for raw EtherTalk (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges); SDL3, OpenGL 3.3, and `libpng` for `AfterTalkGUI`
+- **Linux** - Swift 6.2+ (Ubuntu 22.04+, Arch Linux / Omarchy on `x86_64` & `aarch64`); root privileges or `setcap cap_net_raw,cap_net_admin=eip` required for raw EtherTalk (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges); SDL3, OpenGL 3.3, `libpng`, and `fuse3` for `AfterTalkGUI`
 
 ## Installation
+
+### Arch Linux & Omarchy (`x86_64` / `aarch64`)
+
+Ready-to-build AUR packaging files live in [`packaging/arch/`](packaging/arch/) for both source builds (`PKGBUILD` / `aftertalk`) and prebuilt release tarballs (`PKGBUILD-bin` / `aftertalk-bin`) on `x86_64` and `aarch64` (Apple Silicon Asahi/VMs, Raspberry Pi, etc.):
+
+```bash
+# Build and install from source (requires Swift 6.2+, sdl3, libgl, libpng, fuse3)
+cd packaging/arch
+makepkg -si
+```
+
+The package installs `/usr/bin/aft`, `/usr/bin/AfterTalkGUI`, `/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources/`, hicolor PNG app icons (`16x16`–`512x512`), and `/usr/share/applications/aftertalk.desktop` (picked up automatically by Omarchy's Quickshell launcher and standard freedesktop desktops).
+
+**Rootless Native EtherTalk (`setcap`):** `packaging/arch/aftertalk.install` automatically grants Linux network capabilities on `post_install` and `post_upgrade` so native `AF_PACKET` EtherTalk works without `sudo`:
+
+```bash
+sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft /usr/bin/AfterTalkGUI
+```
+
+**Omarchy Desktop Polish:** FUSE-mounted AFP volumes open directly in Omarchy's default file manager via `xdg-open`, and **Settings → Appearance** includes an optional **Match Omarchy Theme Accent** toggle that reads `~/.config/omarchy/current/theme/` (`colors.toml`, `hyprland.conf`, `waybar.css`, or `alacritty.toml`) and maps the active accent color to a Classic Mac OS 9 Platinum highlight ramp.
 
 ### Building from Source
 
@@ -384,6 +404,7 @@ AfterTalk/
 │   ├── Shared/              # Common networking types
 │   └── Utilities/           # MacRoman, AppleDouble, resource fork, icon, snd, PICT & styl decoders
 ├── Embed/                   # WebAssembly (WASI) embeddable station & static browser P2P client (web/)
+├── packaging/arch/          # Arch Linux / Omarchy PKGBUILD, PKGBUILD-bin, .desktop, setcap install, hicolor icons
 ├── SwiftImGui/              # Declarative Dear ImGui + Mac OS 9 Platinum CDEF/WDEF & native multi-window
 ├── Tests/                   # Unit, loopback, & live P2P protocol tests
 └── Documentation/           # Protocol specs & Platinum widget comparisons
