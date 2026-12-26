@@ -283,8 +283,12 @@ public actor RetroHTTPProxyServer {
             allowPlainHTTPFallback = true
         } else if originalEndpoint.scheme == "http" &&
                   originalEndpoint.port == 80 &&
-                  cfg.upgradeHTTPToHTTPS {
-            // Optimistically try HTTPS on port 443; fall back to plaintext port 80 if TLS fails.
+                  cfg.upgradeHTTPToHTTPS &&
+                  !HTTPTargetEndpoint.isLocalOrPrivateHost(originalEndpoint.host) {
+            // Optimistically try HTTPS on port 443 for public hosts; fall back to plaintext
+            // port 80 if TLS fails. Local/private origins (127.0.0.1, 10.0.2.2, 192.168.x.x,
+            // localhost, *.local) fetch plain HTTP directly without stalling on port 443 while
+            // still running full HTML/CSS/image transformations in `transformResponse`.
             initialEndpoint = originalEndpoint.withScheme("https")
             allowPlainHTTPFallback = true
         } else {
@@ -457,16 +461,24 @@ public actor RetroHTTPProxyServer {
         )
 
         // 3. Transform payload by MIME media type (RFC 9110 §8.3.1) and active proxy mode.
+        //    Applies uniformly to BOTH HTTPS-bridged and plain-HTTP origins (including
+        //    local/private IPs such as 10.0.2.2 and 127.0.0.1 on non-standard ports),
+        //    and sniffs magic bytes when an origin omits Content-Type or uses a generic
+        //    `application/octet-stream` type.
         if !isHeadRequest, !response.body.isEmpty,
-           let contentType = response.headerValue(named: "Content-Type") {
-            let mediaType = contentType
+           let effectiveCT = effectiveContentType(
+               declared: response.headerValue(named: "Content-Type"),
+               body: response.body,
+               pathAndQuery: originalEndpoint.pathAndQuery
+           ) {
+            let mediaType = effectiveCT
                 .split(separator: ";", maxSplits: 1)
                 .first?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased() ?? ""
 
             if mediaType == "text/html" || mediaType == "application/xhtml+xml" {
-                let decoded = decodeTextPayload(response.body, contentType: contentType)
+                let decoded = decodeTextPayload(response.body, contentType: effectiveCT)
                 let rewritten: String
                 switch configuration.transformMode {
                 case .passthrough:
@@ -498,7 +510,7 @@ public actor RetroHTTPProxyServer {
                 }
                 response.body = Data(rewritten.utf8)
             } else if mediaType == "text/css" {
-                let decoded = decodeTextPayload(response.body, contentType: contentType)
+                let decoded = decodeTextPayload(response.body, contentType: effectiveCT)
                 let rewritten = HTMLRewriter.rewriteCSSForTLSDowngrade(
                     decoded,
                     unwrapWayback: configuration.transformMode == .wayback,
@@ -509,10 +521,10 @@ public actor RetroHTTPProxyServer {
                 response.body = Data(rewritten.utf8)
             } else if configuration.transformMode == .retro &&
                       configuration.transcodeModernImages &&
-                      RetroImageTranscoder.shouldTranscode(contentType: contentType) {
+                      RetroImageTranscoder.shouldTranscode(contentType: effectiveCT) {
                 let transcoded = RetroImageTranscoder.transcodeIfNeeded(
                     data: response.body,
-                    contentType: contentType,
+                    contentType: effectiveCT,
                     maxWidth: configuration.maxImageWidth
                 )
                 if transcoded.wasTranscoded {
@@ -523,6 +535,49 @@ public actor RetroHTTPProxyServer {
         }
 
         return response
+    }
+
+    /// Resolves the effective MIME `Content-Type` for transformation, honoring explicit
+    /// origin declarations while falling back to WHATWG MIME Sniffing §6 magic-byte
+    /// detection (PNG, WebP, AVIF, HEIC, SVG, HTML) when an origin omits `Content-Type`
+    /// or returns generic `application/octet-stream`.
+    private static func effectiveContentType(
+        declared: String?,
+        body: Data,
+        pathAndQuery: String
+    ) -> String? {
+        if let declared {
+            let mediaType = declared
+                .split(separator: ";", maxSplits: 1)
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            if !mediaType.isEmpty &&
+               mediaType != "application/octet-stream" &&
+               mediaType != "binary/octet-stream" {
+                return declared
+            }
+        }
+
+        if let sniffedImage = RetroImageTranscoder.sniffModernImageContentType(
+            data: body,
+            pathAndQuery: pathAndQuery
+        ) {
+            return sniffedImage
+        }
+
+        // Sniff HTML documents lacking Content-Type (WHATWG MIME Sniffing §7.1).
+        let head = String(decoding: body.prefix(512), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if head.hasPrefix("<!doctype html") ||
+           head.hasPrefix("<html") ||
+           head.hasPrefix("<head") ||
+           head.hasPrefix("<body") {
+            return "text/html"
+        }
+
+        return declared
     }
 
     /// Decodes HTML/CSS payload bytes honoring an explicit `charset=` parameter in `Content-Type`

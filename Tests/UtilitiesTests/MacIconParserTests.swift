@@ -1143,4 +1143,109 @@ import Testing
             #expect(icon.rgba[base + 3] == 255)
         }
     }
+
+    // MARK: - BNDL/FREF, Non-Custom IDs, Small-Only Fallback & Compressed Icon Regression Tests
+
+    @Test func extractIconResolvesBNDLAndFREFFallingBackToSmallIcons() {
+        // Mirror real System 7.5.5 SimpleText: no -16455 custom icon, no 32x32 ICN#/icl4/icl8,
+        // BNDL mapping local ID 0 -> 130 (APPL) and local ID 1 -> 131 (TEXT), with ics#/ics8 only.
+        func be16(_ d: inout Data, _ v: UInt16) {
+            d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF))
+        }
+
+        // BNDL ID 128: creator 'ttxt', ownerID 0, 2 types (count-1 = 1): 'ICN#' and 'FREF'
+        var bndl = Data("ttxt".utf8)
+        be16(&bndl, 0) // ownerID
+        be16(&bndl, 1) // 2 types - 1
+        // Type 1: 'ICN#' with 2 mappings (count-1 = 1): local 0 -> 130, local 1 -> 131
+        bndl.append(contentsOf: "ICN#".utf8)
+        be16(&bndl, 1)
+        be16(&bndl, 0); be16(&bndl, 130)
+        be16(&bndl, 1); be16(&bndl, 131)
+        // Type 2: 'FREF' with 2 mappings (count-1 = 1): local 0 -> 128, local 1 -> 129
+        bndl.append(contentsOf: "FREF".utf8)
+        be16(&bndl, 1)
+        be16(&bndl, 0); be16(&bndl, 128)
+        be16(&bndl, 1); be16(&bndl, 129)
+
+        var frefAPPL = Data("APPL".utf8)
+        be16(&frefAPPL, 0) // local icon ID 0 -> resID 130
+        frefAPPL.append(0)
+
+        var frefTEXT = Data("TEXT".utf8)
+        be16(&frefTEXT, 1) // local icon ID 1 -> resID 131
+        frefTEXT.append(0)
+
+        let ics8Appl = Data(repeating: 0x00, count: 256) // White
+        let ics8Text = Data(repeating: 0xFF, count: 256) // Black
+        let icsMask = Data(repeating: 0xFF, count: 64)
+
+        let fork = createMinimalResourceFork(resources: [
+            (type: "BNDL", id: 128, data: bndl),
+            (type: "FREF", id: 128, data: frefAPPL),
+            (type: "FREF", id: 129, data: frefTEXT),
+            (type: "ics8", id: 130, data: ics8Appl),
+            (type: "ics#", id: 130, data: icsMask),
+            (type: "ics8", id: 131, data: ics8Text),
+            (type: "ics#", id: 131, data: icsMask),
+        ])
+
+        // Requesting 32x32 (preferSmall: false) for APPL resolves BNDL ID 130 and falls back to ics8
+        let applExtracted = MacIconParser.extractIconWithMetadata(from: fork, preferSmall: false, fileType: "APPL")
+        #expect(applExtracted != nil)
+        #expect(applExtracted?.resourceID == 130)
+        #expect(applExtracted?.resourceType == "ics8")
+        #expect(applExtracted?.icon.width == 16)
+        #expect(applExtracted?.icon.rgba[0] == 255) // White
+
+        // Requesting TEXT resolves BNDL ID 131
+        let textExtracted = MacIconParser.extractIconWithMetadata(from: fork, preferSmall: false, fileType: "TEXT")
+        #expect(textExtracted != nil)
+        #expect(textExtracted?.resourceID == 131)
+        #expect(textExtracted?.icon.rgba[0] == 0) // Black
+    }
+
+    @Test func extractIconFallsBackToAnyPresentIconIDWhenNoCustomOr128() {
+        let ics4Data = Data(repeating: 0x00, count: 128)
+        let icsMask = Data(repeating: 0xFF, count: 64)
+        let fork = createMinimalResourceFork(resources: [
+            (type: "ics4", id: 135, data: ics4Data),
+            (type: "ics#", id: 135, data: icsMask),
+        ])
+
+        let extracted = MacIconParser.extractIconWithMetadata(from: fork, preferSmall: false)
+        #expect(extracted != nil)
+        #expect(extracted?.resourceID == 135)
+        #expect(extracted?.resourceType == "ics4")
+        #expect(extracted?.icon.width == 16)
+    }
+
+    @Test func parseIconDecompressesCompressedPayloadAndRejectsUnsupportedDcmp() {
+        // Construct an authentic Type 9 dcmp 2 (untagged, custom 1-word table [0xFFFF]) compressed ics# (64 bytes = 32 words)
+        var compressed = Data([
+            0xA8, 0x9F, 0x65, 0x72, // magic
+            0x00, 0x12,             // headerLength = 18
+            0x09,                   // headerType = 9
+            0x01,                   // extendedAttributes = compressed
+            0x00, 0x00, 0x00, 0x40, // decompressedSize = 64
+            0x00, 0x02,             // decompressorID = dcmp 2
+            0x00, 0x00,             // expansionSize = 0
+            0x00,                   // param1 = 0 (1 custom word: 0 + 1)
+            0x01,                   // param2 = 0x01 (custom table, untagged)
+        ])
+        compressed.append(contentsOf: [0xFF, 0xFF]) // custom table entry 0 = 0xFFFF
+        compressed.append(Data(repeating: 0x00, count: 32)) // 32 table lookups -> 64 bytes of 0xFF
+
+        let decoded = MacIconParser.parseIcon(data: compressed, type: "ics#")
+        #expect(decoded != nil)
+        #expect(decoded?.width == 16)
+        #expect(decoded?.rgba[0] == 0)   // Black (bit 1)
+        #expect(decoded?.rgba[3] == 255) // Opaque (mask bit 1)
+
+        // Unknown dcmp ID (e.g. 99) must NOT parse raw compressed bytes as icon pixels even if >= 64 bytes
+        var unsupported = compressed
+        unsupported[13] = 99
+        unsupported.append(Data(repeating: 0xAA, count: 64))
+        #expect(MacIconParser.parseIcon(data: unsupported, type: "ics#") == nil)
+    }
 }

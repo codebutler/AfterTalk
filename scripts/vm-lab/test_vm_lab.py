@@ -292,6 +292,15 @@ class VMLabDryRunTests(unittest.TestCase):
         self.assertEqual(PROFILES["macos86"].mac, "08:00:07:12:34:86")
         self.assertEqual(PROFILES["macos922"].mac, "08:00:07:12:34:92")
 
+        # Classic Mac OS Users & Groups / Sharing Setup enforces an 8-character password limit.
+        for vm_id, profile in PROFILES.items():
+            self.assertLessEqual(
+                len(profile.default_password),
+                8,
+                f"VM profile '{vm_id}' default_password exceeds Classic Mac 8-char limit",
+            )
+            self.assertEqual(profile.default_password, "afttest1")
+
     def test_macemu_auto_discovery_and_q800_boot_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             vm_dir = Path(tmp) / "vms"

@@ -37,7 +37,8 @@ class VMProfile:
     zone_segment: str = "zone-a"
     supports_serial_arap: bool = True
     default_user: str = "testuser"
-    default_password: str = "aftertalk"
+    # Classic Mac OS Sharing Setup / Users & Groups enforces an 8-character password limit.
+    default_password: str = "afttest1"
     default_volume: str = "Macintosh HD"
 
     @property

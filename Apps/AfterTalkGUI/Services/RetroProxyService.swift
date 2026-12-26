@@ -160,11 +160,16 @@ final class RetroProxyService {
 
     // MARK: - HTTP Proxy Lifecycle
 
-    func startHTTPProxy() {
+    func startHTTPProxy(allowEphemeralPort: Bool = false) {
         guard !isHTTPRunning, !isHTTPStarting else { return }
         httpErrorMessage = ""
 
-        guard let port = parsedHTTPPort else {
+        let port: UInt16
+        if let parsed = parsedHTTPPort {
+            port = parsed
+        } else if allowEphemeralPort && httpPort.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+            port = 0
+        } else {
             httpErrorMessage = "Enter a valid TCP port (1–65535)."
             return
         }
@@ -369,6 +374,12 @@ final class RetroProxyService {
     func stopAll() {
         stopHTTPProxy()
         stopTLSBridge()
+    }
+
+    func stopAllAndWait() async {
+        stopAll()
+        await httpStoppingTask?.value
+        await tlsStoppingTask?.value
     }
 
     // MARK: - TLS Bridge Rule Management

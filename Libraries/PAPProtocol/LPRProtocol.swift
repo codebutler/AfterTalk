@@ -10,10 +10,16 @@
 //   - §5.1–§5.5: Daemon commands (0x01..0x05)
 //   - §6.1–§6.3: Receive-job subcommands (0x01..0x03) and 1-octet 0x00 ACK framing
 //   - §7.1–§7.29: Control file command lines (H, P, J, N, C, L, T, U, format codes)
-// - Classic Mac OS 8.1–9 LaserWriter 8.5.1+ Desktop Printer Utility (LPR):
-//   streams PostScript data files using byte count `0` (`0x03 0 <name>\n`) and
-//   signals completion via TCP write half-close (EOF) rather than a fixed byte
-//   count + NUL terminator.
+// - Classic Mac OS 8.1 LaserWriter 8.5.1 (`PrintingLib` v8.5.1, `PCFSharedLib68K.pef`
+//   SHA-256 `e58d6c1da78347d4dcffb8b9bee01fb212bfc1281a78a3cb166a7d60a4f2479c`):
+//   drives MacTCP (`.IPP`) data-file-first (`0x03 <len> dfA...`) then control-file-second
+//   (`0x02 <len> cfA...`), rejecting `dataLen == 0` in `OpenLPRPrinter` (`0x39b6`).
+//   Because `myTCPWriteSyncCompletionRoutine` (`0x788c`) blindly credits requested `wds[0].length`,
+//   a guest shortfall (e.g. PR #142 capture: `314071` data bytes ending in `%%EO\r` + `0x00`
+//   = `314072` vs declared `314073`) still transmits the RFC 1179 §6.3 `0x00` terminator and
+//   blocks in `send_LPRHandshake(conn, 1)` (`0x4afa`) awaiting the server's `0x00` ACK.
+// - Later Apple LaserWriter 8.6+ / OS X LPR streaming clients may also send byte count `0`
+//   (`0x03 0 <name>\n`) and signal completion via TCP write half-close (EOF).
 
 #if os(WASI)
 import FoundationEssentials
@@ -42,6 +48,22 @@ public enum LPRConstants {
     public static let defaultMaxDataFileBytes: Int = 256 * 1024 * 1024
     /// Default safety cap on an LF-terminated RFC 1179 §5/§6 command line (4 KiB).
     public static let defaultMaxCommandLineBytes: Int = 4096
+    /// Maximum tolerated byte shortfall on a fixed-length RFC 1179 §6.2/§6.3 transfer when the
+    /// client has already sent the trailing `0x00` terminator and gone idle or closed TCP.
+    ///
+    /// Covers Classic Mac OS 8.1 LaserWriter 8.5.1 (`PCFSharedLib68K.pef`) fixed-length shortfalls
+    /// where `myTCPWriteSyncCompletionRoutine` (`0x788c`) credits requested `wds[0].length` even
+    /// when 1–2 bytes were dropped prior to `send_LPRHandshake(conn, 1)` (`0x4afa`) sending `0x00`
+    /// (observed live in PR #142: `314071` data bytes ending in `%%EO\r` + `0x00` = `314072` vs
+    /// declared `314073`, i.e. 2 wire bytes short of `expectedBytes + 1`).
+    public static let defaultMaxShortfallBytes: Int = 4
+    /// Default idle grace timeout (in seconds) before committing a fixed-length shortfall transfer
+    /// whose trailing `0x00` terminator and PostScript/control-file boundary have already arrived.
+    ///
+    /// Short enough that Classic Mac OS 8.1 `PCFSharedLib68K` `tcpip_ReadDataSync(1)` (`0x4afa`)
+    /// unblocks promptly and transmits its follow-up §6.2 control file, yet long enough to never
+    /// preempt normal chunked LAN/WAN writes (`0x1000`-byte `FSRead` bursts in `GenericSyncDownloadPSFile`).
+    public static let defaultShortfallIdleTimeoutSeconds: Double = 2.0
 }
 
 // MARK: - Daemon Commands (RFC 1179 Section 5)
@@ -499,6 +521,10 @@ public struct LPRSessionStateMachine: Sendable {
     public let maxDataFileBytes: Int
     /// Maximum allowed LF-terminated RFC 1179 §5/§6 command line length before rejecting with NAK.
     public let maxCommandLineBytes: Int
+    /// Maximum wire-byte shortfall tolerated for Classic Mac OS fixed-length §6.2/§6.3 transfers
+    /// that transmit their trailing `0x00` terminator 1–`maxShortfallBytes` bytes early
+    /// (Mac OS 8.1 `PCFSharedLib68K.pef` `myTCPWriteSyncCompletionRoutine` `0x788c` quirk).
+    public let maxShortfallBytes: Int
 
     private var phase: Phase = .awaitingCommand
     private var buffer = Data()
@@ -511,17 +537,49 @@ public struct LPRSessionStateMachine: Sendable {
     public init(
         maxControlFileBytes: Int = LPRConstants.defaultMaxControlFileBytes,
         maxDataFileBytes: Int = LPRConstants.defaultMaxDataFileBytes,
-        maxCommandLineBytes: Int = LPRConstants.defaultMaxCommandLineBytes
+        maxCommandLineBytes: Int = LPRConstants.defaultMaxCommandLineBytes,
+        maxShortfallBytes: Int = LPRConstants.defaultMaxShortfallBytes
     ) {
         self.maxControlFileBytes = maxControlFileBytes
         self.maxDataFileBytes = maxDataFileBytes
         self.maxCommandLineBytes = maxCommandLineBytes
+        self.maxShortfallBytes = max(0, maxShortfallBytes)
     }
 
     /// True once the session has transitioned to its terminal closed state.
     public var isClosed: Bool {
         if case .closed = phase { return true }
         return false
+    }
+
+    /// True when the state machine is in a fixed-length RFC 1179 §6.2/§6.3 receive phase and has
+    /// already received a candidate `0x00` end-of-file terminator within `1...maxShortfallBytes`
+    /// wire bytes of `expectedBytes + 1`, with a verified PostScript EOF or control-file boundary
+    /// immediately preceding the `0x00`.
+    ///
+    /// Transport layers (such as ``LPRServer``) use this predicate to arm a bounded idle grace timer
+    /// (`LPRConstants.defaultShortfallIdleTimeoutSeconds`) and invoke ``finishShortfallOnIdle()`` if
+    /// no further bytes arrive. This breaks the live `ESTABLISHED` TCP deadlock observed with
+    /// Mac OS 8.1 LaserWriter 8.5.1 (`PCFSharedLib68K.pef` `send_LPRHandshake` `0x4afa`) without
+    /// ever triggering on arbitrary binary payloads.
+    public var isAwaitingShortfallIdleConfirmation: Bool {
+        guard !isClosed, maxShortfallBytes > 0, buffer.isEmpty else { return false }
+        switch phase {
+        case .receivingDataFileFixed(_, _, let expectedBytes, let received):
+            let missingWireBytes = (expectedBytes + 1) - received.count
+            guard missingWireBytes >= 1 && missingWireBytes <= maxShortfallBytes else { return false }
+            guard received.count >= 2, received.last == LPRConstants.ackByte else { return false }
+            return Self.looksLikeCompletedPostScriptData(received.dropLast())
+
+        case .receivingControlFile(_, _, let expectedBytes, let received):
+            let missingWireBytes = (expectedBytes + 1) - received.count
+            guard missingWireBytes >= 1 && missingWireBytes <= maxShortfallBytes else { return false }
+            guard received.count >= 2, received.last == LPRConstants.ackByte else { return false }
+            return Self.looksLikeCompletedControlFileData(received.dropLast())
+
+        case .awaitingCommand, .awaitingSubcommand, .receivingDataFileUntilEOF, .closed:
+            return false
+        }
     }
 
     /// Feed incoming TCP bytes and return the ordered list of protocol actions to perform.
@@ -738,16 +796,55 @@ public struct LPRSessionStateMachine: Sendable {
         return actions
     }
 
+    /// Complete a fixed-length RFC 1179 §6.2/§6.3 transfer that went idle within the Classic Mac
+    /// shortfall window after sending its trailing `0x00` terminator.
+    ///
+    /// Called by ``LPRServer`` only when ``isAwaitingShortfallIdleConfirmation`` remained true for
+    /// the entire idle grace window (meaning the peer stopped transmitting and is blocked waiting
+    /// for our RFC 1179 §6 `0x00` ACK, as in Mac OS 8.1 `PCFSharedLib68K.pef` `send_LPRHandshake`
+    /// `0x4afa`). Strips the absorbed trailing `0x00` terminator, commits the received file,
+    /// transitions back to `.awaitingSubcommand` so a data-first client can proceed to transmit its
+    /// §6.2 control file, and emits `[.sendAck]`.
+    public mutating func finishShortfallOnIdle() -> [LPRSessionAction] {
+        guard isAwaitingShortfallIdleConfirmation else { return [] }
+
+        switch phase {
+        case .receivingDataFileFixed(let queue, let fileName, _, let received):
+            // Strip the RFC 1179 §6.3 trailing 0x00 terminator that was absorbed into `received`
+            // because the client's transmitted payload was 1..maxShortfallBytes short of `expectedBytes`.
+            let payload = Data(received.dropLast())
+            dataFiles.append(ReceivedDataFile(name: fileName, data: payload))
+            phase = .awaitingSubcommand(queue: queue)
+            return [.sendAck]
+
+        case .receivingControlFile(let queue, _, _, let received):
+            // Strip the RFC 1179 §6.2 trailing 0x00 terminator absorbed into the control file buffer
+            // (RFC 1179 §7 control files are strictly text and never contain NUL bytes).
+            let payload = Data(received.dropLast())
+            controlFile = LPRControlFile.parse(payload)
+            phase = .awaitingSubcommand(queue: queue)
+            return [.sendAck]
+
+        case .awaitingCommand, .awaitingSubcommand, .receivingDataFileUntilEOF, .closed:
+            return []
+        }
+    }
+
     /// Signal TCP EOF (remote write half-close or disconnect) and emit any completed jobs.
     ///
     /// Idempotent: calling `finishEOF()` more than once (for example on both `.inputClosed` and
     /// `channelInactive`) returns an empty array after the first invocation.
     ///
-    /// - In `.receivingDataFileUntilEOF` (Apple LaserWriter 8.5.1+ `0`-length streaming mode),
-    ///   commits the accumulated stream and emits `.sendAck` (`0x00`) before closing so clients
-    ///   that half-closed write receive confirmation of job acceptance.
-    /// - In fixed-length phases, if all `expectedBytes` already arrived right before a peer
-    ///   closed without the trailing `0x00` terminator, salvages the complete file gracefully.
+    /// - In `.receivingDataFileUntilEOF` (`0`-length streaming mode), commits the accumulated stream
+    ///   and emits `.sendAck` (`0x00`) before closing so clients that half-closed write receive
+    ///   confirmation of job acceptance.
+    /// - In fixed-length phases:
+    ///   - Exact `expectedBytes` without a trailing `0x00` is salvaged verbatim (binary-safe), unless
+    ///     the final byte is `0x00` immediately following a PostScript EOF trailer (1-byte shortfall),
+    ///     in which case the absorbed `0x00` is stripped and `.sendAck` is sent.
+    ///   - A small Classic Mac shortfall (`1...maxShortfallBytes` wire bytes short of `expectedBytes + 1`)
+    ///     at TCP EOF is salvaged (stripping any absorbed trailing `0x00` terminator) and acknowledged
+    ///     with `.sendAck` so half-closed clients also receive confirmation.
     public mutating func finishEOF() -> [LPRSessionAction] {
         guard !finishedEOF else { return [] }
         finishedEOF = true
@@ -762,15 +859,55 @@ public struct LPRSessionStateMachine: Sendable {
             actions.append(.sendAck)
 
         case .receivingDataFileFixed(_, let fileName, let expectedBytes, let received):
-            // Tolerate non-compliant clients that close immediately after sending exact byte count.
+            let missingWireBytes = (expectedBytes + 1) - received.count
             if received.count == expectedBytes {
-                dataFiles.append(ReceivedDataFile(name: fileName, data: received))
+                if maxShortfallBytes > 0,
+                   received.count >= 2,
+                   received.last == LPRConstants.ackByte,
+                   Self.looksLikeCompletedPostScriptData(received.dropLast()) {
+                    // 1-byte shortfall where the RFC 1179 §6.3 0x00 terminator landed at byte `expectedBytes`.
+                    dataFiles.append(ReceivedDataFile(name: fileName, data: Data(received.dropLast())))
+                    actions.append(.sendAck)
+                } else {
+                    // Tolerate non-compliant clients that close immediately after sending exact byte count.
+                    dataFiles.append(ReceivedDataFile(name: fileName, data: received))
+                }
+            } else if maxShortfallBytes > 0,
+                      received.count > 0,
+                      missingWireBytes >= 1 && missingWireBytes <= maxShortfallBytes {
+                if received.count >= 2 && received.last == LPRConstants.ackByte {
+                    // Peer closed after transmitting a Classic Mac shortfall payload + 0x00 terminator
+                    // (e.g. Mac OS 8.1 LW 8.5.1 `314071` data + `0x00` vs declared `314073`).
+                    dataFiles.append(ReceivedDataFile(name: fileName, data: Data(received.dropLast())))
+                    actions.append(.sendAck)
+                } else if Self.looksLikeCompletedPostScriptData(received) {
+                    // Peer closed immediately after PostScript EOF trailer within the shortfall window.
+                    dataFiles.append(ReceivedDataFile(name: fileName, data: received))
+                    actions.append(.sendAck)
+                }
             }
 
         case .receivingControlFile(_, _, let expectedBytes, let received):
-            // Tolerate non-compliant clients that omit the trailing 0x00 on control file EOF.
+            let missingWireBytes = (expectedBytes + 1) - received.count
             if received.count == expectedBytes {
-                controlFile = LPRControlFile.parse(received)
+                // RFC 1179 §7 control files are text and never end with NUL; strip an absorbed 0x00 if present.
+                let hasAbsorbedTerminator = maxShortfallBytes > 0 && received.count >= 2 && received.last == LPRConstants.ackByte
+                let cleaned = hasAbsorbedTerminator ? Data(received.dropLast()) : received
+                controlFile = LPRControlFile.parse(cleaned)
+                if hasAbsorbedTerminator {
+                    actions.append(.sendAck)
+                }
+            } else if maxShortfallBytes > 0,
+                      received.count > 0,
+                      missingWireBytes >= 1 && missingWireBytes <= maxShortfallBytes {
+                let hasAbsorbedTerminator = received.count >= 2 && received.last == LPRConstants.ackByte
+                let cleaned = hasAbsorbedTerminator ? Data(received.dropLast()) : received
+                if Self.looksLikeCompletedControlFileData(cleaned) {
+                    controlFile = LPRControlFile.parse(cleaned)
+                    if hasAbsorbedTerminator {
+                        actions.append(.sendAck)
+                    }
+                }
             }
 
         case .awaitingCommand, .awaitingSubcommand, .closed:
@@ -821,6 +958,79 @@ public struct LPRSessionStateMachine: Sendable {
     }
 
     // MARK: - Helpers
+
+    /// O(1) check whether a candidate data payload (with any absorbed `0x00` terminator stripped)
+    /// ends with a recognized PostScript DSC/EOT trailer.
+    ///
+    /// Inspects only a bounded 64-byte tail window (plus the 2-byte `%!` header when checking
+    /// truncated `%%E` or `0x04` EOT) so arbitrary binary files that pause on an interior `0x00`
+    /// byte never trigger shortfall completion.
+    ///
+    /// Recognized trailers:
+    /// - `%%EOF` (Adobe PostScript DSC 2.0/3.0 trailer, *Inside AppleTalk, 2nd Ed.*, Ch. 14)
+    /// - `%%EO` (exact 1-byte truncated `%%EOF\r` observed live from Mac OS 8.1 LaserWriter 8.5.1
+    ///   `PCFSharedLib68K.pef` in PR #142)
+    /// - `%%E` (2-byte truncated `%%EOF`, accepted only when payload starts with `%!PS`)
+    /// - `0x04` (ASCII Ctrl-D / PostScript EOT, accepted when payload starts with `%!`)
+    private static func looksLikeCompletedPostScriptData(_ payload: Data.SubSequence) -> Bool {
+        guard !payload.isEmpty else { return false }
+
+        // Examine only the final 64 bytes to stay O(1) on multi-megabyte print jobs.
+        let tailWindow = payload.suffix(64)
+        var trimmed = tailWindow[...]
+        while let last = trimmed.last, last == 0x0D || last == 0x0A || last == 0x20 || last == 0x09 {
+            trimmed = trimmed.dropLast()
+        }
+        guard !trimmed.isEmpty else { return false }
+
+        let startsWithPSMagic = payload.count >= 2
+            && payload[payload.startIndex] == 0x25 // '%'
+            && payload[payload.index(after: payload.startIndex)] == 0x21 // '!'
+
+        // Apple LaserWriter drivers frequently append ASCII EOT (0x04) after `%%EOF\r`.
+        if trimmed.last == 0x04 {
+            if startsWithPSMagic {
+                return true
+            }
+            trimmed = trimmed.dropLast()
+            while let last = trimmed.last, last == 0x0D || last == 0x0A || last == 0x20 || last == 0x09 {
+                trimmed = trimmed.dropLast()
+            }
+        }
+
+        // Exact ASCII byte suffixes (zero regexes, WASI-safe): `%%EOF` and `%%EO`.
+        let eofMarker: [UInt8] = [0x25, 0x25, 0x45, 0x4F, 0x46] // "%%EOF"
+        let eoMarker: [UInt8] = [0x25, 0x25, 0x45, 0x4F]        // "%%EO"
+        let eMarker: [UInt8] = [0x25, 0x25, 0x45]               // "%%E"
+
+        if trimmed.count >= eofMarker.count && trimmed.suffix(eofMarker.count).elementsEqual(eofMarker) {
+            return true
+        }
+        if trimmed.count >= eoMarker.count && trimmed.suffix(eoMarker.count).elementsEqual(eoMarker) {
+            return true
+        }
+        if startsWithPSMagic && trimmed.count >= eMarker.count && trimmed.suffix(eMarker.count).elementsEqual(eMarker) {
+            return true
+        }
+        return false
+    }
+
+    /// Check whether a candidate RFC 1179 §7 control file payload (with any absorbed trailing `0x00`
+    /// stripped) is valid text containing at least one recognized §7 directive and no interior NULs.
+    private static func looksLikeCompletedControlFileData(_ payload: Data.SubSequence) -> Bool {
+        guard !payload.isEmpty else { return false }
+        // RFC 1179 §7 control files are plain ASCII/MacRoman text and never contain interior NUL bytes.
+        guard !payload.contains(0x00) else { return false }
+        // Require at least one line break (LF 0x0A or CR 0x0D) and at least one recognized §7 field.
+        guard payload.contains(0x0A) || payload.contains(0x0D) else { return false }
+        let parsed = LPRControlFile.parse(Data(payload))
+        return parsed.host != nil
+            || parsed.user != nil
+            || parsed.jobName != nil
+            || parsed.sourceFileName != nil
+            || !parsed.printDirectives.isEmpty
+            || !parsed.unlinks.isEmpty
+    }
 
     /// Extract and remove the next LF-terminated (`0x0A`) line from `buffer`, excluding the LF.
     private mutating func extractLine() -> Data? {

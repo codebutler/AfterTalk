@@ -172,6 +172,62 @@ public struct HTTPTargetEndpoint: Sendable, Equatable {
         }
         return (trimmed, nil)
     }
+
+    /// Returns `true` when `host` identifies a loopback, link-local, mDNS `.local`, or
+    /// RFC 1918 / RFC 4193 private-network address (`localhost`, `*.local`, `127.0.0.0/8`,
+    /// `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `::1`,
+    /// `fe80::/10`, `fc00::/7`).
+    ///
+    /// Used by ``RetroHTTPProxyServer`` solely to avoid stalling on optimistic port-80 →
+    /// port-443 HTTPS upgrades against plain-HTTP local/LAN servers (never to bypass
+    /// HTML simplification or image transcoding).
+    public static func isLocalOrPrivateHost(_ host: String) -> Bool {
+        var lower = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("[") && lower.hasSuffix("]") {
+            lower = String(lower.dropFirst().dropLast())
+        }
+        // Strip IPv6 zone index (`%en0`) if present (RFC 6874).
+        if let pct = lower.firstIndex(of: "%") {
+            lower = String(lower[..<pct])
+        }
+        if lower.isEmpty { return false }
+
+        // RFC 6761 §6.3 (`localhost`) & RFC 6762 (mDNS `.local`).
+        if lower == "localhost" || lower.hasSuffix(".localhost") || lower.hasSuffix(".local") {
+            return true
+        }
+
+        // IPv4 literal check (`a.b.c.d`).
+        let octets = lower.split(separator: ".", omittingEmptySubsequences: false)
+        if octets.count == 4,
+           let o0 = UInt8(octets[0]), let o1 = UInt8(octets[1]),
+           UInt8(octets[2]) != nil, UInt8(octets[3]) != nil {
+            if o0 == 127 || o0 == 10 || o0 == 0 { return true }
+            if o0 == 172 && (16...31).contains(o1) { return true }
+            if o0 == 192 && o1 == 168 { return true }
+            if o0 == 169 && o1 == 254 { return true }
+            return false
+        }
+
+        // IPv6 loopback (`::1`), unspecified (`::`), link-local (`fe80::/10`), ULA (`fc00::/7`),
+        // and IPv4-mapped private literals (`::ffff:10.0.2.2`, `::ffff:127.0.0.1`).
+        if lower == "::1" || lower == "::" || lower == "0:0:0:0:0:0:0:1" {
+            return true
+        }
+        if lower.hasPrefix("::ffff:") {
+            return isLocalOrPrivateHost(String(lower.dropFirst("::ffff:".count)))
+        }
+        if lower.contains(":") {
+            let firstGroup = lower.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+            if let word = UInt16(firstGroup, radix: 16) {
+                // `fe80::/10` (0xFE80...0xFEBF) or `fc00::/7` (0xFC00...0xFDFF).
+                if (word & 0xFFC0) == 0xFE80 || (word & 0xFE00) == 0xFC00 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 }
 
 // MARK: - HTTP Request
