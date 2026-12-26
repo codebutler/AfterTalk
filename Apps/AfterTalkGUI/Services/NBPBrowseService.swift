@@ -10,9 +10,11 @@
 // - AppleTalk Control Panel (per-interface live status)
 
 import Foundation
+import AFPSession
 import AppleTalkCore
 import AFPProtocol
 import PAPProtocol
+import Shared
 import SwiftImGui
 
 @MainActor
@@ -171,70 +173,57 @@ final class NBPBrowseService {
         helperWorking: Bool,
         generation gen: UInt64
     ) async {
-        let isLToUDP = interface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix)
-        let isAURP = interface.lowercased().hasPrefix(AURPConstants.interfacePrefix)
-        let isTashTalk = TashTalkConstants.isTashTalkInterface(interface)
         let isVirtual = interface.hasPrefix("vmenet")
+        let transport: NetworkTransport
+        do {
+            transport = try AppleTalkDatagramOpener.resolveTransport(interface: interface)
+        } catch {
+            setStatus(interface: interface, state: .failed(error.localizedDescription), generation: gen)
+            return
+        }
 
-        let io: AppleTalkDatagramIO
-        if isLToUDP {
-            // Zero-privilege userspace UDP multicast — never needs AfterTalk Helper
-            if let parsed = LToUDPConstants.parseSpec(interface) {
-                io = LToUDPService(group: parsed.group, port: parsed.port)
-            } else {
-                io = LToUDPService()
-            }
-        } else if isTashTalk {
-            // Direct USB serial port (1 Mbps, RTS/CTS) — never needs AfterTalk Helper
-            guard let devPath = TashTalkConstants.parseSpec(interface) else {
-                setStatus(interface: interface, state: .failed("Invalid TashTalk serial device"), generation: gen)
-                return
-            }
-            io = TashTalkService(devicePath: devPath)
-        } else if isAURP {
-            // RFC 1504 AURP over UDP port 387 — connects directly to remote AIR / GlobalTalk peer
-            guard let parsed = AURPConstants.parseSpec(interface) else {
-                setStatus(interface: interface, state: .failed("Invalid AURP peer"), generation: gen)
-                return
-            }
-            io = AURPTunnelService(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort
-            )
-        } else {
-            // Determine transport: Direct vs Helper XPC
-            let useXPC: Bool
+        let mode: RuntimeMode
+        if case .etherTalk = transport {
+            // Determine EtherTalk transport mode: Direct vs Helper XPC
             switch accessMode {
             case .direct:
-                useXPC = false
+                mode = .standalone
             case .helper:
                 if !helperWorking {
                     setStatus(interface: interface, state: .needsHelper, generation: gen)
                     return
                 }
-                useXPC = true
+                mode = .xpc
             case .automatic:
                 #if os(macOS)
                 if isVirtual {
-                    useXPC = false
+                    mode = .standalone
                 } else if helperWorking {
-                    useXPC = true
+                    mode = .xpc
                 } else {
                     // Physical en* requires BPF privilege on macOS; avoid surfacing raw EACCES
                     setStatus(interface: interface, state: .needsHelper, generation: gen)
                     return
                 }
                 #else
-                useXPC = false
+                mode = .standalone
                 #endif
             }
+        } else {
+            // LToUDP / TashTalk / AURP never require AfterTalk Helper
+            mode = .standalone
+        }
 
-            #if os(macOS)
-            io = useXPC ? XPCDDPDatagramIO(socket: 0x20) : LocalAppleTalkService()
-            #else
-            io = LocalAppleTalkService()
-            #endif
+        let io: AppleTalkDatagramIO
+        do {
+            io = try AppleTalkDatagramOpener.make(
+                transport: transport,
+                mode: mode,
+                replySocket: 0x20
+            ).io
+        } catch {
+            setStatus(interface: interface, state: .failed(error.localizedDescription), generation: gen)
+            return
         }
         var isOpen = false
         do {

@@ -260,7 +260,6 @@ jobs:
         run: |
           swift --version
           ldd --version | head -n 1
-
       - name: Install Linux GUI, FUSE3 & packaging dependencies
         run: |
           apt-get update -qq

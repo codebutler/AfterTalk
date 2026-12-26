@@ -5,6 +5,7 @@
 
 import ArgumentParser
 import AFPProtocol
+import AFPSession
 import Utilities
 
 struct Dtdb: AsyncParsableCommand {
@@ -23,57 +24,36 @@ struct Dtdb: AsyncParsableCommand {
             return
         }
         let client = await state.afpClient
+        let entries = try await DesktopDBInspector.queryIcons(
+            client: client,
+            volumeID: volumeID,
+            creator: creator,
+            fileType: type
+        )
 
-        let creatorCode = Utilities.FourCharCode(creator)
-
-        let dtRef = try await client.openDT(volumeID: volumeID)
-        defer { Task { try? await client.closeDT(dtRefNum: dtRef) } }
-
-        let infos = try await client.getIconInfos(dtRefNum: dtRef, creator: creatorCode)
-
-        if infos.isEmpty {
-            print("No icons registered for creator '\(creator)'")
+        if entries.isEmpty {
+            if let typeStr = type {
+                print("No icons for \(creator)/\(typeStr)")
+            } else {
+                print("No icons registered for creator '\(creator)'")
+            }
             return
         }
 
         if let typeStr = type {
-            // Filter to specific type, show available icon sizes
-            let typeCode = Utilities.FourCharCode(typeStr)
-            let filtered = infos.filter { $0.fileType == typeCode }
-
-            if filtered.isEmpty {
-                print("No icons for \(creator)/\(typeStr)")
-                return
-            }
-
             print("Icons for \(creator)/\(typeStr):")
-            for info in filtered.sorted(by: { $0.iconType < $1.iconType }) {
-                print("  \(iconTypeName(info.iconType)): \(info.iconSize) bytes")
+            for entry in entries {
+                print("  \(entry.iconTypeName): \(entry.iconSize) bytes")
             }
         } else {
-            // Group by fileType, show what icon types are available
-            var byType: [Utilities.FourCharCode: [UInt8]] = [:]
-            for info in infos {
-                byType[info.fileType, default: []].append(info.iconType)
+            var byType: [String: [String]] = [:]
+            for entry in entries {
+                byType[entry.fileType, default: []].append(entry.iconTypeName)
             }
-
             print("Types for creator '\(creator)':")
-            for (fileType, iconTypes) in byType.sorted(by: { $0.key.stringValue < $1.key.stringValue }) {
-                let names = iconTypes.sorted().map { iconTypeName($0) }.joined(separator: ", ")
-                print("  \(fileType.stringValue): \(names)")
+            for (fileType, names) in byType.sorted(by: { $0.key < $1.key }) {
+                print("  \(fileType): \(names.joined(separator: ", "))")
             }
-        }
-    }
-
-    func iconTypeName(_ type: UInt8) -> String {
-        switch type {
-        case 1: return "ICN#"
-        case 2: return "icl4"
-        case 3: return "icl8"
-        case 4: return "ics#"
-        case 5: return "ics4"
-        case 6: return "ics8"
-        default: return "?\(type)"
         }
     }
 }

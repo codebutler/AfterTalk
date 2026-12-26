@@ -5,9 +5,11 @@
 // DDP type 22 IPv4 traffic from Classic Macs through the zero-root userspace NAT.
 
 import Foundation
+import AFPSession
 import AppleTalkCore
 import AFPProtocol
 import MacIPGateway
+import Shared
 import SwiftImGui
 
 private struct PersistedMacIPConfig: Codable {
@@ -160,40 +162,25 @@ final class MacIPGatewayService {
         statusMessage = "Starting \"\(effectiveName)\" on \(ifaceLabel)..."
 
         let io: AppleTalkDatagramIO
-        let lowerIface = interfaceName.lowercased()
-        if TashTalkConstants.isTashTalkInterface(interfaceName) {
-            guard let devPath = TashTalkConstants.parseSpec(interfaceName) else {
-                isStarting = false
-                errorMessage = "Invalid TashTalk serial device: \(interfaceName)"
-                return
-            }
-            io = TashTalkService(devicePath: devPath, isServerNode: true)
-        } else if lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
-            let spec = LToUDPConstants.parseSpec(interfaceName)
-            io = LToUDPService(
-                group: spec?.group ?? LToUDPConstants.defaultMulticastGroup,
-                port: spec?.port ?? LToUDPConstants.defaultPort,
-                isServerNode: true
-            )
-        } else if lowerIface.hasPrefix(AURPConstants.interfacePrefix) {
-            guard let spec = AURPConstants.parseSpec(interfaceName) else {
-                isStarting = false
-                errorMessage = "Invalid AURP peer address: \(interfaceName)"
-                return
-            }
-            io = AURPTunnelService(
-                peerHost: spec.peerHost,
-                peerPort: spec.peerPort,
-                localPort: spec.localPort
-            )
-        } else {
+        do {
+            let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interfaceName)
+            let mode: RuntimeMode
             #if os(macOS)
-            io = useXPC
-                ? XPCDDPDatagramIO(socket: config.socket)
-                : LocalAppleTalkService()
+            mode = useXPC ? .xpc : .standalone
             #else
-            io = LocalAppleTalkService()
+            _ = useXPC
+            mode = .standalone
             #endif
+            io = try AppleTalkDatagramOpener.make(
+                transport: transport,
+                mode: mode,
+                replySocket: config.socket,
+                isServerNode: true
+            ).io
+        } catch {
+            isStarting = false
+            errorMessage = error.localizedDescription
+            return
         }
 
         gatewayTask = Task { @MainActor [weak self] in

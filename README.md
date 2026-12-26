@@ -225,6 +225,37 @@ aft p2p import ~/aftertalk-id.aftkey --passphrase "<passphrase>"
 
 In `AfterTalkGUI`, open the **Peers** window from the floating toolbar to manage **Trusted** peers, verify full 64-character public key fingerprints on **Requests**, browse **Directory**, generate invite links, and configure per-folder P2P permissions in **Settings → AppleShare**. A zero-backend static web client is also included in `Embed/web/`.
 
+### Model Context Protocol Server (`aft mcp`)
+
+Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, AFP file sharing, Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), OS mounts, and live `AfterTalkGUI` inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
+
+```bash
+# Auto-attaches to running AfterTalkGUI over an owner-only Unix socket (mcp.sock),
+# or seamlessly falls back to standalone headless mode when AfterTalkGUI is not running
+aft mcp
+
+# Standalone headless server with optional read-only safety or subset of profiles
+aft mcp --standalone --read-only
+aft mcp --standalone --profile core,services,remote --default-interface vmenet0
+
+# Streamable HTTP MCP endpoint on localhost (127.0.0.1:8748/mcp)
+aft mcp --standalone --transport http --port 8748
+```
+
+Claude Desktop / Cursor configuration (`claude_desktop_config.json` or `.cursor/mcp.json`):
+```json
+{
+  "mcpServers": {
+    "aftertalk": {
+      "command": "aft",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+In `AfterTalkGUI`, configure the built-in MCP bridge and copy the ready-to-paste client config in **Settings → MCP**, and review/approve first-time MCP clients, revoke access, or inspect live tool activity in the dedicated **MCP Activity** window (accessible from the toolbar Utilities menu or **Settings → MCP → Show MCP Activity…**).
+
 ### Built-in AppleTalk Router (`aft router`)
 
 Bridge EtherTalk, LocalTalk over UDP (LToUDP), **TashTalk USB LocalTalk**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one Phase 2 multi-zone AppleTalk internet:
@@ -554,7 +585,7 @@ mount -F -t aft "aft://<username>@192.168.1.100:548/" /tmp/afpmount
 AfterTalk/
 ├── Apps/
 │   ├── AfterTalk/           # SwiftUI FSKit host app
-│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana)
+│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana, mcp)
 │   ├── AfterTalkFS/         # FSKit extension
 │   ├── AfterTalkGUI/        # Classic Mac OS 9 Platinum Finder/Chooser GUI
 │   └── AfterTalkHelper/     # XPC helper daemon
@@ -563,7 +594,8 @@ AfterTalk/
 │   ├── AFPFuse/             # Pure-Swift Linux FUSE 3 filesystem & /dev/fuse mount driver
 │   ├── AFPServer/           # AFP 2.x file server (ASP/EtherTalk, LToUDP, TCP/DSI, & P2P ACLs)
 │   ├── AFPSession/          # High-level AFP session management
-│   ├── AfterTalkClient/     # Shared client services (browser tree, transfers, Keychain store)
+│   ├── AfterTalkClient/     # Shared client services (browser tree, transfers, AFP probing, Keychain store)
+│   ├── AfterTalkMCP/        # Official Swift MCP SDK server, Unix socket GUI bridge, Streamable HTTP & approval store
 │   ├── AppleNetworkAssistant/ # Authentic ANA 3.6–4.0 / ARD 1.0–1.2 NetCommander (DDP 0x27 & UDP 3283) client, tile/ARQ engine & mock agent
 │   ├── AppleTalkCore/       # EtherTalk/AARP/DDP/RTMP/ZIP/NBP/LToUDP/AURP & packet dissector
 │   ├── AppleTalkP2P/        # Serverless P2P Trusted Peers (Trystero/Nostr, hole-punching, remapper)

@@ -1,0 +1,136 @@
+// NBPNameParser.swift
+// AppleTalkCore
+//
+// Shared parser for AppleTalk NBP entity names (`object:type@zone`,
+// `object:type:zone`, `object:type`, or bare `object`) and host interface
+// helpers shared across CLI, GUI, and MCP frontends.
+//
+// Authoritative specification:
+// - Inside AppleTalk, Second Edition (1990), Chapter 7 "Name Binding Protocol",
+//   Section "Entity Names" (pp. 7-4 to 7-6): entity tuples consist of
+//   (object, type, zone) with wildcard defaults `=` (object) and `*` (local zone).
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+
+/// Parsed AppleTalk NBP entity tuple (`object:type@zone`).
+///
+/// Reference: *Inside AppleTalk, 2nd Ed.*, Ch. 7, "Entity Names" (pp. 7-4–7-6).
+public struct ParsedNBPName: Equatable, Hashable, Codable, Sendable {
+    /// NBP object name (e.g. `"Mac9"`, `"LaserWriter IIg"`, or wildcard `"="`).
+    public let object: String
+    /// NBP entity type (e.g. `"AFPServer"`, `"LaserWriter"`, `"PPCToolBox"`, or `"="`).
+    public let type: String
+    /// NBP zone name (e.g. `"Engineering"` or `"*"` for the local zone).
+    public let zone: String
+
+    /// Creates a parsed NBP entity tuple.
+    public init(object: String, type: String, zone: String) {
+        self.object = object
+        self.type = type
+        self.zone = zone
+    }
+
+    /// Canonical `object:type@zone` string representation.
+    public var canonicalString: String {
+        "\(object):\(type)@\(zone)"
+    }
+}
+
+/// Shared parser for user-entered AppleTalk NBP entity specifications.
+///
+/// Accepts `object:type@zone`, `object:type:zone`, `object:type`, `object@zone`,
+/// or a bare `object` name, filling omitted `type` with `defaultType` and omitted
+/// `zone` with `"*"` per *Inside AppleTalk, 2nd Ed.*, Ch. 7 (pp. 7-4–7-6).
+public enum NBPNameParser {
+    /// Parses a user-supplied NBP entity specification into its `(object, type, zone)` tuple.
+    ///
+    /// - Parameters:
+    ///   - raw: User input such as `"Mac9"`, `"Mac9:AFPServer@Engineering"`, or `"LaserWriter IIg@*"`.
+    ///   - defaultType: NBP type substituted when omitted (defaults to `"AFPServer"`).
+    /// - Returns: Normalized ``ParsedNBPName``.
+    public static func parse(_ raw: String, defaultType: String = "AFPServer") -> ParsedNBPName {
+        // Trim leading/trailing whitespace using Swift stdlib so this parser remains WASI-compatible
+        // without relying on Foundation's `CharacterSet` / `trimmingCharacters(in:)`.
+        var slice = Substring(raw)
+        while let first = slice.first, first.isWhitespace || first.isNewline {
+            slice = slice.dropFirst()
+        }
+        while let last = slice.last, last.isWhitespace || last.isNewline {
+            slice = slice.dropLast()
+        }
+        let name = String(slice)
+        // Prefer standard Inside AppleTalk `object:type@zone` syntax when `@` is present.
+        if let atIndex = name.lastIndex(of: "@") {
+            let left = String(name[..<atIndex])
+            let zone = String(name[name.index(after: atIndex)...])
+            let parts = left.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            let object = parts.count > 0 && !parts[0].isEmpty ? String(parts[0]) : "="
+            let type = parts.count > 1 && !parts[1].isEmpty ? String(parts[1]) : defaultType
+            return ParsedNBPName(object: object, type: type, zone: zone.isEmpty ? "*" : zone)
+        }
+
+        // Legacy colon-delimited `object:type:zone` or `object:type` / `object`.
+        let parts = name.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        let object = parts.count > 0 && !parts[0].isEmpty ? String(parts[0]) : "="
+        let type = parts.count > 1 && !parts[1].isEmpty ? String(parts[1]) : defaultType
+        let zone = parts.count > 2 && !parts[2].isEmpty ? String(parts[2]) : "*"
+        return ParsedNBPName(object: object, type: type, zone: zone)
+    }
+}
+
+#if !os(WASI)
+/// Host network interface discovery and address-format transport inference
+/// shared by `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
+public enum NetworkInterfaces {
+    /// Returns the first active Ethernet interface suitable for EtherTalk traffic.
+    public static func activeEthernetInterface() -> String? {
+        PlatformFactory.activeEthernetInterfaces().first
+    }
+
+    /// Returns all active Ethernet interfaces on this host.
+    public static func allEthernetInterfaces() -> [String] {
+        PlatformFactory.activeEthernetInterfaces()
+    }
+
+    /// Returns the default route Ethernet interface, falling back to the first
+    /// active Ethernet interface or a platform default (`en0` on macOS, `eth0` on Linux).
+    public static func defaultEthernetInterface() -> String {
+        if let iface = PlatformFactory.defaultEthernetInterface() {
+            return iface
+        }
+        if let active = PlatformFactory.activeEthernetInterfaces().first {
+            return active
+        }
+        #if os(Linux)
+        return "eth0"
+        #else
+        return "en0"
+        #endif
+    }
+
+    /// Returns the 6-byte hardware MAC address for `interface`, if available.
+    public static func macAddress(for interface: String) -> [UInt8]? {
+        try? PlatformFactory.macAddress(for: interface)
+    }
+
+    /// Infers transport mode from a host string: a valid 3-part AppleTalk
+    /// `net.node.socket` address selects `"ethertalk"`, otherwise `"tcp"`.
+    public static func detectTransport(from host: String) -> String {
+        let parts = host.components(separatedBy: CharacterSet(charactersIn: ".:"))
+            .filter { !$0.isEmpty }
+        // AppleTalk DDP address tuple: 16-bit network, 8-bit node, 8-bit socket
+        // (Inside AppleTalk, 2nd Ed., Ch. 4, "DDP Addresses", p. 4-5).
+        if parts.count == 3,
+           let _ = UInt16(parts[0]),
+           let node = UInt16(parts[1]), node <= 255,
+           let socket = UInt16(parts[2]), socket <= 255 {
+            return "ethertalk"
+        }
+        return "tcp"
+    }
+}
+#endif

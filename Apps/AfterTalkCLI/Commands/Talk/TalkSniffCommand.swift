@@ -105,57 +105,30 @@ extension TalkCommand {
                     throw error
                 }
 
-            case .ltoUDP(let group, let port):
-                interfaceLabel = LToUDPConstants.interfaceString(group: group, port: port)
-                let io = LToUDPService(group: group, port: port)
-                try await io.open(interface: interfaceLabel, promiscuous: true)
-                printHeader(interface: interfaceLabel, mode: "LocalTalk over UDP DDP", filter: allowedProtocols)
-                do {
-                    try await runDatagramLoop(
-                        io: io,
-                        interface: interfaceLabel,
-                        allowedProtocols: allowedProtocols,
-                        timeFormatter: timeFormatter
-                    )
-                    await io.close()
-                } catch {
-                    await io.close()
-                    throw error
+            case .ltoUDP, .aurp, .tashTalk:
+                let opened = try await AppleTalkDatagramOpener.open(
+                    transport: transport,
+                    mode: parent.root.globalOptions.mode,
+                    promiscuous: true
+                )
+                let modeDesc: String
+                switch transport {
+                case .ltoUDP: modeDesc = "LocalTalk over UDP DDP"
+                case .aurp: modeDesc = "AURP tunnel DDP"
+                case .tashTalk: modeDesc = "TashTalk LocalTalk DDP"
+                default: modeDesc = "AppleTalk DDP"
                 }
-
-            case .aurp(let peerHost, let peerPort, let localPort):
-                interfaceLabel = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-                let io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-                try await io.open(interface: interfaceLabel, promiscuous: true)
-                printHeader(interface: interfaceLabel, mode: "AURP tunnel DDP", filter: allowedProtocols)
+                printHeader(interface: opened.interface, mode: modeDesc, filter: allowedProtocols)
                 do {
                     try await runDatagramLoop(
-                        io: io,
-                        interface: interfaceLabel,
+                        io: opened.io,
+                        interface: opened.interface,
                         allowedProtocols: allowedProtocols,
                         timeFormatter: timeFormatter
                     )
-                    await io.close()
+                    await opened.io.close()
                 } catch {
-                    await io.close()
-                    throw error
-                }
-
-            case .tashTalk(let device):
-                interfaceLabel = TashTalkConstants.interfaceString(device: device)
-                let io = TashTalkService(devicePath: device)
-                try await io.open(interface: interfaceLabel, promiscuous: true)
-                printHeader(interface: interfaceLabel, mode: "TashTalk LocalTalk DDP", filter: allowedProtocols)
-                do {
-                    try await runDatagramLoop(
-                        io: io,
-                        interface: interfaceLabel,
-                        allowedProtocols: allowedProtocols,
-                        timeFormatter: timeFormatter
-                    )
-                    await io.close()
-                } catch {
-                    await io.close()
+                    await opened.io.close()
                     throw error
                 }
             }

@@ -10,6 +10,7 @@
 
 import ArgumentParser
 import Foundation
+import AFPSession
 import AppleTalkCore
 import AFPProtocol
 import PAPProtocol
@@ -53,56 +54,29 @@ struct PrintCommand: AsyncParsableCommand {
     }
 
     func openDatagramIO(replySocket: UInt8, isServerNode: Bool = false) async throws -> (io: AppleTalkDatagramIO, interfaceName: String) {
-        let iface: String
-        let io: AppleTalkDatagramIO
-        var isEtherTalk = false
-
-        if let aurpSpec = aurp, let parsed = AURPConstants.parseSpec(aurpSpec) {
-            iface = AURPConstants.interfaceString(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: aurpLocalPort
+        let resolved: NetworkTransport
+        do {
+            resolved = try AppleTalkDatagramOpener.resolveTransport(
+                interface: interface,
+                ltoudp: ltoudp,
+                ltoudpGroup: ltoudpGroup,
+                aurp: aurp,
+                aurpLocalPort: aurpLocalPort,
+                serialDevice: serialDevice,
+                transport: transport
             )
-            io = AURPTunnelService(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: aurpLocalPort
-            )
-        } else if serialDevice != nil
-                    || transport?.lowercased() == "tashtalk"
-                    || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
-            let rawDev = serialDevice ?? interface ?? SerialPortDiscovery.availableDevices().first?.path ?? ""
-            let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !devPath.isEmpty else {
-                throw ValidationError("--serial-device <path> (or --interface /dev/cu.usbserial-...) is required for --transport tashtalk.")
-            }
-            iface = TashTalkConstants.interfaceString(device: devPath)
-            io = TashTalkService(devicePath: devPath, isServerNode: isServerNode)
-        } else if ltoudp || ltoudpGroup != nil || transport?.lowercased() == "ltoudp" {
-            let parsed = ltoudpGroup.flatMap { LToUDPConstants.parseSpec($0) }
-            let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
-            let port = parsed?.port ?? LToUDPConstants.defaultPort
-            iface = LToUDPConstants.interfaceString(group: group, port: port)
-            io = LToUDPService(group: group, port: port, isServerNode: isServerNode)
-        } else {
-            isEtherTalk = true
-            iface = resolveInterface()
-            #if os(macOS)
-            if root.globalOptions.mode == .xpc {
-                io = XPCDDPDatagramIO(socket: replySocket)
-            } else {
-                io = LocalAppleTalkService()
-            }
-            #else
-            io = LocalAppleTalkService()
-            #endif
+        } catch {
+            throw ValidationError(error.localizedDescription)
         }
-
-        let spec = (isEtherTalk && root.globalOptions.receiveInterface != nil)
-            ? "\(iface),\(root.globalOptions.receiveInterface!)"
-            : iface
-        try await io.open(interface: spec, promiscuous: true)
-        return (io, iface)
+        let opened = try await AppleTalkDatagramOpener.open(
+            transport: resolved,
+            mode: root.globalOptions.mode,
+            replySocket: replySocket,
+            receiveInterface: root.globalOptions.receiveInterface,
+            isServerNode: isServerNode,
+            promiscuous: true
+        )
+        return (opened.io, opened.interface)
     }
 
     /// Parse one or more repeatable/comma-separated `--type` CLI options into ordered unique ``ClassicPrinterType`` values.
@@ -144,62 +118,22 @@ struct PrintCommand: AsyncParsableCommand {
         replySocket: UInt8,
         router: AppleTalkRouterInfo?
     ) async throws -> (name: String, address: AppleTalkAddress, printerType: ClassicPrinterType) {
-        if let addr = try? AppleTalkAddressParser.parse(target) {
-            return ("\(addr.network).\(addr.node).\(addr.socket)", addr, explicitType ?? .laserWriter)
+        let searchTypes = explicitType.map { [$0.nbpType] } ?? ClassicPrinterType.allSupportedNBPTypes
+        do {
+            let resolved = try await PAPPrinterResolver.resolve(
+                target: target,
+                zone: zone,
+                nbpTypes: searchTypes,
+                io: io,
+                localAddress: localAddress,
+                replySocket: replySocket,
+                router: router
+            )
+            let resolvedType = explicitType ?? ClassicPrinterType.from(nbpType: resolved.nbpType) ?? .laserWriter
+            return (resolved.name, resolved.address, resolvedType)
+        } catch {
+            throw ValidationError(error.localizedDescription)
         }
-
-        // Parse optional "object:Type@zone" syntax
-        var objectName = target
-        var effectiveZone = zone
-        var explicitNBPType: String? = explicitType?.nbpType
-        if let atIdx = objectName.lastIndex(of: "@") {
-            let z = String(objectName[objectName.index(after: atIdx)...])
-            if !z.isEmpty { effectiveZone = z }
-            objectName = String(objectName[..<atIdx])
-        }
-        if let colonIdx = objectName.firstIndex(of: ":") {
-            let t = String(objectName[objectName.index(after: colonIdx)...])
-            if !t.isEmpty { explicitNBPType = t }
-            objectName = String(objectName[..<colonIdx])
-        }
-        if objectName.isEmpty { objectName = "=" }
-
-        let searchTypes: [String]
-        if let explicitNBP = explicitNBPType {
-            searchTypes = [explicitNBP]
-        } else {
-            searchTypes = ClassicPrinterType.allSupportedNBPTypes
-        }
-
-        // When searching across all printer types, use NBP wildcard type "=" and filter matches
-        // so one lookup round finds any classic printer immediately.
-        let lookupType = searchTypes.count == 1 ? searchTypes[0] : "="
-        let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-            io: io,
-            localAddress: localAddress,
-            replySocket: replySocket,
-            router: router,
-            object: objectName,
-            type: lookupType,
-            zone: effectiveZone,
-            timeout: .seconds(3),
-            retryInterval: .seconds(1)
-        )
-
-        let matching = tuples.filter { tuple in
-            if searchTypes.count == 1 {
-                return tuple.type.caseInsensitiveCompare(searchTypes[0]) == .orderedSame
-            }
-            return ClassicPrinterType.from(nbpType: tuple.type) != nil
-        }
-
-        guard let match = matching.first else {
-            let typeLabel = explicitNBPType ?? "AppleTalk"
-            throw ValidationError("No \(typeLabel) printer matching '\(target)' found in zone '\(effectiveZone)'.")
-        }
-        let addr = AppleTalkAddress(network: match.network, node: match.node, socket: match.socket)
-        let resolvedType = explicitType ?? ClassicPrinterType.from(nbpType: match.type) ?? .laserWriter
-        return (match.object, addr, resolvedType)
     }
 
     /// Shared discovery runner for `aft print list` and `aft print discover`.

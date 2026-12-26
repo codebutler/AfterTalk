@@ -70,40 +70,16 @@ extension TalkCommand {
 
             let clientSocket = AEPConstants.defaultClientSocket
             let transport = parent.resolveTransport()
-            let interfaceLabel: String
-            let interfaceSpec: String
-            let io: AppleTalkDatagramIO
-
-            switch transport {
-            case .tcp:
-                throw ServiceFactoryError.discoveryNotSupported
-            case .etherTalk(let iface):
-                interfaceLabel = iface
-                interfaceSpec = parent.root.globalOptions.receiveInterface.map { "\(iface),\($0)" } ?? iface
-                #if os(macOS)
-                if parent.root.globalOptions.mode == .xpc {
-                    io = XPCDDPDatagramIO(socket: clientSocket)
-                } else {
-                    io = LocalAppleTalkService()
-                }
-                #else
-                io = LocalAppleTalkService()
-                #endif
-            case .ltoUDP(let group, let port):
-                interfaceLabel = LToUDPConstants.interfaceString(group: group, port: port)
-                interfaceSpec = interfaceLabel
-                io = LToUDPService(group: group, port: port, preferredNode: localNode)
-            case .aurp(let peerHost, let peerPort, let localPort):
-                interfaceLabel = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-                interfaceSpec = interfaceLabel
-                io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-            case .tashTalk(let device):
-                interfaceLabel = TashTalkConstants.interfaceString(device: device)
-                interfaceSpec = interfaceLabel
-                io = TashTalkService(devicePath: device, preferredNode: localNode)
-            }
-
-            try await io.open(interface: interfaceSpec, promiscuous: true)
+            let opened = try await AppleTalkDatagramOpener.open(
+                transport: transport,
+                mode: parent.root.globalOptions.mode,
+                replySocket: clientSocket,
+                receiveInterface: parent.root.globalOptions.receiveInterface,
+                preferredNode: localNode,
+                promiscuous: true
+            )
+            let interfaceLabel = opened.interface
+            let io = opened.io
             do {
                 let (acquiredAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                     interface: interfaceLabel,

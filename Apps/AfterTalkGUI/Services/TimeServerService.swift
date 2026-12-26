@@ -6,8 +6,10 @@
 // - Local RFC 4330 SNTP/NTP responder (UDP port 123, configurable) for Mac OS 8.5–9
 
 import Foundation
+import AFPSession
 import AppleTalkCore
 import AFPProtocol
+import Shared
 import TimeServer
 import SwiftImGui
 
@@ -153,40 +155,25 @@ final class TimeServerService {
 
         let timeLordIO: AppleTalkDatagramIO?
         if startTimeLord {
-            let lowerIface = effectiveInterface.lowercased()
-            if TashTalkConstants.isTashTalkInterface(effectiveInterface) {
-                guard let devPath = TashTalkConstants.parseSpec(effectiveInterface) else {
-                    isStarting = false
-                    errorMessage = "Invalid TashTalk serial device: \(effectiveInterface)"
-                    return
-                }
-                timeLordIO = TashTalkService(devicePath: devPath, isServerNode: true)
-            } else if lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
-                let spec = LToUDPConstants.parseSpec(effectiveInterface)
-                timeLordIO = LToUDPService(
-                    group: spec?.group ?? LToUDPConstants.defaultMulticastGroup,
-                    port: spec?.port ?? LToUDPConstants.defaultPort,
-                    isServerNode: true
-                )
-            } else if lowerIface.hasPrefix(AURPConstants.interfacePrefix) {
-                guard let spec = AURPConstants.parseSpec(effectiveInterface) else {
-                    isStarting = false
-                    errorMessage = "Invalid AURP peer address: \(effectiveInterface)"
-                    return
-                }
-                timeLordIO = AURPTunnelService(
-                    peerHost: spec.peerHost,
-                    peerPort: spec.peerPort,
-                    localPort: spec.localPort
-                )
-            } else {
+            do {
+                let transport = try AppleTalkDatagramOpener.resolveTransport(interface: effectiveInterface)
+                let mode: RuntimeMode
                 #if os(macOS)
-                timeLordIO = useXPC
-                    ? XPCDDPDatagramIO(socket: TimeLordConstants.defaultStandaloneSocket)
-                    : LocalAppleTalkService()
+                mode = useXPC ? .xpc : .standalone
                 #else
-                timeLordIO = LocalAppleTalkService()
+                _ = useXPC
+                mode = .standalone
                 #endif
+                timeLordIO = try AppleTalkDatagramOpener.make(
+                    transport: transport,
+                    mode: mode,
+                    replySocket: TimeLordConstants.defaultStandaloneSocket,
+                    isServerNode: true
+                ).io
+            } catch {
+                isStarting = false
+                errorMessage = error.localizedDescription
+                return
             }
         } else {
             timeLordIO = nil

@@ -1,4 +1,11 @@
+// Import FoundationEssentials on Linux so Swift 6.2.3/6.2.4 does not synthesize the
+// `_Testing_Foundation` cross-import overlay under C++ interop into the shared module cache
+// (which breaks non-C++ test targets like `SharedTests` when compiled in the same build).
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Testing
 import SwiftImGui
 

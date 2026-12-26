@@ -32,42 +32,15 @@ extension TalkCommand {
             parent.root.globalOptions.configureLogging()
 
             let transport = parent.resolveTransport()
-            let interface: String
-            let io: AppleTalkDatagramIO
-
-            switch transport {
-            case .tcp:
-                throw ServiceFactoryError.discoveryNotSupported
-            case .etherTalk(let iface):
-                interface = iface
-                #if os(macOS)
-                if parent.root.globalOptions.mode == .xpc {
-                    io = XPCDDPDatagramIO(socket: 0x20)
-                } else {
-                    io = LocalAppleTalkService()
-                }
-                #else
-                io = LocalAppleTalkService()
-                #endif
-            case .ltoUDP(let group, let port):
-                interface = LToUDPConstants.interfaceString(group: group, port: port)
-                io = LToUDPService(group: group, port: port)
-            case .aurp(let peerHost, let peerPort, let localPort):
-                interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-                io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-            case .tashTalk(let device):
-                interface = TashTalkConstants.interfaceString(device: device)
-                io = TashTalkService(devicePath: device)
-            }
-
-            let interfaceSpec: String
-            if case .etherTalk = transport, let rx = parent.root.globalOptions.receiveInterface {
-                interfaceSpec = "\(interface),\(rx)"
-            } else {
-                interfaceSpec = interface
-            }
-
-            try await io.open(interface: interfaceSpec, promiscuous: true)
+            let opened = try await AppleTalkDatagramOpener.open(
+                transport: transport,
+                mode: parent.root.globalOptions.mode,
+                replySocket: 0x20,
+                receiveInterface: parent.root.globalOptions.receiveInterface,
+                promiscuous: true
+            )
+            let interface = opened.interface
+            let io = opened.io
             do {
                 let probeMs = max(250, Int((timeout * 350.0).rounded()))
                 let queryMs = max(600, Int((timeout * 650.0).rounded()))

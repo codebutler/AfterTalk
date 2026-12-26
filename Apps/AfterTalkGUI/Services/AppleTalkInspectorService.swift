@@ -8,8 +8,10 @@
 // - Runs live AEP Echo / Ping tests (`AEPPingClient`) against any selected node
 
 import Foundation
+import AFPSession
 import AppleTalkCore
 import AFPProtocol
+import Shared
 import SwiftImGui
 
 struct InspectorZoneOption: Identifiable, Equatable {
@@ -548,27 +550,21 @@ final class AppleTalkInspectorService {
         replySocket: UInt8,
         useXPC: Bool
     ) -> AppleTalkDatagramIO? {
-        let lower = iface.lowercased()
-        if lower.hasPrefix(LToUDPConstants.interfacePrefix) {
-            let parsed = LToUDPConstants.parseSpec(iface)
-            return LToUDPService(
-                group: parsed?.group ?? LToUDPConstants.defaultMulticastGroup,
-                port: parsed?.port ?? LToUDPConstants.defaultPort
-            )
+        guard let transport = try? AppleTalkDatagramOpener.resolveTransport(interface: iface) else {
+            return nil
         }
-        if lower.hasPrefix(AURPConstants.interfacePrefix) {
-            guard let parsed = AURPConstants.parseSpec(iface) else { return nil }
-            return AURPTunnelService(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort
-            )
-        }
+        let mode: RuntimeMode
         #if os(macOS)
-        return useXPC ? XPCDDPDatagramIO(socket: replySocket) : LocalAppleTalkService()
+        mode = useXPC ? .xpc : .standalone
         #else
-        return LocalAppleTalkService()
+        _ = useXPC
+        mode = .standalone
         #endif
+        return try? AppleTalkDatagramOpener.make(
+            transport: transport,
+            mode: mode,
+            replySocket: replySocket
+        ).io
     }
 
     // MARK: - Demo Seeding (Automated Screenshot QA)

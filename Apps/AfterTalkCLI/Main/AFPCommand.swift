@@ -30,7 +30,16 @@ struct GlobalOptions: ParsableArguments {
 
     /// Create the service factory for this session (throws on unsupported platform modes)
     func makeServiceFactory() throws -> ServiceFactory {
-        try createServiceFactory(mode: mode, receiveInterface: receiveInterface)
+        switch mode {
+        case .standalone:
+            return StandaloneServiceFactory(receiveInterface: receiveInterface)
+        case .xpc:
+            #if os(macOS)
+            return XPCServiceFactory()
+            #else
+            throw ValidationError("--mode xpc is only supported on macOS; use --mode standalone on Linux.")
+            #endif
+        }
     }
 
     func validate() throws {
@@ -76,7 +85,7 @@ struct AFTCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "aft",
         abstract: "AFP & AppleTalk client for Classic Mac OS servers and printers",
-        subcommands: [TalkCommand.self, AFPCommand.self, PrintCommand.self, PPCCommand.self, MacIPCommand.self, TimeCommand.self, NetBootCommand.self, RouterCommand.self, P2PCommand.self, ProxyCommand.self, ANACommand.self]
+        subcommands: [TalkCommand.self, AFPCommand.self, PrintCommand.self, PPCCommand.self, MacIPCommand.self, TimeCommand.self, NetBootCommand.self, RouterCommand.self, P2PCommand.self, ProxyCommand.self, ANACommand.self, MCPCommand.self]
     )
 
     @OptionGroup var globalOptions: GlobalOptions

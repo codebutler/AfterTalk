@@ -235,9 +235,12 @@ struct AURPTests {
         let zones = await localPeer.learnedZones()
         #expect(zones == ["Design", "Engineering", "GlobalTalk"])
 
-        // Verify Tickle / Tickle-Ack
+        // Verify Tickle / Tickle-Ack (bounded poll avoids scheduling flakes under heavy parallel test load)
         try await localPeer.sendTickleNow()
-        try await Task.sleep(for: .milliseconds(30))
+        for _ in 0..<25 {
+            if await localPeer.receivedTickleAcks >= 1 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(await localPeer.receivedTickleAcks >= 1)
 
         // Verify AppleTalkZoneDiscovery synthesizes ZIP GetNetInfo + GetZoneList transparently!

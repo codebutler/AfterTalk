@@ -39,22 +39,21 @@ jobs:
   build-linux:
     name: Build & Test (Linux)
     runs-on: ubuntu-24.04
+    container: swift:6.2.4-noble
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Swift
-        uses: swift-actions/setup-swift@v2
-        with:
-          swift-version: "6.2"
+      - name: Check Swift version
+        run: swift --version
 
       - name: Cache SwiftPM dependencies
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-swift624-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-
+            ${{ runner.os }}-swift624-${{ github.repository }}-spm-
 
       - name: Build
         run: swift build
@@ -65,22 +64,19 @@ jobs:
   build-linux-gui-wayland:
     name: Linux GUI & Headless Wayland (Sway)
     runs-on: ubuntu-24.04
+    container: swift:6.2.4-noble
     env:
       SDL3_VERSION: "3.2.8"
+      DEBIAN_FRONTEND: noninteractive
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Swift
-        uses: swift-actions/setup-swift@v2
-        with:
-          swift-version: "6.2"
-
       - name: Install Linux GUI & Wayland dependencies
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build pkg-config python3 \
+          apt-get update -qq
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl cmake ninja-build pkg-config python3 \
             sway grim \
             libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
@@ -110,17 +106,17 @@ jobs:
             cp -a /tmp/sdl3-install/usr/local/. "$HOME/.local/sdl3/"
             rm -rf "/tmp/SDL3-${SDL3_VERSION}" /tmp/sdl3-build /tmp/sdl3-install
           fi
-          sudo cp -a "$HOME/.local/sdl3/." /usr/local/
-          sudo ldconfig
+          cp -a "$HOME/.local/sdl3/." /usr/local/
+          ldconfig
           pkg-config --modversion sdl3
 
       - name: Cache SwiftPM dependencies (Linux GUI)
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-gui-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-gui-swift624-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-gui-${{ github.repository }}-spm-
+            ${{ runner.os }}-gui-swift624-${{ github.repository }}-spm-
 
       - name: Build AfterTalkGUI & run SwiftImGuiTests
         run: |

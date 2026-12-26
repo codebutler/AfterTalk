@@ -29,11 +29,11 @@ struct SettingsScreen: Screen {
     var netBoot: NetBootSharingService { appState.netBootService }
     var proxy: RetroProxyService { appState.retroProxyService }
 
-    // Outer 808pt -> usable content width = 808 - 29 = 779pt (fits all 10 top tabs cleanly on one row)
-    private let panelWidth: Float = 808
-    private let contentWidth: Float = 779
-    // Inside PlatinumTabView (panePadX = 12 each side): 779 - 24 = 755pt
-    let tabInnerWidth: Float = 755
+    // Outer 856pt -> usable content width = 856 - 29 = 827pt (fits all 11 top tabs cleanly on one row)
+    private let panelWidth: Float = 856
+    private let contentWidth: Float = 827
+    // Inside PlatinumTabView (panePadX = 12 each side): 827 - 24 = 803pt
+    let tabInnerWidth: Float = 803
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
@@ -67,6 +67,8 @@ struct SettingsScreen: Screen {
                         appState.netBootService.rescanImages()
                     } else if newValue == 9 {
                         appState.refreshOmarchyThemeAccent()
+                    } else if newValue == 10 {
+                        Task { await appState.mcpService.refreshApprovalSnapshot() }
                     }
                 }
             )
@@ -74,7 +76,7 @@ struct SettingsScreen: Screen {
             let labels = appState.mountLabels
             PlatinumTabView(
                 "##aftertalk_settings_tabs",
-                tabs: ["AppleTalk", labels.settingsTabTitle, "AppleShare", "Printing", "MacIP", "Time", "Proxy", "NetBoot", "Dial-In", "Appearance"],
+                tabs: ["AppleTalk", labels.settingsTabTitle, "AppleShare", "Printing", "MacIP", "Time", "Proxy", "NetBoot", "Dial-In", "Appearance", "MCP"],
                 selection: tabBinding,
                 width: contentWidth
             ) { [self] in
@@ -101,8 +103,10 @@ struct SettingsScreen: Screen {
                     renderNetBootTab()
                 case 8:
                     renderARAPTab()
-                default:
+                case 9:
                     renderAppearanceTab()
+                default:
+                    renderMCPTab()
                 }
             }
             Spacing()

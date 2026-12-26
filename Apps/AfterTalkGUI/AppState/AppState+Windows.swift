@@ -185,6 +185,9 @@ extension AppState {
         case .arapActivity:
             showARAPActivity = false
             _focusedWindow = nil
+        case .mcpActivity:
+            showMCPActivity = false
+            _focusedWindow = nil
         case .networkAssistant:
             showNetworkAssistant = false
             _focusedWindow = nil
@@ -210,8 +213,8 @@ extension AppState {
         showWidgetGallery || showSettings || showAppleShareActivity || showPrinters
             || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter
             || showProgramLinking || showHelperMonitor || showRetroProxyLog
-            || showNetBootActivity || showARAPActivity || showNetworkAssistant
-            || anaService.remoteWindows.contains(where: \.isOpen)
+            || showNetBootActivity || showARAPActivity || showMCPActivity
+            || showNetworkAssistant || anaService.remoteWindows.contains(where: \.isOpen)
     }
 
     /// Show (or bring to front) the floating AfterTalk Toolbar palette.

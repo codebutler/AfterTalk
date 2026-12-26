@@ -6,6 +6,7 @@
 
 import ArgumentParser
 import Foundation
+import AFPSession
 import AppleTalkCore
 import AFPProtocol
 import MacIPGateway
@@ -76,54 +77,19 @@ struct MacIPCommand: AsyncParsableCommand {
                 socket: socket
             )
 
-            let rawInterface = interface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let effectiveInterface: String
-            let io: AppleTalkDatagramIO
-            var isEtherTalk = false
-
-            if TashTalkConstants.isTashTalkInterface(rawInterface),
-               let devPath = TashTalkConstants.parseSpec(rawInterface) {
-                effectiveInterface = TashTalkConstants.interfaceString(device: devPath)
-                io = TashTalkService(devicePath: devPath, isServerNode: true)
-            } else if rawInterface.lowercased() == "ltoudp" || rawInterface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) {
-                let parsed = rawInterface.lowercased() == "ltoudp" ? nil : LToUDPConstants.parseSpec(rawInterface)
-                let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
-                let port = parsed?.port ?? LToUDPConstants.defaultPort
-                effectiveInterface = LToUDPConstants.interfaceString(group: group, port: port)
-                io = LToUDPService(group: group, port: port, isServerNode: true)
-            } else if rawInterface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
-                      let parsed = AURPConstants.parseSpec(rawInterface) {
-                effectiveInterface = AURPConstants.interfaceString(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                )
-                io = AURPTunnelService(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                )
-            } else {
-                isEtherTalk = true
-                effectiveInterface = rawInterface.isEmpty
-                    ? NetworkInterfaces.defaultEthernetInterface()
-                    : rawInterface
-                #if os(macOS)
-                if parent.root.globalOptions.mode == .xpc {
-                    io = XPCDDPDatagramIO(socket: config.socket)
-                } else {
-                    io = LocalAppleTalkService()
-                }
-                #else
-                io = LocalAppleTalkService()
-                #endif
-            }
-
-            let openSpec = (isEtherTalk && parent.root.globalOptions.receiveInterface != nil)
-                ? "\(effectiveInterface),\(parent.root.globalOptions.receiveInterface!)"
-                : effectiveInterface
-
-            try await io.open(interface: openSpec, promiscuous: true)
+            let resolved = try AppleTalkDatagramOpener.resolveTransport(
+                interface: interface?.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            let opened = try await AppleTalkDatagramOpener.open(
+                transport: resolved,
+                mode: parent.root.globalOptions.mode,
+                replySocket: config.socket,
+                receiveInterface: parent.root.globalOptions.receiveInterface,
+                isServerNode: true,
+                promiscuous: true
+            )
+            let io = opened.io
+            let effectiveInterface = opened.interface
 
             let gateway = MacIPGateway(
                 io: io,

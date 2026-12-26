@@ -10,6 +10,7 @@
 import Foundation
 import Logging
 import AFPProtocol
+import AfterTalkClient
 import AppleTalkCore
 import SwiftImGui
 
@@ -298,52 +299,21 @@ final class SLPAFPBrowser {
     /// Open a short-lived DSI/TCP connection to `host:port`, request `FPGetSrvrInfo` via `DSIGetStatus`
     /// without logging in, and extract server name, AFP versions, UAM list, and 16-byte `ServerSignature`.
     private nonisolated static func probeEndpoint(host: String, port: UInt16) async -> SLPProbeOutcome {
-        var outcome = SLPProbeOutcome(
-            serverName: nil,
-            supportedUAMs: [],
-            supportedAFPVersions: [],
-            serverSignature: nil,
-            didParseServerInfo: false
+        guard let probed = try? await AFPServerProber.probeTCP(host: host, port: port, timeout: probeTimeout) else {
+            return SLPProbeOutcome(
+                serverName: nil,
+                supportedUAMs: [],
+                supportedAFPVersions: [],
+                serverSignature: nil,
+                didParseServerInfo: false
+            )
+        }
+        return SLPProbeOutcome(
+            serverName: probed.preferredDisplayName,
+            supportedUAMs: probed.supportedUAMs,
+            supportedAFPVersions: probed.afpVersions,
+            serverSignature: probed.serverSignature,
+            didParseServerInfo: true
         )
-
-        let transport = DSITransport(host: host, port: port)
-        let probeTask = Task<Data?, Never> {
-            do {
-                try await transport.connect()
-                let payload = try await transport.getServerStatus()
-                await transport.disconnect()
-                return payload
-            } catch {
-                await transport.disconnect()
-                return nil
-            }
-        }
-        let timeoutTask = Task {
-            try? await Task.sleep(for: probeTimeout)
-            probeTask.cancel()
-            await transport.disconnect()
-        }
-        let payload = await probeTask.value
-        timeoutTask.cancel()
-
-        guard let payload, let info = try? AFPServerInfo(data: payload) else {
-            return outcome
-        }
-
-        let preferredName: String? = {
-            if let utf8 = info.utf8ServerName?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !utf8.isEmpty {
-                return utf8
-            }
-            let raw = info.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-            return raw.isEmpty ? nil : raw
-        }()
-
-        outcome.serverName = preferredName
-        outcome.supportedUAMs = info.uamList
-        outcome.supportedAFPVersions = info.afpVersions
-        outcome.serverSignature = info.serverSignature
-        outcome.didParseServerInfo = true
-        return outcome
     }
 }
