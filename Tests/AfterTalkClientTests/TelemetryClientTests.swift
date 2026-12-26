@@ -1,0 +1,509 @@
+// TelemetryClientTests.swift
+// AfterTalkClientTests
+//
+// Unit and loopback HTTP transport tests for AfterTalk's cross-platform
+// TelemetryDeck Ingest API v3 client.
+
+import Foundation
+import Testing
+@testable import AfterTalkClient
+#if !os(WASI)
+import NIOCore
+import NIOHTTP1
+import NIOPosix
+#endif
+
+@Suite("TelemetryDeck Ingest API v3 Client")
+struct TelemetryClientTests {
+
+    // MARK: - Configuration & Endpoint Validation
+
+    @Test("Default AfterTalk configuration targets com.codebutler namespace and app ID")
+    func defaultConfiguration() throws {
+        let config = TelemetryConfig.afterTalk
+        #expect(config.appID == "1D260624-EF41-4597-B670-4B77114BAC0B")
+        #expect(config.namespace == "com.codebutler")
+
+        let endpoint = try config.validatedEndpointURL()
+        #expect(endpoint.absoluteString == "https://nom.telemetrydeck.com/v3/com.codebutler/")
+    }
+
+    @Test("Endpoint validation rejects empty appID, reserved 'w' namespace, and invalid chars")
+    func endpointValidationRejectsInvalidConfigs() {
+        #expect(throws: TelemetryError.self) {
+            _ = try TelemetryConfig(appID: "   ", namespace: "com.codebutler").validatedEndpointURL()
+        }
+        #expect(throws: TelemetryError.self) {
+            _ = try TelemetryConfig(appID: "ABC", namespace: "").validatedEndpointURL()
+        }
+        #expect(throws: TelemetryError.self) {
+            _ = try TelemetryConfig(appID: "ABC", namespace: "w").validatedEndpointURL()
+        }
+        #expect(throws: TelemetryError.self) {
+            _ = try TelemetryConfig(appID: "ABC", namespace: "bad/namespace").validatedEndpointURL()
+        }
+    }
+
+    // MARK: - User ID Hashing & Persistence
+
+    @Test("SHA-256 user identifier hashing matches FIPS 180-4 test vector")
+    func sha256Hashing() {
+        // SHA-256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+        #expect(
+            TelemetryClient.hashUserIdentifier("abc")
+                == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+        #expect(
+            TelemetryClient.hashUserIdentifier("ab", salt: "c")
+                == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+    }
+
+    @Test("Install UUID persists across events and resets when telemetry is disabled")
+    func installIdentifierPersistenceAndReset() async {
+        let store = InMemoryTelemetryPreferencesStore(isTelemetryEnabled: true, installIdentifier: nil)
+        let client = TelemetryClient(config: .afterTalk, store: store)
+
+        let firstEvent = await client.makeAppOpenedEvent(isTestMode: false)
+        let secondEvent = await client.makeAppOpenedEvent(isTestMode: false)
+
+        // Same install => identical hashed clientUser, distinct per-launch sessionID.
+        #expect(!firstEvent.clientUser.isEmpty)
+        #expect(firstEvent.clientUser.count == 64)
+        #expect(firstEvent.clientUser == secondEvent.clientUser)
+        #expect(firstEvent.sessionID != secondEvent.sessionID)
+
+        // Disabling resets stored install UUID so re-enabling starts fresh.
+        await client.setEnabled(false)
+        #expect(await client.isEnabled() == false)
+
+        await client.setEnabled(true)
+        #expect(await client.isEnabled() == true)
+
+        let postResetEvent = await client.makeAppOpenedEvent(isTestMode: false)
+        #expect(postResetEvent.clientUser != firstEvent.clientUser)
+    }
+
+    @Test("UserDefaults store defaults to enabled and persists toggle + install UUID")
+    func userDefaultsStoreBehavior() {
+        let suiteName = "com.codebutler.aftertalk.telemetry.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var store = UserDefaultsTelemetryPreferencesStore(defaults: defaults)
+        #expect(store.isTelemetryEnabled == true)
+        #expect(store.installIdentifier == nil)
+
+        let firstID = store.getOrCreateInstallIdentifier()
+        #expect(!firstID.isEmpty)
+        #expect(store.getOrCreateInstallIdentifier() == firstID)
+
+        store.isTelemetryEnabled = false
+        store.resetInstallIdentifier()
+        #expect(store.isTelemetryEnabled == false)
+        #expect(store.installIdentifier == nil)
+    }
+
+    // MARK: - TelemetryDeck Ingest API v3 Wire Format
+
+    @Test("Event encodes as flat TelemetryDeck Ingest API v3 JSON array without nested payload")
+    func v3JSONWireFormat() throws {
+        let fixedDate = Date(timeIntervalSince1970: 1_766_765_400.125) // 2025-12-26T16:10:00.125Z
+        let context = TelemetryDeviceContext(
+            operatingSystem: "macOS",
+            platform: "macOS",
+            systemVersion: "macOS 26.0.0",
+            systemMajorVersion: "macOS 26",
+            systemMajorMinorVersion: "macOS 26.0",
+            architecture: "arm64",
+            appVersion: "1.2.3",
+            buildNumber: "42",
+            isDebug: false
+        )
+        var params = context.telemetryParameters()
+        params["Invalid Key/Name"] = .string("sanitized")
+
+        let event = TelemetryEvent(
+            appID: TelemetryConfig.defaultAppID,
+            clientUser: TelemetryClient.hashUserIdentifier("install-123"),
+            type: TelemetryEvent.sessionStartedType,
+            sessionID: "SESSION-0001",
+            receivedAt: fixedDate,
+            isTestMode: false,
+            parameters: params
+        )
+
+        let data = try TelemetryEvent.encodeBatchJSON([event])
+        let decoded = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        let obj = try #require(decoded?.first)
+
+        #expect(decoded?.count == 1)
+        #expect(obj["payload"] == nil) // Flat v3 format (no nested v2 payload dictionary)
+        #expect(obj["appID"] as? String == "1D260624-EF41-4597-B670-4B77114BAC0B")
+        #expect(obj["clientUser"] as? String == TelemetryClient.hashUserIdentifier("install-123"))
+        #expect(obj["type"] as? String == "TelemetryDeck.Session.started")
+        #expect(obj["sessionID"] as? String == "SESSION-0001")
+        #expect(obj["isTestMode"] as? String == "false")
+        #expect(obj["receivedAt"] as? String == "2025-12-26T16:10:00.125Z")
+        #expect(obj["TelemetryDeck.AppInfo.version"] as? String == "1.2.3")
+        #expect(obj["TelemetryDeck.AppInfo.buildNumber"] as? String == "42")
+        #expect(obj["TelemetryDeck.AppInfo.versionAndBuildNumber"] as? String == "1.2.3 42")
+        #expect(obj["TelemetryDeck.Device.operatingSystem"] as? String == "macOS")
+        #expect(obj["TelemetryDeck.Device.platform"] as? String == "macOS")
+        #expect(obj["TelemetryDeck.Device.systemVersion"] as? String == "macOS 26.0.0")
+        #expect(obj["TelemetryDeck.Device.systemMajorVersion"] as? String == "macOS 26")
+        #expect(obj["TelemetryDeck.Device.systemMajorMinorVersion"] as? String == "macOS 26.0")
+        #expect(obj["TelemetryDeck.Device.architecture"] as? String == "arm64")
+        #expect(obj["TelemetryDeck.RunContext.isDebug"] as? Bool == false)
+        // Disallowed characters in custom keys are sanitized to `_`.
+        #expect(obj["Invalid_Key_Name"] as? String == "sanitized")
+        #expect(obj["Invalid Key/Name"] == nil)
+    }
+
+    // MARK: - Linux /etc/os-release Parser
+
+    @Test("Linux os-release parser handles Ubuntu, Debian, Arch, quoted escapes, and empty input")
+    func linuxOSReleaseParsing() {
+        let ubuntu = """
+        # Comment line
+        PRETTY_NAME="Ubuntu 24.04.1 LTS"
+        NAME="Ubuntu"
+        VERSION_ID="24.04"
+        """
+        let u = TelemetryDeviceContext.parseLinuxOSRelease(ubuntu)
+        #expect(u.systemVersion == "Ubuntu 24.04")
+        #expect(u.majorVersion == "Ubuntu 24")
+        #expect(u.majorMinorVersion == "Ubuntu 24.04")
+
+        let debian = """
+        NAME="Debian GNU/Linux"
+        VERSION_ID="12"
+        """
+        let d = TelemetryDeviceContext.parseLinuxOSRelease(debian)
+        #expect(d.systemVersion == "Debian GNU/Linux 12")
+        #expect(d.majorVersion == "Debian GNU/Linux 12")
+        #expect(d.majorMinorVersion == "Debian GNU/Linux 12")
+
+        let arch = """
+        NAME='Arch Linux'
+        ID=arch
+        """
+        let a = TelemetryDeviceContext.parseLinuxOSRelease(arch)
+        #expect(a.systemVersion == "Arch Linux")
+        #expect(a.majorVersion == "Arch Linux")
+        #expect(a.majorMinorVersion == "Arch Linux")
+
+        let empty = TelemetryDeviceContext.parseLinuxOSRelease("")
+        #expect(empty.systemVersion == "Linux")
+        #expect(empty.majorVersion == "Linux")
+        #expect(empty.majorMinorVersion == "Linux")
+    }
+
+    // MARK: - Opt-Out & Environment Policy
+
+    @Test("Environment policy enforces user opt-out, DO_NOT_TRACK, CI, capture, and debug gating")
+    func environmentPolicyDecisions() {
+        #expect(
+            TelemetryEnvironmentPolicy.evaluate(isEnabled: false, environment: [:], isDebugBuild: false)
+                == .skip(reason: "disabled by user preference")
+        )
+        #expect(
+            TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: ["DO_NOT_TRACK": "1"], isDebugBuild: false)
+                == .skip(reason: "disabled by DO_NOT_TRACK")
+        )
+        #expect(
+            TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: ["AFTERTALK_NO_TELEMETRY": "true"], isDebugBuild: false)
+                == .skip(reason: "disabled by AFTERTALK_NO_TELEMETRY")
+        )
+        #expect(
+            TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: ["CI": "true"], isDebugBuild: false)
+                == .skip(reason: "disabled in CI environment")
+        )
+        #expect(
+            TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: ["AFTERTALK_CAPTURE_DIR": "/tmp/shots"], isDebugBuild: false)
+                == .skip(reason: "disabled during screenshot capture")
+        )
+        #expect(
+            TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: ["AFTERTALK_WAYLAND_DEMO": "1"], isDebugBuild: false)
+                == .skip(reason: "disabled during Wayland demo run")
+        )
+        #expect(
+            TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: [:], isDebugBuild: true)
+                == .skip(reason: "disabled in DEBUG build (set AFTERTALK_TELEMETRY_TEST_MODE=1 to test)")
+        )
+        #expect(
+            TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: ["AFTERTALK_TELEMETRY_TEST_MODE": "1"], isDebugBuild: true)
+                == .send(isTestMode: true)
+        )
+        #expect(
+            TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: [:], isDebugBuild: false)
+                == .send(isTestMode: false)
+        )
+    }
+
+    // MARK: - End-to-End Loopback HTTP Transport Tests
+
+    #if !os(WASI)
+    @Test("NIOTelemetryHTTPTransport posts valid TelemetryDeck v3 request to local loopback server")
+    func nioLoopbackDeliverySuccess() async throws {
+        let server = try await LoopbackTelemetryServer.start(statusCode: 200, responseBody: "1")
+        defer { Task { await server.shutdown() } }
+
+        let config = TelemetryConfig(
+            appID: TelemetryConfig.defaultAppID,
+            namespace: TelemetryConfig.defaultNamespace,
+            apiBaseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
+            isTestMode: false,
+            timeoutSeconds: 5
+        )
+        let store = InMemoryTelemetryPreferencesStore(
+            isTelemetryEnabled: true,
+            installIdentifier: "fixed-install-uuid"
+        )
+        let context = TelemetryDeviceContext(
+            operatingSystem: "Linux",
+            platform: "Linux",
+            systemVersion: "Ubuntu 24.04",
+            systemMajorVersion: "Ubuntu 24",
+            systemMajorMinorVersion: "Ubuntu 24.04",
+            architecture: "x86_64",
+            appVersion: "1.0.0",
+            isDebug: false
+        )
+        let client = TelemetryClient(
+            config: config,
+            store: store,
+            transport: NIOTelemetryHTTPTransport(),
+            contextProvider: { context },
+            sessionIDProvider: { "LOOPBACK-SESSION" }
+        )
+
+        let result = await client.sendAppOpenedIfAllowed(environment: [:], isDebugBuild: false)
+        #expect(result == .sent(statusCode: 200))
+
+        let received = try #require(await server.lastRequest())
+        #expect(received.method == "POST")
+        #expect(received.uri == "/v3/com.codebutler/")
+        #expect(received.contentType?.lowercased().contains("application/json") == true)
+
+        let decoded = try JSONSerialization.jsonObject(with: received.body) as? [[String: Any]]
+        let eventObj = try #require(decoded?.first)
+        #expect(eventObj["appID"] as? String == "1D260624-EF41-4597-B670-4B77114BAC0B")
+        #expect(eventObj["type"] as? String == "TelemetryDeck.Session.started")
+        #expect(eventObj["sessionID"] as? String == "LOOPBACK-SESSION")
+        #expect(eventObj["clientUser"] as? String == TelemetryClient.hashUserIdentifier("fixed-install-uuid"))
+        #expect(eventObj["isTestMode"] as? String == "false")
+        #expect(eventObj["TelemetryDeck.Device.operatingSystem"] as? String == "Linux")
+        #expect(eventObj["TelemetryDeck.Device.systemVersion"] as? String == "Ubuntu 24.04")
+        #expect(eventObj["TelemetryDeck.Device.architecture"] as? String == "x86_64")
+        #expect(eventObj["TelemetryDeck.AppInfo.version"] as? String == "1.0.0")
+    }
+
+    @Test("NIOTelemetryHTTPTransport handles HTTP 422 errors without throwing")
+    func nioLoopbackDeliveryHTTP422() async throws {
+        let server = try await LoopbackTelemetryServer.start(statusCode: 422, responseBody: "invalid")
+        defer { Task { await server.shutdown() } }
+
+        let config = TelemetryConfig(
+            appID: TelemetryConfig.defaultAppID,
+            namespace: TelemetryConfig.defaultNamespace,
+            apiBaseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
+            timeoutSeconds: 5
+        )
+        let client = TelemetryClient(
+            config: config,
+            store: InMemoryTelemetryPreferencesStore(isTelemetryEnabled: true),
+            transport: NIOTelemetryHTTPTransport()
+        )
+
+        let result = await client.sendAppOpenedIfAllowed(environment: [:], isDebugBuild: false)
+        #expect(result == .failed("HTTP 422"))
+    }
+
+    @Test("Opted-out client never opens a network connection")
+    func optedOutNeverConnects() async throws {
+        let server = try await LoopbackTelemetryServer.start(statusCode: 200, responseBody: "1")
+        defer { Task { await server.shutdown() } }
+
+        let config = TelemetryConfig(
+            appID: TelemetryConfig.defaultAppID,
+            namespace: TelemetryConfig.defaultNamespace,
+            apiBaseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
+            timeoutSeconds: 5
+        )
+        let client = TelemetryClient(
+            config: config,
+            store: InMemoryTelemetryPreferencesStore(isTelemetryEnabled: false),
+            transport: NIOTelemetryHTTPTransport()
+        )
+
+        let result = await client.sendAppOpenedIfAllowed(environment: [:], isDebugBuild: false)
+        #expect(result == .skipped(reason: "disabled by user preference"))
+        #expect(await server.lastRequest() == nil)
+    }
+
+    #if os(macOS)
+    @Test("URLSessionTelemetryHTTPTransport delivers valid TelemetryDeck v3 POST on macOS")
+    func urlSessionLoopbackDeliverySuccess() async throws {
+        let server = try await LoopbackTelemetryServer.start(statusCode: 200, responseBody: "1")
+        defer { Task { await server.shutdown() } }
+
+        let config = TelemetryConfig(
+            appID: TelemetryConfig.defaultAppID,
+            namespace: TelemetryConfig.defaultNamespace,
+            apiBaseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
+            timeoutSeconds: 5
+        )
+        let client = TelemetryClient(
+            config: config,
+            store: InMemoryTelemetryPreferencesStore(isTelemetryEnabled: true, installIdentifier: "mac-uuid"),
+            transport: URLSessionTelemetryHTTPTransport()
+        )
+
+        let result = await client.sendAppOpenedIfAllowed(environment: [:], isDebugBuild: false)
+        #expect(result == .sent(statusCode: 200))
+
+        let received = try #require(await server.lastRequest())
+        #expect(received.method == "POST")
+        #expect(received.uri == "/v3/com.codebutler/")
+    }
+    #endif
+    #endif
+}
+
+// MARK: - Local Loopback HTTP Test Server
+
+#if !os(WASI)
+private struct CapturedHTTPRequest: Sendable {
+    let method: String
+    let uri: String
+    let contentType: String?
+    let body: Data
+}
+
+private actor LoopbackRequestRecorder {
+    private var latest: CapturedHTTPRequest?
+
+    func record(_ request: CapturedHTTPRequest) {
+        latest = request
+    }
+
+    func last() -> CapturedHTTPRequest? {
+        latest
+    }
+}
+
+private final class LoopbackTelemetryServer: @unchecked Sendable {
+    let port: Int
+    private let group: MultiThreadedEventLoopGroup
+    private let channel: Channel
+    private let recorder: LoopbackRequestRecorder
+
+    private init(
+        port: Int,
+        group: MultiThreadedEventLoopGroup,
+        channel: Channel,
+        recorder: LoopbackRequestRecorder
+    ) {
+        self.port = port
+        self.group = group
+        self.channel = channel
+        self.recorder = recorder
+    }
+
+    static func start(statusCode: UInt, responseBody: String) async throws -> LoopbackTelemetryServer {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let recorder = LoopbackRequestRecorder()
+
+        let bootstrap = ServerBootstrap(group: group)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { channel in
+                channel.pipeline.configureHTTPServerPipeline().flatMap {
+                    channel.pipeline.addHandler(
+                        LoopbackHTTPHandler(
+                            statusCode: statusCode,
+                            responseBody: responseBody,
+                            recorder: recorder
+                        )
+                    )
+                }
+            }
+
+        let channel = try await bootstrap.bind(host: "127.0.0.1", port: 0).get()
+        let boundPort = channel.localAddress?.port ?? 0
+        return LoopbackTelemetryServer(port: boundPort, group: group, channel: channel, recorder: recorder)
+    }
+
+    func lastRequest() async -> CapturedHTTPRequest? {
+        await recorder.last()
+    }
+
+    func shutdown() async {
+        try? await channel.close().get()
+        try? await group.shutdownGracefully()
+    }
+}
+
+private final class LoopbackHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = HTTPServerRequestPart
+    typealias OutboundOut = HTTPServerResponsePart
+
+    private let statusCode: UInt
+    private let responseBody: String
+    private let recorder: LoopbackRequestRecorder
+
+    private var method = ""
+    private var uri = ""
+    private var contentType: String?
+    private var body = Data()
+
+    init(statusCode: UInt, responseBody: String, recorder: LoopbackRequestRecorder) {
+        self.statusCode = statusCode
+        self.responseBody = responseBody
+        self.recorder = recorder
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        switch unwrapInboundIn(data) {
+        case .head(let head):
+            method = head.method.rawValue
+            uri = head.uri
+            contentType = head.headers.first(name: "Content-Type")
+            body = Data()
+        case .body(var buf):
+            if let bytes = buf.readBytes(length: buf.readableBytes) {
+                body.append(contentsOf: bytes)
+            }
+        case .end:
+            let captured = CapturedHTTPRequest(
+                method: method,
+                uri: uri,
+                contentType: contentType,
+                body: body
+            )
+            let recorder = self.recorder
+            let status = HTTPResponseStatus(statusCode: Int(self.statusCode))
+            let respBody = self.responseBody
+            let channel = context.channel
+            let eventLoop = context.eventLoop
+            Task {
+                await recorder.record(captured)
+                eventLoop.execute {
+                    var headers = HTTPHeaders()
+                    headers.add(name: "Content-Type", value: "text/plain; charset=utf-8")
+                    headers.add(name: "Content-Length", value: "\(respBody.utf8.count)")
+                    headers.add(name: "Connection", value: "close")
+                    let head = HTTPResponseHead(version: .http1_1, status: status, headers: headers)
+                    var outBuf = channel.allocator.buffer(capacity: respBody.utf8.count)
+                    outBuf.writeString(respBody)
+                    channel.write(HTTPServerResponsePart.head(head), promise: nil)
+                    channel.write(HTTPServerResponsePart.body(.byteBuffer(outBuf)), promise: nil)
+                    channel.writeAndFlush(HTTPServerResponsePart.end(nil)).whenComplete { _ in
+                        channel.close(promise: nil)
+                    }
+                }
+            }
+        }
+    }
+}
+#endif

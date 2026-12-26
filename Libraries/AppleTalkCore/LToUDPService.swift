@@ -547,12 +547,43 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
 
         do {
             let acquired = try await acquireNodeID()
+            let initialNet = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
+            self.localAddress = AppleTalkAddress(network: initialNet, node: acquired, socket: 0)
+            // Per Inside AppleTalk, 2nd Ed., Ch. 5 (pp. 5-12–5-13, "RTMP Request Packet"),
+            // a newly started nonextended (LocalTalk/LToUDP) node with network == 0 should
+            // broadcast an RTMP Request (DDP type 5, function 0x01) to socket 1 so any
+            // router on the LocalTalk cable immediately returns its network number and node
+            // ID in an RTMP Response, rather than waiting up to 10s for the next periodic
+            // RTMP Data broadcast.
+            if initialNet == 0 && routerInfo == nil {
+                try? await probeLocalTalkRouter(sourceNode: acquired)
+            }
             let net = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
             self.localAddress = AppleTalkAddress(network: net, node: acquired, socket: 0)
             ltoUDPLogger.info("LToUDP opened on \(group):\(port) — acquired node \(net).\(acquired) (senderID=0x\(String(senderID, radix: 16)))")
         } catch {
             await close()
             throw error
+        }
+    }
+
+    /// Broadcast an RTMP Request (`DDP type 5, function 0x01`) on LocalTalk/LToUDP and wait
+    /// briefly (up to 250ms) for a router's RTMP Response (`DDP type 1`) to populate
+    /// ``routerInfo`` and the local cable network number (*Inside AppleTalk, 2nd Ed.*, Ch. 5,
+    /// pp. 5-12–5-13).
+    private func probeLocalTalkRouter(sourceNode: UInt8) async throws {
+        // Build a broadcast RTMP Request to (net 0, node 0xFF, socket 1) using long DDP so
+        // both Phase 1/2 LocalTalk routers and AfterTalk's AppleTalkRouter accept it.
+        let reqPayload = Data([RTMPConstants.requestFunction])
+        try await sendDDP(
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
+            sourceSocket: 0xFE,
+            protocolType: RTMPConstants.requestProtocolType,
+            payload: reqPayload
+        )
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        while routerInfo == nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(15))
         }
     }
 

@@ -47,6 +47,9 @@ public enum PCL3CompressionMode: Int, Sendable, Equatable, CaseIterable {
     case tiffPackBits = 2
     /// Mode 3 (`ESC * b 3 M`): Delta Row compression relative to per-plane seed row.
     case deltaRow = 3
+    /// Mode 9 (`ESC * b 9 M`): Compressed Replacement Delta Row (HP DeskJet / DeskWriter
+    /// PCL 3 Developer's Guide; verified live on `DW 3.1 (AppleTalk)` `CODE 8170`).
+    case compressedDeltaRow = 9
 }
 
 /// HP PCL3 Simple Color plane configuration selected via `ESC * r <n> U`
@@ -152,6 +155,9 @@ public struct PCL3Decoder: Sendable {
         case paramGroup(paramChar: UInt8)
         /// Inside `ESC <paramChar> <groupChar>`, accumulating optional sign + digits + terminator.
         case paramValue(paramChar: UInt8, groupChar: UInt8, valueBytes: [UInt8])
+        /// Consuming an HP DeskWriter AppleTalk job/document header comment (`ESC , c A ... \r`,
+        /// verified in `DW 3.1 (AppleTalk)` `PDEF 100` `entry_0`) until `0x0D`.
+        case commentUntilCR
         /// Reading `remaining` binary raster bytes following `ESC * b <n> V` or `ESC * b <n> W`.
         case rasterPayload(
             remaining: Int,
@@ -159,9 +165,6 @@ public struct PCL3Decoder: Sendable {
             isFinalPlane: Bool,
             continueGroup: (paramChar: UInt8, groupChar: UInt8)?
         )
-        /// Skipping CR/LF-terminated DeskWriter AppleTalk spooler control comments (`ESC , c A JOB ...\r`,
-        /// `ESC , c A DOCUMENT ...\r`; `DW 3.1 (AppleTalk)` `PDEF 100` `entry_0 @ 0x00000000`).
-        case skipLineComment
     }
 
     /// Decode a complete HP PCL3 / DeskWriter byte stream into rendered RGBA pages.
@@ -351,6 +354,8 @@ public struct PCL3Decoder: Sendable {
                 decoded = Self.decompressTIFFPackBits(rawPayload)
             case .deltaRow:
                 decoded = Self.decompressDeltaRow(rawPayload, seedRow: seedRows[planeIdx])
+            case .compressedDeltaRow:
+                decoded = Self.decompressCompressedDeltaRow(rawPayload, seedRow: seedRows[planeIdx])
             }
             planeBuffers[planeIdx] = decoded
             seedRows[planeIdx] = decoded
@@ -511,12 +516,11 @@ public struct PCL3Decoder: Sendable {
                 }
                 return nextDefault
 
-            case (0x2C, 0x63, 0x41): // , c A (HP DeskWriter AppleTalk spooler JOB/DOCUMENT/RENAME comment)
-                // Verified in `DW 3.1 (AppleTalk)` `PDEF 100` `entry_0 @ 0x00000000`:
-                // driver prefixes every AppleTalk PAP job with `ESC , c A  JOB <user>\r` and
-                // `ESC , c A  DOCUMENT <title>\r`; swallow until CR/LF so metadata never renders as page 1 ink.
-                return .skipLineComment
-
+            // --- HP DeskWriter AppleTalk Spooler Comment: ESC , c A <text> \r ---
+            // Verified in `DW 3.1 (AppleTalk)` `PDEF 100` `entry_0` (`0x1b2c6341`): emits
+            // `ESC , c A " JOB <user>\r"` and `ESC , c A " DOCUMENT <title>\r"` before `ESC E`.
+            case (0x2C, 0x63, 0x41): // , c A
+                return .commentUntilCR
             default:
                 return nextDefault
             }
@@ -620,6 +624,11 @@ public struct PCL3Decoder: Sendable {
                     state = .normal
                 }
 
+            case .commentUntilCR:
+                if byte == 0x0D || byte == 0x0A {
+                    state = .normal
+                }
+
             case .rasterPayload(let remaining, var buffer, let isFinalPlane, let continueGroup):
                 buffer.append(byte)
                 if remaining > 1 {
@@ -636,11 +645,6 @@ public struct PCL3Decoder: Sendable {
                     } else {
                         state = .normal
                     }
-                }
-
-            case .skipLineComment:
-                if byte == 0x0D || byte == 0x0A {
-                    state = .normal
                 }
             }
         }
@@ -757,6 +761,86 @@ public struct PCL3Decoder: Sendable {
                 i += 1
             }
             cursor += replaceCount
+        }
+        return row
+    }
+
+    /// Decompress HP PCL3 Compression Method 9 (Compressed Replacement Delta Row, `ESC * b 9 M`).
+    ///
+    /// Applies literal and repeated-byte delta replacement commands against `seedRow`
+    /// (*HP DeskJet / DeskWriter PCL 3 Developer's Guide*; verified live against Classic Mac OS
+    /// `DW 3.1 (AppleTalk)` `CODE 8170`):
+    /// - Empty payload returns `seedRow` unchanged.
+    /// - Control byte with bit 7 == 0 (literal replacement):
+    ///   - `offset = (cmd >> 3) & 0x0F` (if `15`, add continuation bytes until byte `< 255`).
+    ///   - `replaceCount = (cmd & 0x07) + 1` (if `(cmd & 0x07) == 7`, add continuation bytes until byte `< 255`).
+    ///   - Copies `replaceCount` literal bytes at `cursor + offset`.
+    /// - Control byte with bit 7 == 1 (repeated-byte replacement):
+    ///   - `offset = (cmd >> 5) & 0x03` (if `3`, add continuation bytes until byte `< 255`).
+    ///   - `repeatCount = (cmd & 0x1F) + 2` (if `(cmd & 0x1F) == 31`, add continuation bytes until byte `< 255`).
+    ///   - Reads one fill byte and writes `repeatCount` copies at `cursor + offset`.
+    public static func decompressCompressedDeltaRow(_ input: [UInt8], seedRow: [UInt8]) -> [UInt8] {
+        if input.isEmpty {
+            return seedRow
+        }
+        var row = seedRow
+        var cursor = 0
+        var i = 0
+
+        func readExtendedCount(_ base: Int, trigger: Int) -> Int {
+            var total = base
+            if base == trigger {
+                while i < input.count {
+                    let ext = Int(input[i])
+                    i += 1
+                    total += ext
+                    if ext < 255 {
+                        break
+                    }
+                }
+            }
+            return total
+        }
+
+        while i < input.count {
+            let cmd = input[i]
+            i += 1
+            if (cmd & 0x80) == 0 {
+                // Literal replacement: 4-bit offset (bits 6..3) + 3-bit count-1 (bits 2..0)
+                let offset = readExtendedCount(Int((cmd >> 3) & 0x0F), trigger: 15)
+                let rawCount = Int(cmd & 0x07)
+                let replaceCount = readExtendedCount(rawCount, trigger: 7) + 1
+
+                cursor += offset
+                let neededLength = cursor + replaceCount
+                if row.count < neededLength {
+                    row.append(contentsOf: repeatElement(0, count: neededLength - row.count))
+                }
+                for k in 0..<replaceCount {
+                    guard i < input.count else { break }
+                    row[cursor + k] = input[i]
+                    i += 1
+                }
+                cursor += replaceCount
+            } else {
+                // Repeated-byte replacement: 2-bit offset (bits 6..5) + 5-bit count-2 (bits 4..0)
+                let offset = readExtendedCount(Int((cmd >> 5) & 0x03), trigger: 3)
+                let rawCount = Int(cmd & 0x1F)
+                let repeatCount = readExtendedCount(rawCount, trigger: 31) + 2
+                guard i < input.count else { break }
+                let fillByte = input[i]
+                i += 1
+
+                cursor += offset
+                let neededLength = cursor + repeatCount
+                if row.count < neededLength {
+                    row.append(contentsOf: repeatElement(0, count: neededLength - row.count))
+                }
+                for k in 0..<repeatCount {
+                    row[cursor + k] = fillByte
+                }
+                cursor += repeatCount
+            }
         }
         return row
     }

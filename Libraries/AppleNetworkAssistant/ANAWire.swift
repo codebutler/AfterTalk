@@ -1376,6 +1376,12 @@ public struct ANAScreenShareControl: Sendable, Equatable {
     }
 
     /// Convenience factory for `0x23 sub = 1` (Start Observe or Control).
+    ///
+    /// Byte semantics verified in `Remote Desktop` `FUN_0001ae30` and `ARD Agent` `FUN_0000c61c`:
+    /// - `+23` (`useTileProtocol` / set-bounds flag): must be `1` so the agent initializes capture bounds (`iVar4 + 0x24 = 1`).
+    /// - `+24` (`fastNetwork`): `1` for Ethernet/UDP.
+    /// - `+25` (`compressionFlag`): `1` for compressed/tile stream, `0` for raw Classic `sub=2/3` scanlines (`PROC_500.bin`).
+    /// - `+26` (`hideLocalCursor` / tile protocol): `1` for ARD 1.2 32×32 tile mode, `0` for Classic ANA 3.x/4.0.
     public static func start(
         sessionID: UInt16 = 0x0032,
         controlMode: ANAScreenControlMode = .observe,
@@ -1398,11 +1404,12 @@ public struct ANAScreenShareControl: Sendable, Equatable {
             subcommandRaw: ANAScreenShareSubcommand.startObserveControl.rawValue,
             controlMode: controlMode,
             scaleToThumbnail: scaleToThumbnail,
-            useTileProtocol: useTileProtocol,
+            useTileProtocol: true,
             fastNetwork: true,
-            compressionFlag: true,
+            compressionFlag: useTileProtocol,
+            hideLocalCursor: useTileProtocol,
             bounds: aligned,
-            colorDepth: 16,
+            colorDepth: useTileProtocol ? 16 : 0,
             isColor: true,
             observers: [observerAddress]
         )

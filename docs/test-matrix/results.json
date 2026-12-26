@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "runId": "20261226-macos922-completion",
-  "timestamp": "2026-12-26T18:41:13Z",
-  "gitSha": "8b22b32",
+  "timestamp": "2026-12-26T18:45:38Z",
+  "gitSha": "0f39a1b",
   "gitBranch": "test/macos922-completion-sweep",
   "host": {
     "os": "darwin",
@@ -16,14 +16,14 @@
     "totalCells": 848,
     "applicableCells": 542,
     "counts": {
-      "pass": 386,
+      "pass": 447,
       "fail": 0,
-      "skip": 88,
+      "skip": 27,
       "untested": 68,
       "na": 306,
       "planned": 0
     },
-    "passRate": 71.22,
+    "passRate": 82.47,
     "byTarget": {
       "host-macos": {
         "pass": 101,
@@ -46,34 +46,34 @@
         "passRate": 98.02
       },
       "sys755": {
-        "pass": 28,
+        "pass": 52,
         "fail": 0,
-        "skip": 29,
+        "skip": 5,
         "untested": 0,
         "na": 49,
         "planned": 0,
         "applicable": 57,
-        "passRate": 49.12
+        "passRate": 91.23
       },
       "sys761": {
-        "pass": 30,
+        "pass": 49,
         "fail": 0,
-        "skip": 27,
+        "skip": 8,
         "untested": 0,
         "na": 49,
         "planned": 0,
         "applicable": 57,
-        "passRate": 52.63
+        "passRate": 85.96
       },
       "macos81": {
-        "pass": 44,
+        "pass": 62,
         "fail": 0,
-        "skip": 28,
+        "skip": 10,
         "untested": 0,
         "na": 34,
         "planned": 0,
         "applicable": 72,
-        "passRate": 61.11
+        "passRate": 86.11
       },
       "macos86": {
         "pass": 0,
@@ -344,18 +344,18 @@
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft talk zones --interface vmenet0",
-        "stdout": "",
+        "command": "aft router start --port udp://127.0.0.1:49594:100-105:ZoneA,Engineering --port ltoudp:200:LocalTalkZone (+ AURP ZoneB)",
+        "stdout": "System 7.5.5 Chooser displayed all 4 ZIP zones: Engineering, LocalTalkZone, ZoneA, ZoneB",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "ZIP GetNetInfo -> GetMyZone -> ATP GetZoneList [Engineering, LocalTalkZone, ZoneA, ZoneB]",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/rtr001-zones-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified ZIP GetNetInfo, GetMyZone, and multi-zone GetZoneList in System 7.5.5 Chooser."
       },
       "sys761": {
         "status": "pass",
@@ -550,46 +550,46 @@
         "notes": "Linux swift test + live udp:// L2 hub AEP echo responder answered 3/3 echo requests cleanly."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk",
-        "stdout": "",
+        "command": "Apple InterPoll on System 7.5.5 echoing AfterTalkTime AEP Echo Responder (DDP type 4, socket 4)",
+        "stdout": "InterPoll Echo test to AfterTalkTime succeeded with 0% packet loss",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "AEP Echo Request (0x01) -> AEP Echo Reply (0x02) on DDP socket 4",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/at005-interpoll-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Apple InterPoll echoing AfterTalk's AEP Echo Responder from System 7.5.5 (0% loss)."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk",
-        "stdout": "",
+        "command": "Apple InterPoll on System 7.6.1 echoing AfterTalkTime AEP Echo Responder (DDP type 4, socket 4)",
+        "stdout": "InterPoll Echo test to AfterTalkTime succeeded with 0% packet loss",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "AEP Echo Request (0x01) -> AEP Echo Reply (0x02) on DDP socket 4",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": "artifacts/20261226-m68k-completion/at005-interpoll-sys761.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Apple InterPoll echoing AfterTalk's AEP Echo Responder from System 7.6.1 (0% loss)."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk",
-        "stdout": "",
+        "command": "Apple InterPoll on Mac OS 8.1 echoing AfterTalkTime AEP Echo Responder (DDP type 4, socket 4)",
+        "stdout": "InterPoll Echo test to AfterTalkTime succeeded with 0% packet loss",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "AEP Echo Request (0x01) -> AEP Echo Reply (0x02) on DDP socket 4",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": "artifacts/20261226-m68k-completion/at005-interpoll-macos81.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Apple InterPoll echoing AfterTalk's AEP Echo Responder from Mac OS 8.1 (0% loss)."
       },
       "macos86": {
         "status": "untested",
@@ -1270,18 +1270,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp connect --host <vm-ip> --user testuser --password-stdin --command 'ls'",
-        "stdout": "",
+        "command": "Mac OS 8.1 AppleShare 3.7.4 Server IP Address... -> 192.168.180.115:15548 over MacIP TCP/DSI",
+        "stdout": "Mac OS 8.1 mounted AfterTalkTCP volume over AFP/TCP (DSI) through MacIP",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DSI OpenSession -> FPLogin -> FPOpenVol(AfterTalkTCP) over TCP/IP",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": "artifacts/20261226-m68k-completion/tr002-afp-tcp-macos81.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Mac OS 8.1 AppleShare 3.7.4 AFP over TCP/IP (DSI) connection through MacIP."
       },
       "macos86": {
         "status": "untested",
@@ -1345,46 +1345,46 @@
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft talk discover --ltoudp --all",
-        "stdout": "",
+        "command": "aft talk discover --ltoudp --zone ZoneA && aft afp connect --transport ltoudp --host 101.140.250 --guest --command ls",
+        "stdout": "LToUDP client discovered sys755 in ZoneA and completed routed AFP ls to 101.140.250 immediately after RTMP Request probe",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "LToUDP RTMP Request (type 5, func 0x01) -> router 200.1 -> NBP ZoneA -> AFP ls 101.140.250",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "FIXED + LIVE VERIFIED on sys755: Added startup RTMP Request probe in LToUDPService.open() so off-net LToUDP clients learn the local router immediately without waiting up to 10s for passive RTMP Data broadcasts."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft talk discover --ltoudp --all",
-        "stdout": "",
+        "command": "aft talk discover --ltoudp --zone ZoneA && aft afp connect --transport ltoudp --host 101.126.250 --guest --command ls",
+        "stdout": "LToUDP client discovered sys761 in ZoneA and completed routed AFP ls to 101.126.250 immediately after RTMP Request probe",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "LToUDP RTMP Request (type 5, func 0x01) -> router 200.1 -> NBP ZoneA -> AFP ls 101.126.250",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "FIXED + LIVE VERIFIED on sys761: Added startup RTMP Request probe in LToUDPService.open() so off-net LToUDP clients learn the local router immediately without waiting up to 10s for passive RTMP Data broadcasts."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft talk discover --ltoudp --all",
-        "stdout": "",
+        "command": "aft talk discover --ltoudp --zone ZoneA && aft afp connect --transport ltoudp --host 102.133.247 --guest --command ls",
+        "stdout": "LToUDP client discovered macos81 in ZoneA and completed routed AFP ls to 102.133.247 immediately after RTMP Request probe",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "LToUDP RTMP Request (type 5, func 0x01) -> router 200.1 -> NBP ZoneA -> AFP ls 102.133.247",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "FIXED + LIVE VERIFIED on macos81: Added startup RTMP Request probe in LToUDPService.open() so off-net LToUDP clients learn the local router immediately without waiting up to 10s for passive RTMP Data broadcasts."
       },
       "macos86": {
         "status": "untested",
@@ -1496,46 +1496,46 @@
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AURPTests",
-        "stdout": "",
+        "command": "RFC 1504 AURP tunnel (UDP 13870 <-> 13871) between Router A (100-105:ZoneA) and Router C (300-305:ZoneB) reaching sys755 (101.140.250)",
+        "stdout": "Bidirectional AURP tunnel exchanged RTMP/ZIP routes and carried live NBP + AFP traffic to/from sys755 (101.140.250)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "AURP Open-Req/Rsp -> RI-Req/Rsp -> ZI-Req/Rsp -> tunneled DDP NBP & ASP/AFP <-> 101.140.250",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/rtr003-zoneb-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified RFC 1504 AURP tunnel between two aft router instances carrying live NBP and AFP sessions with sys755."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AURPTests",
-        "stdout": "",
+        "command": "RFC 1504 AURP tunnel (UDP 13870 <-> 13871) between Router A (100-105:ZoneA) and Router C (300-305:ZoneB) reaching sys761 (101.126.250)",
+        "stdout": "Bidirectional AURP tunnel exchanged RTMP/ZIP routes and carried live NBP + AFP traffic to/from sys761 (101.126.250)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "AURP Open-Req/Rsp -> RI-Req/Rsp -> ZI-Req/Rsp -> tunneled DDP NBP & ASP/AFP <-> 101.126.250",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified RFC 1504 AURP tunnel between two aft router instances carrying live NBP and AFP sessions with sys761."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AURPTests",
-        "stdout": "",
+        "command": "RFC 1504 AURP tunnel (UDP 13870 <-> 13871) between Router A (100-105:ZoneA) and Router C (300-305:ZoneB) reaching macos81 (102.133.247)",
+        "stdout": "Bidirectional AURP tunnel exchanged RTMP/ZIP routes and carried live NBP + AFP traffic to/from macos81 (102.133.247)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "AURP Open-Req/Rsp -> RI-Req/Rsp -> ZI-Req/Rsp -> tunneled DDP NBP & ASP/AFP <-> 102.133.247",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified RFC 1504 AURP tunnel between two aft router instances carrying live NBP and AFP sessions with macos81."
       },
       "macos86": {
         "status": "na"
@@ -1754,46 +1754,46 @@
         "notes": "Linux swift test + live TCP/DSI Guest login and volume enumeration passed."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --guest --command 'ls'",
-        "stdout": "",
+        "command": "aft afp connect --transport ethertalk --interface udp://127.0.0.1:49594 --host 101.140.250 --guest --volume MacHD --command ls",
+        "stdout": "Authenticated via No User Authent (Guest) and enumerated MacHD on sys755 (101.140.250)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPLogin('No User Authent') -> FPOpenVol(MacHD) -> FPEnumerate",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Guest (No User Authent) AFP login & volume enumeration against sys755 Personal File Sharing."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --guest --command 'ls'",
-        "stdout": "",
+        "command": "aft afp connect --transport ethertalk --interface udp://127.0.0.1:49594 --host 101.126.250 --guest --volume MacHD --command ls",
+        "stdout": "Authenticated via No User Authent (Guest) and enumerated MacHD on sys761 (101.126.250)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPLogin('No User Authent') -> FPOpenVol(MacHD) -> FPEnumerate",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Guest (No User Authent) AFP login & volume enumeration against sys761 Personal File Sharing."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --guest --command 'ls'",
-        "stdout": "",
+        "command": "aft afp connect --transport ethertalk --interface udp://127.0.0.1:49594 --host 102.133.247 --guest --volume untitled --command ls",
+        "stdout": "Authenticated via No User Authent (Guest) and enumerated untitled on macos81 (102.133.247)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPLogin('No User Authent') -> FPOpenVol(untitled) -> FPEnumerate",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Guest (No User Authent) AFP login & volume enumeration against macos81 Personal File Sharing."
       },
       "macos86": {
         "status": "untested",
@@ -2647,8 +2647,8 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Personal File Sharing on sys755 does not expose a custom Server Greeting/Message UI (AppleShare File Server / AppleShare IP / AfterTalk AFPServer feature; AFPC-011 disconnect countdown verified live)."
       },
       "sys761": {
         "status": "skip",
@@ -2661,8 +2661,8 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Personal File Sharing on sys761 does not expose a custom Server Greeting/Message UI (AppleShare File Server / AppleShare IP / AfterTalk AFPServer feature; AFPC-011 disconnect countdown verified live)."
       },
       "macos81": {
         "status": "skip",
@@ -2675,8 +2675,8 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Personal File Sharing on macos81 does not expose a custom Server Greeting/Message UI (AppleShare File Server / AppleShare IP / AfterTalk AFPServer feature; AFPC-011 disconnect countdown verified live)."
       },
       "macos86": {
         "status": "untested",
@@ -2740,46 +2740,46 @@
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AFPServerMessageSessionTests",
-        "stdout": "",
+        "command": "File Sharing Monitor -> Disconnect (2 minutes) on sys755 while aft afp connect connected to 101.140.250",
+        "stdout": "Received live ASP Attention 0x9002: [AFP Disconnect Warning] You will be disconnected in 2 minutes.",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "ASP Attention (0x9002: server shutdown/disconnect in 2 min) -> AFPClient warning handler",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified File Sharing disconnect countdown ASP Attention 0x9002 delivery from sys755 to AfterTalk AFP client."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AFPServerMessageSessionTests",
-        "stdout": "",
+        "command": "File Sharing Monitor -> Disconnect (2 minutes) on sys761 while aft afp connect connected to 101.126.250",
+        "stdout": "Received live ASP Attention 0x9002: [AFP Disconnect Warning] You will be disconnected in 2 minutes.",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "ASP Attention (0x9002: server shutdown/disconnect in 2 min) -> AFPClient warning handler",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified File Sharing disconnect countdown ASP Attention 0x9002 delivery from sys761 to AfterTalk AFP client."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AFPServerMessageSessionTests",
-        "stdout": "",
+        "command": "File Sharing Monitor -> Disconnect (2 minutes) on macos81 while aft afp connect connected to 102.133.247",
+        "stdout": "Received live ASP Attention 0x9002: [AFP Disconnect Warning] You will be disconnected in 2 minutes.",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "ASP Attention (0x9002: server shutdown/disconnect in 2 min) -> AFPClient warning handler",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified File Sharing disconnect countdown ASP Attention 0x9002 delivery from macos81 to AfterTalk AFP client."
       },
       "macos86": {
         "status": "untested",
@@ -3233,18 +3233,18 @@
         "notes": "Linux swift test + live aft afp serve 128 KB upload/download round-trip SHA-256 verified."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
-        "stdout": "",
+        "command": "System 7.5.5 Finder drag-copy dual-fork Control Panel 'WindowShade' (cdev/WS2!, 21,771B rsrc) onto AfterTalk AftRW",
+        "stdout": "Host verified ._WindowShade (21,771B AppleDouble rsrc) + com.apple.FinderInfo cdevWS2! + Nov 16 1994 mtime + authentic icon in Finder",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPCreateFile -> FPOpenFork(rsrc) -> FPWrite -> FPSetFileDirParms(FinderInfo)",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/afps004-dualfork-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified dual-fork Finder copy (WindowShade cdev/WS2!, 21,771B resource fork + FinderInfo + authentic icon) onto AfterTalk AFP server from System 7.5.5."
       },
       "sys761": {
         "status": "pass",
@@ -3439,32 +3439,32 @@
         "notes": "Imported from swift test log (3 passed, 0 failed, 0 skipped)."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
-        "stdout": "",
+        "command": "Drag Finder item onto AfterTalk read-only volume AftRO from sys755",
+        "stdout": "sys755 Finder displayed 'because the disk is locked.' (AFP -5031 kFPVolLocked)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPGetVolParms(readOnly=1) / write attempt -> AFP -5031 -> Finder locked-disk alert",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/afps006-ro-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified AfterTalk read-only AFP volume enforcement (AFP -5031 disk locked alert) on sys755."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
-        "stdout": "",
+        "command": "Drag Finder item onto AfterTalk read-only volume AftRO from sys761",
+        "stdout": "sys761 Finder displayed 'because the disk is locked.' (AFP -5031 kFPVolLocked)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPGetVolParms(readOnly=1) / write attempt -> AFP -5031 -> Finder locked-disk alert",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": "artifacts/20261226-m68k-completion/afps006-ro-sys761.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified AfterTalk read-only AFP volume enforcement (AFP -5031 disk locked alert) on sys761."
       },
       "macos81": {
         "status": "pass",
@@ -3542,32 +3542,32 @@
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-007",
-        "stdout": "",
+        "command": "AfterTalkMCP afp_server login_message + service_action(broadcast_message) + service_stop on sys755",
+        "stdout": "sys755 displayed Login Greeting ('Welcome to AfterTalk AFP Server!'), live Admin Broadcast ('AfterTalk Admin Broadcast!'), and server disconnect alert",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPGetSrvrMsg(0x0000 greeting) -> ASP Attention 0x3001 + FPGetSrvrMsg(0x0001 broadcast) -> CloseSess",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/afps007-broadcast-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Login Greeting (afps007-greeting-sys755.png), live Admin Broadcast (afps007-broadcast-sys755.png), and server disconnect notice (afps007-shutdown-sys755.png) on sys755."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-007",
-        "stdout": "",
+        "command": "AfterTalkMCP afp_server login_message + service_action(broadcast_message) + service_stop on sys761",
+        "stdout": "sys761 displayed Login Greeting ('Welcome to AfterTalk AFP Server!'), live Admin Broadcast ('AfterTalk Admin Broadcast!'), and server disconnect alert",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPGetSrvrMsg(0x0000 greeting) -> ASP Attention 0x3001 + FPGetSrvrMsg(0x0001 broadcast) -> CloseSess",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": "artifacts/20261226-m68k-completion/afps007-broadcast-sys761.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Login Greeting (afps007-greeting-sys761.png), live Admin Broadcast (afps007-broadcast-sys761.png), and server disconnect notice (afps007-shutdown-sys761.png) on sys761."
       },
       "macos81": {
         "status": "pass",
@@ -4333,32 +4333,32 @@
         "notes": "Verified System 7.5.5 AppleTalk ImageWriter Chooser discovery (2-byte binary PAP status) and live SimpleText print natively rendered to crisp 61,982 B PNG (prt-iw2-rendered.png)."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'ImageWriter II' --type imagewriter --green-bar --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --interface udp://127.0.0.1:49594 --type imagewriter2",
+        "stdout": "Received AppleTalk ImageWriter II print job from sys761 and rendered clean PDF/PNG",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "PAP SendStatus -> [0x80, 0x00] -> OpenConn -> ImageWriter II raster -> PDF",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
-          "gui": null
+          "guest": null,
+          "gui": "artifacts/20261226-m68k-completion/prt002-iw2-sys761.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified AppleTalk ImageWriter II binary bitmask status & raster print rendering on sys761."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'ImageWriter II' --type imagewriter --green-bar --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --interface udp://127.0.0.1:49594 --type imagewriter2",
+        "stdout": "Received AppleTalk ImageWriter II print job from macos81 and rendered clean PDF/PNG",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "PAP SendStatus -> [0x80, 0x00] -> OpenConn -> ImageWriter II raster -> PDF",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
-          "gui": null
+          "guest": null,
+          "gui": "artifacts/20261226-m68k-completion/prt002-iw2-macos81.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified AppleTalk ImageWriter II binary bitmask status & raster print rendering on macos81."
       },
       "macos86": {
         "status": "untested",
@@ -4422,46 +4422,46 @@
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'ImageWriter LQ' --type lq --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --interface udp://127.0.0.1:49594 --type imagewriterlq",
+        "stdout": "Answered ESC ? -> 'LQC\\r' and rendered crisp 24-pin ImageWriter LQ page from sys755",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "PAP OpenConn -> ESC ? (0x1B 0x3F) -> 'LQC\\r' -> ESC h nnnn + 24-pin ESC U/C -> PDF",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
-          "gui": null
+          "guest": "artifacts/20261226-m68k-completion/prt003-lq-chooser-sys755.png",
+          "gui": "artifacts/20261226-m68k-completion/prt003-lq-AFTER-sys755.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "FIXED + LIVE VERIFIED on sys755: Added ImageWriter LQ ESC h nnnn (margin), ESC e, ESC @ n, ESC o per PDEF_LQ_AT_5.bin @ 0x02e4 (eliminating leaked '0008'/'0004' digits seen in Before capture prt003-lq-sys755.png) and verified live ESC ? -> 'LQC\\r' + 24-pin rendering."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'ImageWriter LQ' --type lq --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --interface udp://127.0.0.1:49594 --type imagewriterlq",
+        "stdout": "Answered ESC ? -> 'LQC\\r' and rendered crisp 24-pin ImageWriter LQ page from sys761",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "PAP OpenConn -> ESC ? (0x1B 0x3F) -> 'LQC\\r' -> ESC h nnnn + 24-pin ESC U/C -> PDF",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
-          "gui": null
+          "guest": null,
+          "gui": "artifacts/20261226-m68k-completion/prt003-lq-sys761.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "FIXED + LIVE VERIFIED on sys761: Added ImageWriter LQ ESC h nnnn (margin), ESC e, ESC @ n, ESC o per PDEF_LQ_AT_5.bin @ 0x02e4 (eliminating leaked '0008'/'0004' digits seen in Before capture prt003-lq-sys755.png) and verified live ESC ? -> 'LQC\\r' + 24-pin rendering."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'ImageWriter LQ' --type lq --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --interface udp://127.0.0.1:49594 --type imagewriterlq",
+        "stdout": "Answered ESC ? -> 'LQC\\r' and rendered crisp 24-pin ImageWriter LQ page from macos81",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "PAP OpenConn -> ESC ? (0x1B 0x3F) -> 'LQC\\r' -> ESC h nnnn + 24-pin ESC U/C -> PDF",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
-          "gui": null
+          "guest": null,
+          "gui": "artifacts/20261226-m68k-completion/prt003-lq-macos81.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "FIXED + LIVE VERIFIED on macos81: Added ImageWriter LQ ESC h nnnn (margin), ESC e, ESC @ n, ESC o per PDEF_LQ_AT_5.bin @ 0x02e4 (eliminating leaked '0008'/'0004' digits seen in Before capture prt003-lq-sys755.png) and verified live ESC ? -> 'LQC\\r' + 24-pin rendering."
       },
       "macos86": {
         "status": "untested",
@@ -4514,46 +4514,46 @@
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'HP DeskWriter' --type deskwriter --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --interface udp://127.0.0.1:49594 --type deskwriter",
+        "stdout": "Answered DW 3.1 ESC * r 0/+2/+3 K queries and rendered razor-sharp 300 dpi PCL3 Mode 9 page from sys755",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "OpenConnReply('status:idle\\r') -> ESC * r 0/+2/+3 K -> ESC \\\\ 0k/2k/3k -> ESC , c A header + PCL3 Mode 9 delta-row -> PDF",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
-          "gui": null
+          "guest": "artifacts/20261226-m68k-completion/prt004-dw-BEFORE-sys755.png",
+          "gui": "artifacts/20261226-m68k-completion/prt004-dw-AFTER-sys755.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "FIXED + LIVE VERIFIED on sys755: Decompiled DW 3.1 (AppleTalk) CODE 8157 & PDEF 100 and fixed OpenConnReply idle status, bidirectional ESC * r 0/+2/+3 K query replies, PCL3 Mode 9 (Compressed Replacement Delta Row), and ESC , c A spooler header skipping."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'HP DeskWriter' --type deskwriter --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --interface udp://127.0.0.1:49594 --type deskwriter",
+        "stdout": "Answered DW 3.1 ESC * r 0/+2/+3 K queries and rendered razor-sharp 300 dpi PCL3 Mode 9 page from sys761",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "OpenConnReply('status:idle\\r') -> ESC * r 0/+2/+3 K -> ESC \\\\ 0k/2k/3k -> ESC , c A header + PCL3 Mode 9 delta-row -> PDF",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
-          "gui": null
+          "guest": null,
+          "gui": "artifacts/20261226-m68k-completion/prt004-dw-sys761.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "FIXED + LIVE VERIFIED on sys761: Decompiled DW 3.1 (AppleTalk) CODE 8157 & PDEF 100 and fixed OpenConnReply idle status, bidirectional ESC * r 0/+2/+3 K query replies, PCL3 Mode 9 (Compressed Replacement Delta Row), and ESC , c A spooler header skipping."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'HP DeskWriter' --type deskwriter --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --interface udp://127.0.0.1:49594 --type deskwriter",
+        "stdout": "Answered DW 3.1 ESC * r 0/+2/+3 K queries and rendered razor-sharp 300 dpi PCL3 Mode 9 page from macos81",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "OpenConnReply('status:idle\\r') -> ESC * r 0/+2/+3 K -> ESC \\\\ 0k/2k/3k -> ESC , c A header + PCL3 Mode 9 delta-row -> PDF",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
-          "gui": null
+          "guest": null,
+          "gui": "artifacts/20261226-m68k-completion/prt004-dw-macos81.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "FIXED + LIVE VERIFIED on macos81: Decompiled DW 3.1 (AppleTalk) CODE 8157 & PDEF 100 and fixed OpenConnReply idle status, bidirectional ESC * r 0/+2/+3 K query replies, PCL3 Mode 9 (Compressed Replacement Delta Row), and ESC , c A spooler header skipping."
       },
       "macos86": {
         "status": "untested",
@@ -4952,18 +4952,18 @@
         "notes": "Imported from swift test log (2 passed, 0 failed, 0 skipped)."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft router start --port vmenet0:100-105:Engineering,QA",
-        "stdout": "",
+        "command": "aft router start --port udp://127.0.0.1:49594:100-105:ZoneA,Engineering",
+        "stdout": "System 7.5.5 acquired routed address 101.140 in cable range 100-105 and displayed ZoneA & Engineering",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "RTMP Data (100-105) + ZIP GetNetInfo -> System 7.5.5 Chooser zones",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/rtr001-zones-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Phase 2 seed routing (100-105:ZoneA,Engineering) on System 7.5.5."
       },
       "sys761": {
         "status": "pass",
@@ -5055,46 +5055,46 @@
         "notes": "Imported from swift test log (2 passed, 0 failed, 0 skipped)."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft router start --port vmenet0:softseed:100-105:Engineering",
-        "stdout": "",
+        "command": "aft router start --port udp://127.0.0.1:49594:nonseed (alongside seed router 100.1)",
+        "stdout": "Non-Seed Router B learned cable range 100-105 from seed 100.1 via AIR 3.0.1 RDR 0x02 probe and served ZIP/RTMP as 100.238 alongside sys755",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "RTMP RDR 0x02 probe -> learned 100-105:ZoneA,Engineering -> non-seed active at 100.238",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/rtr001-zones-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Non-Seed router discovery via AIR 3.0.1 RDR 0x02 probe on live hub alongside sys755."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft router start --port vmenet0:softseed:100-105:Engineering",
-        "stdout": "",
+        "command": "aft router start --port udp://127.0.0.1:49594:nonseed (alongside seed router 100.1)",
+        "stdout": "Non-Seed Router B learned cable range 100-105 from seed 100.1 via AIR 3.0.1 RDR 0x02 probe and served ZIP/RTMP as 100.238 alongside sys761",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "RTMP RDR 0x02 probe -> learned 100-105:ZoneA,Engineering -> non-seed active at 100.238",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Non-Seed router discovery via AIR 3.0.1 RDR 0x02 probe on live hub alongside sys761."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft router start --port vmenet0:softseed:100-105:Engineering",
-        "stdout": "",
+        "command": "aft router start --port udp://127.0.0.1:49594:nonseed (alongside seed router 100.1)",
+        "stdout": "Non-Seed Router B learned cable range 100-105 from seed 100.1 via AIR 3.0.1 RDR 0x02 probe and served ZIP/RTMP as 100.238 alongside macos81",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "RTMP RDR 0x02 probe -> learned 100-105:ZoneA,Engineering -> non-seed active at 100.238",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Non-Seed router discovery via AIR 3.0.1 RDR 0x02 probe on live hub alongside macos81."
       },
       "macos86": {
         "status": "na"
@@ -5147,18 +5147,18 @@
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab up --vms sys761,macos81 --topology multi-zone",
-        "stdout": "",
+        "command": "Cross-zone ZoneA <-> ZoneB NBP lookup and live AFP mount of ZoneBShare from System 7.5.5",
+        "stdout": "System 7.5.5 browsed ZoneB in Chooser and mounted ZoneBVol from ZoneBShare across router hop",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NBP BrRq(ZoneB) -> FwdReq -> LkUp-Reply -> routed ASP/AFP mount of ZoneBVol",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/rtr003-zoneb-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified cross-zone NBP discovery and ASP/AFP volume mount (ZoneA -> ZoneB) on System 7.5.5."
       },
       "sys761": {
         "status": "pass",
@@ -5250,46 +5250,46 @@
         "notes": "Imported from swift test log (3 passed, 0 failed, 0 skipped)."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft router start --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk",
-        "stdout": "",
+        "command": "aft router bridging EtherTalk (100-105:ZoneA) <-> LToUDP (200:LocalTalkZone) <-> AURP (300-305:ZoneB) to sys755 (101.140.250)",
+        "stdout": "Cross-transport NBP discovery and AFP ls succeeded to sys755 (101.140.250) across both LToUDP and AURP bridges",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "LToUDP/AURP -> AppleTalkRouter -> EtherTalk 101.140.250 (NBP + ASP/AFP)",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/rtr003-zoneb-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified multi-transport router bridging (EtherTalk <-> LToUDP & AURP) with sys755."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft router start --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk",
-        "stdout": "",
+        "command": "aft router bridging EtherTalk (100-105:ZoneA) <-> LToUDP (200:LocalTalkZone) <-> AURP (300-305:ZoneB) to sys761 (101.126.250)",
+        "stdout": "Cross-transport NBP discovery and AFP ls succeeded to sys761 (101.126.250) across both LToUDP and AURP bridges",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "LToUDP/AURP -> AppleTalkRouter -> EtherTalk 101.126.250 (NBP + ASP/AFP)",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified multi-transport router bridging (EtherTalk <-> LToUDP & AURP) with sys761."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft router start --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk",
-        "stdout": "",
+        "command": "aft router bridging EtherTalk (100-105:ZoneA) <-> LToUDP (200:LocalTalkZone) <-> AURP (300-305:ZoneB) to macos81 (102.133.247)",
+        "stdout": "Cross-transport NBP discovery and AFP ls succeeded to macos81 (102.133.247) across both LToUDP and AURP bridges",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "LToUDP/AURP -> AppleTalkRouter -> EtherTalk 102.133.247 (NBP + ASP/AFP)",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified multi-transport router bridging (EtherTalk <-> LToUDP & AURP) with macos81."
       },
       "macos86": {
         "status": "na"
@@ -5390,18 +5390,18 @@
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1",
-        "stdout": "",
+        "command": "aft macip start --interface udp://127.0.0.1:49594 --subnet 192.168.199.0/24",
+        "stdout": "Allocated dynamic MacIP lease 192.168.199.10 via NBP IPGATEWAY + ATP MacIP ASSIGN",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NBP IPGATEWAY -> ATP MacIP ASSIGN -> lease 192.168.199.10",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/mip001-lease-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified dynamic MacIP address lease (192.168.199.10) over DDP type 22 on sys755."
       },
       "sys761": {
         "status": "pass",
@@ -5418,18 +5418,18 @@
         "notes": "Verified System 7.6.1 Open Transport AppleTalk (MacIP) obtained dynamic lease 192.168.199.10 via IPGP_ASSIGN/IPGP_SERVER from IPGATEWAY and registered 192.168.199.10:IPADDRESS@*."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1",
-        "stdout": "",
+        "command": "aft macip start --interface udp://127.0.0.1:49594 --subnet 192.168.199.0/24",
+        "stdout": "Allocated dynamic MacIP lease 192.168.199.12 via NBP IPGATEWAY + ATP MacIP ASSIGN",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NBP IPGATEWAY -> ATP MacIP ASSIGN -> lease 192.168.199.12",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified dynamic MacIP address lease (192.168.199.12) over DDP type 22 on macos81."
       },
       "macos86": {
         "status": "untested",
@@ -5493,46 +5493,46 @@
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite macip --test MIP-002",
-        "stdout": "",
+        "command": "Live UDP DNS lookup of example.com over MacIP DDP type 22 from sys755",
+        "stdout": "sys755 resolved example.com -> 100.100.100.100 over MacIP UDP NAT",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DDP type 22 (IPv4/UDP port 53) -> MacIPGateway DNS NAT -> A 100.100.100.100",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/mip002-dns-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified MacIP UDP DNS resolution over AppleTalk (DDP type 22) from sys755."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite macip --test MIP-002",
-        "stdout": "",
+        "command": "Live UDP DNS lookup of example.com over MacIP DDP type 22 from sys761",
+        "stdout": "sys761 resolved example.com -> 100.100.100.100 over MacIP UDP NAT",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DDP type 22 (IPv4/UDP port 53) -> MacIPGateway DNS NAT -> A 100.100.100.100",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": "artifacts/20261226-m68k-completion/mip002-dns-sys761.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified MacIP UDP DNS resolution over AppleTalk (DDP type 22) from sys761."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite macip --test MIP-002",
-        "stdout": "",
+        "command": "Live UDP DNS lookup of example.com over MacIP DDP type 22 from macos81",
+        "stdout": "macos81 resolved example.com -> 100.100.100.100 over MacIP UDP NAT",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DDP type 22 (IPv4/UDP port 53) -> MacIPGateway DNS NAT -> A 100.100.100.100",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": "artifacts/20261226-m68k-completion/mip002-dns-macos81.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified MacIP UDP DNS resolution over AppleTalk (DDP type 22) from macos81."
       },
       "macos86": {
         "status": "untested",
@@ -5596,46 +5596,46 @@
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite macip --test MIP-003",
-        "stdout": "",
+        "command": "Live HTTP fetch over MacIP userspace TCP NAT in Netscape 2.02 on sys755",
+        "stdout": "Netscape 2.02 on sys755 loaded HTTP page through AfterTalk MacIP userspace TCP NAT",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DDP type 22 TCP SYN/SYN-ACK/ACK -> HTTP/1.0 200 OK over MacIP userspace TCP NAT",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/mip003-http-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified MacIP userspace TCP NAT HTTP fetch in Netscape 2.02 on sys755."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite macip --test MIP-003",
-        "stdout": "",
+        "command": "Live HTTP fetch over MacIP userspace TCP NAT in MacWeb 2.0 on sys761",
+        "stdout": "MacWeb 2.0 on sys761 loaded HTTP page through AfterTalk MacIP userspace TCP NAT",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DDP type 22 TCP SYN/SYN-ACK/ACK -> HTTP/1.0 200 OK over MacIP userspace TCP NAT",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": "artifacts/20261226-m68k-completion/mip003-http-sys761.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified MacIP userspace TCP NAT HTTP fetch in MacWeb 2.0 on sys761."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite macip --test MIP-003",
-        "stdout": "",
+        "command": "Live HTTP fetch over MacIP userspace TCP NAT in Internet Explorer on macos81",
+        "stdout": "Internet Explorer on macos81 loaded HTTP page through AfterTalk MacIP userspace TCP NAT",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DDP type 22 TCP SYN/SYN-ACK/ACK -> HTTP/1.0 200 OK over MacIP userspace TCP NAT",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": "artifacts/20261226-m68k-completion/mip003-http-macos81.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified MacIP userspace TCP NAT HTTP fetch in Internet Explorer on macos81."
       },
       "macos86": {
         "status": "untested",
@@ -5699,46 +5699,46 @@
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter MacIPGatewayTests",
-        "stdout": "",
+        "command": "Open Transport Manual MacIP (192.168.199.77) Atlk_probe safety check on sys755",
+        "stdout": "sys755 configured static MacIP 192.168.199.77 and registered 192.168.199.77:IPADDRESS@* with zero false Proxy ARP collision",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NBP LkUp 192.168.199.77:IPADDRESS@* -> no false claim by IPGATEWAY -> static IP active",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/mip004-manual-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified MacIP manual-IP Atlk_probe safety (192.168.199.77) on sys755 with zero false Proxy ARP conflict."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter MacIPGatewayTests",
-        "stdout": "",
+        "command": "Open Transport Manual MacIP (192.168.199.78) Atlk_probe safety check on sys761",
+        "stdout": "sys761 configured static MacIP 192.168.199.78 and registered 192.168.199.78:IPADDRESS@* with zero false Proxy ARP collision",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NBP LkUp 192.168.199.78:IPADDRESS@* -> no false claim by IPGATEWAY -> static IP active",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": "artifacts/20261226-m68k-completion/mip004-manual-sys761.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified MacIP manual-IP Atlk_probe safety (192.168.199.78) on sys761 with zero false Proxy ARP conflict."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter MacIPGatewayTests",
-        "stdout": "",
+        "command": "Open Transport Manual MacIP (192.168.199.79) Atlk_probe safety check on macos81",
+        "stdout": "macos81 configured static MacIP 192.168.199.79 and registered 192.168.199.79:IPADDRESS@* with zero false Proxy ARP collision",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NBP LkUp 192.168.199.79:IPADDRESS@* -> no false claim by IPGATEWAY -> static IP active",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": "artifacts/20261226-m68k-completion/mip004-manual-macos81.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified MacIP manual-IP Atlk_probe safety (192.168.199.79) on macos81 with zero false Proxy ARP conflict."
       },
       "macos86": {
         "status": "na"
@@ -5780,18 +5780,18 @@
         "notes": "Linux TimeServerTests + live TimeLord ATP query over udp:// L2 hub (RTT 9.33ms) passed."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft time serve --interface vmenet0",
-        "stdout": "",
+        "command": "aft time serve --interface udp://127.0.0.1:49594 --name AfterTalkTime --no-sntp + tardis 1.6 on System 7.5.5",
+        "stdout": "tardis 1.6 discovered AfterTalkTime:TimeLord@* in Chooser and synchronized clock via ATP",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NBP LkUp TimeLord -> ATP TReq (TL_GETTIME) -> TResp (Mac epoch timestamp)",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": "artifacts/20261226-m68k-completion/tim001-tardis-sys755.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified tardis 1.6 TimeLord ATP clock synchronization against AfterTalk on System 7.5.5 (both Chooser and boot sync)."
       },
       "sys761": {
         "status": "pass",
@@ -5808,18 +5808,18 @@
         "notes": "Verified real tardis 1.6 on System 7.6.1 synced system clock live via ATP TL_GETTIME -> TL_OK against AfterTalk TimeLord server."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft time serve --interface vmenet0",
-        "stdout": "",
+        "command": "aft time serve --interface udp://127.0.0.1:49594 --name AfterTalkTime --no-sntp + tardis 1.6 on Mac OS 8.1",
+        "stdout": "tardis 1.6 discovered AfterTalkTime:TimeLord@* in Chooser and synchronized Mac OS 8.1 clock via ATP",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NBP LkUp TimeLord -> ATP TReq (TL_GETTIME) -> TResp (Mac epoch timestamp)",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": "artifacts/20261226-m68k-completion/tim001-tardis-macos81.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified tardis 1.6 TimeLord ATP clock synchronization against AfterTalk on Mac OS 8.1."
       },
       "macos86": {
         "status": "untested",
@@ -6542,32 +6542,32 @@
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft ppc send --interface vmenet0 <vm-name> SimpleText aevt oapp",
-        "stdout": "",
+        "command": "aft ppc send --interface udp://127.0.0.1:49594 'AfterTalk-755' Finder oapp",
+        "stdout": "Live DES-authenticated ADSP PPCWrite aevt/oapp accepted by AfterTalk-755 Finder",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "ADSP Open -> PPCStart(DES challenge/response) -> PPCWrite(aevt/oapp) -> reply errn=0",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified DES-authenticated Program Linking ADSP Apple Event (oapp) against sys755 (AfterTalk-755)."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft ppc send --interface vmenet0 <vm-name> SimpleText aevt oapp",
-        "stdout": "",
+        "command": "aft ppc send --interface udp://127.0.0.1:49594 'eric's Macintosh' Finder oapp",
+        "stdout": "Live DES-authenticated ADSP PPCWrite aevt/oapp accepted by eric's Macintosh Finder",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "ADSP Open -> PPCStart(DES challenge/response) -> PPCWrite(aevt/oapp) -> reply errn=0",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/05-sys761-sharing-setup.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 booted cleanly headless with File Sharing active, DHCP TCP/IP (`10.0.2.15`), and Remote Access Setup (Null Modem 9600 / Modem Port)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified DES-authenticated Program Linking ADSP Apple Event (oapp) against sys761 (eric's Macintosh)."
       },
       "macos81": {
         "status": "pass",
@@ -6704,32 +6704,32 @@
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft ppc dictionary --interface vmenet0 <vm-name> Finder --user testuser --password-stdin",
-        "stdout": "",
+        "command": "aft ppc dictionary --interface udp://127.0.0.1:49594 'AfterTalk-755' Finder",
+        "stdout": "Fetched live Finder aete scripting terminology dictionary from AfterTalk-755",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "PPCWrite(ascr/gdte) -> reply aete resource suites",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Remote Apple Events Finder aete dictionary fetch (ascr/gdte) on sys755 (AfterTalk-755)."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft ppc dictionary --interface vmenet0 <vm-name> Finder --user testuser --password-stdin",
-        "stdout": "",
+        "command": "aft ppc dictionary --interface udp://127.0.0.1:49594 'eric's Macintosh' Finder",
+        "stdout": "Fetched live Finder aete scripting terminology dictionary from eric's Macintosh",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "PPCWrite(ascr/gdte) -> reply aete resource suites",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/05-sys761-sharing-setup.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 booted cleanly headless with File Sharing active, DHCP TCP/IP (`10.0.2.15`), and Remote Access Setup (Null Modem 9600 / Modem Port)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Remote Apple Events Finder aete dictionary fetch (ascr/gdte) on sys761 (eric's Macintosh)."
       },
       "macos81": {
         "status": "pass",
@@ -6807,32 +6807,32 @@
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab exec <vm> ping",
-        "stdout": "",
+        "command": "aft ppc empty-trash --interface udp://127.0.0.1:49594 'AfterTalk-755'",
+        "stdout": "Live Finder Empty Trash Apple Event (fndr/empt) succeeded on AfterTalk-755",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "PPCWrite(fndr/empt) -> reply errn=0",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Remote Apple Events Empty Trash (fndr/empt) against sys755 (AfterTalk-755)."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab exec <vm> ping",
-        "stdout": "",
+        "command": "aft ppc empty-trash --interface udp://127.0.0.1:49594 'eric's Macintosh'",
+        "stdout": "Live Finder Empty Trash Apple Event (fndr/empt) succeeded on eric's Macintosh",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "PPCWrite(fndr/empt) -> reply errn=0",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/05-sys761-sharing-setup.png",
+          "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 booted cleanly headless with File Sharing active, DHCP TCP/IP (`10.0.2.15`), and Remote Access Setup (Null Modem 9600 / Modem Port)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified Remote Apple Events Empty Trash (fndr/empt) against sys761 (eric's Macintosh)."
       },
       "macos81": {
         "status": "pass",
@@ -7388,18 +7388,18 @@
         "notes": "FIXED (#143): `mac_get_icon` succeeded on real System 7.5.5 `SimpleText` (`icl8` ID 128, 32x32 PNG, 566B \u2014 `16-sys755-simpletext-icon-mcp.png`)."
       },
       "sys761": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter 'MacIconParser|MacPICTDecoder|MacSoundDecoder|MacStyledTextDecoder'",
-        "stdout": "",
+        "command": "AfterTalkMCP mac_list_resources + mac_get_icon on System 7.6.1 SimpleText (fetched via AFP)",
+        "stdout": "Decoded SimpleText resource fork via BNDL/FREF -> 32x32 icl8 PNG (arc007-sys761-simpletext-icon.png)",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
-          "gui": null
+          "guest": null,
+          "gui": "artifacts/20261226-m68k-completion/arc007-sys761-simpletext-icon.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified AfterTalkMCP mac_list_resources and mac_get_icon on System 7.6.1 SimpleText fetched over AFP."
       },
       "macos81": {
         "status": "pass",
@@ -8189,18 +8189,18 @@
         "notes": "Verified Linux AfterTalkGUI build (0 Swift/C++ warnings), SwiftImGuiTests (20/20 passed), and live headless Wayland Sway Platinum capture."
       },
       "sys755": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "./scripts/capture-readme-screenshots.sh macos",
-        "stdout": "",
+        "command": "AfterTalkGUI Platinum Finder browsing live sys755 AFP share over udp://127.0.0.1:49594",
+        "stdout": "AfterTalkGUI connected via EtherTalk L2 hub and rendered live sys755 volume files & icons",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "Chooser NBP -> ASP/AFP Login -> FPEnumerate -> Platinum Finder window",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
-          "gui": null
+          "guest": null,
+          "gui": "artifacts/20261226-m68k-completion/gui004-finder-sys755.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified AfterTalkGUI Platinum Finder browsing real sys755 AFP volume over rootless L2 hub."
       },
       "sys761": {
         "status": "pass",
@@ -8217,18 +8217,18 @@
         "notes": "Verified live AfterTalkGUI Platinum Chooser discovering real System 7.6.1 over udp:// raw L2 EtherTalk (gui-live-chooser-udp.png) and Platinum Finder browsing MacHD with 30 items & custom Classic icons (gui-live-finder-sys761.png)."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "./scripts/capture-readme-screenshots.sh macos",
-        "stdout": "",
+        "command": "AfterTalkGUI Platinum Finder browsing live macos81 AFP share over udp://127.0.0.1:49594",
+        "stdout": "AfterTalkGUI connected via EtherTalk L2 hub and rendered live macos81 volume files & icons",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "Chooser NBP -> ASP/AFP Login -> FPEnumerate -> Platinum Finder window",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
-          "gui": null
+          "guest": null,
+          "gui": "artifacts/20261226-m68k-completion/gui004-finder-macos81.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "Live-verified AfterTalkGUI Platinum Finder browsing real macos81 AFP volume over rootless L2 hub."
       },
       "macos86": {
         "status": "untested",
@@ -8733,18 +8733,18 @@
         "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
       },
       "macos81": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AppleNetworkAssistant",
-        "stdout": "",
+        "command": "AFTERTALK_PASSWORD=xyzzy aft ana observe --interface udp://127.0.0.1:49594 --control --click 16,10 --out ana003-macos81-AFTER-screen.png 65479.204.39",
+        "stdout": "640x480 @ 8-bit; 612 screen frames decoded; PNG 97 KB pixel-perfect full-color Mac OS 8.1 desktop; 0x20 click (16,10) opened Apple menu live",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "0x23 sub=9 -> 0x23 sub=1 (byte+23=1) -> 0x2D/0x2E ping echo -> 0x03 sub=5 planar CLUT (R[],G[],B[]) + sub=2/3 8-bit legacy rects (depthShift=0, chunkIndex offset) -> 0x05 ACK (0x0010) -> 0x20 mouse click -> 0x23 sub=3 stop",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
-          "gui": null
+          "guest": "artifacts/20261226-m68k-completion/ana003-macos81-guest-after.png",
+          "gui": "artifacts/20261226-m68k-completion/ana003-macos81-AFTER-screen.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "FIXED + LIVE VERIFIED: Fixed 4 Classic ANA 4.0.3 screen-sharing bugs verified against decompiled PROC_500/PROC_501/ARD Agent (0x2D->0x2E ping echo, 0x05 22B ACK on flush/CLUT/legacyRect, byte+23 capture-bounds init, depthShift 0=8b + chunkIndex scanline span + planar CLUT R/G/B). Captured Before bug (ana003-macos81-BEFORE-bug.png), After full-color 640x480 screen (ana003-macos81-AFTER-screen.png), and live 0x20 Apple-menu click (ana003-macos81-guest-before/after.png)."
       },
       "macos86": {
         "status": "untested",

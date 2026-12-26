@@ -232,13 +232,68 @@ public actor PAPConnection {
 
         let credit = try await acquireSendCredit()
         guard !isClosed else { throw PAPError.connectionClosed }
+        try await sendUsingCredit(data, eof: eof, credit: credit)
+    }
 
+    /// Write an arbitrarily sized buffer by chunking according to each incoming `SendData`
+    /// transaction's actual ATP response bitmap (capped by `peerFlowQuantum * 512`) and setting
+    /// `eof` only on the final chunk (or sending a 0-byte EOF packet when `data` is empty and
+    /// `eof == true`).
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.*, Ch. 9 (ATP `bitmap`) & Ch. 10 (PAP `SendData`, pp. 10-14–10-18),
+    /// `OpenConn`'s `FlowQuantum` is only an upper bound on packet count; individual `PAPRead` calls
+    /// (such as Classic Mac OS `LaserWriter 8.5.1` / `PrintingLib` DSC query reads) frequently post
+    /// a smaller receive buffer (e.g., `bitmap = 0x01` for 1 × 512-byte packet even when `FlowQuantum = 8`)
+    /// and issue follow-up `SendData` requests until `EOF = 1` is received. Slicing against the
+    /// live `credit.bitmap` capacity ensures every `SendData` transaction sets `EOM = 1` cleanly and
+    /// never truncates multi-packet DSC replies or print streams.
+    public func writeAll(
+        _ data: Data,
+        eof: Bool = true,
+        progress: (@Sendable (Int, Int) -> Void)? = nil
+    ) async throws {
+        let total = data.count
+        if data.isEmpty {
+            try await write(Data(), eof: eof)
+            progress?(0, 0)
+            return
+        }
+
+        var offset = data.startIndex
+        var sent = 0
+        while offset < data.endIndex {
+            guard !isClosed else { throw PAPError.connectionClosed }
+            guard creditWaiter == nil else {
+                throw PAPError.writeAlreadyInProgress
+            }
+            let credit = try await acquireSendCredit()
+            guard !isClosed else { throw PAPError.connectionClosed }
+
+            let creditPackets = max(1, min(Int(peerFlowQuantum), Self.acceptedPacketCount(for: credit.bitmap)))
+            let chunkSize = creditPackets * PAPConstants.maxPacketDataSize
+            let next = data.index(offset, offsetBy: chunkSize, limitedBy: data.endIndex) ?? data.endIndex
+            let isLast = (next == data.endIndex)
+            let slice = Data(data[offset..<next])
+            try await sendUsingCredit(slice, eof: isLast ? eof : false, credit: credit, maxPackets: creditPackets)
+            sent += slice.count
+            progress?(sent, total)
+            offset = next
+        }
+    }
+
+    private func sendUsingCredit(
+        _ data: Data,
+        eof: Bool,
+        credit: SendCredit,
+        maxPackets: Int? = nil
+    ) async throws {
+        let packetLimit = maxPackets ?? Int(peerFlowQuantum)
         let allPackets = PAPWire.buildDataPackets(
             transactionID: credit.tid,
             connID: connID,
             payload: data,
             eof: eof,
-            maxPackets: Int(peerFlowQuantum),
+            maxPackets: packetLimit,
             bitmap: 0xFF
         )
         let requestedPackets = filterPackets(allPackets, bitmap: credit.bitmap)
@@ -253,33 +308,18 @@ public actor PAPConnection {
         try await sendReplies(requestedPackets, to: credit.requester, replyingTo: credit.linkSource)
     }
 
-    /// Write an arbitrarily sized buffer by chunking into `peerFlowQuantum * 512` byte
-    /// transactions and setting `eof` on the final chunk (or sending a 0-byte EOF packet
-    /// when `data` is empty and `eof == true`).
-    public func writeAll(
-        _ data: Data,
-        eof: Bool = true,
-        progress: (@Sendable (Int, Int) -> Void)? = nil
-    ) async throws {
-        let total = data.count
-        if data.isEmpty {
-            try await write(Data(), eof: eof)
-            progress?(0, 0)
-            return
+    /// Number of contiguous response buffers offered by an ATP `SendData` request bitmap
+    /// starting at sequence 0 (e.g. `0x01` -> 1, `0x03` -> 2, `0x0F` -> 4, `0xFF` -> 8).
+    internal static func acceptedPacketCount(for bitmap: UInt8) -> Int {
+        var count = 0
+        for bit in 0..<Int(PAPConstants.maxFlowQuantum) {
+            if (bitmap & UInt8(1 << bit)) != 0 {
+                count += 1
+            } else {
+                break
+            }
         }
-
-        let chunkSize = maxWriteChunkSize
-        var offset = data.startIndex
-        var sent = 0
-        while offset < data.endIndex {
-            let next = data.index(offset, offsetBy: chunkSize, limitedBy: data.endIndex) ?? data.endIndex
-            let isLast = (next == data.endIndex)
-            let slice = Data(data[offset..<next])
-            try await write(slice, eof: isLast ? eof : false)
-            sent += slice.count
-            progress?(sent, total)
-            offset = next
-        }
+        return max(1, count)
     }
 
     /// Close the connection cleanly, sending `CloseConn` to the peer and cancelling all pending
@@ -332,6 +372,9 @@ public actor PAPConnection {
     }
 
     public var isConnectionClosed: Bool { isClosed }
+
+    /// Whether the peer currently has an unconsumed `SendData` credit queued on this connection.
+    internal var hasPendingSendCredit: Bool { pendingCredit != nil }
 
     // MARK: - Internal Machinery
 
@@ -443,6 +486,7 @@ public actor PAPConnection {
                 bitmapOverride: bitmap
             )
             do {
+                papLogger.debug("PAP connID=\(connID) TX SendData to \(peerAddress) from sock=\(localSocket) tid=\(tid) seq=\(seq) bmp=0x\(String(bitmap, radix: 16))")
                 try await sendRawPacket(pkt, to: peerAddress)
             } catch {
                 if !isClosed {
@@ -557,6 +601,7 @@ public actor PAPConnection {
 
         case .sendData:
             guard let req = PAPWire.parseSendData(header) else { return }
+            papLogger.debug("PAP connID=\(connID) RX SendData from \(sender) tid=\(header.transactionID) seq=\(req.sequenceNumber) bmp=0x\(String(req.bitmap, radix: 16))")
             await handleSendData(req, header: header, sender: sender, linkSource: datagram.linkSource)
 
         case .data:
@@ -565,6 +610,7 @@ public actor PAPConnection {
 
         case .closeConn:
             guard header.isRequest else { return }
+            papLogger.debug("PAP connID=\(connID) RX CloseConn from \(sender) tid=\(header.transactionID)")
             let reply = PAPWire.buildCloseConnReply(transactionID: header.transactionID, connID: connID)
             try? await sendReplies([reply], to: sender, replyingTo: datagram.linkSource)
             await teardown(error: PAPError.connectionClosed)

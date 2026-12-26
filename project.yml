@@ -193,6 +193,8 @@ targets:
         product: SwiftImGui
       - package: swift-log
         product: Logging
+      - package: swift-crypto
+        product: Crypto
       - package: swift-nio
         product: NIOCore
       - package: swift-nio
@@ -273,6 +275,16 @@ targets:
       - target: Shared
       - package: swift-log
         product: Logging
+      - package: swift-crypto
+        product: Crypto
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-nio
+        product: NIOHTTP1
+      - package: swift-nio-ssl
+        product: NIOSSL
 
   AFPSession:
     type: library.static

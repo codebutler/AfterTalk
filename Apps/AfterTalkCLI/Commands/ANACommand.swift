@@ -50,6 +50,7 @@ struct ANACommand: AsyncParsableCommand {
             Wake.self,
             WakeOnLAN.self,
             Ping.self,
+            Observe.self,
         ]
     )
 
@@ -721,6 +722,100 @@ struct ANACommand: AsyncParsableCommand {
             ) { try await $0.ping() }
             let ms = Double(rtt.components.seconds) * 1000.0 + Double(rtt.components.attoseconds) / 1e15
             print(String(format: "Ping reply from %@: %.2f ms", host, ms))
+        }
+    }
+
+    /// Observe or control a remote Classic Mac / OS X screen via authentic NetCommander
+    /// `0x23` negotiation, `0x03` tile/rect/CLUT framebuffer stream, `0x05` ARQ, and `0x20` input.
+    struct Observe: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "observe",
+            abstract: "Observe/control remote screen (0x23/0x03/0x05/0x20) and save decoded framebuffer PNG"
+        )
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+
+        @Option(name: .long, help: "Output PNG file path for the decoded remote framebuffer")
+        var out: String = "/tmp/ana-screen.png"
+
+        @Option(name: .long, help: "Observation capture duration in seconds (default: 4.0)")
+        var duration: Double = 4.0
+
+        @Flag(name: .long, help: "Negotiate interactive shared control mode (mode=1) instead of read-only observe (mode=0)")
+        var control: Bool = false
+
+        @Flag(name: .long, help: "Use Classic legacy rect/scanline stream (useTileProtocol=false) instead of 32x32 tiles")
+        var legacy: Bool = false
+
+        @Option(name: .long, help: "Optional mouse click coordinate 'x,y' sent over opcode 0x20 during control mode")
+        var click: String?
+
+        @Argument var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let clickPoint: (UInt16, UInt16)?
+            if let rawClick = click {
+                let parts = rawClick.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                guard parts.count == 2, let x = UInt16(parts[0]), let y = UInt16(parts[1]) else {
+                    throw ValidationError("Invalid --click '\(rawClick)'. Expected 'x,y' (e.g. '400,300').")
+                }
+                clickPoint = (x, y)
+            } else {
+                clickPoint = nil
+            }
+
+            let wantControl = control || clickPoint != nil
+            let captureSecs = max(0.5, duration)
+            let outputPath = out
+
+            try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { session in
+                let info = try await session.queryScreenInfo()
+                print("Screen info: \(info.bounds.width)x\(info.bounds.height) @ \(info.colorDepth)-bit (busy=\(info.isBusy))")
+
+                let stream = try await session.startObserving(
+                    controlMode: wantControl ? .controlShared : .observe,
+                    useTileProtocol: legacy ? false : nil
+                )
+                let modeDesc = legacy ? "legacy" : "auto"
+                print("Started \(wantControl ? "control" : "observe") stream (mode=\(modeDesc))...")
+
+                // Optionally inject 0x20 mouse click in control mode, then stop cleanly after duration.
+                let helperTask = Task {
+                    if let (cx, cy) = clickPoint {
+                        try? await Task.sleep(for: .milliseconds(1500))
+                        try? await session.sendMouseEvent(ANAMouseEvent(x: cx, y: cy, action: .move))
+                        try? await Task.sleep(for: .milliseconds(100))
+                        try? await session.sendMouseEvent(ANAMouseEvent(x: cx, y: cy, action: .buttonDown))
+                        try? await Task.sleep(for: .milliseconds(100))
+                        try? await session.sendMouseEvent(ANAMouseEvent(x: cx, y: cy, action: .buttonUp))
+                    }
+                    try? await Task.sleep(for: .seconds(captureSecs))
+                    try? await session.stopObserving()
+                }
+                defer { helperTask.cancel() }
+
+                var frameCount = 0
+                var totalTiles = 0
+                var latestFB: ANAFramebuffer?
+                for await frame in stream {
+                    frameCount += 1
+                    totalTiles += frame.appliedTileCount
+                    latestFB = frame.framebuffer
+                }
+
+                guard let fb = latestFB else {
+                    throw ANAClientError.timeout("No screen update packets (0x03) received within \(captureSecs)s")
+                }
+                guard let png = fb.toPNG() else {
+                    throw ValidationError("Failed to encode \(fb.width)x\(fb.height) framebuffer as PNG")
+                }
+                try png.write(to: URL(fileURLWithPath: outputPath))
+                print("Saved decoded framebuffer: \(outputPath) (\(fb.width)x\(fb.height), \(png.count) B, frames=\(frameCount), tiles=\(totalTiles), bitDepth=\(fb.bitDepth), cursor=(\(fb.cursorPosition.h),\(fb.cursorPosition.v)))")
+            }
         }
     }
 }

@@ -1155,32 +1155,100 @@ struct ClassicPrintersTests {
         await clientIO.close()
     }
 
-    @Test("DeskWriter 3.1 bidirectional inquiry replies and ESC , c A job header suppression")
-    func testDeskWriter31DeviceQueriesAndJobHeaderComment() {
+    @Test("ImageWriter LQ ESC h nnnn, ESC e, ESC @ n, ESC o escapes do not leak digits")
+    func imageWriterLQEscapesDoNotLeakDigits() {
+        var stream = Data()
+        // ESC h 0008 (set left margin) + ESC e + ESC @ 0 + ESC o + "Hi\r\n"
+        stream.append(contentsOf: [0x1B, 0x68, 0x30, 0x30, 0x30, 0x38])
+        stream.append(contentsOf: [0x1B, 0x65])
+        stream.append(contentsOf: [0x1B, 0x40, 0x30])
+        stream.append(contentsOf: [0x1B, 0x6F])
+        stream.append(contentsOf: Array("Hi\r\n".utf8))
+
+        let decoded = ImageWriterDecoder(options: .init(model: .imageWriterLQ)).decode(stream)
+        #expect(decoded.pages.count == 1)
+        #expect(decoded.extractedText.contains("Hi"))
+        #expect(!decoded.extractedText.contains("0008"))
+    }
+
+    @Test("DeskWriter 3.1 bidirectional queries, ESC , c A header, and PCL3 Mode 9 delta-row")
+    func deskWriterBidirectionalQueriesAndMode9DeltaRow() {
         #expect(ClassicPrinterType.deskWriter.supportsDeskWriterDeviceQuery)
         #expect(!ClassicPrinterType.laserWriter.supportsDeskWriterDeviceQuery)
 
-        // Authentic DW 3.1 CODE 8157 inquiry sequences -> ESC \ <type> k <len> A <payload>\r
-        let modelReply = PAPServer.deskWriterQueryReply(for: Data([0x1B, 0x2A, 0x72, 0x30, 0x4B]))
-        #expect(modelReply == Data("\u{1B}\\0k5AC2113\r".utf8))
+        // 1. Verify DW 3.1 (AppleTalk) CODE 8157 query replies
+        let q0 = PAPServer.deskWriterQueryReplies(for: Data("\u{1B}*r0K".utf8))
+        #expect(q0 == [Data("\u{1B}\\0k5KC2113\r".utf8)])
 
-        let cartReply = PAPServer.deskWriterQueryReply(for: Data([0x1B, 0x2A, 0x72, 0x2B, 0x32, 0x4B]))
-        #expect(cartReply == Data("\u{1B}\\2k4A$HB0\r".utf8))
+        let q2 = PAPServer.deskWriterQueryReplies(for: Data("\u{1B}*r+2K".utf8))
+        #expect(q2 == [Data("\u{1B}\\2k4K$HB0\r".utf8)])
 
-        let nozzleReply = PAPServer.deskWriterQueryReply(for: Data([0x1B, 0x2A, 0x72, 0x2B, 0x33, 0x4B]))
-        #expect(nozzleReply == Data("\u{1B}\\3k50A\(String(repeating: "G", count: 50))\r".utf8))
+        let q3 = PAPServer.deskWriterQueryReplies(for: Data("\u{1B}*r+3K".utf8))
+        #expect(q3.count == 1)
+        let q3Str = String(decoding: q3[0], as: UTF8.self)
+        #expect(q3Str.hasPrefix("\u{1B}\\3k50K"))
+        #expect(q3Str.hasSuffix("\r"))
+        #expect(q3Str.count == "\u{1B}\\3k50K".count + 50 + 1)
 
+        // 2. Verify PCL3 Mode 9 (Compressed Replacement Delta Row) + ESC , c A header skipping
+        var pcl = Data()
         // Regular PCL3 raster data must not trigger a device query reply.
-        #expect(PAPServer.deskWriterQueryReply(for: Data("\u{1B}*b0m2w\u{FF}\u{00}".utf8)) == nil)
+        #expect(PAPServer.deskWriterQueryReplies(for: Data("\u{1B}*b0m2w\u{FF}\u{00}".utf8)).isEmpty)
 
-        // PCL3Decoder must swallow `ESC , c A JOB ...\r` and `ESC , c A DOCUMENT ...\r` comments
-        // before `ESC E` so they never create a spurious page 1 before actual raster content.
-        var pcl = Data("\u{1B},cA JOB testuser\r\u{1B},cA DOCUMENT untitled\r\u{1B}E\u{1B}*t300R\u{1B}*r0A".utf8)
-        pcl.append(contentsOf: [0x1B, 0x2A, 0x62, 0x30, 0x4D, 0x1B, 0x2A, 0x62, 0x32, 0x57, 0xFF, 0xFF])
-        pcl.append(contentsOf: "\u{1B}*rB\u{1B}&l0H".utf8)
+        // Spooler header comments from DW 3.1 PDEF 100 entry_0: must not emit text/blank page
+        pcl.append(contentsOf: Array("\u{1B},cA JOB testuser\r\u{1B},cA DOCUMENT untitled\r".utf8))
+        // Start raster at 300 dpi, Mode 9
+        pcl.append(contentsOf: Array("\u{1B}*t300R\u{1B}*r0A\u{1B}*b9M".utf8))
+        // Row 0: literal control byte 0x01 (replace 2 bytes at offset 0): 0xFF, 0xAA
+        pcl.append(contentsOf: Array("\u{1B}*b3W".utf8))
+        pcl.append(contentsOf: [0x01, 0xFF, 0xAA])
+        // Row 1: repeat control byte 0x82 (bit7=1, offset=0, repeat count=(2+2)=4 bytes of 0xCC)
+        pcl.append(contentsOf: Array("\u{1B}*b2W".utf8))
+        pcl.append(contentsOf: [0x82, 0xCC])
+        // End raster + Form Feed
+        pcl.append(contentsOf: Array("\u{1B}*rB\u{0C}".utf8))
+
         let decoded = PCL3Decoder().decode(pcl)
         #expect(decoded.pages.count == 1)
         #expect(decoded.extractedText.isEmpty)
-        #expect(decoded.rasterRowsDecoded == 1)
+        #expect(decoded.pages[0].width > 0 && decoded.pages[0].height > 0)
+        #expect(decoded.rasterRowsDecoded == 2)
+    }
+
+    @Test("LaserWriter 8.5.1 PrintingLib quoted DSC queries and PAP SendData bitmap capacity")
+    func laserWriter851DSCQueriesAndPAPBitmapCapacity() {
+        let responder = PostScriptQueryResponder()
+        let query = Data("""
+        %!PS-Adobe-3.0 Query
+        %%?BeginFeatureQuery: *?Separations
+        (False\\n)print
+        %%?EndQuery: Unknown
+        %%?BeginFeatureQuery: *FreeVM
+        (")print vmstatus exch sub 40 string cvs print("\\n)print
+        %%?EndFeatureQuery: Unknown
+        %%?BeginFeatureQuery: *Product
+        ("\\()print product print(\\)")print
+        %%?EndFeatureQuery: Unknown
+        %%?BeginFeatureQuery: *LanguageLevel
+        (")print 3 string cvs print("\\n)
+        %%?EndFeatureQuery: Unknown
+        %%?BeginFontListQuery
+        (*){cvn ==}bind 128 string/Font resourceforall
+        (*)=
+        %%?EndFontListQuery: Unknown
+        %%EOF
+        """.utf8)
+        let reply = String(decoding: responder.respond(to: query), as: UTF8.self)
+        #expect(reply.contains("False\r"))
+        #expect(reply.contains("\"8388608\"\r"))
+        #expect(reply.contains("\"(LaserWriter 16/600 PS)\"\r"))
+        #expect(reply.contains("\"2\"\r"))
+        #expect(reply.contains("/Helvetica\r"))
+
+        // Verify PAP SendData ATP bitmap contiguous buffer calculation
+        #expect(PAPConnection.acceptedPacketCount(for: 0x01) == 1)
+        #expect(PAPConnection.acceptedPacketCount(for: 0x03) == 2)
+        #expect(PAPConnection.acceptedPacketCount(for: 0x0F) == 4)
+        #expect(PAPConnection.acceptedPacketCount(for: 0xFF) == 8)
     }
 }
