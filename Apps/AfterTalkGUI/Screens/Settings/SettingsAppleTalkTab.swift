@@ -13,11 +13,38 @@ import AppleTalkCore
 import AppleTalkP2P
 
 extension SettingsScreen {
-    // MARK: - Tab 0: AppleTalk
+    // MARK: - Pane 0: AppleTalk
 
-    @UIBuilder func renderAppleTalkTab() -> Void {
+    @UIBuilder func renderAppleTalkHeader(width: Float) -> Void {
+        let scopeText: String = {
+            switch appState.browseScope {
+            case .automatic:
+                let count = appState.nbpBrowser.interfaceStatuses.count
+                return count > 0
+                    ? "Automatic (\(PlatinumForm.plural(count, "interface")))"
+                    : "Automatic (All Active)"
+            case .interface(let bsd):
+                return NetworkInterfaceDisplay.label(for: bsd)
+            }
+        }()
+        let routerPart = appState.routerService.isRunning ? " · Router On" : ""
+        let p2pPart = appState.p2pService.snapshot.isRunning ? " · P2P On" : ""
+
+        renderPaneHeader(
+            id: "appletalk",
+            icon: SystemIconTextures.shared.appleTalk32,
+            title: "AppleTalk",
+            subtitle: "\(scopeText)\(routerPart)\(p2pPart)",
+            width: width,
+            monitor: SettingsMonitorAction("Tools...", tooltip: "Open AppleTalk Tools") { [self] in
+                appState.openAppleTalkToolsWindow()
+            }
+        )
+    }
+
+    @UIBuilder func renderAppleTalkBody(width: Float) -> Void {
         let labels = appState.mountLabels
-        let boxInnerWidth: Float = tabInnerWidth - 20
+        let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
             labels: labels.supportsHelperDaemon
                 ? ["Connect via:", "Network Access:", "Local Node:"]
@@ -28,7 +55,7 @@ extension SettingsScreen {
         let fieldWidth = max(120, boxInnerWidth - labelColX)
         let isAutomaticScope = (appState.browseScope == .automatic)
 
-        PlatinumGroupBox("Setup", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Setup", width: width) { [self] in
             Text("Connect via:").alignTextToFramePadding()
             SameLine(offsetFromStartX: labelColX)
             let scopePreview: String = {
@@ -130,7 +157,7 @@ extension SettingsScreen {
 
         let p2p = appState.p2pService
         let p2pSnap = p2p.snapshot
-        PlatinumGroupBox("Peer-to-Peer", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Peer-to-Peer", width: width) { [self] in
             let currentP2PEnabled = p2pSnap.isRunning || p2p.isEnabled
             let p2pEnableBinding = Binding<Bool>(
                 get: { currentP2PEnabled },
@@ -187,7 +214,7 @@ extension SettingsScreen {
         Spacing()
 
         let routerSvc = appState.routerService
-        PlatinumGroupBox("AppleTalk Router", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("AppleTalk Router", width: width) { [self] in
             if routerSvc.isRunning {
                 let snap = routerSvc.snapshot
                 Text("Status: Running")
@@ -234,6 +261,7 @@ extension SettingsScreen {
         renderCollapsibleSection(
             id: "at_sec_tashtalk",
             title: "TashTalk (USB LocalTalk)",
+            width: width,
             isOpen: appState.showAppleTalkTashTalkSection,
             onToggle: { appState.showAppleTalkTashTalkSection.toggle() }
         ) { [self] in
@@ -245,6 +273,7 @@ extension SettingsScreen {
         renderCollapsibleSection(
             id: "at_sec_aurp",
             title: "AURP Tunnels",
+            width: width,
             isOpen: appState.showAppleTalkAURPSection,
             onToggle: { appState.showAppleTalkAURPSection.toggle() }
         ) { [self] in
@@ -300,6 +329,7 @@ extension SettingsScreen {
         renderCollapsibleSection(
             id: "at_sec_advanced",
             title: "Advanced",
+            width: width,
             isOpen: appState.showAppleTalkAdvancedSection,
             onToggle: { appState.showAppleTalkAdvancedSection.toggle() }
         ) { [self] in
@@ -354,19 +384,20 @@ extension SettingsScreen {
     @UIBuilder private func renderCollapsibleSection(
         id: String,
         title: String,
+        width: Float,
         isOpen: Bool,
         onToggle: @escaping () -> Void,
         @UIBuilder content: @escaping () -> Void
     ) -> Void {
         DisclosureTriangle("\(id)_tri", isOpen: isOpen, size: 14, onToggle: onToggle)
         SameLine(spacing: 6)
-        TapArea("##\(id)_lbl", size: ImVec2(tabInnerWidth - 22, 16)) {
+        TapArea("##\(id)_lbl", size: ImVec2(width - 22, 16)) {
             Text(title)
         }
         .onTap(onToggle)
 
         if isOpen {
-            PlatinumGroupBox("", width: tabInnerWidth) {
+            PlatinumGroupBox("", width: width) {
                 content()
             }
         }

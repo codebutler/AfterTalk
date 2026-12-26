@@ -240,17 +240,32 @@ extension AppState {
         SetWindowFocus.now(AfterTalkWindowID.chooser)
     }
 
+    func selectSettingsPane(_ tab: Int32) {
+        selectedSettingsTab = tab
+        if (tab == 0 || tab == 2 || tab == 3 || tab == 4 || tab == 5) && availableInterfaces.isEmpty {
+            refreshInterfaces()
+        }
+        if tab == 0 || tab == 8 {
+            refreshSerialDevices()
+        }
+        if tab == 1 {
+            fskitService.refreshAll()
+        } else if tab == 3 {
+            printSharingService.refreshCUPSPrinters()
+        } else if tab == 7 {
+            netBootService.rescanImages()
+        } else if tab == 9 {
+            refreshOmarchyThemeAccent()
+        } else if tab == 10 {
+            Task { await mcpService.refreshApprovalSnapshot() }
+        }
+    }
+
     func openSettingsWindow(tab: Int32? = nil) {
         if let tab {
-            selectedSettingsTab = tab
-        }
-        if (selectedSettingsTab == 0 || selectedSettingsTab == 2 || selectedSettingsTab == 3 || selectedSettingsTab == 4 || selectedSettingsTab == 5) && availableInterfaces.isEmpty {
-            refreshInterfaces()
-        } else if selectedSettingsTab == 1 {
-            fskitService.refreshAll()
-        }
-        if selectedSettingsTab == 3 {
-            printSharingService.refreshCUPSPrinters()
+            selectSettingsPane(tab)
+        } else {
+            selectSettingsPane(selectedSettingsTab)
         }
         showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)

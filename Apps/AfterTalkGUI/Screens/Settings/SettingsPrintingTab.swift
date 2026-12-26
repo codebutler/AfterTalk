@@ -16,78 +16,81 @@ import AppleTalkP2P
 import PAPProtocol
 
 extension SettingsScreen {
-    // MARK: - Tab 3: Printing (Virtual Classic AppleTalk Printers)
+    // MARK: - Pane 3: Printing (Virtual Classic AppleTalk Printers)
 
-    @UIBuilder func renderPrintingTab() -> Void {
-        let boxInnerWidth: Float = tabInnerWidth - 20
+    private var effectivePrintInterface: String {
+        let printInterfaces = appState.printSharingInterfaces
+        if !printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface) {
+            return printing.selectedInterface
+        }
+        if !appState.selectedInterfaceName.isEmpty && printInterfaces.contains(appState.selectedInterfaceName) {
+            return appState.selectedInterfaceName
+        }
+        return printInterfaces.first ?? ""
+    }
+
+    @UIBuilder func renderPrintingHeader(width: Float) -> Void {
+        let printInterfaces = appState.printSharingInterfaces
+        let iface = effectivePrintInterface
+
+        let title: String
+        let subtitle: String
+        let control: SettingsServiceControl
+
+        if printing.isRunning {
+            let activeCount = printing.enabledPrinterTypes.count
+            title = activeCount > 1 ? "Virtual Printers are on." : "Virtual Printer is on."
+            let summary = printing.activePrinterSummary.isEmpty
+                ? printing.enabledPrinterTypes.map(\.displayName).joined(separator: ", ")
+                : printing.activePrinterSummary
+            let prefix = summary.isEmpty ? "LPR" : summary
+            subtitle = "Advertising \(prefix) · \(PlatinumForm.plural(printing.receivedJobs.count, "print job"))."
+            control = .running { [self] in printing.stop() }
+        } else if printing.isStarting {
+            title = "Starting Virtual Printers..."
+            subtitle = "Registering AppleTalk printers via NBP..."
+            control = .starting { [self] in printing.stop() }
+        } else {
+            title = "Virtual Printers are off."
+            if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual printers are off." {
+                subtitle = printing.statusMessage
+            } else if !printing.receivedJobs.isEmpty {
+                subtitle = "\(PlatinumForm.plural(printing.receivedJobs.count, "recent print job")) · PAP & LPR ready."
+            } else {
+                subtitle = "Accepts Classic Mac print jobs over PAP (PostScript, ImageWriter, PCL3) or LPR."
+            }
+            let hasAnyPrinter = !printing.enabledPrinterTypes.isEmpty || printing.enableLPR
+            let canStart = hasAnyPrinter && (!printInterfaces.isEmpty || printing.enableLPR) && printing.currentOutputMode != nil
+            control = .stopped(canStart: canStart) { [self] in
+                printing.start(
+                    availableInterfaces: printInterfaces,
+                    useXPC: appState.shouldUseHelper(forInterface: iface)
+                )
+            }
+        }
+
+        renderPaneHeader(
+            id: "printing",
+            icon: SystemIconTextures.shared.laserWriter32,
+            title: title,
+            subtitle: subtitle,
+            width: width,
+            monitor: SettingsMonitorAction("Activity...", tooltip: "Open Printing Activity") { [self] in
+                appState.openPrintersWindow()
+            },
+            serviceControl: control
+        )
+    }
+
+    @UIBuilder func renderPrintingBody(width: Float) -> Void {
+        let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
             labels: ["Base Name:", "Share on:", "Destination:", "Output Folder:", "CUPS Printer:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(120, boxInnerWidth - labelColX)
-
-        // Header with classic LaserWriter icon, status, and Start/Stop button
-        Image(textureID: SystemIconTextures.shared.laserWriter32, size: ImVec2(32, 32))
-        SameLine(spacing: 12)
-        Group {
-            if printing.isRunning {
-                let activeCount = printing.enabledPrinterTypes.count
-                Text(activeCount > 1 ? "Virtual AppleTalk Printers are on." : "Virtual AppleTalk Printer is on.")
-                let summary = printing.activePrinterSummary.isEmpty
-                    ? printing.enabledPrinterTypes.map(\.displayName).joined(separator: ", ")
-                    : printing.activePrinterSummary
-                let prefix = summary.isEmpty ? "LPR" : summary
-                Caption("Advertising \(prefix) · \(PlatinumForm.plural(printing.receivedJobs.count, "print job")).")
-            } else if printing.isStarting {
-                Text("Starting Virtual Printers...")
-                Caption("Registering AppleTalk printers via NBP...")
-            } else {
-                Text("Virtual AppleTalk Printers are off.")
-                if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual printers are off." {
-                    Caption(printing.statusMessage)
-                } else {
-                    Caption("Accepts Classic Mac print jobs over PAP (PostScript, ImageWriter, PCL3) or LPR.")
-                }
-            }
-        }
-
-        let printInterfaces = appState.printSharingInterfaces
         let printInterfaceItems = appState.printSharingInterfaceItems
-        let effectivePrintInterface: String = {
-            if !printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface) {
-                return printing.selectedInterface
-            }
-            if !appState.selectedInterfaceName.isEmpty && printInterfaces.contains(appState.selectedInterfaceName) {
-                return appState.selectedInterfaceName
-            }
-            return printInterfaces.first ?? ""
-        }()
-
-        let startBtnW: Float = 84
-        SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
-        if printing.isRunning {
-            Button("Stop", size: ImVec2(startBtnW, 0)) { [self] in
-                printing.stop()
-            }
-        } else if printing.isStarting {
-            Button("Cancel", size: ImVec2(startBtnW, 0)) { [self] in
-                printing.stop()
-            }
-        } else {
-            let hasAnyPrinter = !printing.enabledPrinterTypes.isEmpty || printing.enableLPR
-            let canStart = hasAnyPrinter && (!printInterfaces.isEmpty || printing.enableLPR) && printing.currentOutputMode != nil
-            BeginDisabled(!canStart) { [self] in
-                Button("Start", size: ImVec2(startBtnW, 0)) { [self] in
-                    printing.start(
-                        availableInterfaces: printInterfaces,
-                        useXPC: appState.shouldUseHelper(forInterface: effectivePrintInterface)
-                    )
-                }
-            }
-        }
-
-        Spacing()
 
         let ifaceBinding = Binding<String>(
             get: { effectivePrintInterface },
@@ -97,7 +100,7 @@ extension SettingsScreen {
             }
         )
 
-        PlatinumGroupBox("Virtual Printers", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Virtual Printers", width: width) { [self] in
             BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
                 let nameBinding = Binding<String>(
                     get: { printing.printerName },
@@ -205,7 +208,7 @@ extension SettingsScreen {
             }
         )
 
-        PlatinumGroupBox("Output Destination", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Output Destination", width: width) { [self] in
             BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
                 Text("Destination:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
@@ -275,24 +278,6 @@ extension SettingsScreen {
         }
 
         Spacing()
-
-        PlatinumGroupBox("Print Monitor", width: tabInnerWidth) { [self] in
-            let summaryText: String = {
-                if printing.receivedJobs.isEmpty {
-                    return "No print jobs received yet."
-                }
-                return "\(PlatinumForm.plural(printing.receivedJobs.count, "recent print job"))."
-            }()
-            let buttonLabel = "Show Printers..."
-            let buttonW = max(136, ceil(UI.calcTextSize(buttonLabel).x + 24))
-            Text(summaryText).alignTextToFramePadding()
-            SameLine(offsetFromStartX: boxInnerWidth - buttonW)
-            Button(buttonLabel, size: ImVec2(buttonW, 0)) { [self] in
-                appState.openPrintersWindow()
-            }
-        }
-
-        Spacing()
         ClassicSoftwareLinks(
             prefix: "Classic Mac drivers:",
             links: [
@@ -301,12 +286,7 @@ extension SettingsScreen {
             ]
         )
 
-        if !printing.errorMessage.isEmpty {
-            Spacing()
-            Text(printing.errorMessage)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-        }
+        renderPaneError(printing.errorMessage)
     }
 
 }

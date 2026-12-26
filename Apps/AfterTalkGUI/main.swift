@@ -54,7 +54,7 @@ struct AfterTalkScene: Scene {
             AppleShareActivityScreen(appState: state).render()
         }
         if state.showPrinters {
-            PrintersScreen(appState: state).render()
+            PrintingActivityScreen(appState: state).render()
         }
         if state.showAppleTalkTools {
             AppleTalkToolsScreen(appState: state).render()
@@ -85,7 +85,7 @@ struct AfterTalkScene: Scene {
         }
         #endif
         if state.showRetroProxyLog {
-            RetroProxyLogScreen(appState: state).render()
+            ProxyActivityScreen(appState: state).render()
         }
         if state.showNetBootActivity {
             NetBootActivityScreen(appState: state).render()
@@ -659,7 +659,7 @@ MainActor.assumeIsolated {
             NativeMenuItem("AppleShare Activity...") {
                 appState.openAppleShareActivityWindow()
             }
-            NativeMenuItem("Printers...") {
+            NativeMenuItem("Printing Activity...") {
                 appState.openPrintersWindow()
             }
             NativeMenuItem("Printing Settings...") {
@@ -674,7 +674,7 @@ MainActor.assumeIsolated {
             NativeMenuItem("Retro Proxy Settings...") {
                 appState.openRetroProxySettingsWindow()
             }
-            NativeMenuItem("Retro Proxy Log...") {
+            NativeMenuItem("Proxy Activity...") {
                 appState.openRetroProxyLogWindow()
             }
             NativeMenuItem("NetBoot Settings...") {
@@ -780,7 +780,7 @@ MainActor.assumeIsolated {
                     }
                 }
                 if appState.showPrinters {
-                    NativeMenuItem("Printers", isChecked: {
+                    NativeMenuItem("Printing Activity", isChecked: {
                         if case .printers = appState._focusedWindow { return true }
                         return false
                     }) {
@@ -812,7 +812,7 @@ MainActor.assumeIsolated {
                     }
                 }
                 if appState.showRetroProxyLog {
-                    NativeMenuItem("Retro Proxy Log", isChecked: {
+                    NativeMenuItem("Proxy Activity", isChecked: {
                         if case .retroProxyLog = appState._focusedWindow { return true }
                         return false
                     }) {

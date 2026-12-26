@@ -13,13 +13,27 @@ import AppleTalkCore
 import AppleTalkP2P
 
 extension SettingsScreen {
-    // MARK: - Tab 1: Finder
+    // MARK: - Pane 1: Finder
 
-    @UIBuilder func renderFinderTab() -> Void {
-        let boxInnerWidth = tabInnerWidth - 20
+    @UIBuilder func renderFinderHeader(width: Float) -> Void {
+        let mountedText = "\(PlatinumForm.plural(fskit.mountedVolumes.count, "volume")) mounted"
+        renderPaneHeader(
+            id: "finder",
+            icon: SystemIconTextures.shared.finder32,
+            title: "Finder Integration",
+            subtitle: "\(mountedText) · Extension: \(extensionStatusCopy) · Helper: \(helperStatusCopy)",
+            width: width,
+            monitor: SettingsMonitorAction("Mounted Volumes...", tooltip: "Open Mounted Volumes") { [self] in
+                appState.openMountedVolumesWindow()
+            }
+        )
+    }
 
-        PlatinumGroupBox("AfterTalk File System", width: tabInnerWidth) { [self] in
-            Image(textureID: SystemIconTextures.shared.finder32, size: ImVec2(32, 32))
+    @UIBuilder func renderFinderBody(width: Float) -> Void {
+        let boxInnerWidth = width - 20
+
+        PlatinumGroupBox("AfterTalk File System", width: width) { [self] in
+            Image(textureID: SystemIconTextures.shared.extension32, size: ImVec2(32, 32))
             SameLine(spacing: 12)
             Group {
                 Text("Status: \(extensionStatusCopy)")
@@ -50,7 +64,7 @@ extension SettingsScreen {
 
         Spacing()
 
-        PlatinumGroupBox("AfterTalk Helper", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("AfterTalk Helper", width: width) { [self] in
             Image(textureID: SystemIconTextures.shared.monitor32, size: ImVec2(32, 32))
             SameLine(spacing: 12)
             Group {
@@ -77,22 +91,40 @@ extension SettingsScreen {
                 Button("Open System Settings...", size: ImVec2(actionW, 0)) { [self] in
                     fskit.openSystemExtensionSettings()
                 }
+            } else if fskit.helperStatus == .enabled {
+                Spacing()
+                let monitorW: Float = 136
+                Dummy(size: ImVec2(0, 0))
+                SameLine(offsetFromStartX: boxInnerWidth - monitorW)
+                Button("Helper Monitor...", size: ImVec2(monitorW, 0)) { [self] in
+                    appState.openHelperMonitorWindow()
+                }
             }
         }
 
         Spacing()
 
-        renderMountedVolumesSection(boxInnerWidth: boxInnerWidth)
-
-        Spacing()
-
-        renderClassicMacArchivesSection()
+        renderClassicMacArchivesSection(width: width)
     }
 
-    // MARK: - Tab 1 (Linux): FUSE Mounts
+    // MARK: - Pane 1 (Linux): FUSE Mounts
 
-    @UIBuilder func renderLinuxFuseTab() -> Void {
-        let boxInnerWidth = tabInnerWidth - 20
+    @UIBuilder func renderLinuxFuseHeader(width: Float) -> Void {
+        let mountedText = "\(PlatinumForm.plural(fskit.mountedVolumes.count, "volume")) mounted"
+        renderPaneHeader(
+            id: "fuse",
+            icon: SystemIconTextures.shared.volume32,
+            title: "FUSE Mounts",
+            subtitle: "\(mountedText) · \(fskit.linuxFuseStatus.overallStatusText)",
+            width: width,
+            monitor: SettingsMonitorAction("Mounted Volumes...", tooltip: "Open Mounted Volumes") { [self] in
+                appState.openMountedVolumesWindow()
+            }
+        )
+    }
+
+    @UIBuilder func renderLinuxFuseBody(width: Float) -> Void {
+        let boxInnerWidth = width - 20
         let fuseStatus = fskit.linuxFuseStatus
         let statusColX = PlatinumForm.labelColumnX(
             labels: ["/dev/fuse:", "fusermount:", "Mount Folder:"],
@@ -100,7 +132,7 @@ extension SettingsScreen {
             gap: 10
         )
 
-        PlatinumGroupBox("Linux FUSE Status", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Linux FUSE Status", width: width) { [self] in
             Image(textureID: SystemIconTextures.shared.volume32, size: ImVec2(32, 32))
             SameLine(spacing: 12)
             Group {
@@ -134,7 +166,7 @@ extension SettingsScreen {
 
         Spacing()
 
-        PlatinumGroupBox("Default Mount Folder", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Default Mount Folder", width: width) { [self] in
             let chooseW: Float = 84
             let inputW = max(120, boxInnerWidth - statusColX - chooseW - 8)
             let mountBaseBinding = Binding<String>(
@@ -164,30 +196,13 @@ extension SettingsScreen {
 
         Spacing()
 
-        renderMountedVolumesSection(boxInnerWidth: boxInnerWidth)
-
-        Spacing()
-
-        renderClassicMacArchivesSection()
+        renderClassicMacArchivesSection(width: width)
     }
 
     // MARK: - Shared Sections
 
-    @UIBuilder private func renderMountedVolumesSection(boxInnerWidth: Float) -> Void {
-        PlatinumGroupBox("Mounted Volumes", width: tabInnerWidth) { [self] in
-            let countText = "\(PlatinumForm.plural(fskit.mountedVolumes.count, "volume")) mounted."
-            let buttonLabel = "Show Mounted Volumes..."
-            let buttonW = max(172, ceil(UI.calcTextSize(buttonLabel).x + 24))
-            Text(countText).alignTextToFramePadding()
-            SameLine(offsetFromStartX: boxInnerWidth - buttonW)
-            Button(buttonLabel, size: ImVec2(buttonW, 0)) { [self] in
-                appState.openMountedVolumesWindow()
-            }
-        }
-    }
-
-    @UIBuilder private func renderClassicMacArchivesSection() -> Void {
-        PlatinumGroupBox("Classic Mac Archives", width: tabInnerWidth) { [self] in
+    @UIBuilder private func renderClassicMacArchivesSection(width: Float) -> Void {
+        PlatinumGroupBox("Classic Mac Archives", width: width) { [self] in
             let autoDecodeBinding = Binding<Bool>(
                 get: { appState.autoDecodeArchivesOnUpload },
                 set: { appState.setAutoDecodeArchivesOnUpload($0) }

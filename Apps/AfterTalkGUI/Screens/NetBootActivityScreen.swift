@@ -52,79 +52,45 @@ struct NetBootActivityScreen: Screen {
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .netBootActivity }
 
-            // Header bar: classic icon + live status summary on left, filter + Clear + Settings + Start/Stop on right
-            ContentRegion { avail in
-                let originX = UI.cursorPos.x
-                let filterW: Float = 92
-                let clearW: Float = 56
-                let settingsW: Float = 82
-                let actionW: Float = 66
-                let controlsW = filterW + clearW + settingsW + actionW + 24
+            // Consistent Activity window header: icon + status + Settings... + Start/Stop
+            ContentRegion { [self] avail in
+                let headerTitle: String
+                let headerSubtitle: String
+                let headerControl: ServiceHeaderControl
 
-                Image(textureID: SystemIconTextures.shared.devices32, size: ImVec2(32, 32))
-                SameLine(spacing: 10)
-                Group {
-                    if netBoot.isRunning {
-                        Text("NetBoot Server is on (\(netBoot.statusMessage)).")
-                        let sentText = Formatters.formatSize(Int64(min(netBoot.tftpBytesSent, UInt64(Int64.max))))
-                        Caption(
-                            "BSDP: \(netBoot.bsdpListCount) LIST, \(netBoot.bsdpSelectCount) SELECT · TFTP: \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "transfer")) (\(sentText)) · AFP: \(PlatinumForm.plural(netBoot.afpConnectedClients, "session"))"
-                        )
-                    } else if netBoot.isStarting {
-                        Text("Starting NetBoot Server...")
-                        Caption("Binding BSDP/BOOTP, TFTP, and AFP-over-TCP...")
-                    } else {
-                        Text("NetBoot Server is off.")
-                        Caption("Start the NetBoot server here or in Settings → NetBoot.")
-                    }
-                }
-
-                SameLine(spacing: 0)
-                SetCursorPosX(max(originX + 340, originX + avail.x - controlsW))
-                Combo(
-                    "##netboot_act_filter",
-                    currentItem: netBoot.$activityFilterIndex,
-                    items: Self.filterLabels
-                )
-                .itemWidth(filterW)
-
-                SameLine(spacing: 8)
-                BeginDisabled(netBoot.recentActivity.isEmpty) { [self] in
-                    Button("Clear##netboot_act_clear", size: ImVec2(clearW, 0)) { [self] in
-                        netBoot.clearActivityLog()
-                    }
-                }
-
-                SameLine(spacing: 8)
-                Button("Settings...##netboot_act_settings", size: ImVec2(settingsW, 0)) { [self] in
-                    appState.openNetBootSettingsWindow()
-                }
-
-                SameLine(spacing: 8)
                 if netBoot.isRunning {
-                    Button("Stop##netboot_act_stop", size: ImVec2(actionW, 0)) { [self] in
-                        netBoot.stop()
-                    }
+                    headerTitle = "NetBoot Server is on."
+                    let sentText = Formatters.formatSize(Int64(min(netBoot.tftpBytesSent, UInt64(Int64.max))))
+                    headerSubtitle = "\(netBoot.statusMessage) · BSDP \(netBoot.bsdpListCount)/\(netBoot.bsdpSelectCount) · TFTP \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "transfer")) (\(sentText)) · AFP \(PlatinumForm.plural(netBoot.afpConnectedClients, "session"))"
+                    headerControl = .running { [self] in netBoot.stop() }
                 } else if netBoot.isStarting {
-                    Button("Cancel##netboot_act_cancel", size: ImVec2(actionW, 0)) { [self] in
-                        netBoot.stop()
-                    }
+                    headerTitle = "Starting NetBoot Server..."
+                    headerSubtitle = "Binding BSDP/BOOTP, TFTP, and AFP-over-TCP..."
+                    headerControl = .starting { [self] in netBoot.stop() }
                 } else {
-                    BeginDisabled(!netBoot.canStart) { [self] in
-                        Button("Start##netboot_act_start", size: ImVec2(actionW, 0)) { [self] in
-                            netBoot.start()
-                        }
-                    }
+                    headerTitle = "NetBoot Server is off."
+                    headerSubtitle = "Start the NetBoot server here or in Settings → NetBoot."
+                    headerControl = .stopped(canStart: netBoot.canStart) { [self] in netBoot.start() }
                 }
-            }
 
-            Spacing()
+                ServiceHeaderBar(
+                    id: "netboot_act",
+                    icon: SystemIconTextures.shared.volume32,
+                    title: headerTitle,
+                    subtitle: headerSubtitle,
+                    width: avail.x,
+                    secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open NetBoot Settings") { [self] in
+                        appState.openNetBootSettingsWindow()
+                    },
+                    serviceControl: headerControl
+                )
+            }
 
             let rows = filteredRows
 
-            // Main scrollable Platinum data-browser table leaving room for footer caption + grow gutter
+            // Main scrollable Platinum data-browser table leaving room for footer bar + grow gutter
             ContentRegion { avail in
-                let footerReserve: Float = 24 + PlatinumForm.resizableBottomGutter
+                let footerReserve: Float = 32 + PlatinumForm.resizableBottomGutter
                 let tableH = max(110, avail.y - footerReserve)
 
                 ListFontScope {
@@ -171,10 +137,32 @@ struct NetBootActivityScreen: Screen {
             }
 
             Spacing()
-            if rows.isEmpty {
-                Caption("No NetBoot client activity recorded yet. Hold 'N' at startup on a New World PowerPC Mac.")
-            } else {
-                Caption("Showing \(PlatinumForm.plural(rows.count, "event")) · \(PlatinumForm.plural(netBoot.discoveredImages.count, "NetBoot image")) ready on \(netBoot.serverIPText)")
+            ContentRegion { [self] avail in
+                let originX = UI.cursorPos.x
+                let filterW: Float = 96
+                let clearW: Float = 68
+                let controlsW = filterW + clearW + 8
+
+                let footerSummary: String = rows.isEmpty
+                    ? "No NetBoot client activity recorded yet. Hold 'N' at startup on a New World PowerPC Mac."
+                    : "Showing \(PlatinumForm.plural(rows.count, "event")) · \(PlatinumForm.plural(netBoot.discoveredImages.count, "NetBoot image")) ready on \(netBoot.serverIPText)"
+                Caption(footerSummary).alignTextToFramePadding()
+
+                SameLine(spacing: 0)
+                SetCursorPosX(max(originX + 260, originX + avail.x - controlsW))
+                Combo(
+                    "##netboot_act_filter",
+                    currentItem: netBoot.$activityFilterIndex,
+                    items: Self.filterLabels
+                )
+                .itemWidth(filterW)
+
+                SameLine(spacing: 8)
+                BeginDisabled(netBoot.recentActivity.isEmpty) { [self] in
+                    Button("Clear##netboot_act_clear", size: ImVec2(clearW, 0)) { [self] in
+                        netBoot.clearActivityLog()
+                    }
+                }
             }
         }
     }

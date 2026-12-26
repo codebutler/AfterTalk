@@ -15,9 +15,28 @@ import AppleTalkCore
 import AppleTalkP2P
 
 extension SettingsScreen {
-    // MARK: - Tab 7: Appearance
+    // MARK: - Pane 9: Appearance
 
-    @UIBuilder func renderAppearanceTab() -> Void {
+    @UIBuilder func renderAppearanceHeader(width: Float) -> Void {
+        let activeMode = appState.effectiveAppearanceMode
+        let schemeName: String = {
+            if appState.useSystemAccentScheme {
+                return appState.systemAccentScheme.name
+            }
+            let idx = min(max(0, appState.currentSchemeIndex), platinumSchemes.count - 1)
+            return platinumSchemes[idx].name
+        }()
+
+        renderPaneHeader(
+            id: "appearance",
+            icon: SystemIconTextures.shared.monitor32,
+            title: "Appearance",
+            subtitle: "\(activeMode.label) Platinum · \(schemeName)",
+            width: width
+        )
+    }
+
+    @UIBuilder func renderAppearanceBody(width: Float) -> Void {
         let isLinuxUI = appState.mountUIPlatform == .linux
         let activeMode = appState.effectiveAppearanceMode
         let appearanceBinding = Binding<Int32>(
@@ -29,7 +48,7 @@ extension SettingsScreen {
             }
         )
 
-        PlatinumGroupBox("Appearance", width: tabInnerWidth) {
+        PlatinumGroupBox("Appearance", width: width) {
             ForEachIndex(AppearanceMode.allCases.indices) { i in
                 if i > 0 {
                     SameLine(spacing: 18)
@@ -68,12 +87,12 @@ extension SettingsScreen {
             }
         )
 
-        let listHeight: Float = isLinuxUI ? 186 : 210
+        let listHeight: Float = isLinuxUI ? 248 : 284
 
-        PlatinumGroupBox("Platinum Variation", width: tabInnerWidth) {
+        PlatinumGroupBox("Platinum Variation", width: width) {
             Caption("Choose the Classic Mac OS 9 highlight and accent color scheme:", wrapped: true)
             Spacing()
-            let boxInnerWidth = tabInnerWidth - 20
+            let boxInnerWidth = width - 20
             Child(
                 "##settings_schemes_list",
                 size: ImVec2(boxInnerWidth, listHeight),

@@ -196,7 +196,7 @@ final class StatusBarController {
                 Application.activate()
                 appState.openAppleShareActivityWindow()
             },
-            .action(title: "Printers...") {
+            .action(title: "Printing Activity...") {
                 Application.activate()
                 appState.openPrintersWindow()
             },

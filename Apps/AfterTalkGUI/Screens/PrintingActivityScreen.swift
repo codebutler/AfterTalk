@@ -1,10 +1,9 @@
-// PrintersScreen.swift
+// PrintingActivityScreen.swift
 // AfterTalkGUI
 //
-// Dedicated Classic Mac OS 9 Desktop Printer / PrintMonitor–style Platinum window:
+// Dedicated Classic Mac OS 9 Desktop Printer / PrintMonitor–style Platinum Activity window:
 // - Active virtual printers summary (LaserWriter, ImageWriter II, ImageWriter LQ,
-//   HP DeskWriter, Color StyleWriter, and RFC 1179 LPR) with Start/Stop and
-//   quick Printing Settings... access
+//   HP DeskWriter, Color StyleWriter, and RFC 1179 LPR) with Settings... and Start/Stop
 // - Full AppleShare IP–style multi-column Geneva table of Recent Print Jobs
 //   (Job Name, Printer Type, Transport PAP/LPR, Source/User, Format/Output, Time)
 //   with selection, Reveal/Open Output, Open Folder, and Clear History controls.
@@ -15,7 +14,7 @@ import SwiftImGui
 import PAPProtocol
 
 @MainActor
-struct PrintersScreen: Screen {
+struct PrintingActivityScreen: Screen {
     let appState: AppState
 
     private var printing: PrintSharingService { appState.printSharingService }
@@ -32,7 +31,7 @@ struct PrintersScreen: Screen {
     )
 
     @UIBuilder var body: Void {
-        Window("Printers\(AfterTalkWindowID.printers)",
+        Window("Printing Activity\(AfterTalkWindowID.printers)",
                open: appState.$showPrinters,
                size: ImVec2(760, 440),
                sizeCondition: .firstUseEver,
@@ -53,73 +52,60 @@ struct PrintersScreen: Screen {
             }()
             let destKind = PrintDestinationKind(rawValue: printing.destinationKind) ?? .savePDF
 
-            // Top PrintMonitor header row: icon + status summary + Start/Stop & Printing Settings...
+            // Consistent Activity window header: icon + status + Settings... + Start/Stop
             ContentRegion { [self] avail in
-                let originX = UI.cursorPos.x
-                let toggleW: Float = 76
-                let settingsW: Float = 136
-                let controlsW = toggleW + settingsW + 8
+                let headerTitle: String
+                let headerSubtitle: String
+                let headerControl: ServiceHeaderControl
 
-                Image(textureID: SystemIconTextures.shared.laserWriter32, size: ImVec2(32, 32))
-                SameLine(spacing: 12)
-                Group {
-                    if printing.isRunning {
-                        let activeCount = printing.enabledPrinterTypes.count + (printing.enableLPR ? 1 : 0)
-                        Text(activeCount > 1 ? "Virtual Printers are on." : "Virtual Printer is on.")
-                        let ifaceDetail: String = {
-                            if !printing.boundInterface.isEmpty {
-                                let label = NetworkInterfaceDisplay.shortLabel(for: printing.boundInterface)
-                                return printing.boundAddress.isEmpty ? label : "\(label) (\(printing.boundAddress))"
-                            }
-                            if !printing.boundLPRAddress.isEmpty {
-                                return "LPR \(printing.boundLPRAddress)"
-                            }
-                            return "AppleTalk PAP"
-                        }()
-                        Caption("\(ifaceDetail) · \(destinationSummary(destKind))")
-                    } else if printing.isStarting {
-                        Text("Starting Virtual Printers...")
-                        Caption("Registering AppleTalk printers via NBP...")
-                    } else {
-                        Text("Virtual Printers are off.")
-                        if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual printers are off." {
-                            Caption(printing.statusMessage)
-                        } else {
-                            Caption("Start virtual printers here or configure output in Printing Settings.")
-                        }
-                    }
-                }
-
-                SameLine(spacing: 0)
-                SetCursorPosX(max(originX + 280, originX + avail.x - controlsW))
                 if printing.isRunning {
-                    Button("Stop##printers_stop", size: ImVec2(toggleW, 0)) { [self] in
-                        printing.stop()
-                    }
+                    let activeCount = printing.enabledPrinterTypes.count + (printing.enableLPR ? 1 : 0)
+                    headerTitle = activeCount > 1 ? "Virtual Printers are on." : "Virtual Printer is on."
+                    let ifaceDetail: String = {
+                        if !printing.boundInterface.isEmpty {
+                            let label = NetworkInterfaceDisplay.shortLabel(for: printing.boundInterface)
+                            return printing.boundAddress.isEmpty ? label : "\(label) (\(printing.boundAddress))"
+                        }
+                        if !printing.boundLPRAddress.isEmpty {
+                            return "LPR \(printing.boundLPRAddress)"
+                        }
+                        return "AppleTalk PAP"
+                    }()
+                    headerSubtitle = "\(ifaceDetail) · \(destinationSummary(destKind))"
+                    headerControl = .running { [self] in printing.stop() }
                 } else if printing.isStarting {
-                    Button("Cancel##printers_cancel", size: ImVec2(toggleW, 0)) { [self] in
-                        printing.stop()
-                    }
+                    headerTitle = "Starting Virtual Printers..."
+                    headerSubtitle = "Registering AppleTalk printers via NBP..."
+                    headerControl = .starting { [self] in printing.stop() }
                 } else {
+                    headerTitle = "Virtual Printers are off."
+                    if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual printers are off." {
+                        headerSubtitle = printing.statusMessage
+                    } else {
+                        headerSubtitle = "Start virtual printers here or configure output in Settings → Printing."
+                    }
                     let hasAnyPrinter = !printing.enabledPrinterTypes.isEmpty || printing.enableLPR
                     let canStart = hasAnyPrinter && (!printInterfaces.isEmpty || printing.enableLPR) && printing.currentOutputMode != nil
-                    BeginDisabled(!canStart) { [self] in
-                        Button("Start##printers_start", size: ImVec2(toggleW, 0)) { [self] in
-                            printing.start(
-                                availableInterfaces: printInterfaces,
-                                useXPC: appState.shouldUseHelper(forInterface: effectivePrintInterface)
-                            )
-                        }
+                    headerControl = .stopped(canStart: canStart) { [self] in
+                        printing.start(
+                            availableInterfaces: printInterfaces,
+                            useXPC: appState.shouldUseHelper(forInterface: effectivePrintInterface)
+                        )
                     }
                 }
 
-                SameLine(spacing: 8)
-                Button("Printing Settings...", size: ImVec2(settingsW, 0)) { [self] in
-                    appState.openPrintingSettingsWindow()
-                }
+                ServiceHeaderBar(
+                    id: "printing_act",
+                    icon: SystemIconTextures.shared.laserWriter32,
+                    title: headerTitle,
+                    subtitle: headerSubtitle,
+                    width: avail.x,
+                    secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Printing Settings") { [self] in
+                        appState.openPrintingSettingsWindow()
+                    },
+                    serviceControl: headerControl
+                )
             }
-
-            Spacing()
 
             // Active virtual printers status summary box (classic 3x2 Geneva grid)
             ContentRegion { [self] avail in

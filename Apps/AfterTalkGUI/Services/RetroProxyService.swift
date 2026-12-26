@@ -9,6 +9,8 @@ import RetroProxy
 import SwiftImGui
 
 private struct PersistedRetroProxyConfig: Codable {
+    var enableHTTPProxy: Bool?
+    var enableTLSBridge: Bool?
     var httpBindHost: String
     var httpPort: String
     var transformMode: RetroTransformMode
@@ -25,6 +27,7 @@ final class RetroProxyService {
     private static let defaultsKey = "AfterTalkGUI.RetroProxyConfig.v1"
 
     // HTTP Proxy configuration
+    @State var enableHTTPProxy: Bool = true
     @State var httpBindHost: String = "0.0.0.0"
     @State var httpPort: String = "8080"
     @State var transformModeIndex: Int32 = 0
@@ -45,6 +48,7 @@ final class RetroProxyService {
     @State var httpErrorMessage: String = ""
 
     // TLS Bridge configuration & draft inputs
+    @State var enableTLSBridge: Bool = true
     @State var tlsRules: [TLSBridgeForwardRule] = TLSBridgePreset.defaultRules()
     @State var selectedRuleIndex: Int32 = -1
     @State var draftLocalPort: String = ""
@@ -83,6 +87,35 @@ final class RetroProxyService {
         isHTTPRunning || isTLSRunning
     }
 
+    var isAnyStarting: Bool {
+        isHTTPStarting || isTLSStarting
+    }
+
+    var hasAnyError: Bool {
+        !httpErrorMessage.isEmpty || !tlsErrorMessage.isEmpty
+    }
+
+    var canStartHTTP: Bool {
+        parsedHTTPPort != nil && (currentTransformMode != .wayback || isWaybackDateValid)
+    }
+
+    var canStartTLS: Bool {
+        enabledTLSRuleCount > 0
+    }
+
+    var canStartAny: Bool {
+        (enableHTTPProxy && canStartHTTP) || (enableTLSBridge && canStartTLS)
+    }
+
+    func startEnabled() {
+        if enableHTTPProxy && canStartHTTP && !isHTTPRunning && !isHTTPStarting {
+            startHTTPProxy()
+        }
+        if enableTLSBridge && canStartTLS && !isTLSRunning && !isTLSStarting {
+            startTLSBridge()
+        }
+    }
+
     var currentTransformMode: RetroTransformMode {
         let all = RetroTransformMode.allCases
         let idx = Int(transformModeIndex)
@@ -114,6 +147,8 @@ final class RetroProxyService {
 
     func persistConfig() {
         let cfg = PersistedRetroProxyConfig(
+            enableHTTPProxy: enableHTTPProxy,
+            enableTLSBridge: enableTLSBridge,
             httpBindHost: httpBindHost,
             httpPort: httpPort,
             transformMode: currentTransformMode,
@@ -139,6 +174,8 @@ final class RetroProxyService {
               let cfg = try? JSONDecoder().decode(PersistedRetroProxyConfig.self, from: data) else {
             return
         }
+        enableHTTPProxy = cfg.enableHTTPProxy ?? true
+        enableTLSBridge = cfg.enableTLSBridge ?? true
         httpBindHost = cfg.httpBindHost
         httpPort = cfg.httpPort
         if let idx = RetroTransformMode.allCases.firstIndex(of: cfg.transformMode) {

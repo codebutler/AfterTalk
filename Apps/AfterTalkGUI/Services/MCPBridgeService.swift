@@ -56,6 +56,7 @@ final class MCPBridgeService {
 
     @State var selectedPendingIndex: Int32 = -1
     @State var selectedApprovedIndex: Int32 = -1
+    @State var selectedActivityTab: Int32 = 0
     @State var copyFeedback: String = ""
 
     private let approvalStore: MCPApprovalStore
@@ -430,7 +431,7 @@ final class MCPBridgeService {
                 ),
             ]
             selectedPendingIndex = 0
-            selectedApprovedIndex = 0
+            selectedApprovedIndex = -1
         } else {
             pendingApprovals = []
             approvedClients = []

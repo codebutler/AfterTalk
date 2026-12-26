@@ -1,11 +1,9 @@
 // MCPActivityScreen.swift
 // AfterTalkGUI
 //
-// Dedicated Classic Mac OS 9 Platinum MCP Activity & Client Approval monitor window:
-// - Pending Approval Requests multi-column Geneva table + Approve / Deny buttons
-// - Approved Clients multi-column Geneva table + Revoke button
-// - Recent Tool Activity multi-column Geneva table + Clear button
-// Follows Mac OS 9 Monitor/Activity window conventions (ARAPActivityScreen / AppleShareActivityScreen).
+// Dedicated Classic Mac OS 9 Platinum MCP Activity window with two CDEF 8 tabs:
+// - Clients: Pending Approval Requests (Approve / Deny) + Approved Clients (Revoke)
+// - Log:     Recent Tool Activity table + Clear button
 
 import Foundation
 import CImGui
@@ -38,253 +36,304 @@ struct MCPActivityScreen: Screen {
     @UIBuilder var body: Void {
         Window("MCP Activity\(AfterTalkWindowID.mcpActivity)",
                open: appState.$showMCPActivity,
-               size: ImVec2(780, 580),
+               size: ImVec2(760, 440),
                sizeCondition: .firstUseEver,
-               minSize: ImVec2(580, 480),
+               minSize: ImVec2(560, 360),
                maxSize: ImVec2(1400, 1000),
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .mcpActivity }
 
-            // Header bar: AppleTalk icon, live status summary, Start/Stop + Settings... buttons
-            ContentRegion { avail in
-                let originX = UI.cursorPos.x
-                let actionW: Float = 84
-                let settingsW: Float = 88
-                let controlsW = actionW + settingsW + 8
+            // Consistent Activity window header: icon + status + Settings... + Start/Stop
+            ContentRegion { [self] avail in
+                let headerTitle: String
+                let headerSubtitle: String
+                let headerControl: ServiceHeaderControl
 
-                Image(textureID: SystemIconTextures.shared.appleTalk32, size: ImVec2(32, 32))
-                SameLine(spacing: 12)
-                Group {
-                    if mcp.isListening {
-                        Text("MCP Server is on.")
-                        Caption("\(mcp.statusMessage) · \(PlatinumForm.plural(mcp.approvedClients.count, "approved client"))")
-                    } else {
-                        Text("MCP Server is off.")
-                        Caption("Start the MCP server here or in Settings -> MCP.")
-                    }
-                }
-
-                SameLine(spacing: 0)
-                SetCursorPosX(max(originX + 320, originX + avail.x - controlsW))
                 if mcp.isListening {
-                    Button("Stop", size: ImVec2(actionW, 0)) { [self] in
-                        mcp.stop()
-                    }
+                    headerTitle = "MCP Server is on."
+                    let pendingPart = mcp.pendingApprovals.isEmpty
+                        ? ""
+                        : " · \(PlatinumForm.plural(mcp.pendingApprovals.count, "pending approval"))"
+                    headerSubtitle = "\(mcp.statusMessage) · \(PlatinumForm.plural(mcp.approvedClients.count, "approved client"))\(pendingPart)"
+                    headerControl = .running { [self] in mcp.stop() }
                 } else {
-                    Button("Start", size: ImVec2(actionW, 0)) { [self] in
+                    headerTitle = "MCP Server is off."
+                    headerSubtitle = "Start the MCP server here or in Settings → MCP."
+                    headerControl = .stopped(canStart: true) { [self] in
                         mcp.start(appState: appState)
                     }
                 }
 
-                SameLine(spacing: 8)
-                Button("Settings...", size: ImVec2(settingsW, 0)) { [self] in
-                    appState.openMCPSettingsWindow()
+                ServiceHeaderBar(
+                    id: "mcp_act",
+                    icon: SystemIconTextures.shared.mcp32,
+                    title: headerTitle,
+                    subtitle: headerSubtitle,
+                    width: avail.x,
+                    secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open MCP Settings") { [self] in
+                        appState.openMCPSettingsWindow()
+                    },
+                    serviceControl: headerControl
+                )
+            }
+
+            let tabBottomMargin = -(PlatinumForm.resizableBottomGutter + 2)
+            PlatinumTabView(
+                "##mcp_activity_tabs",
+                tabs: ["Clients", "Log"],
+                selection: mcp.$selectedActivityTab,
+                width: 0,
+                height: tabBottomMargin
+            ) { [self] in
+                switch mcp.selectedActivityTab {
+                case 0:
+                    renderClientsTab()
+                default:
+                    renderLogTab()
                 }
+            }
+        }
+    }
+
+    // MARK: - Tab 0: Clients (Unified Pending Approvals + Approved Clients)
+
+    @UIBuilder private func renderClientsTab() -> Void {
+        ContentRegion { [self] avail in
+            let tableW = max(240, avail.x)
+            let footerReserve: Float = 30
+            let tableH = max(120, avail.y - footerReserve)
+
+            let hasPendingSelection = mcp.selectedPendingIndex >= 0 && Int(mcp.selectedPendingIndex) < mcp.pendingApprovals.count
+            let hasApprovedSelection = !hasPendingSelection && mcp.selectedApprovedIndex >= 0 && Int(mcp.selectedApprovedIndex) < mcp.approvedClients.count
+
+            ListFontScope { [self] in
+                Table(
+                    "##mcp_clients_table",
+                    columns: 4,
+                    flags: PlatinumForm.tableFlags,
+                    outerSize: ImVec2(tableW, tableH)
+                ) { [self] in
+                    TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 84)
+                    TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.42)
+                    TableSetupColumn("Last Activity", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 108)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
+
+                    // Pending approval requests first so new connection prompts stand out immediately
+                    let pending = mcp.pendingApprovals
+                    ForEachIndex(0..<pending.count) { i in
+                        let row = pending[i]
+                        let isSelected = (mcp.selectedPendingIndex == Int32(i))
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
+                        let statusCol = isSelected ? textCol : UI.platinumWarningTextColor
+                        TableNextRow()
+                        if isSelected {
+                            TableSetBgColor(
+                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                color: UI.platinumRowHighlightU32()
+                            )
+                        }
+
+                        TableNextColumn()
+                        let label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
+                        Selectable(
+                            "\(label)##mcp_pend_\(i)",
+                            selected: .constant(isSelected),
+                            flags: ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue
+                            )
+                        ) {
+                            mcp.selectedPendingIndex = Int32(i)
+                            mcp.selectedApprovedIndex = -1
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                        .contextMenu {
+                            let _ = {
+                                mcp.selectedPendingIndex = Int32(i)
+                                mcp.selectedApprovedIndex = -1
+                            }()
+                            MenuItem("Approve") { mcp.approveSelectedPending() }
+                            MenuItem("Deny") { mcp.denySelectedPending() }
+                        }
+
+                        TableNextColumn()
+                        Text("Pending")
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), statusCol)
+
+                        TableNextColumn()
+                        Text(row.transportDescription)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text(Self.timeFormatter.string(from: row.requestedAt))
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    }
+
+                    // Approved clients
+                    let approved = mcp.approvedClients
+                    ForEachIndex(0..<approved.count) { i in
+                        let row = approved[i]
+                        let isSelected = (!hasPendingSelection && mcp.selectedApprovedIndex == Int32(i))
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
+                        TableNextRow()
+                        if isSelected {
+                            TableSetBgColor(
+                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                color: UI.platinumRowHighlightU32()
+                            )
+                        }
+
+                        TableNextColumn()
+                        let label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
+                        Selectable(
+                            "\(label)##mcp_appr_\(i)",
+                            selected: .constant(isSelected),
+                            flags: ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue
+                            )
+                        ) {
+                            mcp.selectedApprovedIndex = Int32(i)
+                            mcp.selectedPendingIndex = -1
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                        .contextMenu {
+                            let _ = {
+                                mcp.selectedApprovedIndex = Int32(i)
+                                mcp.selectedPendingIndex = -1
+                            }()
+                            MenuItem("Revoke") { mcp.revokeSelectedApproved() }
+                        }
+
+                        TableNextColumn()
+                        Text("Approved")
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text("Approved \(Self.dateTimeFormatter.string(from: row.approvedAt))")
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text(Self.dateTimeFormatter.string(from: row.lastSeenAt))
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    }
+                }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Spacing()
+            let footerOriginX = UI.cursorPos.x
+            let approveW: Float = 84
+            let denyW: Float = 74
+            let revokeW: Float = 78
+            let buttonsW = approveW + denyW + revokeW + 16
 
-            ContentRegion { avail in
-                let boxWidth = avail.x
-                let boxInnerWidth = max(200, boxWidth - 20)
+            let footerHint: String = {
+                if hasPendingSelection {
+                    return "Approve to trust this client for enabled MCP tools."
+                }
+                if hasApprovedSelection {
+                    return "Revoking a client immediately disconnects its active sessions."
+                }
+                if mcp.pendingApprovals.isEmpty && mcp.approvedClients.isEmpty {
+                    return "No MCP clients connected yet."
+                }
+                return "\(PlatinumForm.plural(mcp.pendingApprovals.count, "pending")) · \(PlatinumForm.plural(mcp.approvedClients.count, "approved"))"
+            }()
+            Caption(footerHint).alignTextToFramePadding()
 
-                // Group 1: Pending Approval Requests
-                PlatinumGroupBox("Pending Approval Requests (\(mcp.pendingApprovals.count))", width: boxWidth) { [self] in
-                    ListFontScope { [self] in
-                        Table(
-                            "##mcp_pending_table",
-                            columns: 3,
-                            flags: PlatinumForm.tableFlags,
-                            outerSize: ImVec2(boxInnerWidth, 86)
-                        ) { [self] in
-                            TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                            TableSetupColumn("Transport", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
-                            TableSetupColumn("Requested", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                            TableSetupScrollFreeze(cols: 0, rows: 1)
-                            TableHeadersRow()
+            SameLine(spacing: 0)
+            SetCursorPosX(max(footerOriginX + 240, footerOriginX + tableW - buttonsW))
+            BeginDisabled(!hasPendingSelection) { [self] in
+                Button("Approve##mcp_approve", size: ImVec2(approveW, 0)) {
+                    mcp.approveSelectedPending()
+                }
+                SameLine(spacing: 8)
+                Button("Deny##mcp_deny", size: ImVec2(denyW, 0)) {
+                    mcp.denySelectedPending()
+                }
+            }
+            SameLine(spacing: 8)
+            BeginDisabled(!hasApprovedSelection) { [self] in
+                Button("Revoke##mcp_revoke", size: ImVec2(revokeW, 0)) {
+                    mcp.revokeSelectedApproved()
+                }
+            }
+        }
+    }
 
-                            let rows = mcp.pendingApprovals
-                            ForEachIndex(0..<rows.count) { i in
-                                let row = rows[i]
-                                let isSelected = (mcp.selectedPendingIndex == Int32(i))
-                                let textCol = UI.platinumRowTextColor(selected: isSelected)
-                                TableNextRow()
-                                if isSelected {
-                                    TableSetBgColor(
-                                        target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                        color: UI.platinumRowHighlightU32()
-                                    )
-                                }
+    // MARK: - Tab 1: Log (Recent Tool Activity)
 
-                                TableNextColumn()
-                                let label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
-                                Selectable(
-                                    "\(label)##mcp_pend_\(i)",
-                                    selected: .constant(isSelected),
-                                    flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue)
-                                ) {
-                                    mcp.selectedPendingIndex = Int32(i)
-                                }
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+    @UIBuilder private func renderLogTab() -> Void {
+        ContentRegion { [self] avail in
+            let tableW = max(240, avail.x)
+            let clearW: Float = 68
+            let footerReserve: Float = 30
+            let tableH = max(120, avail.y - footerReserve)
 
-                                TableNextColumn()
-                                Text(row.transportDescription)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+            ListFontScope { [self] in
+                Table(
+                    "##mcp_activity_log",
+                    columns: 4,
+                    flags: PlatinumForm.tableFlags,
+                    outerSize: ImVec2(tableW, tableH)
+                ) { [self] in
+                    TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
+                    TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 120)
+                    TableSetupColumn("Tool", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 148)
+                    TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-                                TableNextColumn()
-                                Text(Self.timeFormatter.string(from: row.requestedAt))
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            }
+                    let entries = mcp.recentActivity
+                    ForEachIndex(0..<entries.count) { i in
+                        let entry = entries[i]
+                        TableNextRow()
+
+                        TableNextColumn()
+                        Text(Self.timeFormatter.string(from: entry.timestamp))
+
+                        TableNextColumn()
+                        Text(entry.clientName)
+
+                        TableNextColumn()
+                        if entry.succeeded {
+                            Text(entry.operation)
+                        } else {
+                            Text(entry.operation)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                         }
-                        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                        .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                        .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
-                    }
 
-                    Spacing()
-                    let hasPendingSelection = mcp.selectedPendingIndex >= 0 && Int(mcp.selectedPendingIndex) < mcp.pendingApprovals.count
-                    let denyW: Float = 76
-                    let approveW: Float = 88
-                    Caption("Approved clients are trusted for all enabled MCP tools until revoked.").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: max(12, boxInnerWidth - denyW - approveW - 8))
-                    BeginDisabled(!hasPendingSelection) { [self] in
-                        Button("Deny", size: ImVec2(denyW, 0)) {
-                            mcp.denySelectedPending()
-                        }
-                        SameLine(spacing: 8)
-                        Button("Approve", size: ImVec2(approveW, 0)) {
-                            mcp.approveSelectedPending()
-                        }
+                        TableNextColumn()
+                        Text(entry.detail).tooltip(entry.detail)
                     }
                 }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+            }
 
-                Spacing()
-
-                // Group 2: Approved Clients
-                PlatinumGroupBox("Approved Clients (\(mcp.approvedClients.count))", width: boxWidth) { [self] in
-                    ListFontScope { [self] in
-                        Table(
-                            "##mcp_approved_table",
-                            columns: 3,
-                            flags: PlatinumForm.tableFlags,
-                            outerSize: ImVec2(boxInnerWidth, 92)
-                        ) { [self] in
-                            TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
-                            TableSetupColumn("Approved", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                            TableSetupColumn("Last Seen", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                            TableSetupScrollFreeze(cols: 0, rows: 1)
-                            TableHeadersRow()
-
-                            let rows = mcp.approvedClients
-                            ForEachIndex(0..<rows.count) { i in
-                                let row = rows[i]
-                                let isSelected = (mcp.selectedApprovedIndex == Int32(i))
-                                let textCol = UI.platinumRowTextColor(selected: isSelected)
-                                TableNextRow()
-                                if isSelected {
-                                    TableSetBgColor(
-                                        target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                        color: UI.platinumRowHighlightU32()
-                                    )
-                                }
-
-                                TableNextColumn()
-                                let label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
-                                Selectable(
-                                    "\(label)##mcp_appr_\(i)",
-                                    selected: .constant(isSelected),
-                                    flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue)
-                                ) {
-                                    mcp.selectedApprovedIndex = Int32(i)
-                                }
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                                TableNextColumn()
-                                Text(Self.dateTimeFormatter.string(from: row.approvedAt))
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                                TableNextColumn()
-                                Text(Self.dateTimeFormatter.string(from: row.lastSeenAt))
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            }
-                        }
-                        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                        .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                        .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
-                    }
-
-                    Spacing()
-                    let hasApprovedSelection = mcp.selectedApprovedIndex >= 0 && Int(mcp.selectedApprovedIndex) < mcp.approvedClients.count
-                    let revokeW: Float = 82
-                    Caption("Revoking a client immediately disconnects its active sessions.").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: max(12, boxInnerWidth - revokeW))
-                    BeginDisabled(!hasApprovedSelection) { [self] in
-                        Button("Revoke", size: ImVec2(revokeW, 0)) {
-                            mcp.revokeSelectedApproved()
-                        }
-                    }
-                }
-
-                Spacing()
-
-                // Group 3: Recent Tool Activity filling remaining height cleanly
-                ContentRegion { rem in
-                    let logChromeReserve: Float = 86 + PlatinumForm.resizableBottomGutter
-                    let logTableH = max(72, rem.y - logChromeReserve)
-                    let clearW: Float = 66
-
-                    PlatinumGroupBox("Recent Tool Activity", width: boxWidth) { [self] in
-                        ListFontScope { [self] in
-                            Table(
-                                "##mcp_activity_log",
-                                columns: 4,
-                                flags: PlatinumForm.tableFlags,
-                                outerSize: ImVec2(boxInnerWidth, logTableH)
-                            ) { [self] in
-                                TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
-                                TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 120)
-                                TableSetupColumn("Tool", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 140)
-                                TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
-                                TableSetupScrollFreeze(cols: 0, rows: 1)
-                                TableHeadersRow()
-
-                                let entries = mcp.recentActivity
-                                ForEachIndex(0..<entries.count) { i in
-                                    let entry = entries[i]
-                                    TableNextRow()
-
-                                    TableNextColumn()
-                                    Text(Self.timeFormatter.string(from: entry.timestamp))
-
-                                    TableNextColumn()
-                                    Text(entry.clientName)
-
-                                    TableNextColumn()
-                                    if entry.succeeded {
-                                        Text(entry.operation)
-                                    } else {
-                                        Text(entry.operation)
-                                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                                    }
-
-                                    TableNextColumn()
-                                    Text(entry.detail).tooltip(entry.detail)
-                                }
-                            }
-                            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
-                        }
-
-                        Spacing()
-                        Caption("\(PlatinumForm.plural(mcp.recentActivity.count, "event"))").alignTextToFramePadding()
-                        SameLine(offsetFromStartX: max(12, boxInnerWidth - clearW))
-                        BeginDisabled(mcp.recentActivity.isEmpty) { [self] in
-                            Button("Clear", size: ImVec2(clearW, 0)) {
-                                mcp.clearActivity()
-                            }
-                        }
-                    }
+            Spacing()
+            let footerOriginX = UI.cursorPos.x
+            let summaryText = mcp.recentActivity.isEmpty
+                ? "No MCP tool calls recorded yet."
+                : "Showing \(PlatinumForm.plural(mcp.recentActivity.count, "recent tool call"))."
+            Caption(summaryText).alignTextToFramePadding()
+            SameLine(spacing: 0)
+            SetCursorPosX(max(footerOriginX + 200, footerOriginX + tableW - clearW))
+            BeginDisabled(mcp.recentActivity.isEmpty) { [self] in
+                Button("Clear##mcp_log_clear", size: ImVec2(clearW, 0)) {
+                    mcp.clearActivity()
                 }
             }
         }

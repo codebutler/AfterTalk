@@ -13,71 +13,61 @@ import AppleTalkCore
 import AppleTalkP2P
 
 extension SettingsScreen {
-    // MARK: - Tab 2: AppleShare (Setup)
+    // MARK: - Pane 2: AppleShare
 
-    @UIBuilder func renderAppleShareTab() -> Void {
-        let boxInnerWidth: Float = tabInnerWidth - 20
+    @UIBuilder func renderAppleShareHeader(width: Float) -> Void {
+        let title: String
+        let subtitle: String
+        let control: SettingsServiceControl
+
+        if sharing.isRunning {
+            title = "AppleShare is on."
+            let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
+            subtitle = "Sharing \(namePart) · \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
+            control = .running { [self] in sharing.stop() }
+        } else if sharing.isStarting {
+            title = "Starting AppleShare..."
+            subtitle = "Waiting for AppleTalk network registration..."
+            control = .starting { [self] in sharing.stop() }
+        } else {
+            title = "AppleShare is off."
+            if !sharing.statusMessage.isEmpty && sharing.statusMessage != "AppleShare is off." {
+                subtitle = sharing.statusMessage
+            } else {
+                subtitle = "Shares local folders over AppleTalk and TCP/IP."
+            }
+            let canStart = !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
+            control = .stopped(canStart: canStart) { [self] in
+                let iface = sharing.selectedInterface.isEmpty ? appState.selectedInterfaceName : sharing.selectedInterface
+                sharing.start(
+                    availableInterfaces: appState.availableInterfaces,
+                    useXPC: appState.shouldUseHelper(forInterface: iface)
+                )
+            }
+        }
+
+        renderPaneHeader(
+            id: "appleshare",
+            icon: SystemIconTextures.shared.appleShare32,
+            title: title,
+            subtitle: subtitle,
+            width: width,
+            monitor: SettingsMonitorAction("Activity...", tooltip: "Open AppleShare Activity") { [self] in
+                appState.openAppleShareActivityWindow()
+            },
+            serviceControl: control
+        )
+    }
+
+    @UIBuilder func renderAppleShareBody(width: Float) -> Void {
+        let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
             labels: ["Server Name:", "Share on:", "Network:", "Volume Name:", "Username:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(120, boxInnerWidth - labelColX)
-
-        // Header with AppleShare icon, status, Activity monitor shortcut, and Start/Stop button
-        Image(textureID: SystemIconTextures.shared.appleShare32, size: ImVec2(32, 32))
-        SameLine(spacing: 12)
-        Group {
-            if sharing.isRunning {
-                Text("AppleShare is on.")
-                let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-                let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
-                Caption("Sharing \(namePart) · \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user")).")
-            } else if sharing.isStarting {
-                Text("Starting AppleShare...")
-                Caption("Waiting for AppleTalk network registration...")
-            } else {
-                Text("AppleShare is off.")
-                if !sharing.statusMessage.isEmpty && sharing.statusMessage != "AppleShare is off." {
-                    Caption(sharing.statusMessage)
-                } else {
-                    Caption("Shares local folders over AppleTalk.")
-                }
-            }
-        }
-
-        let startBtnW: Float = 84
-        let actBtnW: Float = 88
-        if sharing.isRunning {
-            SameLine(offsetFromStartX: tabInnerWidth - startBtnW - actBtnW - 8)
-            Button("Activity...", size: ImVec2(actBtnW, 0)) { [self] in
-                appState.openAppleShareActivityWindow()
-            }
-            SameLine(spacing: 8)
-            Button("Stop", size: ImVec2(startBtnW, 0)) { [self] in
-                sharing.stop()
-            }
-        } else {
-            SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
-            let canStart = !sharing.isStarting && !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
-            if sharing.isStarting {
-                Button("Cancel", size: ImVec2(startBtnW, 0)) { [self] in
-                    sharing.stop()
-                }
-            } else {
-                BeginDisabled(!canStart) { [self] in
-                    Button("Start", size: ImVec2(startBtnW, 0)) { [self] in
-                        let iface = sharing.selectedInterface.isEmpty ? appState.selectedInterfaceName : sharing.selectedInterface
-                        sharing.start(
-                            availableInterfaces: appState.availableInterfaces,
-                            useXPC: appState.shouldUseHelper(forInterface: iface)
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacing()
 
         let ifaceBinding = Binding<String>(
             get: {
@@ -92,7 +82,7 @@ extension SettingsScreen {
             }
         )
 
-        PlatinumGroupBox("Network Identity", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Network Identity", width: width) { [self] in
             BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
                 let nameBinding = Binding<String>(
                     get: { sharing.serverName },
@@ -174,7 +164,7 @@ extension SettingsScreen {
 
         Spacing()
 
-        PlatinumGroupBox("Shared Folders", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Shared Folders", width: width) { [self] in
             ListFontScope { [self] in
                 Table(
                     "##shared_folders_table",
@@ -288,7 +278,7 @@ extension SettingsScreen {
 
         Spacing()
 
-        PlatinumGroupBox("Access", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Access", width: width) { [self] in
             BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
                 let guestBinding = Binding<Bool>(
                     get: { sharing.allowGuest },
@@ -327,12 +317,7 @@ extension SettingsScreen {
             }
         }
 
-        if !sharing.errorMessage.isEmpty {
-            Spacing()
-            Text(sharing.errorMessage)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-        }
+        renderPaneError(sharing.errorMessage)
     }
 
 
