@@ -2,19 +2,36 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261226-m68k-zero-sudo",
+      "timestamp": "2026-12-26T12:05:16Z",
+      "gitSha": "23c98b4",
+      "gitBranch": "test/integration-m68k-matrix-run",
+      "label": "Phase 1 m68k Zero-Sudo Integration Run (host-macos + sys755/sys761/macos81 + AfterTalkMCP)",
+      "resultsFile": "runs/20261226-m68k-zero-sudo.json",
+      "summary": {
+        "pass": 88,
+        "fail": 12,
+        "skip": 196,
+        "untested": 246,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 16.24
+      }
+    },
+    {
       "runId": "baseline-v1",
       "timestamp": "2026-12-26T05:53:41Z",
-      "gitSha": "6d71cb2",
-      "gitBranch": "feat/test-matrix-and-m68k-lab",
+      "gitSha": "23c98b4",
+      "gitBranch": "test/integration-m68k-matrix-run",
       "label": "Initial baseline (catalog initialized)",
       "resultsFile": "results.json",
       "summary": {
         "pass": 0,
         "fail": 0,
         "skip": 0,
-        "untested": 540,
-        "planned": 2,
-        "applicable": 540,
+        "untested": 542,
+        "planned": 0,
+        "applicable": 542,
         "passRate": 0.0
       }
     }
