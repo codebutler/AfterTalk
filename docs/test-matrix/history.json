@@ -19,6 +19,23 @@
       }
     },
     {
+      "runId": "20261226T130739Z-m68k-arap-live",
+      "timestamp": "2026-12-26T13:07:39Z",
+      "gitSha": "beb3aa7",
+      "gitBranch": "test/live-arap-and-serial-m68k",
+      "label": "Live zero-sudo ARAP 1.0/2.0 serial dial-in on System 7.6.1 (QEMU PTY + Hayes & Null Modem)",
+      "resultsFile": "results.json",
+      "summary": {
+        "pass": 90,
+        "fail": 12,
+        "skip": 194,
+        "untested": 246,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 16.61
+      }
+    },
+    {
       "runId": "20261226-m68k-zero-sudo",
       "timestamp": "2026-12-26T12:05:16Z",
       "gitSha": "23c98b4",
