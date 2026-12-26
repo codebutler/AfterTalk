@@ -553,8 +553,7 @@ import Testing
         let icon = MacIconParser.parseIcon(data: data, type: "ics#")
         #expect(icon != nil)
 
-        #if canImport(CoreGraphics)
-        // On macOS, PNG conversion should work
+        // PNG conversion works on all platforms (CoreGraphics on Apple, pure-Swift RFC 2083 encoder on Linux/WASI)
         let png = icon?.toPNG()
         #expect(png != nil)
         // PNG files start with signature bytes
@@ -566,11 +565,6 @@ import Testing
             #expect(png[2] == 0x4E)  // 'N'
             #expect(png[3] == 0x47)  // 'G'
         }
-        #else
-        // On non-Apple platforms, PNG conversion returns nil
-        let png = icon?.toPNG()
-        #expect(png == nil)
-        #endif
     }
 
     // MARK: - Edge Cases
