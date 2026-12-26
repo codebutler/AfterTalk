@@ -334,25 +334,31 @@ struct ANAWireAndFramebufferTests {
         #expect(decHit[0].mode == .cacheHit(slot: 10) && decHit[0].rgb555 == px1bpp)
 
         // 5. 2-bpp (4 colors) on partial right-edge tile 2 (16×32) cached into slot 20
-        let px2bpp = (0..<(16 * 32)).map { UInt16(($0 % 4) * 0x0421) }
+        let px2bpp: [UInt16] = (0..<(16 * 32)).map { (i: Int) -> UInt16 in UInt16((i % 4) * 0x0421) }
         let d2 = try ANATileCodec.encodeTile(tileIndex: 2, width: 16, height: 32, rgb555: px2bpp, cacheSlot: 20)
         let dec2 = try ANATileCodec.decodeTileStream(d2, screenWidth: screenW, screenHeight: screenH, cache: &cache)
         #expect(dec2[0].width == 16 && dec2[0].height == 32 && dec2[0].rgb555 == px2bpp)
 
         // 6. 4-bpp (12 colors) on partial bottom-edge tile 3 (32×8) cached into slot 30
-        let px4bpp = (0..<(32 * 8)).map { UInt16(($0 % 12) * 0x0421) }
+        let px4bpp: [UInt16] = (0..<(32 * 8)).map { (i: Int) -> UInt16 in UInt16((i % 12) * 0x0421) }
         let d4 = try ANATileCodec.encodeTile(tileIndex: 3, width: 32, height: 8, rgb555: px4bpp, cacheSlot: 30)
         let dec4 = try ANATileCodec.decodeTileStream(d4, screenWidth: screenW, screenHeight: screenH, cache: &cache)
         #expect(dec4[0].mode == .palettized4bpp(slot: 30, colors: 12) && dec4[0].rgb555 == px4bpp)
 
         // 7. 7-bit + bit-7 repeat-2x RLE (30 colors) on tile 0 cached into slot 40
-        let px7bit = (0..<(32 * 32)).map { UInt16((($0 / 2) % 30) * 0x0210) }
+        let px7bit: [UInt16] = (0..<(32 * 32)).map { (i: Int) -> UInt16 in
+            let idx = (i / 2) % 30
+            return UInt16(idx * 0x0210)
+        }
         let d7 = try ANATileCodec.encodeTile(tileIndex: 0, width: 32, height: 32, rgb555: px7bit, cacheSlot: 40)
         let dec7 = try ANATileCodec.decodeTileStream(d7, screenWidth: screenW, screenHeight: screenH, cache: &cache)
         #expect(dec7[0].mode == .palettized7bitRLE(slot: 40, colors: 30) && dec7[0].rgb555 == px7bit)
 
         // 8. Raw bit-15 2-pixel RLE RGB555 (>128 colors, `word1 == 0`) cached into slot 4000 (top slot!)
-        let pxRaw = (0..<(32 * 32)).map { UInt16((($0 / 2) * 37) & 0x7FFF) }
+        let pxRaw: [UInt16] = (0..<(32 * 32)).map { (i: Int) -> UInt16 in
+            let v = ((i / 2) * 37) & 0x7FFF
+            return UInt16(v)
+        }
         let dRaw = try ANATileCodec.encodeTile(tileIndex: 1, width: 32, height: 32, rgb555: pxRaw, cacheSlot: 4000)
         let decRaw = try ANATileCodec.decodeTileStream(dRaw, screenWidth: screenW, screenHeight: screenH, cache: &cache)
         #expect(decRaw[0].mode == .rawBit15RLE(slot: 4000) && decRaw[0].rgb555 == pxRaw)
