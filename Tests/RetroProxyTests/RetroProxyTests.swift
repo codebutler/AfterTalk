@@ -327,7 +327,7 @@ struct RewriterTests {
         """
         let simplified = HTMLRewriter.simplifyHTMLForRetroBrowser(modernHTML)
         #expect(simplified.contains("<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">"))
-        #expect(simplified.contains("<title>Modern &quot;News&quot; &mdash; 2026</title>"))
+        #expect(simplified.contains("<title>Modern &quot;News&quot; -- 2026</title>"))
         #expect(!simplified.contains("<script"))
         #expect(!simplified.contains("<style"))
         #expect(!simplified.contains("<svg"))
@@ -339,8 +339,237 @@ struct RewriterTests {
         #expect(!simplified.contains("https://"))
         #expect(simplified.contains("<a href=\"http://example.com/\">Home</a>"))
         #expect(simplified.contains("<h1>Hello Quadra</h1>"))
-        #expect(simplified.contains("Welcome&mdash;browse fast!"))
+        #expect(simplified.contains("Welcome--browse fast!"))
         #expect(simplified.contains("<img src=\"http://example.com/pic.png\" alt=\"Mac\""))
+    }
+
+    @Test("Hacker News hex and HTML4 named entities decode cleanly with zero mangled fragments")
+    func hackerNewsEntitiesAndClassicMacTypography() {
+        let hnHTML = """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head><title>Hacker News &ndash; Home &#x2F; Top</title></head>
+        <body>
+          <table>
+            <tr>
+              <td>
+                <a href="https://github.com/maxgramser/esphome" title="London&#x27;s &#x2F; Guide">
+                  Show HN: Touch screens for Home Assistant &ndash; esphome &#x2F; lvgl
+                </a>
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <a href="https://cnn.com/london">
+                  London&#x27;s facial recognition cameras &mdash; &ldquo;security&rdquo; &amp; &lsquo;privacy&rsquo; &bull; 1 &lt; 2 &gt; 0 &hellip;
+                </a>
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <a href="javascript:alert(1)">Vote</a>
+                <form action="vbscript:msgbox(1)"><input type="submit"></form>
+              </td>
+            </tr>
+          </table>
+        </body>
+        </html>
+        """
+
+        // 1. Retro mode: decodes ALL hex (`&#x2F;`, `&#x27;`) and HTML 4.0 named entities
+        //    (`&ndash;`, `&mdash;`, `&ldquo;`, `&rdquo;`, `&lsquo;`, `&rsquo;`, `&bull;`, `&hellip;`)
+        //    into Classic Mac OS 8.1 IE 4.01 / Netscape 3–4 safe ASCII & HTML 2.0/3.2 entities.
+        let retro = HTMLRewriter.simplifyHTMLForRetroBrowser(hnHTML)
+        #expect(retro.contains("<title>Hacker News - Home / Top</title>"))
+        #expect(retro.contains("Show HN: Touch screens for Home Assistant - esphome / lvgl"))
+        #expect(retro.contains("London's facial recognition cameras -- &quot;security&quot; &amp; 'privacy' * 1 &lt; 2 &gt; 0 ..."))
+        #expect(retro.contains("title=\"London's / Guide\""))
+        #expect(retro.contains("href=\"#\""))
+        #expect(!retro.lowercased().contains("javascript:"))
+        #expect(!retro.lowercased().contains("vbscript:"))
+        #expect(!retro.contains("&#x"))
+        #expect(!retro.contains("x2F;"))
+        #expect(!retro.contains("x27;"))
+        #expect(!retro.contains("&ndash"))
+        #expect(!retro.contains("&mdash"))
+        #expect(!retro.contains("&ldquo"))
+        #expect(!retro.contains("&rdquo"))
+        #expect(!retro.contains("&bull"))
+        #expect(retro.unicodeScalars.allSatisfy { $0.value <= 0x7F })
+
+        // 2. Passthrough mode: SwiftSoup serialization without source reuse also decodes
+        //    hex numeric character references (`&#x2F;`, `&#x27;`) to clean `/` and `'`.
+        let passthrough = HTMLRewriter.rewriteHTMLForTLSDowngrade(hnHTML)
+        #expect(passthrough.contains("esphome / lvgl"))
+        #expect(passthrough.contains("London's facial recognition cameras"))
+        #expect(!passthrough.contains("&#x2F;"))
+        #expect(!passthrough.contains("&#x27;"))
+        #expect(!passthrough.contains("x2F;"))
+        #expect(!passthrough.contains("x27;"))
+        #expect(passthrough.contains("&amp;"))
+    }
+
+    @Test("SVG images including Hacker News y18.svg transcode to valid Classic GIF89a bytes")
+    func svgImageTranscodingToGIF() throws {
+        // Real Hacker News `y18.svg` icon (compact relative SVG 1.1 path syntax).
+        let hnY18SVG = Data("""
+        <svg height="18" viewBox="0 0 18 18" width="18" xmlns="http://www.w3.org/2000/svg">
+          <path d="m0 0h18v18h-18z" fill="#f60"/>
+          <path d="m1 1h16v16h-16z" fill="none" stroke="#fff"/>
+          <path d="m8.33 10.22-3.43-6.22h1.68l2.42 4.65 2.42-4.65h1.68l-3.43 6.22v3.78h-1.34z" fill="#fff"/>
+        </svg>
+        """.utf8)
+
+        #expect(RetroImageTranscoder.shouldTranscode(contentType: "image/svg+xml"))
+        #expect(RetroImageTranscoder.shouldTranscode(contentType: "image/svg+xml; charset=utf-8"))
+
+        let result = RetroImageTranscoder.transcodeIfNeeded(
+            data: hnY18SVG,
+            contentType: "image/svg+xml; charset=utf-8",
+            maxWidth: 640
+        )
+        #expect(result.wasTranscoded)
+        #expect(result.contentType == "image/gif")
+        #expect(result.data.count > 20)
+        let hnHeader = String(decoding: result.data.prefix(6), as: UTF8.self)
+        #expect(hnHeader == "GIF87a" || hnHeader == "GIF89a")
+        #expect(result.data.last == 0x3B)
+
+        // Also validate the pure-Swift software rasterizer + GIF89a LZW encoder (Linux/WASI path).
+        let swGIF = try #require(SVGRasterizer.rasterizeSoftwareToGIF(data: hnY18SVG, maxWidth: 640))
+        #expect(String(decoding: swGIF.prefix(6), as: UTF8.self) == "GIF89a")
+        #expect(swGIF.last == 0x3B)
+
+        #if canImport(ImageIO) && canImport(CoreGraphics)
+        // Verify Apple ImageIO decodes both the platform GIF and the pure-Swift LZW GIF at 18x18.
+        let src = try #require(CGImageSourceCreateWithData(result.data as CFData, nil))
+        let img = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
+        #expect(img.width == 18)
+        #expect(img.height == 18)
+
+        let swSrc = try #require(CGImageSourceCreateWithData(swGIF as CFData, nil))
+        let swImg = try #require(CGImageSourceCreateImageAtIndex(swSrc, 0, nil))
+        #expect(swImg.width == 18)
+        #expect(swImg.height == 18)
+        #endif
+
+        // Complex SVG with shapes, transforms, elliptical arc, and downscaling to maxWidth.
+        let richSVG = Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <svg width="800" height="400" viewBox="0 0 100 50" xmlns="http://www.w3.org/2000/svg">
+          <g transform="translate(5, 5)" fill="orange" stroke="#000" stroke-width="1">
+            <rect x="0" y="0" width="30" height="20" rx="4" ry="4"/>
+            <circle cx="55" cy="15" r="10" fill="rgb(0, 128, 255)"/>
+            <ellipse cx="80" cy="15" rx="8" ry="12" style="fill: #0f0; stroke: navy;"/>
+            <polygon points="10,30 25,30 18,42" fill="#336699"/>
+            <path d="M 40 35 A 10 10 0 0 1 60 35 Z" fill="red"/>
+          </g>
+        </svg>
+        """.utf8)
+        let richResult = RetroImageTranscoder.transcodeIfNeeded(data: richSVG, contentType: "image/svg+xml", maxWidth: 160)
+        #expect(richResult.wasTranscoded)
+        #expect(richResult.contentType == "image/gif")
+        let richHeader = String(decoding: richResult.data.prefix(6), as: UTF8.self)
+        #expect(richHeader == "GIF87a" || richHeader == "GIF89a")
+        #if canImport(ImageIO) && canImport(CoreGraphics)
+        let richSrc = try #require(CGImageSourceCreateWithData(richResult.data as CFData, nil))
+        let richImg = try #require(CGImageSourceCreateImageAtIndex(richSrc, 0, nil))
+        #expect(richImg.width == 160)
+        #expect(richImg.height == 80)
+        #endif
+
+        // Text-only / shape-less SVG still produces a valid GIF placeholder rather than raw XML.
+        let textOnlySVG = Data("<svg width=\"24\" height=\"24\"><text x=\"2\" y=\"16\">Hi</text></svg>".utf8)
+        let fallbackResult = RetroImageTranscoder.transcodeIfNeeded(data: textOnlySVG, contentType: "image/svg+xml")
+        #expect(fallbackResult.wasTranscoded)
+        #expect(fallbackResult.contentType == "image/gif")
+        let fbHeader = String(decoding: fallbackResult.data.prefix(6), as: UTF8.self)
+        #expect(fbHeader == "GIF87a" || fbHeader == "GIF89a")
+    }
+
+    @Test("Local and private-IP HTTP origins (10.0.2.2, 127.0.0.1) run full Retro HTML stripping and image transcoding")
+    func localAndPrivateHostRetroTransformPipeline() throws {
+        // Verify local/private host classification (used only to skip bogus port-80->443 HTTPS guesses).
+        #expect(HTTPTargetEndpoint.isLocalOrPrivateHost("10.0.2.2"))
+        #expect(HTTPTargetEndpoint.isLocalOrPrivateHost("127.0.0.1"))
+        #expect(HTTPTargetEndpoint.isLocalOrPrivateHost("192.168.1.50"))
+        #expect(HTTPTargetEndpoint.isLocalOrPrivateHost("172.16.0.5"))
+        #expect(HTTPTargetEndpoint.isLocalOrPrivateHost("localhost"))
+        #expect(HTTPTargetEndpoint.isLocalOrPrivateHost("mac9.local"))
+        #expect(HTTPTargetEndpoint.isLocalOrPrivateHost("::1"))
+        #expect(HTTPTargetEndpoint.isLocalOrPrivateHost("fe80::1"))
+        #expect(!HTTPTargetEndpoint.isLocalOrPrivateHost("news.ycombinator.com"))
+        #expect(!HTTPTargetEndpoint.isLocalOrPrivateHost("example.com"))
+        #expect(!HTTPTargetEndpoint.isLocalOrPrivateHost("8.8.8.8"))
+
+        #if !os(WASI)
+        let retroConfig = RetroHTTPProxyConfiguration(
+            transformMode: .retro,
+            upgradeHTTPToHTTPS: true,
+            transcodeModernImages: true
+        )
+        let localEndpoint = HTTPTargetEndpoint(scheme: "http", host: "10.0.2.2", port: 18080, pathAndQuery: "/")
+
+        // 1. Plain HTTP 10.0.2.2:18080 HTML5 + inline JS (even without explicit Content-Type!)
+        let htmlNoCT = HTTPResponse(
+            statusCode: 200,
+            headers: [],
+            body: Data("<!DOCTYPE html><html><head><title>Local</title><script>boom();</script></head><body><main><p>It&#x27;s A &#x2F; B &ndash; OK</p><script>bad();</script></main></body></html>".utf8)
+        )
+        let outHTML = try RetroHTTPProxyServer.transformResponse(
+            htmlNoCT,
+            originalEndpoint: localEndpoint,
+            clientHTTPVersion: "HTTP/1.0",
+            isHeadRequest: false,
+            configuration: retroConfig
+        )
+        let htmlBody = String(decoding: outHTML.body, as: UTF8.self)
+        #expect(outHTML.headerValue(named: "Content-Type") == "text/html; charset=iso-8859-1")
+        #expect(!htmlBody.contains("<script"))
+        #expect(!htmlBody.contains("boom()"))
+        #expect(!htmlBody.contains("bad()"))
+        #expect(htmlBody.contains("It's A / B - OK"))
+
+        // 2. Plain HTTP 10.0.2.2:18080 SVG served as application/octet-stream still sniffs & transcodes!
+        let svgEndpoint = HTTPTargetEndpoint(scheme: "http", host: "10.0.2.2", port: 18080, pathAndQuery: "/y18.svg")
+        let svgResp = HTTPResponse(
+            statusCode: 200,
+            headers: [("Content-Type", "application/octet-stream")],
+            body: Data("<svg width=\"18\" height=\"18\" viewBox=\"0 0 18 18\"><rect width=\"18\" height=\"18\" fill=\"#f60\"/></svg>".utf8)
+        )
+        let outSVG = try RetroHTTPProxyServer.transformResponse(
+            svgResp,
+            originalEndpoint: svgEndpoint,
+            clientHTTPVersion: "HTTP/1.0",
+            isHeadRequest: false,
+            configuration: retroConfig
+        )
+        #expect(outSVG.headerValue(named: "Content-Type") == "image/gif")
+        let localSVGHeader = String(decoding: outSVG.body.prefix(6), as: UTF8.self)
+        #expect(localSVGHeader == "GIF87a" || localSVGHeader == "GIF89a")
+
+        #if canImport(ImageIO) && canImport(CoreGraphics)
+        // 3. Plain HTTP 10.0.2.2:18080 PNG (both explicit image/png and sniffed octet-stream) transcodes!
+        let pngBytes = try makeTestPNG(width: 64, height: 64, alpha: true)
+        let pngEndpoint = HTTPTargetEndpoint(scheme: "http", host: "10.0.2.2", port: 18080, pathAndQuery: "/badge.png")
+        for ct in ["image/png", "application/octet-stream"] {
+            let pngResp = HTTPResponse(
+                statusCode: 200,
+                headers: [("Content-Type", ct)],
+                body: pngBytes
+            )
+            let outPNG = try RetroHTTPProxyServer.transformResponse(
+                pngResp,
+                originalEndpoint: pngEndpoint,
+                clientHTTPVersion: "HTTP/1.0",
+                isHeadRequest: false,
+                configuration: retroConfig
+            )
+            #expect(outPNG.headerValue(named: "Content-Type") == "image/gif")
+            #expect(String(decoding: outPNG.body.prefix(3), as: UTF8.self) == "GIF")
+        }
+        #endif
+        #endif
     }
 
     @Test("Wayback Machine date validation, archive endpoint mapping, and link unwrapping")
@@ -908,6 +1137,150 @@ struct LoopbackIntegrationTests {
 
         await proxy.stop()
         try? await tlsOrigin.close().get()
+        try? await elg.shutdownGracefully()
+    }
+
+    @Test("End-to-end loopback plain HTTP local origin runs Retro HTML5 stripping, entity decoding, SVG->GIF, and PNG->GIF/JPEG")
+    func loopbackPlainHTTPLocalOriginRetroTransforms() async throws {
+        let elg = MultiThreadedEventLoopGroup(numberOfThreads: 2)
+
+        let hnSVGBytes = Data("""
+        <svg height="18" viewBox="0 0 18 18" width="18" xmlns="http://www.w3.org/2000/svg">
+          <path d="m0 0h18v18h-18z" fill="#f60"/>
+          <path d="m1 1h16v16h-16z" fill="none" stroke="#fff"/>
+          <path d="m8.33 10.22-3.43-6.22h1.68l2.42 4.65 2.42-4.65h1.68l-3.43 6.22v3.78h-1.34z" fill="#fff"/>
+        </svg>
+        """.utf8)
+
+        #if canImport(ImageIO) && canImport(CoreGraphics)
+        let badgePNGBytes: Data = try {
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
+            let ctx = try #require(CGContext(
+                data: nil,
+                width: 48,
+                height: 48,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo.rawValue
+            ))
+            ctx.setFillColor(red: 1.0, green: 0.4, blue: 0.0, alpha: 1.0)
+            ctx.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+            let img = try #require(ctx.makeImage())
+            let out = NSMutableData()
+            let dest = try #require(CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, img, nil)
+            #expect(CGImageDestinationFinalize(dest))
+            return out as Data
+        }()
+        #else
+        let badgePNGBytes = Data()
+        #endif
+
+        let localOrigin = try await ServerBootstrap(group: elg)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { ch in
+                ch.pipeline.addHandler(LocalMockHTTPHandler { req in
+                    if req.target == "/" {
+                        let html = """
+                        <!DOCTYPE html>
+                        <html>
+                        <head>
+                          <title>AfterTalk Retro Proxy HTML5 Test</title>
+                          <script>throw new Error("should be stripped");</script>
+                          <style>body { display: grid; }</style>
+                        </head>
+                        <body>
+                          <header><h1>Show HN &ndash; esphome &#x2F; lvgl</h1></header>
+                          <main>
+                            <p>London&#x27;s &ldquo;quotes&rdquo; &mdash; A &amp; B</p>
+                            <img src="/badge.png" alt="Badge">
+                            <img src="/y18.svg" alt="HN">
+                            <script>const modern = () => fetch('/boom');</script>
+                          </main>
+                        </body>
+                        </html>
+                        """
+                        return Data("HTTP/1.1 200 OK\r\nContent-type: text/html; charset=utf-8\r\nContent-Length: \(html.utf8.count)\r\n\r\n\(html)".utf8)
+                    }
+                    if req.target == "/y18.svg" {
+                        var raw = Data("HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml; charset=utf-8\r\nContent-Length: \(hnSVGBytes.count)\r\n\r\n".utf8)
+                        raw.append(hnSVGBytes)
+                        return raw
+                    }
+                    if req.target == "/badge.png" && !badgePNGBytes.isEmpty {
+                        var raw = Data("HTTP/1.1 200 OK\r\nContent-type: image/png\r\nContent-Length: \(badgePNGBytes.count)\r\n\r\n".utf8)
+                        raw.append(badgePNGBytes)
+                        return raw
+                    }
+                    return Data("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found".utf8)
+                })
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+        let originPort = UInt16(try #require(localOrigin.localAddress?.port))
+
+        let proxy = RetroHTTPProxyServer(
+            configuration: RetroHTTPProxyConfiguration(
+                bindHost: "127.0.0.1",
+                port: 0,
+                transformMode: .retro,
+                upgradeHTTPToHTTPS: true,
+                transcodeModernImages: true
+            )
+        )
+        let proxyPort = try await proxy.start()
+
+        do {
+            // 1. Plain HTTP local HTML5 origin: strips <script>/<style> and decodes HN entities cleanly.
+            let htmlReq = Data("GET http://127.0.0.1:\(originPort)/ HTTP/1.0\r\n\r\n".utf8)
+            let htmlRaw = try await sendRawTCPRequest(port: proxyPort, payload: htmlReq, group: elg)
+            let htmlResp = try #require(try HTTPWireParser.parseResponse(from: htmlRaw, eofReached: true))
+            #expect(htmlResp.statusCode == 200)
+            #expect(htmlResp.headerValue(named: "Content-Type") == "text/html; charset=iso-8859-1")
+            let body = String(decoding: htmlResp.body, as: UTF8.self)
+            #expect(!body.contains("<script"))
+            #expect(!body.contains("<style"))
+            #expect(!body.contains("should be stripped"))
+            #expect(!body.contains("fetch('/boom')"))
+            #expect(body.contains("Show HN - esphome / lvgl"))
+            #expect(body.contains("London's &quot;quotes&quot; -- A &amp; B"))
+            #expect(!body.contains("&#x"))
+            #expect(!body.contains("x2F;"))
+            #expect(!body.contains("x27;"))
+            #expect(!body.contains("&ndash"))
+            #expect(!body.contains("&mdash"))
+
+            // 2. Plain HTTP local SVG logo (`y18.svg`): transcoded to valid GIF89a!
+            let svgReq = Data("GET http://127.0.0.1:\(originPort)/y18.svg HTTP/1.0\r\n\r\n".utf8)
+            let svgRaw = try await sendRawTCPRequest(port: proxyPort, payload: svgReq, group: elg)
+            let svgResp = try #require(try HTTPWireParser.parseResponse(from: svgRaw, eofReached: true))
+            #expect(svgResp.statusCode == 200)
+            #expect(svgResp.headerValue(named: "Content-Type") == "image/gif")
+            let loopSVGHeader = String(decoding: svgResp.body.prefix(6), as: UTF8.self)
+            #expect(loopSVGHeader == "GIF87a" || loopSVGHeader == "GIF89a")
+            #expect(svgResp.body.last == 0x3B)
+
+            #if canImport(ImageIO) && canImport(CoreGraphics)
+            // 3. Plain HTTP local PNG (`/badge.png`): transcoded to baseline JPEG!
+            let pngReq = Data("GET http://127.0.0.1:\(originPort)/badge.png HTTP/1.0\r\n\r\n".utf8)
+            let pngRaw = try await sendRawTCPRequest(port: proxyPort, payload: pngReq, group: elg)
+            let pngResp = try #require(try HTTPWireParser.parseResponse(from: pngRaw, eofReached: true))
+            #expect(pngResp.statusCode == 200)
+            #expect(pngResp.headerValue(named: "Content-Type") == "image/jpeg")
+            #expect(pngResp.body.count > 4)
+            #expect(pngResp.body[0] == 0xFF && pngResp.body[1] == 0xD8)
+            #endif
+        } catch {
+            await proxy.stop()
+            try? await localOrigin.close().get()
+            try? await elg.shutdownGracefully()
+            throw error
+        }
+
+        await proxy.stop()
+        try? await localOrigin.close().get()
         try? await elg.shutdownGracefully()
     }
 
