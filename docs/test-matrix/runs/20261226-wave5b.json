@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "runId": "20261226-wave5b",
-  "timestamp": "2026-12-26T20:20:00Z",
+  "timestamp": "2026-12-26T20:57:00Z",
   "gitSha": "3f190f1",
   "gitBranch": "test/wave5b-922-ana-fullscreen-drop86",
   "host": {
@@ -16,14 +16,14 @@
     "totalCells": 742,
     "applicableCells": 474,
     "counts": {
-      "pass": 449,
+      "pass": 459,
       "fail": 0,
-      "skip": 25,
+      "skip": 15,
       "untested": 0,
       "na": 268,
       "planned": 0
     },
-    "passRate": 94.73,
+    "passRate": 96.84,
     "byTarget": {
       "host-macos": {
         "pass": 101,
@@ -46,34 +46,34 @@
         "passRate": 100.0
       },
       "sys755": {
-        "pass": 52,
+        "pass": 53,
         "fail": 0,
-        "skip": 5,
+        "skip": 4,
         "untested": 0,
         "na": 49,
         "planned": 0,
         "applicable": 57,
-        "passRate": 91.23
+        "passRate": 92.98
       },
       "sys761": {
-        "pass": 49,
+        "pass": 53,
         "fail": 0,
-        "skip": 8,
+        "skip": 4,
         "untested": 0,
         "na": 49,
         "planned": 0,
         "applicable": 57,
-        "passRate": 85.96
+        "passRate": 92.98
       },
       "macos81": {
-        "pass": 62,
+        "pass": 67,
         "fail": 0,
-        "skip": 10,
+        "skip": 5,
         "untested": 0,
         "na": 34,
         "planned": 0,
         "applicable": 72,
-        "passRate": 86.11
+        "passRate": 93.06
       },
       "macos922": {
         "pass": 75,
@@ -3375,8 +3375,8 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Blocked strictly by zero-sudo host constraint: Mac OS 8.1 Personal File Sharing is EtherTalk-only (aft+at://), and while current BPFDevice.swift (CLI aft afp connect --interface vmenet1) works live against macos81, the host's root-owned /Applications/AfterTalk.app/Contents/MacOS/AfterTalkHelper is an older Dec 24 14:49 build pre-dating commit 2cf9c19 (macOS BPF bh_hdrlen=18 fix) so tcpdump confirms macos81 AARP/ATP replies on vmenet1 are dropped by the stale root daemon."
       },
       "macos922": {
         "status": "pass",
@@ -3431,8 +3431,8 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Blocked strictly by zero-sudo host constraint: Mac OS 8.1 Personal File Sharing is EtherTalk-only (aft+at://), and while current BPFDevice.swift (CLI aft afp connect --interface vmenet1) works live against macos81, the host's root-owned /Applications/AfterTalk.app/Contents/MacOS/AfterTalkHelper is an older Dec 24 14:49 build pre-dating commit 2cf9c19 (macOS BPF bh_hdrlen=18 fix) so tcpdump confirms macos81 AARP/ATP replies on vmenet1 are dropped by the stale root daemon."
       },
       "macos922": {
         "status": "pass",
@@ -3487,8 +3487,8 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Blocked strictly by zero-sudo host constraint: Mac OS 8.1 Personal File Sharing is EtherTalk-only (aft+at://), and while current BPFDevice.swift (CLI aft afp connect --interface vmenet1) works live against macos81, the host's root-owned /Applications/AfterTalk.app/Contents/MacOS/AfterTalkHelper is an older Dec 24 14:49 build pre-dating commit 2cf9c19 (macOS BPF bh_hdrlen=18 fix) so tcpdump confirms macos81 AARP/ATP replies on vmenet1 are dropped by the stale root daemon."
       },
       "macos922": {
         "status": "pass",
@@ -3527,46 +3527,46 @@
         "notes": "Imported from swift test log (5 passed, 0 failed, 0 skipped)."
       },
       "sys755": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "aft afp mount /tmp/mac-share --host <vm-ip> --user testuser --password-stdin --volume 'Macintosh HD'",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 5400.0,
+        "command": "docker exec aftertalk-wave5a-fuse /tmp/linux-build/debug/aft afp mount --transport ethertalk --interface udp://host.docker.internal:15179 --host 65280.1.254 --user owner --volume MacHD /tmp/mnt-sys755",
+        "stdout": "aft://65280.1.254/MacHD on /tmp/mnt-sys755 type fuse.aftertalk (rw,nosuid,nodev,relatime)\nORIG_SHA=5960fd266ddcc80b0eb48c0fa603ebf57fe2cef6c4196db61630c4e5d11c3d41 READ_SHA=5960fd266ddcc80b0eb48c0fa603ebf57fe2cef6c4196db61630c4e5d11c3d41\nSimpleText user.com.apple.FinderInfo=0x4150504c74747874... (APPL/ttxt)\nSimpleText ResourceFork bytes=58773\nSYS755_FS005_PASS",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live Linux AFPFuse (/dev/fuse inside Docker swift:6.2-noble) mounted real System 7.5.5 MacHD over rootless L2 EtherTalk: verified ls, mkdir, 32KB write/read SHA-256 match, mv, rm, rmdir, getfattr FinderInfo (APPL/ttxt) & ResourceFork (58,773 B on SimpleText), and clean fusermount3 -u."
       },
       "sys761": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "aft afp mount /tmp/mac-share --host <vm-ip> --user testuser --password-stdin --volume 'Macintosh HD'",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 5200.0,
+        "command": "docker exec aftertalk-wave5a-fuse /tmp/linux-build/debug/aft afp mount --transport ethertalk --interface udp://host.docker.internal:15179 --host 65360.114.254 --user eric --volume MacHD /tmp/mnt-sys761",
+        "stdout": "aft://65360.114.254/MacHD on /tmp/mnt-sys761 type fuse.aftertalk (rw,nosuid,nodev,relatime)\nORIG_SHA=ecde1ea854ad7b31d256446ea6ead02cc349317b77594165e76215a8669dc3ee READ_SHA=ecde1ea854ad7b31d256446ea6ead02cc349317b77594165e76215a8669dc3ee\nSimpleText Japanese user.com.apple.FinderInfo=0x4150504c74747874... (APPL/ttxt)\nSimpleText Japanese ResourceFork bytes=60206\nSYS761_FS005_PASS",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live Linux AFPFuse (/dev/fuse inside Docker swift:6.2-noble) mounted real System 7.6.1 MacHD over rootless L2 EtherTalk: verified ls, mkdir, 32KB write/read SHA-256 match, mv, rm, rmdir, getfattr FinderInfo (APPL/ttxt) & ResourceFork (60,206 B on SimpleText Japanese), and clean fusermount3 -u."
       },
       "macos81": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "aft afp mount /tmp/mac-share --host <vm-ip> --user testuser --password-stdin --volume 'Macintosh HD'",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 5600.0,
+        "command": "docker exec aftertalk-wave5a-fuse /tmp/linux-build/debug/aft afp mount --transport ethertalk --interface udp://host.docker.internal:15178 --host 65474.72.247 --user owner --volume untitled /tmp/mnt-macos81",
+        "stdout": "aft://65474.72.247/untitled on /tmp/mnt-macos81 type fuse.aftertalk (rw,nosuid,nodev,relatime)\nORIG_SHA=3da7a4c11f7003cb4d5db45f021ccedd91279a313931e5f4b700b82e679997b3\nLock Screen Picture user.com.apple.FinderInfo=0x5049435452534544... (PICT/RSED), ResourceFork=16659 bytes\nNetwork Assistant Startup user.com.apple.FinderInfo=INIT/mcp \nMACOS81_FS005_PASS",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live Linux AFPFuse (/dev/fuse inside Docker swift:6.2-noble) mounted real Mac OS 8.1 untitled volume over rootless L2 EtherTalk: verified POSIX read/write SHA-256, mkdir/mv/rm/rmdir, getfattr FinderInfo & ResourceFork (exact 16,659 B on Lock Screen Picture), and clean fusermount3 -u."
       },
       "macos922": {
         "status": "pass",
@@ -3611,18 +3611,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "swift test --filter AFPFuseReconnectAndMountTests",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 22000.0,
+        "command": "docker exec aftertalk-wave5a-fuse /tmp/linux-build/debug/aft afp mount ... /tmp/mnt-macos81-fs006 (18s L2 relay drop & restore)",
+        "stdout": "L2 relay dropped 18s -> ATP 4-retry timeout -> AFPFuse detected connection loss; triggering single-flight reconnect\nL2 relay restored -> ASP session opened: SSS=65474.72.245, sessionID=3\nAFPFuse auto-reconnected volume 'untitled' (volumeID=65535, generation=1)\nPost-recovery concurrent ls + getfattr Lock Screen Picture ResourceFork=16659 bytes (no remount); clean fusermount3 -u",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live Linux AFPFuse single-flight auto-reconnect resilience verified against real Mac OS 8.1: 18s L2 transport interruption triggered single-flight ASP reconnect and transparent volume/fork recovery with zero remount."
       },
       "macos922": {
         "status": "pass",
@@ -3686,32 +3686,32 @@
         "notes": "Verified System 7.5.5 LaserWriter 8.3.4 Chooser discovery, Auto Setup PPD ('LaserWriter 16/600 PS'), and live SimpleText print (93,545 B valid %!PS-Adobe-3.0) after fixing PAP EOF=0 DSC 3.0 query handling, ADOSpooler/ADORamSize, and named /<Font>:Yes/No font queries."
       },
       "sys761": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter --output-dir /tmp/prints",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 8000.0,
+        "command": "aft print serve --interface udp://127.0.0.1:51796 --name AfterTalk --type laserwriter,imagewriter,lq,deskwriter,stylewriter --output-dir /tmp/m68k-wave5a-runtime-s7/prints-multi",
+        "stdout": "PAPServer 'AfterTalk LaserWriter' RX OpenConn from 65280.186.243 connID=212 -> TX OpenConnReply rs=128\nPAP connID=212 SendData seq=1..5 + SendStatus + CloseConn\nReceived LaserWriter PAP job 'Stickies' (11683 bytes) from 65280.186 -> Saved Stickies-20261226-150602.ps\n%!PS-Adobe-3.0 / %%Creator: (Stickies: LaserWriter 8 8.3.4) / (aftertalk prt-001 prt-006 sys761 lw8)J / %%EOF",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": "artifacts/20261226-m68k-wave5a/prt001-sys761-print-dialog.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live LaserWriter 8 8.3.4 PAP print from System 7.6.1 Stickies to AfterTalk LaserWriter (65511.34.251) over rootless L2 EtherTalk: full OpenConn/SendData/SendStatus/CloseConn completed cleanly, saving valid 11,683-byte PostScript (%!PS-Adobe-3.0, %%EOF) containing printed text."
       },
       "macos81": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter --output-dir /tmp/prints",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 9000.0,
+        "command": "aft print serve --interface udp://127.0.0.1:63131 --name AfterTalkLW8 --type laserwriter --output-dir /tmp/m68k-wave5a-runtime/prints-macos81",
+        "stdout": "LaserWriter 8.5.1 Auto Setup DSC query (seq=1..3, CloseConn) completed -> desktop printer AfterTalkLW8 created\nReceived LaserWriter PAP job 'Note Pad' (10370 bytes) -> Saved Note Pad-20261226-135834.ps\n%!PS-Adobe-3.0 / %%Creator: (Note Pad: LaserWriter 8 8.5.1) / (aftertalk prt-001 macos81 lw8)J / showpage / %%EOF",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": "artifacts/20261226-m68k-wave5a/prt001-macos81-print-dialog.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); Mac OS 8.1 VM booted cleanly headless with File Sharing & Program Linking active."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live Mac OS 8.1 LaserWriter 8.5.1 Auto Setup DSC query + PAP print from Note Pad over rootless L2 EtherTalk (verifying PR #167 PAPClient ATP bitmap & PS_-8127..8140 DSC responses): saved clean 10,370-byte %!PS-Adobe-3.0 job."
       },
       "macos922": {
         "status": "pass",
@@ -4031,18 +4031,18 @@
         "notes": "Verified full end-to-end Color StyleWriter 2500 v2.2.1 GrayShare ADSP Chooser selection and live Note Pad print capturing 6,374 B dual-fork QuickDraw strm spool after fixing 4 binary-verified Printer Share CODE 12 bugs (ENGC/vers driver resources, Color QD gestalt 0x0230, QueryFonts smRoman script 0, 0x0A spoolToken & 0x0C 1-byte cancelFlag)."
       },
       "sys761": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'Color StyleWriter' --type stylewriter --output-dir /tmp/prints",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 10000.0,
+        "command": "aft print serve --interface udp://127.0.0.1:51796 --name AfterTalk --type laserwriter,imagewriter,lq,deskwriter,stylewriter --output-dir /tmp/m68k-wave5a-runtime-s7/prints-multi",
+        "stdout": "GrayShareServer 'AfterTalk Color StyleWriter:ColorStyleWriter2400@*' listening (ADSP) on 65511.34.247\nReceived Color StyleWriter PAP job 'Color StyleWriter Job' (31414 bytes) from 65280.186 -> Saved Color StyleWriter Job-20261226-150333.swraw (header: 00 01 00 00 01 38 00 00)",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": "artifacts/20261226-m68k-wave5a/prt005-sys761-print-dialog.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live Color SW 2500 2.2.1 GrayShare ADSP print from System 7.6.1 Stickies to AfterTalk Color StyleWriter (65511.34.247) over rootless L2 EtherTalk: Chooser discovered ColorStyleWriter2400 via NBP, established ADSP stream, and delivered complete 31,414-byte GrayShare spool."
       },
       "macos81": {
         "status": "pass",
@@ -4120,18 +4120,18 @@
         "notes": "Verified simultaneous multi-printer PAP + GrayShare ADSP server hosting LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and Color StyleWriter on distinct sockets."
       },
       "sys761": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter,imagewriter,lq,deskwriter,stylewriter --output-dir /tmp/prints",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 18000.0,
+        "command": "aft print serve --interface udp://127.0.0.1:51796 --name AfterTalk --type laserwriter,imagewriter,lq,deskwriter,stylewriter --output-dir /tmp/m68k-wave5a-runtime-s7/prints-multi",
+        "stdout": "AfterTalk LaserWriter:LaserWriter@* (65511.34.251)\nAfterTalk ImageWriter II:ImageWriter@* (65511.34.250)\nAfterTalk ImageWriter LQ:LQ@* (65511.34.249)\nAfterTalk DeskWriter:DeskWriter@* (65511.34.248)\nAfterTalk Color StyleWriter:ColorStyleWriter2400@* (65511.34.247)\nSaved Color StyleWriter Job-20261226-150333.swraw (31414 B, ADSP) AND Stickies-20261226-150602.ps (11683 B, PAP)",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
+          "guest": "artifacts/20261226-m68k-wave5a/prt001-sys761-chooser.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live simultaneous 5-printer host on System 7.6.1: all 5 printers registered via NBP on 5 distinct AppleTalk sockets (251..247), and the single PAPMultiPrinterServer daemon served both a Color SW 2500 ADSP GrayShare job (31,414 B) and a LaserWriter 8 PAP PostScript job (11,683 B) live."
       },
       "macos81": {
         "status": "pass",
@@ -6924,18 +6924,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "QEMU -serial pty (/dev/ttys010)",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 12000.0,
+        "command": "aft talk arap --serial /dev/ttys007 --baud 57600 --no-flow-control --guest --user testuser --password testpass --network 500 --zone Dial-In --server-name 'AfterTalk ARAP'",
+        "stdout": "Hayes AT: AT&FE0S0=0 -> AT\\N0 -> ATM0 -> ATDT5551212 -> CONNECT 57600\nMNP4/AR2 established (k=8, N401=256); ARAP 2.0 DES mutual auth resultCode=ok\nstartInfoFromServer: net=500.2 zone='Dial-In' server='AfterTalk ARAP'; tickles seq=6..9\nMac OS 8.1 Remote Access 3.0 68K status: Connected at 57600 bps, Connected to AfterTalk ARAP",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-cp-scrolled.png",
+          "guest": "artifacts/20261226-m68k-wave5a/arp004-macos81-connected.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/14g-arap-activity.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Allocated QEMU serial PTY `/dev/ttys010`; Apple Remote Access Client not installed on golden MacOS8.1.img."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live ARA 3.0 68K dial-in from Mac OS 8.1 (ARAP protocol selected) over QEMU virtual serial PTY to aft talk arap: full Hayes AT + MNP4/AR2 + ARAP 2.0 DES mutual auth + live session tickles."
       },
       "macos922": {
         "status": "skip",
@@ -6991,18 +6991,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "Dial-In Activity + AR2 LD disconnect",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 4000.0,
+        "command": "Mac OS 8.1 Remote Access 3.0 Disconnect -> aft talk arap AR2 LD + ATH",
+        "stdout": "received AR2/MNP4 LD (reason 0x0)\nATH -> OK; session closed cleanly; Remote Access status returned to Idle",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-cp-scrolled.png",
+          "guest": "artifacts/20261226-m68k-wave5a/arp005-macos81-disconnected.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/14g-arap-activity.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Pending Apple Remote Access Client install on Mac OS 8.1."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live graceful disconnect from Mac OS 8.1 Remote Access 3.0 over QEMU serial PTY: aft talk arap received AR2/MNP4 LD (reason 0x0) and ATH -> OK cleanly."
       },
       "macos922": {
         "status": "skip",
@@ -7478,8 +7478,8 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "OS-unsupported by Apple ANA 3.6.1/4.0.x & ARD 1.0-1.2 Classic clients: 68k disassembly of Network Assistant Startup INIT 26 @ 0x000e..0x002a confirms Gestalt('sysv') >= 0x0810 (Mac OS 8.1+) hard gate in ANA 3.6.1 & 4.0.3 (and >= 0x0900 in ANA 4.0.1); extension refuses to load on System 7.5.5 (0x0755)."
       },
       "sys761": {
         "status": "skip",
@@ -7492,8 +7492,8 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "OS-unsupported by Apple ANA 3.6.1/4.0.x & ARD 1.0-1.2 Classic clients: 68k disassembly of Network Assistant Startup INIT 26 @ 0x000e..0x002a confirms Gestalt('sysv') >= 0x0810 (Mac OS 8.1+) hard gate in ANA 3.6.1 & 4.0.3 (and >= 0x0900 in ANA 4.0.1); extension refuses to load on System 7.6.1 (0x0761)."
       },
       "macos81": {
         "status": "pass",
@@ -7567,8 +7567,8 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "OS-unsupported by Apple ANA 3.6.1/4.0.x & ARD 1.0-1.2 Classic clients: 68k disassembly of Network Assistant Startup INIT 26 @ 0x000e..0x002a confirms Gestalt('sysv') >= 0x0810 (Mac OS 8.1+) hard gate in ANA 3.6.1 & 4.0.3 (and >= 0x0900 in ANA 4.0.1); extension refuses to load on System 7.5.5 (0x0755)."
       },
       "sys761": {
         "status": "skip",
@@ -7581,22 +7581,22 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "OS-unsupported by Apple ANA 3.6.1/4.0.x & ARD 1.0-1.2 Classic clients: 68k disassembly of Network Assistant Startup INIT 26 @ 0x000e..0x002a confirms Gestalt('sysv') >= 0x0810 (Mac OS 8.1+) hard gate in ANA 3.6.1 & 4.0.3 (and >= 0x0900 in ANA 4.0.1); extension refuses to load on System 7.6.1 (0x0761)."
       },
       "macos81": {
         "status": "pass",
-        "durationMs": null,
-        "command": "aft ana ping / message / lock / unlock --interface udp://127.0.0.1:<port>",
-        "stdout": "",
+        "durationMs": 4200.0,
+        "command": "AFTERTALK_PASSWORD=xyzzy aft ana lock --interface udp://127.0.0.1:63131 --message 'Screen locked by Administrator.' 65474.72.39 && aft ana unlock ...",
+        "stdout": "Authenticated (0x7D01 Hash32+'Mike'), locked screen with full 578-byte 0x1F struct (+0x001 alignment pad): displays 'Screen locked by Administrator.' cleanly (fixing off-by-1 'creen locked by...' bug), then unlocked cleanly.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-rootless-l2/ana-curtain-macos81.png",
+          "guest": "artifacts/20261226-m68k-wave5a/ana-curtain-AFTER-fix.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T15:10:06Z",
-        "notes": "Verified Classic ANA 4.0.3 Hash32+'Mike' auth (after fixing uppercase Hash32 slot 0 verified in 'mcp ' 1000 +0x118), 1.78 ms ping, 0x1E message alert (ana-message-macos81.png), and 0x1F Screen Curtain lock/unlock (ana-curtain-macos81.png) on Mac OS 8.1."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live-verified ANA 4.0.3 auth (0x7D01 Hash32+'Mike'), admin alert (0x1E), and Screen Curtain (0x1F) off-by-1 fix (INIT 26 @ 0x14c0..0x1518 & Handler_0x1f @ 0x23ac 578-byte struct) with Before ('creen locked by...') and After ('Screen locked by Administrator.') screenshots on Mac OS 8.1."
       },
       "macos922": {
         "status": "pass",
@@ -7656,8 +7656,8 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/08-sys755-pl-verify.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.5.5 VM booted cleanly headless with File Sharing & Program Linking enabled (`AfterTalk-755`, 8-char password `aft12345`)."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "OS-unsupported by Apple ANA 3.6.1/4.0.x & ARD 1.0-1.2 Classic clients: 68k disassembly of Network Assistant Startup INIT 26 @ 0x000e..0x002a confirms Gestalt('sysv') >= 0x0810 (Mac OS 8.1+) hard gate in ANA 3.6.1 & 4.0.3 (and >= 0x0900 in ANA 4.0.1); extension refuses to load on System 7.5.5 (0x0755)."
       },
       "sys761": {
         "status": "skip",
@@ -7670,8 +7670,8 @@
           "guest": "artifacts/20261226-m68k-zero-sudo/02-sys761-desktop.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires socket_vmnet / L2 EtherTalk (zero-sudo phase); System 7.6.1 VM booted cleanly headless (`02-sys761-desktop.png`)."
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "OS-unsupported by Apple ANA 3.6.1/4.0.x & ARD 1.0-1.2 Classic clients: 68k disassembly of Network Assistant Startup INIT 26 @ 0x000e..0x002a confirms Gestalt('sysv') >= 0x0810 (Mac OS 8.1+) hard gate in ANA 3.6.1 & 4.0.3 (and >= 0x0900 in ANA 4.0.1); extension refuses to load on System 7.6.1 (0x0761)."
       },
       "macos81": {
         "status": "pass",
