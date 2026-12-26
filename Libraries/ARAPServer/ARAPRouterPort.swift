@@ -1,21 +1,32 @@
 // ARAPRouterPort.swift
 // ARAPServer
 //
-// Pure-Swift, WASI-safe `RouterPort` implementation bridging ARAP dial-in
+// Pure-Swift, WASI-safe `RouterPort` implementation and authentic Apple
+// `OTLib$ServerFwd` DDP/RTMP/NBP packet forwarder bridging ARAP dial-in
 // sessions into AfterTalk's Phase 2 `AppleTalkRouter`.
 //
 // Each authenticated dial-in Macintosh receives a unique virtual AppleTalk node
 // ID (`2...254`) on the configured ARAP virtual network (e.g. network `500`,
-// zone `"Dial-In"`). Inbound DDP packets from dial-in clients are handed straight
-// to `AppleTalkRouter`'s DDP/RTMP/ZIP/NBP/AEP engine, and outbound DDP replies
-// (unicast, broadcast, or zone multicast) are delivered back over the client's
-// `ARAPSession`.
+// zone `"Dial-In"`). Outbound and inbound packets pass through `ARAPServerForwarder`
+// enforcing `OTLib_ServerFwd.pef` rules:
+// - Drop outbound RTMP broadcasts (`destNode == 0xFF && ddpType == 1`)
+// - Suppress echoes back to the originating dial-in client (DDP & NBP tuple)
+// - Rewrite outbound NBP `BrRq (1)` -> `LkUp (2)` and zone -> `"*"` (filtering
+//   by allowed zone table)
+// - Rewrite inbound NBP `BrRq`/`LkUp` broadcasts to `BrRq (1)` addressed to the
+//   router and replace empty/`"*"` zone with the server's local zone.
 //
-// Authoritative Specifications:
+// Authoritative Specifications & Verified Binary Citations:
+// - Apple Open Transport Remote Access 3.1.3 (`OpenTpt Remote Access`, resource
+//   `cd21` #21 `OTLib$ServerFwd`, `OTLib_ServerFwd.pef`, PowerPC PEF,
+//   SHA-256 `f24030e7...`):
+//   - Outbound Network -> Client filter: `FUN_10003e28` (RTMP broadcast drop),
+//     `FUN_10004f90` (echo suppression), `FUN_10003fe4` (NBP `BrRq` -> `LkUp`
+//     & zone -> `"*"`), `FUN_10004350`, `FUN_100043bc`, `FUN_100049b8`.
+//   - Inbound Client -> Network filter: `FUN_10003bf4`, `FUN_10004604`
+//     (NBP `BrRq`/`LkUp` -> router `BrRq`, empty/`"*"` zone -> server `localZone`).
 // - Apple Computer, "Inside AppleTalk, Second Edition" (1990), Ch. 4 (DDP),
 //   Ch. 5 (RTMP), Ch. 7 (NBP), Ch. 8 (ZIP).
-// - Apple Computer, "Apple Remote Access Protocol (ARAP) Version 2.0 External
-//   Reference Specification" (R0612LL/B, September 1994), §§4.3–5.
 
 #if os(WASI)
 import FoundationEssentials
@@ -25,11 +36,317 @@ import Foundation
 import Logging
 import AppleTalkCore
 import AppleTalkRouter
+import Utilities
 
 private let arapPortLogger = Logger(label: "com.codebutler.aftertalk.arap.port")
 
+// MARK: - Authentic `OTLib$ServerFwd` Packet Filter & NBP Rewriter (`OTLib_ServerFwd.pef`)
+
+/// Pure-Swift, deterministic DDP/RTMP/NBP packet filter and NBP rewriter implementing
+/// Apple's `OTLib_ServerFwd.pef` (`FUN_10003bf4`, `FUN_10003e28`, `FUN_10003fe4`,
+/// `FUN_10004604`, `FUN_100049b8`, `FUN_10004f90`).
+///
+/// Operates directly on `DDPDatagram` values without regular expressions (strict binary
+/// bounds-checked NBP tuple parsing per *Inside AppleTalk, 2nd Ed.* Ch. 7).
+public enum ARAPServerForwarder {
+    /// Maximum DDP payload length (`586` bytes = `599` max Long DDP - `13` header bytes,
+    /// `OTLib_ServerFwd.pef` `FUN_100049b8` drops rewritten packets `>= 600` bytes).
+    public static let maxDDPPayloadLength: Int = 586
+
+    /// Parsed wire boundaries of the first NBP tuple inside a DDP type 2 (`NBP`) payload
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 7, Fig. 7-4).
+    private struct ParsedNBPPacket {
+        let function: UInt8
+        let tupleCount: UInt8
+        let nbpID: UInt8
+        let tupleNetwork: UInt16
+        let tupleNode: UInt8
+        let zoneLengthOffset: Int
+        let zoneEndOffset: Int
+        let zone: String
+    }
+
+    /// Filter and optionally rewrite an **outbound** (Network → Dial-In Client) DDP datagram
+    /// per `OTLib_ServerFwd.pef` `FUN_10003e28`, `FUN_10003fe4`, `FUN_10004f90`, `FUN_100049b8`.
+    ///
+    /// - Parameters:
+    ///   - datagram: Outbound DDP datagram from `AppleTalkRouter`.
+    ///   - clientNetwork: Dial-in client's assigned AppleTalk network (`appearNet`).
+    ///   - clientNode: Dial-in client's assigned AppleTalk node (`appearNode`).
+    ///   - localZone: Server port's default AppleTalk zone.
+    ///   - allowedZones: Known internetwork zones permitted for this dial-in client (if empty, `localZone` is used).
+    /// - Returns: The forwarded (possibly rewritten) `DDPDatagram`, or `nil` if the packet MUST be dropped.
+    public static func filterAndRewriteOutbound(
+        _ datagram: DDPDatagram,
+        clientNetwork: UInt16,
+        clientNode: UInt8,
+        localZone: String,
+        allowedZones: [String] = []
+    ) -> DDPDatagram? {
+        // 1. OTLib_ServerFwd.pef FUN_10003e28: MUST drop RTMP broadcasts
+        //    (destNode == 0xFF && ddpType == 1) so 10-second RTMP routing tables
+        //    never flood the slow async serial link.
+        if datagram.destination.node == 0xFF && datagram.protocolType == DDPConstants.protocolRTMPData {
+            return nil
+        }
+
+        // 2. OTLib_ServerFwd.pef FUN_10004f90: Echo suppression — never reflect a packet
+        //    whose DDP source matches the dial-in client's own assigned address.
+        if matchesClientAddress(
+            network: datagram.source.network,
+            node: datagram.source.node,
+            clientNetwork: clientNetwork,
+            clientNode: clientNode
+        ) {
+            return nil
+        }
+
+        // 3. OTLib_ServerFwd.pef FUN_10003fe4: NBP (ddpType == 2) BrRq/LkUp filtering & rewrite.
+        if datagram.protocolType == DDPConstants.protocolNBP {
+            guard let parsed = parseNBPFirstTuple(datagram.payload) else {
+                // Drop malformed NBP BrRq/LkUp packets (`FUN_100043bc`); pass non-BrRq/LkUp
+                // (e.g. LkUp-Reply) if header is at least 2 bytes.
+                if let firstByte = datagram.payload.first {
+                    let fn = firstByte >> 4
+                    if fn == NBPConstants.brRq || fn == NBPConstants.lookup {
+                        return nil
+                    }
+                    return datagram
+                }
+                return nil
+            }
+
+            // LkUp-Reply (3) and FwdReq (4) pass through untouched (`FUN_10003fe4`).
+            guard parsed.function == NBPConstants.brRq || parsed.function == NBPConstants.lookup else {
+                return datagram
+            }
+
+            // Tuple echo suppression (`FUN_10004f90`): drop if NBP requester address is this client.
+            if matchesClientAddress(
+                network: parsed.tupleNetwork,
+                node: parsed.tupleNode,
+                clientNetwork: clientNetwork,
+                clientNode: clientNode
+            ) {
+                return nil
+            }
+
+            // Zone filter (`FUN_10003fe4`): allow empty/"*" zone or any zone matching localZone
+            // or the client's allowed zone table (case-insensitive per AppleTalk Table D-2).
+            if !parsed.zone.isEmpty && parsed.zone != "*" && !localZone.isEmpty {
+                let candidates = allowedZones.isEmpty ? [localZone] : allowedZones
+                let zoneAllowed = AppleTalkNameCodec.equalsCaseInsensitive(parsed.zone, localZone)
+                    || candidates.contains { AppleTalkNameCodec.equalsCaseInsensitive($0, parsed.zone) }
+                guard zoneAllowed else {
+                    return nil
+                }
+            }
+
+            // Rewrite BrRq (1) -> LkUp (2) (`FUN_10004350`) and rewrite zone -> "*" (`FUN_100049b8`).
+            guard let rewrittenPayload = rewriteNBPPayload(
+                datagram.payload,
+                parsed: parsed,
+                newFunction: NBPConstants.lookup,
+                newZone: "*"
+            ) else {
+                return nil
+            }
+
+            return DDPDatagram(
+                source: datagram.source,
+                destination: datagram.destination,
+                protocolType: datagram.protocolType,
+                payload: rewrittenPayload,
+                hopCount: datagram.hopCount,
+                checksum: 0,
+                isShortHeader: false
+            )
+        }
+
+        return datagram
+    }
+
+    /// Filter and optionally rewrite an **inbound** (Dial-In Client → Network) DDP datagram
+    /// per `OTLib_ServerFwd.pef` `FUN_10003bf4`, `FUN_10004604`, `FUN_100049b8`.
+    ///
+    /// - Parameters:
+    ///   - datagram: Normalized inbound DDP datagram from the dial-in client.
+    ///   - routerAddress: Server / router port's AppleTalk address (`serverNet.serverNode`).
+    ///   - localZone: Server port's local AppleTalk zone (replaces empty/`"*"` NBP zones).
+    /// - Returns: The forwarded (possibly rewritten) `DDPDatagram`, or `nil` if malformed and dropped.
+    public static func filterAndRewriteInbound(
+        _ datagram: DDPDatagram,
+        routerAddress: AppleTalkAddress,
+        localZone: String
+    ) -> DDPDatagram? {
+        guard datagram.protocolType == DDPConstants.protocolNBP else {
+            return datagram
+        }
+
+        guard let parsed = parseNBPFirstTuple(datagram.payload) else {
+            if let firstByte = datagram.payload.first {
+                let fn = firstByte >> 4
+                if fn == NBPConstants.brRq || fn == NBPConstants.lookup {
+                    return nil
+                }
+                return datagram
+            }
+            return nil
+        }
+
+        // Only BrRq (1) and LkUp (2) are rewritten (`FUN_10004604`); LkUp-Reply (3) passes untouched.
+        guard parsed.function == NBPConstants.brRq || parsed.function == NBPConstants.lookup else {
+            return datagram
+        }
+
+        // Full-network router mode (`FUN_10004604`): when BrRq or broadcast (dstNode == 0xFF),
+        // direct as BrRq (1) to the local AppleTalk router and substitute server's localZone
+        // if the client's NBP tuple zone is empty or "*".
+        if parsed.function == NBPConstants.brRq || datagram.destination.node == 0xFF {
+            let needsZoneReplace = (parsed.zone.isEmpty || parsed.zone == "*") && !localZone.isEmpty
+            let targetZone = needsZoneReplace ? localZone : parsed.zone
+            guard let rewrittenPayload = rewriteNBPPayload(
+                datagram.payload,
+                parsed: parsed,
+                newFunction: NBPConstants.brRq,
+                newZone: targetZone
+            ) else {
+                return nil
+            }
+
+            let targetDest = AppleTalkAddress(
+                network: routerAddress.network,
+                node: routerAddress.node,
+                socket: datagram.destination.socket
+            )
+            return DDPDatagram(
+                source: datagram.source,
+                destination: targetDest,
+                protocolType: datagram.protocolType,
+                payload: rewrittenPayload,
+                hopCount: datagram.hopCount,
+                checksum: 0,
+                isShortHeader: false
+            )
+        }
+
+        return datagram
+    }
+
+    // MARK: - Binary NBP Tuple Parser & Rewriter (`OTLib_ServerFwd.pef` `FUN_10004350`, `FUN_100043bc`, `FUN_100049b8`)
+
+    private static func matchesClientAddress(
+        network: UInt16,
+        node: UInt8,
+        clientNetwork: UInt16,
+        clientNode: UInt8
+    ) -> Bool {
+        guard clientNode != 0, node == clientNode else { return false }
+        return network == clientNetwork || network == 0
+    }
+
+    /// Strictly validate and parse the header and first NBP tuple of a DDP type 2 payload
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 7 Fig. 7-4; `OTLib_ServerFwd.pef` `FUN_100043bc`).
+    private static func parseNBPFirstTuple(_ payload: Data) -> ParsedNBPPacket? {
+        let bytes = Array(payload)
+        // Minimum: 2B NBP hdr + 5B addr/enum + 3B (three zero-length Pascal strings) = 10B.
+        guard bytes.count >= 10 else { return nil }
+
+        let fn = bytes[0] >> 4
+        let tupleCount = bytes[0] & 0x0F
+        let nbpID = bytes[1]
+
+        // Tuple header: [net: 2B BE][node: 1B][socket: 1B][enumerator: 1B] at bytes[2..6].
+        let tupleNet = (UInt16(bytes[2]) << 8) | UInt16(bytes[3])
+        let tupleNode = bytes[4]
+
+        var cursor = 7
+        // Object Pascal string
+        guard cursor < bytes.count else { return nil }
+        let objLen = Int(bytes[cursor])
+        cursor += 1 + objLen
+        guard cursor <= bytes.count else { return nil }
+
+        // Type Pascal string
+        guard cursor < bytes.count else { return nil }
+        let typeLen = Int(bytes[cursor])
+        cursor += 1 + typeLen
+        guard cursor <= bytes.count else { return nil }
+
+        // Zone Pascal string
+        guard cursor < bytes.count else { return nil }
+        let zoneLenOffset = cursor
+        let zoneLen = Int(bytes[cursor])
+        let zoneStart = cursor + 1
+        let zoneEnd = zoneStart + zoneLen
+        guard zoneEnd <= bytes.count else { return nil }
+
+        let zone = zoneLen > 0
+            ? AppleTalkNameCodec.decode(Data(bytes[zoneStart..<zoneEnd]))
+            : ""
+
+        return ParsedNBPPacket(
+            function: fn,
+            tupleCount: tupleCount,
+            nbpID: nbpID,
+            tupleNetwork: tupleNet,
+            tupleNode: tupleNode,
+            zoneLengthOffset: zoneLenOffset,
+            zoneEndOffset: zoneEnd,
+            zone: zone
+        )
+    }
+
+    /// Rewrite the NBP control byte function nibble (`FUN_10004350`) and first tuple's
+    /// Pascal zone string (`FUN_100049b8`), returning `nil` if the resulting payload
+    /// exceeds `maxDDPPayloadLength` (586 bytes -> 599 total Long DDP).
+    private static func rewriteNBPPayload(
+        _ payload: Data,
+        parsed: ParsedNBPPacket,
+        newFunction: UInt8,
+        newZone: String
+    ) -> Data? {
+        let encodedZone: [UInt8]
+        if let macRoman = MacRomanCodec.encode(newZone) {
+            encodedZone = Array(macRoman.prefix(32))
+        } else {
+            encodedZone = Array(newZone.utf8.prefix(32))
+        }
+
+        let bytes = Array(payload)
+        var out = Data()
+        out.reserveCapacity(bytes.count + encodedZone.count)
+
+        // Byte 0: [newFunction: 4b][tupleCount: 4b], Byte 1: nbpID.
+        out.append(((newFunction & 0x0F) << 4) | (parsed.tupleCount & 0x0F))
+        out.append(parsed.nbpID)
+
+        // Preserve tuple address/enum + object + type bytes unchanged up to zoneLengthOffset.
+        if parsed.zoneLengthOffset > 2 {
+            out.append(contentsOf: bytes[2..<parsed.zoneLengthOffset])
+        }
+
+        // Write rewritten Pascal zone string.
+        out.append(UInt8(encodedZone.count))
+        out.append(contentsOf: encodedZone)
+
+        // Preserve any trailing bytes after the first tuple's zone field.
+        if parsed.zoneEndOffset < bytes.count {
+            out.append(contentsOf: bytes[parsed.zoneEndOffset...])
+        }
+
+        guard out.count <= maxDDPPayloadLength else {
+            return nil
+        }
+        return out
+    }
+}
+
+// MARK: - ARAP Router Port Actor
+
 /// `RouterPort` and `ARAPSessionRouterBridge` exposing ARAP dial-in sessions as a
-/// seeded Phase 2 AppleTalk network attached to `AppleTalkRouter`.
+/// seeded Phase 2 AppleTalk network attached to `AppleTalkRouter`, with authentic
+/// `OTLib_ServerFwd.pef` RTMP drop and NBP zone/function translation.
 public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
     private struct BoundClient {
         let sessionID: String
@@ -114,29 +431,39 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
     }
 
     /// Deliver an outbound DDP datagram routed by `AppleTalkRouter` to the matching
-    /// dial-in `ARAPSession` (unicast by node ID) or all active dial-in clients (broadcast/multicast).
+    /// dial-in `ARAPSession` (unicast by node ID) or all active dial-in clients (broadcast/multicast),
+    /// applying `OTLib_ServerFwd.pef` (`FUN_10003e28`, `FUN_10003fe4`, `FUN_10004f90`) filtering:
+    /// RTMP broadcasts are dropped, self-echoes are suppressed, and NBP `BrRq` -> `LkUp` +
+    /// `"*"` zone translation is applied.
     public func sendDDP(_ datagram: DDPDatagram, target: RouterPortDeliveryTarget) async throws {
         guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
+
+        // Fast-path OTLib_ServerFwd.pef FUN_10003e28: drop RTMP broadcasts before touching any client.
+        if datagram.destination.node == 0xFF && datagram.protocolType == DDPConstants.protocolRTMPData {
+            return
+        }
+
+        let allowedZones = await collectKnownZones()
 
         switch target {
         case .unicast(let nextHop):
             if nextHop.node == 0xFF || nextHop.node == 0x00 {
-                await broadcastToAllClients(datagram)
+                await broadcastToAllClients(datagram, allowedZones: allowedZones)
             } else if let sid = sessionIDByNode[nextHop.node], let client = clientsBySessionID[sid] {
-                await client.deliverOutbound(datagram)
+                await deliverFilteredOutbound(datagram, to: client, allowedZones: allowedZones)
             }
 
         case .directLink(let bytes):
             if let targetNode = bytes.first,
                let sid = sessionIDByNode[targetNode],
                let client = clientsBySessionID[sid] {
-                await client.deliverOutbound(datagram)
+                await deliverFilteredOutbound(datagram, to: client, allowedZones: allowedZones)
             } else {
-                await broadcastToAllClients(datagram)
+                await broadcastToAllClients(datagram, allowedZones: allowedZones)
             }
 
         case .broadcast, .zoneMulticast:
-            await broadcastToAllClients(datagram)
+            await broadcastToAllClients(datagram, allowedZones: allowedZones)
         }
     }
 
@@ -192,7 +519,9 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
         }
     }
 
-    /// Forward an inbound DDP datagram received from a dial-in Mac into `AppleTalkRouter`.
+    /// Forward an inbound DDP datagram received from a dial-in Mac into `AppleTalkRouter`,
+    /// applying `OTLib_ServerFwd.pef` (`FUN_10003bf4`, `FUN_10004604`, `FUN_100049b8`)
+    /// inbound NBP `BrRq`/`LkUp` & `"*"` -> `localZone` rewriting.
     public func forwardInboundDDP(_ datagram: DDPDatagram, fromSessionID sessionID: String) async {
         guard isOpen, let onPacket, let client = clientsBySessionID[sessionID] else { return }
 
@@ -209,10 +538,18 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
             isShortHeader: false
         )
 
-        let isBcast = (normalized.destination.node == 0xFF)
+        guard let rewritten = ARAPServerForwarder.filterAndRewriteInbound(
+            normalized,
+            routerAddress: address,
+            localZone: zoneName
+        ) else {
+            return
+        }
+
+        let isBcast = (rewritten.destination.node == 0xFF)
         let incoming = IncomingRouterPacket(
             portID: id,
-            datagram: normalized,
+            datagram: rewritten,
             sourceLinkAddress: [client.node],
             wasBroadcastOrMulticast: isBcast
         )
@@ -225,6 +562,23 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
     }
 
     // MARK: - Private Helpers
+
+    private func deliverFilteredOutbound(
+        _ datagram: DDPDatagram,
+        to client: BoundClient,
+        allowedZones: [String]
+    ) async {
+        guard let filtered = ARAPServerForwarder.filterAndRewriteOutbound(
+            datagram,
+            clientNetwork: address.network,
+            clientNode: client.node,
+            localZone: zoneName,
+            allowedZones: allowedZones
+        ) else {
+            return
+        }
+        await client.deliverOutbound(filtered)
+    }
 
     private func allocateNode(preferred: UInt8) -> UInt8? {
         if preferred >= 1 && preferred <= 254 && preferred != routerNode && sessionIDByNode[preferred] == nil {
@@ -261,10 +615,10 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
         return ordered
     }
 
-    private func broadcastToAllClients(_ datagram: DDPDatagram) async {
+    private func broadcastToAllClients(_ datagram: DDPDatagram, allowedZones: [String]) async {
         let targets = Array(clientsBySessionID.values)
         for client in targets {
-            await client.deliverOutbound(datagram)
+            await deliverFilteredOutbound(datagram, to: client, allowedZones: allowedZones)
         }
     }
 }
