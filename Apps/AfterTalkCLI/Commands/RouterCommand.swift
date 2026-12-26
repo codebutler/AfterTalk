@@ -77,7 +77,7 @@ struct RouterCommand: AsyncParsableCommand {
             }
 
             guard !portConfigs.isEmpty else {
-                throw ValidationError("Specify at least one --port or --aurp-peer (e.g. --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk).")
+                throw ValidationError("Specify at least one --port or --aurp-peer (e.g. --port vmenet0:100-105:AfterTalk --port ltoudp:200:AfterTalk).")
             }
 
             let routerConfig = AppleTalkRouterConfig(ports: portConfigs)

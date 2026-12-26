@@ -368,10 +368,10 @@ final class SetupWizardState {
                     RouterPortDraft(
                         kind: .ltoUDP,
                         interface: "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)",
-                        seedMode: .seed,
+                        seedMode: routerSeedMode,
                         rangeStart: "200",
                         rangeEnd: "200",
-                        zones: "LocalTalk"
+                        zones: effectiveZone
                     )
                 )
             }
@@ -381,10 +381,10 @@ final class SetupWizardState {
                     RouterPortDraft(
                         kind: .tashTalk,
                         interface: serialPath,
-                        seedMode: .seed,
+                        seedMode: routerSeedMode,
                         rangeStart: "300",
                         rangeEnd: "300",
-                        zones: "PhoneNET"
+                        zones: effectiveZone
                     )
                 )
             }
