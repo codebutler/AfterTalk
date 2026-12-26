@@ -77,12 +77,13 @@ extension SettingsScreen {
         PlatinumGroupBox("MCP Bridge & Access", width: width) { [self] in
             let enableOnLaunchBinding = Binding<Bool>(
                 get: { mcp.isEnabled },
-                set: {
-                    mcp.isEnabled = $0
+                set: { newValue in
+                    guard newValue != mcp.isEnabled else { return }
+                    mcp.isEnabled = newValue
                     mcp.persistConfig()
-                    if $0 && !mcp.isListening {
+                    if newValue && !mcp.isListening {
                         mcp.start(appState: appState)
-                    } else if !$0 && mcp.isListening {
+                    } else if !newValue && mcp.isListening {
                         mcp.stop()
                     }
                 }
@@ -91,8 +92,9 @@ extension SettingsScreen {
 
             let readOnlyBinding = Binding<Bool>(
                 get: { mcp.readOnly },
-                set: {
-                    mcp.readOnly = $0
+                set: { newValue in
+                    guard newValue != mcp.readOnly else { return }
+                    mcp.readOnly = newValue
                     mcp.persistConfig()
                     mcp.restartIfRunning()
                 }
@@ -121,8 +123,9 @@ extension SettingsScreen {
 
             let httpEnableBinding = Binding<Bool>(
                 get: { mcp.enableLocalHTTP },
-                set: {
-                    mcp.enableLocalHTTP = $0
+                set: { newValue in
+                    guard newValue != mcp.enableLocalHTTP else { return }
+                    mcp.enableLocalHTTP = newValue
                     mcp.persistConfig()
                     mcp.restartIfRunning()
                 }
@@ -132,8 +135,9 @@ extension SettingsScreen {
             BeginDisabled(!mcp.enableLocalHTTP) {
                 let portBinding = Binding<String>(
                     get: { mcp.httpPort },
-                    set: {
-                        mcp.httpPort = $0
+                    set: { newValue in
+                        guard newValue != mcp.httpPort else { return }
+                        mcp.httpPort = newValue
                         mcp.persistConfig()
                     }
                 )

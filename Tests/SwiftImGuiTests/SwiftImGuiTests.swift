@@ -85,6 +85,83 @@ struct BindingAndDeferredQueueTests {
         #expect(constant.value == "Fixed")
     }
 
+    @Test("Equatable Binding.withUnsafeMutablePointer skips setter when value is unchanged")
+    func equatablePointerWritebackSkipsUnchanged() {
+        var flag = true
+        var setCalls = 0
+        let binding = Binding<Bool>(
+            get: { flag },
+            set: { newValue in
+                setCalls += 1
+                flag = newValue
+            }
+        )
+
+        // Reading without modifying the pointee must NOT trigger the setter
+        binding.withUnsafeMutablePointer { ptr in
+            #expect(ptr.pointee == true)
+        }
+        #expect(setCalls == 0)
+        #expect(flag == true)
+
+        // Mutating the pointee to a different value MUST trigger the setter once
+        binding.withUnsafeMutablePointer { ptr in
+            ptr.pointee = false
+        }
+        #expect(setCalls == 1)
+        #expect(flag == false)
+    }
+
+    @Test("Checkbox and RadioButtonInt do not invoke Binding setter when not interacted with")
+    func widgetsDoNotTriggerSetterWithoutInteraction() {
+        var checked = true
+        var checkboxSets = 0
+        let checkboxBinding = Binding<Bool>(
+            get: { checked },
+            set: { newValue in
+                checkboxSets += 1
+                checked = newValue
+            }
+        )
+
+        var radio: Int32 = 1
+        var radioSets = 0
+        let radioBinding = Binding<Int32>(
+            get: { radio },
+            set: { newValue in
+                radioSets += 1
+                radio = newValue
+            }
+        )
+
+        var comboIdx: Int32 = 0
+        var comboSets = 0
+        let comboBinding = Binding<Int32>(
+            get: { comboIdx },
+            set: { newValue in
+                comboSets += 1
+                comboIdx = newValue
+            }
+        )
+
+        withHeadlessImGuiContext {
+            for _ in 0..<5 {
+                runHeadlessFrame {
+                    Window("BindingSetterTest", size: ImVec2(320, 200)) {
+                        Checkbox("Enable MCP", value: checkboxBinding)
+                        RadioButtonInt("Option A", value: radioBinding, buttonValue: 0)
+                        RadioButtonInt("Option B", value: radioBinding, buttonValue: 1)
+                        Combo("##combo_test", currentItem: comboBinding, items: ["One", "Two"])
+                    }
+                }
+            }
+        }
+
+        #expect(checkboxSets == 0)
+        #expect(radioSets == 0)
+        #expect(comboSets == 0)
+    }
+
     @Test("DeferredActionQueue executes FIFO and defers re-entrant actions to next flush")
     func deferredActionQueueOrderAndReentrancy() {
         DeferredActionQueue.shared.flush()

@@ -35,6 +35,25 @@ public struct Binding<T> {
     }
 }
 
+extension Binding where T: Equatable {
+    /// Provides pointer access for ImGui interop functions that take `UnsafeMutablePointer`,
+    /// writing back to the binding only when the value actually changed.
+    ///
+    /// Without this guard, immediate-mode widgets such as `Checkbox`, `RadioButtonInt`,
+    /// `Combo`, and `Window` would invoke custom `Binding` setters on every rendered frame
+    /// even when the user did not interact with the control.
+    public func withUnsafeMutablePointer<R>(_ body: (UnsafeMutablePointer<T>) -> R) -> R {
+        let original = self.value
+        var value = original
+        defer {
+            if value != original {
+                self.value = value
+            }
+        }
+        return body(&value)
+    }
+}
+
 extension Binding where T: RangeReplaceableCollection, T.Index == Int {
     /// Defers removal of the element at `index` until the start of the next frame.
     @MainActor
