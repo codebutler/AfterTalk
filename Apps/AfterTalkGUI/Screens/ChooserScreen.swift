@@ -26,6 +26,17 @@ import AppleNetworkAssistant
 struct ChooserScreen: Screen {
     let state: AppState
 
+    private static let anaSoftwareLinks: [ExternalLinkItem] = [
+        ExternalLinkItem(
+            label: "Apple Network Assistant 4.0.3",
+            url: "https://macintoshgarden.org/apps/apple-network-assistant-403"
+        ),
+        ExternalLinkItem(
+            label: "Apple Remote Desktop 1.2",
+            url: "https://macintoshgarden.org/apps/apple-remote-desktop-12"
+        ),
+    ]
+
     private var ana: ANAService { state.anaService }
 
     // Left column fits the 2-column classic Chooser icon grid even with a vertical scrollbar.
@@ -331,13 +342,16 @@ struct ChooserScreen: Screen {
             case .laserWriter:
                 Caption(printerStatusLineText())
             case .networkAssistant:
-                if !ana.errorMessage.isEmpty && ana.machines.isEmpty {
+                if !ana.errorMessage.isEmpty {
                     GenevaScope {
                         Text(ana.errorMessage)
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                     }
                 } else {
-                    Caption(anaStatusLineText())
+                    ClassicSoftwareLinks(
+                        prefix: "Classic Mac software:",
+                        links: Self.anaSoftwareLinks
+                    )
                 }
             }
         }
@@ -971,37 +985,6 @@ struct ChooserScreen: Screen {
             return "No PostScript printers found in \(zone)."
         }
         return "No PostScript printers found on the network."
-    }
-
-    private func anaStatusLineText() -> String {
-        if ana.isDiscovering {
-            if state.appleTalkBrowsingMode == 0 {
-                return "Looking for IPv4 UDP 3283 computers..."
-            }
-            if let zone = activeZoneNameForStatus {
-                return "Looking for Network Assistant computers in \(zone)..."
-            }
-            return "Looking for Network Assistant computers..."
-        }
-        if !ana.statusFeedback.isEmpty {
-            return ana.statusFeedback
-        }
-        let count = ana.machines.count
-        if count > 0 {
-            let lockedCount = ana.machines.filter(\.isScreenLocked).count
-            let lockSuffix = lockedCount > 0 ? " · \(PlatinumForm.plural(lockedCount, "locked"))" : ""
-            if let zone = activeZoneNameForStatus {
-                return "\(PlatinumForm.plural(count, "computer")) in \(zone)\(lockSuffix)."
-            }
-            return "\(PlatinumForm.plural(count, "computer")) on network\(lockSuffix)."
-        }
-        if state.appleTalkBrowsingMode == 0 {
-            return "AppleTalk is inactive."
-        }
-        if let zone = activeZoneNameForStatus {
-            return "No Network Assistant computers found in \(zone)."
-        }
-        return "No Network Assistant computers found on the network."
     }
 
     private func handlePrimaryEnterAction(service: ChooserServiceKind, rows: [ChooserServerRow]) {
