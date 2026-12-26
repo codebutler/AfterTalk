@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "runId": "20261226-m68k-rootless-l2",
-  "timestamp": "2026-12-26T15:12:21Z",
+  "runId": "20261226T152126Z-socket-vmnet-netboot",
+  "timestamp": "2026-12-26T15:21:26Z",
   "gitSha": "d2cbf5d",
   "gitBranch": "test/wasm-p2p-100pct-and-xcode-fskit",
   "host": {
@@ -16,24 +16,24 @@
     "totalCells": 848,
     "applicableCells": 542,
     "counts": {
-      "pass": 310,
+      "pass": 317,
       "fail": 0,
-      "skip": 87,
-      "untested": 145,
+      "skip": 86,
+      "untested": 139,
       "na": 306,
       "planned": 0
     },
-    "passRate": 57.2,
+    "passRate": 58.49,
     "byTarget": {
       "host-macos": {
-        "pass": 100,
+        "pass": 101,
         "fail": 0,
-        "skip": 1,
+        "skip": 0,
         "untested": 0,
         "na": 5,
         "planned": 0,
         "applicable": 101,
-        "passRate": 99.01
+        "passRate": 100.0
       },
       "host-linux": {
         "pass": 99,
@@ -86,14 +86,14 @@
         "passRate": 0.0
       },
       "macos922": {
-        "pass": 0,
+        "pass": 6,
         "fail": 0,
         "skip": 0,
-        "untested": 77,
+        "untested": 71,
         "na": 29,
         "planned": 0,
         "applicable": 77,
-        "passRate": 0.0
+        "passRate": 7.79
       },
       "wasm": {
         "pass": 9,
@@ -1135,16 +1135,16 @@
       "host-macos": {
         "status": "pass",
         "durationMs": 57.0,
-        "command": "aft-vm-lab up --rootless-l2 --pcap ... && aft talk discover --interface udp://127.0.0.1:<port>",
-        "stdout": "",
+        "command": "aft talk discover --interface vmenet1 --all && aft afp connect --transport ethertalk --interface vmenet1 --host 65280.128.249 --user testuser --command ls",
+        "stdout": "Discovered 7 NBP entities on AfterTalk-922 (65280.128.249 AFPServer, PPCToolBox, ShareWayIP, ARA, Workstation) over native macOS /dev/bpf* on vmenet1 (socket_vmnet, zero sudo); AFP/ASP ls listed Macintosh HD.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T15:10:06Z",
-        "notes": "Verified zero-sudo raw L2 EtherTalk (IEEE 802.3/802.2 LLC/SNAP) over UDPEthernetDevice + QEMU -netdev dgram + l2_hub.py with 60s AFTL2REG keepalive and LinkType 1 pcap."
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified live over Homebrew socket_vmnet (bridge101/vmenet1) with access_bpf group and zero sudo."
       },
       "host-linux": {
         "status": "pass",
@@ -1217,18 +1217,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft talk discover --interface vmenet0",
-        "stdout": "",
+        "command": "./scripts/vm-lab/aft-vm-lab up --vms macos922 --socket-vmnet && aft afp connect --transport ethertalk --interface vmenet1 --host 65280.128.249 --user testuser --command ls",
+        "stdout": "AfterTalk-922 (08:00:07:12:34:92) discovered via NBP and served Macintosh HD over native macOS BPF EtherTalk/ASP (vmenet1).",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-socket-vmnet-netboot/01-macos922-chooser-bpf-ethertalk.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified bidirectional native macOS BPF EtherTalk over socket_vmnet with zero sudo."
       },
       "wasm": {
         "status": "na"
@@ -1298,18 +1298,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp connect --host <vm-ip> --user testuser --password-stdin --command 'ls'",
-        "stdout": "",
+        "command": "aft afp connect --host 192.168.105.2 --user testuser --command ls",
+        "stdout": "Listed Macintosh HD (Applications (Mac OS 9), Documents, System Folder, Late Breaking News) over DSI/TCP 548 via socket_vmnet DHCP lease 192.168.105.2.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified live IPv4 DHCP + AFP/TCP (DSI 548) over socket_vmnet."
       },
       "wasm": {
         "status": "na"
@@ -2920,16 +2920,16 @@
       "host-macos": {
         "status": "pass",
         "durationMs": 44.0,
-        "command": "aft afp serve --interface udp://127.0.0.1:<port> --name AfterTalk-L2 ...",
-        "stdout": "",
+        "command": "aft afp serve --interface vmenet1 --name AfterTalk-BPF -v /tmp/netboot-vmnet-runtime/bpf-share:BPFShare --auth-user testuser --auth-pass afttest1",
+        "stdout": "NBP lookup =:AFPServer@* from 65280.128:253 matched AfterTalk-BPF:AFPServer@* and appeared immediately in Mac OS 9.2.2 Chooser.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-rootless-l2/afps-chooser-macos81.png",
+          "guest": "artifacts/20261226-socket-vmnet-netboot/01-macos922-chooser-bpf-ethertalk.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/13b-file-sharing-activity.png"
         },
-        "updatedAt": "2026-12-26T15:10:06Z",
-        "notes": "Verified Classic Mac Chooser -> AppleShare discovers AfterTalk AFP server over raw L2 EtherTalk on System 7.5.5, System 7.6.1, and Mac OS 8.1."
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified live Mac OS 9.2.2 Chooser discovery over native macOS BPF EtherTalk (vmenet1 via socket_vmnet, zero sudo)."
       },
       "host-linux": {
         "status": "pass",
@@ -3002,18 +3002,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk --volume /tmp/share:Share",
-        "stdout": "",
+        "command": "aft afp serve --interface vmenet1 --name AfterTalk-BPF -v /tmp/netboot-vmnet-runtime/bpf-share:BPFShare --auth-user testuser --auth-pass afttest1",
+        "stdout": "NBP lookup =:AFPServer@* from 65280.128:253 matched AfterTalk-BPF:AFPServer@* and appeared immediately in Mac OS 9.2.2 Chooser.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-socket-vmnet-netboot/01-macos922-chooser-bpf-ethertalk.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified live Mac OS 9.2.2 Chooser discovery over native macOS BPF EtherTalk (vmenet1 via socket_vmnet, zero sudo)."
       },
       "wasm": {
         "status": "na"
@@ -3023,16 +3023,16 @@
       "host-macos": {
         "status": "pass",
         "durationMs": 26.0,
-        "command": "aft afp serve --interface udp://127.0.0.1:<port> --auth-user aftadmin ...",
-        "stdout": "",
+        "command": "aft afp serve --interface vmenet1 --name AfterTalk-BPF -v /tmp/netboot-vmnet-runtime/bpf-share:BPFShare --auth-user testuser --auth-pass afttest1",
+        "stdout": "Mac OS 9.2.2 authenticated via DHCAST128 (Encrypted Password Transport) as testuser over EtherTalk/ASP (vmenet1), mounted BPFShare on Finder desktop, and enumerated HelloBPF.txt.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-rootless-l2/afps-mounted-sys761.png",
+          "guest": "artifacts/20261226-socket-vmnet-netboot/02-macos922-mounted-bpf-ethertalk.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/13b-file-sharing-activity.png"
         },
-        "updatedAt": "2026-12-26T15:10:06Z",
-        "notes": "Verified live Guest & Registered User (Encrypted Password / 2-Way Randnum) mounts on System 7.5.5, System 7.6.1, and Mac OS 8.1 over ASP/EtherTalk."
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified live Mac OS 9.2.2 EtherTalk/ASP mount over native macOS BPF (vmenet1 via socket_vmnet, zero sudo)."
       },
       "host-linux": {
         "status": "pass",
@@ -3105,18 +3105,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab exec <vm> mountVolume",
-        "stdout": "",
+        "command": "aft afp serve --interface vmenet1 --name AfterTalk-BPF -v /tmp/netboot-vmnet-runtime/bpf-share:BPFShare --auth-user testuser --auth-pass afttest1",
+        "stdout": "Mac OS 9.2.2 authenticated via DHCAST128 (Encrypted Password Transport) as testuser over EtherTalk/ASP (vmenet1), mounted BPFShare on Finder desktop, and enumerated HelloBPF.txt.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-socket-vmnet-netboot/02-macos922-mounted-bpf-ethertalk.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified live Mac OS 9.2.2 EtherTalk/ASP mount over native macOS BPF (vmenet1 via socket_vmnet, zero sudo)."
       },
       "wasm": {
         "status": "na"
@@ -7450,17 +7450,17 @@
     "NBT-001": {
       "host-macos": {
         "status": "pass",
-        "durationMs": null,
-        "command": "swift test (full 2,669-test suite)",
-        "stdout": "",
+        "durationMs": 39.0,
+        "command": "swift test --filter NetBootServerTests && aft netboot serve --images-dir ~/AfterTalkTestVMs/netboot ...",
+        "stdout": "NetBootServerTests: 15/15 passed; live aft netboot serve discovered MacOS92Default.nbi (SharedImage=NetBoot HD.img, PrivateImage=Applications HD.img) and provisioned 64 MiB sparse dimg shadow client-080007123492/shadow.img.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Covered by full `swift test` run (2,669 tests passed, 0 failed); live L2 EtherTalk requires socket_vmnet."
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified via unit tests and live NetBoot 2.0 boot of MacOS92Default.nbi."
       },
       "host-linux": {
         "status": "pass",
@@ -7498,17 +7498,17 @@
     "NBT-002": {
       "host-macos": {
         "status": "pass",
-        "durationMs": null,
-        "command": "swift test (full 2,669-test suite)",
-        "stdout": "",
+        "durationMs": 1330.0,
+        "command": "aft netboot serve --tftp-port 10069 (RRQ MacOS92Default.nbi/Mac OS ROM blksize=1468 tsize=0)",
+        "stdout": "OACK blksize=1468 tsize=3789492; transferred 3,789,492 bytes in 2,582 blocks in 1.33s; SHA-256 306c7236...924f matched byte-for-byte.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Covered by full `swift test` run (2,669 tests passed, 0 failed); live L2 EtherTalk requires socket_vmnet."
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified via NetBootServerTests and live TFTP download of Mac OS ROM 7.8.1."
       },
       "host-linux": {
         "status": "pass",
@@ -7546,17 +7546,17 @@
     "NBT-003": {
       "host-macos": {
         "status": "pass",
-        "durationMs": null,
-        "command": "swift test (full 2,669-test suite)",
-        "stdout": "",
+        "durationMs": 2.0,
+        "command": "aft netboot serve --bsdp-port 10067 (BSDP DHCPINFORM LIST + SELECT AAPLBSDPC/ppc/PowerMac3,1)",
+        "stdout": "BSDP LIST & SELECT returned ProxyDHCP DHCPACK (yiaddr=0.0.0.0) advertising Mac OS 9 NetBoot (0x00000001) and booter MacOS92Default.nbi/Mac OS ROM.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Covered by full `swift test` run (2,669 tests passed, 0 failed); live L2 EtherTalk requires socket_vmnet."
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified via NetBootServerTests and live BSDP LIST/SELECT wire exchange."
       },
       "host-linux": {
         "status": "pass",
@@ -7595,16 +7595,16 @@
       "host-macos": {
         "status": "pass",
         "durationMs": null,
-        "command": "swift test (full 2,669-test suite)",
-        "stdout": "",
+        "command": "Mac OS ROM 7.8.1 (AAPL,debug=0x2001) + .LANDisk parsing live aft netboot serve bsdp-response",
+        "stdout": "MacOS.elf parsed top-level DHCP tags 230,232,233,234,235,237,238 and MacNCAFPPath into /chosen/AAPL,LANDiskInfo; .LANDisk logged in via AFP2.2 Cleartxt Passwrd (netboot) and verified dimg on NetBoot HD.img, shadow.img, and Applications HD.img.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-socket-vmnet-netboot/04-netboot-macos9-starting-up.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Covered by full `swift test` run (2,669 tests passed, 0 failed); live L2 EtherTalk requires socket_vmnet."
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified byte-for-byte live against Apple Mac OS ROM 7.8.1 and .LANDisk."
       },
       "host-linux": {
         "status": "pass",
@@ -7633,18 +7633,18 @@
         "status": "na"
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter NetBootServerTests",
-        "stdout": "",
+        "command": "Mac OS ROM 7.8.1 (AAPL,debug=0x2001) + .LANDisk parsing live aft netboot serve bsdp-response",
+        "stdout": "MacOS.elf parsed top-level DHCP tags 230,232,233,234,235,237,238 and MacNCAFPPath into /chosen/AAPL,LANDiskInfo; .LANDisk logged in via AFP2.2 Cleartxt Passwrd (netboot) and verified dimg on NetBoot HD.img, shadow.img, and Applications HD.img.",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-socket-vmnet-netboot/04-netboot-macos9-starting-up.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Verified byte-for-byte live against Apple Mac OS ROM 7.8.1 and .LANDisk."
       },
       "wasm": {
         "status": "na"
@@ -7652,18 +7652,18 @@
     },
     "NBT-005": {
       "host-macos": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab up --vms macos922 --cold-boot",
-        "stdout": "",
+        "command": "aft netboot serve --images-dir ~/AfterTalkTestVMs/netboot ... + diskless qemu-system-ppc -M mac99,via=pmu --netboot",
+        "stdout": "Diskless mac99 booted live MacOS92Default.nbi all the way to Mac OS 9 Finder desktop with NetBoot HD (RO + 64 MiB COW shadow.img RW) and Applications HD (RO) mounted over AfterTalk AFPServerCore (18,225 AFP Reads, 606 AFP COW Writes, zero local HD, zero sudo).",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-socket-vmnet-netboot/05-netboot-macos9-desktop.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Requires Phase 2 PowerPC mac99 Mac OS 9.2.2 VM image (not yet provisioned)."
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Live diskless Mac OS 9 NetBoot 2.0 verified end-to-end: real BSDP LIST/SELECT -> TFTP Mac OS ROM -> CHRP OpenBIOS /chosen injection -> Mac OS ROM 7.8.1 -> .LANDisk AFPServerCore -> Finder desktop."
       },
       "host-linux": {
         "status": "skip",
@@ -7692,18 +7692,18 @@
         "status": "na"
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab up --vms macos922 --cold-boot",
-        "stdout": "",
+        "command": "aft netboot serve --images-dir ~/AfterTalkTestVMs/netboot ... + diskless qemu-system-ppc -M mac99,via=pmu --netboot",
+        "stdout": "Diskless mac99 booted live MacOS92Default.nbi all the way to Mac OS 9 Finder desktop with NetBoot HD (RO + 64 MiB COW shadow.img RW) and Applications HD (RO) mounted over AfterTalk AFPServerCore (18,225 AFP Reads, 606 AFP COW Writes, zero local HD, zero sudo).",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-socket-vmnet-netboot/05-netboot-macos9-desktop.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T15:21:26Z",
+        "notes": "Live diskless Mac OS 9 NetBoot 2.0 verified end-to-end: real BSDP LIST/SELECT -> TFTP Mac OS ROM -> CHRP OpenBIOS /chosen injection -> Mac OS ROM 7.8.1 -> .LANDisk AFPServerCore -> Finder desktop."
       },
       "wasm": {
         "status": "na"

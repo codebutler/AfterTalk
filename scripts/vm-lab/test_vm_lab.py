@@ -677,5 +677,164 @@ class RootlessL2HubTests(unittest.TestCase):
             self.assertEqual(cli_payload["aftInterface"], "udp://127.0.0.1:15000")
 
 
+class SocketVmnetAndNetBootTests(unittest.TestCase):
+    def test_socket_vmnet_q800_and_mac99_dry_run_and_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vm_dir = Path(tmp) / "vms"
+            macemu_dir = Path(tmp) / "macemu"
+            runtime_dir = Path(tmp) / "runtime"
+            _populate_mock_macemu(macemu_dir)
+            init_vm_dir(vm_dir, macemu_dir=macemu_dir)
+
+            custom_sock = Path(tmp) / "custom_socket_vmnet"
+            custom_client = Path(tmp) / "custom_socket_vmnet_client"
+
+            plan = lab_up(
+                ["sys755", "macos81", "macos922"],
+                vm_dir=vm_dir,
+                macemu_dir=macemu_dir,
+                runtime_dir=runtime_dir,
+                socket_vmnet=True,
+                socket_vmnet_path=custom_sock,
+                socket_vmnet_client=custom_client,
+                dry_run=True,
+                host_platform="darwin",
+            )
+            self.assertTrue(plan["socketVmnet"])
+            self.assertFalse(plan["rootlessL2"])
+            self.assertEqual(plan["socketVmnetPath"], str(custom_sock))
+            self.assertEqual(plan["socketVmnetClient"], str(custom_client))
+            self.assertEqual(plan["hubs"], [])
+
+            by_id = {p["id"]: p for p in plan["plans"]}
+            for vm_id in ("sys755", "macos81", "macos922"):
+                p = by_id[vm_id]
+                self.assertFalse(p["needsSudo"])
+                self.assertTrue(p["socketVmnet"])
+                self.assertEqual(p["launchArgv"][0], str(custom_client))
+                self.assertEqual(p["launchArgv"][1], str(custom_sock))
+                self.assertEqual(p["launchArgv"][2:], p["qemuArgv"])
+                self.assertIn("-netdev", p["qemuArgv"])
+                self.assertEqual(
+                    p["qemuArgv"][p["qemuArgv"].index("-netdev") + 1],
+                    "socket,id=net0,fd=3",
+                )
+
+            # q800 onboard SONIC NIC attaches via `-net nic,model=dp83932,macaddr=...,netdev=net0`
+            self.assertIn(
+                "nic,model=dp83932,macaddr=08:00:07:12:34:81,netdev=net0",
+                by_id["macos81"]["qemuArgv"],
+            )
+            # mac99 PCI SunGEM attaches via `-device sungem,netdev=net0,mac=...`
+            self.assertIn(
+                "sungem,netdev=net0,mac=08:00:07:12:34:92",
+                by_id["macos922"]["qemuArgv"],
+            )
+
+            # Mutually exclusive network modes raise ValueError
+            with self.assertRaises(ValueError):
+                lab_up(
+                    ["macos922"],
+                    vm_dir=vm_dir,
+                    macemu_dir=macemu_dir,
+                    runtime_dir=runtime_dir,
+                    socket_vmnet=True,
+                    rootless_l2=True,
+                    dry_run=True,
+                )
+
+            # CLI invocation with --socket-vmnet --socket-vmnet-path --json
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_PATH),
+                    "--vm-dir",
+                    str(vm_dir),
+                    "--macemu-dir",
+                    str(macemu_dir),
+                    "--json",
+                    "up",
+                    "--vms",
+                    "macos81,macos922",
+                    "--socket-vmnet",
+                    "--socket-vmnet-path",
+                    str(custom_sock),
+                    "--socket-vmnet-client",
+                    str(custom_client),
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            cli_payload = json.loads(proc.stdout)
+            self.assertTrue(cli_payload["socketVmnet"])
+            self.assertEqual(cli_payload["socketVmnetPath"], str(custom_sock))
+            self.assertEqual(cli_payload["plans"][0]["launchArgv"][:2], [str(custom_client), str(custom_sock)])
+
+    def test_diskless_netboot_mac99_modes_and_m68k_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vm_dir = Path(tmp) / "vms"
+            macemu_dir = Path(tmp) / "macemu"
+            runtime_dir = Path(tmp) / "runtime"
+            init_vm_dir(vm_dir, macemu_dir=macemu_dir)
+
+            # 1. Pure Open Firmware `boot enet:0` diskless mac99 over --socket-vmnet
+            plan_enet = lab_up(
+                ["macos922"],
+                vm_dir=vm_dir,
+                macemu_dir=macemu_dir,
+                runtime_dir=runtime_dir,
+                socket_vmnet=True,
+                netboot=True,
+                dry_run=True,
+                host_platform="darwin",
+            )
+            self.assertTrue(plan_enet["netboot"])
+            p = plan_enet["plans"][0]
+            self.assertTrue(p["netboot"])
+            self.assertIsNone(p["baseDisk"])
+            self.assertIsNone(p["overlayDisk"])
+            self.assertEqual(p["overlayArgv"], [])
+            self.assertNotIn("-loadvm", p["qemuArgv"])
+            self.assertNotIn("media=disk", " ".join(p["qemuArgv"]))
+            self.assertIn("-boot", p["qemuArgv"])
+            self.assertEqual(p["qemuArgv"][p["qemuArgv"].index("-boot") + 1], "n")
+            self.assertIn("boot-command=boot enet:0", p["qemuArgv"])
+
+            # 2. Diskless mac99 with CHRP NetBoot bootstrapper ISO + user-net guestfwd
+            boot_iso = Path(tmp) / "netboot-chrp.iso"
+            boot_iso.write_bytes(b"\x00" * 16)
+            plan_iso = lab_up(
+                ["macos922"],
+                vm_dir=vm_dir,
+                macemu_dir=macemu_dir,
+                runtime_dir=runtime_dir,
+                user_net=True,
+                user_net_guestfwds=["tcp:10.0.2.200:548-tcp:127.0.0.1:10548"],
+                netboot=True,
+                netboot_iso=boot_iso,
+                dry_run=True,
+                host_platform="darwin",
+            )
+            pi = plan_iso["plans"][0]
+            self.assertEqual(pi["qemuArgv"][pi["qemuArgv"].index("-boot") + 1], "d")
+            self.assertIn(f"file={boot_iso},format=raw,media=cdrom,readonly=on,index=2", pi["qemuArgv"])
+            self.assertNotIn("media=disk", " ".join(pi["qemuArgv"]))
+            self.assertIn("user,id=net0,guestfwd=tcp:10.0.2.200:548-tcp:127.0.0.1:10548", pi["qemuArgv"])
+
+            # 3. m68k profile rejects --netboot cleanly
+            with self.assertRaises(ValueError):
+                lab_up(
+                    ["macos81"],
+                    vm_dir=vm_dir,
+                    macemu_dir=macemu_dir,
+                    runtime_dir=runtime_dir,
+                    socket_vmnet=True,
+                    netboot=True,
+                    dry_run=True,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
