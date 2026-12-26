@@ -255,8 +255,8 @@ extension AppState {
             reconcileChooserSelection()
             reconcilePrinterSelection()
         }
-        if showChooser && selectedChooserService == .networkAssistant && !anaService.isDemoMode {
-            refreshNetworkAssistantClients()
+        if showChooser && selectedChooserService == .remoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
+            refreshRemoteControlHosts()
         }
     }
 
@@ -271,8 +271,8 @@ extension AppState {
         discoveredPrinters = nbpBrowser.laserWriters
         reconcileChooserSelection()
         reconcilePrinterSelection()
-        if selectedChooserService == .networkAssistant && !anaService.isDemoMode {
-            refreshNetworkAssistantClients()
+        if selectedChooserService == .remoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
+            refreshRemoteControlHosts()
         }
     }
 
@@ -288,8 +288,8 @@ extension AppState {
     func restartDiscovery() {
         stopAppleTalkDiscovery()
         startDiscovery()
-        if showChooser && selectedChooserService == .networkAssistant && !anaService.isDemoMode {
-            refreshNetworkAssistantClients()
+        if showChooser && selectedChooserService == .remoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
+            refreshRemoteControlHosts()
         }
     }
 

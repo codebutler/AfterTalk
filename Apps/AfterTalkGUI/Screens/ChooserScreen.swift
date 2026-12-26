@@ -2,22 +2,25 @@
 // AfterTalkGUI
 //
 // Authentic Classic Mac OS 9 Platinum Chooser — resizable split dialog:
-// - Left column: classic Mac OS 9 Chooser 2-column icon well (AppleShare, LaserWriter,
-//   Network Assistant); splits to show "AppleTalk Zones:" only when 2+ zones exist
+// - Left column: classic Mac OS 9 Chooser 2-column icon well (AppleShare, Printers,
+//   Remote Control); splits to show "AppleTalk Zones:" only when 2+ zones exist
 //   (matching authentic Classic Mac OS Chooser behavior).
 // - Right column:
 //   - AppleShare: unified file server list ("On Network" + "Saved Servers"), keyboard
 //     Up/Down navigation, Enter/double-click connect.
-//   - LaserWriter: PostScript printer list with live PAP status & Print File...
-//   - Network Assistant: multi-interface ANA / ARD computer list (AppleTalk "MLS 2.0"
-//     across all Settings-selected interfaces + IPv4 UDP 3283) with Observe, Control,
-//     Add IP, Info, Message, Lock/Unlock, and Admin actions.
+//   - Printers: AppleTalk printer list (LaserWriter, ImageWriter II/LQ, HP DeskWriter,
+//     Color StyleWriter) with live PAP status & Print File...
+//   - Remote Control: unified multi-interface host list merging ANA / ARD ("MLS 2.0"
+//     across all Settings-selected interfaces + IPv4 UDP 3283) and Program Linking
+//     ("PPCToolBox" + eppc:// TCP 3031) with Observe, Control, Program Linking, Add IP,
+//     Info, Message, Lock/Unlock, and Admin actions.
 // - Responsive footer button bar pinned cleanly above the Platinum WDEF grow box
 //   (`PlatinumForm.resizableBottomGutter`).
 
 import Foundation
 import SwiftImGui
 import CImGui
+import AfterTalkClient
 import AFPProtocol
 import AppleTalkCore
 import AppleNetworkAssistant
@@ -94,20 +97,20 @@ struct ChooserScreen: Screen {
                 switch service {
                 case .appleShare:
                     moveSelection(in: rows, delta: -1)
-                case .laserWriter:
+                case .printers:
                     movePrinterSelection(delta: -1)
-                case .networkAssistant:
-                    moveANASelection(delta: -1)
+                case .remoteControl:
+                    moveRemoteControlSelection(delta: -1)
                 }
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue)) { [self] in
                 switch service {
                 case .appleShare:
                     moveSelection(in: rows, delta: 1)
-                case .laserWriter:
+                case .printers:
                     movePrinterSelection(delta: 1)
-                case .networkAssistant:
-                    moveANASelection(delta: 1)
+                case .remoteControl:
+                    moveRemoteControlSelection(delta: 1)
                 }
             }
 
@@ -179,7 +182,7 @@ struct ChooserScreen: Screen {
                 let startX = max(4, ((wellAvail.x - gridW) * 0.5).rounded(.down))
                 let startY: Float = 8
 
-                // Row 0: AppleShare | LaserWriter
+                // Row 0: AppleShare | Printers
                 SetCursorPos(ImVec2(startX, startY))
                 renderServiceTile(
                     id: "tile_appleshare",
@@ -194,27 +197,27 @@ struct ChooserScreen: Screen {
 
                 SetCursorPos(ImVec2(startX + tileW + tileGap, startY))
                 renderServiceTile(
-                    id: "tile_laserwriter",
-                    lines: ["LaserWriter"],
+                    id: "tile_printers",
+                    lines: ["Printers"],
                     icon: SystemIconTextures.shared.laserWriter32,
-                    selected: state.selectedChooserService == .laserWriter,
+                    selected: state.selectedChooserService == .printers,
                     width: tileW,
                     height: tileH
                 ) {
-                    state.selectChooserService(.laserWriter)
+                    state.selectChooserService(.printers)
                 }
 
-                // Row 1: Network Assistant
+                // Row 1: Remote Control
                 SetCursorPos(ImVec2(startX, startY + tileH + rowGap))
                 renderServiceTile(
-                    id: "tile_network_assistant",
-                    lines: ["Network", "Assistant"],
-                    icon: SystemIconTextures.shared.monitor32,
-                    selected: state.selectedChooserService == .networkAssistant,
+                    id: "tile_remote_control",
+                    lines: ["Remote", "Control"],
+                    icon: SystemIconTextures.shared.remoteControl32,
+                    selected: state.selectedChooserService == .remoteControl,
                     width: tileW,
                     height: tileH
                 ) {
-                    state.selectChooserService(.networkAssistant)
+                    state.selectChooserService(.remoteControl)
                 }
 
                 // Ensure scroll content height encompasses the bottom margin cleanly
@@ -319,12 +322,12 @@ struct ChooserScreen: Screen {
         case .appleShare:
             Text("Select a file server:")
             renderAppleShareList(rows: rows, width: width, height: listHeight)
-        case .laserWriter:
-            Text("Select a PostScript printer:")
-            renderLaserWriterList(width: width, height: listHeight)
-        case .networkAssistant:
+        case .printers:
+            Text("Select a printer:")
+            renderPrintersList(width: width, height: listHeight)
+        case .remoteControl:
             Text("Select a computer:")
-            renderNetworkAssistantList(width: width, height: listHeight)
+            renderRemoteControlList(width: width, height: listHeight)
         }
 
         Spacing()
@@ -339,9 +342,9 @@ struct ChooserScreen: Screen {
             switch state.selectedChooserService {
             case .appleShare:
                 Caption(statusLineText(rows: rows))
-            case .laserWriter:
+            case .printers:
                 Caption(printerStatusLineText())
-            case .networkAssistant:
+            case .remoteControl:
                 if !ana.errorMessage.isEmpty {
                     GenevaScope {
                         Text(ana.errorMessage)
@@ -550,9 +553,9 @@ struct ChooserScreen: Screen {
         }
     }
 
-    // MARK: - LaserWriter Printer List
+    // MARK: - Printers List
 
-    @UIBuilder private func renderLaserWriterList(width: Float, height: Float) -> Void {
+    @UIBuilder private func renderPrintersList(width: Float, height: Float) -> Void {
         let printers = state.discoveredPrinters
         let selectionBinding = Binding<Int32>(
             get: { state.selectedPrinterIndex },
@@ -576,9 +579,9 @@ struct ChooserScreen: Screen {
                     TextDisabled("AppleTalk is inactive.")
                     TextDisabled("Turn AppleTalk Active to browse printers.")
                 } else if state.isDiscovering {
-                    TextDisabled("Looking for PostScript printers...")
+                    TextDisabled("Looking for printers...")
                 } else {
-                    TextDisabled("No PostScript printers have been found.")
+                    TextDisabled("No printers have been found.")
                 }
             } else {
                 SelectableList(count: printers.count, selection: selectionBinding) { i in
@@ -619,90 +622,71 @@ struct ChooserScreen: Screen {
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
-    // MARK: - Network Assistant Computer List
+    // MARK: - Unified Remote Control Computer List (ANA/ARD + Program Linking)
 
-    @UIBuilder private func renderNetworkAssistantList(width: Float, height: Float) -> Void {
-        let machines = ana.machines
+    @UIBuilder private func renderRemoteControlList(width: Float, height: Float) -> Void {
+        let hosts = state.remoteControlHosts
+        let selectedHost = state.selectedRemoteControlHost
 
-        if machines.isEmpty {
+        if hosts.isEmpty {
             Child(
-                "##chooser_ana_empty",
+                "##chooser_rc_empty",
                 size: ImVec2(width, height),
                 childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
             ) { [self] in
-                if ana.isDiscovering {
+                if state.isDiscoveringRemoteControl {
                     if state.appleTalkBrowsingMode == 0 {
                         TextDisabled("Looking for IPv4 UDP 3283 computers...")
                         TextDisabled("AppleTalk is inactive.")
                     } else {
-                        TextDisabled("Looking for Network Assistant computers...")
+                        TextDisabled("Looking for Remote Control computers...")
                     }
                 } else if state.appleTalkBrowsingMode == 0 {
                     TextDisabled("AppleTalk is inactive.")
-                    TextDisabled("Click Add IP... to add a workstation by IPv4 address.")
+                    TextDisabled("Click Add IP... to add an ANA/ARD or Program Linking host.")
                 } else {
-                    TextDisabled("No Network Assistant computers have been found.")
+                    TextDisabled("No Remote Control computers have been found.")
                     TextDisabled("Click Refresh to scan or Add IP... to connect directly.")
                 }
             }
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
             var countsByName: [String: Int] = [:]
-            for m in machines {
-                countsByName[m.endpoint.name.lowercased(), default: 0] += 1
+            for h in hosts {
+                countsByName[h.name.lowercased(), default: 0] += 1
             }
 
             ListFontScope { [self] in
                 Table(
-                    "##chooser_ana_table",
+                    "##chooser_rc_table",
                     columns: 3,
                     flags: PlatinumForm.tableFlags,
                     outerSize: ImVec2(width, height)
                 ) { [self] in
-                    TableSetupColumn("Computer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.50)
-                    TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 88)
-                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.50)
+                    TableSetupColumn("Computer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.43)
+                    TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
+                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.57)
                     TableSetupScrollFreeze(cols: 0, rows: 1)
                     TableHeadersRow()
 
-                    ForEachIndex(0..<machines.count) { [self] i in
-                        let machine = machines[i]
-                        let isSel = (ana.selectedMachineID == machine.id)
+                    ForEachIndex(0..<hosts.count) { [self] i in
+                        let host = hosts[i]
+                        let isSel = (selectedHost?.id == host.id)
                         let textCol = UI.platinumRowTextColor(selected: isSel)
-                        let nameKey = machine.endpoint.name.lowercased()
+                        let nameKey = host.name.lowercased()
                         let displayName: String = {
                             if (countsByName[nameKey] ?? 0) > 1 {
-                                if machine.endpoint.transportKind == .udpIPv4 {
-                                    return "\(machine.endpoint.name) (UDP)"
-                                } else if !machine.endpoint.interface.isEmpty {
-                                    let shortIface = NetworkInterfaceDisplay.shortLabel(for: machine.endpoint.interface)
-                                    return "\(machine.endpoint.name) (\(shortIface))"
+                                if host.isIPOnly {
+                                    return "\(host.name) (IP)"
+                                } else if !host.primaryInterface.isEmpty {
+                                    let shortIface = NetworkInterfaceDisplay.shortLabel(for: host.primaryInterface)
+                                    return "\(host.name) (\(shortIface))"
                                 }
                             }
-                            return machine.endpoint.name
+                            return host.name
                         }()
 
-                        let statusSummary: String = {
-                            let stateLabel = machine.isScreenLocked ? "Locked" : machine.statusText
-                            if let inv = machine.inventory, !inv.osVersion.isEmpty {
-                                return "\(inv.osVersion) · \(stateLabel)"
-                            }
-                            let protoLabel = machine.endpoint.transportKind == .udpIPv4 ? "UDP 3283" : "MLS 2.0"
-                            return "\(protoLabel) · \(stateLabel)"
-                        }()
-
-                        let detailTooltip: String = {
-                            let ifaceStr: String
-                            if machine.endpoint.transportKind == .udpIPv4 {
-                                ifaceStr = "IPv4 UDP 3283"
-                            } else if !machine.endpoint.interface.isEmpty {
-                                ifaceStr = NetworkInterfaceDisplay.shortLabel(for: machine.endpoint.interface)
-                            } else {
-                                ifaceStr = "AppleTalk"
-                            }
-                            let lockedNote = machine.isScreenLocked ? " [Screen Locked]" : ""
-                            return "\(machine.osAndModelSummary) · \(ifaceStr)\(lockedNote)"
-                        }()
+                        let detailTooltip = remoteControlTooltip(for: host)
 
                         TableNextRow()
                         if isSel {
@@ -716,7 +700,7 @@ struct ChooserScreen: Screen {
                         Image(textureID: SystemIconTextures.shared.monitor16, size: ImVec2(14, 14))
                         SameLine(spacing: 5)
                         Selectable(
-                            "\(displayName)##chooser_ana_row_\(i)",
+                            "\(displayName)##chooser_rc_row_\(i)",
                             selected: .constant(isSel),
                             flags: ImGuiSelectableFlags(
                                 ImGuiSelectableFlags_SpanAllColumns.rawValue |
@@ -724,25 +708,25 @@ struct ChooserScreen: Screen {
                                 ImGuiSelectableFlags_AllowDoubleClick.rawValue
                             )
                         ) { [self] in
-                            ana.selectedMachineID = machine.id
+                            state.selectRemoteControlHost(host)
                         }
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         .onDoubleClicked { [self] in
-                            ana.selectedMachineID = machine.id
-                            ana.openRemoteScreen(for: machine, controlMode: false, useHelper: useHelper(for: machine))
+                            state.selectRemoteControlHost(host)
+                            handlePrimaryRemoteControlAction(for: host)
                         }
                         .contextMenu { [self] in
-                            let _ = { ana.selectedMachineID = machine.id }()
-                            renderANAContextMenuItems(for: machine)
+                            let _ = { state.selectRemoteControlHost(host) }()
+                            renderRemoteControlContextMenuItems(for: host)
                         }
 
                         TableNextColumn()
-                        Text(machine.endpoint.addressString)
+                        Text(host.addressDisplayString)
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                             .tooltip(detailTooltip)
 
                         TableNextColumn()
-                        Text(statusSummary)
+                        Text(host.capabilitiesSummary)
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                             .tooltip(detailTooltip)
                     }
@@ -754,15 +738,47 @@ struct ChooserScreen: Screen {
         }
     }
 
-    @UIBuilder private func renderANAContextMenuItems(for machine: ANALabMachine) -> Void {
-        MenuItem("Observe...") { [self] in
-            ana.openRemoteScreen(for: machine, controlMode: false, useHelper: useHelper(for: machine))
+    private func remoteControlTooltip(for host: RemoteControlHost) -> String {
+        var lines: [String] = [host.name]
+        if let ana = host.anaEndpoint {
+            let iface = ana.isUDP
+                ? "IPv4 UDP 3283"
+                : (ana.interface.isEmpty ? "AppleTalk" : NetworkInterfaceDisplay.shortLabel(for: ana.interface))
+            let summary = ana.osAndModelSummary.isEmpty ? ana.productLabel : ana.osAndModelSummary
+            let locked = ana.isScreenLocked ? " [Screen Locked]" : ""
+            lines.append("ANA / ARD: \(summary) · \(ana.addressString) (\(iface))\(locked)")
         }
-        MenuItem("Control...") { [self] in
-            ana.openRemoteScreen(for: machine, controlMode: true, useHelper: useHelper(for: machine))
+        if let ppc = host.programLinkingEndpoint {
+            let transport = ppc.isEPPCTCP
+                ? "TCP/IP eppc://"
+                : (ppc.interface.isEmpty ? "AppleTalk ADSP" : NetworkInterfaceDisplay.shortLabel(for: ppc.interface))
+            lines.append("Program Linking: \(ppc.addressString) (\(transport))")
         }
-        Separator()
-        renderANAAdminMenuItems(for: machine)
+        if !host.zone.isEmpty && host.zone != "*" {
+            lines.append("Zone: \(host.zone)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    @UIBuilder private func renderRemoteControlContextMenuItems(for host: RemoteControlHost) -> Void {
+        let machine = state.anaMachine(for: host)
+        if let machine {
+            MenuItem("Observe...") { [self] in
+                ana.openRemoteScreen(for: machine, controlMode: false, useHelper: useHelper(for: machine))
+            }
+            MenuItem("Control...") { [self] in
+                ana.openRemoteScreen(for: machine, controlMode: true, useHelper: useHelper(for: machine))
+            }
+        }
+        if let ppcEP = host.programLinkingEndpoint {
+            MenuItem("Program Linking...") { [self] in
+                state.openProgramLinkingWindow(for: ppcEP)
+            }
+        }
+        if let machine {
+            Separator()
+            renderANAAdminMenuItems(for: machine)
+        }
     }
 
     @UIBuilder private func renderANAAdminMenuItems(for machine: ANALabMachine) -> Void {
@@ -812,8 +828,19 @@ struct ChooserScreen: Screen {
 
     @UIBuilder private func renderANAActionsPopup() -> Void {
         Popup("##chooser_ana_actions") { [self] in
-            if let m = ana.selectedMachine {
-                renderANAAdminMenuItems(for: m)
+            if let host = state.selectedRemoteControlHost {
+                let machine = state.anaMachine(for: host)
+                if let ppcEP = host.programLinkingEndpoint {
+                    MenuItem("Program Linking...") { [self] in
+                        state.openProgramLinkingWindow(for: ppcEP)
+                    }
+                    if machine != nil {
+                        Separator()
+                    }
+                }
+                if let machine {
+                    renderANAAdminMenuItems(for: machine)
+                }
             } else {
                 TextDisabled("Select a computer first.")
             }
@@ -838,7 +865,7 @@ struct ChooserScreen: Screen {
                 spacing: 12
             )
 
-        case .laserWriter:
+        case .printers:
             let hasPrinter = (state.selectedPrinter != nil)
             let canRefresh = hasPrinter && !state.isQueryingPrinterStatus && !state.isSendingPrintJob
             let canPrint = hasPrinter && !state.isSendingPrintJob
@@ -854,38 +881,57 @@ struct ChooserScreen: Screen {
                 spacing: 12
             )
 
-        case .networkAssistant:
-            let selected = ana.selectedMachine
-            let hasSelection = (selected != nil)
-            DialogButtonBar(
-                leading: [
-                    DialogButton("Add IP...", minWidth: 82) { [self] in
-                        ana.connectIPHostDraft = ""
-                        ana.connectIPPortDraft = "3283"
-                        ana.showConnectIPModal = true
-                    },
-                    DialogButton("Refresh", minWidth: 78, enabled: !ana.isDiscovering) { [self] in
-                        state.refreshNetworkAssistantClients()
-                    },
-                ],
-                trailing: [
-                    DialogButton("Actions...", minWidth: 84, enabled: hasSelection) {
-                        OpenPopup.now("##chooser_ana_actions")
-                    },
-                    DialogButton("Control...", minWidth: 82, enabled: hasSelection) { [self] in
-                        if let m = selected {
-                            ana.openRemoteScreen(for: m, controlMode: true, useHelper: useHelper(for: m))
-                        }
-                    },
-                    DialogButton("Observe...", minWidth: 86, enabled: hasSelection, isDefault: hasSelection) { [self] in
-                        if let m = selected {
-                            ana.openRemoteScreen(for: m, controlMode: false, useHelper: useHelper(for: m))
-                        }
-                    },
-                ],
-                spacing: 8,
-                minGroupGap: 12
-            )
+        case .remoteControl:
+            let selected = state.selectedRemoteControlHost
+            let selectedANA = state.anaMachine(for: selected)
+            let hasANA = (selectedANA != nil)
+            let leadingButtons: [DialogButton] = [
+                DialogButton("Add IP...", minWidth: 82) { [self] in
+                    ana.connectIPProtocol = 0
+                    ana.connectIPHostDraft = ""
+                    ana.connectIPPortDraft = "3283"
+                    ana.showConnectIPModal = true
+                },
+                DialogButton("Refresh", minWidth: 78, enabled: !state.isDiscoveringRemoteControl) { [self] in
+                    state.refreshRemoteControlHosts()
+                },
+            ]
+
+            if let selected, selected.isProgramLinkingOnly, let ppcEP = selected.programLinkingEndpoint {
+                DialogButtonBar(
+                    leading: leadingButtons,
+                    trailing: [
+                        DialogButton("Control...", minWidth: 78, enabled: false) {},
+                        DialogButton("Observe...", minWidth: 82, enabled: false) {},
+                        DialogButton("Program Linking...", minWidth: 132, enabled: true, isDefault: true) { [self] in
+                            state.openProgramLinkingWindow(for: ppcEP)
+                        },
+                    ],
+                    spacing: 8,
+                    minGroupGap: 12
+                )
+            } else {
+                DialogButtonBar(
+                    leading: leadingButtons,
+                    trailing: [
+                        DialogButton("Actions...", minWidth: 84, enabled: hasANA) {
+                            OpenPopup.now("##chooser_ana_actions")
+                        },
+                        DialogButton("Control...", minWidth: 82, enabled: hasANA) { [self] in
+                            if let m = selectedANA {
+                                ana.openRemoteScreen(for: m, controlMode: true, useHelper: useHelper(for: m))
+                            }
+                        },
+                        DialogButton("Observe...", minWidth: 86, enabled: hasANA, isDefault: hasANA) { [self] in
+                            if let m = selectedANA {
+                                ana.openRemoteScreen(for: m, controlMode: false, useHelper: useHelper(for: m))
+                            }
+                        },
+                    ],
+                    spacing: 8,
+                    minGroupGap: 12
+                )
+            }
         }
     }
 
@@ -956,20 +1002,20 @@ struct ChooserScreen: Screen {
         let activeZone = activeZoneNameForStatus
         if count > 0 {
             if let zone = activeZone {
-                return "\(PlatinumForm.plural(count, "PostScript printer")) in \(zone)."
+                return "\(PlatinumForm.plural(count, "printer")) in \(zone)."
             }
-            return "\(PlatinumForm.plural(count, "PostScript printer")) on network."
+            return "\(PlatinumForm.plural(count, "printer")) on network."
         }
         if state.isDiscovering {
             if let zone = activeZone {
-                return "Looking for PostScript printers in \(zone)..."
+                return "Looking for printers in \(zone)..."
             }
-            return "Looking for PostScript printers..."
+            return "Looking for printers..."
         }
         if let zone = activeZone {
-            return "No PostScript printers found in \(zone)."
+            return "No printers found in \(zone)."
         }
-        return "No PostScript printers found on the network."
+        return "No printers found on the network."
     }
 
     private func handlePrimaryEnterAction(service: ChooserServiceKind, rows: [ChooserServerRow]) {
@@ -978,25 +1024,33 @@ struct ChooserScreen: Screen {
             if canConnectServer(rows: rows) {
                 handleConnectServer(rows: rows)
             }
-        case .laserWriter:
+        case .printers:
             if state.selectedPrinter != nil && !state.isSendingPrintJob {
                 state.printFileToSelectedPrinter()
             }
-        case .networkAssistant:
-            guard !isAnyANAModalOpen, let m = ana.selectedMachine else { return }
-            ana.openRemoteScreen(for: m, controlMode: false, useHelper: useHelper(for: m))
+        case .remoteControl:
+            guard !isAnyANAModalOpen, let host = state.selectedRemoteControlHost else { return }
+            handlePrimaryRemoteControlAction(for: host)
         }
     }
 
-    private func moveANASelection(delta: Int) {
-        let machines = ana.machines
-        guard !machines.isEmpty else { return }
-        if let currentID = ana.selectedMachineID,
-           let idx = machines.firstIndex(where: { $0.id == currentID }) {
-            let next = max(0, min(machines.count - 1, idx + delta))
-            ana.selectedMachineID = machines[next].id
+    private func handlePrimaryRemoteControlAction(for host: RemoteControlHost) {
+        if let machine = state.anaMachine(for: host) {
+            ana.openRemoteScreen(for: machine, controlMode: false, useHelper: useHelper(for: machine))
+        } else if let ppcEP = host.programLinkingEndpoint {
+            state.openProgramLinkingWindow(for: ppcEP)
+        }
+    }
+
+    private func moveRemoteControlSelection(delta: Int) {
+        let hosts = state.remoteControlHosts
+        guard !hosts.isEmpty else { return }
+        if let currentID = state.selectedRemoteControlHost?.id,
+           let idx = hosts.firstIndex(where: { $0.id == currentID }) {
+            let next = max(0, min(hosts.count - 1, idx + delta))
+            state.selectRemoteControlHost(hosts[next])
         } else {
-            ana.selectedMachineID = (delta > 0 ? machines.first : machines.last)?.id
+            state.selectRemoteControlHost(delta > 0 ? hosts.first : hosts.last)
         }
     }
 

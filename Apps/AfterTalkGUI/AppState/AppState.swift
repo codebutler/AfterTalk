@@ -164,6 +164,7 @@ final class AppState {
     var selectedChooserRowID: String?
     @State var selectedPrinterIndex: Int32 = -1
     var selectedPrinterID: String?
+    @State var selectedRemoteControlHostID: String?
     @State var selectedPrinterStatus: String = ""
     @State var isQueryingPrinterStatus: Bool = false
     @State var isSendingPrintJob: Bool = false

@@ -1,37 +1,172 @@
 // AppState+ANA.swift
 // AfterTalkGUI
 //
-// Apple Network Assistant (ANA) Chooser navigation & multi-interface discovery helpers on AppState.
+// Unified Chooser Remote Control (ANA/ARD + Program Linking) host merging, selection,
+// navigation, and multi-interface discovery helpers on AppState.
 
 import Foundation
+import AfterTalkClient
+import AppleNetworkAssistant
 import SwiftImGui
 
 extension AppState {
-    /// Open (or focus) the Chooser switched directly to the Network Assistant service
-    /// and trigger multi-interface client discovery if no machines are currently listed.
-    func openNetworkAssistantWindow() {
+    /// Unified, deduplicated list of Remote Control hosts combining discovered/IP-added
+    /// Apple Network Assistant / ARD machines and Program Linking (`PPCToolBox` / `eppc://`) hosts.
+    var remoteControlHosts: [RemoteControlHost] {
+        let anaEndpoints: [RemoteControlANAEndpoint] = anaService.machines.map { machine in
+            let ep = machine.endpoint
+            let network: UInt16?
+            let node: UInt8?
+            let socket: UInt8?
+            let ipAddress: String?
+            let port: UInt16?
+            let isUDP: Bool
+
+            switch ep.transportAddress {
+            case .appleTalk(let addr):
+                network = addr.network
+                node = addr.node
+                socket = addr.socket
+                let invIP = machine.inventory?.ipAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                ipAddress = (invIP?.isEmpty == false) ? invIP : nil
+                port = nil
+                isUDP = false
+            case .udp(let host, let udpPort):
+                network = nil
+                node = nil
+                socket = nil
+                ipAddress = host
+                port = udpPort
+                isUDP = true
+            }
+
+            let productLabel = RemoteControlHost.shortANAProductLabel(
+                fromVersion: machine.inventory?.networkAssistantVersion,
+                isUDP: isUDP
+            )
+            return RemoteControlANAEndpoint(
+                id: machine.id,
+                name: ep.name,
+                zone: ep.zone,
+                network: network,
+                node: node,
+                socket: socket,
+                ipAddress: ipAddress,
+                port: port,
+                interface: ep.interface,
+                addressString: ep.addressString,
+                isUDP: isUDP,
+                productLabel: productLabel,
+                statusText: machine.statusText,
+                isScreenLocked: machine.isScreenLocked,
+                osVersion: machine.inventory?.osVersion,
+                osAndModelSummary: machine.osAndModelSummary
+            )
+        }
+
+        let ppcAppleTalkEndpoints: [RemoteControlProgramLinkingEndpoint] = ppcService.hosts.map { entry in
+            RemoteControlProgramLinkingEndpoint(
+                id: entry.id,
+                name: entry.name,
+                zone: entry.zone,
+                network: entry.address.network,
+                node: entry.address.node,
+                socket: entry.address.socket,
+                interface: entry.interface,
+                addressString: entry.addressString,
+                isEPPCTCP: false
+            )
+        }
+
+        return RemoteControlHost.merged(
+            ana: anaEndpoints,
+            programLinking: ppcAppleTalkEndpoints + ppcService.manualEPPCHosts
+        )
+    }
+
+    /// True while either ANA/ARD or Program Linking discovery is actively scanning.
+    var isDiscoveringRemoteControl: Bool {
+        anaService.isDiscovering || ppcService.isScanningHosts
+    }
+
+    /// Currently selected unified Remote Control host in Chooser.
+    var selectedRemoteControlHost: RemoteControlHost? {
+        let hosts = remoteControlHosts
+        if let id = selectedRemoteControlHostID,
+           let match = hosts.first(where: { $0.id == id }) {
+            return match
+        }
+        if let anaID = anaService.selectedMachineID,
+           let match = hosts.first(where: { $0.anaEndpoint?.id == anaID }) {
+            return match
+        }
+        return hosts.first
+    }
+
+    /// Update the selected Remote Control host and keep `anaService.selectedMachineID` in sync.
+    func selectRemoteControlHost(_ host: RemoteControlHost?) {
+        selectedRemoteControlHostID = host?.id
+        anaService.selectedMachineID = host?.anaEndpoint?.id
+    }
+
+    /// Resolve the live `ANALabMachine` backing a unified Remote Control host, if it supports ANA/ARD.
+    func anaMachine(for host: RemoteControlHost?) -> ANALabMachine? {
+        guard let anaID = host?.anaEndpoint?.id else { return nil }
+        return anaService.machines.first(where: { $0.id == anaID })
+    }
+
+    /// Open (or focus) the Chooser switched directly to the Remote Control service
+    /// and trigger multi-interface ANA/ARD + Program Linking discovery if empty.
+    func openRemoteControlWindow() {
         openChooserWindow()
-        selectChooserService(.networkAssistant)
-        if anaService.machines.isEmpty && !anaService.isDiscovering && !anaService.isDemoMode {
-            refreshNetworkAssistantClients()
+        selectChooserService(.remoteControl)
+        if remoteControlHosts.isEmpty && !isDiscoveringRemoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
+            refreshRemoteControlHosts()
         }
     }
 
-    /// Trigger multi-interface discovery for Apple Network Assistant / ARD clients across
-    /// all interface(s) configured in Settings → Network (plus IPv4 UDP 3283).
-    func refreshNetworkAssistantClients() {
+    /// Backwards-compatible alias for MCP and legacy callers targeting Network Assistant.
+    func openNetworkAssistantWindow() {
+        openRemoteControlWindow()
+    }
+
+    /// Trigger multi-interface discovery for both ANA / ARD (`"MLS 2.0"` + UDP 3283) and
+    /// Program Linking (`"PPCToolBox"`) across all Settings-selected interfaces.
+    func refreshRemoteControlHosts() {
         if availableInterfaces.isEmpty {
             refreshInterfaces()
         }
         let activeZone = (nbpBrowser.availableZones.count > 1) ? nbpBrowser.selectedZone : "*"
         let targets = browseInterfaces
-        anaService.discover(
-            interfaces: targets,
-            zone: activeZone,
-            appleTalkActive: appleTalkBrowsingMode == 1,
-            useHelperForInterface: { [weak self] iface in
-                self?.shouldUseHelper(forInterface: iface) ?? false
-            }
-        )
+        if !anaService.isDemoMode {
+            anaService.discover(
+                interfaces: targets,
+                zone: activeZone,
+                appleTalkActive: appleTalkBrowsingMode == 1,
+                useHelperForInterface: { [weak self] iface in
+                    self?.shouldUseHelper(forInterface: iface) ?? false
+                }
+            )
+        }
+        if appleTalkBrowsingMode == 1 && !ppcService.isDemoMode {
+            ppcService.scanHostsForChooser(
+                targets: programLinkingInterfaceTargets,
+                zone: activeZone
+            )
+        }
+    }
+
+    /// Backwards-compatible alias for refreshing Remote Control hosts.
+    func refreshNetworkAssistantClients() {
+        refreshRemoteControlHosts()
+    }
+
+    /// Add a direct Mac OS 9 `eppc://` TCP host from Chooser → Remote Control → Add IP...
+    /// and select its unified row.
+    func addRemoteControlEPPCHost(host: String, port: UInt16) {
+        let entry = ppcService.addManualEPPCHost(host: host, port: port)
+        if let unified = remoteControlHosts.first(where: { $0.programLinkingEndpoint?.id == entry.id }) {
+            selectRemoteControlHost(unified)
+        }
     }
 }
