@@ -2,11 +2,13 @@
 // AfterTalkGUI
 //
 // Floating Classic Mac OS 9 AppleShare IP–style icon toolbar palette.
-// Four focused buttons with clear visual semantics:
+// Six focused buttons with clear visual semantics:
 // 1. Chooser       — Open Chooser, Server Address..., Saved Servers
 // 2. Finder        — Mounted Volumes, Mount in Finder, live mounted volumes, Finder Settings
-// 3. AppleShare    — Toggle AppleShare, AppleShare Activity monitor, AppleShare Settings
-// 4. Utilities     — AppleTalk Tools, Helper Monitor, AppleTalk Settings
+// 3. AppleShare    — Toggle AppleShare, AppleShare Activity monitor, AppleShare & Service Settings
+// 4. Printers      — Printers monitor window, Toggle Virtual Printers, Printing Settings
+// 5. Peers         — Serverless P2P Trusted Peers, Pending Requests, Invite Links
+// 6. Utilities     — Network Inspector, Packet Monitor, AppleTalk Router, Helper Monitor, Settings
 
 import SwiftImGui
 import CImGui
@@ -96,26 +98,19 @@ struct ToolbarScreen: Screen {
 
             SameLine(spacing: 0)
 
-            // 3. AppleShare & Print Sharing (AFP 2.x Server + Virtual LaserWriter)
+            // 3. AppleShare & Network Services (AFP 2.x Server, MacIP, Time, Retro Proxy)
             let sharing = appState.fileSharingService
-            let printing = appState.printSharingService
             let sharingToggle = Binding<Bool>(
                 get: { sharing.isRunning },
                 set: { _ in }
             )
-            let printingToggle = Binding<Bool>(
-                get: { printing.isRunning },
-                set: { _ in }
-            )
             let canToggleAppleShare = sharing.isRunning || (!sharing.isStarting && !sharing.volumes.isEmpty)
-            let printInterfaces = appState.printSharingInterfaces
-            let canTogglePrinting = printing.isRunning || (!printing.isStarting && (!printInterfaces.isEmpty || printing.enableLPR) && printing.currentOutputMode != nil)
             PlatinumBevelButton(
                 "tb_filesharing",
                 icon: icons.appleShare32,
                 size: btnSize,
-                toggled: sharing.isRunning || printing.isRunning,
-                tooltip: (sharing.isRunning || printing.isRunning) ? "AppleShare & Printing (Running)" : "AppleShare & Printing"
+                toggled: sharing.isRunning || appState.showAppleShareActivity,
+                tooltip: sharing.isRunning ? "AppleShare & Services (Running)" : "AppleShare & Services"
             ) { [self] in
                 MenuItem("AppleShare", selected: sharingToggle, enabled: canToggleAppleShare) {
                     if sharing.isRunning {
@@ -135,23 +130,6 @@ struct ToolbarScreen: Screen {
                     appState.openAppleShareSettingsWindow()
                 }
                 Separator()
-                MenuItem("Virtual LaserWriter", selected: printingToggle, enabled: canTogglePrinting) {
-                    if printing.isRunning {
-                        printing.stop()
-                    } else {
-                        let iface = (!printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface))
-                            ? printing.selectedInterface
-                            : (appState.selectedInterfaceName.isEmpty ? (printInterfaces.first ?? "") : appState.selectedInterfaceName)
-                        printing.start(
-                            availableInterfaces: printInterfaces,
-                            useXPC: appState.shouldUseHelper(forInterface: iface)
-                        )
-                    }
-                }
-                MenuItem("Printing Settings...") {
-                    appState.openPrintingSettingsWindow()
-                }
-                Separator()
                 MenuItem("MacIP Gateway Settings...") {
                     appState.openMacIPSettingsWindow()
                 }
@@ -168,7 +146,56 @@ struct ToolbarScreen: Screen {
 
             SameLine(spacing: 0)
 
-            // 4. Peers (Serverless P2P Trusted Peers + pending-request badge)
+            // 4. Printers (Dedicated Print Monitor window + Virtual Printers toggle & Printing Settings)
+            let printing = appState.printSharingService
+            let printingToggle = Binding<Bool>(
+                get: { printing.isRunning },
+                set: { _ in }
+            )
+            let printInterfaces = appState.printSharingInterfaces
+            let hasAnyPrinter = !printing.enabledPrinterTypes.isEmpty || printing.enableLPR
+            let canTogglePrinting = printing.isRunning || (!printing.isStarting && hasAnyPrinter && (!printInterfaces.isEmpty || printing.enableLPR) && printing.currentOutputMode != nil)
+            let printersTooltip: String = {
+                if printing.isRunning {
+                    if !printing.receivedJobs.isEmpty {
+                        return "Printers (Running · \(PlatinumForm.plural(printing.receivedJobs.count, "Job")))"
+                    }
+                    return "Printers (Running)"
+                }
+                return "Printers"
+            }()
+            PlatinumBevelButton(
+                "tb_printers",
+                icon: icons.laserWriter32,
+                size: btnSize,
+                toggled: appState.showPrinters || printing.isRunning,
+                tooltip: printersTooltip
+            ) { [self] in
+                MenuItem("Printers...") {
+                    appState.openPrintersWindow()
+                }
+                MenuItem("Virtual Printers", selected: printingToggle, enabled: canTogglePrinting) {
+                    if printing.isRunning {
+                        printing.stop()
+                    } else {
+                        let iface = (!printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface))
+                            ? printing.selectedInterface
+                            : (appState.selectedInterfaceName.isEmpty ? (printInterfaces.first ?? "") : appState.selectedInterfaceName)
+                        printing.start(
+                            availableInterfaces: printInterfaces,
+                            useXPC: appState.shouldUseHelper(forInterface: iface)
+                        )
+                    }
+                }
+                Separator()
+                MenuItem("Printing Settings...") {
+                    appState.openPrintingSettingsWindow()
+                }
+            }
+
+            SameLine(spacing: 0)
+
+            // 5. Peers (Serverless P2P Trusted Peers + pending-request badge)
             let p2p = appState.p2pService
             let p2pSnap = p2p.snapshot
             let pendingCount = p2pSnap.pendingRequestCount
@@ -209,7 +236,7 @@ struct ToolbarScreen: Screen {
 
             SameLine(spacing: 0)
 
-            // 5. Network Utilities & Settings
+            // 6. Network Utilities & Settings
             let router = appState.routerService
             let helperOpen = labels.supportsHelperDaemon && appState.showHelperMonitor
             PlatinumBevelButton(

@@ -219,6 +219,7 @@ enum FocusedWindowKind {
     case widgetGallery
     case settings
     case appleShareActivity
+    case printers
     case mountedVolumes
     case appleTalkTools
     case appleTalkRouter
@@ -237,6 +238,7 @@ enum AfterTalkWindowID {
     static let volumeSelect = "###volume_select"
     static let settings = "###settings"
     static let appleShareActivity = "###appleshare_activity"
+    static let printers = "###printers"
     static let mountedVolumes = "###mounted_volumes"
     static let appleTalkTools = "###appletalk_tools"
     static let appleTalkRouter = "###appletalk_router"

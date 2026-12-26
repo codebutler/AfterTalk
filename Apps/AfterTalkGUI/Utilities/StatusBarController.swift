@@ -134,9 +134,9 @@ final class StatusBarController {
 
         let printing = appState.printSharingService
         let printInterfaces = appState.printSharingInterfaces
-        let canTogglePrinting = printing.isRunning || (!printing.isStarting && !printInterfaces.isEmpty && printing.currentOutputMode != nil)
+        let canTogglePrinting = printing.isRunning || (!printing.isStarting && (!printInterfaces.isEmpty || printing.enableLPR) && printing.currentOutputMode != nil)
         items.append(.action(
-            title: printing.isStarting ? "Virtual LaserWriter (Starting...)" : "Virtual LaserWriter",
+            title: printing.isStarting ? "Virtual Printers (Starting...)" : "Virtual Printers",
             isChecked: printing.isRunning,
             isEnabled: canTogglePrinting
         ) {
@@ -195,6 +195,10 @@ final class StatusBarController {
             .action(title: "AppleShare Activity...") {
                 Application.activate()
                 appState.openAppleShareActivityWindow()
+            },
+            .action(title: "Printers...") {
+                Application.activate()
+                appState.openPrintersWindow()
             },
             .action(title: "AppleTalk Tools...") {
                 Application.activate()

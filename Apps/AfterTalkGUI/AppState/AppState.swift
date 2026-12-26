@@ -46,6 +46,7 @@ final class AppState {
     @State var showAppleTalkAURPSection: Bool = false
     @State var showAppleTalkAdvancedSection: Bool = false
     @State var showAppleShareActivity: Bool = false
+    @State var showPrinters: Bool = false
     @State var showMountedVolumes: Bool = false
     @State var showAppleTalkTools: Bool = false
     @State var showAppleTalkRouter: Bool = false

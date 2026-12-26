@@ -582,6 +582,11 @@ final class PrintSharingService {
         PlatformBridge.openURL(URL(fileURLWithPath: path))
     }
 
+    func revealSelectedJob() {
+        guard let path = selectedJob?.outputPath else { return }
+        PlatformBridge.revealInFileManager(URL(fileURLWithPath: path))
+    }
+
     func openOutputFolder() {
         let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty else { return }
