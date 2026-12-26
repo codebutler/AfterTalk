@@ -16,7 +16,7 @@ Vintage Macs speak several different physical and virtual network transports. Af
 | **Ethernet-less Compact Mac** (Plus, SE, SE/30, Classic, Color Classic, LC, PowerBook) | **TashTalk USB LocalTalk** (PhoneNET) | Serial port access | AppleTalk Control Panel → **Printer Port** |
 | **Emulators (Mini vMac, Snow, TashRouter)** | **LToUDP** (`239.192.76.84:1954`) | **Zero privileges** | AppleTalk → LocalTalk / Printer Port |
 | **QEMU (`q800` / `mac99`) on macOS or Linux** | **`socket_vmnet`** (macOS) or **Rootless L2 Hub** (`udp://127.0.0.1:<port>`) | **Zero `sudo`** | AppleTalk → **Ethernet** |
-| **Connecting across the Internet** | **Serverless P2P** or **AURP (GlobalTalk)** | **Zero privileges** | Standard Chooser — remote zones appear automatically! |
+| **Connecting across the Internet** | **Serverless P2P** or **AURP (GlobalTalk)** | **Zero privileges** | Standard Chooser; remote zones appear automatically |
 | **Serial / Modem-only Mac or PowerBook** | **ARAP Dial-In** (USB serial, Hayes modem, or WiModem232) | Serial port / TCP | **Remote Access** Control Panel |
 
 ---
@@ -41,7 +41,7 @@ Vintage Macs speak several different physical and virtual network transports. Af
     # Zero-privilege LToUDP discovery (Mini vMac / Snow / TashRouter)
     aft talk discover --ltoudp --all
 
-    # Native TashTalk USB LocalTalk (1 Mbps UART + RTS/CTS — no tashtalkd needed!)
+    # Native TashTalk USB LocalTalk (1 Mbps UART + RTS/CTS; tashtalkd is not needed)
     aft talk discover --serial-device /dev/cu.usbserial-FT1234 --all
 
     # Ping a Classic Mac via AppleTalk Echo Protocol (AEP)

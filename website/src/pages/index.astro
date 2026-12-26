@@ -21,100 +21,100 @@ const spreads = [
   {
     id: 'printing',
     icon: url('/media/ico-laserwriter.png'),
-    title: 'Print to an ImageWriter that isn’t there',
+    title: 'Printing',
     body: [
-      'AfterTalk hosts five virtual printers at once: LaserWriter, ImageWriter II and LQ, HP DeskWriter, and Color StyleWriter. Choose one in the Chooser and your pages arrive as PDF or PNG, optionally on green-bar tractor-feed paper.',
-      'Going the other way, AfterTalk prints modern documents to real AppleTalk printers.',
+      'AfterTalk shows up in the Chooser as a LaserWriter, ImageWriter II, ImageWriter LQ, HP DeskWriter, and Color StyleWriter. Print from any Classic Mac application and the pages are saved as PDF or PNG, or sent on to a CUPS printer. ImageWriter output can be drawn on green-bar paper.',
+      'AfterTalk can also send PDFs, PostScript, and text to real AppleTalk printers.',
     ],
     href: url('/guides/printing/'),
-    link: 'Read the printing guide',
+    link: 'Printing guide',
     layout: 'printing',
   },
   {
     id: 'web',
     icon: url('/media/ico-proxy.png'),
-    title: 'Today’s web in Internet Explorer 5',
+    title: 'Web browsing',
     body: [
-      'The Retro Web Proxy handles TLS 1.3 and modern markup so Internet Explorer 4 and 5, Netscape, and Classilla can open current HTTPS sites, with images converted to formats they understand.',
-      'MacIP gives Macs on LocalTalk an IP address of their own.',
+      'The built-in proxy fetches HTTPS sites and passes them to Internet Explorer 4 and 5, Netscape, and Classilla as plain HTTP, with images converted to formats those browsers can display.',
+      'MacIP gives Macs that only have LocalTalk an IP address.',
     ],
     href: url('/guides/modern-web/'),
-    link: 'Read the modern web guide',
+    link: 'Web and MacIP guide',
     shot: {
       src: url('/media/classic-macos922-ie5-hn.png'),
       alt: 'Internet Explorer 5 on Mac OS 9.2.2 showing the Hacker News front page over HTTPS through the AfterTalk proxy',
     },
-    caption: 'Mac OS 9.2.2, Internet Explorer 5, loading Hacker News over HTTPS.',
+    caption: 'Internet Explorer 5 on Mac OS 9.2.2, loading Hacker News through the proxy.',
   },
   {
     id: 'remote',
     icon: url('/media/ico-devices.png'),
-    title: 'See and control a Mac across the room',
+    title: 'Screen sharing and remote control',
     body: [
-      'AfterTalk speaks Apple Network Assistant and Apple Remote Desktop 1.x. Watch a Mac’s screen in full colour, take over its mouse and keyboard, lock the screen, or send a message to whoever is sitting there.',
-      'Program Linking sends Apple Events to applications running on the other Mac.',
+      'AfterTalk implements Apple Network Assistant and Apple Remote Desktop 1.x. You can watch a Mac’s screen, control its mouse and keyboard, lock the screen, and send it a message.',
+      'Program Linking sends Apple Events to applications running on another Mac.',
     ],
     href: url('/guides/remote-control/'),
-    link: 'Read the remote control guide',
+    link: 'Remote control guide',
     shot: {
       src: url('/media/classic-ana-message.png'),
       alt: 'Mac OS 9.2.2 displaying an Important message for you alert sent from AfterTalk with Network Assistant',
     },
-    caption: 'Mac OS 9.2.2 receiving a Network Assistant message sent from AfterTalk.',
+    caption: 'A message sent from AfterTalk, shown on Mac OS 9.2.2.',
   },
   {
     id: 'netboot',
     icon: url('/media/ico-monitor.png'),
-    title: 'Start up a PowerPC Mac with no disk',
+    title: 'NetBoot',
     body: [
-      'NetBoot 2.0 serves a Mac OS 9 system to New World PowerPC Macs over Ethernet. AfterTalk answers only NetBoot requests, so it runs alongside the DHCP server you already have, and each Mac gets its own writable copy of the startup disk.',
+      'New World PowerPC Macs can start up from a Mac OS 9 image served by AfterTalk over Ethernet. AfterTalk only answers NetBoot requests, so your existing DHCP server keeps handing out addresses. Each Mac gets its own writable copy of the image.',
     ],
     href: url('/guides/netboot-and-time/'),
-    link: 'Read the NetBoot guide',
+    link: 'NetBoot guide',
     shot: {
       src: url('/media/classic-netboot-starting-up.png'),
       alt: 'Mac OS 9.1 Starting Up splash screen on a PowerPC Mac booted over the network from AfterTalk',
     },
-    caption: 'A diskless PowerPC Mac starting Mac OS 9.1 from AfterTalk.',
+    caption: 'A PowerPC Mac with no disk starting Mac OS 9.1 from AfterTalk.',
   },
 ];
 
 const index = [
   {
-    icon: url('/media/ico-filesharing.png'),
-    title: 'File sharing and Finder mounts',
-    desc: 'Share folders with Classic Macs and mount their volumes in the macOS Finder or with FUSE on Linux. Opens .sit, .bin, .hqx, and HFS disk images.',
-    href: url('/guides/file-sharing/'),
-  },
-  {
     icon: url('/media/ico-router.png'),
     title: 'Routing and dial-in',
-    desc: 'Join EtherTalk, LocalTalk through a TashTalk adapter, LToUDP, and GlobalTalk into one network with zones. Macs can dial in with Apple Remote Access over a real modem.',
+    desc: 'Routes between EtherTalk, LocalTalk (through a TashTalk adapter), LToUDP, and GlobalTalk, with multiple zones. Macs can dial in over a modem with Apple Remote Access.',
     href: url('/guides/routing-and-bridging/'),
   },
   {
     icon: url('/media/ico-time.png'),
     title: 'Time server',
-    desc: 'Keep Classic Mac clocks right with TimeLord on System 7 and SNTP on Mac OS 8.5 and later.',
+    desc: 'Sets Classic Mac clocks over the network with TimeLord on System 7 and SNTP on Mac OS 8.5 and later.',
     href: url('/guides/netboot-and-time/'),
-  },
-  {
-    icon: url('/media/ico-mcp.png'),
-    title: 'AI agents over MCP',
-    desc: 'Let Claude, Cursor, or Claude Code browse your Mac network, move files, and use Network Assistant. Each client needs your approval first.',
-    href: url('/reference/mcp/'),
   },
   {
     icon: url('/media/ico-tools.png'),
     title: 'Packet monitor',
-    desc: 'Watch AARP, DDP, NBP, ZIP, ATP, ASP, AFP, and PAP traffic decoded as it happens.',
+    desc: 'Shows AARP, DDP, NBP, ZIP, ATP, ASP, AFP, and PAP packets as they arrive, decoded field by field.',
     href: url('/getting-started/networking/'),
+  },
+  {
+    icon: url('/media/ico-mcp.png'),
+    title: 'MCP server',
+    desc: 'Lets Claude, Cursor, and other MCP clients list devices, copy files, and use Network Assistant. Each client has to be approved in AfterTalk first.',
+    href: url('/reference/mcp/'),
   },
   {
     icon: url('/media/ico-extension.png'),
     title: 'Linux, Raspberry Pi, and WebAssembly',
-    desc: 'The same Platinum interface runs natively on Wayland, including on a Raspberry Pi. An AppleTalk node can also be embedded in any WASI runtime.',
+    desc: 'The GUI runs natively on Linux under Wayland, including on a Raspberry Pi. The AppleTalk stack also builds as a WASI module.',
     href: url('/getting-started/installation/'),
+  },
+  {
+    icon: url('/media/ico-appletalk.png'),
+    title: 'Command-line tool',
+    desc: 'The aft command runs the same servers and tools without the GUI, for scripts and headless machines such as a Raspberry Pi.',
+    href: url('/reference/cli/'),
   },
 ];
 
@@ -202,12 +202,12 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>AfterTalk — Modern networking for the vintage Macintosh</title>
+    <title>AfterTalk — AppleTalk and AppleShare for macOS, Linux, and Raspberry Pi</title>
     <meta
       name="description"
       content="Share files, print, browse the modern web, and NetBoot with Macs running System 7.5 through Mac OS 9.2.2, from macOS, Linux, or a Raspberry Pi."
     />
-    <meta property="og:title" content="AfterTalk — Modern networking for the vintage Macintosh" />
+    <meta property="og:title" content="AfterTalk — AppleTalk and AppleShare for macOS, Linux, and Raspberry Pi" />
     <meta
       property="og:description"
       content="A pure-Swift AppleTalk and AFP suite with a Mac OS 9 Platinum interface, a command-line tool, Finder and FUSE mounts, and an MCP server."
@@ -603,7 +603,7 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
 
       .tagline {
         margin: 1.35rem 0 0;
-        max-width: 22ch;
+        max-width: 30ch;
         font-family: var(--display);
         font-style: italic;
         font-size: clamp(1.8rem, 3.4vw, 2.85rem);
@@ -803,54 +803,67 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
         object-position: top;
       }
 
-      /* ───────────── Both sides of the cable ───────────── */
-      .diptych {
+      /* ───────────── File sharing: the lead feature, given the most room ───────────── */
+      .fs-head {
+        max-width: 46rem;
+      }
+
+      .fs-head h2 {
+        margin: 0;
+        font-family: var(--display);
+        font-weight: 400;
+        font-size: clamp(3rem, 6.6vw, 5.4rem);
+        line-height: 0.95;
+        letter-spacing: -0.025em;
+      }
+
+      .fs-lead {
+        margin: 1.25rem 0 0;
+        font-size: 1.35rem;
+        line-height: 1.5;
+        color: var(--ink-2);
+      }
+
+      .fs-row {
+        margin-top: 5rem;
+      }
+
+      .fs-text {
+        max-width: 40rem;
+        margin-bottom: 2.25rem;
+      }
+
+      .fs-text h3 {
+        margin: 0;
+        font-family: var(--display);
+        font-weight: 400;
+        font-size: 2.15rem;
+        line-height: 1.05;
+        letter-spacing: -0.012em;
+      }
+
+      .fs-text p {
+        margin: 0.7rem 0 0;
+        color: var(--ink-2);
+      }
+
+      .fs-figs {
         display: grid;
-        grid-template-columns: minmax(0, 1.1fr) 7rem minmax(0, 1fr);
-        align-items: center;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 3rem 2.75rem;
+        align-items: start;
       }
 
-      .cable {
-        position: relative;
-        height: 100%;
-        display: grid;
-        place-items: center;
+      .fs-foot {
+        max-width: 46rem;
+        margin-top: 4.5rem;
       }
 
-      .cable::before {
-        content: '';
-        position: absolute;
-        left: 0.75rem;
-        right: 0.75rem;
-        top: 50%;
-        border-top: 2px dotted var(--ink-3);
+      .fs-foot p {
+        margin: 0;
+        color: var(--ink-2);
       }
 
-      .cable span {
-        position: relative;
-        padding: 0 0.5rem;
-        background: var(--paper);
-        font-style: italic;
-        font-size: 0.95rem;
-        color: var(--ink-3);
-        transform: translateY(-1.4rem);
-      }
-
-      /* Captions hang below the frames so the cable lines up with the screens' centres */
-      .diptych {
-        margin-bottom: 4rem;
-      }
-
-      .diptych figure {
-        position: relative;
-      }
-
-      .diptych .caption {
-        position: absolute;
-        top: 100%;
-        left: 0;
-        right: 0;
-      }
 
       /* ───────────── Feature spreads ───────────── */
       .spreads {
@@ -1315,18 +1328,12 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
         .sec-head {
           margin-bottom: 2.5rem;
         }
-        .diptych {
+        .fs-row {
+          margin-top: 3.5rem;
+        }
+        .fs-figs {
           grid-template-columns: 1fr;
-          gap: 2.75rem;
-        }
-        .cable {
-          display: none;
-        }
-        .diptych {
-          margin-bottom: 0;
-        }
-        .diptych .caption {
-          position: static;
+          gap: 2.25rem;
         }
         .spreads {
           gap: 5.5rem;
@@ -1453,18 +1460,19 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
         <div class="aura" aria-hidden="true"><span></span></div>
         <div class="wrap hero-copy">
           <h1 class="logotype">After<span class="lt-talk">Talk</span></h1>
-          <p class="tagline">Modern networking for the vintage Macintosh.</p>
+          <p class="tagline">File sharing, printing, and networking for System 7 through Mac OS 9.</p>
           <div class="hero-meta">
             <p class="lead">
-              Share files, print, browse today’s web, and start up over the network with Macs running System 7.5
-              through Mac OS 9.2.2 — from a modern Mac, a Linux PC, or a Raspberry Pi.
+              AfterTalk implements AppleTalk, AppleShare, and the other protocols Classic Macs use, on macOS, Linux,
+              and Raspberry Pi. Your current computer can share files and printers with Macs running System 7.5
+              through Mac OS 9.2.2.
             </p>
             <div class="actions">
               <div class="actions-row">
                 <a class="pbtn" href="https://github.com/codebutler/AfterTalk/releases">Download</a>
-                <a class="pbtn pbtn-default" href={url('/getting-started/overview/')}>Get started</a>
+                <a class="pbtn pbtn-default" href={url('/getting-started/overview/')}>Read the docs</a>
               </div>
-              <p class="actions-note">Free and open source, written in Swift.</p>
+              <p class="actions-note">Open source under the MIT License. Written in Swift.</p>
             </div>
           </div>
         </div>
@@ -1488,59 +1496,126 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
               />
             </div>
             <figcaption>
-              AfterTalk on macOS browsing a Quadra 800 running Mac OS 8.1 over EtherTalk. Its windows follow this
-              page’s light or dark appearance.
+              AfterTalk on macOS, connected over EtherTalk to a Quadra 800 running Mac OS 8.1 (left window). The
+              screenshot uses the Light or Dark Platinum appearance to match this page.
             </figcaption>
           </figure>
         </div>
       </section>
 
-      <section class="section" aria-labelledby="both-sides">
+      <section class="section" id="file-sharing" aria-labelledby="fs-title">
         <div class="wrap">
-          <header class="sec-head">
-            <h2 id="both-sides">Both sides of the cable</h2>
-            <p>
-              Every guide covers your modern computer and your vintage Mac: what to click in AfterTalk, and which
-              Control Panel, Chooser icon, or extension to use on the other end.
+          <header class="fs-head">
+            <img class="spread-icon" src={url('/media/ico-filesharing.png')} alt="" width="32" height="32" />
+            <h2 id="fs-title">File sharing</h2>
+            <p class="fs-lead">
+              AfterTalk is an AppleShare client and server. It connects to file servers on Classic Macs, and it
+              shares folders from macOS or Linux that Classic Macs mount like any other AppleShare volume.
             </p>
           </header>
-          <div class="diptych">
-            <figure class="win">
-              <div class="win-frame">
-                <img
-                  class="t-light"
-                  src={url('/media/gui-chooser-light.png')}
-                  width="1218"
-                  height="788"
-                  loading="lazy"
-                  alt="AfterTalk Chooser in Light Platinum listing AppleShare servers in the Engineering zone"
-                />
-                <img
-                  class="t-dark"
-                  src={url('/media/gui-chooser-dark.png')}
-                  width="1218"
-                  height="788"
-                  loading="lazy"
-                  alt="AfterTalk Chooser in Dark Platinum listing AppleShare servers in the Engineering zone"
-                />
-              </div>
-              <figcaption class="caption">AfterTalk’s Chooser on a modern Mac, listing file servers by zone.</figcaption>
-            </figure>
-            <div class="cable" aria-hidden="true"><span>AppleTalk</span></div>
-            <figure class="crt">
-              <div class="bezel">
-                <div class="screen">
+
+          <div class="fs-row">
+            <div class="fs-text">
+              <h3>Connect to a Classic Mac</h3>
+              <p>
+                Pick a server in AfterTalk’s Chooser and browse it in a Platinum Finder window. On macOS 26 the
+                volume can also be mounted in the macOS Finder (FSKit); on Linux it mounts through FUSE.
+              </p>
+            </div>
+            <div class="fs-figs">
+              <figure class="win">
+                <div class="win-frame">
                   <img
-                    src={url('/media/classic-macos922-chooser-afp.png')}
-                    width="1024"
-                    height="768"
+                    class="t-light"
+                    src={url('/media/gui-chooser-light.png')}
+                    width="1218"
+                    height="788"
                     loading="lazy"
-                    alt="Mac OS 9.2.2 Chooser with AppleShare selected, listing the AfterTalk-Host file server"
+                    alt="AfterTalk Chooser in Light Platinum listing AppleShare servers in the Engineering zone"
+                  />
+                  <img
+                    class="t-dark"
+                    src={url('/media/gui-chooser-dark.png')}
+                    width="1218"
+                    height="788"
+                    loading="lazy"
+                    alt="AfterTalk Chooser in Dark Platinum listing AppleShare servers in the Engineering zone"
                   />
                 </div>
-              </div>
-              <figcaption class="caption">The Chooser on Mac OS 9.2.2, connecting to a folder shared by AfterTalk.</figcaption>
-            </figure>
+                <figcaption class="caption">AfterTalk’s Chooser, listing file servers in the Engineering zone.</figcaption>
+              </figure>
+              <figure class="win">
+                <div class="win-frame">
+                  <img
+                    class="t-light"
+                    src={url('/media/gui-finder-light.png')}
+                    width="1312"
+                    height="772"
+                    loading="lazy"
+                    alt="AfterTalk Finder window in Light Platinum showing the Macintosh HD volume of a Classic Mac"
+                  />
+                  <img
+                    class="t-dark"
+                    src={url('/media/gui-finder-dark.png')}
+                    width="1312"
+                    height="772"
+                    loading="lazy"
+                    alt="AfterTalk Finder window in Dark Platinum showing the Macintosh HD volume of a Classic Mac"
+                  />
+                </div>
+                <figcaption class="caption">
+                  A Classic Mac’s hard disk in AfterTalk’s Finder, with its original icons and labels.
+                </figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <div class="fs-row">
+            <div class="fs-text">
+              <h3>Share a folder with a Classic Mac</h3>
+              <p>
+                AfterTalk serves folders over AppleTalk and TCP/IP. Classic Macs find the server in the Chooser or
+                the Network Browser, log in as a guest or a registered user, and mount it on the desktop.
+              </p>
+            </div>
+            <div class="fs-figs">
+              <figure class="crt">
+                <div class="bezel">
+                  <div class="screen">
+                    <img
+                      src={url('/media/classic-macos922-chooser-afp.png')}
+                      width="1024"
+                      height="768"
+                      loading="lazy"
+                      alt="Mac OS 9.2.2 Chooser with AppleShare selected, listing the AfterTalk-Host file server"
+                    />
+                  </div>
+                </div>
+                <figcaption class="caption">Mac OS 9.2.2: the AfterTalk server in the Chooser.</figcaption>
+              </figure>
+              <figure class="crt">
+                <div class="bezel">
+                  <div class="screen">
+                    <img
+                      src={url('/media/classic-macos922-afp-mounted.png')}
+                      width="1024"
+                      height="768"
+                      loading="lazy"
+                      alt="Mac OS 9.2.2 desktop with a folder shared by AfterTalk mounted and open in the Finder"
+                    />
+                  </div>
+                </div>
+                <figcaption class="caption">Mac OS 9.2.2: the shared folder mounted and open in the Finder.</figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <div class="fs-foot">
+            <p>
+              Resource forks, type and creator codes, and Finder icons are kept in both directions. AfterTalk also
+              opens MacBinary (.bin), BinHex (.hqx), and StuffIt (.sit) files and HFS disk images.
+            </p>
+            <a class="more" href={url('/guides/file-sharing/')}>File sharing guide</a>
           </div>
         </div>
       </section>
@@ -1619,7 +1694,7 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
       <section class="section" aria-labelledby="also">
         <div class="wrap">
           <header class="sec-head">
-            <h2 id="also">Also in AfterTalk</h2>
+            <h2 id="also">Other features</h2>
           </header>
           <ul class="index">
             {
@@ -1642,10 +1717,10 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
       <section class="section" aria-labelledby="lab">
         <div class="wrap">
           <header class="sec-head">
-            <h2 id="lab">From the compatibility lab</h2>
+            <h2 id="lab">Screenshots from the test lab</h2>
             <p>
-              Every picture on this page is a real capture, from AfterTalk itself or from System 7.5.5, System
-              7.6.1, Mac OS 8.1, and Mac OS 9.2.2 machines in the automated test lab.
+              Captured from AfterTalk and from System 7.5.5, System 7.6.1, Mac OS 8.1, and Mac OS 9.2.2 during
+              automated tests.
             </p>
           </header>
           <div class="sheet">
@@ -1673,11 +1748,11 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
       <section class="section" aria-labelledby="quick-start">
         <div class="wrap">
           <header class="sec-head">
-            <h2 id="quick-start">Up and running in two minutes</h2>
+            <h2 id="quick-start">Install</h2>
             <p>
-              Install the Mac app or a Linux package, then let the Setup Assistant walk you through the rest.
-              The{' '}<code style="font-family: var(--mono); font-size: 0.82em">aft</code>{' '}command-line tool
-              comes with both.
+              Download the Mac app or a Linux package. The Setup Assistant opens the first time you launch it.
+              Both include the{' '}<code style="font-family: var(--mono); font-size: 0.82em">aft</code>{' '}command-line
+              tool.
             </p>
           </header>
 
@@ -1685,7 +1760,7 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
             <div class="pwin-title" aria-hidden="true">
               <span class="pwin-box"></span>
               <span class="pwin-stripes"></span>
-              <span class="pwin-name">Quick Start</span>
+              <span class="pwin-name">Install AfterTalk</span>
               <span class="pwin-stripes"></span>
               <span class="pwin-box"></span>
             </div>
@@ -1707,8 +1782,8 @@ const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span
               <div class="tab-well">
                 <div class="tab-panel" role="tabpanel" id="panel-mac" aria-labelledby="tab-mac" data-panel="mac">
                   <p>
-                    Download the signed, notarized <code>AfterTalk-*-macOS.dmg</code> from GitHub Releases. It
-                    includes the Platinum app, the Finder extension, and the <code>aft</code> tool. Or build from
+                    Download <code>AfterTalk-*-macOS.dmg</code> from GitHub Releases. It contains the app, the
+                    Finder extension, and the <code>aft</code> tool, and is signed and notarized. To build from
                     source:
                   </p>
                   <pre><code>{`git clone https://github.com/codebutler/AfterTalk.git
@@ -1717,8 +1792,8 @@ swift run AfterTalkGUI`}</code></pre>
                 </div>
                 <div class="tab-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" data-panel="linux" hidden>
                   <p>
-                    Packages for Debian 12 and later include the Swift runtime, so nothing else needs installing on
-                    Raspberry Pi OS, Debian, or Ubuntu:
+                    The Debian packages (Debian 12 and later) include the Swift runtime, so nothing else has to be
+                    installed on Raspberry Pi OS, Debian, or Ubuntu:
                   </p>
                   <pre><code>{`# Raspberry Pi appliance (command line only)
 sudo apt install ./aftertalk-cli_<version>_arm64.deb
@@ -1727,7 +1802,7 @@ sudo apt install ./aftertalk-cli_<version>_arm64.deb
 sudo apt install ./aftertalk_<version>_amd64.deb`}</code></pre>
                 </div>
                 <div class="tab-panel" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli" data-panel="cli" hidden>
-                  <p>Find Macs on the network, share a folder, or start the virtual printers:</p>
+                  <p>Find Macs on the network, share a folder, and start two virtual printers:</p>
                   <pre><code>{`aft talk discover --interface en0
 aft afp serve --transport ethertalk --interface en0 --tcp --volume ~/Public:Public
 aft print serve --ltoudp --type laserwriter,imagewriter --green-bar --output-dir ~/Desktop/Prints`}</code></pre>
@@ -1747,8 +1822,8 @@ aft print serve --ltoudp --type laserwriter,imagewriter --green-bar --output-dir
             </div>
           </div>
           <p class="qs-aside">
-            Next, read <a href={url('/getting-started/networking/')}>Connecting your network</a> or the
-            full{' '}<a href={url('/reference/cli/')}>command-line reference</a>.
+            See also <a href={url('/getting-started/networking/')}>Connecting your network</a> and the{' '}
+            <a href={url('/reference/cli/')}>command-line reference</a>.
           </p>
         </div>
       </section>
@@ -1759,34 +1834,33 @@ aft print serve --ltoudp --type laserwriter,imagewriter --green-bar --output-dir
           <h2 id="requirements">System requirements</h2>
           <div class="req">
             <div>
-              <h3>Your modern computer</h3>
+              <h3>Host computer</h3>
               <ul>
                 <li>macOS 14 or later</li>
                 <li>macOS 26 for mounting volumes in the Finder</li>
                 <li>Debian 12, Ubuntu 22.04, Arch, or later</li>
                 <li>64-bit Raspberry Pi 3, 4, 5, or Zero 2 W</li>
-                <li>Any WASI runtime, for the embedded AppleTalk node</li>
               </ul>
             </div>
             <div>
-              <h3>Your vintage Macintosh</h3>
+              <h3>Classic Mac</h3>
               <ul>
                 <li>System 7.5 through Mac OS 9.2.2</li>
                 <li>68k or PowerPC</li>
                 <li>Ethernet, LocalTalk through a TashTalk adapter, or a serial modem</li>
-                <li>The AppleShare and printer extensions it already has</li>
+                <li>File sharing and printing use the AppleShare and printer drivers that come with the system</li>
               </ul>
             </div>
             <div>
-              <h3>Tested on real systems</h3>
+              <h3>Test results</h3>
               <p>
-                The test matrix records every protocol against real System 7.5.5 through Mac OS 9.2.2 machines, with
-                a screenshot from each run.
+                The test matrix lists the result of every feature on System 7.5.5 through Mac OS 9.2.2, with a
+                screenshot from each run.
               </p>
               <a class="pbtn" href={url('/test-matrix/')}>Open the test matrix</a>
               <p>
-                For coding agents, the documentation is also available as{' '}<a href={url('/llms.txt')}>llms.txt</a
-                >{' '}and{' '}<a href={url('/llms-full.txt')}>llms-full.txt</a>.
+                The documentation is also available as{' '}<a href={url('/llms.txt')}>llms.txt</a
+                >{' '}and{' '}<a href={url('/llms-full.txt')}>llms-full.txt</a>{' '}for use with LLMs.
               </p>
             </div>
           </div>
@@ -1797,7 +1871,7 @@ aft print serve --ltoudp --type laserwriter,imagewriter --green-bar --output-dir
     <footer>
       <div class="wrap footer-inner">
         <p>
-          AfterTalk is free software under the MIT License. It is an independent project and is not affiliated with
+          AfterTalk is open source under the MIT License. It is an independent project and is not affiliated with
           Apple.
         </p>
         <nav class="footer-links" aria-label="Footer">

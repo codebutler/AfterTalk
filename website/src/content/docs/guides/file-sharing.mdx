@@ -22,7 +22,7 @@ AfterTalk implements both an **AFP 2.x/3.x client** and an **AFP 2.x file server
   </TabItem>
   <TabItem label="CLI (aft)">
     ```bash
-    # Share over EtherTalk + TCP/IP simultaneously (Mac OS 8.1+ auto-upgrades to TCP/IP!)
+    # Share over EtherTalk + TCP/IP simultaneously (Mac OS 8.1 and later switch to TCP/IP automatically)
     aft afp serve --transport ethertalk --interface en0 --tcp \
       --name "AfterTalk" --volume ~/Public:Public
 
@@ -90,7 +90,7 @@ AfterTalk implements both an **AFP 2.x/3.x client** and an **AFP 2.x file server
 ### 1. Enable File Sharing on Your Classic Mac
 
 <Steps>
-  1. **System 7.5 – 7.6**: Open **Control Panels → Sharing Setup**, enter an **Owner Name**, **Owner Password** (max 8 characters on Classic Mac OS!), and **Macintosh Name**, then click **Start** under **File Sharing**.
+  1. **System 7.5 – 7.6**: Open **Control Panels → Sharing Setup**, enter an **Owner Name**, **Owner Password** (8 characters at most on Classic Mac OS), and **Macintosh Name**, then click **Start** under **File Sharing**.
   2. **Mac OS 8.0 – 9.2.2**: Open **Control Panels → File Sharing**, set your network identity, click **Start**, and *(optional on Mac OS 9)* check **Enable File Sharing clients to connect over TCP/IP**.
   3. Select your hard drive or folder in Finder, choose **File → Sharing…** (or **Get Info → Sharing**), check **Share this item and its contents**, and set owner/guest privileges.
 </Steps>

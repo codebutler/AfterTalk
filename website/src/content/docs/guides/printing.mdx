@@ -6,7 +6,7 @@ description: Host five simultaneous virtual AppleTalk printers (LaserWriter, Ima
 import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
 import SideBySide from '../../../components/SideBySide.astro';
 
-Printing was one of AppleTalk's defining killer features. AfterTalk implements the **Printer Access Protocol (PAP)**, **GrayShare / Printer Share (ADSP)**, and **RFC 1179 LPR** in both directions: host **five simultaneous virtual Classic printers** that render straight to PDF/PNG (or forward to a modern CUPS printer), or send modern PDFs, PostScript, text, and images directly to **real vintage AppleTalk printers**.
+AfterTalk implements the **Printer Access Protocol (PAP)**, **GrayShare / Printer Share (ADSP)**, and **RFC 1179 LPR**. It can host **five virtual printers at once** that save pages as PDF/PNG or forward them to a CUPS printer, and it can send PDFs, PostScript, text, and images to **real AppleTalk printers**.
 
 ---
 
@@ -15,11 +15,11 @@ Printing was one of AppleTalk's defining killer features. AfterTalk implements t
 | Virtual Printer | NBP Type / Protocol | What It Renders |
 | --- | --- | --- |
 | **LaserWriter** | `LaserWriter` (PAP, PostScript DSC 2.0) | Full PostScript capture → PDF / PNG / raw `.ps` / CUPS forwarding |
-| **ImageWriter II** | `ImageWriter` (PAP, 8-pin 72/144 dpi + 4-color CMYK ribbon) | Pure-Swift PNG & multi-page PDF with **optional classic green-bar tractor-feed paper!** |
+| **ImageWriter II** | `ImageWriter` (PAP, 8-pin 72/144 dpi + 4-color CMYK ribbon) | Pure-Swift PNG & multi-page PDF with optional green-bar tractor-feed paper |
 | **ImageWriter LQ** | `LQ` (PAP, 24-pin 216 dpi) | Pure-Swift high-density dot-matrix PNG & PDF |
 | **HP DeskWriter** | `DeskWriter` (PAP, HP PCL3 modes 0–3 + CMY/KCMY/RGB) | Pure-Swift color/monochrome PCL3 PNG & PDF |
 | **Color StyleWriter / GrayShare** | `ColorStyleWriter2400` / `StyleWriter1200` (ADSP `Printer Share` v1.1.3) | Lossless dual-fork QuickDraw `strm` spool capture (`.swraw`) + diagnostic text/PCL3 PDF/PNG |
-| **LPR Print Server** | TCP port `515` (RFC 1179) | Prints from Mac OS 8.1–9.2.2 **Desktop Printer Utility (LPR)** over TCP/IP! |
+| **LPR Print Server** | TCP port `515` (RFC 1179) | Prints from Mac OS 8.1–9.2.2 **Desktop Printer Utility (LPR)** over TCP/IP |
 
 ---
 
@@ -30,7 +30,7 @@ Printing was one of AppleTalk's defining killer features. AfterTalk implements t
 <Tabs>
   <TabItem label="AfterTalkGUI">
     1. Open **Settings → Printing** (`⌘,`).
-    2. Enable any combination of **LaserWriter**, **ImageWriter II** (toggle **Green-Bar Tractor Paper** for authentic 1980s fanfold output!), **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR (TCP 515)**.
+    2. Enable any combination of **LaserWriter**, **ImageWriter II** (turn on **Green-Bar Tractor Paper** to draw output on fanfold paper), **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR (TCP 515)**.
     3. Choose your output mode (**PDF**, **PNG**, **Raw Spool**, or **Forward to CUPS Printer**) and output folder (default `~/Desktop/AfterTalk Prints`).
     4. Monitor live printer statuses and click **Reveal Output** / **Open Output** in the dedicated **Printing Activity** (`Printers`) window.
   </TabItem>

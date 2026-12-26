@@ -8,14 +8,14 @@ import ThemedScreenshot from '../../../components/ThemedScreenshot.astro';
 
 **AfterTalk** is a pure-Swift networking suite that reconnects modern macOS, Linux, Raspberry Pi, and web browsers with vintage Macintosh computers running **System 7.5 through Mac OS 9.2.2**.
 
-Apple gradually removed AppleTalk, AFP 2.x, PAP printing, Apple Network Assistant, and Classic NetBoot from modern macOS. AfterTalk brings the entire ecosystem back — not as fragile scripts or partial wrappers, but as a single, binary-verified protocol stack with a period-authentic **Mac OS 9 Platinum GUI**, a scriptable **`aft` CLI**, native **macOS FSKit / Linux FUSE 3** mounts, an **MCP server** for AI agents, and a **WebAssembly (WASI)** embeddable station.
+Apple removed AppleTalk, AFP 2.x, PAP printing, Apple Network Assistant, and NetBoot from macOS. AfterTalk reimplements these protocols in Swift and checks them against Apple's specifications and the original Classic Mac OS software. It includes a Mac OS 9–style **Platinum GUI**, the **`aft`** command-line tool, **macOS FSKit / Linux FUSE 3** mounts, an **MCP server**, and a **WebAssembly (WASI)** build.
 
 <ThemedScreenshot
   light="/media/aftertalk-action.png"
   dark="/media/aftertalk-action-dark.png"
   alt="AfterTalk Platinum Finder, Chooser, Toolbar, and Get Info alongside Mac OS 8.1"
   label="AfterTalk + Classic Mac OS 8.1"
-  caption="AfterTalkGUI on macOS browsing the same Macintosh HD volume over EtherTalk alongside a live Mac OS 8.1 Quadra 800 (switches automatically between Light & Dark Platinum with the page theme)."
+  caption="AfterTalkGUI on macOS browsing a Mac OS 8.1 Quadra 800 over EtherTalk. The emulated Mac is in the left window."
 />
 
 ## What You Can Do With AfterTalk
@@ -54,6 +54,6 @@ Every wire format in AfterTalk is verified against Apple specifications (*Inside
 - **Raspberry Pi (Pi 3, 4, 5, Zero 2 W)**: Prebuilt Debian 12 Bookworm+ packages with statically linked Swift runtime (`--static-swift-stdlib`) and automatic **OpenGL ES 3.0** fallback on Broadcom V3D GPUs.
 - **Web Browsers (WASI)**: `AfterTalkEmbed.wasm` reactor plus zero-backend browser P2P client (`Embed/web/`).
 
-<Aside type="tip" title="How These Docs Are Structured">
-  Every feature guide covers **both sides of the wire**: how to configure AfterTalk (GUI, CLI, and MCP) **and** the exact Control Panels, Chooser selections, and extensions needed on your Classic Mac.
+<Aside type="tip" title="How the guides are organized">
+  Each guide shows the AfterTalk settings (GUI, CLI, or MCP) first, then the Control Panels, Chooser selections, and extensions to use on the Classic Mac.
 </Aside>
