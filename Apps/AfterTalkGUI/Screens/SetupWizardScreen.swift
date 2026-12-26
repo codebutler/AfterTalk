@@ -239,7 +239,7 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderWelcomeStep(width: Float) -> Void {
-        Text("Welcome to AfterTalk. This assistant helps you set up file sharing, printing, web browsing, peer-to-peer sharing, and AI tools for your Classic Macs.")
+        Text("Welcome to AfterTalk. This assistant sets up AfterTalk for your Classic Macs.")
             .wrapped()
 
         Spacing()
@@ -260,11 +260,11 @@ struct SetupWizardScreen: Screen {
         }
 
         Spacing()
-        Text("Good defaults are already selected. Click Continue to begin.")
+        Text("Click Continue to begin.")
             .wrapped()
     }
 
-    // MARK: - Step 2: System & Network
+    // MARK: - Step 2: System Integration
 
     @UIBuilder
     private func renderSystemNetworkStep(width: Float) -> Void {
@@ -272,7 +272,7 @@ struct SetupWizardScreen: Screen {
         let isLinux = appState.mountUIPlatform == .linux
 
         if isLinux {
-            Text("AfterTalk can mount Classic Mac shared disks directly into a folder on your Linux desktop and find Macs across your local network.")
+            Text("Configure Linux disk mounting and command-line integration.")
                 .wrapped()
             Spacing()
 
@@ -309,7 +309,7 @@ struct SetupWizardScreen: Screen {
                 }
             }
         } else {
-            Text("Install the Helper and Finder Driver so AfterTalk can talk directly to Macs on your Ethernet network and mount shared disks on your Desktop.")
+            Text("Install AfterTalk's Helper, Finder Driver, and command-line tool.")
                 .wrapped()
             Spacing()
 
@@ -320,9 +320,8 @@ struct SetupWizardScreen: Screen {
                 let inApps = fskit.isRunningFromApplications
 
                 if !inApps && (helperStatus != .enabled || (extStatus != .enabled && extStatus != .unavailable)) {
-                    Text("AfterTalk must be in /Applications to install the Helper and Finder Driver.")
+                    Text("Move AfterTalk to /Applications to install the Helper and Finder Driver.")
                         .wrapped()
-                    Caption("Moving AfterTalk lets macOS register its Ethernet Helper and Finder Driver. AfterTalk will reopen right back on this step.", wrapped: true)
                     Spacing()
                     let moveBtnLabel = "Move to Applications & Restart"
                     let moveBtnW = max(218, ceil(UI.calcTextSize(moveBtnLabel).x + 24))
@@ -345,10 +344,7 @@ struct SetupWizardScreen: Screen {
                             fskit.registerHelperDaemon()
                         }
                     }
-                    let helperCaption = helperStatus == .requiresApproval
-                        ? "Approve AfterTalk Helper in System Settings > Login Items & Extensions."
-                        : "Lets AfterTalk connect to Classic Macs over Ethernet and mount disks in Finder."
-                    Caption(helperCaption, wrapped: true)
+                    Caption("Ethernet access and Finder mounts.")
 
                     Spacing()
 
@@ -361,16 +357,7 @@ struct SetupWizardScreen: Screen {
                             fskit.openSystemExtensionSettings()
                         }
                     }
-                    let extCaption: String = {
-                        if extStatus == .disabled {
-                            return "Enable AfterTalk in System Settings > Login Items & Extensions."
-                        }
-                        if extStatus == .unavailable {
-                            return "Mounting disks directly in Finder requires macOS 15.4 or later."
-                        }
-                        return "Lets Classic Mac shared disks appear directly on your macOS Desktop."
-                    }()
-                    Caption(extCaption, wrapped: true)
+                    Caption(extStatus == .unavailable ? "Requires macOS 15.4 or later." : "Mount Classic Mac disks in Finder.")
                 }
 
                 if !fskit.errorMessage.isEmpty {
@@ -403,12 +390,12 @@ struct SetupWizardScreen: Screen {
 
             let cliCaption: String = {
                 if cliStatus.isInstalled {
-                    return "Ready to use from Terminal and AI assistants."
+                    return "Ready to use in Terminal and AI assistants."
                 }
                 if fskit.needsMoveToApplications {
-                    return "Move AfterTalk to /Applications above first so the /usr/local/bin/aft link stays valid."
+                    return "Move AfterTalk to /Applications first."
                 }
-                return "Creates a /usr/local/bin/aft symlink so you can run 'aft' in Terminal and AI assistants."
+                return "Links /usr/local/bin/aft for Terminal and AI assistants."
             }()
             Caption(cliCaption, wrapped: true)
 
@@ -427,29 +414,25 @@ struct SetupWizardScreen: Screen {
     private func renderRouterStep(width: Float) -> Void {
         Text("Do you have any real vintage Mac hardware?")
         Spacing()
-        Caption("If you have real Classic Macs on your network, AfterTalk's built-in router lets them see your emulators and online peers in the Chooser.", wrapped: true)
+        Caption("Bridges real Classic Macs on your network with emulators and online peers.", wrapped: true)
 
         Spacing()
         Spacing()
 
-        RadioButton("No — I'm only using emulators or a single network", active: !wizard.draft.enableRouter) { [self] in
+        RadioButton("No — Emulators or single network only", active: !wizard.draft.enableRouter) { [self] in
             wizard.draft.enableRouter = false
         }
         Spacing()
-        RadioButton("Yes — Bridge my vintage Macs with the built-in router", active: wizard.draft.enableRouter) { [self] in
+        RadioButton("Yes — Enable the built-in router", active: wizard.draft.enableRouter) { [self] in
             wizard.draft.enableRouter = true
         }
-
-        Spacing()
-        Spacing()
-        Caption("Uses automatic router settings so it won't conflict with existing routers on your network. You can customize zones and ports later in AppleTalk Router.", wrapped: true)
     }
 
     // MARK: - Step 4: File Sharing
 
     @UIBuilder
     private func renderFileSharingStep(width: Float) -> Void {
-        Text("Share a folder on this computer with your Classic Macs. File Sharing will start automatically whenever you open AfterTalk.")
+        Text("Share a folder with your Classic Macs.")
             .wrapped()
         Spacing()
 
@@ -494,26 +477,17 @@ struct SetupWizardScreen: Screen {
                         wizard.draft.sharedFolderPath = url.path
                         wizard.draft.sharedVolumeName = url.lastPathComponent.isEmpty ? "Public" : url.lastPathComponent
                         wizard.draft.sharedFolderExists = true
-                        wizard.sharedFolderOriginNote = "Will be shared as \"\(wizard.draft.sharedVolumeName)\"."
                     }
-                }
-
-                if !wizard.sharedFolderOriginNote.isEmpty {
-                    SetCursorPosX(UI.cursorPos.x + labelX)
-                    Caption(wizard.sharedFolderOriginNote, wrapped: true)
                 }
             }
         }
-
-        Spacing()
-        Caption("Shares as \"\(wizard.draft.fileSharingServerName)\" with guest access over AppleTalk and TCP/IP. You can add folders or set a password anytime in Settings.", wrapped: true)
     }
 
     // MARK: - Step 5: Virtual Printers
 
     @UIBuilder
     private func renderPrintingStep(width: Float) -> Void {
-        Text("Print from any Classic Mac right from the Chooser. Print jobs are automatically saved as PDFs on this computer.")
+        Text("Print from any Classic Mac in the Chooser directly to PDF.")
             .wrapped()
         Spacing()
 
@@ -553,19 +527,16 @@ struct SetupWizardScreen: Screen {
                     }
                 }
                 SetCursorPosX(UI.cursorPos.x + labelX)
-                Caption("Enables LaserWriter, ImageWriter II/LQ, HP DeskWriter, and Color StyleWriter.", wrapped: true)
+                Caption("LaserWriter, ImageWriter II/LQ, HP DeskWriter, and Color StyleWriter.", wrapped: true)
             }
         }
-
-        Spacing()
-        Caption("Jobs are saved as PDFs by default. You can switch to PNG or forward to a real printer anytime in Settings.", wrapped: true)
     }
 
     // MARK: - Step 6: Web Proxy
 
     @UIBuilder
     private func renderRetroProxyStep(width: Float) -> Void {
-        Text("Browse modern websites from vintage Mac browsers. AfterTalk handles modern security on this computer and sends plain web pages to your Classic Mac.")
+        Text("Browse modern HTTPS websites from vintage Mac browsers.")
             .wrapped()
         Spacing()
 
@@ -598,16 +569,13 @@ struct SetupWizardScreen: Screen {
                 }
             }
         }
-
-        Spacing()
-        Caption("Runs on port \(wizard.draft.proxyPort) with automatic HTTPS. Retro page-simplification, Wayback mode, and Mail/Chat bridges are available in Settings.", wrapped: true)
     }
 
     // MARK: - Step 7: Peer-to-Peer Sharing
 
     @UIBuilder
     private func renderP2PStep(width: Float) -> Void {
-        Text("Share files and printers with trusted friends' Classic Macs over the internet — encrypted directly between computers, with no router setup required.")
+        Text("Share files and printers with trusted friends' Classic Macs over the internet.")
             .wrapped()
         Spacing()
 
@@ -652,16 +620,13 @@ struct SetupWizardScreen: Screen {
                 Caption(wizard.p2pVisibilityDescription, wrapped: true)
             }
         }
-
-        Spacing()
-        Caption("Your shared folders stay local-only until you choose to share them with friends in Settings or Peers.", wrapped: true)
     }
 
     // MARK: - Step 8: AI Assistants (MCP)
 
     @UIBuilder
     private func renderMCPStep(width: Float) -> Void {
-        Text("Let AI assistants like Claude Desktop, Claude Code, and Cursor browse your Classic Macs, transfer files, and help manage AfterTalk. Every new assistant asks for your approval first.")
+        Text("Let Claude Desktop, Claude Code, and Cursor interact with your Classic Macs.")
             .wrapped()
         Spacing()
 
@@ -675,7 +640,7 @@ struct SetupWizardScreen: Screen {
 
         PlatinumGroupBox("How to Connect an AI Assistant", width: width) { [self] in
             let innerW = width - 20
-            Caption("Add this to your Claude Desktop or Cursor config (connects to AfterTalk automatically):", wrapped: true)
+            Caption("Add to your Claude Desktop or Cursor config:", wrapped: true)
             Spacing()
 
             // Crisp document-well monospace snippet using full path to `aft`
@@ -712,7 +677,7 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderExtrasStep(width: Float) -> Void {
-        Text("Select any optional services to turn on now. Click [i] for details on any service.")
+        Text("Select any optional services to enable now.")
             .wrapped()
         Spacing()
 
@@ -729,7 +694,7 @@ struct SetupWizardScreen: Screen {
 
         Child(
             "##wiz_extras_list",
-            size: ImVec2(width, 186),
+            size: ImVec2(width, 198),
             childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
         ) { [self] in
             let rowW = UI.contentRegionAvail.x
@@ -798,9 +763,6 @@ struct SetupWizardScreen: Screen {
         }
         .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(10, 8))
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-
-        Spacing()
-        Caption("All optional services start off by default and can be configured anytime in Settings.", wrapped: true)
     }
 
     @UIBuilder
@@ -838,7 +800,7 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderSummaryStep(width: Float) -> Void {
-        Text("AfterTalk is ready to save your settings and start the services you chose. Running services will restart automatically the next time you open AfterTalk.")
+        Text("Review your choices and click Finish to start AfterTalk.")
             .wrapped()
         Spacing()
 
@@ -893,14 +855,10 @@ struct SetupWizardScreen: Screen {
                 if d.enableMacIPGateway { enabledExtras.append("MacIP") }
                 if d.enableARAPServer { enabledExtras.append("Dial-In") }
                 if d.enableNetBootServer { enabledExtras.append("NetBoot") }
-                let extrasSummary = enabledExtras.isEmpty ? "None (can be enabled later in Settings)" : enabledExtras.joined(separator: ", ")
+                let extrasSummary = enabledExtras.isEmpty ? "None" : enabledExtras.joined(separator: ", ")
                 PlatinumKeyValueRow(label: "Optional Services:", value: extrasSummary, labelRightX: labelRightX)
             }
         }
-
-        Spacing()
-        Text("Click Finish to save these settings and open AfterTalk.")
-            .wrapped()
     }
 
     // MARK: - Footer Bar
