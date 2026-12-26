@@ -1266,10 +1266,24 @@ public enum ARAPDataPacket {
             throw ARAPWireError.malformedDDPEnvelope
         }
 
-        let ddpSlice = Data(body[(base + 3)...])
+        var ddpSlice = Data(body[(base + 3)...])
         // OTLib_ARAP.pef FUN_10005820 drops any DDP packet exceeding 599 bytes.
         guard ddpSlice.count <= ARAPConstants.maxDDPPacketLength else {
             throw ARAPWireError.malformedDDPEnvelope
+        }
+        // Classic Mac OS Open Transport Remote Access (`OpenTpt Remote Access 68K` / `OTLib_ARAP.pef`)
+        // transmits Long DDP headers with the 10-bit DDP length field (bytes 0..1 & 0x03FF) left as
+        // `0x0000`, relying on the outer AR2 2-byte BE length prefix to convey the exact DDP length
+        // (`body.count - 3`). Fill in the 10-bit length from `ddpSlice.count` (preserving hop count
+        // bits 13..10) before handing to `DDPHelper.parse`.
+        if ddpSlice.count >= DDPConstants.shortHeaderSize {
+            let lenWord = (UInt16(ddpSlice[0]) << 8) | UInt16(ddpSlice[1])
+            if (lenWord & DDPConstants.lengthMask) == 0 {
+                let patchedWord = (lenWord & ~DDPConstants.lengthMask)
+                    | UInt16(ddpSlice.count & Int(DDPConstants.lengthMask))
+                ddpSlice[0] = UInt8((patchedWord >> 8) & 0xFF)
+                ddpSlice[1] = UInt8(patchedWord & 0xFF)
+            }
         }
         guard let parsed = DDPHelper.parse(ddpSlice, lapType: lapType) else {
             throw ARAPWireError.malformedDDPEnvelope

@@ -386,10 +386,15 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         // Disable software flow control (XON/XOFF would corrupt binary LocalTalk frames)
         tio.c_iflag &= ~tcflag_t(IXON | IXOFF | IXANY)
 
-        // Non-blocking read behavior (VMIN=0, VTIME=0)
+        // Non-blocking read behavior with O_NONBLOCK: set VMIN=1, VTIME=0 per POSIX.1-2017
+        // §11.1.7 ("Non-Canonical Mode Input Processing"). With VMIN=0, VTIME=0, Darwin/POSIX
+        // termios returns 0 (indistinguishable from EOF) when no bytes are buffered even under
+        // O_NONBLOCK, causing drainReadableBytes() to close the port after the very first chunk.
+        // With VMIN=1, VTIME=0 and O_NONBLOCK, empty reads return -1/EAGAIN while genuine peer
+        // hangup (PTY master closed / USB adapter unplugged) still returns 0 (EOF).
         withUnsafeMutablePointer(to: &tio.c_cc) { ptr in
             ptr.withMemoryRebound(to: cc_t.self, capacity: Int(NCCS)) { cc in
-                cc[Int(VMIN)] = 0
+                cc[Int(VMIN)] = 1
                 cc[Int(VTIME)] = 0
             }
         }
