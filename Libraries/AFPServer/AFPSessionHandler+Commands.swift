@@ -183,7 +183,12 @@ extension AFPSessionHandler {
     /// travels as ASP GetStatus and never reaches a session).
     static let preLoginCommands: Set<UInt8> = [0x12, 0x13]
 
-    var isAFP21: Bool { negotiatedVersion.contains("2.1") || negotiatedVersion.contains("2.2") }
+    var isAFP21: Bool { negotiatedVersion.contains("2.1") || negotiatedVersion.contains("2.2") || negotiatedVersion.contains("2.3") }
+
+    /// Whether the negotiated session speaks AFP 2.2+ (`"AFP2.2"` / `"AFP2.3"`), enabling
+    /// 64-bit volume space bits (`0x0200`/`0x0400`) and allocation block size (`0x0800`)
+    /// per `ASIP 6.2.0` (`AddVolParam__10AFPRequest @ 10078050`).
+    var isAFP22: Bool { negotiatedVersion.contains("2.2") || negotiatedVersion.contains("2.3") }
 
     func r(_ code: AFPServerResultCode) -> AFPServerResponse { .error(code.rawValue) }
 

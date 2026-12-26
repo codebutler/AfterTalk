@@ -66,6 +66,7 @@ final class FileSharingService {
     @State var readOnly: Bool = false
     @State var authUsername: String = ""
     @State var authPassword: String = ""
+    @State var allowChangePassword: Bool = false
     @State var broadcastMessage: String = ""
 
     @State var volumes: [SharedVolumeConfig] = []
@@ -86,6 +87,7 @@ final class FileSharingService {
     var boundInterface: String = ""
     var boundAddress: String = ""
     var boundTCPAddress: String = ""
+    var boundTCPPort: UInt16 = 0
     var slpActive: Bool = false
     var startedAt: Date?
 
@@ -156,7 +158,12 @@ final class FileSharingService {
         persistConfig()
     }
 
-    func start(availableInterfaces: [String], useXPC: Bool = false) {
+    func start(
+        availableInterfaces: [String],
+        useXPC: Bool = false,
+        enableAppleTalk: Bool = true,
+        allowEphemeralPort: Bool = false
+    ) {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
         broadcastFeedback = ""
@@ -169,10 +176,10 @@ final class FileSharingService {
         let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
         let interfaceName: String
         let useAppleTalk: Bool
-        if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
+        if enableAppleTalk && !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
             interfaceName = selectedInterface
             useAppleTalk = true
-        } else if let first = validInterfaces.first {
+        } else if enableAppleTalk, let first = validInterfaces.first {
             interfaceName = first
             selectedInterface = first
             useAppleTalk = true
@@ -185,7 +192,7 @@ final class FileSharingService {
         }
 
         let parsedTCPPort = UInt16(tcpPort.trimmingCharacters(in: .whitespaces)) ?? 548
-        if enableTCP && parsedTCPPort == 0 {
+        if enableTCP && parsedTCPPort == 0 && !allowEphemeralPort {
             errorMessage = "Enter a valid TCP port (1–65535)."
             return
         }
@@ -222,8 +229,15 @@ final class FileSharingService {
 
         var users: [AFPServerUser] = []
         if !trimmedUser.isEmpty {
-            users.append(AFPServerUser(username: trimmedUser, password: authPassword))
+            users.append(AFPServerUser(
+                username: trimmedUser,
+                password: authPassword,
+                canChangePassword: allowChangePassword
+            ))
         }
+        let userStore: (any AFPServerUserStore)? = (allowChangePassword && !users.isEmpty)
+            ? InMemoryAFPUserStore(users: users)
+            : nil
 
         persistConfig()
 
@@ -239,7 +253,8 @@ final class FileSharingService {
             enableSLP: enableSLP,
             supportedUAMs: users.isEmpty ? ["No User Authent"] : AFPServerUAM.allNames,
             allowGuest: allowGuest,
-            users: users
+            users: users,
+            userStore: userStore
         )
         var volMetaByID: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
         for (idx, vol) in volumes.enumerated() {
@@ -283,31 +298,34 @@ final class FileSharingService {
                 }
                 self.serverCore = core
                 self.onServerStateChanged?(core)
-                self.isStarting = false
-                self.isRunning = true
                 self.startedAt = Date()
                 self.boundInterface = interfaceName
                 self.boundAddress = useAppleTalk ? "\(net).\(node).250" : "—"
-                if tcpEnabled {
-                    let hostIP = DSINetworkAddressHelper.localIPv4Addresses().first ?? "127.0.0.1"
-                    self.boundTCPAddress = parsedTCPPort == 548 ? hostIP : "\(hostIP):\(parsedTCPPort)"
-                } else {
-                    self.boundTCPAddress = ""
-                }
                 self.connectedSessions = []
                 self.connectedClients = 0
-                if tcpEnabled && useAppleTalk {
-                    self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel) & TCP/IP (\(self.boundTCPAddress))"
-                } else if tcpEnabled {
-                    self.statusMessage = "Sharing \"\(name)\" on TCP/IP (\(self.boundTCPAddress))"
-                } else {
-                    self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel)"
-                }
 
                 let statusWatcher = Task { @MainActor [weak self] in
                     await core.waitUntilListening()
                     guard let self, self.serverCore != nil else { return }
+                    self.isStarting = false
+                    self.isRunning = true
                     self.slpActive = await core.isSLPActive
+                    if tcpEnabled {
+                        let actualPort = await core.boundTCPPort ?? parsedTCPPort
+                        self.boundTCPPort = actualPort
+                        let hostIP = DSINetworkAddressHelper.localIPv4Addresses().first ?? "127.0.0.1"
+                        self.boundTCPAddress = actualPort == 548 ? hostIP : "\(hostIP):\(actualPort)"
+                    } else {
+                        self.boundTCPPort = 0
+                        self.boundTCPAddress = ""
+                    }
+                    if tcpEnabled && useAppleTalk {
+                        self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel) & TCP/IP (\(self.boundTCPAddress))"
+                    } else if tcpEnabled {
+                        self.statusMessage = "Sharing \"\(name)\" on TCP/IP (\(self.boundTCPAddress))"
+                    } else {
+                        self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel)"
+                    }
                 }
 
                 try await core.start()
@@ -326,6 +344,7 @@ final class FileSharingService {
             self.boundInterface = ""
             self.boundAddress = ""
             self.boundTCPAddress = ""
+            self.boundTCPPort = 0
             self.slpActive = false
             self.connectedSessions = []
             self.connectedClients = 0
@@ -347,6 +366,18 @@ final class FileSharingService {
         }
     }
 
+    func broadcastMessage(_ message: String) async -> Int {
+        guard isRunning, let core = serverCore else { return 0 }
+        let delivered = await core.sendServerMessage(message)
+        broadcastFeedback = "Sent message to \(PlatinumForm.plural(delivered, "user"))."
+        return delivered
+    }
+
+    func disconnectPeer(peerID: String) async {
+        guard isRunning, let core = serverCore else { return }
+        await core.disconnectPeer(peerID: peerID)
+    }
+
     func stop() {
         guard let core = serverCore else {
             serverTask?.cancel()
@@ -355,6 +386,8 @@ final class FileSharingService {
             isRunning = false
             boundInterface = ""
             boundAddress = ""
+            boundTCPAddress = ""
+            boundTCPPort = 0
             statusMessage = "AppleShare is off."
             return
         }
@@ -362,5 +395,19 @@ final class FileSharingService {
         Task {
             await core.stop()
         }
+    }
+
+    func stopAndWait(graceSeconds: Int? = nil) async {
+        guard let core = serverCore else {
+            stop()
+            return
+        }
+        statusMessage = "Stopping AppleShare..."
+        if let grace = graceSeconds, grace > 0 {
+            await core.stop(grace: .seconds(grace))
+        } else {
+            await core.stop()
+        }
+        await serverTask?.value
     }
 }

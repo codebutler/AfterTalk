@@ -76,8 +76,9 @@ public struct RetroHTTPProxyConfiguration: Codable, Sendable, Equatable {
     /// `YYYYMMDDhhmmss`) used when ``transformMode`` is ``RetroTransformMode/wayback``.
     public var waybackDate: String
     /// When `true` in ``RetroTransformMode/retro`` mode, transcodes `image/webp`,
-    /// `image/avif`, `image/png`, and `image/heic` payloads to JPEG or GIF when
-    /// platform codecs (`ImageIO`) are available.
+    /// `image/avif`, `image/png`, `image/heic`, and `image/svg+xml` payloads to JPEG
+    /// or GIF89a (`SVGRasterizer` works on all platforms; `ImageIO` handles raster
+    /// formats on macOS).
     public var transcodeModernImages: Bool
     /// Maximum pixel width when downscaling transcoded images in Retro mode (`0`
     /// disables downscaling). Default `640` matches Classic Mac 640×480 displays.

@@ -121,6 +121,8 @@ struct AFPCommand: AsyncParsableCommand {
                 transportMode = "tashtalk"
             } else if ltoudp {
                 transportMode = "ltoudp"
+            } else if transport == nil && (interface.map { UDPEthernetSpec.isUDPEthernetInterface($0) } ?? false) {
+                transportMode = "ethertalk"
             } else {
                 transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
             }
@@ -533,6 +535,8 @@ struct AFPCommand: AsyncParsableCommand {
                 transportMode = "tashtalk"
             } else if ltoudp {
                 transportMode = "ltoudp"
+            } else if transport == nil && (interface.map { UDPEthernetSpec.isUDPEthernetInterface($0) } ?? false) {
+                transportMode = "ethertalk"
             } else {
                 transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
             }
@@ -667,7 +671,7 @@ struct AFPCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Read-only mode (no writes allowed)")
         var readOnly: Bool = false
 
-        @Option(name: .long, help: "Optional username for authenticated Cleartxt Passwrd login")
+        @Option(name: .long, help: "Optional username for authenticated AFP login (enables password UAMs and FPChangePassword)")
         var authUser: String?
 
         @Option(name: .long, help: "Password for --auth-user (or set AFTERTALK_SERVER_PASSWORD)")
@@ -740,11 +744,10 @@ struct AFPCommand: AsyncParsableCommand {
                 logger.info("Volume: \(volumeName) -> \(url.path)")
             }
 
-            var users: [AFPServerUser] = []
-            if let u = authUser {
-                let p = authPass ?? ProcessInfo.processInfo.environment["AFTERTALK_SERVER_PASSWORD"] ?? ""
-                users.append(AFPServerUser(username: u, password: p))
-            }
+            let authPassword = authPass ?? ProcessInfo.processInfo.environment["AFTERTALK_SERVER_PASSWORD"] ?? ""
+            let credentials = AFPServerConfig.makeMutableCredentials(username: authUser, password: authPassword)
+            let users = credentials.users
+            let userStore = credentials.userStore
 
             let isTCPOnly = tcpOnly || transport.lowercased() == "tcp"
             let enableTCP = tcp || isTCPOnly
@@ -800,7 +803,8 @@ struct AFPCommand: AsyncParsableCommand {
                     enableSLP: !noSLP,
                     supportedUAMs: users.isEmpty ? ["No User Authent"] : AFPServerUAM.allNames,
                     allowGuest: !noGuest,
-                    users: users
+                    users: users,
+                    userStore: userStore
                 )
 
                 let ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)?

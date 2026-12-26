@@ -309,6 +309,7 @@ public actor AFPSessionHandler {
             let forks = openForks.sorted { $0.key < $1.key }.map(\.value)
             openForks.removeAll()
             openVolumes.removeAll()
+            shared.byteRangeLocks.release(sessionID: id)
             forkClosingTurn += 1
             forkClosing = (forkClosingTurn, Task {
                 for fork in forks { try? await fork.handle.close(reason: .cleanup) }
@@ -341,13 +342,15 @@ public actor AFPSessionHandler {
 
     /// Every AFP call this server implements, by command code.
     static let implementedCommands: Set<UInt8> = [
-        0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0E, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x01, 0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0E, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
         0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
         0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0xC0,
     ]
 
     private func dispatch(_ code: UInt8, _ command: AFPIncomingCommand) async -> AFPServerResponse {
         switch code {
+        case 0x01:  // FPByteRangeLock
+            return await handleByteRangeLock(command.payload)
         case 0x12:  // FPLogin
             return await handleLogin(command.payload)
         case 0x13:  // FPLoginCont
@@ -535,7 +538,12 @@ public actor AFPSessionHandler {
 
             // Build the reply first: a volume whose parameters cannot be
             // read is not opened.
-            let response = await buildVolumeParamsResponse(volume: volume, bitmap: bitmap, allowed: [.accessDenied])
+            let response = await buildVolumeParamsResponse(
+                volume: volume,
+                bitmap: bitmap,
+                allowed: [.accessDenied],
+                isOpenVol: true
+            )
             if response.errorCode == 0 { openVolumes[volume.volumeID] = volume }
             return response
         } catch {
@@ -572,21 +580,55 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap, allowed: [])
+        return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap, allowed: [], isOpenVol: false)
     }
 
-    /// FPOpenVol's and FPGetVolParms's reply. When the volume cannot report
-    /// its parameters the call fails, never with sizes of zero: with the
-    /// volume's result code when the call's spec lists it (`allowed`;
-    /// FPOpenVol: AccessDenied, Inside AppleTalk 13-121), otherwise MiscErr
-    /// (13-46: any call may return it for an error with no AFP equivalent;
-    /// FPGetVolParms lists only ParamErr and BitmapErr, both about the
-    /// request).
-    private func buildVolumeParamsResponse(volume: AFPServerVolume, bitmap: UInt16, allowed: Set<AFPServerResultCode>) async -> AFPServerResponse {
+    /// Encode the reply block for `FPOpenVol` (`0x18`) and `FPGetVolParms` (`0x11`).
+    ///
+    /// Wire layout and bitmap rules verified against:
+    /// - *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-102–13-103 (`FPGetVolParms`), pp. 13-121–13-122 (`FPOpenVol`)
+    /// - *AFP Version 2.1* p. 8 (Volume Attributes bits 1..4)
+    /// - `ASIP 6.2.0` (`AddVolParam__10AFPRequest @ 10078050`):
+    ///   - Rejects `bitmap == 0` or reserved bits `0xF000` with `kFPBitmapErr (-5004)`.
+    ///   - Rejects AFP 2.2-only bits (`0x0E00`: `ExtBytesFree`, `ExtBytesTotal`, `BlockSize`)
+    ///     on sessions `< AFP2.2` with `kFPBitmapErr (-5004)`.
+    ///   - Packs fixed fields in strict LSB-to-MSB bit order (`0x0001..0x0800`), reserving a
+    ///     2-byte placeholder at bit 8 (`0x0100` `kFPVolNameBit`) and patching it AFTER bits
+    ///     `0x0200`/`0x0400`/`0x0800` with the offset measured from byte 2 (start of parameters,
+    ///     immediately after the echoed 2-byte bitmap).
+    /// - `AppleShare Client 3.7.4` (`FSMT 1801 @ 0x0444..0x059c`, `EXFS -15072 @ 0x45f6..0x4758`)
+    ///   and `3.8.8` (`FSMT 1801 @ 0x0526..0x06fa`):
+    ///   - Opens with `FPOpenVol(bitmap = 0x01FF)` and immediately follows up on `AFP2.2` with
+    ///     `FPGetVolParms(bitmap = 0x0600)` (64-bit `ExtBytesFree` + `ExtBytesTotal`) and, on
+    ///     3.8.8+, `FPGetVolParms(bitmap = 0x0800)` (`BlockSize`).
+    ///
+    /// When the volume backend fails to report its parameters, the call fails (never fabricating
+    /// zero sizes): with the backend's AFP result code when listed in `allowed` (`FPOpenVol`:
+    /// `AccessDenied`, p. 13-121), otherwise `MiscErr` (p. 13-46).
+    private func buildVolumeParamsResponse(
+        volume: AFPServerVolume,
+        bitmap: UInt16,
+        allowed: Set<AFPServerResultCode>,
+        isOpenVol: Bool
+    ) async -> AFPServerResponse {
+        // Bitmap validation per Inside AppleTalk pp. 13-102, 13-121 & ASIP 6.2.0 @ 10078050:
+        // - Null bitmap or unsupported high bits (bits 12..15) -> kFPBitmapErr (-5004)
+        // - FPOpenVol MUST request Volume ID (bit 5, 0x0020)
+        // - Bits 9..11 (0x0E00: ExtBytesFree, ExtBytesTotal, BlockSize) require AFP 2.2+
+        if bitmap == 0 || (bitmap & 0xF000) != 0 {
+            return r(.bitmapErr)
+        }
+        if isOpenVol && (bitmap & 0x0020) == 0 {
+            return r(.bitmapErr)
+        }
+        if !isAFP22 && (bitmap & 0x0E00) != 0 {
+            return r(.bitmapErr)
+        }
+
         var response = Data()
 
-        // Return the bitmap
-        response.append(contentsOf: UInt16(bitmap).bigEndianBytes)
+        // Echo input bitmap (bytes 0..1; all variable-length offsets are relative to byte 2)
+        response.append(contentsOf: bitmap.bigEndianBytes)
         logger.debug("OpenVol/GetVolParms: bitmap=0x\(bitmap.hex(4))")
 
         // Get volume info
@@ -601,47 +643,64 @@ public actor AFPSessionHandler {
             return r(.miscErr)
         }
 
-        // Return parameters in bitmap order
+        // Pack parameters in strict bitmap order (bits 0..11; Inside AppleTalk p. 13-47, ASIP 6.2.0 @ 10078050)
         let access = config.access(for: volume.volumeID)
-        if bitmap & 0x0001 != 0 {  // Attributes: bit 0 ReadOnly, bit 1 HasVolumePassword
+        if bitmap & 0x0001 != 0 {  // Bit 0: Attributes (2B) — bit 0 ReadOnly, bit 1 HasVolumePassword
             var attributes = info.attributes & ~0x0003
             if isReadOnly(volume) || info.attributes & 0x0001 != 0 { attributes |= 0x0001 }
             if access.password != nil { attributes |= 0x0002 }
             response.append(contentsOf: attributes.bigEndianBytes)
         }
-        if bitmap & 0x0002 != 0 {  // Signature
-            response.append(contentsOf: UInt16(2).bigEndianBytes)  // Fixed Directory ID (HFS)
+        if bitmap & 0x0002 != 0 {  // Bit 1: Signature (2B) — 0x0002 Fixed Directory ID (Macintosh HFS)
+            response.append(contentsOf: UInt16(2).bigEndianBytes)
         }
-        if bitmap & 0x0004 != 0 {  // Creation date
+        if bitmap & 0x0004 != 0 {  // Bit 2: Creation date (4B AFP timestamp)
             response.append(contentsOf: info.creationDate.bigEndianBytes)
         }
-        if bitmap & 0x0008 != 0 {  // Modification date
+        if bitmap & 0x0008 != 0 {  // Bit 3: Modification date (4B AFP timestamp)
             response.append(contentsOf: info.modificationDate.bigEndianBytes)
         }
-        if bitmap & 0x0010 != 0 {  // Backup date
-            response.append(contentsOf: UInt32(0x80000000).bigEndianBytes)  // Never
+        if bitmap & 0x0010 != 0 {  // Bit 4: Backup date (4B; 0x80000000 = never backed up)
+            response.append(contentsOf: UInt32(0x80000000).bigEndianBytes)
         }
-        if bitmap & 0x0020 != 0 {  // Volume ID
+        if bitmap & 0x0020 != 0 {  // Bit 5: Volume ID (2B)
             response.append(contentsOf: volume.volumeID.bigEndianBytes)
         }
         let sizes = Self.volumeSizes(free: info.freeBytes, total: info.totalBytes)
-        if bitmap & 0x0040 != 0 {  // Bytes free
+        if bitmap & 0x0040 != 0 {  // Bit 6: Bytes free (4B, clamped to Int32.max for Classic Mac safety)
             response.append(contentsOf: sizes.free.bigEndianBytes)
         }
-        if bitmap & 0x0080 != 0 {  // Bytes total
+        if bitmap & 0x0080 != 0 {  // Bit 7: Bytes total (4B, clamped to Int32.max for Classic Mac safety)
             response.append(contentsOf: sizes.total.bigEndianBytes)
         }
-        if bitmap & 0x0100 != 0 {  // Name
-            // Name is at variable offset - store offset to where name will be
-            let nameOffset = UInt16(response.count - 2 + 2)  // Relative to bitmap
-            response.append(contentsOf: nameOffset.bigEndianBytes)
+
+        // Bit 8 (0x0100): Volume Name offset (2B placeholder patched after bits 9..11 so
+        // combined bitmaps like 0x0920 or 0x0FFF point past ExtBytesFree/ExtBytesTotal/BlockSize).
+        let nameOffsetPos: Int?
+        if bitmap & 0x0100 != 0 {
+            nameOffsetPos = response.count
+            response.append(contentsOf: UInt16(0).bigEndianBytes)
+        } else {
+            nameOffsetPos = nil
         }
-        if bitmap & 0x0800 != 0 {  // Block size
+
+        let extFree = info.freeBytes
+        let extTotal = max(info.totalBytes, info.freeBytes)
+        if bitmap & 0x0200 != 0 {  // Bit 9: Extended Bytes Free (8B BE UInt64, AFP 2.2+)
+            response.append(contentsOf: extFree.bigEndianBytes)
+        }
+        if bitmap & 0x0400 != 0 {  // Bit 10: Extended Bytes Total (8B BE UInt64, AFP 2.2+)
+            response.append(contentsOf: extTotal.bigEndianBytes)
+        }
+        if bitmap & 0x0800 != 0 {  // Bit 11: Block size (4B BE UInt32, AFP 2.2+)
             response.append(contentsOf: info.blockSize.bigEndianBytes)
         }
 
-        // Append name at the end if requested
-        if bitmap & 0x0100 != 0 {
+        // Patch Volume Name offset (relative to byte 2, after the 2-byte bitmap) and append Pascal string.
+        if let offsetPos = nameOffsetPos {
+            let nameOffset = UInt16(response.count - 2)
+            response[offsetPos] = UInt8((nameOffset >> 8) & 0xFF)
+            response[offsetPos + 1] = UInt8(nameOffset & 0xFF)
             let nameBytes = MacRomanCodec.encode(volume.name) ?? Data()
             response.append(UInt8(min(nameBytes.count, 27)))
             response.append(nameBytes.prefix(27))
@@ -966,6 +1025,9 @@ public actor AFPSessionHandler {
         guard let fork = openForks.removeValue(forKey: forkRef) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
+        // Inside AppleTalk 2nd Ed., Ch. 13, p. 13-56: FPCloseFork automatically releases
+        // all byte-range locks held by this OForkRefNum.
+        shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef)
 
         // The reference is gone either way; a close the volume refused is
         // the client's error to see (data may not have reached storage).
@@ -1430,8 +1492,108 @@ public actor AFPSessionHandler {
         }
     }
 
+    /// Handles `FPByteRangeLock` (`0x01`; *Inside AppleTalk, 2nd Ed.*, Ch. 13, pp. 13-55 to 13-57).
+    ///
+    /// Wire request (12 bytes, big-endian):
+    /// - Byte 0: `0x01` (`FPByteRangeLock`)
+    /// - Byte 1: `Flags` — bit 7 (`0x80`) `Start/EndFlag` (`0` = from start, `1` = relative to EOF;
+    ///   must be `0` when unlocking); bit 0 (`0x01`) `UnlockFlag` (`0` = lock, `1` = unlock).
+    /// - Bytes 2..3: `OForkRefNum` (`UInt16`)
+    /// - Bytes 4..7: `Offset` (`Int32`, may be negative when `Start/EndFlag == 1`)
+    /// - Bytes 8..11: `Length` (`UInt32`; `0xFFFFFFFF` locks from resolved `Offset` through `0x7FFFFFFF`)
+    ///
+    /// Wire reply:
+    /// - Lock success (`UnlockFlag == 0`): 4-byte big-endian `RangeStart` (`Int32`).
+    /// - Unlock success (`UnlockFlag == 1`): 0-byte payload (`FPError == 0`).
+    private func handleByteRangeLock(_ payload: Data) async -> AFPServerResponse {
+        guard payload.count >= 12 else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        let flags = payload[1]
+        let startEndFromEOF = (flags & 0x80) != 0
+        let isUnlock = (flags & 0x01) != 0
+        let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
+        let rawOffset = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16
+            | UInt32(payload[6]) << 8 | UInt32(payload[7])
+        let offset = Int32(bitPattern: rawOffset)
+        let rawLength = UInt32(payload[8]) << 24 | UInt32(payload[9]) << 16
+            | UInt32(payload[10]) << 8 | UInt32(payload[11])
+
+        guard let fork = openForks[forkRef] else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        // Inside AppleTalk 2nd Ed., p. 13-56: Start/EndFlag must be 0 when unlocking.
+        if isUnlock && startEndFromEOF {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        let baseOffset: Int64
+        if startEndFromEOF {
+            guard let eof = try? await fork.handle.getLength() else {
+                return .error(AFPServerResultCode.miscErr.rawValue)
+            }
+            baseOffset = eof
+        } else {
+            baseOffset = 0
+        }
+
+        let resolvedStart = baseOffset + Int64(offset)
+        let maxAFPOffset: Int64 = 0x7FFF_FFFF
+        guard resolvedStart >= 0, resolvedStart <= maxAFPOffset else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        // Length 0xFFFFFFFF (-1) locks from resolvedStart through 0x7FFFFFFF (p. 13-55).
+        // Other negative signed 32-bit lengths or 0-byte locks are invalid parameters.
+        let resolvedLength: Int64
+        if rawLength == 0xFFFF_FFFF {
+            resolvedLength = (maxAFPOffset - resolvedStart) + 1
+        } else {
+            let signedLen = Int32(bitPattern: rawLength)
+            guard signedLen > 0 else {
+                return .error(AFPServerResultCode.paramErr.rawValue)
+            }
+            resolvedLength = Int64(signedLen)
+        }
+
+        let forkKey = AFPByteRangeLockTable.ForkKey(
+            volumeID: fork.volume.volumeID,
+            directoryID: fork.directoryID,
+            foldedPath: MacRomanFastRelString.foldKey(fork.path),
+            isResourceFork: fork.isResourceFork
+        )
+
+        if isUnlock {
+            let rc = shared.byteRangeLocks.unlock(
+                forkKey: forkKey,
+                sessionID: id,
+                forkRef: forkRef,
+                start: resolvedStart,
+                length: resolvedLength
+            )
+            return rc == .noError ? .success() : .error(rc.rawValue)
+        } else {
+            let rc = shared.byteRangeLocks.acquire(
+                forkKey: forkKey,
+                sessionID: id,
+                forkRef: forkRef,
+                start: resolvedStart,
+                length: resolvedLength
+            )
+            guard rc == .noError else {
+                return .error(rc.rawValue)
+            }
+            // Reply payload: 4-byte big-endian signed RangeStart (p. 13-57).
+            let rangeStart = UInt32(bitPattern: Int32(resolvedStart))
+            return .success(Data(rangeStart.bigEndianBytes))
+        }
+    }
+
     private func afpCommandName(_ code: UInt8) -> String {
         switch code {
+        case 0x01: return "ByteRangeLock"
         case 0x02: return "CloseVol"
         case 0x04: return "CloseFork"
         case 0x06: return "CreateDir"

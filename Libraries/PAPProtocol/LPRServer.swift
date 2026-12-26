@@ -9,7 +9,12 @@
 // - RFC 1179 §3.1: TCP transport on port 515 (`printer`)
 // - RFC 1179 §5.1–§5.5: Daemon commands & §5.3–§5.4 plain-text queue status
 // - RFC 1179 §6.1–§6.3: Receive-job subcommands & single-octet 0x00 ACK framing
-// - Apple LaserWriter 8.5.1+ quirk: TCP write half-close (`allowRemoteHalfClosure`)
+// - Classic Mac OS 8.1 LaserWriter 8.5.1 (`PrintingLib` v8.5.1 / `PCFSharedLib68K.pef`):
+//   sends data file first (`0x03 <len> dfA...`) then control file (`0x02 <len> cfA...`).
+//   A bounded shortfall idle timer (`shortfallIdleTimeout`) completes fixed-length transfers
+//   that sent their trailing `0x00` terminator 1–4 bytes early and are waiting in
+//   `send_LPRHandshake(conn, 1)` (`0x4afa`) for our `0x00` ACK, breaking the PR #142 deadlock.
+// - Later streaming LPR clients (`count == 0`): TCP write half-close (`allowRemoteHalfClosure`)
 //   terminates `0`-length streaming data files, expecting a final `0x00` ACK before close.
 
 #if !os(WASI)
@@ -44,6 +49,12 @@ public struct LPRServerConfiguration: Sendable, Equatable {
     public var maxControlFileBytes: Int
     /// Maximum accepted RFC 1179 §6.3 data file byte count per connection.
     public var maxDataFileBytes: Int
+    /// Maximum wire-byte shortfall tolerated on fixed-length RFC 1179 §6.2/§6.3 files when the
+    /// client sends its trailing `0x00` terminator early (Classic Mac OS 8.1 `PCFSharedLib68K.pef`).
+    public var maxShortfallBytes: Int
+    /// Idle grace period (seconds) before committing a shortfall-with-terminator fixed-length file
+    /// and returning `0x00` ACK to unblock clients waiting in `ESTABLISHED` state (set `0` to disable).
+    public var shortfallIdleTimeout: TimeInterval
 
     /// Create an LPR server configuration.
     public init(
@@ -51,13 +62,17 @@ public struct LPRServerConfiguration: Sendable, Equatable {
         bindHost: String = "0.0.0.0",
         port: UInt16 = LPRConstants.defaultPort,
         maxControlFileBytes: Int = LPRConstants.defaultMaxControlFileBytes,
-        maxDataFileBytes: Int = LPRConstants.defaultMaxDataFileBytes
+        maxDataFileBytes: Int = LPRConstants.defaultMaxDataFileBytes,
+        maxShortfallBytes: Int = LPRConstants.defaultMaxShortfallBytes,
+        shortfallIdleTimeout: TimeInterval = LPRConstants.defaultShortfallIdleTimeoutSeconds
     ) {
         self.printerName = printerName
         self.bindHost = bindHost
         self.port = port
         self.maxControlFileBytes = maxControlFileBytes
         self.maxDataFileBytes = maxDataFileBytes
+        self.maxShortfallBytes = max(0, maxShortfallBytes)
+        self.shortfallIdleTimeout = max(0, shortfallIdleTimeout)
     }
 }
 
@@ -312,14 +327,18 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
     private let channel: any Channel
     private var stateMachine: LPRSessionStateMachine
     private let peerAddress: String
+    private let shortfallIdleTimeoutNanoseconds: Int64
+    private var shortfallTimer: Scheduled<Void>?
 
     init(server: LPRServer, configuration: LPRServerConfiguration, channel: any Channel) {
         self.server = server
         self.channel = channel
         self.stateMachine = LPRSessionStateMachine(
             maxControlFileBytes: configuration.maxControlFileBytes,
-            maxDataFileBytes: configuration.maxDataFileBytes
+            maxDataFileBytes: configuration.maxDataFileBytes,
+            maxShortfallBytes: configuration.maxShortfallBytes
         )
+        self.shortfallIdleTimeoutNanoseconds = Int64((max(0, configuration.shortfallIdleTimeout) * 1_000_000_000.0).rounded())
         if let remote = channel.remoteAddress {
             self.peerAddress = remote.ipAddress ?? remote.description
         } else {
@@ -334,39 +353,77 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        cancelShortfallTimer()
         var buf = unwrapInboundIn(data)
         guard let bytes = buf.readBytes(length: buf.readableBytes), !bytes.isEmpty else { return }
         let actions = stateMachine.feed(Data(bytes))
-        execute(actions, context: context)
+        execute(actions)
+        armShortfallTimerIfNeeded()
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         // Remote write half-close (TCP FIN with `allowRemoteHalfClosure = true`):
-        // completes RFC 1179 §6.3 0-length streaming jobs while keeping the return path open for 0x00 ACK.
+        // completes RFC 1179 §6.3 0-length streaming jobs (and salvages fixed-length shortfalls)
+        // while keeping the return path open for 0x00 ACK.
         if let channelEvent = event as? ChannelEvent, case .inputClosed = channelEvent {
+            cancelShortfallTimer()
             let actions = stateMachine.finishEOF()
-            execute(actions, context: context)
+            execute(actions)
         } else {
             context.fireUserInboundEventTriggered(event)
         }
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        cancelShortfallTimer()
         // Ensure fixed-length or un-half-closed sessions still emit completed jobs on full disconnect.
         let actions = stateMachine.finishEOF()
-        execute(actions, context: context)
+        execute(actions)
         let ch = channel
         let srv = server
         Task { await srv.unregisterChannel(ch) }
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        cancelShortfallTimer()
         lprServerLogger.debug("LPR connection error from \(peerAddress): \(error)")
         context.close(promise: nil)
     }
 
+    /// Cancel any armed Classic Mac fixed-length shortfall idle timer.
+    private func cancelShortfallTimer() {
+        shortfallTimer?.cancel()
+        shortfallTimer = nil
+    }
+
+    /// Arm an EventLoop-confined idle timer when the state machine sees a Classic Mac fixed-length
+    /// shortfall ending with a candidate RFC 1179 §6.2/§6.3 `0x00` terminator.
+    ///
+    /// If the peer transmits more bytes before the deadline, ``channelRead(context:data:)`` cancels
+    /// the timer immediately. If the peer remains silent (blocked in `PCFSharedLib68K`
+    /// `send_LPRHandshake` `0x4afa` waiting for our `0x00` ACK), firing the timer commits the file
+    /// and sends `0x00` ACK so the client can proceed cleanly to send its control file and close.
+    private func armShortfallTimerIfNeeded() {
+        guard shortfallIdleTimeoutNanoseconds > 0,
+              !stateMachine.isClosed,
+              stateMachine.isAwaitingShortfallIdleConfirmation else {
+            return
+        }
+        let ch = channel
+        shortfallTimer = ch.eventLoop.scheduleTask(in: .nanoseconds(shortfallIdleTimeoutNanoseconds)) { [weak self] in
+            guard let self, ch.isActive else { return }
+            self.shortfallTimer = nil
+            let actions = self.stateMachine.finishShortfallOnIdle()
+            guard !actions.isEmpty else { return }
+            lprServerLogger.info(
+                "LPR Classic Mac fixed-length shortfall idle recovery triggered for \(self.peerAddress); sending 0x00 ACK"
+            )
+            self.execute(actions)
+        }
+    }
+
     /// Execute ordered ``LPRSessionAction`` outputs from the state machine onto the NIO channel.
-    private func execute(_ actions: [LPRSessionAction], context: ChannelHandlerContext) {
+    private func execute(_ actions: [LPRSessionAction]) {
         var deferCloseForAsyncReply = false
         var shouldClose = false
         var pendingWriteFuture: EventLoopFuture<Void>?
@@ -375,18 +432,18 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
             switch action {
             case .sendAck:
                 // RFC 1179 §5–§6: single 0x00 octet positive acknowledgment.
-                if context.channel.isActive {
-                    var buf = context.channel.allocator.buffer(capacity: 1)
+                if channel.isActive {
+                    var buf = channel.allocator.buffer(capacity: 1)
                     buf.writeInteger(LPRConstants.ackByte)
-                    pendingWriteFuture = context.writeAndFlush(NIOAny(buf))
+                    pendingWriteFuture = channel.writeAndFlush(buf)
                 }
 
             case .sendNak:
                 // RFC 1179 §5–§6: single non-zero (0x01) octet error acknowledgment.
-                if context.channel.isActive {
-                    var buf = context.channel.allocator.buffer(capacity: 1)
+                if channel.isActive {
+                    var buf = channel.allocator.buffer(capacity: 1)
                     buf.writeInteger(LPRConstants.nakByte)
-                    pendingWriteFuture = context.writeAndFlush(NIOAny(buf))
+                    pendingWriteFuture = channel.writeAndFlush(buf)
                 }
 
             case .sendQueueStatus(let queue, let long, _):
@@ -419,8 +476,8 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
         }
 
         // Wait for any final ACK/NAK write to flush to the kernel socket buffer before closing.
-        if shouldClose && !deferCloseForAsyncReply && context.channel.isActive {
-            let ch = context.channel
+        if shouldClose && !deferCloseForAsyncReply && channel.isActive {
+            let ch = channel
             if let writeFuture = pendingWriteFuture {
                 writeFuture.whenComplete { _ in
                     ch.close(promise: nil)

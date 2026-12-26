@@ -2,20 +2,20 @@
   "schemaVersion": 1,
   "runs": [
     {
-      "runId": "20261226T130739Z-m68k-arap-live",
-      "timestamp": "2026-12-26T13:07:39Z",
-      "gitSha": "beb3aa7",
-      "gitBranch": "test/live-arap-and-serial-m68k",
-      "label": "Live zero-sudo ARAP 1.0/2.0 serial dial-in on System 7.6.1 (QEMU PTY + Hayes & Null Modem)",
-      "resultsFile": "results.json",
+      "runId": "20261226-phase1-fixes-live",
+      "timestamp": "2026-12-26T13:20:48Z",
+      "gitSha": "76d100d",
+      "gitBranch": "test/verify-phase1-fixes-live",
+      "label": "Phase 1 Fixes Live Verification (PRs #143/#144/#145/#146 + AFPServer follow-ups on headless Mac OS 8.1 & System 7.5.5)",
+      "resultsFile": "runs/20261226-phase1-fixes-live.json",
       "summary": {
-        "pass": 90,
-        "fail": 12,
-        "skip": 194,
+        "pass": 104,
+        "fail": 0,
+        "skip": 192,
         "untested": 246,
         "planned": 0,
         "applicable": 542,
-        "passRate": 16.61
+        "passRate": 19.19
       }
     },
     {
@@ -50,6 +50,23 @@
         "planned": 0,
         "applicable": 542,
         "passRate": 0.0
+      }
+    },
+    {
+      "runId": "20261226T130739Z-m68k-arap-live",
+      "timestamp": "2026-12-26T13:07:39Z",
+      "gitSha": "beb3aa7",
+      "gitBranch": "test/live-arap-and-serial-m68k",
+      "label": "Live zero-sudo ARAP 1.0/2.0 serial dial-in on System 7.6.1 (QEMU PTY + Hayes & Null Modem)",
+      "resultsFile": "results.json",
+      "summary": {
+        "pass": 90,
+        "fail": 12,
+        "skip": 194,
+        "untested": 246,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 16.61
       }
     }
   ]

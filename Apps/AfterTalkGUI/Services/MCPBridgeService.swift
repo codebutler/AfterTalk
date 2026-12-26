@@ -19,6 +19,8 @@ import MCP
 import AfterTalkMCP
 import AFPProtocol
 import AppleTalkCore
+import AppleTalkRouter
+import RetroProxy
 import SwiftImGui
 
 private struct PersistedMCPPreferences: Codable {
@@ -465,6 +467,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
 
     private weak var appState: AppState?
     private let standalone: StandaloneMCPBackend
+    private let aliasLock = NSLock()
+    private var guiServiceAliases: [String: String] = [:]
 
     init(appState: AppState, configuration: MCPConfiguration) {
         self.appState = appState
@@ -472,6 +476,25 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         let bus = MCPEventBus()
         self.eventBus = bus
         self.standalone = StandaloneMCPBackend(configuration: configuration, eventBus: bus)
+    }
+
+    private func resolveGUIServiceID(_ serviceID: String) -> String? {
+        if serviceID.hasPrefix("gui:") { return serviceID }
+        return aliasLock.withLock { guiServiceAliases[serviceID] }
+    }
+
+    private func registerAlias(_ customID: String?, for canonicalGUIID: String) -> String {
+        guard let customID, !customID.isEmpty, customID != canonicalGUIID else {
+            return canonicalGUIID
+        }
+        aliasLock.withLock { guiServiceAliases[customID] = canonicalGUIID }
+        return customID
+    }
+
+    private func clearAliases(for canonicalGUIID: String) {
+        aliasLock.withLock {
+            guiServiceAliases = guiServiceAliases.filter { $0.value != canonicalGUIID }
+        }
     }
 
     func shutdown() async {
@@ -749,11 +772,33 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         try await standalone.sendPrintJob(printer: printer, localPath: localPath, textContent: textContent, postscriptContent: postscriptContent, printerType: printerType, transport: transport, zone: zone)
     }
 
-    // MARK: - Managed Services (Standalone + GUI Live Services)
+    // MARK: - Managed Services (GUI-Mirrored Live Controllers + Standalone Fallback)
+
+    private static func canonicalGUIServiceID(for kind: String) -> String? {
+        switch kind.lowercased() {
+        case "afp_server": return "gui:file_sharing"
+        case "print_server", "print", "lpr": return "gui:print_sharing"
+        case "router": return "gui:router"
+        case "macip": return "gui:macip"
+        case "time_server": return "gui:time_server"
+        case "netboot": return "gui:netboot"
+        case "retro_proxy": return "gui:retro_proxy"
+        case "arap": return "gui:arap"
+        case "packet_monitor": return "gui:packet_monitor"
+        default: return nil
+        }
+    }
+
+    private static func canonicalKind(for kind: String?) -> String? {
+        guard let k = kind?.lowercased(), !k.isEmpty else { return nil }
+        if k == "lpr" || k == "print" { return "print_server" }
+        return k
+    }
 
     func listServices(kind: String?) async -> Value {
-        let base = await standalone.listServices(kind: kind)
-        let guiServices = await MainActor.run { [weak appState] () -> [Value] in
+        let filterKind = Self.canonicalKind(for: kind)
+        let base = await standalone.listServices(kind: filterKind)
+        let guiServices = await MainActor.run { [weak appState] () -> [(id: String, kind: String, running: Bool)] in
             guard let appState else { return [] }
             let all: [(id: String, kind: String, running: Bool)] = [
                 ("gui:file_sharing", "afp_server", appState.fileSharingService.isRunning),
@@ -766,66 +811,606 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
                 ("gui:arap", "arap", appState.arapService.isRunning),
                 ("gui:packet_monitor", "packet_monitor", appState.packetMonitor.isCapturing),
             ]
-            return all.filter { kind == nil || kind!.isEmpty || $0.kind == kind!.lowercased() }.map { svc in
-                .object(["service_id": .string(svc.id), "kind": .string(svc.kind), "managed_by": .string("gui"), "is_running": .bool(svc.running)])
-            }
+            return all.filter { filterKind == nil || $0.kind == filterKind }
         }
+
+        let guiValues: [Value] = guiServices.map { svc in
+            .object([
+                "service_id": .string(svc.id),
+                "kind": .string(svc.kind),
+                "managed_by": .string("gui"),
+                "is_running": .bool(svc.running),
+                "snapshot_uri": .string("aftertalk://services/\(svc.id)/snapshot"),
+            ])
+        }
+
         guard case .object(var dict) = base else { return base }
-        dict["gui_services"] = .array(guiServices)
+        var combined = dict["services"]?.arrayValue ?? []
+        for svc in guiServices where svc.running {
+            combined.append(.object([
+                "service_id": .string(svc.id),
+                "kind": .string(svc.kind),
+                "managed_by": .string("gui"),
+                "state": .string("running"),
+                "snapshot_uri": .string("aftertalk://services/\(svc.id)/snapshot"),
+            ]))
+        }
+        dict["count"] = .int(combined.count)
+        dict["services"] = .array(combined)
+        dict["gui_services"] = .array(guiValues)
         return .object(dict)
     }
 
     func startService(kind: String, config: [String: Value]?, serviceID: String?) async throws -> Value {
-        try await standalone.startService(kind: kind, config: config, serviceID: serviceID)
+        let lowerKind = kind.lowercased()
+        guard let guiID = Self.canonicalGUIServiceID(for: lowerKind),
+              let appState else {
+            return try await standalone.startService(kind: kind, config: config, serviceID: serviceID)
+        }
+
+        let cfg = config ?? [:]
+        let hasConfig = !cfg.isEmpty
+
+        // Check if this GUI service is already running
+        let alreadyRunning = await MainActor.run { () -> Bool in
+            switch guiID {
+            case "gui:file_sharing": return appState.fileSharingService.isRunning
+            case "gui:print_sharing": return appState.printSharingService.isRunning
+            case "gui:router": return appState.routerService.isRunning
+            case "gui:macip": return appState.macIPGatewayService.isRunning
+            case "gui:time_server": return appState.timeServerService.isRunning
+            case "gui:netboot": return appState.netBootService.isRunning
+            case "gui:retro_proxy":
+                let wantTLS = cfg["enable_tls_bridge"]?.boolValue == true
+                return appState.retroProxyService.isHTTPRunning && (!wantTLS || appState.retroProxyService.isTLSRunning)
+            case "gui:arap": return appState.arapService.isRunning
+            case "gui:packet_monitor": return appState.packetMonitor.isCapturing
+            default: return false
+            }
+        }
+
+        if alreadyRunning {
+            if !hasConfig {
+                let effectiveID = registerAlias(serviceID, for: guiID)
+                return try await serviceStatus(serviceID: effectiveID)
+            }
+            // A GUI service is already active and caller provided custom config:
+            // fall back to standalone so we don't clobber an active user-started GUI service.
+            return try await standalone.startService(kind: kind, config: config, serviceID: serviceID)
+        }
+
+        // Configure and start the live AfterTalkGUI service controller so it mirrors
+        // directly into AfterTalkGUI's Platinum Monitor windows.
+        try await MainActor.run {
+            switch guiID {
+            case "gui:file_sharing":
+                let svc = appState.fileSharingService
+                var enableAT = true
+                var allowEphemeral = false
+                if hasConfig {
+                    if let name = cfg["server_name"]?.stringValue, !name.isEmpty {
+                        svc.serverName = name
+                    }
+                    if let volArray = cfg["volumes"]?.arrayValue, !volArray.isEmpty {
+                        var mapped: [SharedVolumeConfig] = []
+                        var anyReadOnly = false
+                        for v in volArray {
+                            guard let obj = v.objectValue,
+                                  let localPath = obj["local_path"]?.stringValue,
+                                  let volName = obj["name"]?.stringValue else {
+                                throw AfterTalkMCPError.invalidArgument("Each volume entry requires 'local_path' and 'name'.")
+                            }
+                            if obj["read_only"]?.boolValue == true { anyReadOnly = true }
+                            mapped.append(SharedVolumeConfig(
+                                name: volName,
+                                path: MCPPathNormalizer.expandLocalPath(localPath)
+                            ))
+                        }
+                        svc.volumes = mapped
+                        svc.selectedVolumeIndex = 0
+                        if cfg["read_only"] == nil {
+                            svc.readOnly = anyReadOnly
+                        }
+                    }
+                    enableAT = cfg["enable_appletalk"]?.boolValue ?? false
+                    svc.enableTCP = cfg["enable_tcp"]?.boolValue ?? true
+                    if let tcpPort = cfg["tcp_port"]?.intValue {
+                        svc.tcpPort = "\(tcpPort)"
+                        if tcpPort == 0 { allowEphemeral = true }
+                    }
+                    if let iface = cfg["interface"]?.stringValue, !iface.isEmpty {
+                        svc.selectedInterface = iface
+                    }
+                    if let allowGuest = cfg["allow_guest"]?.boolValue {
+                        svc.allowGuest = allowGuest
+                    }
+                    if let readOnly = cfg["read_only"]?.boolValue {
+                        svc.readOnly = readOnly
+                    }
+                    if let bonjour = cfg["enable_bonjour"]?.boolValue {
+                        svc.enableBonjour = bonjour
+                    }
+                    if let slp = cfg["enable_slp"]?.boolValue {
+                        svc.enableSLP = slp
+                    }
+                    if let authUser = cfg["auth_user"]?.stringValue {
+                        svc.authUsername = authUser.trimmingCharacters(in: .whitespacesAndNewlines)
+                    } else if cfg["allow_guest"]?.boolValue == true {
+                        svc.authUsername = ""
+                    }
+                    if let authPass = cfg["auth_pass"]?.stringValue {
+                        svc.authPassword = authPass
+                    } else if let envName = cfg["auth_pass_env"]?.stringValue {
+                        svc.authPassword = ProcessInfo.processInfo.environment[envName] ?? ""
+                    }
+                    svc.allowChangePassword = cfg["allow_change_password"]?.boolValue ?? false
+                }
+                let iface = svc.selectedInterface.isEmpty ? appState.selectedInterfaceName : svc.selectedInterface
+                svc.start(
+                    availableInterfaces: appState.availableInterfaces,
+                    useXPC: appState.shouldUseHelper(forInterface: iface),
+                    enableAppleTalk: enableAT,
+                    allowEphemeralPort: allowEphemeral
+                )
+
+            case "gui:retro_proxy":
+                let svc = appState.retroProxyService
+                var allowEphemeral = false
+                if hasConfig {
+                    if let host = cfg["bind_host"]?.stringValue, !host.isEmpty {
+                        svc.httpBindHost = host
+                    }
+                    if let port = cfg["http_port"]?.intValue {
+                        svc.httpPort = "\(port)"
+                        if port == 0 { allowEphemeral = true }
+                    }
+                    if let modeStr = cfg["mode"]?.stringValue,
+                       let mode = RetroTransformMode(rawValue: modeStr),
+                       let idx = RetroTransformMode.allCases.firstIndex(of: mode) {
+                        svc.transformModeIndex = Int32(idx)
+                    }
+                    if let upgrade = cfg["upgrade_http_to_https"]?.boolValue {
+                        svc.upgradeHTTPToHTTPS = upgrade
+                    }
+                    if let transcode = cfg["transcode_modern_images"]?.boolValue {
+                        svc.transcodeModernImages = transcode
+                    }
+                    if let wb = cfg["wayback_date"]?.stringValue {
+                        svc.waybackDate = wb
+                    }
+                }
+                if !svc.isHTTPRunning && !svc.isHTTPStarting {
+                    svc.startHTTPProxy(allowEphemeralPort: allowEphemeral)
+                }
+                if cfg["enable_tls_bridge"]?.boolValue == true && !svc.isTLSRunning && !svc.isTLSStarting {
+                    svc.startTLSBridge()
+                }
+
+            case "gui:print_sharing":
+                let svc = appState.printSharingService
+                var allowEphemeral = false
+                if hasConfig || lowerKind == "lpr" {
+                    if let name = cfg["printer_name"]?.stringValue, !name.isEmpty {
+                        svc.printerName = name
+                    }
+                    if let iface = cfg["interface"]?.stringValue, !iface.isEmpty {
+                        svc.selectedInterface = iface
+                    }
+                    if let outDir = cfg["output_dir"]?.stringValue, !outDir.isEmpty {
+                        svc.outputDirectory = MCPPathNormalizer.expandLocalPath(outDir)
+                    }
+                    if let mode = cfg["output_mode"]?.stringValue?.lowercased() {
+                        switch mode {
+                        case "pdf": svc.destinationKind = PrintDestinationKind.savePDF.rawValue
+                        case "png": svc.destinationKind = PrintDestinationKind.savePNG.rawValue
+                        case "postscript", "raw": svc.destinationKind = PrintDestinationKind.savePostScript.rawValue
+                        case "cups":
+                            svc.destinationKind = PrintDestinationKind.cupsPrinter.rawValue
+                            if let cups = cfg["cups_printer"]?.stringValue { svc.cupsPrinterName = cups }
+                        default: break
+                        }
+                    }
+                    let defaultEnablePAP = (lowerKind != "lpr")
+                    let enablePAP = cfg["enable_pap"]?.boolValue ?? defaultEnablePAP
+                    if !enablePAP {
+                        svc.enableLaserWriter = false
+                        svc.enableImageWriterII = false
+                        svc.enableImageWriterLQ = false
+                        svc.enableDeskWriter = false
+                        svc.enableStyleWriter = false
+                    } else if svc.enabledPrinterTypes.isEmpty {
+                        svc.enableLaserWriter = true
+                    }
+                    let lprObj = cfg["lpr"]?.objectValue
+                    if let enableLPR = lprObj?["enabled"]?.boolValue ?? cfg["enable_lpr"]?.boolValue {
+                        svc.enableLPR = enableLPR
+                    } else if lowerKind == "lpr" {
+                        svc.enableLPR = true
+                    }
+                    if let lprPort = lprObj?["port"]?.intValue ?? cfg["lpr_port"]?.intValue {
+                        svc.lprPort = "\(lprPort)"
+                        if lprPort == 0 { allowEphemeral = true }
+                    }
+                }
+                let iface = svc.selectedInterface.isEmpty ? appState.selectedInterfaceName : svc.selectedInterface
+                svc.start(
+                    availableInterfaces: appState.availableInterfaces,
+                    useXPC: appState.shouldUseHelper(forInterface: iface),
+                    allowEphemeralPort: allowEphemeral
+                )
+
+            case "gui:time_server":
+                let svc = appState.timeServerService
+                var allowEphemeral = false
+                if hasConfig {
+                    if let tl = cfg["enable_timelord"]?.boolValue { svc.enableTimeLord = tl }
+                    if let sntp = cfg["enable_sntp"]?.boolValue { svc.enableSNTP = sntp }
+                    if let port = cfg["sntp_port"]?.intValue {
+                        svc.sntpPortText = "\(port)"
+                        if port == 0 { allowEphemeral = true }
+                    }
+                    if let name = cfg["name"]?.stringValue, !name.isEmpty { svc.serverName = name }
+                    if let iface = cfg["interface"]?.stringValue, !iface.isEmpty { svc.selectedInterface = iface }
+                }
+                let iface = svc.selectedInterface.isEmpty ? appState.selectedInterfaceName : svc.selectedInterface
+                svc.start(
+                    availableInterfaces: appState.availableInterfaces,
+                    useXPC: appState.shouldUseHelper(forInterface: iface),
+                    allowEphemeralPort: allowEphemeral
+                )
+
+            case "gui:arap":
+                let svc = appState.arapService
+                if hasConfig {
+                    if let tcp = cfg["enable_tcp"]?.boolValue { svc.enableTCP = tcp }
+                    if let port = cfg["tcp_port"]?.intValue { svc.tcpPortText = "\(port)" }
+                    if let serial = cfg["serial_device"]?.stringValue, !serial.isEmpty {
+                        svc.enableSerial = true
+                        svc.serialDevicePath = serial
+                    }
+                    if let enableSerial = cfg["enable_serial"]?.boolValue { svc.enableSerial = enableSerial }
+                    if let zone = cfg["zone"]?.stringValue, !zone.isEmpty { svc.zoneName = zone }
+                    if let name = cfg["server_name"]?.stringValue, !name.isEmpty { svc.serverName = name }
+                    if let net = cfg["network"]?.intValue { svc.networkText = "\(net)" }
+                    if let guest = cfg["allow_guest"]?.boolValue { svc.allowGuest = guest }
+                    if let user = cfg["auth_user"]?.stringValue { svc.registeredUsername = user }
+                    if let pass = cfg["auth_pass"]?.stringValue { svc.registeredPassword = pass }
+                }
+                svc.start(attachedRouter: appState.routerService.activeRouter)
+
+            case "gui:netboot":
+                let svc = appState.netBootService
+                if hasConfig {
+                    if let dir = cfg["images_dir"]?.stringValue, !dir.isEmpty {
+                        svc.imagesDirectory = MCPPathNormalizer.expandLocalPath(dir)
+                    }
+                    if let ip = cfg["server_ip"]?.stringValue, !ip.isEmpty { svc.serverIPText = ip }
+                    if let name = cfg["server_name"]?.stringValue, !name.isEmpty { svc.serverName = name }
+                    if let p = cfg["tftp_port"]?.intValue { svc.tftpPortText = "\(p)" }
+                    if let p = cfg["bsdp_port"]?.intValue { svc.bsdpPortText = "\(p)" }
+                    if let p = cfg["afp_port"]?.intValue { svc.afpPortText = "\(p)" }
+                    if let startAFP = cfg["start_afp_server"]?.boolValue { svc.startAFPServer = startAFP }
+                }
+                svc.start()
+
+            case "gui:router":
+                let svc = appState.routerService
+                if let portSpecs = cfg["ports"]?.arrayValue, !portSpecs.isEmpty {
+                    var drafts: [RouterPortDraft] = []
+                    for p in portSpecs {
+                        let parsed: RouterPortConfig
+                        if let specStr = p.stringValue {
+                            parsed = try RouterPortConfig.parseCLISpec(specStr)
+                        } else if let obj = p.objectValue, let specStr = obj["spec"]?.stringValue {
+                            parsed = try RouterPortConfig.parseCLISpec(specStr)
+                        } else if let obj = p.objectValue, let peer = obj["aurp_peer"]?.stringValue {
+                            let lp = UInt16(obj["local_port"]?.intValue ?? Int(AURPConstants.defaultPort))
+                            parsed = try RouterPortConfig.parseAURPPeerSpec(peer, localPort: lp)
+                        } else {
+                            continue
+                        }
+                        drafts.append(RouterPortDraft(
+                            kind: parsed.kind,
+                            interface: parsed.interface,
+                            seedMode: parsed.seedMode,
+                            rangeStart: parsed.networkRange.map { "\($0.start)" } ?? "",
+                            rangeEnd: parsed.networkRange.map { "\($0.end)" } ?? "",
+                            zones: parsed.zones.joined(separator: ", ")
+                        ))
+                    }
+                    if !drafts.isEmpty {
+                        svc.ports = drafts
+                        svc.selectedPortIndex = 0
+                    }
+                } else {
+                    svc.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
+                }
+                svc.start()
+
+            case "gui:macip":
+                let svc = appState.macIPGatewayService
+                if hasConfig {
+                    if let name = cfg["gateway_name"]?.stringValue, !name.isEmpty { svc.gatewayName = name }
+                    if let sub = cfg["subnet"]?.stringValue, !sub.isEmpty { svc.subnetCIDR = sub }
+                    if let dns = cfg["dns_server"]?.stringValue, !dns.isEmpty { svc.dnsServer = dns }
+                    if let iface = cfg["interface"]?.stringValue, !iface.isEmpty { svc.selectedInterface = iface }
+                }
+                let iface = svc.selectedInterface.isEmpty ? appState.selectedInterfaceName : svc.selectedInterface
+                svc.start(
+                    availableInterfaces: appState.availableInterfaces,
+                    useXPC: appState.shouldUseHelper(forInterface: iface)
+                )
+
+            case "gui:packet_monitor":
+                let iface = cfg["interface"]?.stringValue
+                    ?? cfg["transport"]?.objectValue?["interface"]?.stringValue
+                    ?? (appState.selectedInterfaceName.isEmpty ? appState.availableInterfaces.first : appState.selectedInterfaceName)
+                    ?? NetworkInterfaces.defaultEthernetInterface()
+                let useXPC = appState.shouldUseHelper(forInterface: iface)
+                appState.packetMonitor.start(transport: .etherTalk(interface: iface, useXPC: useXPC))
+
+            default:
+                break
+            }
+        }
+
+        // Wait briefly for asynchronous service startup to complete or surface an error
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline {
+            let state = await MainActor.run { () -> (starting: Bool, running: Bool, error: String) in
+                switch guiID {
+                case "gui:file_sharing":
+                    let s = appState.fileSharingService
+                    return (s.isStarting, s.isRunning, s.errorMessage)
+                case "gui:retro_proxy":
+                    let s = appState.retroProxyService
+                    let err = !s.httpErrorMessage.isEmpty ? s.httpErrorMessage : s.tlsErrorMessage
+                    return (s.isHTTPStarting || s.isTLSStarting, s.isAnyRunning, err)
+                case "gui:print_sharing":
+                    let s = appState.printSharingService
+                    return (s.isStarting, s.isRunning, s.errorMessage)
+                case "gui:time_server":
+                    let s = appState.timeServerService
+                    return (s.isStarting, s.isRunning, s.errorMessage)
+                case "gui:arap":
+                    let s = appState.arapService
+                    return (s.isStarting, s.isRunning, s.errorMessage)
+                case "gui:netboot":
+                    let s = appState.netBootService
+                    return (s.isStarting, s.isRunning, s.errorMessage)
+                case "gui:router":
+                    let s = appState.routerService
+                    return (s.isStarting, s.isRunning, s.errorMessage)
+                case "gui:macip":
+                    let s = appState.macIPGatewayService
+                    return (s.isStarting, s.isRunning, s.errorMessage)
+                case "gui:packet_monitor":
+                    let s = appState.packetMonitor
+                    return (false, s.isCapturing, s.errorMessage)
+                default:
+                    return (false, false, "")
+                }
+            }
+            if !state.starting {
+                if !state.running && !state.error.isEmpty {
+                    throw AfterTalkMCPError.operationFailed(state.error)
+                }
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+
+        let effectiveID = registerAlias(serviceID, for: guiID)
+        await eventBus.notifyResourceUpdated(
+            "aftertalk://services",
+            "aftertalk://services/\(effectiveID)/snapshot",
+            "aftertalk://gui/state/services"
+        )
+        return try await serviceStatus(serviceID: effectiveID)
     }
 
     func stopService(serviceID: String, graceSeconds: Int?) async throws -> Value {
-        if serviceID.hasPrefix("gui:") {
-            let handled = await MainActor.run { [weak appState] () -> Bool in
-                guard let appState else { return false }
-                switch serviceID {
-                case "gui:file_sharing": appState.fileSharingService.stop(); return true
-                case "gui:print_sharing": appState.printSharingService.stop(); return true
-                case "gui:router": appState.routerService.stop(); return true
-                case "gui:macip": appState.macIPGatewayService.stop(); return true
-                case "gui:time_server": appState.timeServerService.stop(); return true
-                case "gui:netboot": appState.netBootService.stop(); return true
-                case "gui:retro_proxy": appState.retroProxyService.stopAll(); return true
-                case "gui:arap": appState.arapService.stop(); return true
-                case "gui:packet_monitor": appState.packetMonitor.stop(); return true
-                default: return false
+        if let guiID = resolveGUIServiceID(serviceID), let appState {
+            let handled: Bool
+            switch guiID {
+            case "gui:file_sharing":
+                await appState.fileSharingService.stopAndWait(graceSeconds: graceSeconds)
+                handled = true
+            case "gui:retro_proxy":
+                await appState.retroProxyService.stopAllAndWait()
+                handled = true
+            default:
+                handled = await MainActor.run { () -> Bool in
+                    switch guiID {
+                    case "gui:print_sharing": appState.printSharingService.stop(); return true
+                    case "gui:router": appState.routerService.stop(); return true
+                    case "gui:macip": appState.macIPGatewayService.stop(); return true
+                    case "gui:time_server": appState.timeServerService.stop(); return true
+                    case "gui:netboot": appState.netBootService.stop(); return true
+                    case "gui:arap": appState.arapService.stop(); return true
+                    case "gui:packet_monitor": appState.packetMonitor.stop(); return true
+                    default: return false
+                    }
                 }
             }
             if handled {
-                return .object(["service_id": .string(serviceID), "stopped": .bool(true)])
+                clearAliases(for: guiID)
+                await eventBus.notifyResourceUpdated("aftertalk://services", "aftertalk://gui/state/services")
+                return .object([
+                    "service_id": .string(serviceID),
+                    "gui_service_id": .string(guiID),
+                    "managed_by": .string("gui"),
+                    "stopped": .bool(true),
+                ])
             }
         }
         return try await standalone.stopService(serviceID: serviceID, graceSeconds: graceSeconds)
     }
 
     func serviceStatus(serviceID: String) async throws -> Value {
-        if serviceID.hasPrefix("gui:") {
+        if let guiID = resolveGUIServiceID(serviceID) {
             if let val = await MainActor.run(body: { [weak appState] () -> Value? in
                 guard let appState else { return nil }
-                switch serviceID {
+                switch guiID {
                 case "gui:file_sharing":
-                    return .object(["service_id": .string(serviceID), "kind": .string("afp_server"), "is_running": .bool(appState.fileSharingService.isRunning), "server_name": .string(appState.fileSharingService.serverName), "volumes": .int(appState.fileSharingService.volumes.count)])
+                    let s = appState.fileSharingService
+                    let sessions: [Value] = s.connectedSessions.map { sess in
+                        .object([
+                            "id": .int(Int(sess.id)),
+                            "client": .string(sess.clientDescription),
+                            "user": .string(sess.userName),
+                            "is_guest": .bool(sess.isGuest),
+                            "open_forks": .int(sess.openForks),
+                            "open_volumes": .array(sess.openVolumes.map { .string($0) }),
+                        ])
+                    }
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("afp_server"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "server_name": .string(s.serverName),
+                        "bound_address": .string(s.boundAddress),
+                        "bound_tcp_address": .string(s.boundTCPAddress),
+                        "tcp_port": .int(Int(s.boundTCPPort)),
+                        "allow_guest": .bool(s.allowGuest),
+                        "auth_user": s.authUsername.isEmpty ? .null : .string(s.authUsername),
+                        "allow_change_password": .bool(s.allowChangePassword && !s.authUsername.isEmpty),
+                        "volumes": .array(s.volumes.map { .string($0.name) }),
+                        "active_sessions": .array(sessions),
+                    ])
                 case "gui:print_sharing":
-                    return .object(["service_id": .string(serviceID), "kind": .string("print_server"), "is_running": .bool(appState.printSharingService.isRunning), "received_jobs": .int(appState.printSharingService.receivedJobs.count)])
+                    let s = appState.printSharingService
+                    let jobs: [Value] = s.receivedJobs.map { j in
+                        .object([
+                            "title": .string(j.title),
+                            "source": .string(j.fromAddress),
+                            "bytes": .int(j.byteCount),
+                            "transport": .string(j.transport.rawValue),
+                            "format": .string(j.format),
+                            "detail": .string(j.detail),
+                        ])
+                    }
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("print_server"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "printer_name": .string(s.printerName),
+                        "bound_address": .string(s.boundAddress),
+                        "bound_lpr_address": .string(s.boundLPRAddress),
+                        "lpr_port": s.boundLPRPort > 0 ? .int(Int(s.boundLPRPort)) : .null,
+                        "active_printers": .string(s.activePrinterSummary),
+                        "received_jobs": .int(s.receivedJobs.count),
+                        "recent_jobs": .array(jobs),
+                    ])
                 case "gui:router":
-                    return .object(["service_id": .string(serviceID), "kind": .string("router"), "is_running": .bool(appState.routerService.isRunning)])
+                    let snap = appState.routerService.snapshot
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("router"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(appState.routerService.isRunning),
+                        "ports_count": .int(snap.ports.count),
+                        "routes_count": .int(snap.routes.count),
+                        "zones": .array(snap.zones.map { .string($0.zoneName) }),
+                    ])
                 case "gui:macip":
-                    return .object(["service_id": .string(serviceID), "kind": .string("macip"), "is_running": .bool(appState.macIPGatewayService.isRunning)])
+                    let s = appState.macIPGatewayService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("macip"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "gateway_name": .string(s.gatewayName),
+                        "bound_address": .string(s.boundAddress),
+                        "subnet": .string(s.subnetCIDR),
+                        "leases_count": .int(s.leases.count),
+                    ])
                 case "gui:time_server":
-                    return .object(["service_id": .string(serviceID), "kind": .string("time_server"), "is_running": .bool(appState.timeServerService.isRunning)])
+                    let s = appState.timeServerService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("time_server"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "timelord": .object([
+                            "is_running": .bool(s.timeLordRunning),
+                            "address": .string(s.timeLordAddress),
+                            "requests_served": .int(Int(s.timeLordRequests)),
+                        ]),
+                        "sntp": .object([
+                            "is_running": .bool(s.sntpRunning),
+                            "port": .int(Int(s.sntpBoundPort ?? 0)),
+                            "requests_served": .int(Int(s.sntpRequests)),
+                        ]),
+                    ])
                 case "gui:netboot":
-                    return .object(["service_id": .string(serviceID), "kind": .string("netboot"), "is_running": .bool(appState.netBootService.isRunning)])
+                    let s = appState.netBootService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("netboot"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "images_count": .int(s.discoveredImages.count),
+                        "tftp_port": s.boundTFTPPort.map { .int(Int($0)) } ?? .null,
+                        "bsdp_port": s.boundBSDPPort.map { .int(Int($0)) } ?? .null,
+                        "afp_port": s.boundAFPPort.map { .int(Int($0)) } ?? .null,
+                        "tftp_transfers": .int(Int(s.tftpTransfersCompleted)),
+                        "bsdp_list_count": .int(Int(s.bsdpListCount)),
+                        "bsdp_select_count": .int(Int(s.bsdpSelectCount)),
+                    ])
                 case "gui:retro_proxy":
-                    return .object(["service_id": .string(serviceID), "kind": .string("retro_proxy"), "is_running": .bool(appState.retroProxyService.isAnyRunning)])
+                    let s = appState.retroProxyService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("retro_proxy"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isAnyRunning),
+                        "http_running": .bool(s.isHTTPRunning),
+                        "http_port": .int(Int(s.httpBoundPort)),
+                        "bind_host": .string(s.httpBindHost),
+                        "mode": .string(s.currentTransformMode.rawValue),
+                        "total_requests": .int(Int(s.httpTotalRequests)),
+                        "active_connections": .int(s.httpActiveConnections),
+                        "tls_running": .bool(s.isTLSRunning),
+                        "tls_active_listeners": .int(s.tlsActiveListeners),
+                        "log_count": .int(s.logEntries.count),
+                    ])
                 case "gui:arap":
-                    return .object(["service_id": .string(serviceID), "kind": .string("arap"), "is_running": .bool(appState.arapService.isRunning), "active_clients": .int(appState.arapService.snapshot.clients.count)])
+                    let s = appState.arapService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("arap"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "zone": .string(s.snapshot.zone),
+                        "network": .int(Int(s.snapshot.network)),
+                        "tcp_port": s.snapshot.tcpBoundPort.map { .int(Int($0)) } ?? .null,
+                        "serial_active": .bool(s.snapshot.serialActive),
+                        "active_clients": .int(s.snapshot.clients.count),
+                        "total_sessions_served": .int(Int(s.snapshot.totalSessionsServed)),
+                    ])
                 case "gui:packet_monitor":
-                    return .object(["service_id": .string(serviceID), "kind": .string("packet_monitor"), "is_running": .bool(appState.packetMonitor.isCapturing), "buffered_count": .int(appState.packetMonitor.packets.count)])
+                    let pm = appState.packetMonitor
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("packet_monitor"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(pm.isCapturing),
+                        "interface": .string(pm.activeInterface),
+                        "buffered_count": .int(pm.packets.count),
+                        "total_captured": .int(Int(pm.totalCapturedCount)),
+                    ])
                 default: return nil
                 }
             }) {
@@ -836,14 +1421,49 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
     }
 
     func serviceAction(serviceID: String, action: String, params: [String: Value]?) async throws -> Value {
-        if serviceID == "gui:packet_monitor" {
-            if action.lowercased() == "clear" {
-                await MainActor.run { [weak appState] in appState?.packetMonitor.clear() }
+        if let guiID = resolveGUIServiceID(serviceID), let appState {
+            let lowerAction = action.lowercased()
+            switch (guiID, lowerAction) {
+            case ("gui:packet_monitor", "clear"):
+                await MainActor.run { appState.packetMonitor.clear() }
                 return .object(["service_id": .string(serviceID), "action": .string("clear"), "ok": .bool(true)])
-            }
-            if action.lowercased() == "select_packet", let pid = params?["packet_id"]?.intValue {
-                await MainActor.run { [weak appState] in appState?.packetMonitor.selectedPacketID = UInt64(max(0, pid)) }
+            case ("gui:packet_monitor", "select_packet"):
+                guard let pid = params?["packet_id"]?.intValue else {
+                    throw AfterTalkMCPError.invalidArgument("'packet_id' is required.")
+                }
+                await MainActor.run { appState.packetMonitor.selectedPacketID = UInt64(max(0, pid)) }
                 return .object(["service_id": .string(serviceID), "selected_packet_id": .int(pid)])
+            case ("gui:file_sharing", "broadcast_message"):
+                guard let msg = params?["message"]?.stringValue, !msg.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'message' is required.")
+                }
+                let delivered = await appState.fileSharingService.broadcastMessage(msg)
+                return .object(["service_id": .string(serviceID), "broadcast": .string(msg), "delivered": .int(delivered), "ok": .bool(true)])
+            case ("gui:file_sharing", "disconnect_peer"):
+                guard let pid = params?["peer_id"]?.stringValue, !pid.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'peer_id' is required.")
+                }
+                await appState.fileSharingService.disconnectPeer(peerID: pid)
+                return .object(["service_id": .string(serviceID), "disconnected_peer": .string(pid), "ok": .bool(true)])
+            case ("gui:print_sharing", "list_jobs"):
+                let jobs = await MainActor.run {
+                    appState.printSharingService.receivedJobs.map { j in
+                        Value.object([
+                            "title": .string(j.title),
+                            "source": .string(j.fromAddress),
+                            "bytes": .int(j.byteCount),
+                            "transport": .string(j.transport.rawValue),
+                            "format": .string(j.format),
+                            "detail": .string(j.detail),
+                        ])
+                    }
+                }
+                return .object(["service_id": .string(serviceID), "jobs": .array(jobs)])
+            case ("gui:retro_proxy", "clear_log"):
+                await MainActor.run { appState.retroProxyService.clearLog() }
+                return .object(["service_id": .string(serviceID), "action": .string("clear_log"), "ok": .bool(true)])
+            default:
+                throw AfterTalkMCPError.invalidArgument("Unsupported action '\(action)' for GUI service '\(guiID)'.")
             }
         }
         return try await standalone.serviceAction(serviceID: serviceID, action: action, params: params)

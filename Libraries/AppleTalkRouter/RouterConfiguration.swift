@@ -263,6 +263,9 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     /// - `vmenet0:100-105:Engineering,QA` (EtherTalk seed, multiple zones; first is default)
     /// - `en0:nonseed` (EtherTalk non-seed)
     /// - `en0:softseed:100-105:Engineering` (EtherTalk soft-seed)
+    /// - `udp://127.0.0.1:15000:100-105:ZoneA` (Rootless UDP raw-Ethernet L2 seed)
+    /// - `udp://127.0.0.1:15000:nonseed` (Rootless UDP raw-Ethernet L2 non-seed)
+    /// - `udp://127.0.0.1:15001@127.0.0.1:15000:100-105:ZoneA` (Explicit local@remote UDP L2)
     /// - `ltoudp:200-200:LocalTalk` or `ltoudp:200:LocalTalk` (LToUDP default multicast group)
     /// - `ltoudp@239.192.76.84:1954:200:LocalTalk` (LToUDP custom multicast group/port)
     /// - `tashtalk@/dev/cu.usbserial-FT1234:300:LocalTalk` (TashTalk USB LocalTalk seed)
@@ -274,10 +277,46 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
             throw RouterConfigError.invalidPortSpec(spec)
         }
 
-        // Handle optional `ltoudp@group:port:...` and `tashtalk@/dev/...:...` prefixes cleanly
+        // Handle optional `udp://...`, `udp-eth://...`, `ltoudp@group:port:...`, and
+        // `tashtalk@/dev/...:...` prefixes cleanly without splitting URI colons.
         var head: String
         var tailParts: [String]
-        if trimmed.lowercased().hasPrefix("ltoudp@") {
+        let lowerTrimmed = trimmed.lowercased()
+        if lowerTrimmed.hasPrefix(UDPEthernetSpec.interfacePrefix)
+            || lowerTrimmed.hasPrefix(UDPEthernetSpec.aliasPrefix) {
+            let prefixLen = lowerTrimmed.hasPrefix(UDPEthernetSpec.interfacePrefix)
+                ? UDPEthernetSpec.interfacePrefix.count
+                : UDPEthernetSpec.aliasPrefix.count
+            let scheme = String(trimmed.prefix(prefixLen))
+            let rest = String(trimmed.dropFirst(prefixLen))
+            if let atIdx = rest.firstIndex(of: "@") {
+                let localSegment = String(rest[..<atIdx])
+                let afterAt = String(rest[rest.index(after: atIdx)...])
+                let afterParts = afterAt.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+                if afterParts.count >= 2, UInt16(afterParts[0]) != nil {
+                    // Shorthand `udp://<localHost>:<localPort>@<remotePort>:<tail...>`
+                    head = "\(scheme)\(localSegment)@\(afterParts[0])"
+                    tailParts = Array(afterParts.dropFirst(1))
+                } else if afterParts.count >= 3 {
+                    // Full `udp://<localHost>:<localPort>@<remoteHost>:<remotePort>:<tail...>`
+                    head = "\(scheme)\(localSegment)@\(afterParts[0]):\(afterParts[1])"
+                    tailParts = Array(afterParts.dropFirst(2))
+                } else {
+                    throw RouterConfigError.invalidPortSpec(spec)
+                }
+            } else {
+                let parts = rest.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+                // Expect `<host>`, `<port>`, `<mode-or-range>`, [<zones...>]
+                guard parts.count >= 3 else {
+                    throw RouterConfigError.invalidPortSpec(spec)
+                }
+                head = "\(scheme)\(parts[0]):\(parts[1])"
+                tailParts = Array(parts.dropFirst(2))
+            }
+            guard UDPEthernetSpec.parse(head) != nil else {
+                throw RouterConfigError.invalidPortSpec(spec)
+            }
+        } else if lowerTrimmed.hasPrefix("ltoudp@") {
             let afterAt = String(trimmed.dropFirst("ltoudp@".count))
             let parts = afterAt.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
             // Expect group, port, range/mode, [zone...]

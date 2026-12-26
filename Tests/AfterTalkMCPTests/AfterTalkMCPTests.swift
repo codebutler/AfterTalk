@@ -14,6 +14,11 @@
 // - Shared library helpers (NBPNameParser, MCPPathNormalizer, LocalMCPHTTPServer guards)
 
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Testing
 import MCP
 import AfterTalkMCP
@@ -625,6 +630,140 @@ struct AfterTalkMCPTests {
         await backend.shutdown()
     }
 
+    // MARK: - 9. Regression Tests (PR #142 Live Bugs)
+
+    @Test("ARC-007: mac_get_icon succeeds on Classic Mac APPL with BNDL/FREF and ics#/ics4/ics8 only (no -16455 or ICN#)")
+    func testMacGetIconApplicationSmallIconsFallback() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-icon-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let rsrcFork = Self.makeSmallOnlyAppResourceFork()
+        let macFile = ClassicMacFile(
+            filename: "SimpleText",
+            fileType: Utilities.FourCharCode("APPL"),
+            creator: Utilities.FourCharCode("ttxt"),
+            dataFork: Data(),
+            resourceFork: rsrcFork
+        )
+        let binPath = tempDir.appendingPathComponent("SimpleText.bin").path
+        try MacBinary.encode(macFile, version: .v3).write(to: URL(fileURLWithPath: binPath))
+
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        let target: FileTarget = .archive(source: .local(path: binPath), path: nil)
+
+        // Even when caller requests size 32, falls back cleanly to 16x16 ics8 at BNDL ID 128
+        let (payload32, png32) = try await backend.getIcon(target: target, sessionID: nil, creator: nil, fileType: nil, size: 32)
+        #expect(payload32.objectValue?["width"]?.intValue == 16)
+        #expect(payload32.objectValue?["height"]?.intValue == 16)
+        #expect(payload32.objectValue?["resource_type"]?.stringValue == "ics8")
+        #expect(payload32.objectValue?["resource_id"]?.intValue == 128)
+        #expect(png32.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+
+        // If local ~/macemu/macos755/MacOS7.5.5.img is available (read-only), verify real System 7.5.5 SimpleText!
+        let realImg = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("macemu/macos755/MacOS7.5.5.img").path
+        if FileManager.default.fileExists(atPath: realImg) {
+            let realTarget: FileTarget = .diskImage(source: .local(path: realImg), path: "/SimpleText")
+            let (realPayload, realPNG) = try await backend.getIcon(target: realTarget, sessionID: nil, creator: nil, fileType: nil, size: 32)
+            #expect((realPayload.objectValue?["width"]?.intValue ?? 0) > 0)
+            #expect(realPNG.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+        }
+
+        await backend.shutdown()
+    }
+
+    @Test("MCP Activity records approved client's actual displayName instead of generic 'MCP Client'")
+    func testMCPActivityUsesApprovedClientDisplayName() async throws {
+        let store = MCPApprovalStore(storageURL: nil, autoApproveAll: false)
+        await store.preApprove(name: "Claude Code", version: "1.0.24")
+
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        let (server, eventTask) = await MCPServerFactory.makeServer(
+            backend: backend,
+            approvalStore: store,
+            transportDescription: "Unix socket (mcp.sock)"
+        )
+        let (cTx, sTx) = InMemoryTransport.makePair()
+        try await server.start(transport: sTx)
+
+        let client = Client(name: "Claude Code", version: "1.0.24")
+        _ = try await client.connect(transport: cTx)
+
+        let res = try await client.callTool(name: "talk_list_interfaces", arguments: [:])
+        #expect(res.isError != true)
+
+        let snap = await store.snapshot()
+        let entry = try #require(snap.recentActivity.first)
+        #expect(entry.operation == "talk_list_interfaces")
+        #expect(entry.clientName == "Claude Code")
+        #expect(entry.clientName != "MCP Client")
+
+        eventTask.cancel()
+        await client.disconnect()
+        await server.stop()
+        await backend.shutdown()
+    }
+
+    @Test("service_start(afp_server) supports auth_user, auth_pass, and allow_change_password")
+    func testAFPServerServiceStartWithAuthAndChangePassword() async throws {
+        let volDir = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-afp-auth-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: volDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: volDir) }
+
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        let startRes = try await backend.startService(
+            kind: "afp_server",
+            config: [
+                "server_name": .string("AuthTestMac"),
+                "volumes": .array([
+                    .object([
+                        "local_path": .string(volDir.path),
+                        "name": .string("AuthVol"),
+                    ]),
+                ]),
+                "enable_appletalk": .bool(false),
+                "enable_tcp": .bool(true),
+                "tcp_port": .int(0),
+                "enable_bonjour": .bool(false),
+                "enable_slp": .bool(false),
+                "allow_guest": .bool(false),
+                "auth_user": .string("testuser"),
+                "auth_pass": .string("afttest1"),
+                "allow_change_password": .bool(true),
+            ],
+            serviceID: "afp_auth_test"
+        )
+
+        let cfgObj = try #require(startRes.objectValue?["config"]?.objectValue)
+        let boundPort = try #require(cfgObj["tcp_port"]?.intValue)
+        #expect(boundPort > 0)
+        #expect(cfgObj["allow_guest"]?.boolValue == false)
+        #expect(cfgObj["auth_user"]?.stringValue == "testuser")
+        #expect(cfgObj["allow_change_password"]?.boolValue == true)
+
+        // Verify live AFP authentication succeeds with testuser / afttest1 via env credential ref
+        let envKey = "AFTERTALK_TEST_MCP_AFP_PASS_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        setenv(envKey, "afttest1", 1)
+        defer { unsetenv(envKey) }
+
+        let connVal = try await backend.connectAFP(
+            savedServer: nil,
+            transport: TransportSpec(type: "tcp", host: "127.0.0.1", port: UInt16(boundPort)),
+            credentials: CredentialRef(mode: "env", username: "testuser", passwordEnv: envKey),
+            volume: "AuthVol",
+            readOnly: false,
+            openInGUI: false
+        )
+        let sid = try #require(connVal.objectValue?["session_id"]?.stringValue)
+        #expect(connVal.objectValue?["server_name"]?.stringValue == "AuthTestMac")
+        #expect(connVal.objectValue?["opened_volume"]?.stringValue == "AuthVol")
+
+        _ = try await backend.disconnectAFP(sessionID: sid)
+        _ = try await backend.stopService(serviceID: "afp_auth_test", graceSeconds: nil)
+        await backend.shutdown()
+    }
+
     // MARK: - Test Helpers
 
     private static func resourceText(_ contents: [Resource.Content]) -> String {
@@ -748,6 +887,123 @@ struct AfterTalkMCPTests {
         fork.append(resData)
         fork.append(map)
         return fork
+    }
+    /// Builds a valid Classic Mac Resource Fork mimicking System 7.5.5 `SimpleText`:
+    /// `BNDL` + `FREF('APPL')` + `ics#`/`ics4`/`ics8` at ID 128 (no `-16455` and no 32×32 `ICN#`).
+    private static func makeSmallOnlyAppResourceFork() -> Data {
+        func be16(_ d: inout Data, _ v: UInt16) {
+            d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF))
+        }
+        func be32(_ d: inout Data, _ v: UInt32) {
+            d.append(UInt8((v >> 24) & 0xFF)); d.append(UInt8((v >> 16) & 0xFF))
+            d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF))
+        }
+
+        var bndl = Data("ttxt".utf8)
+        be16(&bndl, 0)
+        be16(&bndl, 1) // 2 types - 1
+        bndl.append(contentsOf: "ICN#".utf8)
+        be16(&bndl, 0) // 1 mapping - 1
+        be16(&bndl, 0); be16(&bndl, 128)
+        bndl.append(contentsOf: "FREF".utf8)
+        be16(&bndl, 0) // 1 mapping - 1
+        be16(&bndl, 0); be16(&bndl, 128)
+
+        var fref = Data("APPL".utf8)
+        be16(&fref, 0)
+        fref.append(0)
+
+        let items: [(type: String, id: Int16, data: Data)] = [
+            ("BNDL", 128, bndl),
+            ("FREF", 128, fref),
+            ("ics#", 128, Data(repeating: 0xFF, count: 64)),
+            ("ics4", 128, Data(repeating: 0x00, count: 128)),
+            ("ics8", 128, Data(repeating: 0x00, count: 256)),
+        ]
+
+        var resData = Data()
+        var offsets: [Int] = []
+        for item in items {
+            offsets.append(resData.count)
+            be32(&resData, UInt32(item.data.count))
+            resData.append(item.data)
+        }
+
+        let typeListOffset: UInt16 = 28
+        var typeList = Data()
+        be16(&typeList, UInt16(items.count - 1))
+        let refListBase = 2 + items.count * 8
+        var refList = Data()
+        for (i, item) in items.enumerated() {
+            typeList.append(contentsOf: item.type.utf8.prefix(4))
+            be16(&typeList, 0)
+            be16(&typeList, UInt16(refListBase + i * 12))
+
+            be16(&refList, UInt16(bitPattern: item.id))
+            be16(&refList, 0xFFFF)
+            let off24 = UInt32(offsets[i]) & 0x00FF_FFFF
+            refList.append(0)
+            refList.append(UInt8((off24 >> 16) & 0xFF))
+            refList.append(UInt8((off24 >> 8) & 0xFF))
+            refList.append(UInt8(off24 & 0xFF))
+            be32(&refList, 0)
+        }
+
+        let nameListOffset = typeListOffset + UInt16(typeList.count + refList.count)
+        var map = Data(count: 24)
+        be16(&map, typeListOffset)
+        be16(&map, nameListOffset)
+        map.append(typeList)
+        map.append(refList)
+
+        let dataOffset: UInt32 = 256
+        let mapOffset: UInt32 = dataOffset + UInt32(resData.count)
+        var fork = Data()
+        be32(&fork, dataOffset)
+        be32(&fork, mapOffset)
+        be32(&fork, UInt32(resData.count))
+        be32(&fork, UInt32(map.count))
+        fork.append(Data(count: Int(dataOffset) - fork.count))
+        fork.append(resData)
+        fork.append(map)
+        return fork
+    }
+
+    @Test("MCP service_start(afp_server) with auth_user enables supports_change_password")
+    func mcpAFPServerWithAuthUserEnablesChangePassword() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-mcp-afps-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let backend = StandaloneMCPBackend(
+            configuration: MCPConfiguration(mode: .standalone, enabledProfiles: MCPProfile.defaultStandalone),
+            eventBus: MCPEventBus()
+        )
+        defer { Task { await backend.shutdown() } }
+
+        let started = try await backend.startService(
+            kind: "afp_server",
+            config: [
+                "server_name": .string("MCP AFP"),
+                "enable_appletalk": .bool(false),
+                "enable_tcp": .bool(true),
+                "tcp_port": .int(0),
+                "allow_guest": .bool(true),
+                "auth_user": .string("testuser"),
+                "auth_pass": .string("aft12345"),
+                "volumes": .array([
+                    .object([
+                        "local_path": .string(dir.path),
+                        "name": .string("Share"),
+                    ])
+                ]),
+            ],
+            serviceID: nil
+        )
+        let serviceID = try #require(started.objectValue?["service_id"]?.stringValue)
+        #expect(started.objectValue?["config"]?.objectValue?["supports_change_password"]?.boolValue == true)
+        _ = try await backend.stopService(serviceID: serviceID, graceSeconds: nil)
     }
 }
 
