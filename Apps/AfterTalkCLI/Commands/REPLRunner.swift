@@ -296,8 +296,13 @@ enum ErrorHelpers {
                     AFPResultCode.denyConflict.rawValue,        // -5006: Sharing violation
                     AFPResultCode.badUAM.rawValue,              // -5002: Auth method error
                     AFPResultCode.userNotAuth.rawValue,         // -5023: Not authenticated
+                    AFPResultCode.callNotSupported.rawValue,    // -5024: Call not supported (e.g. read-only user store)
                     AFPResultCode.cantMove.rawValue,            // -5005: Can't move
                     AFPResultCode.cantRename.rawValue,          // -5028: Can't rename
+                    AFPResultCode.pwdSameErr.rawValue,          // -5040: New password same as old
+                    AFPResultCode.pwdTooShortErr.rawValue,      // -5041: New password too short
+                    AFPResultCode.pwdExpiredErr.rawValue,       // -5042: Password expired
+                    AFPResultCode.pwdNeedsChangeErr.rawValue,   // -5045: Password needs change
                 ]
                 return recoverableCodes.contains(code)
 

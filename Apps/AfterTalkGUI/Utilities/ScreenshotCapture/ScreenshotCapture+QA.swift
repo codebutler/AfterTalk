@@ -298,15 +298,29 @@ extension ScreenshotCapture {
         if ProcessInfo.processInfo.environment["AFTERTALK_AUDIT_ALL"] == "1" {
             appState.selectScheme(10) // Lavender
 
-            // 7. Login dialog
+            // 7. Login dialog (with Change Password... button enabled when server advertises SupportsChgPwd)
             appState.loginMode = 1
             appState.username = "eric"
             appState.password = "secret123"
             appState.savePassword = true
+            appState.loginServerSupportsChangePassword = true
             appState.loginServer = ServerSelection(name: "PowerMac G4", transport: .tcp(host: "192.168.1.42", port: 548))
             SetWindowFocus.now("###login_dialog")
             await waitFrames(300)
             await snap("07-login.png", in: outputDir, focusedOnly: true)
+
+            // 7b. Classic Mac OS 9 Change Password modal (FPChangePassword 0x24)
+            appState.changePasswordOld = "secret123"
+            appState.changePasswordNew = "NewMacOS9Pass!"
+            appState.changePasswordVerify = "NewMacOS9Pass!"
+            appState.changePasswordError = ""
+            appState.changePasswordPromptNote = ""
+            appState.showChangePasswordModal = true
+            SetWindowFocus.now(AfterTalkWindowID.changePassword)
+            await waitFrames(300)
+            await snap("07b-change-password.png", in: outputDir, focusedOnly: true)
+            appState.showChangePasswordModal = false
+            appState.loginServerSupportsChangePassword = false
             appState.loginServer = nil
 
             // 8. Volume Select dialog
@@ -716,6 +730,50 @@ extension ScreenshotCapture {
 
         // Restore Lavender scheme before exiting
         appState.selectScheme(10)
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    /// Focused capture sequence for the Classic Mac OS 9 AppleShare "Change Password..."
+    /// flow in `LoginScreen` and `ChangePasswordDialog` (`FPChangePassword`, `0x24`, #91).
+    static func runChangePasswordCaptureSequence(appState: AppState, outputDir: URL) async {
+        await waitFrames(400)
+        appState.selectScheme(10) // Lavender Platinum
+        appState.showToolbar = false
+        appState.showChooser = false
+
+        let demoServer = ServerSelection(
+            name: "PowerMac G4",
+            transport: .tcp(host: "192.168.1.42", port: 548)
+        )
+
+        // 1. LoginScreen with "Change Password..." enabled on the left of the button bar
+        appState.loginMode = 1
+        appState.username = "eric"
+        appState.password = "secret123"
+        appState.savePassword = true
+        appState.loginServerSupportsChangePassword = true
+        appState.loginStatusNote = ""
+        appState.loginServer = demoServer
+        appState.showChangePasswordModal = false
+        SetWindowFocus.now(AfterTalkWindowID.login)
+        await waitFrames(350)
+        await snap("01-login-change-password-button.png", in: outputDir, focusedOnly: true)
+
+        // 2. Period-authentic Mac OS 9 Platinum "Change Password" modal dialog
+        appState.changePasswordOld = "secret123"
+        appState.changePasswordNew = "NewMacOS9Pass!"
+        appState.changePasswordVerify = "NewMacOS9Pass!"
+        appState.changePasswordError = ""
+        appState.changePasswordPromptNote = ""
+        appState.showChangePasswordModal = true
+        SetWindowFocus.now(AfterTalkWindowID.changePassword)
+        await waitFrames(350)
+        await snap("02-change-password-modal.png", in: outputDir, focusedOnly: true)
+
+        appState.showChangePasswordModal = false
+        appState.loginServerSupportsChangePassword = false
+        appState.loginServer = nil
         await waitFrames(150)
         Application.quit()
     }

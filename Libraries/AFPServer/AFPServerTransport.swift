@@ -104,6 +104,12 @@ public protocol AFPServerSession: Sendable {
     /// The workstation's session socket, when the transport has one.
     var workstationAddress: AppleTalkAddress? { get }
 
+    /// Stable per-client endpoint key used for server-wide login throttling (`AFPLoginThrottle`).
+    /// For AppleTalk/ASP sessions this identifies `(network, node)`; for TCP/DSI sessions this
+    /// identifies the client's IP address (without ephemeral source port) so distinct TCP clients
+    /// never collide in a shared bucket.
+    var clientThrottleKey: String { get }
+
     /// Why the session ended (meaningful once `receiveCommand` has thrown).
     func closeReason() async -> AFPServerSessionEndReason
 }
@@ -111,6 +117,12 @@ public protocol AFPServerSession: Sendable {
 extension AFPServerSession {
     public func beginDrain(reply: Int32) async {}
     public var workstationAddress: AppleTalkAddress? { nil }
+    public var clientThrottleKey: String {
+        if let address = workstationAddress {
+            return "at:\(address.network).\(address.node)"
+        }
+        return "client:\(clientDescription)"
+    }
     public var sessionOrigin: AFPSessionOrigin { .localLAN }
     public func closeReason() async -> AFPServerSessionEndReason { .clientClosed }
 }

@@ -135,6 +135,38 @@ public enum DSIPacketBuilder {
         )
     }
 
+    /// Build a 16-byte `DSIAttention` reply packet (`flags=0x01, cmd=0x08, reqID=serverReqID,
+    /// err=0, len=0, reserved=0`).
+    ///
+    /// Verified from AppleShare Client 3.8.8 (`AppleShare` `mDog 128` `AppleShareCFM`,
+    /// `TSession::DoSendAttnReply @ 10003724` & `TSession::DoReadPacket @ 10000c10`):
+    /// authentic Classic Mac OS clients immediately send this 16-byte DSI Reply upon receiving
+    /// a server-initiated `DSIAttention` request (`flags=0x00, cmd=0x08`).
+    public static func attentionReplyPacket(requestID: UInt16) -> Data {
+        return replyHeader(
+            command: .attention,
+            requestID: requestID,
+            errorCode: 0,
+            payloadLength: 0
+        )
+    }
+
+    /// Build a 16-byte `DSICloseSession` reply packet (`flags=0x01, cmd=0x01, reqID=serverReqID,
+    /// err=0, len=0, reserved=0`).
+    ///
+    /// Verified from AppleShare Client 3.8.8 (`AppleShare` `mDog 128` `AppleShareCFM`,
+    /// `TSession::DoReadPacket @ 10000c10` → `DoSendCloseReply`): authentic Classic Mac OS
+    /// clients immediately send this 16-byte DSI Reply upon receiving a server-initiated
+    /// `DSICloseSession` request (`flags=0x00, cmd=0x01`).
+    public static func closeSessionReplyPacket(requestID: UInt16) -> Data {
+        return replyHeader(
+            command: .closeSession,
+            requestID: requestID,
+            errorCode: 0,
+            payloadLength: 0
+        )
+    }
+
     /// Build a GetStatus packet (no payload)
     public static func getStatusPacket(requestID: UInt16) -> Data {
         return requestHeader(

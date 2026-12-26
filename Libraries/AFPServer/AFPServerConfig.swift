@@ -64,9 +64,31 @@ public struct AFPServerConfig: Sendable {
     /// Whether to allow guest access
     public var allowGuest: Bool
 
-    /// Registered users ("Cleartxt Passwrd", "Randnum Exchange" and
-    /// "2-Way Randnum exchange" are offered when there are any).
+    /// Registered users (`"DHCAST128"`, `"2-Way Randnum exchange"`, `"Randnum Exchange"`,
+    /// and `"Cleartxt Passwrd"` are offered when users or a `userStore` are present).
     public var users: [AFPServerUser]
+
+    /// Optional mutable user/password store enabling `FPChangePassword` (`0x24`) and
+    /// `AFPServerFlags.supportsChangePassword` (`0x0002`) in `FPGetSrvrInfo`.
+    /// When `nil`, `users` is used directly (read-only unless `passwordChangeHandler` is set).
+    public var userStore: (any AFPServerUserStore)?
+
+    /// Optional callback invoked when a client changes their password via `FPChangePassword` (`0x24`).
+    /// Providing either `passwordChangeHandler` or `userStore` enables `FPChangePassword` and
+    /// advertises `AFPServerFlags.supportsChangePassword` (`0x0002`) in `FPGetSrvrInfo`.
+    /// When `passwordChangeHandler` succeeds, the server also updates its live in-memory user
+    /// table so subsequent logins verify the new password immediately.
+    public var passwordChangeHandler: (@Sendable (_ username: String, _ newPasswordBytes: [UInt8]) async throws -> Void)?
+
+    /// Minimum password length in bytes enforced on `FPChangePassword` (returns `-5041 kFPPwdTooShortErr`)
+    /// and checked during login (`-5041` enters restricted password-change state per AFP 2.1 p. 9).
+    /// `0` imposes no minimum length.
+    public var minimumPasswordLength: Int = 0
+
+    /// When `true`, `FPChangePassword` rejects a new password identical to the old password with
+    /// `-5040 kFPPwdSameErr` (per AFP 2.1 pp. 9–10 & ASIP 6.2.0 `ChangePassword__6FPUser @ 10103fe4`).
+    /// Also automatically enforced whenever a user logs in with `passwordExpired` or `passwordNeedsChange`.
+    public var disallowSamePassword: Bool = false
 
     /// ASP session maintenance (tickles, the session timeout).
     public var sessionTiming: ASPServerTiming
@@ -108,6 +130,10 @@ public struct AFPServerConfig: Sendable {
         serverFlags: UInt16 = AFPServerFlags.supportsCopyFile | AFPServerFlags.supportsServerMessages,
         allowGuest: Bool = true,
         users: [AFPServerUser] = [],
+        userStore: (any AFPServerUserStore)? = nil,
+        passwordChangeHandler: (@Sendable (_ username: String, _ newPasswordBytes: [UInt8]) async throws -> Void)? = nil,
+        minimumPasswordLength: Int = 0,
+        disallowSamePassword: Bool = false,
         sessionTiming: ASPServerTiming = .standard,
         loginMessage: String = ""
     ) {
@@ -129,18 +155,29 @@ public struct AFPServerConfig: Sendable {
         self.serverFlags = serverFlags
         self.allowGuest = allowGuest
         self.users = users
+        self.userStore = userStore
+        self.passwordChangeHandler = passwordChangeHandler
+        self.minimumPasswordLength = minimumPasswordLength
+        self.disallowSamePassword = disallowSamePassword
         self.sessionTiming = sessionTiming
         self.loginMessage = loginMessage
     }
 
+    /// True when the server is backed by a mutable user store or password-change callback,
+    /// enabling `FPChangePassword` (`0x24`) and advertising `SupportsChgPwd` (`0x0002`).
+    public var supportsPasswordChange: Bool {
+        userStore != nil || (passwordChangeHandler != nil && !users.isEmpty)
+    }
+
     /// The UAMs the server answers to and advertises: of `supportedUAMs`,
     /// the ones it implements and can use (guest only when allowed, the
-    /// password UAMs only when there are users).
+    /// password UAMs only when there are users or a `userStore`).
     public var advertisedUAMs: [String] {
-        supportedUAMs.filter { uam in
+        let hasUsers = !users.isEmpty || userStore != nil
+        return supportedUAMs.filter { uam in
             switch AFPServerUAM(name: uam) {
             case .guest: allowGuest
-            case .cleartext, .randnum, .twoWayRandnum: !users.isEmpty
+            case .cleartext, .randnum, .twoWayRandnum, .dhcast128: hasUsers
             case nil: false
             }
         }
@@ -223,7 +260,8 @@ public struct AFPVolumeAccess: Sendable, Equatable {
         let base: AFPShareAccessLevel
         switch origin {
         case .localLAN:
-            if !isGuest, let name = username?.lowercased(), let override = userOverrides[name] {
+            if !isGuest, let name = username,
+               let override = userOverrides.first(where: { MacRomanFastRelString.equal($0.key, name) })?.value {
                 base = override
             } else if isGuest {
                 if !guestAllowed {
@@ -271,15 +309,21 @@ public enum AFPServerFlags {
 }
 
 /// The user authentication methods this server implements.
+///
+/// Verified against AppleShare Client 3.8.8/3.9.4 (`AppleShareClientAPI :: AFPGetBestAccessMethod @ 10000ebc`,
+/// preference order `DHCAST128 > 2-Way Randnum > Randnum > Cleartxt > Guest`) and AppleShare IP 6.2.0
+/// (`Login__10AFPRequest @ 1007f708` passthrough for pluggable UAMs).
 public enum AFPServerUAM: String, CaseIterable, Sendable {
     case guest = "No User Authent"
     case cleartext = "Cleartxt Passwrd"
     case randnum = "Randnum Exchange"
     case twoWayRandnum = "2-Way Randnum exchange"
+    case dhcast128 = "DHCAST128"
 
-    /// UAM names compare case-insensitively (Inside AppleTalk 13-28).
+    /// UAM names compare case-insensitively per *Inside AppleTalk* p. 13-28 and ASIP 6.2.0
+    /// (`Login__10AFPRequest @ 1007f708` using `FastRelString`).
     public init?(name: String) {
-        guard let match = Self.allCases.first(where: { $0.rawValue.lowercased() == name.lowercased() }) else { return nil }
+        guard let match = Self.allCases.first(where: { MacRomanFastRelString.equal($0.rawValue, name) }) else { return nil }
         self = match
     }
 
@@ -288,25 +332,100 @@ public enum AFPServerUAM: String, CaseIterable, Sendable {
 }
 
 /// A registered user. The password is the bytes the client's UAM sends
-/// (at most 8; AFP compares user names case-insensitively, passwords
-/// exactly). Never logged.
+/// (at most 8 bytes for Cleartext / Randnum / 2-Way Randnum; up to 64 bytes
+/// for DHCAST128; AFP compares user names via MacRoman `FastRelString` and
+/// passwords byte-for-byte). Never logged.
 public struct AFPServerUser: Sendable, Hashable, CustomStringConvertible {
     public let username: String
     public let passwordBytes: [UInt8]
+    /// Whether this user is permitted to call `FPChangePassword` (`0x24`).
+    /// When `false`, `FPChangePassword` returns `kFPAccessDenied (-5000)` per ASIP 6.2.0 `10103fe4`.
+    public var canChangePassword: Bool
+    /// When `true`, login authenticates into restricted password-change state and returns
+    /// `kFPPwdExpiredErr (-5042)` (AFP 2.1 p. 9; AppleShare 3.8.8 `PACK -4096 @ 0x0c62`).
+    public var passwordExpired: Bool
+    /// When `true`, login authenticates into restricted password-change state and returns
+    /// `kFPPwdNeedsChangeErr (-5045)` (AFP 2.1 p. 9; AppleShare 3.8.8 `PACK -4096 @ 0x0c62`).
+    public var passwordNeedsChange: Bool
 
     /// A password given as text is its MacRoman bytes.
-    public init(username: String, password: String) {
+    public init(
+        username: String,
+        password: String,
+        canChangePassword: Bool = true,
+        passwordExpired: Bool = false,
+        passwordNeedsChange: Bool = false
+    ) {
         self.username = username
         self.passwordBytes = Array(MacRomanCodec.encode(password) ?? Data(password.utf8))
+        self.canChangePassword = canChangePassword
+        self.passwordExpired = passwordExpired
+        self.passwordNeedsChange = passwordNeedsChange
     }
 
-    public init(username: String, passwordBytes: [UInt8]) {
+    public init(
+        username: String,
+        passwordBytes: [UInt8],
+        canChangePassword: Bool = true,
+        passwordExpired: Bool = false,
+        passwordNeedsChange: Bool = false
+    ) {
         self.username = username
         self.passwordBytes = passwordBytes
+        self.canChangePassword = canChangePassword
+        self.passwordExpired = passwordExpired
+        self.passwordNeedsChange = passwordNeedsChange
     }
 
     public var password: String { MacRomanCodec.decode(Data(passwordBytes)) ?? "" }
 
     /// The user name only: a password never reaches a log line.
     public var description: String { "AFPServerUser(\(username))" }
+}
+
+/// Mutable user/password backing store for `AFPServer`, enabling `FPChangePassword` (`0x24`).
+///
+/// Implementing this protocol (or supplying `AFPServerConfig.passwordChangeHandler`) opts the
+/// server into advertising `AFPServerFlags.supportsChangePassword` (`0x0002`) in `FPGetSrvrInfo`
+/// while preserving read-only compatibility for servers configured with only `AFPServerConfig.users`.
+public protocol AFPServerUserStore: Sendable {
+    /// Look up a user by MacRoman username bytes using ASIP 6.2.0 `FastRelString` equality.
+    func findUser(macRomanName: [UInt8]) async -> AFPServerUser?
+    /// Return all registered users (for `FPMapID` / `FPMapName` and user ID assignment).
+    func allUsers() async -> [AFPServerUser]
+    /// Persist a verified password change for `username`, clearing any expired/needs-change flags.
+    func updatePassword(username: String, newPasswordBytes: [UInt8]) async throws
+}
+
+/// Thread-safe in-memory implementation of `AFPServerUserStore` suitable for live password changes
+/// and loopback testing.
+public actor InMemoryAFPUserStore: AFPServerUserStore {
+    private var users: [AFPServerUser]
+
+    public init(users: [AFPServerUser]) {
+        self.users = users
+    }
+
+    public func findUser(macRomanName: [UInt8]) -> AFPServerUser? {
+        let wanted = MacRomanCodec.decode(macRomanName) ?? String(decoding: macRomanName, as: UTF8.self)
+        return users.first { MacRomanFastRelString.equal($0.username, wanted) }
+    }
+
+    public func allUsers() -> [AFPServerUser] {
+        users
+    }
+
+    public func updatePassword(username: String, newPasswordBytes: [UInt8]) throws {
+        guard let index = users.firstIndex(where: { MacRomanFastRelString.equal($0.username, username) }) else {
+            throw AFPVolumeError(.paramErr, "unknown user")
+        }
+        let existing = users[index]
+        users[index] = AFPServerUser(
+            username: existing.username,
+            passwordBytes: newPasswordBytes,
+            canChangePassword: existing.canChangePassword,
+            passwordExpired: false,
+            passwordNeedsChange: false
+        )
+    }
 }

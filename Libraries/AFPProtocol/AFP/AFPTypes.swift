@@ -121,22 +121,48 @@ public struct AFPServerInfo: Sendable {
             // Server name is a Pascal string immediately after flags (MacRoman)
             let serverName = try String(parsingMacRomanPascal: &input)
 
-            // After server name, align to even boundary for optional offsets
-            if input.startPosition % 2 != 0 {
-                _ = try? UInt8(parsing: &input)  // Skip padding byte
+            // After server name, align to even boundary for optional positional offsets
+            // (AFP 2.2/3.x spec; verified against ASIP 6.2.0 SetupGetStatus @ 1006ff9c &
+            // ASIP 6.3.3 @ 10071ac0, which reserve positional 2-byte offset slots in order:
+            //   slot 0: signatureOffset        (if any of SrvrSig, TCP, OpenDir, UTF8Name set)
+            //   slot 1: networkAddressesOffset (if any of TCP, OpenDir, UTF8Name set)
+            //   slot 2: directoryNamesOffset   (if any of OpenDir, UTF8Name set)
+            //   slot 3: utf8ServerNameOffset   (if UTF8Name set)
+            // Bound reads by the earliest variable section offset so pre-2.2 servers never
+            // have machineType/versions bytes misinterpreted as optional offsets.)
+            let earliestSection: Int = [machineTypeOffset, afpVersionsOffset, uamOffset, volumeIconOffset]
+                .filter { $0 > 0 }
+                .map { Int($0) }
+                .min() ?? data.count
+
+            let optionalSlotCount: Int
+            if flags.contains(.supportsUTF8ServerName) {
+                optionalSlotCount = 4
+            } else if flags.contains(.supportsOpenDirectory) {
+                optionalSlotCount = 3
+            } else if flags.contains(.supportsTCP) {
+                optionalSlotCount = 2
+            } else if flags.contains(.supportsServerSignature) {
+                optionalSlotCount = 1
+            } else {
+                optionalSlotCount = 0
             }
 
-            // Optional server signature offset (AFP 2.1+)
-            var signatureOffset: UInt16 = 0
-            if flags.contains(.supportsServerSignature) && input.count >= 2 {
-                signatureOffset = (try? UInt16(parsingBigEndian: &input)) ?? 0
+            if optionalSlotCount > 0 && input.startPosition < earliestSection {
+                if input.startPosition % 2 != 0 && input.count >= 1 {
+                    _ = try? UInt8(parsing: &input)  // Skip alignment pad byte
+                }
             }
 
-            // Optional network addresses offset (AFP 2.1+, requires supportsTCP flag)
-            var networkAddressesOffset: UInt16 = 0
-            if flags.contains(.supportsTCP) && input.count >= 2 {
-                networkAddressesOffset = (try? UInt16(parsingBigEndian: &input)) ?? 0
+            func readOptionalSlot() -> UInt16 {
+                guard input.startPosition + 2 <= earliestSection, input.count >= 2 else { return 0 }
+                return (try? UInt16(parsingBigEndian: &input)) ?? 0
             }
+
+            let signatureOffset: UInt16 = optionalSlotCount >= 1 ? readOptionalSlot() : 0
+            let networkAddressesOffset: UInt16 = optionalSlotCount >= 2 ? readOptionalSlot() : 0
+            let directoryNamesOffset: UInt16 = optionalSlotCount >= 3 ? readOptionalSlot() : 0
+            let utf8ServerNameOffset: UInt16 = optionalSlotCount >= 4 ? readOptionalSlot() : 0
 
             // Parse machine type string at offset (MacRoman)
             var machineType = ""
@@ -178,16 +204,16 @@ public struct AFPServerInfo: Sendable {
                 icon = try? Data(parsing: &offsetSpan, byteCount: 256)  // 128 bytes icon + 128 bytes mask
             }
 
-            // Parse server signature at offset (AFP 2.1+)
+            // Parse server signature at offset (AFP 2.2+)
             var signature: Data? = nil
-            if signatureOffset > 0 {
+            if flags.contains(.supportsServerSignature), signatureOffset > 0 {
                 var offsetSpan = try input.seeking(toAbsoluteOffset: Int(signatureOffset))
                 signature = try? Data(parsing: &offsetSpan, byteCount: 16)
             }
 
-            // Parse network addresses at offset (AFP 2.1+, requires supportsTCP flag)
+            // Parse network addresses at offset (AFP 2.2+, requires supportsTCP flag)
             var addresses: [NetworkAddress] = []
-            if networkAddressesOffset > 0 {
+            if flags.contains(.supportsTCP), networkAddressesOffset > 0 {
                 var offsetSpan = try input.seeking(toAbsoluteOffset: Int(networkAddressesOffset))
                 if let count = try? UInt8(parsing: &offsetSpan), count > 0 {
                     for _ in 0..<count {
@@ -195,6 +221,29 @@ public struct AFPServerInfo: Sendable {
                             addresses.append(addr)
                         }
                     }
+                }
+            }
+
+            // Parse directory service names at offset (AFP 3.0+, requires supportsOpenDirectory flag)
+            var directoryNames: [String] = []
+            if flags.contains(.supportsOpenDirectory), directoryNamesOffset > 0 {
+                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(directoryNamesOffset))
+                if let count = try? UInt8(parsing: &offsetSpan), count > 0 {
+                    for _ in 0..<count {
+                        if let name = try? String(parsingMacRomanPascal: &offsetSpan) {
+                            directoryNames.append(name)
+                        }
+                    }
+                }
+            }
+
+            // Parse UTF-8 server name at offset (AFP 3.0+, 2-byte big-endian length + UTF-8 bytes)
+            var utf8ServerName: String? = nil
+            if flags.contains(.supportsUTF8ServerName), utf8ServerNameOffset > 0 {
+                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(utf8ServerNameOffset))
+                if let nameLen = try? UInt16(parsingBigEndian: &offsetSpan),
+                   let nameData = try? Data(parsing: &offsetSpan, byteCount: Int(nameLen)) {
+                    utf8ServerName = String(decoding: nameData, as: UTF8.self)
                 }
             }
 
@@ -207,8 +256,8 @@ public struct AFPServerInfo: Sendable {
                 serverFlags: flags,
                 serverSignature: signature,
                 networkAddresses: addresses,
-                directoryNames: [],
-                utf8ServerName: nil
+                directoryNames: directoryNames,
+                utf8ServerName: utf8ServerName
             )
         }
         self = result

@@ -48,6 +48,10 @@ public actor AFPSessionHandler {
 
     // Session state
     var isLoggedIn = false
+    /// AFP 2.1 p. 9 restricted session state: entered when login returns `-5041` (`pwdTooShortErr`),
+    /// `-5042` (`pwdExpiredErr`), or `-5045` (`pwdNeedsChangeErr`). Only `FPChangePassword` (`0x24`)
+    /// and `FPLogout` (`0x14`) are permitted until the password is changed; all other commands return `-5019`.
+    var awaitingPasswordChange = false
     var isGuest = false
     var username: String?
     var negotiatedVersion: String = "AFPVersion 2.1"
@@ -66,16 +70,36 @@ public actor AFPSessionHandler {
         var path: String = ""
     }
 
-    /// A Randnum login waiting for its FPLoginCont.
+    /// A multi-stage login (Randnum, 2-Way Randnum, or DHCAST128) waiting for its `FPLoginCont`.
     struct PendingLogin {
         let id: UInt16
         /// Nil for an unknown user: it fails at FPLoginCont like a wrong password.
         let user: AFPServerUser?
         let uam: AFPServerUAM
         var challenge: [UInt8]
+        /// Raw 16-byte DHCAST128 session key `K = Ma^Rb mod p` (non-empty only for `.dhcast128`).
+        var dhcastKey: [UInt8] = []
+        /// 16-byte DHCAST128 server nonce (non-empty only for `.dhcast128`).
+        var dhcastNonce: [UInt8] = []
         let version: String
     }
+
+    /// An in-progress 2-round-trip `DHCAST128` `FPChangePassword` (`0x24`) handshake
+    /// (`AppleShare Client 3.8.8/3.9.4` `uamc -4096 :: FUN_00000ba2`).
+    struct PendingPasswordChange {
+        let id: UInt16
+        let user: AFPServerUser
+        var sessionKey: [UInt8]
+        var serverNonce: [UInt8]
+
+        mutating func zeroFill() {
+            sessionKey.zeroFill()
+            serverNonce.zeroFill()
+        }
+    }
+
     var pendingLogin: PendingLogin?
+    var pendingPasswordChange: PendingPasswordChange?
     var loginFailures = 0
     var loginThrottle: AFPLoginThrottle { shared.loginThrottle }
     var nextLoginID: UInt16 = 1
@@ -299,6 +323,15 @@ public actor AFPSessionHandler {
 
         logger.debug("AFP command 0x\(code.hex(2)) (\(afpCommandName(code))) payload=\(command.payload.count) bytes")
 
+        // AFP 2.1 p. 9: while in restricted password-change state (-5041/-5042/-5045),
+        // only FPChangePassword (0x24) and FPLogout (0x14) are allowed; any other command returns ParamErr (-5019).
+        if awaitingPasswordChange {
+            guard code == 0x24 || code == 0x14 else {
+                return .error(AFPServerResultCode.paramErr.rawValue)
+            }
+            return await dispatch(code, command)
+        }
+
         // Nothing but login runs before the session is authenticated.
         guard isLoggedIn || Self.preLoginCommands.contains(code) else {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
@@ -309,7 +342,7 @@ public actor AFPSessionHandler {
     /// Every AFP call this server implements, by command code.
     static let implementedCommands: Set<UInt8> = [
         0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0E, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
-        0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26,
+        0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
         0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0xC0,
     ]
 
@@ -365,6 +398,8 @@ public actor AFPSessionHandler {
             return await handleMapName(command.payload)
         case 0x23, 0x1D, 0x1E:  // FPSetFileDirParms, FPSetDirParms, FPSetFileParms
             return await handleSetFileDirParms(command.payload)
+        case 0x24:  // FPChangePassword (36)
+            return await handleChangePassword(command.payload)
         case 0x26:  // FPGetSrvrMsg (38)
             return await handleGetServerMessage(command.payload)
         case 0x1F:  // FPSetForkParms
@@ -406,8 +441,11 @@ public actor AFPSessionHandler {
     private func handleLogout() async -> AFPServerResponse {
         logger.info("Logout")
         isLoggedIn = false
+        awaitingPasswordChange = false
         isGuest = false
         username = nil
+        pendingPasswordChange?.zeroFill()
+        pendingPasswordChange = nil
         return .success()
     }
 
@@ -429,8 +467,8 @@ public actor AFPSessionHandler {
             if case .localLAN = resolvedSessionOrigin {
                 // Local LAN preserves classic AFP behavior: all volumes listed in FPGetSrvrParms
                 // unless explicitly hidden via userOverrides.
-                if !isGuest, let name = username?.lowercased(),
-                   config.access(for: volume.volumeID).userOverrides[name] == .hidden {
+                if !isGuest, let name = username,
+                   config.access(for: volume.volumeID).userOverrides.first(where: { MacRomanFastRelString.equal($0.key, name) })?.value == .hidden {
                     return false
                 }
                 return true
@@ -476,8 +514,8 @@ public actor AFPSessionHandler {
 
             logger.debug("OpenVol: '\(volumeName)' bitmap=0x\(bitmap.hex(4))")
 
-            // Find volume
-            guard let volume = volumes.first(where: { $0.name == volumeName }) else {
+            // Find volume using authentic ASIP 6.2.0 MacRoman FastRelString (s1[0x2904c])
+            guard let volume = volumes.first(where: { MacRomanFastRelString.equal($0.name, volumeName) }) else {
                 return .error(AFPServerResultCode.objectNotFound.rawValue)
             }
             let access = config.access(for: volume.volumeID)
@@ -1415,6 +1453,7 @@ public actor AFPSessionHandler {
         case 0x21: return "Write"
         case 0x22: return "GetFileDirParms"
         case 0x23: return "SetFileDirParms"
+        case 0x24: return "ChangePassword"
         case 0x1D: return "SetDirParms"
         case 0x1E: return "SetFileParms"
         case 0x25: return "GetUserInfo"

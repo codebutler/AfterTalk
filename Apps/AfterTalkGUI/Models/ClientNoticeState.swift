@@ -64,6 +64,10 @@ final class ClientNoticeState {
         case .loginMessage, .serverMessage, .attention:
             activeInfoNotice = notice
 
+        case .serverNotification:
+            // AFP 2.2+ 0x3001 cache-invalidation notification (DRVR 41 @ 0x282e); silent in UI banner.
+            break
+
         case .shutdownWarning(let minutes, let isUserDisconnect, let message):
             activeShutdown = AFPShutdownState(
                 minutesRemaining: minutes,

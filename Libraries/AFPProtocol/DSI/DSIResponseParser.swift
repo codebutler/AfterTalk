@@ -116,14 +116,25 @@ public enum DSIResponseParser {
         /// Alias for bit 12 (disconnect / do not reconnect)
         public static let serverDisconnect = AttentionFlags(rawValue: 0x1000)
 
-        /// Lower 12 bits: minutes until shutdown (0x0FFF indicates shutdown cancelled)
+        /// Lower 12 bits: minutes until shutdown (0x0FFF indicates shutdown cancelled when `.serverShutdown` is set)
         public var shutdownMinutes: UInt16 {
             return rawValue & 0x0FFF
         }
 
-        /// Whether the attention packet cancels a previously announced shutdown
+        /// Whether the attention packet cancels a previously announced shutdown (`0x8FFF`, `0x9FFF`, `0xAFFF`, `0xBFFF`).
+        ///
+        /// Spec: *AFP Version 2.1* p. 12; verified against `AppleShare Client 3.8.8` (`DRVR 41 @ 0x103e`):
+        /// the `0x0FFF` sentinel is only a shutdown/disconnect cancellation when bit 15 (`0x8000`) is also set.
         public var isShutdownCancelled: Bool {
-            return (rawValue & 0x0FFF) == 0x0FFF
+            return contains(.serverShutdown) && (rawValue & 0x0FFF) == 0x0FFF
+        }
+
+        /// Whether this is an AFP 2.2+ Server Notification (`0x3001`, upper nibble `0x3` with notify bit 0 set).
+        ///
+        /// Verified against `AppleShare Client 3.8.8` (`DRVR 41 @ 0x0cde` → `FUN_0000282e`): triggers
+        /// volume/directory cache invalidation without issuing `FPGetSrvrMsg`.
+        public var isServerNotification: Bool {
+            return (rawValue & 0xF000) == 0x3000 && (rawValue & 0x0001) != 0
         }
 
         /// Check if this represents a shutdown notification

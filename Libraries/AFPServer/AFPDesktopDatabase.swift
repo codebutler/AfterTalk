@@ -12,6 +12,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
+import Utilities
 
 /// An icon kept in the Desktop database.
 public struct AFPDesktopIcon: Sendable, Equatable {
@@ -138,7 +139,10 @@ public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
 
     public func addAPPL(creator: UInt32, mapping: AFPApplMapping) throws {
         var list = appls[creator] ?? []
-        if let index = list.firstIndex(where: { $0.directoryID == mapping.directoryID && $0.name == mapping.name }) {
+        // Compare application names with authentic ASIP 6.2.0 MacRoman FastRelString (s1[0x2904c])
+        if let index = list.firstIndex(where: {
+            $0.directoryID == mapping.directoryID && MacRomanFastRelString.equal($0.name, mapping.name)
+        }) {
             list[index] = mapping
         } else {
             guard applCount < limits.maxAppls else { throw AFPVolumeError(.diskFull, "desktop database full") }
@@ -150,7 +154,9 @@ public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
 
     public func removeAPPL(creator: UInt32, directoryID: UInt32, name: String) -> Bool {
         guard var list = appls[creator],
-              let index = list.firstIndex(where: { $0.directoryID == directoryID && $0.name == name }) else { return false }
+              let index = list.firstIndex(where: {
+                  $0.directoryID == directoryID && MacRomanFastRelString.equal($0.name, name)
+              }) else { return false }
         list.remove(at: index)
         applCount -= 1
         appls[creator] = list.isEmpty ? nil : list
@@ -181,10 +187,11 @@ public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
 
 public enum AFPDesktopLimits {
     /// "If the comment length is greater than 199 bytes, the comment will
-    /// be truncated to 199 bytes" (FPAddComment).
+    /// be truncated to 199 bytes" (FPAddComment, *Inside AppleTalk* p. 13-53).
     public static let maxCommentLength = 199
-    /// The largest icon bitmap FPAddIcon accepts. The biggest classic icon
-    /// (icl8) is 1024 bytes; AFP 2.1 notes pre-2.1 workstations misbehave
-    /// above 1536.
-    public static let maxIconBytes = 4096
+    /// Largest icon bitmap `FPAddIcon` accepts: `1024` (`0x400`) bytes (`icl8`, 32×32 8-bit).
+    ///
+    /// Verified directly from AppleShare IP 6.2.0 (`AddIcon @ 10079a28`): enforces
+    /// `size <= 1024` (else `kFPParamErr -5019`) and `size >= 1` (else `kFPIconTypeErr -5030`).
+    public static let maxIconBytes = 1024
 }

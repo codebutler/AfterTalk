@@ -395,6 +395,16 @@ AFTERTALK_PASSWORD="<password>" aft afp connect \
   --command "get RemoteFile.txt /tmp/local.txt"
 ```
 
+**Change password (`FPChangePassword` `0x24`, DHCAST128 / Randnum / Cleartext):**
+```bash
+# Standalone subcommand (supports normal and expired-password accounts)
+AFTERTALK_PASSWORD="<old>" AFTERTALK_NEW_PASSWORD="<new>" \
+  aft afp passwd --host 192.168.1.100 --user <username>
+
+# Or inside an interactive `aft afp connect` REPL session:
+# afp:/Macintosh HD> passwd
+```
+
 AFP login greetings, live server broadcast messages, and server shutdown countdown warnings (`FPGetSrvrMsg` and ASP/DSI Attention) are emitted cleanly to `stderr` so `stdout` stays script-safe when piping or running `--command`.
 
 ### AFP Server (`aft afp serve`)
@@ -493,7 +503,8 @@ When connected to an AFP server, the following commands are available:
 - Cleartext Password (`Cleartxt Passwrd`)
 - Randnum Exchange (`Randnum Exchange`)
 - 2-Way Randnum Exchange (`2-Way Randnum exchange`)
-- DHCAST128 (`DHCAST128`) & DHX2 (`DHX2`) for AFP 3.x servers (client)
+- DHCAST128 (`DHCAST128`, client & server) and DHX2 (`DHX2`, client for AFP 3.x servers)
+- Password change (`FPChangePassword` `0x24`, client & server across Cleartext, Randnum, and 2-round-trip DHCAST128)
 
 ### Transport & Discovery Protocols
 - **TCP/DSI** - AFP over TCP/IP (port 548) client & server, with Bonjour (`_afpovertcp._tcp`) and SLPv1/SLPv2 (UDP 427) discovery and advertisement
@@ -521,7 +532,7 @@ When connected to an AFP server, the following commands are available:
 
 ### Protocol Support
 - AFP 2.0, 2.1, 2.2 (client & server) and AFP 3.x (client: UTF-8 filenames, `FPLoginExt`, DHX2/DHCAST128)
-- AFP server messages (`FPGetSrvrMsg`, MacRoman & AFP 3.0+ UTF-8) and asynchronous ASP/DSI Attention notifications (login greetings, live server broadcasts, shutdown countdowns, cancellations, and disconnect/crash notices)
+- AFP server messages (`FPGetSrvrMsg`, MacRoman & AFP 3.0+ UTF-8) and asynchronous ASP/DSI Attention notifications (login greetings, live server broadcasts, ASIP 6.2.0 shutdown countdown cadence, cancellations, targeted user disconnect, `0x3001` server notifications, and disconnect/crash notices)
 - MacRoman filename encoding and AppleDouble format
 
 ### Not Yet Supported
