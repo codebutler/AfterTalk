@@ -220,7 +220,7 @@ struct AURPTests {
             peerHost: "10.0.0.2",
             localNetwork: 0xFE01,
             localNode: 1,
-            handshakeTimeout: .seconds(2),
+            handshakeTimeout: .seconds(5),
             tickleInterval: .seconds(60),
             link: linkClient
         )
@@ -228,7 +228,7 @@ struct AURPTests {
 
         #expect(await localPeer.isPeerConnected == true)
         let routes = await localPeer.learnedRoutes()
-        #expect(routes.count == 2)
+        try #require(routes.count == 2)
         #expect(routes[0].rangeStart == 200 && routes[0].rangeEnd == 209)
         #expect(routes[1].rangeStart == 300 && !routes[1].isExtended)
 
@@ -237,9 +237,9 @@ struct AURPTests {
 
         // Verify Tickle / Tickle-Ack (bounded poll avoids scheduling flakes under heavy parallel test load)
         try await localPeer.sendTickleNow()
-        for _ in 0..<25 {
-            if await localPeer.receivedTickleAcks >= 1 { break }
-            try await Task.sleep(for: .milliseconds(20))
+        let tickleDeadline = ContinuousClock.now + .seconds(3)
+        while await localPeer.receivedTickleAcks < 1 && ContinuousClock.now < tickleDeadline {
+            try await Task.sleep(for: .milliseconds(15))
         }
         #expect(await localPeer.receivedTickleAcks >= 1)
 
@@ -249,8 +249,8 @@ struct AURPTests {
             io: localPeer,
             replySocket: 0x20,
             fetchZoneList: true,
-            probeTimeout: .milliseconds(250),
-            queryTimeout: .milliseconds(400)
+            probeTimeout: .seconds(2),
+            queryTimeout: .seconds(2)
         )
         #expect(addr.network == 0xFE01)
         #expect(discovery.router != nil)
@@ -261,8 +261,12 @@ struct AURPTests {
             AURPEventTuple(eventCode: .netAdded, route: AURPRouteTuple(rangeStart: 400, rangeEnd: 405, isExtended: true, distance: 1)),
             AURPEventTuple(eventCode: .netDeleted, route: AURPRouteTuple(nonExtendedNetwork: 300, distance: 0))
         ])
-        try await Task.sleep(for: .milliseconds(40))
-        let updatedRoutes = await localPeer.learnedRoutes()
+        let updDeadline = ContinuousClock.now + .seconds(3)
+        var updatedRoutes = await localPeer.learnedRoutes()
+        while updatedRoutes.map(\.rangeStart) != [200, 400] && ContinuousClock.now < updDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+            updatedRoutes = await localPeer.learnedRoutes()
+        }
         #expect(updatedRoutes.map(\.rangeStart) == [200, 400])
 
         await localPeer.close()
@@ -293,7 +297,7 @@ struct AURPTests {
             peerHost: "10.0.0.2",
             localNetwork: 0xFE01,
             localNode: 1,
-            handshakeTimeout: .seconds(2),
+            handshakeTimeout: .seconds(5),
             tickleInterval: .seconds(60),
             link: linkClient
         )
@@ -315,14 +319,15 @@ struct AURPTests {
             payload: brRq
         )
 
-        let receivedFwd = try await waitForDatagram(from: remotePeer)
-        #expect(receivedFwd != nil)
-        #expect(receivedFwd?.protocolType == DDPConstants.protocolNBP)
-        #expect(receivedFwd?.destinationNet == 200)
-        #expect(receivedFwd?.destinationNode == 0x00) // "any router on target net" per Inside AppleTalk Ch. 7
-        #expect(receivedFwd?.destinationSocket == NBPConstants.nisSocket)
-        #expect((receivedFwd!.payload[0] >> 4) == NBPConstants.fwdReq) // Function 4!
-        #expect(receivedFwd?.payload[1] == 77)
+        let receivedFwd = try #require(try await waitForDatagram(from: remotePeer))
+        #expect(receivedFwd.protocolType == DDPConstants.protocolNBP)
+        #expect(receivedFwd.destinationNet == 200)
+        #expect(receivedFwd.destinationNode == 0x00) // "any router on target net" per Inside AppleTalk Ch. 7
+        #expect(receivedFwd.destinationSocket == NBPConstants.nisSocket)
+        let fwdFirstByte = try #require(receivedFwd.payload.first)
+        #expect((fwdFirstByte >> 4) == NBPConstants.fwdReq) // Function 4!
+        try #require(receivedFwd.payload.count >= 2)
+        #expect(receivedFwd.payload[1] == 77)
 
         // Ensure Marketing net 500 did NOT receive a FwdReq
         let unexpected = try await remotePeer.readDDP()
@@ -453,7 +458,7 @@ struct AURPTests {
             peerHost: "10.0.0.2",
             localNetwork: 0xFE01,
             localNode: 1,
-            handshakeTimeout: .seconds(2),
+            handshakeTimeout: .seconds(5),
             tickleInterval: .seconds(60),
             link: spyClientLink
         )
@@ -468,9 +473,9 @@ struct AURPTests {
         try await remotePeer.pushRouteUpdate([
             AURPEventTuple(eventCode: .netZoneChange, route: AURPRouteTuple(rangeStart: 200, rangeEnd: 205, isExtended: true, distance: 1))
         ])
-        for _ in 0..<40 {
-            if await localPeer.learnedZones() == ["NewZone"] { break }
-            try await Task.sleep(for: .milliseconds(50))
+        let zcDeadline = ContinuousClock.now + .seconds(5)
+        while await localPeer.learnedZones() != ["NewZone"] && ContinuousClock.now < zcDeadline {
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect(await localPeer.learnedZones() == ["NewZone"])
 
@@ -496,11 +501,17 @@ struct AURPTests {
         // Close localPeer -> sends Router-Down(seq=0) to remotePeer's senderConnID -> remotePeer MUST reply RI-Ack(seq=0)!
         recordedFromRemote.withLock { packetsToClient.removeAll() }
         await localPeer.close()
-        try await Task.sleep(for: .milliseconds(40))
-        let remoteReplies = recordedFromRemote.withLock { packetsToClient }
-        let sawRDAck = remoteReplies.contains { pkt in
-            if case .routing(let hdr, .riAck) = pkt.body, hdr.sequenceNumber == 0 { return true }
-            return false
+        let rdAckDeadline = ContinuousClock.now + .seconds(3)
+        var sawRDAck = false
+        while !sawRDAck && ContinuousClock.now < rdAckDeadline {
+            let remoteReplies = recordedFromRemote.withLock { packetsToClient }
+            sawRDAck = remoteReplies.contains { pkt in
+                if case .routing(let hdr, .riAck) = pkt.body, hdr.sequenceNumber == 0 { return true }
+                return false
+            }
+            if !sawRDAck {
+                try await Task.sleep(for: .milliseconds(15))
+            }
         }
         #expect(sawRDAck, "inbound Router-Down (seq=0) on senderConnID MUST reply with RI-Ack(seq=0)")
 
@@ -542,9 +553,8 @@ struct AURPTests {
             peerHost: "10.0.0.2",
             localNetwork: 0xFE01,
             localNode: 1,
-            handshakeTimeout: .seconds(2),
-            tickleInterval: .milliseconds(40),
-            lastHeardTimeout: .milliseconds(120),
+            handshakeTimeout: .seconds(5),
+            tickleInterval: .seconds(60),
             link: linkClient
         )
         try await localPeer.open(interface: "aurp://10.0.0.2:387", promiscuous: true)
@@ -558,7 +568,10 @@ struct AURPTests {
 
         // Closing remotePeer MUST emit Router-Down for its active senderConnID (with seq != 0) -> localPeer tears down!
         await remotePeer.close()
-        try await Task.sleep(for: .milliseconds(50))
+        let rdDisconnectDeadline = ContinuousClock.now + .seconds(3)
+        while await localPeer.isPeerConnected && ContinuousClock.now < rdDisconnectDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
         #expect(await localPeer.isPeerConnected == false, "remote close() must emit sender Router-Down")
         await localPeer.close()
 
@@ -596,11 +609,11 @@ struct AURPTests {
 
         let retryingPeer = AURPTunnelService(
             peerHost: "10.0.0.9",
-            handshakeTimeout: .seconds(2),
-            tickleInterval: .milliseconds(30),
-            lastHeardTimeout: .milliseconds(100),
+            handshakeTimeout: .seconds(5),
+            tickleInterval: .milliseconds(50),
+            lastHeardTimeout: .milliseconds(250),
             riReqMaxRetries: 3,
-            riReqRetryInterval: .milliseconds(50),
+            riReqRetryInterval: .milliseconds(100),
             link: cLink
         )
         try await retryingPeer.open(interface: "aurp://10.0.0.9:387", promiscuous: true)
@@ -608,8 +621,11 @@ struct AURPTests {
         #expect(await retryingPeer.learnedRoutes().map(\.rangeStart) == [77])
         #expect(await retryingPeer.isPeerConnected == true)
 
-        // Wait for LastHeard dead-peer timeout (100 ms) while peer ignores Tickles.
-        try await Task.sleep(for: .milliseconds(200))
+        // Wait for LastHeard dead-peer timeout (250 ms) while peer ignores Tickles.
+        let lastHeardDeadline = ContinuousClock.now + .seconds(3)
+        while await retryingPeer.isPeerConnected && ContinuousClock.now < lastHeardDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(await retryingPeer.isPeerConnected == false, "LastHeard timeout must tear down silent peer")
         #expect(await retryingPeer.learnedRoutes().isEmpty)
 

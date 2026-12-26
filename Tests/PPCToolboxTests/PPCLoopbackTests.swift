@@ -127,7 +127,7 @@ struct PPCLoopbackTests {
             using: clientNode,
             configuration: fastLoopbackADSPConfig
         )
-        #expect(ports.count == 3)
+        try #require(ports.count == 3)
         #expect(ports[0].port.name == "Finder" && ports[0].authRequired)
         #expect(ports[1].port.name == "SimpleText" && !ports[1].authRequired)
 
@@ -208,7 +208,8 @@ struct PPCLoopbackTests {
         // Fetch live Finder 'aete' scripting dictionary over ADSP (Classic HighLevelEventMsg + wire 'aevt')
         let finderDicts = try await finderSession.fetchDictionary()
         #expect(finderDicts == [PPCBuiltinDictionaries.finder])
-        #expect(finderDicts[0].suites.count == 2)
+        let firstFinderDict = try #require(finderDicts.first)
+        #expect(firstFinderDict.suites.count == 2)
 
         // Query Finder version via Core Suite Get Data ('core'/'getd')
         let versionDesc = try await finderSession.getData(of: .property("vers", of: .null))
@@ -268,19 +269,17 @@ struct PPCLoopbackTests {
             applications: [finderApp, simpleTextApp, busyApp],
             users: ["eric": "macos922"]
         )
-        defer {
-            Task { await responder.stop() }
-        }
 
+        do {
         let port = responder.boundPort
         #expect(port > 0)
 
         // 1. Two-message IPCListPorts over TCP 3031 (symmetric 'PPCT' + COBS-ZPE + 20B zero trailers)
         do {
             let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
-            defer { Task { await client.close() } }
             let listed = try await client.listPorts()
-            #expect(listed.count == 3)
+            await client.close()
+            try #require(listed.count == 3)
             #expect(listed[0].port.name == "Finder")
             #expect(listed[1].port.name == "SimpleText")
         }
@@ -288,48 +287,47 @@ struct PPCLoopbackTests {
         // 2. Empty filtered IPCListPorts returns [] with 20-byte zero trailer + 'LRSP' count 0
         do {
             let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
-            defer { Task { await client.close() } }
             let empty = try await client.listPorts(matchPort: PPCPortRec(name: "Nope", kind: .string("=")))
+            await client.close()
             #expect(empty.isEmpty)
         }
 
         // 3. Guest session over TCP 3031 MUST be rejected with 'SREJ' code 6 (-932), even on SimpleText!
         do {
             let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
-            defer { Task { await client.close() } }
             await #expect(throws: PPCError.sessionRejected(code: PPCSessionRejectCode.guestNotAllowed.rawValue)) {
                 try await client.startSession(targetPort: simpleTextApp.portInfo.port, auth: .guest)
             }
+            await client.close()
         }
 
         // 4. Wrong password rejected with 'SREJ' code 4 (authFailErr -927)
         do {
             let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
-            defer { Task { await client.close() } }
             await #expect(throws: PPCError.sessionRejected(code: PPCSessionRejectCode.authFail.rawValue)) {
                 try await client.startSession(
                     targetPort: finderApp.portInfo.port,
                     auth: .registeredUser(username: "eric", password: "wrong")
                 )
             }
+            await client.close()
         }
 
         // 5. Application-level PPCReject returns 'UREJ' -> userRejected(rejectInfo: 0x42)
         do {
             let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
-            defer { Task { await client.close() } }
             await #expect(throws: PPCError.userRejected(rejectInfo: 0x42)) {
                 try await client.startSession(
                     targetPort: busyApp.portInfo.port,
                     auth: .registeredUser(username: "eric", password: "macos922")
                 )
             }
+            await client.close()
         }
 
         // 6. Authenticated TCP 3031 session: Mac OS 9 16-byte-inner PBKDF2 + DES + multi-event chained MAC!
         do {
             let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
-            defer { Task { await client.close() } }
             try await client.startSession(
                 targetPort: finderApp.portInfo.port,
                 auth: .registeredUser(username: "eric", password: "macos922")
@@ -355,15 +353,21 @@ struct PPCLoopbackTests {
             // Event 4: Finder Restart 'fndr'/'rest' (MAC_4 chained from MAC_3)
             let restartReply = try await client.sendAppleEvent(.restart(), expectReply: true, throwOnReplyError: true)
             #expect(restartReply?.errorNumber == 0)
+            await client.close()
         }
 
         // Verify authentic 12-byte PPC block headers observed by EPPCResponder (blockCreator=eventClass, blockType=eventID, userData=0)
         let headers = await responder.receivedBlockHeaders
-        #expect(headers.count == 4)
+        try #require(headers.count == 4)
         #expect(headers[0].creator == "ascr" && headers[0].type == "gdte" && headers[0].userData == 0)
         #expect(headers[1].creator == "core" && headers[1].type == "getd" && headers[1].userData == 0)
         #expect(headers[2].creator == "fndr" && headers[2].type == "snoz" && headers[2].userData == 0)
         #expect(headers[3].creator == "fndr" && headers[3].type == "rest" && headers[3].userData == 0)
+        await responder.stop()
+        } catch {
+            await responder.stop()
+            throw error
+        }
     }
 
     @Test("Mac OS 9.2.2 regression: reject '=' wildcard on SREQ, resolve ppcByString port, and attach 'timo' reply attr")
@@ -383,14 +387,13 @@ struct PPCLoopbackTests {
             applications: [finderApp],
             users: ["testuser": "afttest1"]
         )
-        defer { Task { await responder.stop() } }
         let port = responder.boundPort
 
+        do {
         // 1. Wildcard portTypeStr="=" on 'SREQ' must be rejected with 'SREJ' code 2 (destPortErr -906),
         //    matching Mac OS 9.2.2 `nlib -20987` `FUN_10008518` (`04-ppc-eppc.md` §2.4).
         do {
             let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
-            defer { Task { await client.close() } }
             do {
                 try await client.startSession(
                     targetPort: PPCPortRec(name: "Finder", kind: .string("=")),
@@ -400,6 +403,7 @@ struct PPCLoopbackTests {
             } catch PPCError.sessionRejected(let code) {
                 #expect(code == PPCSessionRejectCode.destPortNotFound.rawValue)
             }
+            await client.close()
         }
 
         // 2. EPPCClient.resolvePort performs dedicated 'LPRT' lookup and returns exact ppcByString "MACSep01".
@@ -410,20 +414,26 @@ struct PPCLoopbackTests {
         //    attaches 'timo' (keyTimeoutAttr = 3600 ticks) required by Mac OS 9.2.2 `PACK 8 AevtMgr` `FUN_000047fe`.
         do {
             let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
-            defer { Task { await client.close() } }
             try await client.startSession(
                 targetPort: resolved,
                 auth: .registeredUser(username: "testuser", password: "afttest1")
             )
             let reply = try await client.sendAppleEvent(.getAETE(), expectReply: true, throwOnReplyError: true)
+            await client.close()
             let dicts = try AETEDecoder.decodeFromReply(try #require(reply))
             #expect(dicts == [PPCBuiltinDictionaries.finder])
         }
 
         let received = await responder.receivedEvents
+        let firstReceived = try #require(received.first)
         #expect(received.count == 1)
-        let timoAttr = received[0].event.attributes.first { $0.keyword == AEConstants.keyTimeoutAttr }
+        let timoAttr = firstReceived.event.attributes.first { $0.keyword == AEConstants.keyTimeoutAttr }
         #expect(timoAttr?.value == .int32(3600))
+        await responder.stop()
+        } catch {
+            await responder.stop()
+            throw error
+        }
     }
     #endif
 }

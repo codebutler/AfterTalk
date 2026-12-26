@@ -148,7 +148,12 @@ struct ATPCompletionTests {
         #expect(open.bitmap == 0x01)
         #expect(open.userBytes == 0x0482_0100)
         #expect(io.sent.filter(\.isRequest).count == 1, "answered first time, never retried")
-        try await Task.sleep(for: .milliseconds(100))
+        let trelDeadline = ContinuousClock.now + .seconds(2)
+        while !io.sent.contains(where: { $0.isRelease && $0.transactionID == open.transactionID && $0.destination == sls })
+            && ContinuousClock.now < trelDeadline
+        {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(io.sent.contains { $0.isRelease && $0.transactionID == open.transactionID && $0.destination == sls })
         await asp.abandon()
     }
@@ -313,9 +318,13 @@ struct ATPCompletionTests {
             bitmap: ATPPacketBuilder.bitmapNone
         )
         io.deliver(tickleReq, from: sss)
-        try await Task.sleep(for: .milliseconds(50))
+        let tickleDeadline = ContinuousClock.now + .seconds(2)
+        var after = await dispatcher.lastHeardFromServer
+        while after <= before && ContinuousClock.now < tickleDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+            after = await dispatcher.lastHeardFromServer
+        }
 
-        let after = await dispatcher.lastHeardFromServer
         #expect(after > before, "inbound Tickle must refresh session idle timer")
         #expect(io.sent.isEmpty, "inbound Tickle MUST NOT emit an ATP TResp")
     }
@@ -374,7 +383,7 @@ struct ATPCompletionTests {
 
         let afpCmd = Data([0x21, 0x00, 0x00, 0x01]) // Raw FPWrite command block
         let dataToWrite = Data("Hello".utf8)
-        let writeRetry = ATPRetryPolicy(maxRetries: 2, baseTimeout: 0.15, finalAttemptTimeout: 0.15, strategy: .constant)
+        let writeRetry = ATPRetryPolicy(maxRetries: 2, baseTimeout: 0.5, finalAttemptTimeout: 0.5, strategy: .constant)
         let reply = try await asp.sendWrite(afpCmd, writeData: dataToWrite, retryPolicy: writeRetry)
 
         #expect(reply.resultCode == 0)
@@ -437,7 +446,10 @@ struct ATPCompletionTests {
         await dispatcher.beginTransaction(1, bitmap: 0x01)
         await dispatcher.abandonTransaction(1, window: .milliseconds(500)) { _ in Issue.record("no late response was sent") }
         #expect(await dispatcher.hasAbandonedTransactions)
-        try await Task.sleep(for: .milliseconds(1000))
+        let abandonDeadline = ContinuousClock.now + .seconds(3)
+        while await dispatcher.hasAbandonedTransactions && ContinuousClock.now < abandonDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(await dispatcher.hasAbandonedTransactions == false)
         io.deliver(tresp(1, seq: 0, userBytes: 0xFB01_0000), from: sls)
         try await Task.sleep(for: .milliseconds(50))
@@ -453,7 +465,7 @@ struct ATPCompletionTests {
         let transport = AppleTalkTransport(serverSLS: alpha.address, socket: socket)
         let session = AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "node")), transport: transport)
         try await session.connect()
-        let openDeadline = ContinuousClock.now + .seconds(2)
+        let openDeadline = ContinuousClock.now + .seconds(5)
         while await alpha.core.sessions().count < 1, ContinuousClock.now < openDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }

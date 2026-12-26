@@ -233,8 +233,12 @@ struct LiveP2PIntegrationTests {
 
         // 7. Bob revokes Alice -> active AFP session & P2P tunnel drop immediately!
         await bobMgr.revokePeer(peerID: aliceID.peerID)
-        try await Task.sleep(for: .milliseconds(500))
-        let postRevokeSessions = await afpServer.sessions()
+        let revokeDeadline = ContinuousClock.now + .seconds(5)
+        var postRevokeSessions = await afpServer.sessions()
+        while !postRevokeSessions.isEmpty && ContinuousClock.now < revokeDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+            postRevokeSessions = await afpServer.sessions()
+        }
         print("[LIVE] Post-revocation AFP sessions on Bob: \(postRevokeSessions.count)")
         #expect(postRevokeSessions.isEmpty)
 

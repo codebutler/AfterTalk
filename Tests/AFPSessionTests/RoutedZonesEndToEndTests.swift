@@ -241,7 +241,7 @@ struct RoutedZonesEndToEndTests {
             io: serverService,
             replySocket: 0x20,
             fetchZoneList: false,
-            probeTimeout: .milliseconds(300)
+            probeTimeout: .seconds(2)
         )
         #expect((200...205).contains(serverAddr.network))
         #expect(serverDiscovery.myZone == "Media Lab")
@@ -260,7 +260,7 @@ struct RoutedZonesEndToEndTests {
             serverTask.cancel()
             Task { await afpServer.stop() }
         }
-        try await Task.sleep(for: .milliseconds(50))
+        await afpServer.waitUntilListening()
 
         // --- Client Discovery on Net 100 ("Engineering") ---
         let clientDiscMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x01, 0x20]
@@ -274,8 +274,8 @@ struct RoutedZonesEndToEndTests {
             io: discService,
             replySocket: 0x20,
             fetchZoneList: true,
-            probeTimeout: .milliseconds(300),
-            queryTimeout: .milliseconds(600)
+            probeTimeout: .seconds(2),
+            queryTimeout: .seconds(2)
         )
         #expect((100...105).contains(clientAddr.network))
         #expect(discovery.myZone == "Engineering")

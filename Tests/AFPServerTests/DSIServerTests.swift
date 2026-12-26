@@ -165,13 +165,17 @@ struct DSIServerTests {
         // 7. Server attention message (DSIAttention -> 0x2000)
         let sentCount = await server.sendServerMessage("Maintenance in 5 minutes")
         #expect(sentCount == 1)
-        try await Task.sleep(for: .milliseconds(80))
+        let attnDeadline = ContinuousClock.now + .seconds(3)
+        while !receivedAttention.codes.contains(AFPAttention.serverMessage) && ContinuousClock.now < attnDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
         #expect(receivedAttention.codes.contains(AFPAttention.serverMessage))
 
         // Fetch server message via FPGetSrvrMsg (command 0x26, msgType=1 server msg, bitmap=0x0001 getMessage)
         let getMsgReply = try await client.command([0x26, 0x00, 0x00, 0x01, 0x00, 0x01])
-        #expect(getMsgReply.count >= 5)
+        try #require(getMsgReply.count >= 5)
         let msgLen = Int(getMsgReply[4])
+        try #require(getMsgReply.count >= 5 + msgLen)
         let msgStr = String(decoding: getMsgReply[5..<(5 + msgLen)], as: UTF8.self)
         #expect(msgStr == "Maintenance in 5 minutes")
 

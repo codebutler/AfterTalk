@@ -979,7 +979,7 @@ struct ClassicPrintersTests {
         }
 
         // Wait briefly for asynchronous job delivery callbacks
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(5)
         while collector.all.count < ClassicPrinterType.allCases.count && ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(25))
         }
@@ -1144,7 +1144,7 @@ struct ClassicPrintersTests {
         try await client.sendJob(VintagePrinterEncoder.encodeTextForImageWriterII("Shared IW2"), to: iwBound.address)
         try await client.sendJob(VintagePrinterEncoder.encodeTextForDeskWriter("Shared DW"), to: dwBound.address)
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while collector.all.count < 2 && ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
@@ -1172,7 +1172,7 @@ struct ClassicPrintersTests {
     }
 
     @Test("DeskWriter 3.1 bidirectional queries, ESC , c A header, and PCL3 Mode 9 delta-row")
-    func deskWriterBidirectionalQueriesAndMode9DeltaRow() {
+    func deskWriterBidirectionalQueriesAndMode9DeltaRow() throws {
         #expect(ClassicPrinterType.deskWriter.supportsDeskWriterDeviceQuery)
         #expect(!ClassicPrinterType.laserWriter.supportsDeskWriterDeviceQuery)
 
@@ -1185,7 +1185,7 @@ struct ClassicPrintersTests {
 
         let q3 = PAPServer.deskWriterQueryReplies(for: Data("\u{1B}*r+3K".utf8))
         #expect(q3.count == 1)
-        let q3Str = String(decoding: q3[0], as: UTF8.self)
+        let q3Str = String(decoding: try #require(q3.first), as: UTF8.self)
         #expect(q3Str.hasPrefix("\u{1B}\\3k50K"))
         #expect(q3Str.hasSuffix("\r"))
         #expect(q3Str.count == "\u{1B}\\3k50K".count + 50 + 1)

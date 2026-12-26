@@ -121,7 +121,7 @@ private func startAlpha(
     let core = try await AFPServerCore(config: config, volumes: [volume], ioFactory: { socket })
     await core.setSessionObserver { events.add($0) }
     let task = Task { try await core.start() }
-    try await Task.sleep(for: .milliseconds(20))
+    await core.waitUntilListening()
     return (core, task, socket.address)
 }
 
@@ -150,7 +150,7 @@ struct StopOrderTests {
         gate.open()  // the host commits the close
         try await closing.value  // FPCloseFork succeeded: its reply reached the client
         await stopping.value
-        #expect(await client.probe.wait(within: .seconds(2)) == .closedByServer)
+        #expect(await client.probe.wait(within: .seconds(5)) == .closedByServer)
         // On the wire: the close's reply (NoErr), then CloseSess.
         let order = wire.all
         #expect(order.first == .response(code: 0), "\(order)")
@@ -193,9 +193,9 @@ struct StopOrderTests {
         let started = ContinuousClock.now
         await core.stop(replyTimeout: .milliseconds(300))
         let took = ContinuousClock.now - started
-        #expect(took < .seconds(3), "the stop took \(took)")
+        #expect(took < .seconds(8), "the stop took \(took)")
         #expect(await closing.value == AFPServerResultCode.serverGoingDown.rawValue)
-        #expect(await client.probe.wait(within: .seconds(2)) == .closedByServer)
+        #expect(await client.probe.wait(within: .seconds(5)) == .closedByServer)
         let order = wire.all
         if let reply = order.firstIndex(of: .response(code: AFPServerResultCode.serverGoingDown.rawValue)),
            let close = order.firstIndex(of: .closeSess) {

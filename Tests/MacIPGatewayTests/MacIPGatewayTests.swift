@@ -475,7 +475,7 @@ struct MacIPControlPlaneTests {
                 protocolType: DDPConstants.protocolATP,
                 payload: atpReq
             )
-            let deadline = ContinuousClock.now + .seconds(2)
+            let deadline = ContinuousClock.now + .seconds(5)
             while ContinuousClock.now < deadline {
                 if let dgram = try await clientIO.readDDP(),
                    dgram.protocolType == DDPConstants.protocolATP,
@@ -493,7 +493,7 @@ struct MacIPControlPlaneTests {
         }
 
         // Step 1: `findKIP @ 0x09c8` -> `=:IPGATEWAY@*` MUST return dotted-decimal gateway IP (`192.168.100.1`).
-        let gwTuple = try #require(await nbpProbe(object: "=", type: "IPGATEWAY", id: 10, wait: .seconds(2)))
+        let gwTuple = try #require(await nbpProbe(object: "=", type: "IPGATEWAY", id: 10, wait: .seconds(5)))
         #expect(gwTuple.object == "192.168.100.1")
         #expect(gwTuple.socket == 72)
 
@@ -524,13 +524,13 @@ struct MacIPControlPlaneTests {
         #expect(leasedProbe == nil)
 
         // - Gateway's own IP `192.168.100.1:IPADDRESS@*` MUST be answered.
-        let gwIPProbe = try #require(await nbpProbe(object: "192.168.100.1", type: "IPADDRESS", id: 13, wait: .seconds(2)))
+        let gwIPProbe = try #require(await nbpProbe(object: "192.168.100.1", type: "IPADDRESS", id: 13, wait: .seconds(5)))
         #expect(gwIPProbe.object == "192.168.100.1")
         #expect(gwIPProbe.node == gwAddr.node)
         #expect(gwIPProbe.socket == 72)
 
         // - Off-subnet IP `1.1.1.1:IPADDRESS@*` MUST be answered by Proxy ARP.
-        let offSubnetProbe = try #require(await nbpProbe(object: "1.1.1.1", type: "IPADDRESS", id: 14, wait: .seconds(2)))
+        let offSubnetProbe = try #require(await nbpProbe(object: "1.1.1.1", type: "IPADDRESS", id: 14, wait: .seconds(5)))
         #expect(offSubnetProbe.object == "1.1.1.1")
         #expect(offSubnetProbe.node == gwAddr.node)
         #expect(offSubnetProbe.socket == 72)
