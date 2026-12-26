@@ -56,6 +56,7 @@ final class AppState {
     @State var showRetroProxyLog: Bool = false
     @State var showNetBootActivity: Bool = false
     @State var showARAPActivity: Bool = false
+    @State var showMCPActivity: Bool = false
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
     @State var showServerAddressModal: Bool = false
@@ -100,6 +101,7 @@ final class AppState {
     let routerService = AppleTalkRouterService()
     let ppcService = PPCService()
     let p2pService = P2PService()
+    let mcpService = MCPBridgeService()
     let nbpBrowser = NBPBrowseService()
     let bonjourBrowser = BonjourAFPBrowser()
     let slpBrowser = SLPAFPBrowser()

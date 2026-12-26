@@ -229,6 +229,7 @@ enum FocusedWindowKind {
     case retroProxyLog
     case netBootActivity
     case arapActivity
+    case mcpActivity
 }
 
 /// Stable ImGui window IDs so renaming visible titles never breaks focus routing
@@ -250,5 +251,6 @@ enum AfterTalkWindowID {
     static let retroProxyLog = "###retro_proxy_log"
     static let netBootActivity = "###netboot_activity"
     static let arapActivity = "###arap_activity"
+    static let mcpActivity = "###mcp_activity"
 }
 

@@ -14,6 +14,7 @@ import os
 import Foundation
 import Logging
 import AFPProtocol
+import AfterTalkClient
 import SwiftImGui
 
 /// An AFP-over-TCP server discovered via Bonjour (`_afpovertcp._tcp`).
@@ -81,21 +82,7 @@ struct BonjourAFPServer: Identifiable, Equatable, Sendable {
     /// Evaluate whether the server's advertised UAM list includes any method
     /// supported by AfterTalk over DSI/TCP (or Guest / No User Authent).
     static func evaluateUAMCompatibility(supportedUAMs: [String]) -> (compatible: Bool, reason: String?) {
-        // Keep selectable if the server returned an empty UAM list so the user can still attempt login.
-        guard !supportedUAMs.isEmpty else {
-            return (true, nil)
-        }
-
-        let preferred = AFPVersionNegotiator.preferredUAMs(for: .tcp)
-        let supportsRegistered = preferred.contains {
-            AFPVersionNegotiator.supportsUAM($0, serverUAMs: supportedUAMs)
-        }
-        let supportsGuest = AFPVersionNegotiator.supportsUAM("No User Authent", serverUAMs: supportedUAMs)
-
-        if supportsRegistered || supportsGuest {
-            return (true, nil)
-        }
-        return (false, "unsupported auth")
+        AFPServerProber.evaluateUAMCompatibility(supportedUAMs, transportKind: .tcp)
     }
 }
 
@@ -399,19 +386,11 @@ final class BonjourAFPBrowser {
             connection.cancel()
 
             let info = try AFPServerInfo(data: statusPayload)
-            let preferredName: String? = {
-                if let utf8 = info.utf8ServerName?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !utf8.isEmpty {
-                    return utf8
-                }
-                let raw = info.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-                return raw.isEmpty ? nil : raw
-            }()
-
-            outcome.serverName = preferredName
-            outcome.supportedUAMs = info.uamList
-            outcome.supportedAFPVersions = info.afpVersions
-            outcome.serverSignature = info.serverSignature
+            let probed = AFPServerProbeResult(info: info, transportKind: .tcp)
+            outcome.serverName = probed.preferredDisplayName
+            outcome.supportedUAMs = probed.supportedUAMs
+            outcome.supportedAFPVersions = probed.afpVersions
+            outcome.serverSignature = probed.serverSignature
             outcome.didParseServerInfo = true
         } catch {
             connection.cancel()

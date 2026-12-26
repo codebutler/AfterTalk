@@ -7,9 +7,11 @@
 // sockets and routes received jobs through `PrintOutputBackend` (PDF, PNG, Raw/PS, or CUPS).
 
 import Foundation
+import AFPSession
 import AppleTalkCore
 import AFPProtocol
 import PAPProtocol
+import Shared
 import SwiftImGui
 
 enum PrintJobTransport: String, Equatable {
@@ -319,38 +321,30 @@ final class PrintSharingService {
 
         let papSetup: PAPTransportSetup
         if useAppleTalk && !papConfigs.isEmpty {
-            let lowerIface = interfaceName.lowercased()
-            if TashTalkConstants.isTashTalkInterface(interfaceName) {
-                guard let devPath = TashTalkConstants.parseSpec(interfaceName) else {
-                    isStarting = false
-                    errorMessage = "Invalid TashTalk serial device: \(interfaceName)"
-                    return
-                }
-                papSetup = .sharedIO(TashTalkService(devicePath: devPath, isServerNode: true))
-            } else if lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
-                let spec = LToUDPConstants.parseSpec(interfaceName)
-                papSetup = .sharedIO(LToUDPService(
-                    group: spec?.group ?? LToUDPConstants.defaultMulticastGroup,
-                    port: spec?.port ?? LToUDPConstants.defaultPort,
-                    isServerNode: true
-                ))
-            } else if lowerIface.hasPrefix(AURPConstants.interfacePrefix) {
-                guard let spec = AURPConstants.parseSpec(interfaceName) else {
-                    isStarting = false
-                    errorMessage = "Invalid AURP peer address: \(interfaceName)"
-                    return
-                }
-                papSetup = .sharedIO(AURPTunnelService(
-                    peerHost: spec.peerHost,
-                    peerPort: spec.peerPort,
-                    localPort: spec.localPort
-                ))
-            } else {
+            do {
+                let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interfaceName)
                 #if os(macOS)
-                papSetup = useXPC ? .xpcFactory : .sharedIO(LocalAppleTalkService())
+                if case .etherTalk = transport, useXPC {
+                    papSetup = .xpcFactory
+                } else {
+                    papSetup = .sharedIO(try AppleTalkDatagramOpener.make(
+                        transport: transport,
+                        mode: .standalone,
+                        isServerNode: true
+                    ).io)
+                }
                 #else
-                papSetup = .sharedIO(LocalAppleTalkService())
+                _ = useXPC
+                papSetup = .sharedIO(try AppleTalkDatagramOpener.make(
+                    transport: transport,
+                    mode: .standalone,
+                    isServerNode: true
+                ).io)
                 #endif
+            } catch {
+                isStarting = false
+                errorMessage = error.localizedDescription
+                return
             }
         } else {
             papSetup = .none

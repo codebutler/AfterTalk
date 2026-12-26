@@ -84,10 +84,17 @@ xcodegen generate
 grep -i "error\|fail\|timeout" /tmp/test.log
 ```
 
-### CLI & GUI Feature Parity - Expose New User-Facing Features in `AfterTalkGUI`
-**IMPORTANT**: When implementing a new user-facing protocol feature, service, or `aft` CLI subcommand:
-1. **ALWAYS** check whether it belongs in `AfterTalkGUI` (for example, `aft talk` diagnostics in `AppleTalkToolsScreen`, services in `SettingsScreen` / `ToolbarScreen`, AFP operations in `FileBrowserScreen` / dialogs) and expose it in the GUI in the same PR unless the user or issue explicitly scopes it to CLI-only.
-2. When adding a GUI feature, also add a demo seed / capture step in `Apps/AfterTalkGUI/Utilities/ScreenshotCapture.swift` so it is covered by screenshot QA.
+### Shared Libraries First - NEVER Duplicate Logic Across CLI, GUI, and MCP
+**IMPORTANT**: Business logic, protocol codecs, transport opening, NBP/PAP/SLP/Bonjour resolution, AFP probing, resource fork/DTDB inspection, and service management **MUST** live in `Libraries/`, never copy-pasted across frontends.
+1. **NEVER** duplicate protocol, transport, parsing, or inspection logic across `Apps/AfterTalkCLI/`, `Apps/AfterTalkGUI/`, and `Libraries/AfterTalkMCP/`.
+2. **ALWAYS** place reusable logic in the appropriate library under `Libraries/` (returning pure `Sendable` / `Codable` models, free of `SwiftImGui` or `ArgumentParser` dependencies) so CLI, GUI, and MCP stay thin adapters over a single implementation.
+3. Keep `Libraries/` targets used by `AfterTalkEmbed` (WASI) free of non-WASI dependencies (`#if !os(WASI)` where needed).
+
+### CLI, GUI & MCP Feature Parity - ALWAYS Expose New Features Across All Frontends
+**IMPORTANT**: When implementing a new user-facing protocol feature, transport, service, archive/media decoder, or `aft` CLI subcommand:
+1. **GUI parity**: Check whether it belongs in `AfterTalkGUI` (for example, `aft talk` diagnostics in `AppleTalkToolsScreen`, services in `SettingsScreen` / `ToolbarScreen`, AFP operations in `FileBrowserScreen` / dialogs) and expose it in the GUI in the same PR unless the user or issue explicitly scopes it to CLI-only.
+2. **MCP parity (`Libraries/AfterTalkMCP`)**: Expose the new capability in `AfterTalkMCP` in the same PR — extending existing generalized surfaces first (`TransportSpec`, `FileTarget`, `talk_probe`, `service_*` daemon kinds, `mac_*` decoders, or `AppState.buildMCPStateTree()` / `dispatchMCPGUIAction()` for GUI windows) rather than adding redundant one-off tools, and add tests in `Tests/AfterTalkMCPTests/`.
+3. When adding a GUI feature, also add a demo seed / capture step in `Apps/AfterTalkGUI/Utilities/ScreenshotCapture/` so it is covered by screenshot QA.
 
 ### Pull Requests - ALWAYS Include Screenshots for UI Changes
 **IMPORTANT**: Every PR that touches GUI or visual code (`Apps/AfterTalkGUI/`, `SwiftImGui/`, `Apps/AfterTalk/`, icons, themes, layout, dialogs):
@@ -115,7 +122,7 @@ grep -i "error\|fail\|timeout" /tmp/test.log
    - When visually inspecting PR screenshots, explicitly check for and reject any non-Platinum or modern-web styling before opening or merging.
 6. **Settings vs. Monitor/Activity Window Separation**:
    - **Settings tabs are for configuration only** (plus a compact 1-line status summary and a `Show <Monitor/Activity>…` button).
-   - **Live runtime lists, queues, leases, and logs always belong in their own dedicated Classic Mac OS 9 Monitor/Activity window** (accessible from the Toolbar and via the `Show …` button in Settings — e.g. `Mounted Volumes`, `AppleShare Activity`, `Printers`, `AppleTalk Tools`, `Retro Proxy Log`, `NetBoot Activity`, `ARAP Activity`).
+   - **Live runtime lists, queues, leases, and logs always belong in their own dedicated Classic Mac OS 9 Monitor/Activity window** (accessible from the Toolbar and via the `Show …` button in Settings — e.g. `Mounted Volumes`, `AppleShare Activity`, `Printers`, `AppleTalk Tools`, `Retro Proxy Log`, `NetBoot Activity`, `ARAP Activity`, `MCP Activity`).
 
 ### Linux GUI & Headless Wayland Testing (Sway)
 To build `AfterTalkGUI` on Linux and verify native Wayland multi-window (`SDL_VIDEODRIVER=wayland`, `xdg_shell`, zero-config Sway auto-floating for fixed-size windows, overflowing `xdg_popup` menus, and a live `grim` compositor screenshot):

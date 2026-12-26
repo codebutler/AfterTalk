@@ -1,0 +1,375 @@
+// TransportSpec.swift
+// AfterTalkMCP
+//
+// Unified transport, credential, and virtual-filesystem (FileTarget) schemas
+// shared across all AfterTalkMCP tools and resources.
+
+#if !os(WASI)
+import Foundation
+import AppleTalkCore
+import AFPProtocol
+import AFPSession
+import AfterTalkClient
+import ClassicMacArchives
+import Shared
+import Utilities
+
+// MARK: - Unified TransportSpec
+
+/// Unified transport specification accepted by all AppleTalk, AFP, PAP, and PPC tools.
+///
+/// Omitting `transport` (or individual fields) inherits the active `AfterTalkGUI`
+/// settings when attached, or CLI defaults (`--default-interface` / `--default-transport`).
+public struct TransportSpec: Codable, Equatable, Sendable {
+    public var type: String?
+    public var host: String?
+    public var port: UInt16?
+    public var interface: String?
+    public var ltoudpGroup: String?
+    public var aurpPeer: String?
+    public var aurpLocalPort: UInt16?
+    public var localNode: UInt8?
+    public var peerID: String?
+    public var serialDevice: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case host
+        case port
+        case interface
+        case ltoudpGroup = "ltoudp_group"
+        case aurpPeer = "aurp_peer"
+        case aurpLocalPort = "aurp_local_port"
+        case localNode = "local_node"
+        case peerID = "peer_id"
+        case serialDevice = "serial_device"
+    }
+
+    public init(
+        type: String? = nil,
+        host: String? = nil,
+        port: UInt16? = nil,
+        interface: String? = nil,
+        ltoudpGroup: String? = nil,
+        aurpPeer: String? = nil,
+        aurpLocalPort: UInt16? = nil,
+        localNode: UInt8? = nil,
+        peerID: String? = nil,
+        serialDevice: String? = nil
+    ) {
+        self.type = type
+        self.host = host
+        self.port = port
+        self.interface = interface
+        self.ltoudpGroup = ltoudpGroup
+        self.aurpPeer = aurpPeer
+        self.aurpLocalPort = aurpLocalPort
+        self.localNode = localNode
+        self.peerID = peerID
+        self.serialDevice = serialDevice
+    }
+
+    /// Resolves this specification to an AfterTalk ``NetworkTransport`` plus optional
+    /// target ``AppleTalkAddress`` (required for AppleTalk transports when connecting).
+    public func resolveNetworkTransport(
+        defaultInterface: String? = nil,
+        defaultTransportType: String? = nil
+    ) throws -> (transport: NetworkTransport, serverAddress: AppleTalkAddress?) {
+        let inferredType: String
+        if let explicit = type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !explicit.isEmpty {
+            inferredType = explicit
+        } else if let aurp = aurpPeer, !aurp.isEmpty {
+            inferredType = "aurp"
+        } else if let serial = serialDevice, !serial.isEmpty {
+            inferredType = "tashtalk"
+        } else if let group = ltoudpGroup, !group.isEmpty {
+            inferredType = "ltoudp"
+        } else if let h = host, !h.isEmpty {
+            inferredType = NetworkInterfaces.detectTransport(from: h)
+        } else if let def = defaultTransportType?.lowercased(), !def.isEmpty {
+            inferredType = def
+        } else {
+            inferredType = "ethertalk"
+        }
+
+        let parsedAddress: AppleTalkAddress? = host.flatMap { try? AddressParser.parseAddress($0) }
+
+        switch inferredType {
+        case "tcp":
+            guard let host, !host.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("TCP transport requires 'host'.")
+            }
+            return (.tcp(host: host, port: port ?? 548), nil)
+
+        case "ethertalk", "appletalk":
+            let iface = interface ?? defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
+            return (.etherTalk(interface: iface), parsedAddress)
+
+        case "ltoudp":
+            if let spec = ltoudpGroup, let parsed = LToUDPConstants.parseSpec(spec) {
+                return (.ltoUDP(group: parsed.group, port: parsed.port), parsedAddress)
+            }
+            return (.ltoUDP(), parsedAddress)
+
+        case "aurp":
+            guard let aurpSpec = aurpPeer, let parsed = AURPConstants.parseSpec(aurpSpec) else {
+                throw AfterTalkMCPError.invalidArgument("AURP transport requires 'aurp_peer' (host[:port]).")
+            }
+            return (.aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: aurpLocalPort ?? AURPConstants.defaultPort), parsedAddress)
+
+        case "tashtalk":
+            let dev = serialDevice ?? SerialPortDiscovery.availableDevices().first?.path
+            guard let dev, !dev.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("TashTalk transport requires 'serial_device' (no USB serial port auto-detected).")
+            }
+            let normalized = TashTalkConstants.parseSpec(dev) ?? dev
+            return (.tashTalk(device: normalized), parsedAddress)
+
+        default:
+            throw AfterTalkMCPError.invalidArgument("Unsupported transport type '\(inferredType)'. Expected tcp, ethertalk, ltoudp, aurp, tashtalk, bonjour, slp, or p2p.")
+        }
+    }
+}
+
+// MARK: - Credential Reference
+
+/// Credential reference designed to keep plaintext secrets out of LLM prompts.
+public struct CredentialRef: Codable, Equatable, Sendable {
+    public var mode: String?
+    public var username: String?
+    public var password: String?
+    public var passwordEnv: String?
+    public var volumePassword: String?
+    public var volumePasswordEnv: String?
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case username
+        case password
+        case passwordEnv = "password_env"
+        case volumePassword = "volume_password"
+        case volumePasswordEnv = "volume_password_env"
+    }
+
+    public init(
+        mode: String? = nil,
+        username: String? = nil,
+        password: String? = nil,
+        passwordEnv: String? = nil,
+        volumePassword: String? = nil,
+        volumePasswordEnv: String? = nil
+    ) {
+        self.mode = mode
+        self.username = username
+        self.password = password
+        self.passwordEnv = passwordEnv
+        self.volumePassword = volumePassword
+        self.volumePasswordEnv = volumePasswordEnv
+    }
+
+    /// Resolves effective `(username, password, isGuest)` checking explicit values,
+    /// `password_env` / `AFTERTALK_PASSWORD`, and macOS Keychain (`AFPKeychainStore`).
+    public func resolve(serverKey: String? = nil) -> (username: String?, password: String?, isGuest: Bool) {
+        let lowerMode = mode?.lowercased()
+        if lowerMode == "guest" {
+            return (nil, nil, true)
+        }
+
+        let effectiveUser = username?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let user = effectiveUser, !user.isEmpty else {
+            return (nil, nil, true)
+        }
+
+        if let p = password, !p.isEmpty {
+            return (user, p, false)
+        }
+        if let envName = passwordEnv, !envName.isEmpty,
+           let val = ProcessInfo.processInfo.environment[envName] {
+            return (user, val, false)
+        }
+        #if os(macOS)
+        if let key = serverKey {
+            if let kc = AFPKeychainStore.loadPassword(serverKey: key, username: user) {
+                return (user, kc, false)
+            }
+            let guiPass = KeychainCredentialStore.get(serverKey: key, kind: .loginPassword)
+            if !guiPass.isEmpty {
+                return (user, guiPass, false)
+            }
+        }
+        #endif
+        if let envDefault = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
+            return (user, envDefault, false)
+        }
+        return (user, "", false)
+    }
+
+    /// Resolves an optional AFP volume password from explicit field, env var, or Keychain.
+    public func resolveVolumePassword(serverKey: String? = nil, volumeName: String? = nil) -> String? {
+        if let vp = volumePassword, !vp.isEmpty { return vp }
+        if let envName = volumePasswordEnv, !envName.isEmpty,
+           let val = ProcessInfo.processInfo.environment[envName] {
+            return val
+        }
+        #if os(macOS)
+        if let key = serverKey, let vol = volumeName {
+            if let kc = AFPKeychainStore.loadVolumePassword(serverKey: key, volumeName: vol) {
+                return kc
+            }
+            let guiPass = KeychainCredentialStore.get(serverKey: key, kind: .volumePassword)
+            if !guiPass.isEmpty { return guiPass }
+        }
+        #endif
+        return nil
+    }
+}
+
+// MARK: - Unified FileTarget (Classic Mac VFS Target)
+
+/// Unified Classic Mac virtual-filesystem target supporting live AFP volumes,
+/// local files (with macOS named resource forks / Linux AppleDouble sidecars),
+/// HFS/Disk Copy/NDIF disk images, and MacBinary/BinHex/StuffIt archives.
+public indirect enum FileTarget: Codable, Equatable, Sendable {
+    case afp(sessionID: String, volume: String?, path: String)
+    case local(path: String)
+    case diskImage(source: FileTarget, path: String)
+    case archive(source: FileTarget, path: String?)
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case sessionID = "session_id"
+        case volume
+        case path
+        case source
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind).lowercased()
+        switch kind {
+        case "afp":
+            let sessionID = try c.decode(String.self, forKey: .sessionID)
+            let volume = try c.decodeIfPresent(String.self, forKey: .volume)
+            let path = try c.decodeIfPresent(String.self, forKey: .path) ?? "/"
+            self = .afp(sessionID: sessionID, volume: volume, path: path)
+        case "local":
+            let path = try c.decode(String.self, forKey: .path)
+            self = .local(path: path)
+        case "disk_image", "diskimage":
+            let source = try c.decode(FileTarget.self, forKey: .source)
+            let path = try c.decodeIfPresent(String.self, forKey: .path) ?? "/"
+            self = .diskImage(source: source, path: path)
+        case "archive":
+            let source = try c.decode(FileTarget.self, forKey: .source)
+            let path = try c.decodeIfPresent(String.self, forKey: .path)
+            self = .archive(source: source, path: path)
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind,
+                in: c,
+                debugDescription: "Unknown FileTarget kind '\(kind)'. Expected afp, local, disk_image, or archive."
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .afp(let sessionID, let volume, let path):
+            try c.encode("afp", forKey: .kind)
+            try c.encode(sessionID, forKey: .sessionID)
+            try c.encodeIfPresent(volume, forKey: .volume)
+            try c.encode(path, forKey: .path)
+        case .local(let path):
+            try c.encode("local", forKey: .kind)
+            try c.encode(path, forKey: .path)
+        case .diskImage(let source, let path):
+            try c.encode("disk_image", forKey: .kind)
+            try c.encode(source, forKey: .source)
+            try c.encode(path, forKey: .path)
+        case .archive(let source, let path):
+            try c.encode("archive", forKey: .kind)
+            try c.encode(source, forKey: .source)
+            try c.encodeIfPresent(path, forKey: .path)
+        }
+    }
+}
+
+// MARK: - Classic Mac Path Normalization Helper
+
+/// Normalizes both Unix `/` paths and Classic Mac HFS `:` paths into clean
+/// slash-separated components relative to a volume root.
+public enum MCPPathNormalizer {
+    /// Normalizes a user/LLM-supplied AFP or HFS path (accepting both `/System Folder/Finder`
+    /// and `Macintosh HD:System Folder:Finder`).
+    public static func normalizeComponents(_ rawPath: String, volumeName: String? = nil) -> [String] {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "/" || trimmed == ":" || trimmed == "." {
+            return []
+        }
+
+        // If path uses HFS colon separators without leading '/', parse as colon path.
+        if !trimmed.contains("/") && trimmed.contains(":") {
+            var parts = trimmed.split(separator: ":", omittingEmptySubsequences: true).map(String.init)
+            if let vol = volumeName, let first = parts.first, first.caseInsensitiveCompare(vol) == .orderedSame {
+                parts.removeFirst()
+            }
+            return parts.filter { $0 != "." }
+        }
+
+        var parts = trimmed.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        if trimmed.hasPrefix("/"), let vol = volumeName, let first = parts.first,
+           first.caseInsensitiveCompare(vol) == .orderedSame {
+            parts.removeFirst()
+        }
+        return parts.filter { $0 != "." }
+    }
+
+    /// Formats normalized components as an AFP relative path (or `"/"` for volume root).
+    public static func slashPath(_ rawPath: String, volumeName: String? = nil) -> String {
+        let comps = normalizeComponents(rawPath, volumeName: volumeName)
+        return comps.isEmpty ? "/" : comps.joined(separator: "/")
+    }
+
+    /// Formats Classic Mac HFS colon path (e.g. `"Macintosh HD:System Folder:Finder"`).
+    public static func hfsPath(volumeName: String, components: [String], isDirectory: Bool = false) -> String {
+        if components.isEmpty {
+            return "\(volumeName):"
+        }
+        let body = "\(volumeName):\(components.joined(separator: ":"))"
+        return isDirectory ? "\(body):" : body
+    }
+
+    /// Expands `~` in local host paths.
+    public static func expandLocalPath(_ path: String) -> String {
+        (path as NSString).expandingTildeInPath
+    }
+}
+
+// MARK: - AfterTalkMCP Error
+
+/// Structured error type surfaced by AfterTalkMCP backends and tools.
+public enum AfterTalkMCPError: Error, LocalizedError, Sendable {
+    case invalidArgument(String)
+    case readOnlyMode(String)
+    case sessionNotFound(String)
+    case serviceNotFound(String)
+    case notSupported(String)
+    case guiNotAttached
+    case approvalDenied(String)
+    case operationFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidArgument(let msg): return "Invalid argument: \(msg)"
+        case .readOnlyMode(let op): return "Operation '\(op)' is disabled because AfterTalkMCP is running in read-only mode."
+        case .sessionNotFound(let id): return "AFP session '\(id)' not found. Call afp_connect or inspect aftertalk://sessions."
+        case .serviceNotFound(let id): return "Managed service '\(id)' not found. Call service_list or inspect aftertalk://services."
+        case .notSupported(let msg): return "Not supported: \(msg)"
+        case .guiNotAttached: return "This tool requires AfterTalkMCP to be attached to a running AfterTalkGUI instance."
+        case .approvalDenied(let msg): return "MCP client approval denied: \(msg)"
+        case .operationFailed(let msg): return msg
+        }
+    }
+}
+#endif

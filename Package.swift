@@ -13,8 +13,9 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/apple/swift-log", from: "1.5.0"),
     .package(url: "https://github.com/apple/swift-nio", from: "2.65.0"),
     .package(url: "https://github.com/apple/swift-nio-ssl", from: "2.29.0"),
-    .package(url: "https://github.com/apple/swift-crypto", from: "3.10.0"),
+    .package(url: "https://github.com/apple/swift-crypto", from: "4.0.0"),
     .package(url: "https://github.com/scinfu/SwiftSoup", from: "2.7.5"),
+    .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.0.0"),
     // Upstream 0.0.3+ imports FoundationEssentials where it exists (no ICU on WASI).
     .package(url: "https://github.com/apple/swift-binary-parsing.git", exact: "0.0.4"),
 ]
@@ -243,11 +244,43 @@ var packageTargets: [Target] = [
         name: "AfterTalkClient",
         dependencies: [
             "AFPProtocol",
+            "AppleTalkCore",
             "Utilities",
             "Shared",
             .product(name: "Logging", package: "swift-log"),
         ],
         path: "Libraries/AfterTalkClient"
+    ),
+
+    // Model Context Protocol (MCP) server library built on modelcontextprotocol/swift-sdk
+    .target(
+        name: "AfterTalkMCP",
+        dependencies: [
+            "AFPProtocol",
+            "AFPServer",
+            "AFPSession",
+            "AFPFuse",
+            "AfterTalkClient",
+            "AppleTalkCore",
+            "AppleTalkRouter",
+            "AppleTalkP2P",
+            "ClassicMacArchives",
+            "MacIPGateway",
+            "PAPProtocol",
+            "PPCToolbox",
+            "TimeServer",
+            "ARAPServer",
+            "NetBootServer",
+            "RetroProxy",
+            "Utilities",
+            "Shared",
+            .product(name: "MCP", package: "swift-sdk", condition: .when(platforms: nonWASI)),
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/AfterTalkMCP"
     ),
 
     // The embedder ABI's station, records and host-backed volume. Plain
@@ -290,6 +323,8 @@ var packageTargets: [Target] = [
             "AFPServer",
             "AFPSession",
             "AFPFuse",
+            "AfterTalkClient",
+            "AfterTalkMCP",
             "AppleTalkCore",
             "AppleTalkRouter",
             "AppleTalkP2P",
@@ -442,6 +477,28 @@ var packageTargets: [Target] = [
         ],
         path: "Tests/RetroProxyTests"
     ),
+    .testTarget(
+        name: "AfterTalkMCPTests",
+        dependencies: [
+            "AfterTalkMCP",
+            "AFPProtocol",
+            "AFPServer",
+            "AFPSession",
+            "AfterTalkClient",
+            "AppleTalkCore",
+            "AppleTalkRouter",
+            "AppleTalkP2P",
+            "ClassicMacArchives",
+            "PAPProtocol",
+            "PPCToolbox",
+            "TimeServer",
+            "Utilities",
+            "Shared",
+            .product(name: "MCP", package: "swift-sdk", condition: .when(platforms: nonWASI)),
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Tests/AfterTalkMCPTests"
+    ),
 ]
 
 #if os(macOS)
@@ -469,8 +526,10 @@ if enableGUI {
             dependencies: [
                 "AFPProtocol",
                 "AFPServer",
+                "AFPSession",
                 "AFPFuse",
                 "AfterTalkClient",
+                "AfterTalkMCP",
                 "AppleTalkCore",
                 "AppleTalkRouter",
                 "AppleTalkP2P",
@@ -528,7 +587,7 @@ if enableGUI {
 let package = Package(
     name: "AfterTalk",
     platforms: [
-        .macOS(.v14),
+        .macOS(.v15),
     ],
     products: [
         // AFP Protocol Library - can be used standalone
@@ -610,6 +669,11 @@ let package = Package(
         .library(
             name: "ClassicMacArchives",
             targets: ["ClassicMacArchives"]
+        ),
+        // Model Context Protocol (MCP) server library
+        .library(
+            name: "AfterTalkMCP",
+            targets: ["AfterTalkMCP"]
         ),
         // AFP CLI client
         .executable(

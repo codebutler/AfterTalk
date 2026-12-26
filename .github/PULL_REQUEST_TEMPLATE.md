@@ -11,6 +11,8 @@ For non-UI PRs, write: Screenshots: N/A (no UI changes).
 
 ## Verification
 - [ ] `swift build` and `swift test` pass
+- [ ] Shared logic lives in `Libraries/` (no duplicated protocol, transport, parsing, or inspection logic across CLI, GUI, and MCP)
+- [ ] `Libraries/AfterTalkMCP` and `Tests/AfterTalkMCPTests` updated if new user-facing features, transports, services, decoders, or GUI screens were added (or N/A)
 - [ ] `project.yml` updated and verified locally with `xcodegen generate` if files/targets/settings changed (`AfterTalk.xcodeproj/` is gitignored and never committed)
 - [ ] `README.md` updated (if user-facing features, CLI commands, transports, or screens changed)
 - [ ] Visually inspected screenshots (if UI changed)

@@ -1,0 +1,277 @@
+// AppState+MCP.swift
+// AfterTalkGUI
+//
+// MCP window openers, generic `MCPInspectable` state-tree export, and
+// `gui_dispatch` action routing on AppState.
+
+import Foundation
+import MCP
+import AfterTalkMCP
+import SwiftImGui
+
+private typealias Value = MCP.Value
+
+extension AppState {
+    // MARK: - MCP Window Openers
+
+    func openMCPSettingsWindow() {
+        openSettingsWindow(tab: 10)
+    }
+
+    func openMCPActivityWindow() {
+        showMCPActivity = true
+        Task { await mcpService.refreshApprovalSnapshot() }
+        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+    }
+
+    // MARK: - Generic MCP State Tree (`aftertalk://gui/state/{+path}`)
+
+    func buildMCPStateTree() -> MCP.Value {
+        let focusedName: String = {
+            switch _focusedWindow {
+            case .toolbar: return "toolbar"
+            case .chooser: return "chooser"
+            case .serverAddress: return "server_address"
+            case .login: return "login"
+            case .volumeSelect: return "volume_select"
+            case .browser(let s): return "browser:\(s.id.uuidString)"
+            case .diskImage(let d): return "disk_image:\(d.id.uuidString)"
+            case .diskImageContentViewer: return "disk_image_viewer"
+            case .diskImageResourceViewer: return "disk_image_resources"
+            case .textViewer: return "content_viewer"
+            case .resourceViewer: return "resource_viewer"
+            case .getInfo: return "get_info"
+            case .connectionInfo: return "connection_info"
+            case .errorAlert: return "error_alert"
+            case .widgetGallery: return "widget_gallery"
+            case .settings: return "settings"
+            case .appleShareActivity: return "appleshare_activity"
+            case .printers: return "printers"
+            case .mountedVolumes: return "mounted_volumes"
+            case .appleTalkTools: return "appletalk_tools"
+            case .appleTalkRouter: return "appletalk_router"
+            case .programLinking: return "program_linking"
+            case .helperMonitor: return "helper_monitor"
+            case .peers: return "peers"
+            case .retroProxyLog: return "retro_proxy_log"
+            case .netBootActivity: return "netboot_activity"
+            case .arapActivity: return "arap_activity"
+            case .mcpActivity: return "mcp_activity"
+            case nil: return "none"
+            }
+        }()
+
+        let browserValues: [Value] = browserSessions.filter(\.isOpen).map { s in
+            .object([
+                "id": .string(s.id.uuidString),
+                "server_name": .string(s.serverName),
+                "volume": .string(s.volumeName),
+                "path": .string("/" + s.pathComponents.joined(separator: "/")),
+                "view_mode": .string("\(s.viewMode)"),
+                "read_only": .bool(s.isReadOnly),
+                "is_loading": .bool(s.isLoading),
+                "item_count": .int(s.items.count),
+                "selected_names": .array(s.selectedItems.map { .string($0.name) }),
+                "error": .string(s.error),
+            ])
+        }
+
+        let diskImageValues: [Value] = diskImageSessions.filter(\.isOpen).map { d in
+            .object([
+                "id": .string(d.id.uuidString),
+                "source_name": .string(d.sourceName),
+                "volume_name": .string(d.volume.volumeName),
+                "path": .string("/" + d.pathComponents.joined(separator: "/")),
+                "item_count": .int(d.items.count),
+                "selected_count": .int(d.selectedNodeIDs.count),
+            ])
+        }
+
+        return .object([
+            "focused": .string(focusedName),
+            "windows": .object([
+                "toolbar": .bool(showToolbar),
+                "chooser": .bool(showChooser),
+                "settings": .bool(showSettings),
+                "settings_tab": .int(Int(selectedSettingsTab)),
+                "appleshare_activity": .bool(showAppleShareActivity),
+                "printers": .bool(showPrinters),
+                "mounted_volumes": .bool(showMountedVolumes),
+                "appletalk_tools": .bool(showAppleTalkTools),
+                "appletalk_router": .bool(showAppleTalkRouter),
+                "program_linking": .bool(showProgramLinking),
+                "helper_monitor": .bool(showHelperMonitor),
+                "peers": .bool(showPeers),
+                "retro_proxy_log": .bool(showRetroProxyLog),
+                "netboot_activity": .bool(showNetBootActivity),
+                "arap_activity": .bool(showARAPActivity),
+                "mcp_activity": .bool(showMCPActivity),
+                "browsers": .array(browserValues),
+                "disk_images": .array(diskImageValues),
+            ]),
+            "chooser": .object([
+                "service": .string(selectedChooserService == .appleShare ? "AppleShare" : "LaserWriter"),
+                "is_discovering": .bool(isDiscovering),
+                "nbp_servers": .int(discoveredServers.count),
+                "bonjour_servers": .int(bonjourServers.count),
+                "slp_servers": .int(slpServers.count),
+                "printers": .int(discoveredPrinters.count),
+                "saved_servers": .array(savedServerStore.servers.map { .string($0.name) }),
+                "discovery_error": .string(discoveryError),
+            ]),
+            "settings": .object([
+                "default_interface": .string(selectedInterfaceName),
+                "nbp_zone": .string(nbpZone),
+                "enable_ltoudp": .bool(enableLToUDP),
+                "enable_tashtalk": .bool(enableTashTalk),
+                "auto_decode_archives": .bool(autoDecodeArchivesOnUpload),
+                "scheme_index": .int(currentSchemeIndex),
+                "appearance_mode": .int(Int(appearanceMode)),
+            ]),
+            "diagnostics": .object([
+                "error_alert_visible": .bool(showErrorAlert),
+                "error_alert_title": .string(errorAlertTitle),
+                "error_alert_message": .string(connectionError),
+                "fskit_extension_status": .string(fskitService.extensionStatus.label),
+                "helper_daemon_status": .string(fskitService.helperStatus.label),
+            ]),
+            "packet_monitor": .object([
+                "is_capturing": .bool(packetMonitor.isCapturing),
+                "interface": .string(packetMonitor.activeInterface),
+                "buffered_count": .int(packetMonitor.packets.count),
+                "total_captured": .int(Int(packetMonitor.totalCapturedCount)),
+                "selected_packet_id": packetMonitor.selectedPacketID.map { .int(Int($0)) } ?? .null,
+            ]),
+            "services": .object([
+                "file_sharing": .bool(fileSharingService.isRunning),
+                "print_sharing": .bool(printSharingService.isRunning),
+                "router": .bool(routerService.isRunning),
+                "macip": .bool(macIPGatewayService.isRunning),
+                "time_server": .bool(timeServerService.isRunning),
+                "netboot": .bool(netBootService.isRunning),
+                "retro_proxy": .bool(retroProxyService.isAnyRunning),
+                "arap": .bool(arapService.isRunning),
+                "p2p": .bool(p2pService.snapshot.isRunning),
+            ]),
+            "mcp": .object([
+                "enabled": .bool(mcpService.isEnabled),
+                "listening": .bool(mcpService.isListening),
+                "http_listening": .bool(mcpService.isHTTPListening),
+                "http_port": .int(mcpService.boundHTTPPort),
+                "read_only": .bool(mcpService.readOnly),
+                "socket_path": .string(mcpService.socketPath),
+                "pending_approvals": .int(mcpService.pendingApprovals.count),
+                "approved_clients": .int(mcpService.approvedClients.count),
+            ]),
+        ])
+    }
+
+    // MARK: - Generic MCP Action Dispatch (`gui_dispatch`)
+
+    func focusWindowByMCPName(_ name: String) {
+        switch name.lowercased() {
+        case "toolbar": openToolbarWindow()
+        case "chooser": openChooserWindow()
+        case "settings": openSettingsWindow()
+        case "appleshare_activity": openAppleShareActivityWindow()
+        case "printers": openPrintersWindow()
+        case "mounted_volumes": openMountedVolumesWindow()
+        case "appletalk_tools", "network_inspector": openNetworkInspectorWindow()
+        case "packet_monitor": openPacketMonitorWindow()
+        case "appletalk_router", "router": openAppleTalkRouterWindow()
+        case "program_linking", "ppc": openProgramLinkingWindow()
+        case "helper_monitor": openHelperMonitorWindow()
+        case "peers", "p2p": openPeersWindow()
+        case "retro_proxy_log": openRetroProxyLogWindow()
+        case "netboot_activity": openNetBootActivityWindow()
+        case "arap_activity": openARAPActivityWindow()
+        case "mcp_activity": openMCPActivityWindow()
+        default:
+            if let browser = browserSessions.first(where: { $0.id.uuidString.lowercased() == name.lowercased() || $0.volumeName.lowercased() == name.lowercased() }) {
+                SetWindowFocus.now("###browser_\(browser.id)")
+            }
+        }
+    }
+
+    func dispatchMCPGUIAction(action: String, params: [String: MCP.Value]) throws -> MCP.Value {
+        switch action.lowercased() {
+        case "window.open", "window.focus":
+            guard let target = params["window"]?.stringValue, !target.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'params.window' is required for \(action).")
+            }
+            if target.lowercased() == "settings", let tab = params["tab"]?.intValue {
+                openSettingsWindow(tab: Int32(tab))
+            } else {
+                focusWindowByMCPName(target)
+            }
+            return .object(["action": .string(action), "window": .string(target), "ok": .bool(true)])
+
+        case "window.close":
+            if let target = params["window"]?.stringValue?.lowercased() {
+                switch target {
+                case "chooser": showChooser = false
+                case "settings": showSettings = false
+                case "mcp_activity": showMCPActivity = false
+                case "appleshare_activity": showAppleShareActivity = false
+                case "printers": showPrinters = false
+                case "mounted_volumes": showMountedVolumes = false
+                case "appletalk_tools", "packet_monitor": showAppleTalkTools = false
+                case "appletalk_router", "router": showAppleTalkRouter = false
+                case "program_linking": showProgramLinking = false
+                case "peers": showPeers = false
+                case "retro_proxy_log": showRetroProxyLog = false
+                case "netboot_activity": showNetBootActivity = false
+                case "arap_activity": showARAPActivity = false
+                default: closeCurrentWindow()
+                }
+            } else {
+                closeCurrentWindow()
+            }
+            return .object(["action": .string("window.close"), "ok": .bool(true)])
+
+        case "chooser.refresh":
+            startDiscovery()
+            startBonjourDiscovery()
+            return .object(["action": .string("chooser.refresh"), "ok": .bool(true)])
+
+        case "chooser.connect_saved":
+            guard let name = params["name"]?.stringValue,
+                  let saved = savedServerStore.servers.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame || $0.key == name }) else {
+                throw AfterTalkMCPError.invalidArgument("Saved server '\(params["name"]?.stringValue ?? "")' not found.")
+            }
+            connectSavedServer(saved)
+            return .object(["action": .string("chooser.connect_saved"), "name": .string(saved.name), "ok": .bool(true)])
+
+        case "browser.refresh":
+            guard let session = activeBrowserSession else {
+                throw AfterTalkMCPError.invalidArgument("No open Finder browser window.")
+            }
+            session.refresh()
+            return .object(["action": .string("browser.refresh"), "volume": .string(session.volumeName), "ok": .bool(true)])
+
+        case "settings.set":
+            if let scheme = params["scheme_index"]?.intValue {
+                selectScheme(scheme)
+            }
+            if let appearance = params["appearance"]?.stringValue?.lowercased() {
+                switch appearance {
+                case "light": selectAppearanceMode(.light)
+                case "dark": selectAppearanceMode(.dark)
+                case "system": selectAppearanceMode(.system)
+                default: break
+                }
+            }
+            if let autoDecode = params["auto_decode_archives"]?.boolValue {
+                autoDecodeArchivesOnUpload = autoDecode
+            }
+            return .object(["action": .string("settings.set"), "ok": .bool(true)])
+
+        case "alert.dismiss":
+            dismissErrorAlert()
+            return .object(["action": .string("alert.dismiss"), "ok": .bool(true)])
+
+        default:
+            throw AfterTalkMCPError.invalidArgument("Unknown gui_dispatch action '\(action)'.")
+        }
+    }
+}

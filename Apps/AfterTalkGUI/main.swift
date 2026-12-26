@@ -88,6 +88,9 @@ struct AfterTalkScene: Scene {
         if state.showARAPActivity {
             ARAPActivityScreen(appState: state).render()
         }
+        if state.showMCPActivity {
+            MCPActivityScreen(appState: state).render()
+        }
 
         // Render Chooser window if open
         if state.showChooser {
@@ -314,6 +317,7 @@ MainActor.assumeIsolated {
                     appState?.p2pService.manager
                 }
                 appState.p2pService.startIfEnabled()
+                appState.mcpService.startIfEnabled(appState: appState)
             }
             ScreenshotCapture.startIfRequested(appState: appState)
         },
@@ -322,6 +326,7 @@ MainActor.assumeIsolated {
         },
         onWillTerminate: {
             statusBar.stop()
+            appState.mcpService.stop()
             appState.disconnectAll()
         }
     ) {
@@ -882,11 +887,13 @@ MainActor.assumeIsolated {
                     appState?.p2pService.manager
                 }
                 appState.p2pService.startIfEnabled()
+                appState.mcpService.startIfEnabled(appState: appState)
             }
             ScreenshotCapture.startIfRequested(appState: appState)
         },
         onWillTerminate: {
             statusBar.stop()
+            appState.mcpService.stop()
             appState.disconnectAll()
         }
     )

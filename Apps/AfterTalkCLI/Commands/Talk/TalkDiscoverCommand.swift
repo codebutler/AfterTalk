@@ -143,29 +143,13 @@ extension TalkCommand {
         }
 
         private func makeDiscoveryIO(for transport: NetworkTransport) throws -> (label: String, spec: String, io: AppleTalkDatagramIO) {
-            switch transport {
-            case .tcp:
-                throw ServiceFactoryError.discoveryNotSupported
-            case .etherTalk(let iface):
-                let spec = parent.root.globalOptions.receiveInterface.map { "\(iface),\($0)" } ?? iface
-                #if os(macOS)
-                if parent.root.globalOptions.mode == .xpc {
-                    return (iface, spec, XPCDDPDatagramIO(socket: 0x20))
-                }
-                return (iface, spec, LocalAppleTalkService())
-                #else
-                return (iface, spec, LocalAppleTalkService())
-                #endif
-            case .ltoUDP(let group, let port):
-                let label = LToUDPConstants.interfaceString(group: group, port: port)
-                return (label, label, LToUDPService(group: group, port: port))
-            case .aurp(let peerHost, let peerPort, let localPort):
-                let label = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-                return (label, label, AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort))
-            case .tashTalk(let device):
-                let label = TashTalkConstants.interfaceString(device: device)
-                return (label, label, TashTalkService(devicePath: device))
-            }
+            let built = try AppleTalkDatagramOpener.make(
+                transport: transport,
+                mode: parent.root.globalOptions.mode,
+                replySocket: 0x20,
+                receiveInterface: parent.root.globalOptions.receiveInterface
+            )
+            return (built.interface, built.openSpec, built.io)
         }
 
         private func runSLPDiscoverOnce() async throws {

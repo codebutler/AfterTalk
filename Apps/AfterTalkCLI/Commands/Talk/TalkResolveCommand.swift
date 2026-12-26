@@ -32,41 +32,28 @@ extension TalkCommand {
             parent.root.globalOptions.configureLogging()
 
             let transport = parent.resolveTransport()
-            if case .ltoUDP(let group, let port) = transport {
-                let spec = LToUDPConstants.interfaceString(group: group, port: port)
-                let io = LToUDPService(group: group, port: port, preferredNode: localNode == 1 ? nil : localNode)
-                try await io.open(interface: spec, promiscuous: true)
-                do {
-                    try await runResolveNBPOnly(io: io, spec: spec, label: "LToUDP")
-                    await io.close()
-                } catch {
-                    await io.close()
-                    throw error
+            if case .etherTalk = transport {
+                // Fall through to EtherTalk AARP + NBP resolution below
+            } else {
+                let opened = try await AppleTalkDatagramOpener.open(
+                    transport: transport,
+                    mode: parent.root.globalOptions.mode,
+                    replySocket: 0x20,
+                    preferredNode: localNode == 1 ? nil : localNode,
+                    promiscuous: true
+                )
+                let label: String
+                switch transport {
+                case .ltoUDP: label = "LToUDP"
+                case .aurp(let h, let p, _): label = "AURP \(h):\(p)"
+                case .tashTalk(let dev): label = "TashTalk \(dev)"
+                default: label = opened.interface
                 }
-                return
-            }
-            if case .aurp(let peerHost, let peerPort, let localPort) = transport {
-                let spec = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-                let io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-                try await io.open(interface: spec, promiscuous: true)
                 do {
-                    try await runResolveNBPOnly(io: io, spec: spec, label: "AURP \(peerHost):\(peerPort)")
-                    await io.close()
+                    try await runResolveNBPOnly(io: opened.io, spec: opened.interface, label: label)
+                    await opened.io.close()
                 } catch {
-                    await io.close()
-                    throw error
-                }
-                return
-            }
-            if case .tashTalk(let device) = transport {
-                let spec = TashTalkConstants.interfaceString(device: device)
-                let io = TashTalkService(devicePath: device, preferredNode: localNode == 1 ? nil : localNode)
-                try await io.open(interface: spec, promiscuous: true)
-                do {
-                    try await runResolveNBPOnly(io: io, spec: spec, label: "TashTalk \(device)")
-                    await io.close()
-                } catch {
-                    await io.close()
+                    await opened.io.close()
                     throw error
                 }
                 return
@@ -90,7 +77,8 @@ extension TalkCommand {
                 print("\(address.network).\(address.node).\(address.socket) (\(label); no AARP MAC)")
                 return
             }
-            let (object, type, zone) = parseNBPName(target)
+            let parsed = NBPNameParser.parse(target)
+            let (object, type, zone) = (parsed.object, parsed.type, parsed.zone)
             let nbpName = "\(object):\(type)@\(zone)"
             if target != nbpName {
                 print("\(target) -> \(nbpName)")
@@ -143,7 +131,8 @@ extension TalkCommand {
                 }
             } else {
                 // Treat as NBP name (object, object:type, object:type:zone, or object:type@zone)
-                let (object, type, zone) = parseNBPName(target)
+                let parsed = NBPNameParser.parse(target)
+            let (object, type, zone) = (parsed.object, parsed.type, parsed.zone)
                 let nbpName = "\(object):\(type)@\(zone)"
 
                 // Show the full NBP name if it differs from input
@@ -193,23 +182,6 @@ extension TalkCommand {
             } else {
                 print("\(displayAddress) -> (timeout)")
             }
-        }
-
-        /// Parse NBP name in format "object:type@zone", "object:type:zone", or "object:type" (zone defaults to "*")
-        private func parseNBPName(_ name: String) -> (object: String, type: String, zone: String) {
-            if let atIndex = name.lastIndex(of: "@") {
-                let left = String(name[..<atIndex])
-                let zone = String(name[name.index(after: atIndex)...])
-                let parts = left.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-                let object = parts.count > 0 && !parts[0].isEmpty ? String(parts[0]) : "="
-                let type = parts.count > 1 && !parts[1].isEmpty ? String(parts[1]) : "AFPServer"
-                return (object, type, zone.isEmpty ? "*" : zone)
-            }
-            let parts = name.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-            let object = parts.count > 0 ? String(parts[0]) : "="
-            let type = parts.count > 1 ? String(parts[1]) : "AFPServer"
-            let zone = parts.count > 2 ? String(parts[2]) : "*"
-            return (object, type, zone)
         }
     }
 }

@@ -49,7 +49,9 @@ enum ScreenshotCapture {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         Task { @MainActor in
-            if ProcessInfo.processInfo.environment["AFTERTALK_PPC_CAPTURE"] == "1" {
+            if ProcessInfo.processInfo.environment["AFTERTALK_MCP_CAPTURE"] == "1" {
+                await runMCPCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_PPC_CAPTURE"] == "1" {
                 await runPPCCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_P2P_CAPTURE"] == "1" {
                 await runP2PCaptureSequence(appState: appState, outputDir: outputDir)

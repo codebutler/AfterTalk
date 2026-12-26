@@ -250,12 +250,14 @@ struct ToolbarScreen: Screen {
 
             // 6. Network Utilities & Settings
             let router = appState.routerService
+            let mcp = appState.mcpService
             let helperOpen = labels.supportsHelperDaemon && appState.showHelperMonitor
             PlatinumBevelButton(
                 "tb_utilities",
                 icon: icons.appleTalk32,
                 size: btnSize,
-                toggled: appState.showAppleTalkTools || appState.showAppleTalkRouter || appState.showProgramLinking || helperOpen || router.isRunning,
+                toggled: appState.showAppleTalkTools || appState.showAppleTalkRouter || appState.showProgramLinking || appState.showMCPActivity || helperOpen || router.isRunning,
+                badgeCount: mcp.pendingApprovals.count,
                 tooltip: router.isRunning ? "Network Utilities (Router Running)" : "Network Utilities"
             ) { [self] in
                 MenuItem("Network Inspector...") {
@@ -274,6 +276,13 @@ struct ToolbarScreen: Screen {
                     MenuItem("Helper Monitor...") {
                         appState.openHelperMonitorWindow()
                     }
+                }
+                Separator()
+                MenuItem("MCP Activity...") {
+                    appState.openMCPActivityWindow()
+                }
+                MenuItem("MCP Settings...") {
+                    appState.openMCPSettingsWindow()
                 }
                 Separator()
                 MenuItem("AppleTalk Settings...") {

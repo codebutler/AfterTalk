@@ -10,9 +10,11 @@
 
 import Foundation
 import SwiftImGui
+import AFPSession
 import AppleTalkCore
 import AFPProtocol
 import PPCToolbox
+import Shared
 
 /// Transport mode selectable in the Program Linking window.
 enum PPCTransportMode: Int32, CaseIterable {
@@ -631,34 +633,38 @@ final class PPCService {
         aurpSpec: String,
         replySocket: UInt8
     ) async throws -> (any AppleTalkDatagramIO, AppleTalkAddress) {
-        let io: any AppleTalkDatagramIO
-        let spec: String
-
+        let transport: NetworkTransport
         switch mode {
         case .ltoUDP:
-            spec = LToUDPConstants.interfaceString(group: ltoGroup, port: ltoPort)
-            io = LToUDPService(group: ltoGroup, port: ltoPort)
+            transport = .ltoUDP(group: ltoGroup, port: ltoPort)
         case .aurp:
             guard let parsed = AURPConstants.parseSpec(aurpSpec) else {
                 throw PPCError.protocolError("Enter an AURP peer host[:port].")
             }
-            spec = AURPConstants.interfaceString(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: AURPConstants.defaultPort)
-            io = AURPTunnelService(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: AURPConstants.defaultPort)
+            transport = .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: AURPConstants.defaultPort)
         case .etherTalk, .eppcTCP:
             let valid = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
             let chosen = (!interface.isEmpty && valid.contains(interface)) ? interface : (valid.first ?? "")
             guard !chosen.isEmpty else {
                 throw PPCError.protocolError("No active Ethernet interface is available.")
             }
-            spec = chosen
-            #if os(macOS)
-            io = useXPC ? XPCDDPDatagramIO(socket: replySocket) : LocalAppleTalkService()
-            #else
-            io = LocalAppleTalkService()
-            #endif
+            transport = .etherTalk(interface: chosen)
         }
 
-        try await io.open(interface: spec, promiscuous: true)
+        let runtimeMode: RuntimeMode
+        #if os(macOS)
+        runtimeMode = useXPC ? .xpc : .standalone
+        #else
+        _ = useXPC
+        runtimeMode = .standalone
+        #endif
+        let opened = try await AppleTalkDatagramOpener.open(
+            transport: transport,
+            mode: runtimeMode,
+            replySocket: replySocket,
+            promiscuous: true
+        )
+        let io = opened.io
         let localAddr: AppleTalkAddress
         if let selfAddr = io as? any AppleTalkSelfAddressingIO,
            let acquired = await selfAddr.acquiredLocalAddress() {

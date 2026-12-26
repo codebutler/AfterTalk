@@ -53,52 +53,30 @@ struct PPCTransportOptions: ParsableArguments {
     }
 
     func openDatagramIO(mode: RuntimeMode, replySocket: UInt8) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress, interfaceName: String) {
-        let iface: String
-        let io: any AppleTalkDatagramIO
-        var isEtherTalk = false
-
-        if let aurpSpec = aurp, let parsed = AURPConstants.parseSpec(aurpSpec) {
-            iface = AURPConstants.interfaceString(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: aurpLocalPort
+        let resolved: NetworkTransport
+        do {
+            resolved = try AppleTalkDatagramOpener.resolveTransport(
+                interface: interface,
+                ltoudp: ltoudp,
+                ltoudpGroup: ltoudpGroup,
+                aurp: aurp,
+                aurpLocalPort: aurpLocalPort,
+                serialDevice: serialDevice,
+                transport: transport
             )
-            io = AURPTunnelService(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: aurpLocalPort
-            )
-        } else if serialDevice != nil
-                    || transport?.lowercased() == "tashtalk"
-                    || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
-            let rawDev = serialDevice ?? interface ?? SerialPortDiscovery.availableDevices().first?.path ?? ""
-            let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !devPath.isEmpty else {
-                throw ValidationError("--serial-device <path> is required for --transport tashtalk.")
-            }
-            iface = TashTalkConstants.interfaceString(device: devPath)
-            io = TashTalkService(devicePath: devPath)
-        } else if ltoudp || ltoudpGroup != nil || transport?.lowercased() == "ltoudp" {
-            let parsed = ltoudpGroup.flatMap { LToUDPConstants.parseSpec($0) }
-            let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
-            let port = parsed?.port ?? LToUDPConstants.defaultPort
-            iface = LToUDPConstants.interfaceString(group: group, port: port)
-            io = LToUDPService(group: group, port: port)
-        } else {
-            isEtherTalk = true
-            iface = resolveInterface()
-            #if os(macOS)
-            if mode == .xpc {
-                io = XPCDDPDatagramIO(socket: replySocket)
-            } else {
-                io = LocalAppleTalkService()
-            }
-            #else
-            io = LocalAppleTalkService()
-            #endif
+        } catch {
+            throw ValidationError(error.localizedDescription)
         }
-
-        try await io.open(interface: iface, promiscuous: true)
+        let isEtherTalk: Bool
+        if case .etherTalk = resolved { isEtherTalk = true } else { isEtherTalk = false }
+        let opened = try await AppleTalkDatagramOpener.open(
+            transport: resolved,
+            mode: mode,
+            replySocket: replySocket,
+            promiscuous: true
+        )
+        let io = opened.io
+        let iface = opened.interface
 
         let localAddr: AppleTalkAddress
         if let selfAddr = io as? any AppleTalkSelfAddressingIO,

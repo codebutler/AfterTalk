@@ -9,8 +9,10 @@
 // Routes EtherTalk through AfterTalk Helper when needed.
 
 import Foundation
+import AFPSession
 import AppleTalkCore
 import AFPProtocol
+import Shared
 import SwiftImGui
 
 enum AppleTalkToolTransportMode: Int32, CaseIterable {
@@ -59,20 +61,34 @@ enum AppleTalkToolTransportSpec {
         }
     }
 
-    func makeDatagramIO(socket: UInt8, preferredNode: UInt8? = nil) -> AppleTalkDatagramIO {
+    var networkTransport: NetworkTransport {
         switch self {
-        case .etherTalk(_, let useXPC):
-            #if os(macOS)
-            return useXPC ? XPCDDPDatagramIO(socket: socket) : LocalAppleTalkService()
-            #else
-            _ = useXPC
-            return LocalAppleTalkService()
-            #endif
+        case .etherTalk(let iface, _):
+            return .etherTalk(interface: iface)
         case .ltoUDP(let group, let port):
-            return LToUDPService(group: group, port: port, preferredNode: preferredNode)
+            return .ltoUDP(group: group, port: port)
         case .aurp(let peerHost, let peerPort, let localPort):
-            return AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            return .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
         }
+    }
+
+    func makeDatagramIO(socket: UInt8, preferredNode: UInt8? = nil) -> AppleTalkDatagramIO {
+        let mode: RuntimeMode
+        if case .etherTalk(_, let useXPC) = self, useXPC {
+            #if os(macOS)
+            mode = .xpc
+            #else
+            mode = .standalone
+            #endif
+        } else {
+            mode = .standalone
+        }
+        return (try? AppleTalkDatagramOpener.make(
+            transport: networkTransport,
+            mode: mode,
+            replySocket: socket,
+            preferredNode: preferredNode
+        ).io) ?? LocalAppleTalkService()
     }
 }
 
@@ -489,7 +505,8 @@ final class AppleTalkResolverService {
                         }
                     }
                 } else {
-                    let (obj, type, zone) = Self.parseNBPName(query)
+                    let parsed = NBPNameParser.parse(query)
+                    let (obj, type, zone) = (parsed.object, parsed.type, parsed.zone)
                     let fullName = "\(obj):\(type)@\(zone)"
                     self.outputLines.append("NBP Lookup: \(fullName)")
 
@@ -588,21 +605,5 @@ final class AppleTalkResolverService {
         }
         let sock = parts.count == 3 ? (UInt8(parts[2]) ?? 0) : 0
         return AppleTalkAddress(network: net, node: node, socket: sock)
-    }
-
-    private static func parseNBPName(_ name: String) -> (String, String, String) {
-        if let atIndex = name.lastIndex(of: "@") {
-            let left = String(name[..<atIndex])
-            let zone = String(name[name.index(after: atIndex)...])
-            let parts = left.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            let object = parts.count > 0 && !parts[0].isEmpty ? String(parts[0]) : "="
-            let type = parts.count > 1 && !parts[1].isEmpty ? String(parts[1]) : "AFPServer"
-            return (object, type, zone.isEmpty ? "*" : zone)
-        }
-        let parts = name.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-        let object = parts.count > 0 ? String(parts[0]) : "="
-        let type = parts.count > 1 ? String(parts[1]) : "AFPServer"
-        let zone = parts.count > 2 ? String(parts[2]) : "*"
-        return (object, type, zone)
     }
 }

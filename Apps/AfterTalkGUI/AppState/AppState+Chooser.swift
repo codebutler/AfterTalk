@@ -5,6 +5,7 @@
 
 import Foundation
 import SwiftImGui
+import AFPSession
 import AfterTalkClient
 import AFPProtocol
 import AppleTalkCore
@@ -255,30 +256,18 @@ extension AppState {
     }
 
     private func makeDatagramIO(forInterface iface: String, replySocket: UInt8, useXPC: Bool) -> AppleTalkDatagramIO {
-        if TashTalkConstants.isTashTalkInterface(iface),
-           let devPath = TashTalkConstants.parseSpec(iface) {
-            return TashTalkService(devicePath: devPath)
-        }
-        if iface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) {
-            let parsed = LToUDPConstants.parseSpec(iface)
-            return LToUDPService(
-                group: parsed?.group ?? LToUDPConstants.defaultMulticastGroup,
-                port: parsed?.port ?? LToUDPConstants.defaultPort
-            )
-        }
-        if iface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
-           let parsed = AURPConstants.parseSpec(iface) {
-            return AURPTunnelService(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort
-            )
-        }
+        let mode: RuntimeMode
         #if os(macOS)
-        return useXPC ? XPCDDPDatagramIO(socket: replySocket) : LocalAppleTalkService()
+        mode = useXPC ? .xpc : .standalone
         #else
-        return LocalAppleTalkService()
+        _ = useXPC
+        mode = .standalone
         #endif
+        if let transport = try? AppleTalkDatagramOpener.resolveTransport(interface: iface),
+           let built = try? AppleTalkDatagramOpener.make(transport: transport, mode: mode, replySocket: replySocket) {
+            return built.io
+        }
+        return LocalAppleTalkService()
     }
 
     func refreshSelectedPrinterStatus() {

@@ -16,7 +16,10 @@ packages:
     from: "2.29.0"
   swift-crypto:
     url: https://github.com/apple/swift-crypto
-    from: "3.10.0"
+    from: "4.0.0"
+  swift-sdk:
+    url: https://github.com/modelcontextprotocol/swift-sdk.git
+    from: "1.0.0"
   SwiftSoup:
     url: https://github.com/scinfu/SwiftSoup
     from: "2.7.5"
@@ -91,7 +94,9 @@ targets:
           - "-lpcap"
           - "-lAFPProtocol"
           - "-lAFPServer"
+          - "-lAFPSession"
           - "-lAfterTalkClient"
+          - "-lAfterTalkMCP"
           - "-lAppleTalkCore"
           - "-lAppleTalkRouter"
           - "-lAppleTalkP2P"
@@ -113,7 +118,9 @@ targets:
     dependencies:
       - target: AFPProtocol
       - target: AFPServer
+      - target: AFPSession
       - target: AfterTalkClient
+      - target: AfterTalkMCP
       - target: AppleTalkCore
       - target: AppleTalkRouter
       - target: AppleTalkP2P
@@ -152,6 +159,8 @@ targets:
         product: SwiftSoup
       - package: swift-binary-parsing
         product: BinaryParsing
+      - package: swift-sdk
+        product: MCP
 
   AfterTalkFS:
     type: extensionkit-extension
@@ -193,6 +202,8 @@ targets:
         product: NIOPosix
       - package: swift-binary-parsing
         product: BinaryParsing
+      - package: swift-sdk
+        product: MCP
 
   AfterTalkClient:
     type: library.static
@@ -228,10 +239,70 @@ targets:
           - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AFPProtocol
+      - target: AppleTalkCore
       - target: Utilities
       - target: Shared
       - package: swift-log
         product: Logging
+
+  AFPSession:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/AFPSession
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: AFPSession
+        DEFINES_MODULE: YES
+    dependencies:
+      - target: AFPProtocol
+      - target: AppleTalkCore
+      - target: Shared
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+
+  AfterTalkMCP:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/AfterTalkMCP
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: AfterTalkMCP
+        DEFINES_MODULE: YES
+    dependencies:
+      - target: AFPProtocol
+      - target: AFPServer
+      - target: AFPSession
+      - target: AfterTalkClient
+      - target: AppleTalkCore
+      - target: AppleTalkP2P
+      - target: AppleTalkRouter
+      - target: ARAPServer
+      - target: ClassicMacArchives
+      - target: MacIPGateway
+      - target: NetBootServer
+      - target: PAPProtocol
+      - target: PPCToolbox
+      - target: RetroProxy
+      - target: Shared
+      - target: TimeServer
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-nio
+        product: NIOHTTP1
+      - package: swift-sdk
+        product: MCP
 
   AFPServer:
     type: library.static
@@ -272,6 +343,8 @@ targets:
       - target: Shared
       - package: swift-binary-parsing
         product: BinaryParsing
+      - package: swift-sdk
+        product: MCP
       - package: swift-log
         product: Logging
       - package: swift-nio
@@ -318,6 +391,8 @@ targets:
       - target: Shared
       - package: swift-binary-parsing
         product: BinaryParsing
+      - package: swift-sdk
+        product: MCP
       - package: swift-log
         product: Logging
       - package: swift-nio
@@ -769,6 +844,8 @@ targets:
     dependencies:
       - package: swift-binary-parsing
         product: BinaryParsing
+      - package: swift-sdk
+        product: MCP
 
   ClassicMacArchives:
     type: library.static
@@ -858,6 +935,8 @@ targets:
         product: SwiftSoup
       - package: swift-binary-parsing
         product: BinaryParsing
+      - package: swift-sdk
+        product: MCP
 
 schemes:
   AfterTalk:
@@ -865,6 +944,8 @@ schemes:
       targets:
         AfterTalk: all
         AFPProtocol: all
+        AFPSession: all
+        AfterTalkMCP: all
         AppleTalkRouter: all
         AppleTalkP2P: all
         ClassicMacArchives: all
