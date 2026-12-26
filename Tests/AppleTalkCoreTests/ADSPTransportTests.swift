@@ -664,7 +664,10 @@ struct ADSPTransportTests {
 
         let c1 = try await ADSPConnection.connect(to: serverAddr, using: clientNode, configuration: config)
         let c2 = try await ADSPConnection.connect(to: serverAddr, using: clientNode, configuration: config)
-        try await Task.sleep(for: .milliseconds(50))
+        let pendingDeadline = ContinuousClock.now + .seconds(3)
+        while await listener.pendingAcceptCount < 2 && ContinuousClock.now < pendingDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
         #expect(await listener.pendingAcceptCount == 2)
 
         // 3rd client hits maxPendingAccepts == 2 and is denied with OpenDenial!

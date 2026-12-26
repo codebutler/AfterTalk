@@ -484,6 +484,9 @@ public actor PAPServer {
     private var standaloneMux: PAPSocketMux?
     private var activeConnections: [UUID: PAPConnection] = [:]
     private var activeJobTasks: [UUID: Task<Void, Never>] = [:]
+    /// Candidates that won arbitration and are currently awaiting dynamic socket allocation (`openSocket()`),
+    /// tracked across actor suspension so duplicate `OpenConn` retransmissions never trigger false `.printerBusy`.
+    private var acceptingCandidates: [PAPArbitrationCandidate] = []
 
     private var customStatus: String?
     private var customStatusBytes: Data?
@@ -660,6 +663,7 @@ public actor PAPServer {
 
         arbitrationTask?.cancel()
         arbitrationTask = nil
+        acceptingCandidates.removeAll()
         let rejected = arbitration.reset()
         for cand in rejected {
             await sendOpenConnReply(to: cand, serverSocket: 0, result: .printerBusy)
@@ -858,6 +862,30 @@ public actor PAPServer {
     // MARK: - Arbitration & Connection Establishment
 
     private func handleOpenConn(_ candidate: PAPArbitrationCandidate) async {
+        // Inside AppleTalk, 2nd Ed., Ch. 10 (pp. 10-7–10-9): OpenConn is an ATP XO
+        // transaction. If a client retransmits OpenConn after we already accepted it and
+        // transitioned to `.blocked` (e.g., under CPU contention when the first OpenConnReply
+        // raced the client's retry timer), replay OpenConnReply(NoError) for the existing
+        // connection rather than falsely rejecting the same client with `.printerBusy`.
+        let candidatePeer = AppleTalkAddress(
+            network: candidate.requester.network,
+            node: candidate.requester.node,
+            socket: candidate.request.workstationSocket
+        )
+        if let existing = activeConnections.values.first(where: {
+            $0.connID == candidate.request.connID && $0.peerAddress == candidatePeer
+        }) {
+            await sendOpenConnReply(to: candidate, serverSocket: existing.localSocket, result: .noError)
+            return
+        }
+        if acceptingCandidates.contains(where: {
+            $0.requester == candidate.requester
+                && ($0.transactionID == candidate.transactionID || $0.request.connID == candidate.request.connID)
+        }) {
+            // Already won arbitration and awaiting socket allocation; let the in-flight accept send the reply.
+            return
+        }
+
         let action = arbitration.receiveOpenConn(candidate)
         switch action {
         case .replyBusy(let rejected):
@@ -879,6 +907,7 @@ public actor PAPServer {
             await sendOpenConnReply(to: rejected, serverSocket: 0, result: .printerBusy)
 
         case .acceptImmediately(let winner):
+            acceptingCandidates.append(winner)
             await acceptCandidate(winner)
         }
     }
@@ -886,13 +915,24 @@ public actor PAPServer {
     private func completeArbitration() async {
         arbitrationTask = nil
         let winners = arbitration.finishArbitration()
+        acceptingCandidates.append(contentsOf: winners)
         for winner in winners {
             await acceptCandidate(winner)
         }
     }
 
     private func acceptCandidate(_ candidate: PAPArbitrationCandidate) async {
+        let removeAccepting: () -> Void = {
+            if let idx = self.acceptingCandidates.firstIndex(where: {
+                $0.requester == candidate.requester
+                    && $0.transactionID == candidate.transactionID
+                    && $0.request.connID == candidate.request.connID
+            }) {
+                self.acceptingCandidates.remove(at: idx)
+            }
+        }
         guard isRunning else {
+            removeAccepting()
             await sendOpenConnReply(to: candidate, serverSocket: 0, result: .printerBusy)
             return
         }
@@ -916,6 +956,7 @@ public actor PAPServer {
         }
 
         guard let (rsSocket, connIO) = allocated else {
+            removeAccepting()
             arbitration.jobCompleted()
             await sendOpenConnReply(to: candidate, serverSocket: 0, result: .printerBusy)
             return
@@ -939,6 +980,7 @@ public actor PAPServer {
 
         let jobID = UUID()
         activeConnections[jobID] = conn
+        removeAccepting()
         await conn.start()
 
         // Send OpenConnReply(NoError, Rs, serverFlowQuantum, status)

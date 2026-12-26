@@ -849,12 +849,26 @@ struct BOOTPAndBSDPWireTests {
 private final class LoopbackUDPBox: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Data, Error>?
+    private var timeoutTask: Scheduled<Void>?
     init(_ continuation: CheckedContinuation<Data, Error>) { self.continuation = continuation }
+    func setTimeoutTask(_ task: Scheduled<Void>) {
+        lock.lock()
+        if continuation == nil {
+            lock.unlock()
+            task.cancel()
+        } else {
+            timeoutTask = task
+            lock.unlock()
+        }
+    }
     func finish(_ result: Result<Data, Error>) {
         lock.lock()
         let c = continuation
         continuation = nil
+        let t = timeoutTask
+        timeoutTask = nil
         lock.unlock()
+        t?.cancel()
         c?.resume(with: result)
     }
 }
@@ -868,10 +882,12 @@ private final class LoopbackUDPReceiver: ChannelInboundHandler, @unchecked Senda
         var buf = env.data
         if let bytes = buf.readBytes(length: buf.readableBytes) {
             box.finish(.success(Data(bytes)))
+            context.close(promise: nil)
         }
     }
     func errorCaught(context: ChannelHandlerContext, error: Error) {
         box.finish(.failure(error))
+        context.close(promise: nil)
     }
 }
 
@@ -1049,8 +1065,10 @@ struct NetBootIntegrationTests {
         #expect(tftpPort > 0 && bsdpPort > 0 && afpPort > 0)
         #expect(snap.images.count == 1)
 
+        let firstImage = try #require(snap.images.first)
+
         // 1. Send real UDP BSDP SELECT packet with sub-option 5 replyPort to an ephemeral client UDP socket
-        let mac = NetBootMACAddress(string: "00:0a:95:12:34:56")!
+        let mac = try #require(NetBootMACAddress(string: "00:0a:95:12:34:56"))
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let replyData: Data = try await withCheckedThrowingContinuation { continuation in
             let box = LoopbackUDPBox(continuation)
@@ -1079,7 +1097,7 @@ struct NetBootIntegrationTests {
                                         version: BOOTPConstants.bsdpVersion1_1,
                                         serverIdentifier: serverIP,
                                         replyPort: clientPort,
-                                        selectedBootImageID: snap.images[0].id
+                                        selectedBootImageID: firstImage.id
                                     ).encode()
                                 ),
                             ]
@@ -1090,10 +1108,11 @@ struct NetBootIntegrationTests {
                         let target = try! SocketAddress(ipAddress: "127.0.0.1", port: Int(bsdpPort))
                         ch.writeAndFlush(AddressedEnvelope(remoteAddress: target, data: buf), promise: nil)
 
-                        ch.eventLoop.scheduleTask(in: .seconds(3)) {
+                        let timeout = ch.eventLoop.scheduleTask(in: .seconds(10)) {
                             box.finish(.failure(TFTPClientError.timeout))
                             ch.close(promise: nil)
                         }
+                        box.setTimeoutTask(timeout)
                     }
                 }
         }
@@ -1235,14 +1254,18 @@ private func verifyLANDiskAFPLoginAndDimgType(
     shadowPath: [String]
 ) async throws -> (sharedFileType: Utilities.FourCharCode, shadowFileType: Utilities.FourCharCode) {
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-    defer { Task { try? await group.shutdownGracefully() } }
 
     let handler = DSITCPClientHandler()
-    let channel = try await ClientBootstrap(group: group)
-        .channelInitializer { $0.pipeline.addHandler(handler) }
-        .connect(host: host, port: Int(port))
-        .get()
-    defer { channel.close(promise: nil) }
+    let channel: Channel
+    do {
+        channel = try await ClientBootstrap(group: group)
+            .channelInitializer { $0.pipeline.addHandler(handler) }
+            .connect(host: host, port: Int(port))
+            .get()
+    } catch {
+        try? await group.shutdownGracefully()
+        throw error
+    }
 
     var reqID: UInt16 = 1
     func sendDSI(command: UInt8, payload: Data) async throws -> (errorCode: Int32, payload: Data) {
@@ -1278,70 +1301,78 @@ private func verifyLANDiskAFPLoginAndDimgType(
         return Data([UInt8(b.count)] + b)
     }
 
-    // 1. DSIOpenSession (cmd=4)
-    let openSess = try await sendDSI(command: 4, payload: Data([0x01, 0x04, 0x00, 0x00, 0x80, 0x00]))
-    #expect(openSess.errorCode == 0)
+    do {
+        // 1. DSIOpenSession (cmd=4)
+        let openSess = try await sendDSI(command: 4, payload: Data([0x01, 0x04, 0x00, 0x00, 0x80, 0x00]))
+        #expect(openSess.errorCode == 0)
 
-    // 2. FPLogin (0x12): AFP2.2 + "Cleartxt Passwrd" + user + even pad + 8B zero-padded password
-    var loginCmd = Data([0x12])
-    loginCmd.append(pascal("AFP2.2"))
-    loginCmd.append(pascal("Cleartxt Passwrd"))
-    loginCmd.append(pascal(username))
-    if loginCmd.count % 2 != 0 { loginCmd.append(0x00) }
-    var pass8 = Array(password.utf8.prefix(8))
-    while pass8.count < 8 { pass8.append(0x00) }
-    loginCmd.append(contentsOf: pass8)
-    let loginReply = try await sendDSI(command: 2, payload: loginCmd)
-    #expect(loginReply.errorCode == 0)
+        // 2. FPLogin (0x12): AFP2.2 + "Cleartxt Passwrd" + user + even pad + 8B zero-padded password
+        var loginCmd = Data([0x12])
+        loginCmd.append(pascal("AFP2.2"))
+        loginCmd.append(pascal("Cleartxt Passwrd"))
+        loginCmd.append(pascal(username))
+        if loginCmd.count % 2 != 0 { loginCmd.append(0x00) }
+        var pass8 = Array(password.utf8.prefix(8))
+        while pass8.count < 8 { pass8.append(0x00) }
+        loginCmd.append(contentsOf: pass8)
+        let loginReply = try await sendDSI(command: 2, payload: loginCmd)
+        #expect(loginReply.errorCode == 0)
 
-    func openAndCheckFileType(volume: String, pathComponents: [String], accessMode: UInt16) async throws -> Utilities.FourCharCode {
-        // FPOpenVol (0x18): pad + bitmap(0x0020 = volID) + volName Pascal string
-        var openVolCmd = Data([0x18, 0x00, 0x00, 0x20])
-        openVolCmd.append(pascal(volume))
-        let volReply = try await sendDSI(command: 2, payload: openVolCmd)
-        #expect(volReply.errorCode == 0)
-        try #require(volReply.payload.count >= 4)
-        // Reply: bitmap(2B) + volID(2B)
-        let volBytes = Array(volReply.payload)
-        let volID = (UInt16(volBytes[2]) << 8) | UInt16(volBytes[3])
+        func openAndCheckFileType(volume: String, pathComponents: [String], accessMode: UInt16) async throws -> Utilities.FourCharCode {
+            // FPOpenVol (0x18): pad + bitmap(0x0020 = volID) + volName Pascal string
+            var openVolCmd = Data([0x18, 0x00, 0x00, 0x20])
+            openVolCmd.append(pascal(volume))
+            let volReply = try await sendDSI(command: 2, payload: openVolCmd)
+            #expect(volReply.errorCode == 0)
+            try #require(volReply.payload.count >= 4)
+            // Reply: bitmap(2B) + volID(2B)
+            let volBytes = Array(volReply.payload)
+            let volID = (UInt16(volBytes[2]) << 8) | UInt16(volBytes[3])
 
-        // FPOpenFork (0x1A): flag(0x00 data fork) + volID(2) + dirID(4=2) + bitmap(2=0) + mode(2) + pathType(0x02) + NUL-sep path
-        var openForkCmd = Data([0x1A, 0x00])
-        openForkCmd.append(UInt8((volID >> 8) & 0xFF))
-        openForkCmd.append(UInt8(volID & 0xFF))
-        openForkCmd.append(contentsOf: [0x00, 0x00, 0x00, 0x02]) // dirID = 2
-        openForkCmd.append(contentsOf: [0x00, 0x00])             // bitmap = 0
-        openForkCmd.append(UInt8((accessMode >> 8) & 0xFF))
-        openForkCmd.append(UInt8(accessMode & 0xFF))
-        openForkCmd.append(0x02)                                 // kFPLongName
-        var pathBytes: [UInt8] = []
-        for (idx, comp) in pathComponents.enumerated() {
-            if idx > 0 { pathBytes.append(0x00) }
-            pathBytes.append(contentsOf: comp.utf8)
+            // FPOpenFork (0x1A): flag(0x00 data fork) + volID(2) + dirID(4=2) + bitmap(2=0) + mode(2) + pathType(0x02) + NUL-sep path
+            var openForkCmd = Data([0x1A, 0x00])
+            openForkCmd.append(UInt8((volID >> 8) & 0xFF))
+            openForkCmd.append(UInt8(volID & 0xFF))
+            openForkCmd.append(contentsOf: [0x00, 0x00, 0x00, 0x02]) // dirID = 2
+            openForkCmd.append(contentsOf: [0x00, 0x00])             // bitmap = 0
+            openForkCmd.append(UInt8((accessMode >> 8) & 0xFF))
+            openForkCmd.append(UInt8(accessMode & 0xFF))
+            openForkCmd.append(0x02)                                 // kFPLongName
+            var pathBytes: [UInt8] = []
+            for (idx, comp) in pathComponents.enumerated() {
+                if idx > 0 { pathBytes.append(0x00) }
+                pathBytes.append(contentsOf: comp.utf8)
+            }
+            openForkCmd.append(UInt8(pathBytes.count))
+            openForkCmd.append(contentsOf: pathBytes)
+            let forkReply = try await sendDSI(command: 2, payload: openForkCmd)
+            #expect(forkReply.errorCode == 0)
+            try #require(forkReply.payload.count >= 4)
+            let forkBytes = Array(forkReply.payload)
+            let forkRef = (UInt16(forkBytes[2]) << 8) | UInt16(forkBytes[3])
+
+            // FPGetForkParms (0x0E): pad + forkRef(2) + bitmap(0x0020 = FinderInfo)
+            let getParmsCmd = Data([
+                0x0E, 0x00,
+                UInt8((forkRef >> 8) & 0xFF), UInt8(forkRef & 0xFF),
+                0x00, 0x20,
+            ])
+            let parmsReply = try await sendDSI(command: 2, payload: getParmsCmd)
+            #expect(parmsReply.errorCode == 0)
+            try #require(parmsReply.payload.count >= 34)
+            // Reply: bitmap(2B) + FinderInfo(32B); first 4 bytes of FinderInfo are HFS File Type!
+            let finderInfo = Data(Array(parmsReply.payload)[2..<34])
+            return FinderInfo(data: finderInfo).fileType
         }
-        openForkCmd.append(UInt8(pathBytes.count))
-        openForkCmd.append(contentsOf: pathBytes)
-        let forkReply = try await sendDSI(command: 2, payload: openForkCmd)
-        #expect(forkReply.errorCode == 0)
-        try #require(forkReply.payload.count >= 4)
-        let forkBytes = Array(forkReply.payload)
-        let forkRef = (UInt16(forkBytes[2]) << 8) | UInt16(forkBytes[3])
 
-        // FPGetForkParms (0x0E): pad + forkRef(2) + bitmap(0x0020 = FinderInfo)
-        let getParmsCmd = Data([
-            0x0E, 0x00,
-            UInt8((forkRef >> 8) & 0xFF), UInt8(forkRef & 0xFF),
-            0x00, 0x20,
-        ])
-        let parmsReply = try await sendDSI(command: 2, payload: getParmsCmd)
-        #expect(parmsReply.errorCode == 0)
-        try #require(parmsReply.payload.count >= 34)
-        // Reply: bitmap(2B) + FinderInfo(32B); first 4 bytes of FinderInfo are HFS File Type!
-        let finderInfo = Data(Array(parmsReply.payload)[2..<34])
-        return FinderInfo(data: finderInfo).fileType
+        let sharedType = try await openAndCheckFileType(volume: sharedVolume, pathComponents: sharedPath, accessMode: 0x0001)
+        let shadowType = try await openAndCheckFileType(volume: shadowVolume, pathComponents: shadowPath, accessMode: 0x0003)
+        try? await channel.close().get()
+        try? await group.shutdownGracefully()
+        return (sharedType, shadowType)
+    } catch {
+        try? await channel.close().get()
+        try? await group.shutdownGracefully()
+        throw error
     }
-
-    let sharedType = try await openAndCheckFileType(volume: sharedVolume, pathComponents: sharedPath, accessMode: 0x0001)
-    let shadowType = try await openAndCheckFileType(volume: shadowVolume, pathComponents: shadowPath, accessMode: 0x0003)
-    return (sharedType, shadowType)
 }
