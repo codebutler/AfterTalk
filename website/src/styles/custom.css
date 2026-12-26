@@ -1,148 +1,308 @@
-/* AfterTalk Platinum Editorial Theme for Astro Starlight */
+/*
+ * AfterTalk documentation theme for Astro Starlight.
+ *
+ * Shares the landing page's art direction: white box stock and Garamond display type in Light mode,
+ * graphite in Dark mode, Instrument Serif headings (standing in for Apple Garamond), and figure frames
+ * that say where a picture came from — a Platinum monitor bezel for real Classic Mac OS captures, a thin
+ * window frame for AfterTalkGUI (Light/Dark Platinum pairs switch with the theme), paper for printouts.
+ * Body copy stays in the system sans for dense technical reading.
+ */
 
 :root {
-  --sl-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif;
-  --sl-font-mono: 'SF Mono', ui-monospace, 'Cascadia Code', Menlo, Monaco, Consolas, monospace;
-  --at-font-serif: 'Instrument Serif', 'EB Garamond', Garamond, Georgia, serif;
+  --sl-font: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', system-ui, sans-serif;
+  --sl-font-mono: 'SF Mono', ui-monospace, Menlo, Monaco, 'Cascadia Code', Consolas, monospace;
+  --at-display: 'Instrument Serif', 'Apple Garamond', 'EB Garamond', Garamond, Georgia, serif;
+  --at-text-serif: 'EB Garamond', 'Apple Garamond', Garamond, Georgia, serif;
 
-  /* Dark mode palette (Graphite Platinum + Classic Mac Cobalt accent) */
-  --sl-color-accent-low: #17233d;
-  --sl-color-accent: #5b87e8;
-  --sl-color-accent-high: #b8cdfa;
-  --sl-color-white: #f2f3f7;
-  --sl-color-gray-1: #dcdfe8;
-  --sl-color-gray-2: #b4b9c8;
-  --sl-color-gray-3: #878ea1;
-  --sl-color-gray-4: #4c5263;
-  --sl-color-gray-5: #282c37;
-  --sl-color-gray-6: #1a1d25;
-  --sl-color-black: #12141a;
+  /* Dark (graphite) */
+  --sl-color-accent-low: #1b2a44;
+  --sl-color-accent: #6fa0e8;
+  --sl-color-accent-high: #bcd5f8;
+  --sl-color-white: #edebe6;
+  --sl-color-gray-1: #dedbd4;
+  --sl-color-gray-2: #bab7af;
+  --sl-color-gray-3: #8c8981;
+  --sl-color-gray-4: #5a5954;
+  --sl-color-gray-5: #333336;
+  --sl-color-gray-6: #222225;
+  --sl-color-black: #19191b;
+  --sl-color-bg-nav: #19191b;
+  --sl-color-bg-sidebar: #19191b;
 
-  --at-surface: #1a1d25;
-  --at-surface-elevated: #212530;
-  --at-border: #2e3342;
-  --at-border-strong: #41485c;
-  --at-shadow: 0 12px 30px rgba(0, 0, 0, 0.36);
-  --at-caption: #9ba2b5;
+  --at-rule: #303034;
+  --at-surface: #202023;
+  --at-caption: #a29f97;
+  --at-bezel-a: #3b3b3f;
+  --at-bezel-b: #2b2b2e;
+  --at-bezel-edge: rgba(0, 0, 0, 0.7);
+  --at-screen-edge: #050506;
+  --at-window-ring: rgba(255, 255, 255, 0.08);
+  --at-lift: 0 1px 1px rgba(0, 0, 0, 0.4), 0 22px 44px -24px rgba(0, 0, 0, 0.85);
 }
 
 :root[data-theme='light'] {
-  /* Light mode palette (Authentic Mac OS 9 Platinum neutrals + Cobalt accent) */
-  --sl-color-accent-low: #dbe6fb;
-  --sl-color-accent: #2c529e;
-  --sl-color-accent-high: #1a356e;
-  --sl-color-white: #15171e;
-  --sl-color-gray-1: #232632;
-  --sl-color-gray-2: #3b4050;
-  --sl-color-gray-3: #5b6173;
-  --sl-color-gray-4: #8d93a5;
-  --sl-color-gray-5: #d2d5de;
-  --sl-color-gray-6: #eceef3;
-  --sl-color-gray-7: #f6f7fa;
-  --sl-color-black: #ffffff;
+  /* Light (box stock + Finder blue) */
+  --sl-color-accent-low: #dce6f5;
+  --sl-color-accent: #1d5faf;
+  --sl-color-accent-high: #123f78;
+  --sl-color-white: #1a1917;
+  --sl-color-gray-1: #262522;
+  --sl-color-gray-2: #3d3b37;
+  --sl-color-gray-3: #5f5c55;
+  --sl-color-gray-4: #8e8a82;
+  --sl-color-gray-5: #d6d3ca;
+  --sl-color-gray-6: #ebe9e2;
+  --sl-color-gray-7: #f7f6f2;
+  --sl-color-black: #f7f6f2;
+  --sl-color-bg-nav: #f7f6f2;
+  --sl-color-bg-sidebar: #f7f6f2;
 
-  --at-surface: #f4f5f8;
-  --at-surface-elevated: #ffffff;
-  --at-border: #d4d7e0;
-  --at-border-strong: #b6bccb;
-  --at-shadow: 0 10px 28px rgba(18, 26, 48, 0.08);
-  --at-caption: #53596b;
+  --at-rule: #dcd9d1;
+  --at-surface: #efede7;
+  --at-caption: #5f5c55;
+  --at-bezel-a: #ebe9e3;
+  --at-bezel-b: #d3d0c8;
+  --at-bezel-edge: rgba(70, 62, 46, 0.32);
+  --at-screen-edge: #2f2e2b;
+  --at-window-ring: rgba(0, 0, 0, 0.16);
+  --at-lift: 0 1px 1px rgba(46, 38, 22, 0.06), 0 22px 44px -24px rgba(46, 38, 22, 0.4);
 }
 
-/* Crisp Starlight refinements */
+/* ───────────── Chrome ───────────── */
 header.header {
-  border-bottom: 1px solid var(--at-border);
-  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--at-rule);
 }
 
 .site-title {
-  font-family: var(--at-font-serif);
+  font-family: var(--at-display);
   font-weight: 400;
-  font-size: 1.5rem;
+  font-size: 1.7rem;
   line-height: 1;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   gap: 0.55rem;
+  color: var(--sl-color-white);
 }
 
 .site-title img {
-  border-radius: 7px;
   width: 28px;
   height: 28px;
   object-fit: contain;
 }
 
-.sl-markdown-content h1,
-h1#_top {
-  font-family: var(--at-font-serif);
+/* Sidebar: serif group titles, Mac OS–style selection for the current page */
+.sidebar-content .large {
+  font-family: var(--at-display);
+  font-size: 1.35rem;
   font-weight: 400;
-  font-size: clamp(2.25rem, 4vw, 3rem);
-  line-height: 1.08;
+  letter-spacing: -0.005em;
+  color: var(--sl-color-white);
+}
+
+.sidebar-content a {
+  border-radius: 3px;
+}
+
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+  background: var(--sl-color-accent);
+  color: #fff;
+  font-weight: 500;
+}
+
+:root:not([data-theme='light']) .sidebar-content a[aria-current='page'] {
+  background: #3d5f97;
+}
+
+.right-sidebar-panel h2 {
+  font-family: var(--at-display);
+  font-size: 1.35rem;
+  font-weight: 400;
+  color: var(--sl-color-white);
+}
+
+/* ───────────── Type ───────────── */
+.content-panel h1#_top,
+.sl-markdown-content h1 {
+  font-family: var(--at-display);
+  font-weight: 400;
+  font-size: clamp(2.6rem, 5vw, 3.6rem);
+  line-height: 0.98;
+  letter-spacing: -0.022em;
+  color: var(--sl-color-white);
+}
+
+.sl-markdown-content h2 {
+  font-family: var(--at-display);
+  font-weight: 400;
+  font-size: clamp(1.9rem, 3.4vw, 2.4rem);
+  line-height: 1.04;
   letter-spacing: -0.015em;
+  margin-top: 3rem;
 }
 
-.sl-markdown-content h2,
 .sl-markdown-content h3 {
-  letter-spacing: -0.02em;
+  font-size: 1.2rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  margin-top: 2rem;
 }
 
+.sl-markdown-content a {
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
+.sl-markdown-content hr {
+  border-color: var(--at-rule);
+}
+
+/* Tables: ink header rule, quiet hairlines, no zebra fills */
 .sl-markdown-content table {
   display: block;
   overflow-x: auto;
   max-width: 100%;
+  border-collapse: collapse;
 }
 
-/* Reusable Screenshot & SideBySide figure framing inside Docs */
-.at-figure {
-  margin: 1.5rem 0;
-  padding: 0;
-  border: 1px solid var(--at-border);
-  border-radius: 10px;
+.sl-markdown-content th {
+  background: transparent;
+  border: 0;
+  border-bottom: 1.5px solid var(--sl-color-white);
+  font-weight: 650;
+  color: var(--sl-color-white);
+}
+
+.sl-markdown-content td {
+  border: 0;
+  border-bottom: 1px solid var(--at-rule);
+}
+
+.sl-markdown-content tr:nth-child(2n) {
+  background: transparent;
+}
+
+/* Starlight cards: no rainbow borders, a serif title, and the box-stock surface */
+.card {
+  --sl-card-border: var(--at-rule);
+  --sl-card-bg: transparent;
+  border-radius: 6px;
+}
+
+.card .title {
+  font-family: var(--at-display);
+  font-weight: 400;
+  font-size: 1.6rem;
+  letter-spacing: -0.01em;
+  line-height: 1.05;
+}
+
+.card .icon {
+  color: var(--sl-color-white);
+  background: transparent;
+  border: 1px solid var(--at-rule);
+  border-radius: 4px;
+}
+
+/* Asides: a quiet Platinum panel; colour stays in the icon */
+.starlight-aside {
+  border: 1px solid var(--at-rule);
+  border-radius: 6px;
   background: var(--at-surface);
+}
+
+.starlight-aside__title {
+  font-family: var(--at-display);
+  font-weight: 400;
+  font-size: 1.35rem;
+  letter-spacing: -0.005em;
+  color: var(--sl-color-white);
+}
+
+.starlight-aside__icon {
+  color: var(--sl-color-asides-text-accent);
+}
+
+/* ───────────── Figures ───────────── */
+.at-figure {
+  margin: 2.25rem 0 0;
+  padding: 0;
+}
+
+/* AfterTalkGUI window */
+.at-figure[data-frame='window'] .at-frame {
+  border-radius: 8px;
   overflow: hidden;
-  box-shadow: var(--at-shadow);
+  box-shadow:
+    0 0 0 1px var(--at-window-ring),
+    var(--at-lift);
 }
 
-.at-figure-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.45rem 0.8rem;
-  border-bottom: 1px solid var(--at-border);
-  background: var(--at-surface-elevated);
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  color: var(--sl-color-gray-2);
+/* Classic Mac OS capture in a Platinum monitor bezel */
+.at-figure[data-frame='crt'] .at-frame {
+  position: relative;
+  padding: 3.6% 3.6% 6.8%;
+  border-radius: 14px;
+  background: linear-gradient(172deg, var(--at-bezel-a), var(--at-bezel-b));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.08),
+    0 0 0 1px var(--at-bezel-edge),
+    var(--at-lift);
 }
 
-.at-figure-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-family: var(--sl-font-mono);
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--sl-color-accent-high);
+:root:not([data-theme='light']) .at-figure[data-frame='crt'] .at-frame {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.3),
+    0 0 0 1px var(--at-bezel-edge),
+    var(--at-lift);
 }
 
-.at-figure-tag::before {
+/* Power LED */
+.at-figure[data-frame='crt'] .at-frame::after {
   content: '';
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 2px;
-  background: var(--sl-color-accent);
+  position: absolute;
+  right: 5.5%;
+  bottom: 2.6%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #5fcf5f;
+  box-shadow: 0 0 4px rgba(95, 207, 95, 0.7);
 }
 
-.at-figure-tag[data-side='classic']::before {
-  background: #3d7a47;
+.at-figure[data-frame='crt'] .at-figure-media {
+  border-radius: 4px;
+  overflow: hidden;
+  background: #000;
+  box-shadow: 0 0 0 3px var(--at-screen-edge);
+}
+
+/* Printer output on paper: show the top of the sheet */
+.at-figure[data-frame='paper'] .at-frame {
+  aspect-ratio: 4 / 3.4;
+  overflow: hidden;
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.06),
+    var(--at-lift);
+  transform: rotate(-0.8deg);
+}
+
+.at-figure[data-frame='paper'] .at-figure-media,
+.at-figure[data-frame='paper'] .at-figure-media img {
+  height: 100%;
+  max-height: none;
+}
+
+.at-figure[data-frame='paper'] .at-figure-media img {
+  object-fit: cover;
+  object-position: top;
 }
 
 .at-figure-media {
   display: block;
-  background: var(--sl-color-gray-6);
   line-height: 0;
 }
 
@@ -150,84 +310,75 @@ h1#_top {
   display: block;
   width: 100%;
   height: auto;
-  max-height: 540px;
+  max-height: 560px;
   object-fit: contain;
   margin: 0 auto;
 }
 
-/* Instant zero-flash CSS Light/Dark Platinum screenshot switching */
+.at-figure figcaption {
+  margin-top: 0.9rem;
+  font-family: var(--at-text-serif);
+  font-size: 1.06rem;
+  font-style: italic;
+  line-height: 1.45;
+  color: var(--at-caption);
+}
+
+.at-figure-tag {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--sl-color-white);
+  margin-right: 0.45em;
+}
+
+.at-theme-pill {
+  margin-left: 0.3em;
+  color: var(--sl-color-gray-3);
+}
+
+/* Instant zero-flash CSS Light/Dark Platinum switching */
 .at-figure-media img.at-img-dark,
 .at-pill-dark {
   display: none;
 }
 
-.at-figure-media img.at-img-light,
-.at-pill-light {
-  display: block;
-}
-
-:root[data-theme='dark'] .at-figure-media img.at-img-light,
-:root[data-theme='dark'] .at-pill-light {
+:root:not([data-theme='light']) .at-figure-media img.at-img-light,
+:root:not([data-theme='light']) .at-pill-light {
   display: none;
 }
 
-:root[data-theme='dark'] .at-figure-media img.at-img-dark,
-:root[data-theme='dark'] .at-pill-dark {
+:root:not([data-theme='light']) .at-figure-media img.at-img-dark {
   display: block;
 }
 
-.at-theme-pill {
-  font-family: var(--sl-font-mono);
-  font-size: 0.68rem;
-  color: var(--sl-color-gray-3);
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-  flex-shrink: 0;
+:root:not([data-theme='light']) .at-pill-dark {
+  display: inline;
+}
+
+/* AfterTalk and Classic Mac OS, side by side */
+.at-side-by-side {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.75rem;
+  margin-top: 2.25rem;
+  align-items: start;
+}
+
+.at-side-by-side .at-figure {
+  margin: 0;
+}
+
+.at-side-by-side .at-figure-media img {
+  max-height: 380px;
 }
 
 .at-side-by-side .at-theme-pill {
   display: none;
 }
 
-.at-figure figcaption {
-  padding: 0.65rem 0.85rem;
-  border-top: 1px solid var(--at-border);
-  font-size: 0.84rem;
-  line-height: 1.45;
-  color: var(--at-caption);
-  background: var(--at-surface-elevated);
-}
-
-/* Side-by-side AfterTalk + Classic Mac OS comparison grid */
-.at-side-by-side {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
-  margin: 1.5rem 0;
-  align-items: start;
-}
-
-.at-side-by-side .at-figure {
-  margin: 0;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.at-side-by-side .at-figure-media {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 220px;
-}
-
-.at-side-by-side .at-figure-media img {
-  max-height: 360px;
-}
-
-@media (max-width: 780px) {
+@media (max-width: 50rem) {
   .at-side-by-side {
     grid-template-columns: 1fr;
+    gap: 2.25rem;
   }
 }

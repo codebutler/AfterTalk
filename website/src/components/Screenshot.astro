@@ -1,4 +1,13 @@
 ---
+/**
+ * Docs figure for a single screenshot.
+ *
+ * The frame encodes where the picture came from:
+ *   - side="aftertalk" → a thin modern window frame (AfterTalkGUI captures). When `darkSrc` is set the
+ *     Light/Dark Platinum pair switches instantly with the page theme via CSS (no JS, no flash).
+ *   - side="classic"   → a Platinum monitor bezel (real Classic Mac OS captures, always authentic).
+ *   - frame="paper"    → printer output on a sheet of paper.
+ */
 export interface Props {
   src: string;
   darkSrc?: string;
@@ -6,36 +15,43 @@ export interface Props {
   caption?: string;
   label?: string;
   side?: 'aftertalk' | 'classic';
+  frame?: 'auto' | 'paper';
 }
 
-const { src, darkSrc, alt, caption, label, side = 'aftertalk' } = Astro.props;
+const { src, darkSrc, alt, caption, label, side = 'aftertalk', frame = 'auto' } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const resolve = (p: string) => `${base}${p.startsWith('/') ? p : `/${p}`}`;
 const fullSrc = resolve(src);
 const fullDarkSrc = darkSrc ? resolve(darkSrc) : undefined;
-const sideLabel =
-  label ?? (side === 'classic' ? 'Classic Mac OS' : 'AfterTalk');
+const sideLabel = label ?? (side === 'classic' ? 'Classic Mac OS' : 'AfterTalk');
+const kind = frame === 'paper' ? 'paper' : side === 'classic' ? 'crt' : 'window';
 ---
 
-<figure class="at-figure">
-  <div class="at-figure-bar">
+<figure class="at-figure not-content" data-side={side} data-frame={kind}>
+  <div class="at-frame">
+    <div class="at-figure-media">
+      {
+        fullDarkSrc ? (
+          <>
+            <img class="at-img-light" src={fullSrc} alt={alt} loading="lazy" decoding="async" />
+            <img class="at-img-dark" src={fullDarkSrc} alt={alt} loading="lazy" decoding="async" />
+          </>
+        ) : (
+          <img src={fullSrc} alt={alt} loading="lazy" decoding="async" />
+        )
+      }
+    </div>
+  </div>
+  <figcaption>
     <span class="at-figure-tag" data-side={side}>{sideLabel}</span>
-    {fullDarkSrc && (
-      <span class="at-theme-pill" aria-hidden="true">
-        <span class="at-pill-light">Light Platinum</span>
-        <span class="at-pill-dark">Dark Platinum</span>
-      </span>
-    )}
-  </div>
-  <div class="at-figure-media">
-    {fullDarkSrc ? (
-      <>
-        <img class="at-img-light" src={fullSrc} alt={alt} loading="lazy" decoding="async" />
-        <img class="at-img-dark" src={fullDarkSrc} alt={alt} loading="lazy" decoding="async" />
-      </>
-    ) : (
-      <img src={fullSrc} alt={alt} loading="lazy" decoding="async" />
-    )}
-  </div>
-  {caption && <figcaption>{caption}</figcaption>}
+    {caption && <span class="at-figure-text">{caption}</span>}
+    {
+      fullDarkSrc && (
+        <span class="at-theme-pill">
+          <span class="at-pill-light">Shown in Light Platinum.</span>
+          <span class="at-pill-dark">Shown in Dark Platinum.</span>
+        </span>
+      )
+    }
+  </figcaption>
 </figure>

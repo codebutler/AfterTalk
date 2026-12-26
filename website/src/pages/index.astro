@@ -1,119 +1,198 @@
 ---
+/**
+ * AfterTalk landing page.
+ *
+ * Art direction: a modern tribute to the Macintosh System 7 retail box — a tall, condensed
+ * Garamond logotype (Instrument Serif standing in for Apple Garamond) over a soft airbrushed
+ * six-colour aura, an italic tagline, and Garamond body copy on white box stock. The rainbow
+ * appears exactly twice (the hero aura and the "box back" stripe); everything else is quiet.
+ *
+ * Frames encode provenance:
+ *   - `.crt`   — real Classic Mac OS captures, shown inside a Platinum monitor bezel.
+ *   - `.win`   — AfterTalkGUI captures (Light/Dark Platinum pairs switch with the page theme).
+ *   - `.paper` — printer output from the virtual printers.
+ */
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const url = (path: string) => `${base}${path.startsWith('/') ? path : `/${path}`}`;
 
-const features = [
+type Shot = { src: string; dark?: string; alt: string };
+
+const spreads = [
   {
-    icon: url('/media/ico-appleshare.png'),
-    title: 'File Sharing & Native Mounts',
-    desc: 'Browse Classic Macs in a Platinum Finder, share folders over AppleTalk & TCP/IP, mount volumes natively in macOS Finder (FSKit) or Linux (FUSE 3), and decode .sit, .bin, .hqx, and HFS images.',
-    href: url('/guides/file-sharing/'),
-    linkText: 'File Sharing guide',
-  },
-  {
+    id: 'printing',
     icon: url('/media/ico-laserwriter.png'),
-    title: 'Five Vintage Printers & LPR',
-    desc: 'Host simultaneous virtual LaserWriter, ImageWriter II (with classic green-bar paper), ImageWriter LQ, HP DeskWriter, and Color StyleWriter printers to PDF/PNG/CUPS — or print directly to real vintage hardware.',
+    title: 'Print to an ImageWriter that isn’t there',
+    body: [
+      'AfterTalk hosts five virtual printers at once: LaserWriter, ImageWriter II and LQ, HP DeskWriter, and Color StyleWriter. Choose one in the Chooser and your pages arrive as PDF or PNG, optionally on green-bar tractor-feed paper.',
+      'Going the other way, AfterTalk prints modern documents to real AppleTalk printers.',
+    ],
     href: url('/guides/printing/'),
-    linkText: 'Vintage Printing guide',
+    link: 'Read the printing guide',
+    layout: 'printing',
   },
   {
-    icon: url('/media/ico-devices.png'),
-    title: 'Remote Screen Sharing & Scripting',
-    desc: 'Observe and control Classic Macs over AppleTalk DDP or UDP 3283 with authentic Apple Network Assistant / ARD, or run remote Apple Events and inspect live scripting dictionaries via Program Linking.',
-    href: url('/guides/remote-control/'),
-    linkText: 'Remote Control guide',
-  },
-  {
+    id: 'web',
     icon: url('/media/ico-proxy.png'),
-    title: 'Modern HTTPS Web & MacIP',
-    desc: 'Give Internet Explorer 4/5, Netscape, and Classilla seamless access to today’s TLS 1.3 web with HTML/image transcoding, TLS bridges for IRC/mail, and MacIP IP-over-AppleTalk NAT.',
+    title: 'Today’s web in Internet Explorer 5',
+    body: [
+      'The Retro Web Proxy handles TLS 1.3 and modern markup so Internet Explorer 4 and 5, Netscape, and Classilla can open current HTTPS sites, with images converted to formats they understand.',
+      'MacIP gives Macs on LocalTalk an IP address of their own.',
+    ],
     href: url('/guides/modern-web/'),
-    linkText: 'Modern Web & MacIP guide',
+    link: 'Read the modern web guide',
+    shot: {
+      src: url('/media/classic-macos922-ie5-hn.png'),
+      alt: 'Internet Explorer 5 on Mac OS 9.2.2 showing the Hacker News front page over HTTPS through the AfterTalk proxy',
+    },
+    caption: 'Mac OS 9.2.2, Internet Explorer 5, loading Hacker News over HTTPS.',
   },
   {
-    icon: url('/media/ico-router.png'),
-    title: 'Multi-Zone Routing, P2P & Dial-In',
-    desc: 'Bridge EtherTalk, TashTalk USB LocalTalk, LToUDP, GlobalTalk/AURP, encrypted serverless P2P Trusted Peers, and real serial/modem ARAP 2.0 dial-in into one multi-zone AppleTalk internet.',
-    href: url('/guides/routing-and-bridging/'),
-    linkText: 'Routing, P2P & Dial-In guide',
+    id: 'remote',
+    icon: url('/media/ico-devices.png'),
+    title: 'See and control a Mac across the room',
+    body: [
+      'AfterTalk speaks Apple Network Assistant and Apple Remote Desktop 1.x. Watch a Mac’s screen in full colour, take over its mouse and keyboard, lock the screen, or send a message to whoever is sitting there.',
+      'Program Linking sends Apple Events to applications running on the other Mac.',
+    ],
+    href: url('/guides/remote-control/'),
+    link: 'Read the remote control guide',
+    shot: {
+      src: url('/media/classic-ana-message.png'),
+      alt: 'Mac OS 9.2.2 displaying an Important message for you alert sent from AfterTalk with Network Assistant',
+    },
+    caption: 'Mac OS 9.2.2 receiving a Network Assistant message sent from AfterTalk.',
   },
   {
-    icon: url('/media/ico-time.png'),
-    title: 'Diskless NetBoot, Time & AI Agents',
-    desc: 'Boot New World PowerPC Macs diskless over Ethernet with safe ProxyDHCP NetBoot 2.0, sync classic clocks via TimeLord/SNTP, embed AppleTalk in WebAssembly, or connect Claude & Cursor over MCP.',
+    id: 'netboot',
+    icon: url('/media/ico-monitor.png'),
+    title: 'Start up a PowerPC Mac with no disk',
+    body: [
+      'NetBoot 2.0 serves a Mac OS 9 system to New World PowerPC Macs over Ethernet. AfterTalk answers only NetBoot requests, so it runs alongside the DHCP server you already have, and each Mac gets its own writable copy of the startup disk.',
+    ],
     href: url('/guides/netboot-and-time/'),
-    linkText: 'NetBoot & Time guide',
+    link: 'Read the NetBoot guide',
+    shot: {
+      src: url('/media/classic-netboot-starting-up.png'),
+      alt: 'Mac OS 9.1 Starting Up splash screen on a PowerPC Mac booted over the network from AfterTalk',
+    },
+    caption: 'A diskless PowerPC Mac starting Mac OS 9.1 from AfterTalk.',
   },
 ];
 
-const gallery = [
+const index = [
   {
-    tag: 'Classic Mac OS 9.2.2 · Retro Web Proxy',
-    side: 'classic',
-    img: url('/media/classic-macos922-ie5-hn.png'),
-    title: 'Modern HTTPS websites in Internet Explorer 5',
-    caption: 'AfterTalk’s Retro HTTP Proxy terminates TLS 1.3 and serves clean, readable HTML directly to Classic Mac browsers.',
-    href: url('/guides/modern-web/'),
+    icon: url('/media/ico-filesharing.png'),
+    title: 'File sharing and Finder mounts',
+    desc: 'Share folders with Classic Macs and mount their volumes in the macOS Finder or with FUSE on Linux. Opens .sit, .bin, .hqx, and HFS disk images.',
+    href: url('/guides/file-sharing/'),
   },
   {
-    tag: 'AfterTalk · Apple Network Assistant (DDP)',
-    side: 'aftertalk',
-    img: url('/media/classic-ana-ddp-fullscreen.png'),
-    title: 'Full-color live remote screen sharing over AppleTalk',
-    caption: 'Authentic NetCommander tile streaming, Screen Curtain, inventory, and remote mouse/keyboard control over DDP or UDP 3283.',
-    href: url('/guides/remote-control/'),
-  },
-  {
-    tag: 'Virtual ImageWriter II · Green-Bar Output',
-    side: 'classic',
-    img: url('/media/classic-imagewriter-greenbar.png'),
-    title: 'Dot-matrix printing on tractor-feed green-bar paper',
-    caption: 'Print from SimpleText, ClarisWorks, or MacWrite to a virtual ImageWriter II, LQ, DeskWriter, LaserWriter, or StyleWriter.',
-    href: url('/guides/printing/'),
-  },
-  {
-    tag: 'Classic Mac OS 9 · Diskless NetBoot 2.0',
-    side: 'classic',
-    img: url('/media/classic-netboot-starting-up.png'),
-    title: 'Diskless PowerPC NetBoot over Ethernet',
-    caption: 'Safe ProxyDHCP BSDP + TFTP Mac OS ROM + per-client writable AFP shadow images — without touching your LAN DHCP server.',
-    href: url('/guides/netboot-and-time/'),
-  },
-  {
-    tag: 'AfterTalkGUI · Native Linux Wayland (Sway)',
-    side: 'aftertalk',
-    img: url('/media/aftertalk-linux-wayland-light.png'),
-    darkImg: url('/media/aftertalk-linux-wayland-dark.png'),
-    title: 'First-class Linux & Raspberry Pi Platinum desktop',
-    caption: 'Multi-window native Wayland (xdg_shell) Platinum GUI with OpenGL ES 3.0 fallback on Pi 4/5, FUSE 3 mounts, and rootless EtherTalk.',
-    href: url('/getting-started/installation/'),
-  },
-  {
-    tag: 'AfterTalkGUI · Network Inspector',
-    side: 'aftertalk',
-    img: url('/media/gui-packet-monitor-light.png'),
-    darkImg: url('/media/gui-packet-monitor-dark.png'),
-    title: 'Live AppleTalk packet monitor & dissector',
-    caption: 'Inspect AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, and AEP packets in real time alongside an InterPoll-style zone browser.',
-    href: url('/getting-started/networking/'),
-  },
-  {
-    tag: 'System 7.6.1 · ARAP 2.0 Serial Dial-In',
-    side: 'classic',
-    img: url('/media/classic-sys761-arap-zones.png'),
-    title: 'Real modem & null-modem dial-in across zones',
-    caption: 'Apple Remote Access dials into AfterTalk over USB serial, real Hayes modems, or WiModem232 TCP and browses routed zones.',
+    icon: url('/media/ico-router.png'),
+    title: 'Routing and dial-in',
+    desc: 'Join EtherTalk, LocalTalk through a TashTalk adapter, LToUDP, and GlobalTalk into one network with zones. Macs can dial in with Apple Remote Access over a real modem.',
     href: url('/guides/routing-and-bridging/'),
   },
   {
-    tag: 'AfterTalkGUI · MCP Activity & Approvals',
-    side: 'aftertalk',
-    img: url('/media/gui-mcp-activity-light.png'),
-    darkImg: url('/media/gui-mcp-activity-dark.png'),
-    title: 'Light & Dark Platinum + AI agent control via MCP',
-    caption: 'Connect Claude Desktop, Cursor, or Claude Code to your vintage Mac lab with one-time client approval and live tool audit logs.',
+    icon: url('/media/ico-time.png'),
+    title: 'Time server',
+    desc: 'Keep Classic Mac clocks right with TimeLord on System 7 and SNTP on Mac OS 8.5 and later.',
+    href: url('/guides/netboot-and-time/'),
+  },
+  {
+    icon: url('/media/ico-mcp.png'),
+    title: 'AI agents over MCP',
+    desc: 'Let Claude, Cursor, or Claude Code browse your Mac network, move files, and use Network Assistant. Each client needs your approval first.',
     href: url('/reference/mcp/'),
+  },
+  {
+    icon: url('/media/ico-tools.png'),
+    title: 'Packet monitor',
+    desc: 'Watch AARP, DDP, NBP, ZIP, ATP, ASP, AFP, and PAP traffic decoded as it happens.',
+    href: url('/getting-started/networking/'),
+  },
+  {
+    icon: url('/media/ico-extension.png'),
+    title: 'Linux, Raspberry Pi, and WebAssembly',
+    desc: 'The same Platinum interface runs natively on Wayland, including on a Raspberry Pi. An AppleTalk node can also be embedded in any WASI runtime.',
+    href: url('/getting-started/installation/'),
+  },
+];
+
+const sheet: Array<Shot & { side: 'classic' | 'aftertalk'; caption: string; span: number; pos?: string }> = [
+  {
+    side: 'aftertalk',
+    src: url('/media/gui-packet-monitor-light.png'),
+    dark: url('/media/gui-packet-monitor-dark.png'),
+    alt: 'AfterTalk AppleTalk Tools window decoding live NBP, ATP, ASP, and AFP packets',
+    caption: 'AfterTalk, Packet Monitor',
+    span: 7,
+  },
+  {
+    side: 'classic',
+    src: url('/media/classic-sys761-arap-zones.png'),
+    alt: 'System 7.6.1 Chooser browsing two AppleTalk zones over an Apple Remote Access dial-in connection',
+    caption: 'System 7.6.1, browsing two zones over Remote Access',
+    span: 5,
+  },
+  {
+    side: 'classic',
+    src: url('/media/classic-sys755-chooser.png'),
+    alt: 'System 7.5.5 Chooser listing AfterTalk file servers',
+    caption: 'System 7.5.5, Chooser',
+    span: 4,
+  },
+  {
+    side: 'aftertalk',
+    src: url('/media/gui-setup-assistant-light.png'),
+    dark: url('/media/gui-setup-assistant-dark.png'),
+    alt: 'AfterTalk Setup Assistant welcome window listing the setup steps',
+    caption: 'AfterTalk, Setup Assistant',
+    span: 4,
+  },
+  {
+    side: 'classic',
+    src: url('/media/classic-macos81-dualfork.png'),
+    alt: 'Mac OS 8.1 Finder showing files with resource forks and original icons on an AfterTalk volume',
+    caption: 'Mac OS 8.1, dual-fork files with their original icons',
+    span: 4,
+  },
+  {
+    side: 'classic',
+    src: url('/media/classic-tardis-macos81.png'),
+    alt: 'Mac OS 8.1 Chooser selecting the AfterTalk TimeLord time server',
+    caption: 'Mac OS 8.1, setting the clock from AfterTalk',
+    span: 5,
+  },
+  {
+    side: 'aftertalk',
+    src: url('/media/gui-mcp-activity-light.png'),
+    dark: url('/media/gui-mcp-activity-dark.png'),
+    alt: 'AfterTalk MCP Activity window with pending approvals, approved clients, and recent tool calls',
+    caption: 'AfterTalk, MCP Activity',
+    span: 7,
+  },
+  {
+    side: 'aftertalk',
+    src: url('/media/aftertalk-linux-wayland-light.png'),
+    dark: url('/media/aftertalk-linux-wayland-dark.png'),
+    alt: 'AfterTalk running natively on Linux under a Wayland compositor with Finder and Get Info windows',
+    caption: 'AfterTalk on Linux, native Wayland',
+    span: 4,
+    pos: 'center',
+  },
+  {
+    side: 'classic',
+    src: url('/media/classic-macos922-interpoll.png'),
+    alt: 'Mac OS 9.2.2 InterPoll listing AfterTalk devices on the network',
+    caption: 'Mac OS 9.2.2, InterPoll',
+    span: 4,
+  },
+  {
+    side: 'classic',
+    src: url('/media/classic-macos81-ie4-hn.png'),
+    alt: 'Internet Explorer 4 on Mac OS 8.1 showing Hacker News through the AfterTalk proxy',
+    caption: 'Mac OS 8.1, Internet Explorer 4',
+    span: 4,
   },
 ];
 ---
@@ -123,88 +202,124 @@ const gallery = [
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>AfterTalk — Modern Networking for Vintage Macs</title>
+    <title>AfterTalk — Modern networking for the vintage Macintosh</title>
     <meta
       name="description"
-      content="Connect modern macOS, Linux, Raspberry Pi, and web browsers to vintage Macs running System 7, Mac OS 8, and Mac OS 9 over AFP, AppleTalk, PAP, NetBoot, ARAP, and Retro Web Proxy."
+      content="Share files, print, browse the modern web, and NetBoot with Macs running System 7.5 through Mac OS 9.2.2, from macOS, Linux, or a Raspberry Pi."
     />
-    <meta property="og:title" content="AfterTalk — Modern Networking for Vintage Macs" />
+    <meta property="og:title" content="AfterTalk — Modern networking for the vintage Macintosh" />
     <meta
       property="og:description"
-      content="A pure-Swift toolkit with a Classic Mac OS 9 Platinum GUI, CLI, FSKit/FUSE mounts, and MCP server for System 7, Mac OS 8, and Mac OS 9."
+      content="A pure-Swift AppleTalk and AFP suite with a Mac OS 9 Platinum interface, a command-line tool, Finder and FUSE mounts, and an MCP server."
     />
     <meta property="og:image" content="https://codebutler.github.io/AfterTalk/media/aftertalk-action.png" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#F7F6F2" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#19191B" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/png" href={url('/media/icon-64.png')} />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&display=swap"
+      href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Instrument+Serif:ital@0;1&display=swap"
     />
     <script is:inline>
       (() => {
-        const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('starlight-theme') : null;
-        const preferred =
+        // Share the theme preference with Starlight (same localStorage key and values).
+        let stored = null;
+        try {
+          stored = localStorage.getItem('starlight-theme');
+        } catch {}
+        const theme =
           stored === 'dark' || stored === 'light'
             ? stored
             : window.matchMedia('(prefers-color-scheme: dark)').matches
               ? 'dark'
               : 'light';
-        document.documentElement.dataset.theme = preferred;
+        document.documentElement.dataset.theme = theme;
       })();
     </script>
     <style>
+      /* ───────────── Tokens ───────────── */
       :root {
-        --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif;
-        --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', system-ui, sans-serif;
-        --font-serif: 'Instrument Serif', 'EB Garamond', Garamond, Georgia, serif;
-        --font-mono: 'SF Mono', ui-monospace, 'Cascadia Code', Menlo, Monaco, Consolas, monospace;
+        --display: 'Instrument Serif', 'Apple Garamond', 'EB Garamond', Garamond, Georgia, serif;
+        --text: 'EB Garamond', 'Apple Garamond', Garamond, 'Times New Roman', serif;
+        --ui: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', system-ui, sans-serif;
+        --mono: 'SF Mono', ui-monospace, Menlo, Monaco, 'Cascadia Code', Consolas, monospace;
 
-        /* Light Platinum (default) */
-        --bg: #f3f4f7;
-        --bg-elev: #ffffff;
-        --bg-chrome: #e6e8ee;
-        --bg-subtle: #eceef4;
-        --ink: #151821;
-        --ink-2: #464c5e;
-        --ink-3: #697086;
-        --border: #cfd3df;
-        --border-strong: #b4bacb;
-        --accent: #2c529e;
-        --accent-hover: #214080;
-        --accent-soft: #e3ebfa;
-        --classic-dot: #2f7240;
-        --shadow-sm: 0 2px 6px rgba(18, 25, 44, 0.06);
-        --shadow-md: 0 12px 32px rgba(18, 25, 44, 0.09);
-        --shadow-lg: 0 22px 54px rgba(18, 25, 44, 0.14);
-        --code-bg: #171a23;
-        --code-ink: #e9ecf5;
-        --stripe-color: rgba(21, 24, 33, 0.08);
+        /* Box stock, Platinum and ink */
+        --paper: #f7f6f2;
+        --paper-2: #efede7;
+        --ink: #1a1917;
+        --ink-2: #4d4a45;
+        --ink-3: #77736b;
+        --rule: #dcd9d1;
+        --link: #1d5faf;
+        --link-hover: #123f78;
+
+        /* Mac OS 8/9 Platinum */
+        --plat: #dddddd;
+        --plat-hi: #ffffff;
+        --plat-mid: #bbbbbb;
+        --plat-lo: #888888;
+        --plat-edge: #262626;
+        --plat-ink: #000000;
+        --plat-sel: #3c3c99;
+        --well: #ffffff;
+        --well-ink: #111111;
+
+        /* Monitor bezel (Platinum plastic) */
+        --bezel-a: #ebe9e3;
+        --bezel-b: #d3d0c8;
+        --bezel-edge: rgba(70, 62, 46, 0.32);
+        --screen-edge: #2f2e2b;
+
+        --lift: 0 1px 1px rgba(46, 38, 22, 0.06), 0 30px 60px -30px rgba(46, 38, 22, 0.42);
+        --lift-sm: 0 1px 1px rgba(46, 38, 22, 0.06), 0 16px 30px -18px rgba(46, 38, 22, 0.38);
+
+        /* Apple six-colour stripes — the aura and the box-back band only */
+        --r-green: #5ebd3e;
+        --r-yellow: #ffb900;
+        --r-orange: #f78200;
+        --r-red: #e23838;
+        --r-purple: #973999;
+        --r-blue: #009cdf;
+        --aura-opacity: 0.5;
+        --aura-blend: multiply;
       }
 
       :root[data-theme='dark'] {
-        --bg: #12141a;
-        --bg-elev: #1a1d26;
-        --bg-chrome: #222633;
-        --bg-subtle: #171a22;
-        --ink: #eff1f7;
-        --ink-2: #b4bacb;
-        --ink-3: #838ba2;
-        --border: #2c3141;
-        --border-strong: #3f465d;
-        --accent: #6e98f2;
-        --accent-hover: #8cb0f8;
-        --accent-soft: #1b2845;
-        --classic-dot: #58b36d;
-        --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
-        --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.45);
-        --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.6);
-        --code-bg: #0d0f14;
-        --code-ink: #e8ecf8;
-        --stripe-color: rgba(255, 255, 255, 0.09);
+        --paper: #19191b;
+        --paper-2: #202023;
+        --ink: #edebe6;
+        --ink-2: #bab7af;
+        --ink-3: #8c8981;
+        --rule: #303034;
+        --link: #8ab6f2;
+        --link-hover: #bcd5f8;
+
+        --plat: #3a3a3e;
+        --plat-hi: #58585d;
+        --plat-mid: #2c2c30;
+        --plat-lo: #1a1a1c;
+        --plat-edge: #050506;
+        --plat-ink: #ecebe7;
+        --plat-sel: #6d6dc9;
+        --well: #121214;
+        --well-ink: #e8e6e0;
+
+        --bezel-a: #3b3b3f;
+        --bezel-b: #2b2b2e;
+        --bezel-edge: rgba(0, 0, 0, 0.7);
+        --screen-edge: #050506;
+
+        --lift: 0 1px 1px rgba(0, 0, 0, 0.4), 0 30px 60px -28px rgba(0, 0, 0, 0.85);
+        --lift-sm: 0 1px 1px rgba(0, 0, 0, 0.4), 0 16px 30px -16px rgba(0, 0, 0, 0.8);
+        --aura-opacity: 0.42;
+        --aura-blend: screen;
       }
 
+      /* ───────────── Base ───────────── */
       *,
       *::before,
       *::after {
@@ -212,65 +327,84 @@ const gallery = [
       }
 
       html {
-        scroll-behavior: smooth;
-        background: var(--bg);
+        background: var(--paper);
         color: var(--ink);
-        font-family: var(--font-sans);
         -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+        scroll-behavior: smooth;
       }
 
       body {
         margin: 0;
-        background: var(--bg);
-        color: var(--ink);
+        font-family: var(--text);
+        font-size: 1.1875rem; /* 19px: Garamond's small x-height wants a larger body size */
         line-height: 1.55;
+        font-feature-settings: 'kern', 'liga', 'onum';
         overflow-x: hidden;
       }
 
+      img {
+        display: block;
+        max-width: 100%;
+        height: auto;
+      }
+
       a {
-        color: var(--accent);
-        text-decoration: none;
+        color: var(--link);
+        text-decoration-thickness: 1px;
+        text-underline-offset: 0.18em;
       }
 
       a:hover {
-        color: var(--accent-hover);
+        color: var(--link-hover);
+      }
+
+      :focus-visible {
+        outline: 2px solid var(--link);
+        outline-offset: 3px;
+        border-radius: 2px;
       }
 
       .wrap {
         width: 100%;
-        max-width: 1180px;
+        max-width: 1240px;
         margin: 0 auto;
-        padding: 0 1.5rem;
+        padding: 0 2rem;
       }
 
-      /* Sticky Top Bar */
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+
+      /* Instant theme switching for Light/Dark Platinum screenshot pairs */
+      .t-dark {
+        display: none !important;
+      }
+      :root[data-theme='dark'] .t-light {
+        display: none !important;
+      }
+      :root[data-theme='dark'] .t-dark {
+        display: block !important;
+      }
+
+      /* ───────────── Top bar ───────────── */
       .topbar {
-        position: sticky;
-        top: 0;
-        z-index: 40;
-        background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border-bottom: 1px solid var(--border);
+        position: relative;
+        z-index: 5;
       }
 
       .topbar-inner {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 1rem;
-        min-height: 60px;
-      }
-
-      .topbar-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 0.75rem;
-      }
-
-      .theme-btn.theme-btn-mobile {
-        display: none;
+        gap: 1.5rem;
+        padding-top: 1.35rem;
+        padding-bottom: 1.35rem;
       }
 
       .brand {
@@ -278,674 +412,1016 @@ const gallery = [
         align-items: center;
         gap: 0.6rem;
         color: var(--ink);
-        font-family: var(--font-serif);
-        font-weight: 400;
-        font-size: 1.55rem;
+        text-decoration: none;
+        font-family: var(--display);
+        font-size: 1.7rem;
         line-height: 1;
-        letter-spacing: -0.015em;
-        flex-shrink: 0;
+        letter-spacing: -0.02em;
       }
 
       .brand img {
         width: 30px;
         height: 30px;
-        border-radius: 7px;
+      }
+
+      .brand:hover {
+        color: var(--ink);
       }
 
       .nav {
         display: flex;
         align-items: center;
-        gap: 0.25rem;
         flex-wrap: wrap;
-        justify-content: flex-end;
+        gap: 0.2rem 1.4rem;
+        font-family: var(--ui);
+        font-size: 0.875rem;
       }
 
       .nav a {
         color: var(--ink-2);
-        font-size: 0.9rem;
-        font-weight: 500;
-        padding: 0.42rem 0.7rem;
-        border-radius: 6px;
-        transition: background 120ms ease, color 120ms ease;
+        text-decoration: none;
       }
 
       .nav a:hover {
         color: var(--ink);
-        background: var(--bg-subtle);
+        text-decoration: underline;
       }
 
-      .theme-btn {
+      /* ───────────── Platinum push buttons (Mac OS 8 Appearance) ───────────── */
+      .pbtn {
+        --face-a: #f4f4f4;
+        --face-b: #d6d6d6;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 0.35rem;
-        margin-left: 0.35rem;
-        padding: 0.4rem 0.65rem;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        background: var(--bg-elev);
-        color: var(--ink-2);
-        font-family: var(--font-sans);
-        font-size: 0.82rem;
-        font-weight: 500;
+        gap: 0.45rem;
+        min-height: 2.5rem;
+        padding: 0 1.15rem;
+        border: 1px solid var(--plat-edge);
+        border-radius: 5px;
+        background: linear-gradient(var(--face-a), var(--face-b));
+        box-shadow:
+          inset 1px 1px 0 var(--plat-hi),
+          inset -1px -1px 0 var(--plat-mid);
+        color: var(--plat-ink);
+        font-family: var(--ui);
+        font-size: 0.9rem;
+        font-weight: 600;
+        text-decoration: none;
         cursor: pointer;
-        transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
       }
 
-      .theme-btn:hover {
-        color: var(--ink);
-        border-color: var(--border-strong);
-        background: var(--bg-subtle);
+      .pbtn:hover {
+        color: var(--plat-ink);
       }
 
-      .theme-btn .label-light {
+      .pbtn:active {
+        --face-a: #a9a9a9;
+        --face-b: #c4c4c4;
+        box-shadow: inset 1px 1px 0 #7a7a7a;
+      }
+
+      /* Default button: the thick outer ring Mac OS draws around the Return-key button */
+      .pbtn-default {
+        outline: 3px solid var(--plat-edge);
+        outline-offset: 2px;
+        margin: 5px;
+      }
+
+      .pbtn-default:focus-visible {
+        outline: 3px solid var(--link);
+      }
+
+      :root[data-theme='dark'] .pbtn {
+        --face-a: #4b4b50;
+        --face-b: #36363a;
+      }
+
+      :root[data-theme='dark'] .pbtn:active {
+        --face-a: #2a2a2d;
+        --face-b: #303034;
+        box-shadow: inset 1px 1px 0 #000;
+      }
+
+      :root[data-theme='dark'] .pbtn-default {
+        outline-color: #9a9aa0;
+      }
+
+      .theme-toggle {
+        min-height: 1.85rem;
+        padding: 0 0.7rem;
+        font-size: 0.78rem;
+        font-weight: 500;
+      }
+
+      .theme-toggle .when-dark {
+        display: none;
+      }
+      :root[data-theme='dark'] .theme-toggle .when-dark {
+        display: inline;
+      }
+      :root[data-theme='dark'] .theme-toggle .when-light {
         display: none;
       }
 
-      .theme-btn .label-dark {
-        display: inline;
-      }
-
-      :root[data-theme='dark'] .theme-btn .label-light {
-        display: inline;
-      }
-
-      :root[data-theme='dark'] .theme-btn .label-dark {
-        display: none;
-      }
-
-      /* Hero */
+      /* ───────────── Hero: the box front ───────────── */
       .hero {
-        padding: 4rem 0 3.25rem;
-        border-bottom: 1px solid var(--border);
-        background:
-          radial-gradient(ellipse 70% 55% at 50% 0%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 72%),
-          var(--bg);
+        position: relative;
+        padding: 2.5rem 0 0;
+        isolation: isolate;
+      }
+
+      /*
+       * Airbrushed six-colour aura behind the logotype — a soft prism arc rather than a gradient
+       * wash, after the System 7 box. Masked to a ring, then blurred.
+       */
+      .aura {
+        position: absolute;
+        inset: -9rem 0 auto 0;
+        height: 54rem;
+        overflow: hidden;
+        pointer-events: none;
+        z-index: -1;
+      }
+
+      .aura span {
+        position: absolute;
+        left: calc(50% - 9rem);
+        top: 0;
+        width: min(78rem, 120vw);
+        aspect-ratio: 1.55;
+        border-radius: 50%;
+        background: conic-gradient(
+          from 196deg,
+          var(--r-blue),
+          var(--r-green) 16%,
+          var(--r-yellow) 30%,
+          var(--r-orange) 42%,
+          var(--r-red) 54%,
+          var(--r-purple) 68%,
+          var(--r-blue) 84%,
+          var(--r-green)
+        );
+        -webkit-mask: radial-gradient(closest-side, transparent 54%, #000 67%, #000 75%, transparent 93%);
+        mask: radial-gradient(closest-side, transparent 54%, #000 67%, #000 75%, transparent 93%);
+        filter: blur(46px) saturate(1.05);
+        opacity: var(--aura-opacity);
+        mix-blend-mode: var(--aura-blend);
+        transform: translateX(-28%) rotate(-14deg);
+        animation: bloom 1800ms cubic-bezier(0.2, 0.7, 0.1, 1) both;
+      }
+
+      @keyframes bloom {
+        from {
+          opacity: 0;
+          transform: translateX(-28%) rotate(-32deg) scale(0.94);
+        }
       }
 
       .hero-copy {
-        max-width: 780px;
-        margin: 0 auto;
-        text-align: center;
+        position: relative;
+        padding-top: 4.5rem;
       }
 
-      .eyebrow {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.5rem;
-        padding: 0.34rem 0.78rem;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        background: var(--bg-elev);
-        font-family: var(--font-mono);
-        font-size: 0.75rem;
-        color: var(--ink-2);
-        margin-bottom: 1.25rem;
-        box-shadow: var(--shadow-sm);
-      }
-
-      .hero h1 {
-        margin: 0 0 1.05rem;
-        font-family: var(--font-serif);
-        font-size: clamp(2.85rem, 6.2vw, 4.75rem);
+      .logotype {
+        margin: 0;
+        font-family: var(--display);
         font-weight: 400;
-        line-height: 1.02;
-        letter-spacing: -0.02em;
+        font-size: clamp(5.25rem, 15.5vw, 13.5rem);
+        line-height: 0.8;
+        letter-spacing: -0.038em;
+        color: var(--ink);
+        /* Optical kerning between the T and the a in Instrument Serif */
+        font-kerning: normal;
+        margin-left: -0.06em;
+      }
+
+      /* Close the r–T gap so the logotype reads as one word, as Apple Garamond did */
+      .lt-talk {
+        margin-left: -0.045em;
+      }
+
+      .tagline {
+        margin: 1.35rem 0 0;
+        max-width: 22ch;
+        font-family: var(--display);
+        font-style: italic;
+        font-size: clamp(1.8rem, 3.4vw, 2.85rem);
+        line-height: 1.05;
+        letter-spacing: -0.012em;
         color: var(--ink);
       }
 
-      .hero-lead {
-        margin: 0 auto 1.75rem;
-        max-width: 660px;
-        font-size: clamp(1.03rem, 1.8vw, 1.18rem);
-        line-height: 1.6;
+      .hero-meta {
+        display: grid;
+        grid-template-columns: minmax(0, 34rem) auto;
+        justify-content: space-between;
+        align-items: end;
+        gap: 2rem 4rem;
+        margin-top: 2.25rem;
+      }
+
+      .lead {
+        margin: 0;
+        font-size: 1.3rem;
+        line-height: 1.5;
         color: var(--ink-2);
       }
 
-      .cta-row {
+      .actions {
         display: flex;
-        flex-wrap: wrap;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 0.8rem;
+      }
+
+      .actions-row {
+        display: flex;
         align-items: center;
-        justify-content: center;
-        gap: 0.75rem;
-        margin-bottom: 2.5rem;
+        gap: 0.9rem;
       }
 
-      .btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 0.45rem;
-        padding: 0.72rem 1.25rem;
-        border-radius: 8px;
-        font-weight: 600;
-        font-size: 0.95rem;
-        border: 1px solid var(--border-strong);
-        background: var(--bg-elev);
-        color: var(--ink);
-        box-shadow: var(--shadow-sm);
-        transition: transform 120ms ease, background 120ms ease, border-color 120ms ease;
-      }
-
-      .btn:hover {
-        color: var(--ink);
-        border-color: var(--accent);
-        transform: translateY(-1px);
-      }
-
-      .btn-primary {
-        background: var(--accent);
-        border-color: var(--accent);
-        color: #ffffff;
-      }
-
-      .btn-primary:hover {
-        background: var(--accent-hover);
-        border-color: var(--accent-hover);
-        color: #ffffff;
-      }
-
-      :root[data-theme='dark'] .btn-primary {
-        color: #0e1320;
-      }
-
-      :root[data-theme='dark'] .btn-primary:hover {
-        color: #0e1320;
-      }
-
-      /* Platinum Window Frame for Hero Screenshot */
-      .window-frame {
-        border: 1px solid var(--border-strong);
-        border-radius: 12px;
-        background: var(--bg-elev);
-        box-shadow: var(--shadow-lg);
-        overflow: hidden;
-      }
-
-      .window-titlebar {
-        display: grid;
-        grid-template-columns: 1fr auto 1fr;
-        align-items: center;
-        gap: 0.75rem;
-        padding: 0.55rem 0.9rem;
-        background: var(--bg-chrome);
-        border-bottom: 1px solid var(--border);
-      }
-
-      .platinum-stripes {
-        height: 11px;
-        background: repeating-linear-gradient(
-          to bottom,
-          var(--stripe-color) 0px,
-          var(--stripe-color) 1px,
-          transparent 1px,
-          transparent 2.5px
-        );
-      }
-
-      .window-title {
-        font-size: 0.78rem;
-        font-weight: 600;
-        color: var(--ink-2);
-        text-align: center;
-        line-height: 1.35;
-      }
-
-      .window-frame img {
-        display: block;
-        width: 100%;
-        height: auto;
-      }
-
-      /* Instant CSS Light/Dark Platinum screenshot switching */
-      .themed-dark {
-        display: none !important;
-      }
-
-      :root[data-theme='dark'] .themed-light {
-        display: none !important;
-      }
-
-      :root[data-theme='dark'] .themed-dark {
-        display: block !important;
-      }
-
-      .window-caption {
-        padding: 0.75rem 1rem;
-        border-top: 1px solid var(--border);
-        background: var(--bg-elev);
-        font-size: 0.86rem;
-        color: var(--ink-2);
-        text-align: center;
-      }
-
-      /* Proof strip */
-      .proof-strip {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 1rem;
-        margin-top: 2rem;
-      }
-
-      .proof-item {
-        padding: 1rem 1.1rem;
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        background: var(--bg-elev);
-        box-shadow: var(--shadow-sm);
-      }
-
-      .proof-value {
-        font-family: var(--font-display);
-        font-size: 1.05rem;
-        font-weight: 700;
-        color: var(--ink);
-        letter-spacing: -0.015em;
-      }
-
-      .proof-label {
-        margin-top: 0.25rem;
-        font-size: 0.84rem;
+      .actions-note {
+        margin: 0;
+        font-size: 0.98rem;
+        font-style: italic;
         color: var(--ink-3);
       }
 
-      /* Sections */
+      .hero-shot {
+        margin-top: 3.75rem;
+      }
+
+      /* Modern display frame for the hero capture (a full macOS desktop) */
+      .display {
+        margin: 0;
+      }
+
+      .display-frame {
+        border-radius: 12px;
+        overflow: hidden;
+        background: #000;
+        box-shadow:
+          0 0 0 1px rgba(0, 0, 0, 0.22),
+          var(--lift);
+      }
+
+      :root[data-theme='dark'] .display-frame {
+        box-shadow:
+          0 0 0 1px rgba(255, 255, 255, 0.09),
+          var(--lift);
+      }
+
+      figcaption,
+      .caption {
+        margin-top: 0.9rem;
+        max-width: 62ch;
+        font-size: 1rem;
+        font-style: italic;
+        line-height: 1.45;
+        color: var(--ink-3);
+      }
+
+      /* ───────────── Sections ───────────── */
       .section {
-        padding: 4rem 0;
-        border-bottom: 1px solid var(--border);
+        padding: 8.5rem 0 0;
       }
 
-      .section-alt {
-        background: var(--bg-subtle);
+      .sec-head {
+        max-width: 40rem;
+        margin-bottom: 3.5rem;
       }
 
-      .section-head {
-        max-width: 700px;
-        margin-bottom: 2.25rem;
-      }
-
-      .section-kicker {
-        font-family: var(--font-mono);
-        font-size: 0.76rem;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        color: var(--accent);
-        margin-bottom: 0.5rem;
-      }
-
-      .section-head h2 {
-        margin: 0 0 0.65rem;
-        font-family: var(--font-serif);
-        font-size: clamp(2.05rem, 3.8vw, 2.8rem);
+      .sec-head h2,
+      .spread h2,
+      .box-back h2 {
+        margin: 0;
+        font-family: var(--display);
         font-weight: 400;
-        letter-spacing: -0.015em;
-        line-height: 1.08;
+        font-size: clamp(2.6rem, 5vw, 4.1rem);
+        line-height: 0.98;
+        letter-spacing: -0.022em;
+        color: var(--ink);
       }
 
-      .section-head p {
+      .sec-head p {
+        margin: 1.1rem 0 0;
+        font-size: 1.22rem;
+        color: var(--ink-2);
+      }
+
+      /* ───────────── Frames ───────────── */
+      /* Classic Mac OS capture inside a Platinum monitor bezel */
+      .crt {
         margin: 0;
-        color: var(--ink-2);
-        font-size: 1.02rem;
       }
 
-      /* Feature grid */
-      .feature-grid {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 1.15rem;
+      .bezel {
+        position: relative;
+        padding: 4.6% 4.6% 8.5%;
+        border-radius: 18px;
+        background: linear-gradient(172deg, var(--bezel-a), var(--bezel-b));
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.75),
+          inset 0 -3px 6px rgba(0, 0, 0, 0.07),
+          0 0 0 1px var(--bezel-edge),
+          var(--lift);
       }
 
-      .feature-card {
-        display: flex;
-        flex-direction: column;
-        padding: 1.35rem;
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        background: var(--bg-elev);
-        box-shadow: var(--shadow-sm);
-        transition: border-color 140ms ease, box-shadow 140ms ease;
+      :root[data-theme='dark'] .bezel {
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.1),
+          inset 0 -3px 6px rgba(0, 0, 0, 0.3),
+          0 0 0 1px var(--bezel-edge),
+          var(--lift);
       }
 
-      .feature-card:hover {
-        border-color: var(--border-strong);
-        box-shadow: var(--shadow-md);
+      /* Power LED */
+      .bezel::after {
+        content: '';
+        position: absolute;
+        right: 6.5%;
+        bottom: 3.4%;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #5fcf5f;
+        box-shadow: 0 0 5px rgba(95, 207, 95, 0.7);
       }
 
-      .feature-head {
-        display: flex;
-        align-items: center;
-        gap: 0.7rem;
-        margin-bottom: 0.7rem;
+      .screen {
+        border-radius: 5px;
+        overflow: hidden;
+        background: #000;
+        box-shadow:
+          0 0 0 3px var(--screen-edge),
+          0 0 0 4px rgba(0, 0, 0, 0.12);
       }
 
-      .feature-icon {
-        width: 34px;
-        height: 34px;
-        padding: 4px;
-        border: 1px solid var(--border);
-        border-radius: 7px;
-        background: var(--bg-subtle);
-        display: grid;
-        place-items: center;
-        flex-shrink: 0;
+      .screen img {
+        width: 100%;
       }
 
-      .feature-icon img {
-        width: 22px;
-        height: 22px;
-        object-fit: contain;
-        image-rendering: pixelated;
-      }
-
-      .feature-card h3 {
+      /* AfterTalkGUI window capture */
+      .win {
         margin: 0;
-        font-size: 1.03rem;
-        font-weight: 680;
-        letter-spacing: -0.015em;
       }
 
-      .feature-card p {
-        margin: 0 0 1rem;
-        font-size: 0.92rem;
-        color: var(--ink-2);
-        flex: 1 1 auto;
-      }
-
-      .feature-link {
-        font-size: 0.88rem;
-        font-weight: 600;
-        display: inline-flex;
-        align-items: center;
-        gap: 0.3rem;
-      }
-
-      /* Gallery */
-      .gallery-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 1.25rem;
-      }
-
-      .gallery-card {
-        display: flex;
-        flex-direction: column;
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        background: var(--bg-elev);
+      .win-frame {
+        border-radius: 8px;
         overflow: hidden;
-        box-shadow: var(--shadow-sm);
-        transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
-        color: inherit;
+        box-shadow:
+          0 0 0 1px rgba(0, 0, 0, 0.16),
+          var(--lift);
       }
 
-      .gallery-card:hover {
-        border-color: var(--accent);
-        box-shadow: var(--shadow-md);
-        transform: translateY(-2px);
-        color: inherit;
+      :root[data-theme='dark'] .win-frame {
+        box-shadow:
+          0 0 0 1px rgba(255, 255, 255, 0.08),
+          var(--lift);
       }
 
-      .gallery-bar {
-        display: flex;
-        align-items: center;
-        gap: 0.45rem;
-        padding: 0.5rem 0.85rem;
-        background: var(--bg-chrome);
-        border-bottom: 1px solid var(--border);
-        font-family: var(--font-mono);
-        font-size: 0.72rem;
-        color: var(--ink-2);
+      /* Printer output on paper */
+      .paper {
+        margin: 0;
       }
 
-      .dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 2px;
-        background: var(--accent);
-        flex-shrink: 0;
-      }
-
-      .dot[data-side='classic'] {
-        background: var(--classic-dot);
-      }
-
-      .gallery-img-wrap {
-        aspect-ratio: 16 / 10;
-        background: var(--bg-subtle);
+      .paper-sheet {
+        aspect-ratio: 1224 / 1100;
         overflow: hidden;
-        display: flex;
-        align-items: center;
-        justify-content: center;
+        background: #fff;
+        box-shadow:
+          0 0 0 1px rgba(0, 0, 0, 0.06),
+          var(--lift);
+        transform: rotate(-1.6deg);
       }
 
-      .gallery-img-wrap img {
+      .paper-sheet img {
         width: 100%;
         height: 100%;
         object-fit: cover;
-        object-position: top center;
-        display: block;
+        object-position: top;
       }
 
-      .gallery-body {
-        padding: 1rem 1.1rem 1.15rem;
-        border-top: 1px solid var(--border);
+      /* ───────────── Both sides of the cable ───────────── */
+      .diptych {
+        display: grid;
+        grid-template-columns: minmax(0, 1.1fr) 7rem minmax(0, 1fr);
+        align-items: center;
       }
 
-      .gallery-body h3 {
-        margin: 0 0 0.35rem;
-        font-size: 1rem;
-        font-weight: 660;
-        letter-spacing: -0.015em;
-        color: var(--ink);
+      .cable {
+        position: relative;
+        height: 100%;
+        display: grid;
+        place-items: center;
       }
 
-      .gallery-body p {
-        margin: 0;
-        font-size: 0.89rem;
+      .cable::before {
+        content: '';
+        position: absolute;
+        left: 0.75rem;
+        right: 0.75rem;
+        top: 50%;
+        border-top: 2px dotted var(--ink-3);
+      }
+
+      .cable span {
+        position: relative;
+        padding: 0 0.5rem;
+        background: var(--paper);
+        font-style: italic;
+        font-size: 0.95rem;
+        color: var(--ink-3);
+        transform: translateY(-1.4rem);
+      }
+
+      /* Captions hang below the frames so the cable lines up with the screens' centres */
+      .diptych {
+        margin-bottom: 4rem;
+      }
+
+      .diptych figure {
+        position: relative;
+      }
+
+      .diptych .caption {
+        position: absolute;
+        top: 100%;
+        left: 0;
+        right: 0;
+      }
+
+      /* ───────────── Feature spreads ───────────── */
+      .spreads {
+        display: grid;
+        gap: 9rem;
+      }
+
+      .spread {
+        display: grid;
+        grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+        align-items: center;
+        gap: 5.5rem;
+      }
+
+      .spread:nth-child(even) {
+        grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+      }
+
+      .spread:nth-child(even) .spread-media {
+        order: 2;
+      }
+
+      .spread-icon {
+        width: 32px;
+        height: 32px;
+        margin-bottom: 1.4rem;
+        image-rendering: pixelated;
+      }
+
+      .spread-text p {
+        margin: 1.15rem 0 0;
+        max-width: 31rem;
         color: var(--ink-2);
       }
 
-      /* Quick Start Tabs */
-      .qs-panel {
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        background: var(--bg-elev);
-        box-shadow: var(--shadow-sm);
+      .spread-text p:first-of-type {
+        margin-top: 1.5rem;
+      }
+
+      .more {
+        display: inline-block;
+        margin-top: 1.5rem;
+        font-size: 1.08rem;
+      }
+
+      /* Printing: paper output with the Chooser that produced it */
+      .stack {
+        position: relative;
+        padding-bottom: 14%;
+      }
+
+      .stack .paper {
+        width: 54%;
+        margin-left: 3%;
+      }
+
+      .stack .win {
+        position: absolute;
+        right: 0;
+        bottom: 0;
+        width: 66%;
+      }
+
+      .stack .caption {
+        position: absolute;
+        left: 3%;
+        top: calc(100% + 0.25rem);
+        width: 100%;
+      }
+
+      .spread-media .stack {
+        margin-bottom: 3rem;
+      }
+
+      /* ───────────── Index of everything else ───────────── */
+      .index {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 3rem 5rem;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .index li {
+        display: grid;
+        grid-template-columns: 32px minmax(0, 1fr);
+        gap: 1.25rem;
+        align-items: start;
+      }
+
+      .index img {
+        width: 32px;
+        height: 32px;
+        image-rendering: pixelated;
+        margin-top: 0.3rem;
+      }
+
+      .index h3 {
+        margin: 0;
+        font-family: var(--display);
+        font-weight: 400;
+        font-size: 1.85rem;
+        line-height: 1.1;
+        letter-spacing: -0.01em;
+      }
+
+      .index h3 a {
+        color: var(--ink);
+        text-decoration: none;
+      }
+
+      .index h3 a:hover {
+        color: var(--link);
+        text-decoration: underline;
+        text-decoration-thickness: 1px;
+      }
+
+      .index p {
+        margin: 0.4rem 0 0;
+        color: var(--ink-2);
+        max-width: 34rem;
+      }
+
+      /* ───────────── Contact sheet ───────────── */
+      .sheet {
+        display: grid;
+        grid-template-columns: repeat(12, minmax(0, 1fr));
+        gap: 3rem 2rem;
+        align-items: start;
+      }
+
+      .sheet figure {
+        margin: 0;
+        grid-column: span var(--span, 4);
+      }
+
+      .tile {
+        aspect-ratio: 4 / 3;
         overflow: hidden;
       }
 
-      .qs-tabs {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.35rem;
-        padding: 0.65rem 0.85rem;
-        background: var(--bg-chrome);
-        border-bottom: 1px solid var(--border);
+      .tile img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: var(--pos, center top);
       }
 
-      .qs-tab {
-        padding: 0.45rem 0.85rem;
-        border: 1px solid transparent;
-        border-radius: 6px;
-        background: transparent;
-        color: var(--ink-2);
-        font-family: var(--font-sans);
-        font-size: 0.88rem;
-        font-weight: 600;
+      /* Classic captures: a slim Platinum mat (the bezel, abbreviated) */
+      .sheet .tile[data-side='classic'] {
+        padding: 7px;
+        border-radius: 7px;
+        background: linear-gradient(172deg, var(--bezel-a), var(--bezel-b));
+        box-shadow:
+          0 0 0 1px var(--bezel-edge),
+          var(--lift-sm);
+      }
+
+      .sheet .tile[data-side='classic'] img {
+        border-radius: 2px;
+        object-fit: contain;
+        background: #000;
+      }
+
+      .sheet .tile[data-side='aftertalk'] {
+        border-radius: 7px;
+        box-shadow:
+          0 0 0 1px rgba(0, 0, 0, 0.14),
+          var(--lift-sm);
+      }
+
+      :root[data-theme='dark'] .sheet .tile[data-side='aftertalk'] {
+        box-shadow:
+          0 0 0 1px rgba(255, 255, 255, 0.08),
+          var(--lift-sm);
+      }
+
+      .sheet figcaption {
+        margin-top: 0.75rem;
+        font-size: 0.98rem;
+      }
+
+      /* ───────────── Quick start: a Platinum window ───────────── */
+      .pwin {
+        max-width: 60rem;
+        border: 1px solid var(--plat-edge);
+        background: var(--plat);
+        box-shadow:
+          inset 1px 1px 0 var(--plat-hi),
+          inset -1px -1px 0 var(--plat-lo),
+          var(--lift);
+        font-family: var(--ui);
+        color: var(--plat-ink);
+      }
+
+      .pwin-title {
+        display: grid;
+        grid-template-columns: 13px 1fr auto 1fr 13px;
+        align-items: center;
+        gap: 0.5rem;
+        height: 24px;
+        padding: 0 7px;
+      }
+
+      .pwin-box {
+        width: 13px;
+        height: 13px;
+        border: 1px solid var(--plat-edge);
+        background: linear-gradient(135deg, var(--plat-lo), var(--plat-hi));
+        box-shadow: inset 1px 1px 0 var(--plat-mid);
+      }
+
+      .pwin-stripes {
+        height: 11px;
+        background: repeating-linear-gradient(
+          to bottom,
+          var(--plat-hi) 0 1px,
+          var(--plat-lo) 1px 2px,
+          transparent 2px 3px
+        );
+        opacity: 0.85;
+      }
+
+      .pwin-name {
+        font-size: 0.8rem;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+      }
+
+      .pwin-body {
+        padding: 0.4rem 1rem 1.1rem;
+      }
+
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 2px;
+        padding-left: 0.6rem;
+        margin-bottom: -1px;
+        position: relative;
+        z-index: 1;
+      }
+
+      .tab {
+        padding: 0.42rem 0.95rem 0.38rem;
+        border: 1px solid var(--plat-edge);
+        border-bottom-color: transparent;
+        border-radius: 6px 6px 0 0;
+        background: linear-gradient(var(--plat), var(--plat-mid));
+        box-shadow: inset 1px 1px 0 var(--plat-hi);
+        color: var(--plat-ink);
+        font: inherit;
+        font-size: 0.82rem;
         cursor: pointer;
       }
 
-      .qs-tab[aria-selected='true'] {
-        background: var(--bg-elev);
-        border-color: var(--border-strong);
-        color: var(--ink);
-        box-shadow: var(--shadow-sm);
+      .tab[aria-selected='true'] {
+        background: var(--plat);
+        font-weight: 700;
+        padding-bottom: 0.5rem;
+        margin-bottom: -1px;
+        border-bottom-color: var(--plat);
       }
 
-      .qs-content {
-        padding: 1.35rem;
+      .tab:not([aria-selected='true']) {
+        border-bottom-color: var(--plat-edge);
       }
 
-      .qs-pane[hidden] {
+      .tab-well {
+        border: 1px solid var(--plat-edge);
+        border-radius: 0 4px 4px 4px;
+        box-shadow:
+          inset 1px 1px 0 var(--plat-hi),
+          inset -1px -1px 0 var(--plat-lo);
+        padding: 1.2rem 1.25rem 1.3rem;
+      }
+
+      .tab-panel[hidden] {
         display: none;
       }
 
-      .qs-pane p {
-        margin: 0 0 0.85rem;
-        color: var(--ink-2);
-        font-size: 0.95rem;
+      .tab-panel p {
+        margin: 0 0 0.9rem;
+        font-size: 0.92rem;
+        line-height: 1.5;
+        max-width: 64ch;
       }
 
-      .qs-pane pre {
+      .tab-panel code {
+        font-family: var(--mono);
+        font-size: 0.86em;
+      }
+
+      .tab-panel pre {
         margin: 0;
-        padding: 1rem 1.15rem;
-        border-radius: 8px;
-        background: var(--code-bg);
-        color: var(--code-ink);
-        font-family: var(--font-mono);
+        padding: 0.95rem 1.1rem;
+        background: var(--well);
+        color: var(--well-ink);
+        border: 1px solid var(--plat-edge);
+        box-shadow:
+          inset 1px 1px 0 var(--plat-lo),
+          0 0 0 1px var(--plat-hi);
+        font-family: var(--mono);
         font-size: 0.84rem;
-        line-height: 1.6;
+        line-height: 1.65;
         overflow-x: auto;
       }
 
-      /* Ecosystem / AI + Test Matrix banner */
-      .eco-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 1.25rem;
+      .tab-panel pre code {
+        font-size: inherit;
       }
 
-      .eco-card {
-        padding: 1.6rem;
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        background: var(--bg-elev);
-        box-shadow: var(--shadow-sm);
-      }
-
-      .eco-card h3 {
-        margin: 0 0 0.5rem;
-        font-size: 1.15rem;
-        letter-spacing: -0.02em;
-      }
-
-      .eco-card p {
-        margin: 0 0 1.1rem;
+      .qs-aside {
+        margin-top: 1.5rem;
+        font-size: 1.05rem;
         color: var(--ink-2);
-        font-size: 0.94rem;
       }
 
-      .eco-links {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.65rem;
+      /* ───────────── Box back: system requirements ───────────── */
+      .box-back {
+        margin-top: 9rem;
+        padding: 0 0 5rem;
+        background: var(--paper-2);
       }
 
-      .eco-chip {
-        display: inline-flex;
-        align-items: center;
-        padding: 0.45rem 0.85rem;
-        border: 1px solid var(--border-strong);
-        border-radius: 6px;
-        background: var(--bg-subtle);
-        font-size: 0.86rem;
+      .stripes {
+        height: 18px;
+        background: linear-gradient(
+          to bottom,
+          var(--r-green) 0 16.66%,
+          var(--r-yellow) 16.66% 33.33%,
+          var(--r-orange) 33.33% 50%,
+          var(--r-red) 50% 66.66%,
+          var(--r-purple) 66.66% 83.33%,
+          var(--r-blue) 83.33% 100%
+        );
+      }
+
+      .box-back .wrap {
+        padding-top: 4.5rem;
+      }
+
+      .req {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 3rem 4rem;
+        margin-top: 3rem;
+      }
+
+      .req h3 {
+        margin: 0 0 0.9rem;
+        font-family: var(--text);
+        font-size: 1.2rem;
         font-weight: 600;
-        color: var(--ink);
+        letter-spacing: 0.005em;
       }
 
-      .eco-chip:hover {
-        border-color: var(--accent);
-        color: var(--accent);
+      .req ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
       }
 
-      /* Footer */
+      .req li {
+        padding: 0.55rem 0;
+        border-top: 1px solid var(--rule);
+        color: var(--ink-2);
+        line-height: 1.4;
+      }
+
+      .req p {
+        margin: 0 0 1rem;
+        color: var(--ink-2);
+      }
+
+      .req .pbtn {
+        margin-bottom: 1.5rem;
+      }
+
+      /* ───────────── Footer ───────────── */
       footer {
-        padding: 2.5rem 0 3rem;
-        background: var(--bg);
-        font-size: 0.88rem;
+        padding: 2.5rem 0 3.5rem;
+        background: var(--paper-2);
+        font-size: 0.98rem;
         color: var(--ink-3);
       }
 
       .footer-inner {
         display: flex;
         flex-wrap: wrap;
-        align-items: center;
         justify-content: space-between;
-        gap: 1rem;
+        gap: 1rem 2rem;
+      }
+
+      .footer-inner p {
+        margin: 0;
+        max-width: 38rem;
       }
 
       .footer-links {
         display: flex;
         flex-wrap: wrap;
-        gap: 1.1rem;
+        gap: 0.4rem 1.3rem;
+        font-family: var(--ui);
+        font-size: 0.85rem;
       }
 
       .footer-links a {
         color: var(--ink-2);
+        text-decoration: none;
       }
 
       .footer-links a:hover {
-        color: var(--accent);
+        color: var(--ink);
+        text-decoration: underline;
       }
 
-      @media (max-width: 960px) {
-        .feature-grid {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
+      /* ───────────── Responsive ───────────── */
+      @media (max-width: 1080px) {
+        .spread,
+        .spread:nth-child(even) {
+          gap: 3.5rem;
         }
-        .proof-strip {
+        .req {
           grid-template-columns: repeat(2, minmax(0, 1fr));
         }
       }
 
-      @media (max-width: 720px) {
+      @media (max-width: 880px) {
         .wrap {
-          padding: 0 1rem;
+          padding-left: 1.25rem;
+          padding-right: 1.25rem;
         }
         .topbar-inner {
-          padding: 0.55rem 0;
+          position: relative;
           flex-direction: column;
-          align-items: stretch;
-          gap: 0.4rem;
+          align-items: flex-start;
+          gap: 0.9rem;
         }
-        .topbar-head {
-          width: 100%;
-        }
-        .theme-btn.theme-btn-mobile {
-          display: inline-flex;
-        }
-        .theme-btn.theme-btn-desktop {
-          display: none;
+        /* Keep the appearance toggle on the brand row */
+        .theme-toggle {
+          position: absolute;
+          right: 1.25rem;
+          top: 1.4rem;
         }
         .nav {
-          width: 100%;
-          justify-content: flex-start;
-          gap: 0.15rem 0.25rem;
-          flex-wrap: wrap;
-          overflow-x: visible;
+          gap: 0.35rem 1.1rem;
         }
-        .nav a {
-          font-size: 0.82rem;
-          padding: 0.28rem 0.45rem;
-          white-space: nowrap;
+        .hero-copy {
+          padding-top: 2.5rem;
         }
-        .hero {
-          padding: 2.5rem 0 2.25rem;
-        }
-        .feature-grid,
-        .gallery-grid,
-        .eco-grid {
+        .hero-meta {
           grid-template-columns: 1fr;
         }
-        .proof-strip {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 0.75rem;
+        .actions {
+          align-items: flex-start;
         }
-        .window-titlebar {
+        .section {
+          padding-top: 5.5rem;
+        }
+        .sec-head {
+          margin-bottom: 2.5rem;
+        }
+        .diptych {
           grid-template-columns: 1fr;
+          gap: 2.75rem;
         }
-        .platinum-stripes {
+        .cable {
           display: none;
+        }
+        .diptych {
+          margin-bottom: 0;
+        }
+        .diptych .caption {
+          position: static;
+        }
+        .spreads {
+          gap: 5.5rem;
+        }
+        .spread,
+        .spread:nth-child(even) {
+          grid-template-columns: 1fr;
+          gap: 2.25rem;
+        }
+        .spread:nth-child(even) .spread-media {
+          order: 0;
+        }
+        .index {
+          grid-template-columns: 1fr;
+          gap: 2.25rem;
+        }
+        .sheet {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 2rem 1.25rem;
+        }
+        .sheet figure {
+          grid-column: span 1;
+        }
+        .box-back {
+          margin-top: 6rem;
+        }
+        .req {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      @media (max-width: 560px) {
+        body {
+          font-size: 1.125rem;
+        }
+        .logotype {
+          font-size: 25vw;
+        }
+        .hero-copy {
+          padding-top: 1.75rem;
+        }
+        .aura span {
+          left: 40%;
+          width: 52rem;
+        }
+        .tagline {
+          margin-top: 1rem;
+        }
+        .lead {
+          font-size: 1.18rem;
+        }
+        .actions-row {
+          flex-wrap: wrap;
+        }
+        .hero-shot {
+          margin-top: 2.75rem;
+        }
+        .display-frame {
+          border-radius: 8px;
+        }
+        .bezel {
+          border-radius: 12px;
+        }
+        .sheet {
+          grid-template-columns: 1fr;
+        }
+        .stack {
+          padding-bottom: 22%;
+        }
+        .stack .caption {
+          position: static;
+          width: auto;
+          margin-top: 1.25rem;
+        }
+        .pwin-body {
+          padding: 0.4rem 0.6rem 0.8rem;
+        }
+        .tabs {
+          padding-left: 0.2rem;
+        }
+        .tab {
+          padding: 0.38rem 0.5rem;
+          font-size: 0.76rem;
+        }
+        .tab-well {
+          padding: 1rem 0.85rem;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+        .aura span {
+          animation: none;
         }
       }
     </style>
@@ -953,27 +1429,20 @@ const gallery = [
   <body>
     <header class="topbar">
       <div class="wrap topbar-inner">
-        <div class="topbar-head">
-          <a class="brand" href={url('/')}>
-            <img src={url('/media/icon-128.png')} alt="AfterTalk icon" />
-            <span>AfterTalk</span>
-          </a>
-          <button type="button" class="theme-btn theme-btn-mobile" data-theme-toggle aria-label="Toggle color theme">
-            <span class="label-dark">☾ Dark</span>
-            <span class="label-light">☀ Light</span>
-          </button>
-        </div>
-        <nav class="nav" aria-label="Primary navigation">
+        <a class="brand" href={url('/')}>
+          <img src={url('/media/icon-64.png')} alt="" width="30" height="30" />
+          <span>AfterTalk</span>
+        </a>
+        <nav class="nav" aria-label="Primary">
           <a href={url('/getting-started/overview/')}>Docs</a>
           <a href={url('/guides/file-sharing/')}>Guides</a>
           <a href={url('/reference/cli/')}>CLI</a>
           <a href={url('/reference/mcp/')}>MCP</a>
           <a href={url('/test-matrix/')}>Test Matrix</a>
-          <a href={url('/llms.txt')}>llms.txt</a>
           <a href="https://github.com/codebutler/AfterTalk">GitHub</a>
-          <button type="button" class="theme-btn theme-btn-desktop" data-theme-toggle aria-label="Toggle color theme">
-            <span class="label-dark">☾ Dark</span>
-            <span class="label-light">☀ Light</span>
+          <button type="button" class="pbtn theme-toggle" data-theme-toggle aria-label="Switch between light and dark appearance">
+            <span class="when-light">Dark</span>
+            <span class="when-dark">Light</span>
           </button>
         </nav>
       </div>
@@ -981,197 +1450,291 @@ const gallery = [
 
     <main>
       <section class="hero">
-        <div class="wrap">
-          <div class="hero-copy">
-            <div class="eyebrow">Open Source · Pure Swift · macOS, Linux, Raspberry Pi &amp; WASI</div>
-            <h1>Modern networking for vintage Macs.</h1>
-            <p class="hero-lead">
-              AfterTalk reconnects today’s computers with Classic Mac OS (System 7.5 through Mac OS 9.2.2) — with a
-              native Platinum Finder, file sharing, five virtual vintage printers, modern HTTPS browsing, remote screen
-              sharing, multi-zone AppleTalk routing, serial dial-in, and diskless NetBoot.
+        <div class="aura" aria-hidden="true"><span></span></div>
+        <div class="wrap hero-copy">
+          <h1 class="logotype">After<span class="lt-talk">Talk</span></h1>
+          <p class="tagline">Modern networking for the vintage Macintosh.</p>
+          <div class="hero-meta">
+            <p class="lead">
+              Share files, print, browse today’s web, and start up over the network with Macs running System 7.5
+              through Mac OS 9.2.2 — from a modern Mac, a Linux PC, or a Raspberry Pi.
             </p>
-            <div class="cta-row">
-              <a class="btn btn-primary" href={url('/getting-started/overview/')}>Get Started →</a>
-              <a class="btn" href="https://github.com/codebutler/AfterTalk/releases">Download Releases</a>
-              <a class="btn" href={url('/test-matrix/')}>Live Test Matrix</a>
+            <div class="actions">
+              <div class="actions-row">
+                <a class="pbtn" href="https://github.com/codebutler/AfterTalk/releases">Download</a>
+                <a class="pbtn pbtn-default" href={url('/getting-started/overview/')}>Get started</a>
+              </div>
+              <p class="actions-note">Free and open source, written in Swift.</p>
             </div>
           </div>
+        </div>
 
-          <div class="window-frame">
-            <div class="window-titlebar">
-              <div class="platinum-stripes" aria-hidden="true"></div>
-              <div class="window-title">AfterTalk — Platinum Finder, Chooser &amp; Get Info alongside Mac OS 8.1</div>
-              <div class="platinum-stripes" aria-hidden="true"></div>
+        <div class="wrap hero-shot">
+          <figure class="display">
+            <div class="display-frame">
+              <img
+                class="t-light"
+                src={url('/media/aftertalk-action.png')}
+                width="1920"
+                height="1080"
+                alt="AfterTalk in Light Platinum on macOS: Finder, Chooser, Toolbar, and Get Info windows browsing the same Macintosh HD volume shown in a Mac OS 8.1 emulator window"
+              />
+              <img
+                class="t-dark"
+                src={url('/media/aftertalk-action-dark.png')}
+                width="1920"
+                height="1080"
+                alt="AfterTalk in Dark Platinum on macOS: Finder, Chooser, Toolbar, and Get Info windows browsing the same Macintosh HD volume shown in a Mac OS 8.1 emulator window"
+              />
             </div>
-            <img
-              class="themed-light"
-              src={url('/media/aftertalk-action.png')}
-              alt="AfterTalk Light Platinum Finder, Chooser, Floating Toolbar, and Get Info browsing the same Macintosh HD volume shown in Mac OS 8.1"
-            />
-            <img
-              class="themed-dark"
-              src={url('/media/aftertalk-action-dark.png')}
-              alt="AfterTalk Dark Platinum Finder, Chooser, Floating Toolbar, and Get Info browsing the same Macintosh HD volume shown in Mac OS 8.1"
-            />
-            <div class="window-caption">
-              Browsing a live Mac OS 8.1 Quadra 800 over EtherTalk with authentic resource forks, desktop icons, and
-              Mac OS 9 Platinum controls.
-            </div>
-          </div>
+            <figcaption>
+              AfterTalk on macOS browsing a Quadra 800 running Mac OS 8.1 over EtherTalk. Its windows follow this
+              page’s light or dark appearance.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
 
-          <div class="proof-strip">
-            <div class="proof-item">
-              <div class="proof-value">System 7.5 – Mac OS 9.2</div>
-              <div class="proof-label">Verified live on 68k &amp; PowerPC Macs</div>
-            </div>
-            <div class="proof-item">
-              <div class="proof-value">16 Protocol Subsystems</div>
-              <div class="proof-label">AFP, PAP, ANA, PPC, ARAP, NetBoot, MacIP &amp; more</div>
-            </div>
-            <div class="proof-item">
-              <div class="proof-value">GUI · CLI · FSKit · FUSE</div>
-              <div class="proof-label">Native macOS, Linux, Raspberry Pi &amp; WebAssembly</div>
-            </div>
-            <div class="proof-item">
-              <div class="proof-value">Binary-Verified Wire Formats</div>
-              <div class="proof-label">Reverse-engineered against real Apple extensions</div>
-            </div>
+      <section class="section" aria-labelledby="both-sides">
+        <div class="wrap">
+          <header class="sec-head">
+            <h2 id="both-sides">Both sides of the cable</h2>
+            <p>
+              Every guide covers your modern computer and your vintage Mac: what to click in AfterTalk, and which
+              Control Panel, Chooser icon, or extension to use on the other end.
+            </p>
+          </header>
+          <div class="diptych">
+            <figure class="win">
+              <div class="win-frame">
+                <img
+                  class="t-light"
+                  src={url('/media/gui-chooser-light.png')}
+                  width="1218"
+                  height="788"
+                  loading="lazy"
+                  alt="AfterTalk Chooser in Light Platinum listing AppleShare servers in the Engineering zone"
+                />
+                <img
+                  class="t-dark"
+                  src={url('/media/gui-chooser-dark.png')}
+                  width="1218"
+                  height="788"
+                  loading="lazy"
+                  alt="AfterTalk Chooser in Dark Platinum listing AppleShare servers in the Engineering zone"
+                />
+              </div>
+              <figcaption class="caption">AfterTalk’s Chooser on a modern Mac, listing file servers by zone.</figcaption>
+            </figure>
+            <div class="cable" aria-hidden="true"><span>AppleTalk</span></div>
+            <figure class="crt">
+              <div class="bezel">
+                <div class="screen">
+                  <img
+                    src={url('/media/classic-macos922-chooser-afp.png')}
+                    width="1024"
+                    height="768"
+                    loading="lazy"
+                    alt="Mac OS 9.2.2 Chooser with AppleShare selected, listing the AfterTalk-Host file server"
+                  />
+                </div>
+              </div>
+              <figcaption class="caption">The Chooser on Mac OS 9.2.2, connecting to a folder shared by AfterTalk.</figcaption>
+            </figure>
           </div>
         </div>
       </section>
 
-      <section class="section">
-        <div class="wrap">
-          <div class="section-head">
-            <div class="section-kicker">Everything In One Toolkit</div>
-            <h2>Built for both sides of the cable.</h2>
-            <p>
-              Every guide walks through both your modern Mac, Linux box, or Raspberry Pi <em>and</em> the exact Control
-              Panels, Chooser icons, and extensions on your vintage Macintosh.
-            </p>
-          </div>
-          <div class="feature-grid">
-            {
-              features.map((f) => (
-                <article class="feature-card">
-                  <div class="feature-head">
-                    <div class="feature-icon">
-                      <img src={f.icon} alt="" width="22" height="22" />
+      <section class="section" aria-label="Features">
+        <div class="wrap spreads">
+          {
+            spreads.map((s) => (
+              <article class="spread" id={s.id}>
+                <div class="spread-media">
+                  {s.layout === 'printing' ? (
+                    <div class="stack">
+                      <figure class="paper">
+                        <div class="paper-sheet">
+                          <img
+                            src={url('/media/classic-imagewriter-greenbar.png')}
+                            width="1224"
+                            height="1584"
+                            loading="lazy"
+                            alt="A page printed from Mac OS 9.2.2 to the virtual ImageWriter II, rendered on green-bar tractor-feed paper"
+                          />
+                        </div>
+                      </figure>
+                      <figure class="win">
+                        <div class="win-frame">
+                          <img
+                            class="t-light"
+                            src={url('/media/gui-printing-activity-light.png')}
+                            width="1632"
+                            height="992"
+                            loading="lazy"
+                            alt="AfterTalk Printing Activity window in Light Platinum listing the virtual printers and recent print jobs"
+                          />
+                          <img
+                            class="t-dark"
+                            src={url('/media/gui-printing-activity-dark.png')}
+                            width="1632"
+                            height="992"
+                            loading="lazy"
+                            alt="AfterTalk Printing Activity window in Dark Platinum listing the virtual printers and recent print jobs"
+                          />
+                        </div>
+                      </figure>
+                      <p class="caption">
+                        A page from Mac OS 9.2.2 on AfterTalk’s ImageWriter II, and the Printing Activity window
+                        that received it.
+                      </p>
                     </div>
-                    <h3>{f.title}</h3>
-                  </div>
-                  <p>{f.desc}</p>
-                  <a class="feature-link" href={f.href}>
-                    {f.linkText} →
+                  ) : (
+                    <figure class="crt">
+                      <div class="bezel">
+                        <div class="screen">
+                          <img src={s.shot!.src} width="1024" height="768" loading="lazy" alt={s.shot!.alt} />
+                        </div>
+                      </div>
+                      <figcaption class="caption">{s.caption}</figcaption>
+                    </figure>
+                  )}
+                </div>
+                <div class="spread-text">
+                  <img class="spread-icon" src={s.icon} alt="" width="32" height="32" />
+                  <h2>{s.title}</h2>
+                  {s.body.map((p) => (
+                    <p>{p}</p>
+                  ))}
+                  <a class="more" href={s.href}>
+                    {s.link}
                   </a>
-                </article>
+                </div>
+              </article>
+            ))
+          }
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="also">
+        <div class="wrap">
+          <header class="sec-head">
+            <h2 id="also">Also in AfterTalk</h2>
+          </header>
+          <ul class="index">
+            {
+              index.map((i) => (
+                <li>
+                  <img src={i.icon} alt="" width="32" height="32" />
+                  <div>
+                    <h3>
+                      <a href={i.href}>{i.title}</a>
+                    </h3>
+                    <p>{i.desc}</p>
+                  </div>
+                </li>
               ))
             }
-          </div>
+          </ul>
         </div>
       </section>
 
-      <section class="section section-alt">
+      <section class="section" aria-labelledby="lab">
         <div class="wrap">
-          <div class="section-head">
-            <div class="section-kicker">Real Captures · Zero Mockups</div>
-            <h2>AfterTalk &amp; Classic Mac OS in action.</h2>
+          <header class="sec-head">
+            <h2 id="lab">From the compatibility lab</h2>
             <p>
-              Every screenshot below comes directly from AfterTalkGUI and real System 7.5.5, 7.6.1, Mac OS 8.1, and
-              Mac OS 9.2.2 sessions in our automated compatibility lab.
+              Every picture on this page is a real capture, from AfterTalk itself or from System 7.5.5, System
+              7.6.1, Mac OS 8.1, and Mac OS 9.2.2 machines in the automated test lab.
             </p>
-          </div>
-          <div class="gallery-grid">
+          </header>
+          <div class="sheet">
             {
-              gallery.map((item) => (
-                <a class="gallery-card" href={item.href}>
-                  <div class="gallery-bar">
-                    <span class="dot" data-side={item.side} aria-hidden="true" />
-                    <span>{item.tag}</span>
-                  </div>
-                  <div class="gallery-img-wrap">
-                    {item.darkImg ? (
+              sheet.map((s) => (
+                <figure style={`--span: ${s.span}`}>
+                  <div class="tile" data-side={s.side} style={s.pos ? `--pos: ${s.pos}` : undefined}>
+                    {s.dark ? (
                       <>
-                        <img class="themed-light" src={item.img} alt={item.title} loading="lazy" decoding="async" />
-                        <img class="themed-dark" src={item.darkImg} alt={item.title} loading="lazy" decoding="async" />
+                        <img class="t-light" src={s.src} alt={s.alt} loading="lazy" decoding="async" />
+                        <img class="t-dark" src={s.dark} alt={s.alt} loading="lazy" decoding="async" />
                       </>
                     ) : (
-                      <img src={item.img} alt={item.title} loading="lazy" decoding="async" />
+                      <img src={s.src} alt={s.alt} loading="lazy" decoding="async" />
                     )}
                   </div>
-                  <div class="gallery-body">
-                    <h3>{item.title}</h3>
-                    <p>{item.caption}</p>
-                  </div>
-                </a>
+                  <figcaption>{s.caption}</figcaption>
+                </figure>
               ))
             }
           </div>
         </div>
       </section>
 
-      <section class="section">
+      <section class="section" aria-labelledby="quick-start">
         <div class="wrap">
-          <div class="section-head">
-            <div class="section-kicker">Quick Start</div>
-            <h2>Up and talking in two minutes.</h2>
+          <header class="sec-head">
+            <h2 id="quick-start">Up and running in two minutes</h2>
             <p>
-              Download a signed macOS app, install a zero-dependency Raspberry Pi or Linux package, or wire your
-              vintage Mac lab into Claude and Cursor.
+              Install the Mac app or a Linux package, then let the Setup Assistant walk you through the rest.
+              The{' '}<code style="font-family: var(--mono); font-size: 0.82em">aft</code>{' '}command-line tool
+              comes with both.
             </p>
-          </div>
+          </header>
 
-          <div class="qs-panel">
-            <div class="qs-tabs" role="tablist" aria-label="Quick start platforms">
-              <button type="button" class="qs-tab" role="tab" aria-selected="true" data-tab="macos">
-                macOS App
-              </button>
-              <button type="button" class="qs-tab" role="tab" aria-selected="false" data-tab="linux">
-                Linux &amp; Raspberry Pi
-              </button>
-              <button type="button" class="qs-tab" role="tab" aria-selected="false" data-tab="cli">
-                CLI (aft)
-              </button>
-              <button type="button" class="qs-tab" role="tab" aria-selected="false" data-tab="mcp">
-                Claude / Cursor MCP
-              </button>
+          <div class="pwin">
+            <div class="pwin-title" aria-hidden="true">
+              <span class="pwin-box"></span>
+              <span class="pwin-stripes"></span>
+              <span class="pwin-name">Quick Start</span>
+              <span class="pwin-stripes"></span>
+              <span class="pwin-box"></span>
             </div>
-            <div class="qs-content">
-              <div class="qs-pane" data-pane="macos">
-                <p>
-                  Download the signed &amp; notarized <code>AfterTalk-*-macOS.dmg</code> from GitHub Releases (includes
-                  Platinum GUI, FSKit Finder extension, and bundled <code>aft</code> CLI), or build from source:
-                </p>
-                <pre><code>{`git clone https://github.com/codebutler/AfterTalk.git
+            <div class="pwin-body">
+              <div class="tabs" role="tablist" aria-label="Install AfterTalk">
+                <button type="button" class="tab" role="tab" id="tab-mac" aria-controls="panel-mac" aria-selected="true" data-tab="mac">
+                  Mac
+                </button>
+                <button type="button" class="tab" role="tab" id="tab-linux" aria-controls="panel-linux" aria-selected="false" tabindex="-1" data-tab="linux">
+                  Linux &amp; Pi
+                </button>
+                <button type="button" class="tab" role="tab" id="tab-cli" aria-controls="panel-cli" aria-selected="false" tabindex="-1" data-tab="cli">
+                  Command line
+                </button>
+                <button type="button" class="tab" role="tab" id="tab-mcp" aria-controls="panel-mcp" aria-selected="false" tabindex="-1" data-tab="mcp">
+                  AI agents
+                </button>
+              </div>
+              <div class="tab-well">
+                <div class="tab-panel" role="tabpanel" id="panel-mac" aria-labelledby="tab-mac" data-panel="mac">
+                  <p>
+                    Download the signed, notarized <code>AfterTalk-*-macOS.dmg</code> from GitHub Releases. It
+                    includes the Platinum app, the Finder extension, and the <code>aft</code> tool. Or build from
+                    source:
+                  </p>
+                  <pre><code>{`git clone https://github.com/codebutler/AfterTalk.git
 cd AfterTalk
 swift run AfterTalkGUI`}</code></pre>
-              </div>
-              <div class="qs-pane" data-pane="linux" hidden>
-                <p>
-                  Prebuilt Debian 12 Bookworm+ packages statically link the Swift runtime — zero Swift installation
-                  needed on Raspberry Pi OS (Bookworm/Trixie), Debian, Ubuntu, or Arch / Omarchy:
-                </p>
-                <pre><code>{`# Headless Raspberry Pi appliance (CLI only, zero GUI dependencies)
+                </div>
+                <div class="tab-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" data-panel="linux" hidden>
+                  <p>
+                    Packages for Debian 12 and later include the Swift runtime, so nothing else needs installing on
+                    Raspberry Pi OS, Debian, or Ubuntu:
+                  </p>
+                  <pre><code>{`# Raspberry Pi appliance (command line only)
 sudo apt install ./aftertalk-cli_<version>_arm64.deb
 
-# Desktop Linux / Raspberry Pi OS (Platinum GUI + FUSE 3 + CLI)
+# Desktop Linux or Raspberry Pi OS (Platinum app, FUSE mounts, command line)
 sudo apt install ./aftertalk_<version>_amd64.deb`}</code></pre>
-              </div>
-              <div class="qs-pane" data-pane="cli">
-                <p>
-                  Discover Macs, share a folder over AppleTalk + TCP/IP, or spin up five virtual vintage printers in one
-                  command:
-                </p>
-                <pre><code>{`aft talk discover --interface en0
+                </div>
+                <div class="tab-panel" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli" data-panel="cli" hidden>
+                  <p>Find Macs on the network, share a folder, or start the virtual printers:</p>
+                  <pre><code>{`aft talk discover --interface en0
 aft afp serve --transport ethertalk --interface en0 --tcp --volume ~/Public:Public
 aft print serve --ltoudp --type laserwriter,imagewriter --green-bar --output-dir ~/Desktop/Prints`}</code></pre>
-              </div>
-              <div class="qs-pane" data-pane="mcp" hidden>
-                <p>
-                  Add <code>aft mcp</code> to Claude Desktop, Cursor, or Claude Code to inspect AppleTalk networks,
-                  transfer dual-fork files, render icons, or control Classic Macs via ANA:
-                </p>
-                <pre><code>{`{
+                </div>
+                <div class="tab-panel" role="tabpanel" id="panel-mcp" aria-labelledby="tab-mcp" data-panel="mcp" hidden>
+                  <p>Add AfterTalk to Claude Desktop, Cursor, or Claude Code:</p>
+                  <pre><code>{`{
   "mcpServers": {
     "aftertalk": {
       "command": "aft",
@@ -1179,41 +1742,52 @@ aft print serve --ltoudp --type laserwriter,imagewriter --green-bar --output-dir
     }
   }
 }`}</code></pre>
+                </div>
               </div>
             </div>
           </div>
+          <p class="qs-aside">
+            Next, read <a href={url('/getting-started/networking/')}>Connecting your network</a> or the
+            full{' '}<a href={url('/reference/cli/')}>command-line reference</a>.
+          </p>
         </div>
       </section>
 
-      <section class="section section-alt">
+      <section class="box-back" aria-labelledby="requirements">
+        <div class="stripes" aria-hidden="true"></div>
         <div class="wrap">
-          <div class="eco-grid">
-            <div class="eco-card">
-              <div class="section-kicker">Continuous Interoperability</div>
-              <h3>Exhaustive Test Matrix</h3>
-              <p>
-                Explore live compatibility results across 16 protocol subsystems tested against real System 7.5.5,
-                System 7.6.1, Mac OS 8.1, Mac OS 9.2.2, macOS, Linux, and WebAssembly targets — complete with captured
-                VM screenshots.
-              </p>
-              <div class="eco-links">
-                <a class="eco-chip" href={url('/test-matrix/')}>Open Test Matrix →</a>
-                <a class="eco-chip" href={url('/reference/architecture/')}>Architecture &amp; Specs</a>
-              </div>
+          <h2 id="requirements">System requirements</h2>
+          <div class="req">
+            <div>
+              <h3>Your modern computer</h3>
+              <ul>
+                <li>macOS 14 or later</li>
+                <li>macOS 26 for mounting volumes in the Finder</li>
+                <li>Debian 12, Ubuntu 22.04, Arch, or later</li>
+                <li>64-bit Raspberry Pi 3, 4, 5, or Zero 2 W</li>
+                <li>Any WASI runtime, for the embedded AppleTalk node</li>
+              </ul>
             </div>
-            <div class="eco-card">
-              <div class="section-kicker">LLM &amp; Agent Ready</div>
-              <h3>Machine-Readable Documentation</h3>
+            <div>
+              <h3>Your vintage Macintosh</h3>
+              <ul>
+                <li>System 7.5 through Mac OS 9.2.2</li>
+                <li>68k or PowerPC</li>
+                <li>Ethernet, LocalTalk through a TashTalk adapter, or a serial modem</li>
+                <li>The AppleShare and printer extensions it already has</li>
+              </ul>
+            </div>
+            <div>
+              <h3>Tested on real systems</h3>
               <p>
-                Point coding agents or documentation tools straight at our generated Markdown index and full-context
-                bundle, or browse the complete CLI and MCP tool references.
+                The test matrix records every protocol against real System 7.5.5 through Mac OS 9.2.2 machines, with
+                a screenshot from each run.
               </p>
-              <div class="eco-links">
-                <a class="eco-chip" href={url('/llms.txt')}>/llms.txt</a>
-                <a class="eco-chip" href={url('/llms-full.txt')}>/llms-full.txt</a>
-                <a class="eco-chip" href={url('/reference/cli/')}>CLI Reference</a>
-                <a class="eco-chip" href={url('/reference/mcp/')}>MCP Reference</a>
-              </div>
+              <a class="pbtn" href={url('/test-matrix/')}>Open the test matrix</a>
+              <p>
+                For coding agents, the documentation is also available as{' '}<a href={url('/llms.txt')}>llms.txt</a
+                >{' '}and{' '}<a href={url('/llms-full.txt')}>llms-full.txt</a>.
+              </p>
             </div>
           </div>
         </div>
@@ -1222,8 +1796,11 @@ aft print serve --ltoudp --type laserwriter,imagewriter --green-bar --output-dir
 
     <footer>
       <div class="wrap footer-inner">
-        <div>AfterTalk · MIT License · Built in pure Swift for vintage Macintosh communities.</div>
-        <div class="footer-links">
+        <p>
+          AfterTalk is free software under the MIT License. It is an independent project and is not affiliated with
+          Apple.
+        </p>
+        <nav class="footer-links" aria-label="Footer">
           <a href={url('/getting-started/overview/')}>Docs</a>
           <a href={url('/reference/cli/')}>CLI</a>
           <a href={url('/reference/mcp/')}>MCP</a>
@@ -1231,7 +1808,7 @@ aft print serve --ltoudp --type laserwriter,imagewriter --green-bar --output-dir
           <a href={url('/llms.txt')}>llms.txt</a>
           <a href="https://github.com/codebutler/AfterTalk">GitHub</a>
           <a href="https://github.com/codebutler/AfterTalk/releases">Releases</a>
-        </div>
+        </nav>
       </div>
     </footer>
 
@@ -1248,15 +1825,27 @@ aft print serve --ltoudp --type laserwriter,imagewriter --green-bar --output-dir
           });
         });
 
-        const tabs = document.querySelectorAll('.qs-tab');
-        const panes = document.querySelectorAll('.qs-pane');
-        tabs.forEach((tab) => {
-          tab.addEventListener('click', () => {
-            const target = tab.getAttribute('data-tab');
-            tabs.forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
-            panes.forEach((p) => {
-              p.hidden = p.getAttribute('data-pane') !== target;
-            });
+        // Quick Start tabs (WAI-ARIA tabs pattern: click + arrow keys)
+        const tabs = [...document.querySelectorAll('.tab')];
+        const panels = document.querySelectorAll('.tab-panel');
+        const select = (tab) => {
+          tabs.forEach((t) => {
+            const on = t === tab;
+            t.setAttribute('aria-selected', String(on));
+            t.tabIndex = on ? 0 : -1;
+          });
+          panels.forEach((p) => {
+            p.hidden = p.dataset.panel !== tab.dataset.tab;
+          });
+        };
+        tabs.forEach((tab, i) => {
+          tab.addEventListener('click', () => select(tab));
+          tab.addEventListener('keydown', (e) => {
+            const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+            if (!d) return;
+            const next = tabs[(i + d + tabs.length) % tabs.length];
+            select(next);
+            next.focus();
           });
         });
       })();

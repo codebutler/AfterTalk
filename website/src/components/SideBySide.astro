@@ -1,4 +1,8 @@
 ---
+/**
+ * Two screenshots side by side — usually AfterTalk on the left and the Classic Mac OS end of the same
+ * task on the right. Stacks to one column on narrow screens.
+ */
 import Screenshot from './Screenshot.astro';
 
 export interface ShotSpec {
@@ -7,6 +11,7 @@ export interface ShotSpec {
   alt: string;
   caption: string;
   label?: string;
+  frame?: 'auto' | 'paper';
 }
 
 export interface Props {
@@ -16,15 +21,10 @@ export interface Props {
   rightSide?: 'aftertalk' | 'classic';
 }
 
-const {
-  left,
-  right,
-  leftSide = 'aftertalk',
-  rightSide = 'classic',
-} = Astro.props;
+const { left, right, leftSide = 'aftertalk', rightSide = 'classic' } = Astro.props;
 ---
 
-<div class="at-side-by-side">
+<div class="at-side-by-side not-content">
   <Screenshot
     src={left.src}
     darkSrc={left.darkSrc}
@@ -32,6 +32,7 @@ const {
     caption={left.caption}
     label={left.label}
     side={leftSide}
+    frame={left.frame}
   />
   <Screenshot
     src={right.src}
@@ -40,5 +41,6 @@ const {
     caption={right.caption}
     label={right.label}
     side={rightSide}
+    frame={right.frame}
   />
 </div>
