@@ -568,12 +568,17 @@ def lab_up(
         use_sudo = bool(plan["needsSudo"]) and os.geteuid() != 0
         cmd = ["sudo", *plan["qemuArgv"]] if use_sudo else plan["qemuArgv"]
 
+        proc_env = os.environ.copy()
+        if not headed:
+            proc_env["QEMU_AUDIO_DRV"] = "none"
+
         log_fh = open(plan["logFile"], "wb")
         proc = subprocess.Popen(
             cmd,
             stdout=log_fh,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env=proc_env,
         )
         log_fh.close()
 
