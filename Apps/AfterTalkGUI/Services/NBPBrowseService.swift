@@ -173,7 +173,7 @@ final class NBPBrowseService {
         helperWorking: Bool,
         generation gen: UInt64
     ) async {
-        let isVirtual = interface.hasPrefix("vmenet")
+        let isVirtual = interface.hasPrefix("vmenet") || interface.lowercased().hasPrefix("udp://")
         let transport: NetworkTransport
         do {
             transport = try AppleTalkDatagramOpener.resolveTransport(interface: interface)

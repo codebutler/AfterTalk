@@ -1030,19 +1030,34 @@ public actor PAPServer {
                     accumulated.append(result.data)
                 }
 
-                // Handle interactive pre-job query (e.g. rUaSpooler) sent without PAP EOF
+                // Handle interactive PostScript DSC queries sent without PAP EOF.
+                // 1) Pre-job queries (e.g. rUaSpooler) without a `%!PS-Adobe-... Query` header
+                //    expect an inline reply (`eof: false`) followed by the actual print job.
+                // 2) Classic Mac LaserWriter 8 Auto Setup sends `%!PS-Adobe-3.0 Query ... flush %%EOF`
+                //    with PAP `EOF = 0` and blocks waiting for the query reply before sending
+                //    PAP `EOF = 1` or `CloseConn` (verified live on System 7.5.5 LaserWriter 8).
                 if handleDSCQueries,
                    !receivedEOF,
                    !accumulated.isEmpty,
-                   !startsWithQueryHeader(accumulated),
-                   queryResponder.hasCompleteQueryBlock(accumulated),
                    queryResponder.isQueryDocument(accumulated) {
-                    let reply = queryResponder.respond(to: accumulated)
-                    if !reply.isEmpty {
-                        try await connection.writeAll(reply, eof: false)
+                    if startsWithQueryHeader(accumulated) {
+                        if endsWithPostScriptEOF(accumulated) {
+                            let reply = queryResponder.respond(to: accumulated)
+                            if !reply.isEmpty {
+                                try await connection.writeAll(reply, eof: true)
+                                sentReplyEOF = true
+                            }
+                            accumulated.removeAll(keepingCapacity: true)
+                            answeredInteractiveQuery = true
+                        }
+                    } else if queryResponder.hasCompleteQueryBlock(accumulated) {
+                        let reply = queryResponder.respond(to: accumulated)
+                        if !reply.isEmpty {
+                            try await connection.writeAll(reply, eof: false)
+                        }
+                        accumulated.removeAll(keepingCapacity: true)
+                        answeredInteractiveQuery = true
                     }
-                    accumulated.removeAll(keepingCapacity: true)
-                    answeredInteractiveQuery = true
                 }
             }
 
@@ -1071,11 +1086,13 @@ public actor PAPServer {
                     await handler(job)
                 }
             } else if answeredInteractiveQuery || receivedEOF {
-                // Clean empty EOF after interactive query or empty job
+                // Clean empty EOF after interactive query or empty job: keep the peer-close
+                // grace brief so LaserWriter 8's immediate post-query SendStatus / print OpenConn
+                // sees the printer back in idle state without hitting PrinterBusy.
                 if !sentReplyEOF {
                     try? await connection.write(Data(), eof: true)
                 }
-                await connection.waitForPeerClose(timeout: .milliseconds(300))
+                await connection.waitForPeerClose(timeout: .milliseconds(50))
             }
         } catch PAPError.connectionClosed {
             // Peer closed after completing transfer (or aborted).
@@ -1124,5 +1141,24 @@ public actor PAPServer {
         guard let prefix = String(data: data.prefix(48), encoding: .utf8) else { return false }
         let firstLine = prefix.split(whereSeparator: { $0 == "\r" || $0 == "\n" }).first ?? ""
         return firstLine.hasPrefix("%!") && firstLine.lowercased().contains("query")
+    }
+
+    /// Returns `true` when `data` ends with the PostScript DSC `%%EOF` marker (ignoring
+    /// trailing CR/LF/space/NUL/Ctrl-D bytes; WASI-safe byte scan).
+    private func endsWithPostScriptEOF(_ data: Data) -> Bool {
+        var end = data.endIndex
+        while end > data.startIndex {
+            let b = data[data.index(before: end)]
+            if b == 0x20 || b == 0x09 || b == 0x0D || b == 0x0A || b == 0x04 || b == 0x00 {
+                end = data.index(before: end)
+            } else {
+                break
+            }
+        }
+        let marker: [UInt8] = [0x25, 0x25, 0x45, 0x4F, 0x46] // "%%EOF"
+        let trimmedCount = data.distance(from: data.startIndex, to: end)
+        guard trimmedCount >= marker.count else { return false }
+        let start = data.index(end, offsetBy: -marker.count)
+        return data[start..<end].elementsEqual(marker)
     }
 }

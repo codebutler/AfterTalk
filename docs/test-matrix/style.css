@@ -46,11 +46,19 @@
 html, body {
   margin: 0;
   padding: 0;
+  height: 100%;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.45;
+}
+
+body {
+  height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .hidden {
@@ -59,6 +67,7 @@ html, body {
 
 /* Header */
 .topbar {
+  flex-shrink: 0;
   background: linear-gradient(180deg, #e7e7e7 0%, #d4d4d4 100%);
   border-bottom: 1px solid #9e9e9e;
   box-shadow: inset 0 1px 0 #ffffff;
@@ -153,24 +162,31 @@ html, body {
 
 /* Main Container */
 .container {
+  width: 100%;
   max-width: 1520px;
   margin: 0 auto;
-  padding: 16px 20px 32px;
+  padding: 12px 20px 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .alert-banner {
+  flex-shrink: 0;
   background: #fef2f2;
   border: 1px solid #fca5a5;
   color: #991b1b;
   border-radius: 6px;
   padding: 12px 14px;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
   font-size: 13px;
 }
 
 /* Summary Section */
 .summary-section {
-  margin-bottom: 14px;
+  flex-shrink: 0;
+  margin-bottom: 12px;
 }
 
 .summary-overview {
@@ -321,11 +337,12 @@ html, body {
 
 /* Controls */
 .controls-bar {
+  flex-shrink: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 10px 12px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -362,7 +379,8 @@ html, body {
 
 .controls-bar select {
   width: auto;
-  min-width: 170px;
+  min-width: 140px;
+  max-width: 240px;
 }
 
 .pill-group {
@@ -417,12 +435,16 @@ html, body {
   border: 1px solid var(--border);
   border-radius: 6px;
   overflow: hidden;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .matrix-scroll {
   overflow: auto;
-  max-height: calc(100vh - 280px);
-  min-height: 420px;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .matrix-table {
@@ -649,9 +671,11 @@ td.cell-status {
 
 /* Footer */
 .footer {
+  flex-shrink: 0;
+  width: 100%;
   max-width: 1520px;
   margin: 0 auto;
-  padding: 0 20px 24px;
+  padding: 6px 20px 10px;
   display: flex;
   justify-content: space-between;
   gap: 12px;
@@ -945,6 +969,22 @@ td.cell-status {
   margin-top: 10px;
   color: #e5e7eb;
   font-size: 13px;
+}
+
+@media (max-width: 960px), (max-height: 620px) {
+  body {
+    height: auto;
+    overflow: auto;
+  }
+
+  .container {
+    padding: 14px 16px 24px;
+  }
+
+  .matrix-scroll {
+    max-height: 65vh;
+    min-height: 280px;
+  }
 }
 
 @media (max-width: 960px) {

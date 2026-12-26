@@ -189,19 +189,72 @@ public enum AEDescCodec {
     /// 36-byte ``HighLevelEventMsg`` (`userRefCon = returnID`, `msgLength = body.count`) followed
     /// immediately by the Classic wire `'aevt'` body.
     ///
-    /// Verified against System 7.6.1 `scod -16463 @ 0x7090` (`PostHighLevelEvent` -> `PPCWrite`),
-    /// `0x8332`/`0x6880` (`PPCRead`), and Mac OS 9.2.2 `PACK 8 AevtMgr` (reply `userRefcon` echo).
+    /// Verified against System 7.6.1 / Mac OS 8.1 `PACK 8` (`FUN_00004440 @ 0x4618..0x4686`,
+    /// `FUN_000042e0`, `FUN_00005020`), System 7.6.1 `scod -16463 @ 0x7090`, and Mac OS 9.2.2
+    /// `PACK 8 AevtMgr` (`FUN_000047fe @ 0x4a9a..0x4b30`, `FUN_00004da2`, `FUN_00005d40`):
+    /// - `AEProcessAppleEvent` ONLY constructs and transmits an `'aevt'/'ansr'` reply if the
+    ///   incoming Classic wire `'aevt'` attribute section (before `';;;;'`) contains either
+    ///   `'timo'` (`keyTimeoutAttr`, `'long'`) or `'repq'` (`keyReplyRequestedAttr`, `'true'`).
+    ///   When `expectReply == true`, this encoder automatically injects `'inte' = 'enum'/'nevi'`
+    ///   (`kAENeverInteract`) and `'timo' = 'long'(timeoutTicks)` (or `'repq' = 'true'` if
+    ///   `timeoutTicks == 0`) whenever not already supplied by the caller.
+    /// - Classic `AESend` sets `postingOptions = 0x00005000` (`receiverIDisTargetID`) for remote
+    ///   requests and `0x00006000` (`receiverIDisSessionID`) for `'aevt'/'ansr'` replies.
     public static func encodeClassicPPCAppleEvent(
         _ event: AppleEvent,
+        expectReply: Bool = false,
+        timeoutTicks: Int32 = AEConstants.defaultTimeoutTicks,
         postingOptions: UInt32 = 0
     ) throws -> Data {
-        let body = try encodeClassicWireAppleEventBody(event)
+        var effectiveEvent = event
+        if expectReply {
+            var attrs = event.attributes
+            if !attrs.contains(where: { $0.keyword == AEConstants.keyInteractLevelAttr }) {
+                attrs.append(
+                    AERecordField(
+                        keyword: AEConstants.keyInteractLevelAttr,
+                        value: .enumerated(AEConstants.enumNeverInteract)
+                    )
+                )
+            }
+            let hasReplyTrigger = attrs.contains(where: {
+                $0.keyword == AEConstants.keyTimeoutAttr || $0.keyword == AEConstants.keyReplyRequestedAttr
+            })
+            if !hasReplyTrigger {
+                if timeoutTicks != 0 {
+                    // PACK_8_AevtMgr FUN_00005d40 @ 0x5d50: 'timo' / 'long' / 4B ticks triggers kAEWaitReply.
+                    attrs.append(
+                        AERecordField(
+                            keyword: AEConstants.keyTimeoutAttr,
+                            value: .int32(timeoutTicks)
+                        )
+                    )
+                } else {
+                    // PACK_8_AevtMgr FUN_00005d40 @ 0x5d80: 'repq' / 'true' / 0B triggers kAEQueueReply.
+                    attrs.append(
+                        AERecordField(
+                            keyword: AEConstants.keyReplyRequestedAttr,
+                            value: .raw(type: AEConstants.typeTrue, data: Data())
+                        )
+                    )
+                }
+            }
+            effectiveEvent = AppleEvent(
+                eventClass: event.eventClass,
+                eventID: event.eventID,
+                returnID: event.returnID,
+                transactionID: event.transactionID,
+                attributes: attrs,
+                parameters: event.parameters
+            )
+        }
+        let body = try encodeClassicWireAppleEventBody(effectiveEvent)
         let header = HighLevelEventMsg(
-            eventClass: event.eventClass,
-            eventID: event.eventID,
+            eventClass: effectiveEvent.eventClass,
+            eventID: effectiveEvent.eventID,
             when: 0,
             modifiers: 0,
-            userRefCon: UInt32(event.returnID),
+            userRefCon: UInt32(effectiveEvent.returnID),
             postingOptions: postingOptions,
             messageLength: UInt32(body.count),
             version: 1

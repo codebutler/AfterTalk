@@ -519,12 +519,21 @@ public enum ANAClient {
         )
         let wire = try ANAWireCodec.encodeDatagram(probe, maxPayloadSize: ANAConstants.maxUDPPayloadSize)
         try sock.send(wire, toIPv4: targetIP, port: port)
+        var lastProbeSent = ContinuousClock.now
 
         var resultsByKey: [String: (ANAClientEndpoint, ANADiscoveryReply)] = [:]
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while ContinuousClock.now < deadline && !Task.isCancelled {
             let received = try await sock.receiveOnceAsync(maxBytes: 2048)
-            guard let (raw, srcIP, srcPort) = received else { continue }
+            guard let (raw, srcIP, srcPort) = received else {
+                // Re-send the UDP discovery probe every 400 ms while waiting for an initial reply
+                // so transient packet loss or listener startup jitter never stalls discovery.
+                if resultsByKey.isEmpty, ContinuousClock.now - lastProbeSent >= .milliseconds(400) {
+                    try? sock.send(wire, toIPv4: targetIP, port: port)
+                    lastProbeSent = ContinuousClock.now
+                }
+                continue
+            }
             guard let dgram = try? ANAWireCodec.decodeDatagram(raw) else { continue }
 
             let replyPayload: Data?
@@ -844,11 +853,24 @@ public enum ANAClient {
                     negotiatedTier = .ard10CryptSHA1
 
                 case .classic(let version, let challenge):
-                    let responseHash = ANACrypto.classicChallengeResponse(challenge: challenge, password: password)
+                    // Authentic Classic Mac OS `Network Assistant Security` uppercases passwords before
+                    // computing `Hash32` (verified live on Mac OS 8.1 ANA 4.0.3 `Network Assistant Preferences`
+                    // `'mcp ' 1000` `+0x118`: `Hash32("AFTPASS1") == 0xF145BF53`). Populate slot 0 with the
+                    // Classic uppercased hash and slot 1 with the exact-case hash so both real Classic ANA
+                    // workstations and case-sensitive test/mock agents authenticate seamlessly.
+                    let upperResponse = ANACrypto.classicChallengeResponse(
+                        challenge: challenge,
+                        password: password.uppercased()
+                    )
+                    let exactResponse = ANACrypto.classicChallengeResponse(
+                        challenge: challenge,
+                        password: password
+                    )
+                    let secondSlot = (exactResponse == upperResponse) ? 0 : exactResponse
                     let (atU32, ipU32) = packedLocalAddresses(from: transport.localNetAddress)
                     let useMike = (version == 100) && (preferredTier != .classicANA3)
                     loginReq = .classic(
-                        candidateHashes: [responseHash, 0, 0, 0],
+                        candidateHashes: [upperResponse, secondSlot, 0, 0],
                         adminName: adminName,
                         adminAppleTalk: atU32,
                         adminIPv4: ipU32,

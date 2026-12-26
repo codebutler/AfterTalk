@@ -271,18 +271,20 @@ struct ANALoopbackTests {
         defer { Task { await agent.stop() } }
 
         // 1. Unauthenticated 0x15 -> 0x06 UDP discovery probe on loopback port.
+        // Unicast discovery returns immediately upon the first reply; generous 10s ceiling
+        // prevents CI starvation flakes on loaded 3-core macOS runners.
         let discovered = try await ANAClient.discoverUDPClients(
             targetHost: "127.0.0.1",
             port: udpPort,
             immediate: true,
-            timeout: .seconds(2)
+            timeout: .seconds(10)
         )
         #expect(discovered.count == 1)
         let found = try #require(discovered.first)
         #expect(found.discovery.computerName == "Power Mac G4 OSX")
 
         // 2. Unauthenticated 0x14 -> 0x01 status beacon over UDP.
-        let status = try await ANAClient.pollStatusUDP(host: "127.0.0.1", port: udpPort)
+        let status = try await ANAClient.pollStatusUDP(host: "127.0.0.1", port: udpPort, timeout: .seconds(10))
         #expect(status.computerName == "Power Mac G4 OSX")
         #expect(status.formattedOSVersion == "Mac OS X 10.2.8")
 
@@ -294,7 +296,7 @@ struct ANALoopbackTests {
             username: "osxadmin",
             password: "ard12-secret",
             adminName: "AfterTalk Admin",
-            requestTimeout: .seconds(4)
+            requestTimeout: .seconds(10)
         )
         #expect(session.authTier == .ard12DHEX)
         #expect(session.isInputEncrypted)

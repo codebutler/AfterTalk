@@ -202,7 +202,7 @@ struct ANAWireAndFramebufferTests {
         #expect(discWire.count == 42)
         #expect(try ANAWireCodec.decodeDiscoveryReply(discWire) == disc)
 
-        // 0x01 Workstation Status: 226 B
+        // 0x01 Workstation Status: 226 B (ARD 1.2) and 222 B (Classic ANA 4.0.3 structVersion 0x002C)
         let status = ANAWorkstationStatus(
             activity: .screenLocked,
             frontmostApplication: "SimpleText",
@@ -221,6 +221,20 @@ struct ANAWireAndFramebufferTests {
         #expect(decodedStatus == status)
         #expect(decodedStatus.formattedOSVersion == "Mac OS 9.2.2")
         #expect(decodedStatus.formattedClientVersion == "4.0.3")
+
+        // Classic Mac OS 8.1 ANA 4.0.3 `0x01` reply is 222 bytes (omits trailing 4-byte osVersionBCD)
+        let classicStatusWire = Data(statusWire.prefix(ANAConstants.classicStatusReplySize))
+        #expect(classicStatusWire.count == 222)
+        let decodedClassicStatus = try ANAWireCodec.decodeWorkstationStatus(classicStatusWire)
+        #expect(decodedClassicStatus.computerName == "PowerMac G3")
+        #expect(decodedClassicStatus.currentUser == "student")
+        #expect(decodedClassicStatus.macAddress == [0x00, 0x0A, 0x95, 1, 2, 3])
+        #expect(decodedClassicStatus.osVersionBCD == 0)
+
+        // Authentic Classic Mac OS `Network Assistant Security` uppercases password before Hash32
+        // (verified live in Mac OS 8.1 `Network Assistant Preferences` 'mcp ' 1000 +0x118).
+        #expect(ANACrypto.classicPasswordHash("AFTPASS1") == 0xF145_BF53)
+        #expect(ANACrypto.classicPasswordHash("aftpass1") != ANACrypto.classicPasswordHash("AFTPASS1"))
 
         // 0x3D Power Control: 4 B, action at +2..+3
         for action in ANAPowerAction.allCases {

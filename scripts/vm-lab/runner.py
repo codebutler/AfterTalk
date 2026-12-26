@@ -657,12 +657,17 @@ def lab_up(
             # Uses socket_vmnet_client wrapper when socket_vmnet is enabled, else plain qemuArgv
             cmd = plan["launchArgv"] if not plan["needsSudo"] else plan["qemuArgv"]
 
+        proc_env = os.environ.copy()
+        if not headed:
+            proc_env["QEMU_AUDIO_DRV"] = "none"
+
         log_fh = open(plan["logFile"], "wb")
         proc = subprocess.Popen(
             cmd,
             stdout=log_fh,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env=proc_env,
         )
         log_fh.close()
 

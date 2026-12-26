@@ -44,6 +44,45 @@ settings:
     SWIFT_PACKAGE_LINK_LIBRARIES_STATICALLY: YES
     SWIFT_SERIALIZE_DEBUGGING_OPTIONS: NO
     BUILD_LIBRARY_FOR_DISTRIBUTION: NO
+    OTHER_SWIFT_FLAGS:
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIODarwin/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOFreeBSD/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOLLHTTP/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOLinux/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOOpenBSD/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOPosix/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOSHA1/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWASI/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio-ssl/Sources/CNIOBoringSSL/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio-ssl/Sources/CNIOBoringSSLShims/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-crypto/Sources/CCryptoBoringSSL/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-crypto/Sources/CCryptoBoringSSLShims/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/Yams/Sources/CYaml/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-system/Sources/CSystem/include/module.modulemap"
+      - "-Xcc"
+      - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+      - "-Xcc"
+      - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+      - "-Xcc"
+      - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
 
 targets:
   # Shipping application: the Platinum GUI, also hosting the AfterTalkFS FSKit
@@ -81,6 +120,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk
         PRODUCT_NAME: AfterTalk
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
@@ -96,6 +137,7 @@ targets:
           - "-lAFPProtocol"
           - "-lAFPServer"
           - "-lAFPSession"
+          - "-lAFPFuse"
           - "-lAfterTalkClient"
           - "-lAfterTalkMCP"
           - "-lAppleTalkCore"
@@ -121,6 +163,7 @@ targets:
       - target: AFPProtocol
       - target: AFPServer
       - target: AFPSession
+      - target: AFPFuse
       - target: AfterTalkClient
       - target: AfterTalkMCP
       - target: AppleTalkCore
@@ -156,6 +199,10 @@ targets:
         product: NIOPosix
       - package: swift-nio
         product: NIOConcurrencyHelpers
+      - package: swift-nio
+        product: NIOHTTP1
+      - package: swift-nio
+        product: NIOWebSocket
       - package: swift-nio-ssl
         product: NIOSSL
       - package: SwiftSoup
@@ -219,27 +266,6 @@ targets:
       base:
         PRODUCT_NAME: AfterTalkClient
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
@@ -267,6 +293,23 @@ targets:
       - package: swift-log
         product: Logging
 
+  AFPFuse:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/AFPFuse
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: AFPFuse
+        DEFINES_MODULE: YES
+    dependencies:
+      - target: AFPProtocol
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+
   AfterTalkMCP:
     type: library.static
     platform: macOS
@@ -282,6 +325,7 @@ targets:
       - target: AFPProtocol
       - target: AFPServer
       - target: AFPSession
+      - target: AFPFuse
       - target: AfterTalkClient
       - target: AppleTalkCore
       - target: AppleTalkP2P
@@ -318,27 +362,6 @@ targets:
       base:
         PRODUCT_NAME: AFPServer
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
@@ -367,27 +390,6 @@ targets:
         PRODUCT_NAME: AFPProtocol
         DEFINES_MODULE: YES
         # Pass C module maps from swift-nio packages (needed for static library compilation)
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AppleTalkCore
       - target: Utilities
@@ -415,27 +417,6 @@ targets:
         PRODUCT_NAME: AppleTalkCore
         DEFINES_MODULE: YES
         # Pass C module maps from swift-nio packages (needed for static library compilation)
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: Utilities
       - package: swift-nio
@@ -458,27 +439,6 @@ targets:
       base:
         PRODUCT_NAME: AppleNetworkAssistant
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AppleTalkCore
       - target: Utilities
@@ -496,27 +456,6 @@ targets:
       base:
         PRODUCT_NAME: AppleTalkRouter
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AppleTalkCore
       - target: Utilities
@@ -534,27 +473,6 @@ targets:
       base:
         PRODUCT_NAME: AppleTalkP2P
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AppleTalkCore
       - target: AppleTalkRouter
@@ -586,27 +504,6 @@ targets:
       base:
         PRODUCT_NAME: PAPProtocol
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AppleTalkCore
       - target: Utilities
@@ -628,27 +525,6 @@ targets:
       base:
         PRODUCT_NAME: MacIPGateway
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AppleTalkCore
       - target: Utilities
@@ -670,27 +546,6 @@ targets:
       base:
         PRODUCT_NAME: PPCToolbox
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
@@ -713,27 +568,6 @@ targets:
       base:
         PRODUCT_NAME: TimeServer
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AppleTalkCore
       - target: Utilities
@@ -755,27 +589,6 @@ targets:
       base:
         PRODUCT_NAME: ARAPServer
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AppleTalkCore
       - target: AppleTalkRouter
@@ -799,27 +612,6 @@ targets:
       base:
         PRODUCT_NAME: NetBootServer
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AFPServer
       - target: Utilities
@@ -840,27 +632,6 @@ targets:
       base:
         PRODUCT_NAME: RetroProxy
         DEFINES_MODULE: YES
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - package: swift-log
         product: Logging
@@ -971,6 +742,10 @@ targets:
         product: NIOPosix
       - package: swift-nio
         product: NIOConcurrencyHelpers
+      - package: swift-nio
+        product: NIOHTTP1
+      - package: swift-nio
+        product: NIOWebSocket
       - package: swift-nio-ssl
         product: NIOSSL
       - package: SwiftSoup
@@ -987,6 +762,7 @@ schemes:
         AfterTalk: all
         AFPProtocol: all
         AFPSession: all
+        AFPFuse: all
         AfterTalkMCP: all
         AppleNetworkAssistant: all
         AppleTalkRouter: all

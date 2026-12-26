@@ -201,6 +201,17 @@ public enum AEConstants {
     public static let eventQuitApplication: AEFourCC = "quit"
     /// Standard Apple Event reply (`kAEAnswer = 'ansr'`, class `'aevt'`).
     public static let eventAnswer: AEFourCC = "ansr"
+    /// Intermediate reply timer reset notification (`'aevt'` / `'cans'`, `AEResetTimer`,
+    /// verified in System 7.6.1 / Mac OS 8.1 `PACK 8` `FUN_00005362`).
+    public static let eventResetTimer: AEFourCC = "cans"
+    /// Interaction level enumeration constant for never interacting with local UI (`'nevi'`,
+    /// written into `'inte'` attribute by Classic `AESend` for remote `'targ'` events;
+    /// verified in Mac OS 9.2.2 `PACK 8 AevtMgr` `FUN_00004da2 @ 0x4e0e..0x4f34`).
+    public static let enumNeverInteract: AEFourCC = "nevi"
+    /// Default Classic Mac OS Apple Event reply timeout in 1/60s ticks (`kAEDefaultTimeout`
+    /// normalized to `0x00000e10` = 3600 ticks = 60 seconds in System 7.6.1 / Mac OS 8.1
+    /// `PACK 8` `FUN_00000c4e` & Mac OS 9.2.2 `PACK 8 AevtMgr` `FUN_00005d40`).
+    public static let defaultTimeoutTicks: Int32 = 3600
     /// Get Data (`kAEGetData = 'getd'`, class `'core'`).
     public static let eventGetData: AEFourCC = "getd"
     /// Set Data (`kAESetData = 'setd'`, class `'core'`).

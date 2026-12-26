@@ -9,13 +9,14 @@
 # points SwiftPM at a non-default SDK directory.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out="${1:-.build-wasm/dist}"
+scratch="${SCRATCH_PATH:-.build-wasm}"
+out="${1:-$scratch/dist}"
 mkdir -p "$out"
 sdk_args=(--swift-sdk swift-6.4.2-RELEASE_wasm)
 [[ -n "${SWIFT_SDKS_PATH:-}" ]] && sdk_args+=(--swift-sdks-path "$SWIFT_SDKS_PATH")
 
-swift build -c release --product AfterTalkEmbed --scratch-path .build-wasm "${sdk_args[@]}" ${SWIFTPM_FLAGS:-}
-raw="$(swift build -c release --product AfterTalkEmbed --scratch-path .build-wasm "${sdk_args[@]}" ${SWIFTPM_FLAGS:-} --show-bin-path)/AfterTalkEmbed.wasm"
+swift build -c release --product AfterTalkEmbed --scratch-path "$scratch" "${sdk_args[@]}" ${SWIFTPM_FLAGS:-}
+raw="$(swift build -c release --product AfterTalkEmbed --scratch-path "$scratch" "${sdk_args[@]}" ${SWIFTPM_FLAGS:-} --show-bin-path)/AfterTalkEmbed.wasm"
 cp "$raw" "$out/AfterTalkEmbed.raw.wasm"
 # FoundationEssentials keeps the module near 22 MB raw; full Foundation (an
 # unconditional `import Foundation` on WASI) links ICU and roughly triples it.
@@ -26,9 +27,11 @@ if (( raw_bytes > 35000000 )); then
 fi
 "${WASM_OPT:-wasm-opt}" -Oz --strip-debug --strip-producers "$raw" -o "$out/AfterTalkEmbed.wasm"
 
+node --check Embed/web/p2p-client.js
 node Embed/test/sizes.mjs "$out/AfterTalkEmbed.raw.wasm" "$out/AfterTalkEmbed.wasm"
 node Embed/test/two-stations.mjs "$out/AfterTalkEmbed.wasm"
 node Embed/test/four-stations.mjs "$out/AfterTalkEmbed.wasm"
 node Embed/test/server-ops.mjs "$out/AfterTalkEmbed.wasm"
 node Embed/test/client-ops.mjs "$out/AfterTalkEmbed.wasm"
 node Embed/test/mac-responder.mjs "$out/AfterTalkEmbed.wasm"
+node Embed/test/p2p-ops.mjs "$out/AfterTalkEmbed.wasm"

@@ -25,11 +25,14 @@ extension TalkCommand {
         @Argument(help: "NBP name (e.g., Mac9) or AppleTalk address (e.g., 65280.128.250)")
         var target: String
 
-        @Option(name: .long, help: "Local AppleTalk node ID (default: 1)")
-        var localNode: UInt8 = 1
+        @Option(name: .long, help: "Local AppleTalk node ID (default: auto-acquire via AARP)")
+        var localNode: UInt8?
 
         func run() async throws {
             parent.root.globalOptions.configureLogging()
+            if let localNode, localNode == 0 || localNode == 0xFF {
+                throw ValidationError("--local-node must be between 1 and 254.")
+            }
 
             let transport = parent.resolveTransport()
             if case .etherTalk = transport {
@@ -39,7 +42,7 @@ extension TalkCommand {
                     transport: transport,
                     mode: parent.root.globalOptions.mode,
                     replySocket: 0x20,
-                    preferredNode: localNode == 1 ? nil : localNode,
+                    preferredNode: localNode,
                     promiscuous: true
                 )
                 let label: String
@@ -72,8 +75,19 @@ extension TalkCommand {
             }
         }
 
+        /// Parses either a 3-part `net.node.socket` or 2-part `net.node` AppleTalk address.
+        private static func parseDirectAddress(_ raw: String) -> AppleTalkAddress? {
+            if let full = try? AddressParser.parseAddress(raw) {
+                return full
+            }
+            if let pair = try? AddressParser.parseAddressWithoutSocket(raw) {
+                return AppleTalkAddress(network: pair.network, node: pair.node, socket: 0)
+            }
+            return nil
+        }
+
         private func runResolveNBPOnly(io: AppleTalkDatagramIO, spec: String, label: String) async throws {
-            if let address = try? AddressParser.parseAddress(target) {
+            if let address = Self.parseDirectAddress(target) {
                 print("\(address.network).\(address.node).\(address.socket) (\(label); no AARP MAC)")
                 return
             }
@@ -115,24 +129,27 @@ extension TalkCommand {
             let displayAddress: String
 
             // Try to parse as AppleTalk address first (net.node or net.node.socket)
-            if let address = try? AddressParser.parseAddress(target) {
+            if let address = Self.parseDirectAddress(target) {
                 parsedAddress = address
                 displayAddress = target
-                if address.network != 0 && !(0xFF00...0xFFFE).contains(address.network) {
-                    _ = try? await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                if let explicitNode = localNode {
+                    try await io.setLocalAddress(network: parsedAddress.network, node: explicitNode)
+                } else {
+                    // Acquire a collision-free local address via ZIP GetNetInfo + AARP probing
+                    // (Inside AppleTalk, 2nd Ed., Ch. 2 pp. 2-12–2-16) so we never collide with
+                    // a peer holding 65280.1 (a common startup-range address on Classic Mac OS).
+                    _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                         interface: iface,
                         io: io,
                         replySocket: 0x20,
                         fetchZoneList: false,
                         probeTimeout: .milliseconds(300)
                     )
-                } else {
-                    try await io.setLocalAddress(network: parsedAddress.network, node: localNode)
                 }
             } else {
                 // Treat as NBP name (object, object:type, object:type:zone, or object:type@zone)
                 let parsed = NBPNameParser.parse(target)
-            let (object, type, zone) = (parsed.object, parsed.type, parsed.zone)
+                let (object, type, zone) = (parsed.object, parsed.type, parsed.zone)
                 let nbpName = "\(object):\(type)@\(zone)"
 
                 // Show the full NBP name if it differs from input
@@ -149,8 +166,8 @@ extension TalkCommand {
                     probeTimeout: .milliseconds(350)
                 )
                 var localAddress = acquired
-                if localNode != 1 {
-                    localAddress = AppleTalkAddress(network: localAddress.network, node: localNode, socket: 0)
+                if let explicitNode = localNode {
+                    localAddress = AppleTalkAddress(network: localAddress.network, node: explicitNode, socket: 0)
                     try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
                 }
 

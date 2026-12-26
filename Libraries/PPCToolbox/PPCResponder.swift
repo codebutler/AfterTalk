@@ -540,7 +540,10 @@ public actor PPCResponder {
             recordEvent(appName: app.portInfo.port.name, event: event)
 
             let reply = await dispatchVirtualAppleEvent(event, to: app)
-            if let encodedReply = try? AEDescCodec.encodeClassicPPCAppleEvent(reply) {
+            if let encodedReply = try? AEDescCodec.encodeClassicPPCAppleEvent(
+                reply,
+                postingOptions: PPCConstants.postingReceiverIDIsSessionID
+            ) {
                 // Classic reply uses blockCreator='aevt', blockType='ansr', userData=0
                 // (PACK 8 FUN_00004bf6 & scod -16463 @ 0x7090).
                 let replyBlock = PPCMessageBlock(
@@ -842,7 +845,10 @@ public actor EPPCResponder {
                 recordEvent(appName: targetApp.portInfo.port.name, event: event, block: block)
 
                 let reply = await dispatchVirtualAppleEvent(event, to: targetApp)
-                if let encodedReply = try? AEDescCodec.encodeClassicPPCAppleEvent(reply) {
+                if let encodedReply = try? AEDescCodec.encodeClassicPPCAppleEvent(
+                    reply,
+                    postingOptions: PPCConstants.postingReceiverIDIsSessionID
+                ) {
                     let replyBlock = PPCMessageBlock(
                         blockCreator: reply.eventClass,
                         blockType: reply.eventID,

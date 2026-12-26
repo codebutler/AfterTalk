@@ -19,6 +19,40 @@
       }
     },
     {
+      "runId": "20261226-wasm-p2p-xcode",
+      "timestamp": "2026-12-26T15:12:21Z",
+      "gitSha": "d2cbf5d",
+      "gitBranch": "test/wasm-p2p-100pct-and-xcode-fskit",
+      "label": "Wave 3C: WebAssembly P2P TR-007 (wasm 9/9 = 100%) & Xcode / Live macOS FSKit Verification (FS-002..004)",
+      "resultsFile": "runs/20261226-wasm-p2p-xcode.json",
+      "summary": {
+        "pass": 217,
+        "fail": 0,
+        "skip": 180,
+        "untested": 145,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 40.04
+      }
+    },
+    {
+      "runId": "20261226-m68k-rootless-l2",
+      "timestamp": "2026-12-26T15:10:06Z",
+      "gitSha": "5cf51b6",
+      "gitBranch": "test/l2-ethertalk-m68k-sweep",
+      "label": "Wave 2: Phase 1 m68k Rootless L2 EtherTalk & Multi-Zone Router Live Sweep (sys755, sys761, macos81)",
+      "resultsFile": "runs/20261226-m68k-rootless-l2.json",
+      "summary": {
+        "pass": 306,
+        "fail": 0,
+        "skip": 91,
+        "untested": 145,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 56.46
+      }
+    },
+    {
       "runId": "20261226-linux-wasm",
       "timestamp": "2026-12-26T13:46:12Z",
       "gitSha": "139aa14",

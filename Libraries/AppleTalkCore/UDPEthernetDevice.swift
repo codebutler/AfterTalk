@@ -425,6 +425,7 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
     private var closed = false
     private var waitQueue: DispatchQueue?
     private var waitSource: DispatchSourceRead?
+    private var keepaliveTimer: DispatchSourceTimer?
     private var isWaitSourceSuspended = false
     private var waiters: [UInt64: Waiter] = [:]
     private var cancelledBeforePark: Set<UInt64> = []
@@ -527,8 +528,11 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
                     sequence: Self.allocateSequence()
                 )
 
-            // Announce our bound port to l2_hub.py immediately so passive listeners receive frames.
+            // Announce our bound port to l2_hub.py immediately so passive listeners receive frames,
+            // and refresh AFTL2REG every 60s so idle daemons (TimeLord, MacIP, PAP, sniffers)
+            // never age out of l2_hub.py's 300s dynamic peer TTL.
             sendControlDatagram(UDPEthernetSpec.registrationMagic, on: sockFD)
+            startKeepaliveTimerLocked()
 
             let macString = self.hardwareAddress.map { String(format: "%02X", $0) }.joined(separator: ":")
             udpEthLogger.debug("Opened UDP Ethernet device local=\(spec.localHost):\(assignedPort) remote=\(spec.remoteHost):\(spec.remotePort) mac=\(macString)")
@@ -660,20 +664,24 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
 
     /// Deregisters from the L2 hub, wakes any waiting readers, and releases the UDP socket.
     public func close() {
-        let (fdToClose, sourceToCancel, wasSuspended, pendingWaiters): (Int32, DispatchSourceRead?, Bool, [Waiter]) = lock.withLock {
-            guard !closed else { return (-1, nil, false, []) }
+        let (fdToClose, sourceToCancel, keepaliveToCancel, wasSuspended, pendingWaiters): (Int32, DispatchSourceRead?, DispatchSourceTimer?, Bool, [Waiter]) = lock.withLock {
+            guard !closed else { return (-1, nil, nil, false, []) }
             closed = true
             let currentFD = fd
             fd = -1
             let currentSource = waitSource
             waitSource = nil
+            let currentTimer = keepaliveTimer
+            keepaliveTimer = nil
             let suspended = isWaitSourceSuspended
             isWaitSourceSuspended = false
             let drained = Array(waiters.values)
             waiters.removeAll()
             cancelledBeforePark.removeAll()
-            return (currentFD, currentSource, suspended, drained)
+            return (currentFD, currentSource, currentTimer, suspended, drained)
         }
+
+        keepaliveToCancel?.cancel()
 
         if fdToClose >= 0 {
             sendControlDatagram(UDPEthernetSpec.deregistrationMagic, on: fdToClose)
@@ -756,6 +764,20 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         guard let waiter else { return }
         waiter.timer?.cancel()
         waiter.continuation.resume(with: result)
+    }
+
+    private func startKeepaliveTimerLocked() {
+        let queue = DispatchQueue(label: "com.codebutler.aftertalk.udpeth.keepalive")
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .seconds(60), repeating: .seconds(60), leeway: .seconds(5))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let activeFD = self.lock.withLock { self.closed ? -1 : self.fd }
+            guard activeFD >= 0 else { return }
+            self.sendControlDatagram(UDPEthernetSpec.registrationMagic, on: activeFD)
+        }
+        keepaliveTimer = timer
+        timer.resume()
     }
 
     private func sendControlDatagram(_ data: Data, on sockFD: Int32) {
