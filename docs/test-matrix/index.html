@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AfterTalk — Exhaustive Test Matrix</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">AT</div>
+        <div>
+          <h1 id="matrix-title">AfterTalk Exhaustive Test Matrix</h1>
+          <p class="subtitle" id="matrix-subtitle">
+            16 Subsystems &middot; Modern Hosts, Phase 1 m68k (q800), Phase 2 PPC (mac99) &amp; WASI
+          </p>
+        </div>
+      </div>
+      <div class="run-meta">
+        <div class="meta-chip">
+          <span class="meta-label">Commit</span>
+          <code id="meta-sha">—</code>
+        </div>
+        <div class="meta-chip">
+          <span class="meta-label">Updated</span>
+          <span id="meta-timestamp">—</span>
+        </div>
+        <div class="meta-chip history-chip">
+          <label class="meta-label" for="history-select">Run History</label>
+          <select id="history-select" aria-label="Select test run snapshot"></select>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="load-error" class="alert-banner hidden" role="alert"></div>
+
+    <!-- Summary Bar -->
+    <section class="summary-section" aria-label="Test run summary">
+      <div class="summary-overview">
+        <div class="overall-card">
+          <div class="overall-header">
+            <span class="overall-label">Overall Pass Rate</span>
+            <span class="overall-pct" id="overall-pct">0.0%</span>
+          </div>
+          <div class="progress-track progress-lg" aria-hidden="true">
+            <div class="progress-seg seg-pass" id="overall-bar-pass"></div>
+            <div class="progress-seg seg-fail" id="overall-bar-fail"></div>
+            <div class="progress-seg seg-skip" id="overall-bar-skip"></div>
+          </div>
+          <div class="overall-counts" id="overall-counts">
+            <span><strong id="count-pass">0</strong> pass</span>
+            <span><strong id="count-fail">0</strong> fail</span>
+            <span><strong id="count-skip">0</strong> skip</span>
+            <span><strong id="count-untested">0</strong> untested</span>
+            <span><strong id="count-planned">0</strong> planned</span>
+            <span class="muted"><strong id="count-tests">0</strong> tests</span>
+          </div>
+        </div>
+        <div class="os-progress-grid" id="os-progress-grid" aria-label="Per-target progress"></div>
+      </div>
+    </section>
+
+    <!-- Controls & Filters -->
+    <section class="controls-bar" aria-label="Filter test matrix">
+      <div class="controls-row">
+        <div class="search-wrap">
+          <input
+            type="search"
+            id="search-input"
+            placeholder="Search test ID, title, CLI command, or spec ref (e.g. AFPC-005, #91, ARAP)..."
+            aria-label="Search tests"
+          >
+        </div>
+
+        <select id="area-filter" aria-label="Filter by subsystem">
+          <option value="all">All 16 Subsystems</option>
+        </select>
+
+        <select id="target-filter" aria-label="Filter by target OS">
+          <option value="all">All Targets</option>
+          <option value="phase1-m68k">Phase 1 m68k (7.6.1 &amp; 8.1)</option>
+          <option value="phase1-all">Phase 1 Full (Hosts + m68k + WASM)</option>
+          <option value="phase2-ppc">Phase 2 PPC (8.6 &amp; 9.2.2)</option>
+        </select>
+
+        <select id="status-filter" aria-label="Filter by cell status">
+          <option value="all">All Statuses</option>
+          <option value="fail">FAIL</option>
+          <option value="pass">PASS</option>
+          <option value="skip">SKIP</option>
+          <option value="untested">UNTESTED</option>
+          <option value="planned">PLANNED</option>
+        </select>
+      </div>
+
+      <div class="controls-row controls-secondary">
+        <div class="pill-group" role="group" aria-label="Quick filters">
+          <button type="button" class="pill-btn active" data-quick="all">All</button>
+          <button type="button" class="pill-btn" data-quick="phase1-m68k">Phase 1 m68k (q800)</button>
+          <button type="button" class="pill-btn" data-quick="failures">Failures Only</button>
+          <button type="button" class="pill-btn" data-quick="untested">Untested</button>
+          <button type="button" class="pill-btn" data-quick="planned">Planned</button>
+        </div>
+
+        <div class="table-actions">
+          <span class="visible-counter" id="visible-counter">Showing 0 tests</span>
+          <button type="button" class="action-btn" id="btn-expand-all">Expand All</button>
+          <button type="button" class="action-btn" id="btn-collapse-all">Collapse All</button>
+          <button type="button" class="action-btn" id="btn-reset-filters">Reset Filters</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2D Sticky-Header Matrix -->
+    <section class="matrix-card" aria-label="Test matrix table">
+      <div class="matrix-scroll">
+        <table class="matrix-table" id="matrix-table">
+          <thead id="matrix-thead"></thead>
+          <tbody id="matrix-tbody"></tbody>
+        </table>
+      </div>
+      <div id="empty-state" class="empty-state hidden">
+        No test cases match the active filters.
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>AfterTalk Test Matrix &middot; Static zero-dependency dashboard</span>
+    <span id="footer-run-label">—</span>
+  </footer>
+
+  <!-- Click-to-Inspect Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="detail-drawer" class="detail-drawer hidden" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-header">
+      <div>
+        <div class="drawer-eyebrow">
+          <code id="drawer-test-id">—</code>
+          <span class="drawer-sep">&times;</span>
+          <span id="drawer-target-label">—</span>
+          <span id="drawer-status-badge" class="badge">—</span>
+        </div>
+        <h2 id="drawer-title">—</h2>
+      </div>
+      <button type="button" id="drawer-close" class="icon-close-btn" aria-label="Close inspection drawer">&times;</button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="drawer-meta-grid">
+        <div>
+          <span class="field-label">Subsystem</span>
+          <div id="drawer-area" class="field-value">—</div>
+        </div>
+        <div>
+          <span class="field-label">Duration</span>
+          <div id="drawer-duration" class="field-value">—</div>
+        </div>
+        <div>
+          <span class="field-label">Topology / Mode</span>
+          <div id="drawer-topology" class="field-value">—</div>
+        </div>
+        <div>
+          <span class="field-label">Last Updated</span>
+          <div id="drawer-updated" class="field-value">—</div>
+        </div>
+      </div>
+
+      <section class="drawer-section">
+        <h3>Description &amp; Verification</h3>
+        <p id="drawer-description"></p>
+        <p class="verification-box"><strong>Verification:</strong> <span id="drawer-verification"></span></p>
+        <div id="drawer-refs" class="ref-tags"></div>
+      </section>
+
+      <section class="drawer-section">
+        <div class="section-head">
+          <h3>Command</h3>
+          <button type="button" id="btn-copy-cmd" class="mini-btn">Copy</button>
+        </div>
+        <pre class="code-block" id="drawer-command"></pre>
+      </section>
+
+      <section class="drawer-section" id="drawer-notes-section">
+        <h3>Notes</h3>
+        <p id="drawer-notes" class="notes-text"></p>
+      </section>
+
+      <section class="drawer-section">
+        <h3>Stdout</h3>
+        <pre class="log-block" id="drawer-stdout"></pre>
+      </section>
+
+      <section class="drawer-section">
+        <h3>Stderr</h3>
+        <pre class="log-block log-stderr" id="drawer-stderr"></pre>
+      </section>
+
+      <section class="drawer-section">
+        <h3>Packet / Protocol Snippet</h3>
+        <pre class="log-block log-packet" id="drawer-packet"></pre>
+      </section>
+
+      <section class="drawer-section">
+        <h3>Screenshots (Classic Mac QEMU &amp; AfterTalk GUI)</h3>
+        <div class="screenshots-grid">
+          <figure class="shot-card" id="shot-guest-card">
+            <figcaption>Classic Mac QEMU Guest</figcaption>
+            <div class="shot-frame" id="shot-guest-frame"></div>
+          </figure>
+          <figure class="shot-card" id="shot-gui-card">
+            <figcaption>AfterTalk Platinum GUI</figcaption>
+            <div class="shot-frame" id="shot-gui-frame"></div>
+          </figure>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- Image Lightbox -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Full-size screenshot">
+    <button type="button" id="lightbox-close" class="lightbox-close" aria-label="Close image">&times;</button>
+    <img id="lightbox-img" alt="">
+    <div id="lightbox-caption" class="lightbox-caption"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

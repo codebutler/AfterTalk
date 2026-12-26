@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "runs": [
+    {
+      "runId": "baseline-v1",
+      "timestamp": "2026-12-26T05:34:43Z",
+      "gitSha": "481a8f2",
+      "gitBranch": "feat/test-matrix-and-m68k-lab",
+      "label": "Initial baseline (catalog initialized)",
+      "resultsFile": "results.json",
+      "summary": {
+        "pass": 0,
+        "fail": 0,
+        "skip": 0,
+        "untested": 483,
+        "planned": 2,
+        "applicable": 483,
+        "passRate": 0.0
+      }
+    }
+  ]
+}
