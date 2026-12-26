@@ -2,15 +2,11 @@
 // AfterTalkMCP
 //
 // Apple Network Assistant (ANA 3.6–4.0) & Apple Remote Desktop (ARD 1.0–1.2)
-// `NetCommander` MCP backend implementation supporting both:
-// - Native AppleTalk DDP on static socket `0x27` (39) with DDP protocol type `0xAF` (175)
-//   and NBP `"MLS 2.0"` discovery (EtherTalk, LToUDP, AURP, TashTalk).
-// - IPv4 UDP port `3283` (`0x0CD3`).
+// `NetCommander` discovery (`ana_discover`), admin/status commands (`ana_command`),
+// and persistent session lifecycle pooling over AppleTalk DDP (`0x27`/`0xAF`) and UDP 3283.
 //
-// Exposes workstation discovery (`ana_discover`), admin/status commands (`ana_command`),
-// live remote PNG screen capture (`ana_screenshot`), and opcode `0x20` remote mouse &
-// keyboard control (`ana_input`), with persistent session pooling and per-machine
-// serialization via `MachineCoordinator`.
+// Screen capture (`ana_screenshot`) and input injection (`ana_input`) live in
+// `StandaloneMCPBackend+ANAScreen.swift`.
 
 #if !os(WASI)
 import Foundation
@@ -20,6 +16,11 @@ import AppleNetworkAssistant
 import Shared
 
 extension StandaloneMCPBackend {
+
+    /// Read-only `ana_command` actions permitted even for read-only MCP clients.
+    public nonisolated static let readOnlyANACommands: Set<String> = [
+        "status", "privileges", "inventory", "ping",
+    ]
 
     // MARK: - ANA Discovery (`ana_discover`)
 
@@ -62,7 +63,6 @@ extension StandaloneMCPBackend {
             ])
         }
 
-        // AppleTalk DDP discovery via NBP `"MLS 2.0"` on static socket 0x27.
         let tx = try resolveAppleTalkTransport(transport)
         let opened = try await openDatagramIO(transport: tx, replySocket: ANAConstants.ddpSocket)
         do {
@@ -120,7 +120,6 @@ extension StandaloneMCPBackend {
         let lowerAction = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let p = params ?? [:]
 
-        // Explicit disconnect of a cached ANA session
         if lowerAction == "disconnect" {
             guard let sid = anaSessionID, !sid.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'ana_session_id' is required for action 'disconnect'.")
@@ -133,7 +132,6 @@ extension StandaloneMCPBackend {
             ])
         }
 
-        // Wake-on-LAN (`0x1388` over UDP 3283) does not authenticate a session
         if lowerAction == "wol" {
             let mac = p["mac"]?.stringValue ?? target ?? ""
             let parts = mac.split(whereSeparator: { $0 == ":" || $0 == "-" })
@@ -153,7 +151,6 @@ extension StandaloneMCPBackend {
             ])
         }
 
-        // Unauthenticated status beacon when no session ID is provided over UDP
         if lowerAction == "status" && (anaSessionID == nil || anaSessionID!.isEmpty) {
             let host = try requireANATarget(target: target, transport: transport)
             let timeoutDur = Duration.milliseconds(max(500, Int((timeoutSeconds * 1000.0).rounded())))
@@ -321,252 +318,7 @@ extension StandaloneMCPBackend {
         }
     }
 
-    // MARK: - ANA Live Remote Screen Capture (`ana_screenshot`)
-
-    public func anaScreenshot(
-        target: String?,
-        anaSessionID: String?,
-        controlMode: Bool,
-        keepSession: Bool,
-        refresh: Bool,
-        useTileProtocol: Bool?,
-        timeoutSeconds: Double,
-        maxWidth: Int?,
-        maxHeight: Int?,
-        transport: TransportSpec?,
-        credentials: CredentialRef?
-    ) async throws -> (payload: Value, pngData: Data) {
-        let shouldPersist = keepSession || controlMode || (anaSessionID != nil && !anaSessionID!.isEmpty)
-        let (managed, createdTemporary) = try await acquireANASession(
-            target: target,
-            anaSessionID: anaSessionID,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds,
-            keepSession: shouldPersist
-        )
-
-        do {
-            let machineKey = "ana:\(managed.target)"
-            let timeoutDur = Duration.milliseconds(max(500, Int((timeoutSeconds * 1000.0).rounded())))
-            let capture = try await coordinator.withExclusiveAccess(for: machineKey) {
-                try await managed.session.captureScreenshot(
-                    controlMode: controlMode ? .controlShared : .observe,
-                    useTileProtocol: useTileProtocol,
-                    timeout: timeoutDur,
-                    maxWidth: maxWidth,
-                    maxHeight: maxHeight,
-                    keepObserving: shouldPersist,
-                    requestRefresh: refresh
-                )
-            }
-            if createdTemporary {
-                await managed.session.disconnect()
-            }
-
-            let cursorX: Value = capture.cursorPosition.h == ANAConstants.hiddenCursorSentinel
-                ? .null : .int(Int(capture.cursorPosition.h))
-            let cursorY: Value = capture.cursorPosition.h == ANAConstants.hiddenCursorSentinel
-                ? .null : .int(Int(capture.cursorPosition.v))
-
-            let payload: Value = .object([
-                "target": .string(managed.target),
-                "transport": .string(managed.transportType),
-                "ana_session_id": shouldPersist ? .string(managed.id) : .null,
-                "control_mode": .bool(controlMode),
-                "width": .int(capture.width),
-                "height": .int(capture.height),
-                "output_width": .int(capture.outputWidth),
-                "output_height": .int(capture.outputHeight),
-                "bit_depth": .int(Int(capture.bitDepth)),
-                "frames_applied": .int(capture.framesApplied),
-                "tiles_updated": .int(capture.tilesUpdated),
-                "cursor_x": cursorX,
-                "cursor_y": cursorY,
-                "cursor_visible": .bool(capture.cursorVisible),
-                "is_screen_locked": .bool(capture.isScreenLocked),
-                "png_bytes": .int(capture.pngData.count),
-            ])
-            return (payload, capture.pngData)
-        } catch {
-            if createdTemporary {
-                await managed.session.disconnect()
-            }
-            throw error
-        }
-    }
-
-    // MARK: - ANA Remote Mouse & Keyboard Control (`ana_input`)
-
-    public func anaInput(
-        target: String?,
-        anaSessionID: String?,
-        action: String,
-        x: Int?,
-        y: Int?,
-        toX: Int?,
-        toY: Int?,
-        steps: Int?,
-        key: String?,
-        text: String?,
-        modifiers: [String]?,
-        captureScreenshot: Bool,
-        settleMilliseconds: Int?,
-        keepSession: Bool,
-        transport: TransportSpec?,
-        credentials: CredentialRef?,
-        timeoutSeconds: Double
-    ) async throws -> (payload: Value, pngData: Data?) {
-        let lowerAction = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let mods = try ANAAdbKeyMapper.parseModifiers(modifiers ?? [])
-        let shouldPersist = keepSession || (anaSessionID != nil && !anaSessionID!.isEmpty)
-
-        let (managed, createdTemporary) = try await acquireANASession(
-            target: target,
-            anaSessionID: anaSessionID,
-            transport: transport,
-            credentials: credentials,
-            timeoutSeconds: timeoutSeconds,
-            keepSession: shouldPersist
-        )
-
-        do {
-            let machineKey = "ana:\(managed.target)"
-            let (summaryFields, pngData): ([String: Value], Data?) = try await coordinator.withExclusiveAccess(for: machineKey) {
-                // Ensure remote workstation has entered opcode `0x23` control mode before sending `0x20` input.
-                let isObs = await managed.session.isObserving
-                let curMode = await managed.session.screenControlMode
-                if !isObs || curMode == .observe {
-                    if isObs {
-                        try? await managed.session.stopObserving()
-                    }
-                    _ = try await managed.session.startObserving(controlMode: .controlShared, useTileProtocol: nil)
-                }
-
-                var details: [String: Value] = [
-                    "action": .string(lowerAction),
-                    "target": .string(managed.target),
-                    "ana_session_id": shouldPersist ? .string(managed.id) : .null,
-                    "input_encrypted": .bool(managed.session.isInputEncrypted),
-                ]
-
-                switch lowerAction {
-                case "move":
-                    let px = try self.requireCoord(x, name: "x")
-                    let py = try self.requireCoord(y, name: "y")
-                    try await managed.session.sendMove(x: px, y: py, modifiers: mods)
-                    details["x"] = .int(Int(px))
-                    details["y"] = .int(Int(py))
-
-                case "click":
-                    let px = try self.requireCoord(x, name: "x")
-                    let py = try self.requireCoord(y, name: "y")
-                    try await managed.session.sendClick(x: px, y: py, modifiers: mods)
-                    details["x"] = .int(Int(px))
-                    details["y"] = .int(Int(py))
-
-                case "double_click":
-                    let px = try self.requireCoord(x, name: "x")
-                    let py = try self.requireCoord(y, name: "y")
-                    try await managed.session.sendDoubleClick(x: px, y: py, modifiers: mods)
-                    details["x"] = .int(Int(px))
-                    details["y"] = .int(Int(py))
-
-                case "mouse_down":
-                    let px = try self.requireCoord(x, name: "x")
-                    let py = try self.requireCoord(y, name: "y")
-                    try await managed.session.sendMouseEvent(
-                        ANAMouseEvent(x: px, y: py, action: .buttonDown, buttonMask: 1, modifiers: mods)
-                    )
-                    details["x"] = .int(Int(px))
-                    details["y"] = .int(Int(py))
-
-                case "mouse_up":
-                    let px = try self.requireCoord(x, name: "x")
-                    let py = try self.requireCoord(y, name: "y")
-                    try await managed.session.sendMouseEvent(
-                        ANAMouseEvent(x: px, y: py, action: .buttonUp, buttonMask: 0, modifiers: mods)
-                    )
-                    details["x"] = .int(Int(px))
-                    details["y"] = .int(Int(py))
-
-                case "drag":
-                    let sx = try self.requireCoord(x, name: "x")
-                    let sy = try self.requireCoord(y, name: "y")
-                    let dx = try self.requireCoord(toX, name: "to_x")
-                    let dy = try self.requireCoord(toY, name: "to_y")
-                    try await managed.session.sendDrag(
-                        fromX: sx, fromY: sy, toX: dx, toY: dy,
-                        steps: steps ?? 8, modifiers: mods
-                    )
-                    details["x"] = .int(Int(sx))
-                    details["y"] = .int(Int(sy))
-                    details["to_x"] = .int(Int(dx))
-                    details["to_y"] = .int(Int(dy))
-
-                case "key":
-                    guard let key, !key.isEmpty else {
-                        throw AfterTalkMCPError.invalidArgument("Action 'key' requires 'key' (e.g. 'return', 'tab', 'escape', 'o').")
-                    }
-                    let loc = ANAQuickDrawPoint(
-                        x: Int16(clamping: x ?? 0),
-                        y: Int16(clamping: y ?? 0)
-                    )
-                    let resolved = try await managed.session.sendKeyCombo(key: key, modifiers: mods, location: loc)
-                    details["key"] = .string(key)
-                    details["adb_key_code"] = .int(Int(resolved.virtualKeyCode))
-                    details["mac_roman_char"] = .int(Int(resolved.macRomanChar))
-
-                case "type":
-                    guard let text, !text.isEmpty else {
-                        throw AfterTalkMCPError.invalidArgument("Action 'type' requires non-empty 'text'.")
-                    }
-                    let loc = ANAQuickDrawPoint(
-                        x: Int16(clamping: x ?? 0),
-                        y: Int16(clamping: y ?? 0)
-                    )
-                    let count = try await managed.session.typeText(text, location: loc)
-                    details["characters_typed"] = .int(count)
-
-                default:
-                    throw AfterTalkMCPError.invalidArgument(
-                        "Unknown ANA input action '\(action)'. Expected move, click, double_click, mouse_down, mouse_up, drag, key, or type."
-                    )
-                }
-
-                var capturedPNG: Data? = nil
-                if captureScreenshot {
-                    let settleMs = max(50, min(5000, settleMilliseconds ?? 250))
-                    try? await Task.sleep(for: .milliseconds(settleMs))
-                    let shot = try await managed.session.captureScreenshot(
-                        controlMode: .controlShared,
-                        timeout: Duration.milliseconds(max(500, Int((timeoutSeconds * 1000.0).rounded()))),
-                        keepObserving: shouldPersist,
-                        requestRefresh: true
-                    )
-                    capturedPNG = shot.pngData
-                    details["screenshot_width"] = .int(shot.width)
-                    details["screenshot_height"] = .int(shot.height)
-                    details["screenshot_png_bytes"] = .int(shot.pngData.count)
-                }
-
-                details["ok"] = .bool(true)
-                return (details, capturedPNG)
-            }
-
-            if createdTemporary {
-                await managed.session.disconnect()
-            }
-            return (.object(summaryFields), pngData)
-        } catch {
-            if createdTemporary {
-                await managed.session.disconnect()
-            }
-            throw error
-        }
-    }
-
-    // MARK: - ANA Session Lifecycle & Helpers
+    // MARK: - ANA Session Lifecycle & Shared Helpers
 
     func closeANASession(id: String) async -> Bool {
         guard let existing = anaSessions.removeValue(forKey: id) else {
@@ -584,7 +336,7 @@ extension StandaloneMCPBackend {
         }
     }
 
-    private func acquireANASession(
+    func acquireANASession(
         target: String?,
         anaSessionID: String?,
         transport: TransportSpec?,
@@ -727,7 +479,6 @@ extension StandaloneMCPBackend {
         }
         if let iface = transport?.interface, !iface.isEmpty { return false }
         if (try? AddressParser.parseAddress(target)) != nil { return false }
-        // Heuristic: IPv4 dotted quad or host:port -> UDP 3283
         let hostPart = target.split(separator: ":", maxSplits: 1).first.map(String.init) ?? target
         if hostPart == "localhost" || hostPart.contains(".") {
             return true
@@ -741,13 +492,6 @@ extension StandaloneMCPBackend {
             return (String(parts[0]), p)
         }
         return (raw, defaultPort)
-    }
-
-    private nonisolated func requireCoord(_ value: Int?, name: String) throws -> UInt16 {
-        guard let value, value >= 0, value <= Int(UInt16.max) else {
-            throw AfterTalkMCPError.invalidArgument("Coordinate '\(name)' must be an integer between 0 and 65535.")
-        }
-        return UInt16(value)
     }
 
     private nonisolated func encodeANAEndpoint(_ ep: ANAClientEndpoint, discovery: ANADiscoveryReply?) -> Value {

@@ -88,6 +88,19 @@ final class CLIState: @unchecked Sendable {
         try await session.login(username: username, password: password)
     }
 
+    func login(method: AFPLoginMethod, username: String, password: String) async throws {
+        let client = await session.afpClient
+        let useUTF8 = await client.afpVersion >= .afp30 && (method == .dhx2 || method == .dhcast128)
+        let userBytes: [UInt8] = useUTF8
+            ? Array(username.utf8)
+            : Array(MacRomanCodec.encode(username) ?? Data(username.utf8))
+        var passwordBytes: [UInt8] = useUTF8
+            ? Array(password.utf8)
+            : Array(MacRomanCodec.encode(password) ?? Data(password.utf8))
+        defer { passwordBytes.zeroFill() }
+        try await session.login(method: method, user: userBytes, password: passwordBytes)
+    }
+
     var loggedInUsername: String? {
         get async { await session.loggedInUsername }
     }

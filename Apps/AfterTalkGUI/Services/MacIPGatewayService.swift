@@ -24,11 +24,22 @@ private struct PersistedMacIPConfig: Codable {
 final class MacIPGatewayService {
     private static let defaultsKey = "AfterTalkGUI.MacIPGatewayConfig.v1"
 
-    @State var gatewayName: String = "AfterTalk MacIP"
+    @State var gatewayName: String = MacIPGatewayConfiguration.Defaults.gatewayName
     @State var selectedInterface: String = ""
-    @State var subnetCIDR: String = "192.168.199.0/24"
+    @State var subnetCIDR: String = MacIPGatewayConfiguration.Defaults.subnetCIDR
     @State var dnsServer: String = ""
     @State var autoStart: Bool = false
+
+    /// Non-UI advanced options wired to `MacIPGatewayConfiguration.build` for MCP parity.
+    var zone: String = MacIPGatewayConfiguration.Defaults.zone
+    var socket: UInt8 = MacIPGatewayConfiguration.Defaults.socket
+    var gatewayIPOverride: String = ""
+    var poolStart: String = ""
+    var poolEnd: String = ""
+    var secondaryDNSServer: String = ""
+    var mtu: Int = MacIPGatewayConfiguration.Defaults.mtu
+    var leaseDuration: TimeInterval = MacIPGatewayConfiguration.Defaults.leaseDuration
+    var enableICMPProxy: Bool = MacIPGatewayConfiguration.Defaults.enableICMPProxy
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
@@ -130,15 +141,6 @@ final class MacIPGatewayService {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
 
-        guard let subnet = parsedSubnet else {
-            errorMessage = "Enter a valid CIDR subnet such as 192.168.199.0/24."
-            return
-        }
-        guard let dns = parsedDNS else {
-            errorMessage = "Enter a valid IPv4 DNS server address."
-            return
-        }
-
         let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
         let interfaceName: String
         if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
@@ -151,20 +153,34 @@ final class MacIPGatewayService {
             return
         }
 
-        let cleanName = gatewayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveName = cleanName.isEmpty ? "AfterTalk MacIP" : cleanName
+        let config: MacIPGatewayConfiguration
+        do {
+            config = try MacIPGatewayConfiguration.build(
+                gatewayName: gatewayName,
+                zone: zone,
+                subnetCIDR: subnetCIDR,
+                gatewayIP: gatewayIPOverride.isEmpty ? nil : gatewayIPOverride,
+                poolStart: poolStart.isEmpty ? nil : poolStart,
+                poolEnd: poolEnd.isEmpty ? nil : poolEnd,
+                dnsServer: dnsServer,
+                secondaryDNSServer: secondaryDNSServer.isEmpty ? nil : secondaryDNSServer,
+                socket: socket,
+                mtu: mtu,
+                leaseDuration: leaseDuration,
+                enableICMPProxy: enableICMPProxy
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
         autoStart = true
         persistConfig()
 
-        let config = MacIPGatewayConfiguration(
-            gatewayName: effectiveName,
-            subnet: subnet,
-            dnsServer: dns
-        )
         let ifaceLabel = NetworkInterfaceDisplay.shortLabel(for: interfaceName)
         isStarting = true
         gatewayIPDisplay = config.gatewayIP.description
-        statusMessage = "Starting \"\(effectiveName)\" on \(ifaceLabel)..."
+        statusMessage = "Starting \"\(config.gatewayName)\" on \(ifaceLabel)..."
 
         let io: AppleTalkDatagramIO
         do {

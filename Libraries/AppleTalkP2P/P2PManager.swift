@@ -360,9 +360,14 @@ public actor P2PManager {
     /// Create a single-use auto-approve invite URI (`aftertalk://peer/aft1...?invite=<token>`).
     public func createInviteURI(
         permissions: PeerPermissions = .defaultTrusted,
-        shareOverrides: [String: AFPShareAccessLevel] = [:]
+        shareOverrides: [String: AFPShareAccessLevel] = [:],
+        expiresIn: TimeInterval = 7 * 24 * 3600
     ) -> (uri: String, token: OneTimeInviteToken) {
-        let token = trustStore.createOneTimeInvite(permissions: permissions, shareOverrides: shareOverrides)
+        let token = trustStore.createOneTimeInvite(
+            permissions: permissions,
+            shareOverrides: shareOverrides,
+            expiresIn: expiresIn
+        )
         let uri = identity.inviteURI(token: token.token, displayName: config.displayName)
         return (uri, token)
     }

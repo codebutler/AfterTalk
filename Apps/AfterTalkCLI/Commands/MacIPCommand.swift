@@ -38,44 +38,63 @@ struct MacIPCommand: AsyncParsableCommand {
         var interface: String?
 
         @Option(name: .long, help: "IPv4 subnet in CIDR notation (default: 192.168.199.0/24)")
-        var subnet: String = "192.168.199.0/24"
+        var subnet: String = MacIPGatewayConfiguration.Defaults.subnetCIDR
 
-        @Option(name: .long, help: "DNS server IPv4 address (default: system DNS or 1.1.1.1)")
+        @Option(name: .long, help: "Gateway IPv4 address within the subnet (default: first usable host address)")
+        var gatewayIp: String?
+
+        @Option(name: .long, help: "Dynamic IPv4 lease pool start address (must be paired with --pool-end)")
+        var poolStart: String?
+
+        @Option(name: .long, help: "Dynamic IPv4 lease pool end address (must be paired with --pool-start)")
+        var poolEnd: String?
+
+        @Option(name: .long, help: "Primary DNS server IPv4 address (default: system DNS or 1.1.1.1)")
         var dns: String?
 
+        @Option(name: .long, help: "Optional secondary DNS server IPv4 address")
+        var secondaryDns: String?
+
         @Option(name: .long, help: "Gateway NBP name (default: 'AfterTalk MacIP')")
-        var name: String = "AfterTalk MacIP"
+        var name: String = MacIPGatewayConfiguration.Defaults.gatewayName
 
         @Option(name: .long, help: "AppleTalk zone for NBP registration (default: '*')")
-        var zone: String = "*"
+        var zone: String = MacIPGatewayConfiguration.Defaults.zone
 
         @Option(name: .long, help: "DDP socket number for MacIP gateway (default: 72)")
-        var socket: UInt8 = MacIPConstants.defaultSocket
+        var socket: UInt8 = MacIPGatewayConfiguration.Defaults.socket
+
+        @Option(name: .long, help: "IPv4 MTU over DDP in bytes (default: 576)")
+        var mtu: Int = MacIPGatewayConfiguration.Defaults.mtu
+
+        @Option(name: .long, help: "Dynamic IPv4 lease duration in seconds (default: 3600)")
+        var leaseDuration: Double = MacIPGatewayConfiguration.Defaults.leaseDuration
+
+        @Flag(name: .long, help: "Disable ICMP echo proxy forwarding")
+        var noIcmpProxy: Bool = false
 
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            guard let parsedSubnet = IPv4Subnet(cidr: subnet) else {
-                throw ValidationError("Invalid CIDR subnet '\(subnet)'. Expected format like 192.168.199.0/24.")
+            let config: MacIPGatewayConfiguration
+            do {
+                config = try MacIPGatewayConfiguration.build(
+                    gatewayName: name,
+                    zone: zone,
+                    subnetCIDR: subnet,
+                    gatewayIP: gatewayIp,
+                    poolStart: poolStart,
+                    poolEnd: poolEnd,
+                    dnsServer: dns,
+                    secondaryDNSServer: secondaryDns,
+                    socket: socket,
+                    mtu: mtu,
+                    leaseDuration: leaseDuration,
+                    enableICMPProxy: !noIcmpProxy
+                )
+            } catch {
+                throw ValidationError(error.localizedDescription)
             }
-
-            let dnsIP: IPv4Address
-            if let dnsArg = dns, !dnsArg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                guard let parsed = IPv4Address(dnsArg) else {
-                    throw ValidationError("Invalid DNS server IPv4 address '\(dnsArg)'.")
-                }
-                dnsIP = parsed
-            } else {
-                dnsIP = SystemDNSResolver.defaultDNSServer()
-            }
-
-            let config = MacIPGatewayConfiguration(
-                gatewayName: name,
-                zone: zone,
-                subnet: parsedSubnet,
-                dnsServer: dnsIP,
-                socket: socket
-            )
 
             let resolved = try AppleTalkDatagramOpener.resolveTransport(
                 interface: interface?.trimmingCharacters(in: .whitespacesAndNewlines)

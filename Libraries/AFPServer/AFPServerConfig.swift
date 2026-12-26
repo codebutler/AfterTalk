@@ -169,6 +169,127 @@ public struct AFPServerConfig: Sendable {
         userStore != nil || (passwordChangeHandler != nil && !users.isEmpty)
     }
 
+    /// Canonical single-source-of-truth default values shared by `AfterTalkCLI`,
+    /// `AfterTalkGUI`, and `AfterTalkMCP` (`StandaloneMCPBackend` and `GUIMCPBackend`).
+    public enum Defaults {
+        public static let serverName = "AfterTalk"
+        public static let localNode: UInt8 = 0
+        public static let network: UInt16 = 0xFF00
+        public static let enableAppleTalk = true
+        public static let enableTCP = false
+        public static let tcpHost = "0.0.0.0"
+        public static let tcpPort: UInt16 = 548
+        public static let enableBonjour = true
+        public static let enableSLP = true
+        public static let slpPort: UInt16 = SLPConstants.port
+        public static let machineType = "AfterTalk"
+        public static let supportedVersions = ["AFPVersion 2.1", "AFPVersion 2.0"]
+        public static let allowGuest = true
+        public static let allowChangePassword = true
+        public static let minimumPasswordLength = 0
+        public static let disallowSamePassword = false
+        public static let loginMessage = ""
+    }
+
+    /// Build an ``AFPServerConfig`` from normalized frontend options so `AfterTalkCLI`,
+    /// `AfterTalkGUI`, and `AfterTalkMCP` share identical defaults, UAM derivation,
+    /// `FPChangePassword` wiring (`SupportsChgPwd` `0x0002`, AFP 2.1 p. 9), and
+    /// Phase 1 LocalTalk (`LToUDP`/`TashTalk`) network normalization.
+    ///
+    /// - Parameters:
+    ///   - serverName: Chooser / Bonjour / SLP server display name (defaults to ``Defaults/serverName`` when empty).
+    ///   - interface: AppleTalk interface or transport spec (`"en0"`, `"ltoudp:..."`, `"tashtalk:..."`).
+    ///   - localNode: Preferred AppleTalk node (`0` = dynamic AARP acquisition per *Inside AppleTalk* Ch. 2).
+    ///   - network: Startup AppleTalk network number (automatically normalized to `0` for Phase 1 LToUDP/TashTalk).
+    ///   - enableAppleTalk: Enable AppleTalk ASP/DDP serving.
+    ///   - enableTCP: Enable AFP-over-TCP/DSI serving.
+    ///   - tcpHost: Local TCP bind host (defaults to `"0.0.0.0"` when empty).
+    ///   - tcpPort: Local TCP/DSI port (default `548`; `0` for OS-assigned ephemeral port).
+    ///   - advertisedTCPAddresses: Explicit IPv4 addresses advertised in `FPGetSrvrInfo`.
+    ///   - enableBonjour: Advertise `_afpovertcp._tcp` via Bonjour when `enableTCP` is `true`.
+    ///   - enableSLP: Advertise `service:afpovertcp://` via SLP UDP 427 when `enableTCP` is `true`.
+    ///   - slpPort: UDP port for SLP Service Agent (default `427`).
+    ///   - machineType: Machine type string returned in `FPGetSrvrInfo`.
+    ///   - supportedVersions: AFP version strings advertised in `FPGetSrvrInfo`.
+    ///   - allowGuest: Allow `"No User Authent"` logins.
+    ///   - users: Registered user accounts.
+    ///   - allowChangePassword: When `true` and `users` is non-empty, backs `userStore` with
+    ///     ``InMemoryAFPUserStore`` so `FPChangePassword` (`0x24`) and `SupportsChgPwd` (`0x0002`)
+    ///     are active for the server lifetime.
+    ///   - minimumPasswordLength: Minimum password byte length for `FPChangePassword` (`0` = unlimited).
+    ///   - disallowSamePassword: Reject changing to the identical password with `-5040`.
+    ///   - loginMessage: Optional `FPGetSrvrMsg(type: .login)` greeting string.
+    ///   - volumeAccess: Per-volume access overrides keyed by volume ID.
+    public static func build(
+        serverName: String = Defaults.serverName,
+        interface: String = "",
+        localNode: UInt8 = Defaults.localNode,
+        network: UInt16 = Defaults.network,
+        enableAppleTalk: Bool = Defaults.enableAppleTalk,
+        enableTCP: Bool = Defaults.enableTCP,
+        tcpHost: String = Defaults.tcpHost,
+        tcpPort: UInt16 = Defaults.tcpPort,
+        advertisedTCPAddresses: [String] = [],
+        enableBonjour: Bool = Defaults.enableBonjour,
+        enableSLP: Bool = Defaults.enableSLP,
+        slpPort: UInt16 = Defaults.slpPort,
+        machineType: String = Defaults.machineType,
+        supportedVersions: [String] = Defaults.supportedVersions,
+        supportedUAMs: [String]? = nil,
+        allowGuest: Bool = Defaults.allowGuest,
+        users: [AFPServerUser] = [],
+        allowChangePassword: Bool = Defaults.allowChangePassword,
+        minimumPasswordLength: Int = Defaults.minimumPasswordLength,
+        disallowSamePassword: Bool = Defaults.disallowSamePassword,
+        sessionTiming: ASPServerTiming = .standard,
+        loginMessage: String = Defaults.loginMessage,
+        volumeAccess: [UInt16: AFPVolumeAccess] = [:]
+    ) -> AFPServerConfig {
+        let trimmedName = trimWhitespace(serverName)
+        let effectiveName = trimmedName.isEmpty ? Defaults.serverName : trimmedName
+        let trimmedHost = trimWhitespace(tcpHost)
+        let effectiveHost = trimmedHost.isEmpty ? Defaults.tcpHost : trimmedHost
+        let trimmedInterface = trimWhitespace(interface)
+        let effectiveInterface = enableAppleTalk ? trimmedInterface : ""
+
+        // Phase 1 LocalTalk transports (LToUDP, TashTalk) use network 0 unless a router seeds them.
+        let isLocalTalkTransport = LToUDPConstants.parseSpec(effectiveInterface) != nil
+            || TashTalkConstants.parseSpec(effectiveInterface) != nil
+        let effectiveNetwork: UInt16 = isLocalTalkTransport ? 0 : network
+
+        let userStore: (any AFPServerUserStore)? = (allowChangePassword && !users.isEmpty)
+            ? InMemoryAFPUserStore(users: users)
+            : nil
+        let effectiveUAMs = supportedUAMs ?? (users.isEmpty ? [AFPServerUAM.guest.rawValue] : AFPServerUAM.allNames)
+
+        var config = AFPServerConfig(
+            serverName: effectiveName,
+            interface: effectiveInterface,
+            localNode: localNode,
+            network: effectiveNetwork,
+            enableAppleTalk: enableAppleTalk,
+            enableTCP: enableTCP,
+            tcpHost: effectiveHost,
+            tcpPort: tcpPort,
+            advertisedTCPAddresses: advertisedTCPAddresses,
+            enableBonjour: enableBonjour,
+            enableSLP: enableSLP,
+            slpPort: slpPort,
+            machineType: trimWhitespace(machineType).isEmpty ? Defaults.machineType : machineType,
+            supportedVersions: supportedVersions.isEmpty ? Defaults.supportedVersions : supportedVersions,
+            supportedUAMs: effectiveUAMs,
+            allowGuest: allowGuest,
+            users: users,
+            userStore: userStore,
+            minimumPasswordLength: max(0, minimumPasswordLength),
+            disallowSamePassword: disallowSamePassword,
+            sessionTiming: sessionTiming,
+            loginMessage: loginMessage
+        )
+        config.volumeAccess = volumeAccess
+        return config
+    }
+
     /// Build a mutable credential pair (`users` + `InMemoryAFPUserStore`) for frontends
     /// such as `aft afp serve --auth-user` and MCP `service_start(kind: "afp_server")`.
     ///
@@ -186,17 +307,45 @@ public struct AFPServerConfig: Sendable {
         guard let rawUsername = username else {
             return ([], nil)
         }
-        let trimmedScalars = rawUsername.unicodeScalars
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-        let trimmed = String(String.UnicodeScalarView(trimmedScalars))
+        let trimmed = trimWhitespace(rawUsername)
         guard !trimmed.isEmpty else {
             return ([], nil)
         }
         let user = AFPServerUser(username: trimmed, password: password)
         return ([user], InMemoryAFPUserStore(users: [user]))
+    }
+
+    /// Build a normalized list of ``AFPServerUser`` entries from an optional single
+    /// username/password pair plus an optional array of additional `(username, password)` tuples.
+    public static func makeUsers(
+        username: String? = nil,
+        password: String = "",
+        additional: [(username: String, password: String)] = [],
+        canChangePassword: Bool = Defaults.allowChangePassword
+    ) -> [AFPServerUser] {
+        var result: [AFPServerUser] = []
+        if let raw = username {
+            let trimmed = trimWhitespace(raw)
+            if !trimmed.isEmpty {
+                result.append(AFPServerUser(username: trimmed, password: password, canChangePassword: canChangePassword))
+            }
+        }
+        for pair in additional {
+            let trimmed = trimWhitespace(pair.username)
+            if !trimmed.isEmpty && !result.contains(where: { MacRomanFastRelString.equal($0.username, trimmed) }) {
+                result.append(AFPServerUser(username: trimmed, password: pair.password, canChangePassword: canChangePassword))
+            }
+        }
+        return result
+    }
+
+    private static func trimWhitespace(_ value: String) -> String {
+        let trimmedScalars = value.unicodeScalars
+            .drop(while: { $0.properties.isWhitespace })
+            .reversed()
+            .drop(while: { $0.properties.isWhitespace })
+            .reversed()
+        return String(String.UnicodeScalarView(trimmedScalars))
     }
 
     /// The UAMs the server answers to and advertises: of `supportedUAMs`,

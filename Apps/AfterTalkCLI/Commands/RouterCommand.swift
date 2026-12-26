@@ -49,7 +49,13 @@ struct RouterCommand: AsyncParsableCommand {
             name: .long,
             help: "Local UDP port for AURP peering (default: 387)"
         )
-        var aurpLocalPort: UInt16 = AURPConstants.defaultPort
+        var aurpLocalPort: UInt16 = AppleTalkRouterConfig.Defaults.aurpLocalPort
+
+        @Flag(
+            name: .long,
+            help: "Run AURP peers in passive-only listener mode (DHCP-friendly LAN AURP)"
+        )
+        var aurpPassive: Bool = false
 
         @Option(
             name: .long,
@@ -60,31 +66,20 @@ struct RouterCommand: AsyncParsableCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            var portConfigs: [RouterPortConfig] = []
-            for spec in port {
-                do {
-                    portConfigs.append(try RouterPortConfig.parseCLISpec(spec))
-                } catch {
-                    throw ValidationError(error.localizedDescription)
-                }
-            }
-            for peer in aurpPeer {
-                do {
-                    portConfigs.append(try RouterPortConfig.parseAURPPeerSpec(peer, localPort: aurpLocalPort))
-                } catch {
-                    throw ValidationError(error.localizedDescription)
-                }
-            }
-
-            guard !portConfigs.isEmpty else {
-                throw ValidationError("Specify at least one --port or --aurp-peer (e.g. --port vmenet0:100-105:AfterTalk --port ltoudp:200:AfterTalk).")
-            }
-
-            let routerConfig = AppleTalkRouterConfig(ports: portConfigs)
+            let routerConfig: AppleTalkRouterConfig
             do {
-                try routerConfig.validate()
+                routerConfig = try AppleTalkRouterConfig.build(
+                    portSpecs: port,
+                    aurpPeers: aurpPeer,
+                    aurpLocalPort: aurpLocalPort,
+                    aurpPassiveOnly: aurpPassive
+                )
             } catch {
                 throw ValidationError(error.localizedDescription)
+            }
+
+            guard !routerConfig.ports.isEmpty else {
+                throw ValidationError("Specify at least one --port or --aurp-peer (e.g. --port vmenet0:100-105:AfterTalk --port ltoudp:200:AfterTalk).")
             }
 
             let router = AppleTalkRouter(config: routerConfig)
@@ -105,7 +100,8 @@ struct RouterCommand: AsyncParsableCommand {
                 stopContinuation.finish()
             }
 
-            print("Starting AfterTalk AppleTalk Router (\(portConfigs.count) port\(portConfigs.count == 1 ? "" : "s"))...")
+            let portCount = routerConfig.ports.count
+            print("Starting AfterTalk AppleTalk Router (\(portCount) port\(portCount == 1 ? "" : "s"))...")
             try await router.start()
 
             let initial = await router.snapshot()

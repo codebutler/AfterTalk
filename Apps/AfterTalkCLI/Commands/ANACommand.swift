@@ -37,11 +37,13 @@ struct ANACommand: AsyncParsableCommand {
         subcommands: [
             List.self,
             Status.self,
+            Privileges.self,
             Info.self,
             Message.self,
             Lock.self,
             Unlock.self,
             Launch.self,
+            Rename.self,
             EmptyTrash.self,
             Logout.self,
             Restart.self,
@@ -473,6 +475,65 @@ struct ANACommand: AsyncParsableCommand {
             if !status.currentUser.isEmpty { print("Current User:   \(status.currentUser)") }
             if !status.formattedMACAddress.isEmpty { print("Ethernet MAC:   \(status.formattedMACAddress)") }
             print("Idle Time:      \(status.idleTicks / 60)s")
+        }
+    }
+
+    // MARK: - aft ana privileges <host> / rename <host> <newName>
+
+    struct Privileges: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "privileges",
+            abstract: "Inspect administrator access privileges on an ANA/ARD workstation"
+        )
+
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+
+        @Argument(help: "Workstation NBP name, AppleTalk address (net.node[.39]), or IPv4 host")
+        var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let privs = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.getPrivileges() }
+
+            print("Privileges raw:          0x\(String(format: "%04x", privs.rawValue))")
+            print("Enabled:                 \(privs.contains(.enabled))")
+            print("Observe/Control/Lock:    \(privs.contains(.observeControlLock))")
+            print("Send Messages:           \(privs.contains(.sendMessages))")
+            print("Power Control:           \(privs.contains(.powerControl))")
+            print("Open/Quit/Logout:        \(privs.contains(.openQuitLogout))")
+            print("Copy/Install:            \(privs.contains(.copyInstall))")
+            print("Delete Items:            \(privs.contains(.deleteItems))")
+            print("Generate Reports:        \(privs.contains(.generateReports))")
+            print("Change Settings:         \(privs.contains(.changeSettings))")
+        }
+    }
+
+    struct Rename: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "rename",
+            abstract: "Rename a remote ANA/ARD workstation"
+        )
+
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+
+        @Argument(help: "Workstation NBP name, AppleTalk address (net.node[.39]), or IPv4 host")
+        var host: String
+
+        @Argument(help: "New computer name")
+        var newName: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let status = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.renameComputer(newName) }
+            print("Renamed \(host) to '\(newName)': \(status)")
         }
     }
 
