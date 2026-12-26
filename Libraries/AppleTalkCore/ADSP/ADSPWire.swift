@@ -597,6 +597,10 @@ public enum ADSPWireError: Error, Sendable, Equatable, CustomStringConvertible {
     case payloadTooLarge(Int)
     /// Outbound Attention code falls in Apple's reserved range `0xF000...0xFFFF` (p. 12-19).
     case reservedAttentionCode(UInt16)
+    /// Inbound Attention (`0x50`) or Attention Ack (`0x90`) packet had non-zero `PktAttnRecvWdw`
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 12 Fig. 12-7 p. 12-20, p. 12-21; System 7.6.1 `.DSP`
+    /// `DRVR:126` `FUN_0000185a`; Open Transport 1.1.2 `OTLib$adsp` `CD30:30` `FUN_10002c4c`).
+    case nonZeroAttentionRecvWindow(UInt16)
 
     public var description: String {
         switch self {
@@ -612,6 +616,8 @@ public enum ADSPWireError: Error, Sendable, Equatable, CustomStringConvertible {
             "ADSP payload too large: \(count) bytes"
         case .reservedAttentionCode(let code):
             "Reserved ADSP attention code: 0x\(code.hex(4)) (valid range 0x0000...0xEFFF)"
+        case .nonZeroAttentionRecvWindow(let wdw):
+            "Invalid ADSP Attention PktAttnRecvWdw: 0x\(wdw.hex(4)) (must be 0)"
         }
     }
 }
@@ -754,6 +760,12 @@ public enum ADSPWire {
         let bodyCount = data.count - ADSPConstants.headerSize
 
         if descriptor.isAttention {
+            // Classic .DSP (DRVR:126, FUN_0000185a) & Open Transport 1.1.2 OTLib$adsp
+            // (CD30:30, FUN_10002c4c) both reject inbound Attention (0x50) and AttentionAck (0x90)
+            // packets if PktAttnRecvWdw != 0 (Inside AppleTalk Ch. 12 Fig. 12-7 p. 12-20, p. 12-21).
+            guard recvWindow == 0 else {
+                throw ADSPWireError.nonZeroAttentionRecvWindow(recvWindow)
+            }
             if descriptor.isControl {
                 // Attention Ack (0x90) is header-only (13 bytes; p. 12-12, p. 12-22).
                 guard bodyCount == 0 else {

@@ -248,9 +248,21 @@ public struct RTMPDataHeader: Equatable, Sendable {
 }
 
 public enum RTMPBuilder {
-    /// 1-byte RTMP Request (`0x01`), sent via DDP type 5 to `(0, 0xFF, socket 1)`.
+    /// 1-byte RTMP Request (`0x01`), sent via DDP type 5 to `(0, 0xFF, socket 1)`
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 5 p. 5-16).
     public static func requestPacket() -> Data {
         Data([RTMPConstants.requestFunction])
+    }
+
+    /// 1-byte RTMP Route Data Request (`0x02` with split horizon or `0x03` without split
+    /// horizon), sent via DDP type 5 to `(0, 0xFF, socket 1)`.
+    ///
+    /// Verified in `Apple Internet Router 3.0.1` (`CODE 2` `actChkNet` `0x1086..0x1112` &
+    /// `SENDRDR` `0x3a46`), which broadcasts `[0x02]` during non-seed/soft-seed port startup
+    /// so the router populates full remote routes immediately instead of waiting up to 10 s
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 5 pp. 5-16–5-17).
+    public static func routeDataRequestPacket(splitHorizon: Bool = true) -> Data {
+        Data([splitHorizon ? RTMPConstants.routeDataRequestSplitHorizon : RTMPConstants.routeDataRequestNoSplitHorizon])
     }
 
     /// Build an extended RTMP Response / Data header (10 bytes, `DDP type = 1`) — primarily for testing.

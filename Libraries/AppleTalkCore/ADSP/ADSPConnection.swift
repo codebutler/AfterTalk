@@ -199,6 +199,10 @@ public actor ADSPConnection {
     private var forwardResetDeadline: ContinuousClock.Instant?
     private var closeDrainDeadline: ContinuousClock.Instant?
     private var scheduledWakeup: ContinuousClock.Instant?
+    /// Active unambiguous RTT timing sample (Karn's algorithm: cleared on retransmit so only
+    /// first-transmission ACKs feed ``ADSPStateMachine/recordRTTSample(_:)``; `.DSP` `FUN_000019a4`,
+    /// `OTLib$adsp` `CD30:30` `FUN_10002b8c`).
+    private var rttMeasurement: (targetSeq: UInt32, sentAt: ContinuousClock.Instant)?
 
     private var openWaiters: [CheckedContinuation<Void, Error>] = []
     private var receiveWaiters: [ADSPReceiveWaiter] = []
@@ -398,6 +402,21 @@ public actor ADSPConnection {
 
         let actions = stateMachine.receive(packet: packet, from: source)
 
+        // Feed unambiguous RTT sample to Jacobson SRTT/RTTVAR estimator when our timed
+        // segment is acknowledged (Karn's algorithm; .DSP FUN_000019a4, OTLib$adsp FUN_10002b8c).
+        if stateMachine.firstRtmtSeq != prevFirstRtmt,
+           let sample = rttMeasurement,
+           ADSPSequence.greaterThanOrEqual(stateMachine.firstRtmtSeq, sample.targetSeq) {
+            stateMachine.recordRTTSample(now - sample.sentAt)
+            rttMeasurement = nil
+        }
+
+        // Start a fresh RTT measurement if this ACK flushed new data packets.
+        if rttMeasurement == nil, stateMachine.hasUnackedSendData,
+           actions.contains(where: { if case .send(let p, _) = $0, case .data = p.body { return true }; return false }) {
+            rttMeasurement = (targetSeq: stateMachine.sendSeq, sentAt: now)
+        }
+
         // Any valid packet received from the remote end resets the connection probe timer
         // ("Half-open connections and the connection timer", p. 12-5).
         if (stateMachine.state == .open || stateMachine.state == .closing),
@@ -406,13 +425,14 @@ public actor ADSPConnection {
             probeDeadline = now.advanced(by: configuration.probeInterval)
         }
 
-        // Restart the retransmit timer whenever unacked/unsent data begins or ACK progresses.
+        // Restart the adaptive retransmit timer whenever unacked/unsent data begins or ACK progresses.
         if stateMachine.needsRetransmitTimer {
             if !hadUnacked || stateMachine.firstRtmtSeq != prevFirstRtmt || retransmitDeadline == nil {
-                retransmitDeadline = now.advanced(by: configuration.retransmitInterval)
+                retransmitDeadline = now.advanced(by: stateMachine.currentRetransmitInterval)
             }
         } else {
             retransmitDeadline = nil
+            rttMeasurement = nil
         }
 
         if !stateMachine.needsOpenTimer {
@@ -483,8 +503,11 @@ public actor ADSPConnection {
 
         let now = ContinuousClock.now
         let actions = stateMachine.enqueueSend(data, eom: eom)
+        if rttMeasurement == nil && stateMachine.hasUnackedSendData {
+            rttMeasurement = (targetSeq: stateMachine.sendSeq, sentAt: now)
+        }
         if stateMachine.needsRetransmitTimer && retransmitDeadline == nil {
-            retransmitDeadline = now.advanced(by: configuration.retransmitInterval)
+            retransmitDeadline = now.advanced(by: stateMachine.currentRetransmitInterval)
         }
         await executeActions(actions, now: now)
         rescheduleTimer(now: now)
@@ -687,6 +710,7 @@ public actor ADSPConnection {
         let actions = stateMachine.initiateForwardReset()
         forwardResetDeadline = now.advanced(by: configuration.forwardResetRetransmitInterval)
         retransmitDeadline = nil
+        rttMeasurement = nil
         await executeActions(actions, now: now)
         rescheduleTimer(now: now)
 
@@ -716,7 +740,7 @@ public actor ADSPConnection {
         if stateMachine.state == .closing {
             closeDrainDeadline = now.advanced(by: configuration.closeDrainTimeout)
             if stateMachine.needsRetransmitTimer && retransmitDeadline == nil {
-                retransmitDeadline = now.advanced(by: configuration.retransmitInterval)
+                retransmitDeadline = now.advanced(by: stateMachine.currentRetransmitInterval)
             }
         }
         await executeActions(actions, now: now)
@@ -838,8 +862,11 @@ public actor ADSPConnection {
         }
 
         if let deadline = retransmitDeadline, now >= deadline {
+            // Karn's algorithm: discard in-flight RTT measurement upon retransmission so
+            // ambiguous ACKs never corrupt SRTT/RTTVAR (.DSP FUN_000019a4, OTLib$adsp FUN_10002b8c).
+            rttMeasurement = nil
             let actions = stateMachine.onRetransmitTimerExpired()
-            retransmitDeadline = stateMachine.needsRetransmitTimer ? now.advanced(by: configuration.retransmitInterval) : nil
+            retransmitDeadline = stateMachine.needsRetransmitTimer ? now.advanced(by: stateMachine.currentRetransmitInterval) : nil
             await executeActions(actions, now: now)
         }
 
@@ -1025,6 +1052,7 @@ public actor ADSPConnection {
         attentionDeadline = nil
         forwardResetDeadline = nil
         closeDrainDeadline = nil
+        rttMeasurement = nil
         timerTask?.cancel()
         timerTask = nil
         scheduledWakeup = nil

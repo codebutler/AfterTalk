@@ -4,17 +4,46 @@ import FoundationEssentials
 import Foundation
 #endif
 
+/// Acquires a unique provisional AppleTalk Phase 2 node address via AARP probing per
+/// *Inside AppleTalk, Second Edition*, Chapter 2 ("Address Acquisition", pp. 2-12–2-16),
+/// verified against Apple's `EtherTalk Phase 2` (`atlk:10`, `0x134`, `0x7d8..0x816`, `0x43a`,
+/// `0x4b8`) and Open Transport 1.1.2 `OTLib$ddp` (`CD20:20`, `FUN_10007ce4`, `FUN_10007d44`).
 public enum AppleTalkAddressAcquirer {
-    /// Inside AppleTalk Ch. 2: startup network range is 0xFF00...0xFFFE
+    /// Provisional startup network range when no router is present: `0xFF00...0xFFFE`
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 2 p. 2-12; `OTLib$ddp` `CD20:20` `FUN_10007d44`).
     public static let startupNetworkRange: ClosedRange<UInt16> = 0xFF00...0xFFFE
 
+    /// Default AARP Probe count per tentative address: `10` probes
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 2 p. 2-15; `EtherTalk Phase 2` `atlk:10` `0x134`, `0x7d8..0x816`).
+    public static let defaultProbeCount: Int = 10
+
+    /// Default interval between AARP Probes: `200 ms` (`12` Mac OS ticks = `2.0 s` total for 10 probes)
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 2 p. 2-15; `EtherTalk Phase 2` `atlk:10` `0x7d8..0x816`).
+    public static let defaultProbeIntervalSeconds: Double = 0.2
+
+    /// Acquire a conflict-free AppleTalk address by broadcasting `probeCount` AARP Probes
+    /// spaced by `probeIntervalSeconds` across tentative addresses drawn from `networkRange`
+    /// and extended node IDs `1...253` (`0x01...0xFD`).
+    ///
+    /// - Parameters:
+    ///   - interface: Interface specification (used only if `io` does not supply its own MAC).
+    ///   - io: Underlying AppleTalk I/O transport; non-frame I/O returns `(0, 1, 0)`.
+    ///   - probeCount: Probes transmitted per tentative address (default: ``defaultProbeCount`` = `10`).
+    ///   - probeIntervalSeconds: Wait interval after each probe in seconds (default:
+    ///     ``defaultProbeIntervalSeconds`` = `0.2`, matching `EtherTalk2` `atlk:10` `12` ticks;
+    ///     unit tests may pass a smaller value to stay fast).
+    ///   - maxCandidateAttempts: Maximum distinct `(network, node)` candidates attempted on conflict.
+    ///   - networkRange: Candidate network range (default: ``startupNetworkRange`` = `0xFF00...0xFFFE`,
+    ///     matching `OTLib$ddp` `FUN_10007d44`).
+    /// - Returns: Acquired ``AppleTalkAddress`` with `socket == 0`.
+    /// - Throws: ``AppleTalkIOError/addressAcquisitionFailed`` if every candidate collides.
     public static func acquire(
         interface: String,
         io: AppleTalkDatagramIO,
-        probeCount: Int = 10,
-        probeIntervalSeconds: Double = 0.01,
+        probeCount: Int = defaultProbeCount,
+        probeIntervalSeconds: Double = defaultProbeIntervalSeconds,
         maxCandidateAttempts: Int = 10,
-        networkRange: ClosedRange<UInt16> = 0xFF00...0xFF00
+        networkRange: ClosedRange<UInt16> = startupNetworkRange
     ) async throws -> AppleTalkAddress {
         guard let frameIO = io as? AppleTalkFrameIO else {
             return AppleTalkAddress(network: 0, node: 1, socket: 0)

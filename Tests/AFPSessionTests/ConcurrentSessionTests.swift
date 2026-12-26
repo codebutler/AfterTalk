@@ -45,7 +45,9 @@ final class ClosureSwitch: @unchecked Sendable {
         let mac: [UInt8] = [0x02, 0, 0, 0, 1, last]
         let device = QueuedFrameDevice { [weak self] frame in self?.forward(frame, from: mac) }
         add(mac: mac) { device.deliver($0) }
-        return AppleTalkNode(device: device, mac: mac)
+        var limits = AppleTalkNode.Limits()
+        limits.aarpProbeIntervalSeconds = 0.005
+        return AppleTalkNode(device: device, mac: mac, limits: limits)
     }
 }
 

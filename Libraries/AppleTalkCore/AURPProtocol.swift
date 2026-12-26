@@ -29,6 +29,20 @@ public enum AURPConstants {
     public static let packetTypeAURP: UInt16 = 0x0003
     /// AURP protocol version carried in Open-Req (RFC 1504, p. 48).
     public static let aurpVersion: UInt16 = 0x0001
+    /// Default max AURP packet / buffer size (`AIR 3.0.1` `Router` `'UCns':0` `+0x12 = 1024`).
+    public static let maxPacketSize: Int = 1024
+    /// Default `LastHeard` / `Tickle` dead-peer timeout (`AIR 3.0.1` `'UCns':0` `+0x06 = 90 s`).
+    public static let defaultLastHeardTimeoutSeconds: Int = 90
+    /// Default `RI-Req` / `RI-Rsp` / `RI-Upd` / `Router-Down` max retries (`AIR 3.0.1` `'UCns':0` `+0x0e = 3`).
+    public static let defaultMaxRetries: Int = 3
+    /// Default AURP retransmit interval (`AIR 3.0.1` `'UCns':0` `+0x14 = 2 s`).
+    public static let defaultRetryIntervalSeconds: Int = 2
+    /// Maximum AppleTalk zone name length in bytes (`Inside AppleTalk` Ch. 8; `AIR 3.0.1`
+    /// `CODE:1` `RTMPOSTZONEFUNC` `0x6ce8` rejects zone lengths `> 32` with `-1200`).
+    public static let maxZoneNameLength: Int = 32
+    /// Maximum valid received AppleTalk hop distance (`0...14`; distances `>= 15` are unreachable
+    /// per RFC 1504 & `AIR 3.0.1` `CODE:1` `RTMPOSTNETFUNC` `0x6004..0x60ba` / `RTMPOSTUPDATEFUNC` `0x6270`).
+    public static let maxValidHopCount: UInt8 = 14
     /// Default virtual local AppleTalk network for an AURP endpoint peer.
     public static let defaultLocalNetwork: UInt16 = 0xFE01
     /// Default local AppleTalk node ID.
@@ -384,20 +398,26 @@ public struct AURPRouteTuple: Equatable, Hashable, Sendable {
         return data
     }
 
-    /// Decode all route tuples in an `RI-Rsp` or `GZN-Rsp` body.
-    public static func decodeResponseTuples(_ data: Data) -> [AURPRouteTuple] {
+    /// Decode all route tuples in an `RI-Rsp` or `GZN-Rsp` body, returning `nil` if the body
+    /// violates RFC 1504 / `AIR 3.0.1` framing (`data.count % 3 != 0` or truncated extended tuple).
+    ///
+    /// Verified in `Apple Internet Router 3.0.1` `Router` `CODE:1` `RTMPOSTNETFUNC` (`0x5f78..0x5f9c`),
+    /// which aborts with error `-1100` whenever `dataLen % 3 != 0`.
+    public static func decodeResponseTuplesStrict(_ data: Data) -> [AURPRouteTuple]? {
+        guard data.count % 3 == 0 else { return nil }
         var tuples: [AURPRouteTuple] = []
         let base = data.startIndex
         var offset = 0
-        while offset + 3 <= data.count {
+        while offset < data.count {
+            guard offset + 3 <= data.count else { return nil }
             let start = (UInt16(data[base + offset]) << 8) | UInt16(data[base + offset + 1])
             let distByte = data[base + offset + 2]
             let isRange = (distByte & 0x80) != 0
             let dist = distByte & 0x7F
             if isRange {
-                guard offset + 6 <= data.count else { break }
+                guard offset + 6 <= data.count else { return nil }
                 let end = (UInt16(data[base + offset + 3]) << 8) | UInt16(data[base + offset + 4])
-                // Byte offset+5 is the trailing 0x00 range byte in RI-Rsp
+                // Byte offset+5 is the trailing range byte in RI-Rsp (AIR CODE:1 0x6090 skips it).
                 tuples.append(AURPRouteTuple(rangeStart: start, rangeEnd: end, isExtended: true, distance: dist))
                 offset += 6
             } else {
@@ -406,6 +426,11 @@ public struct AURPRouteTuple: Equatable, Hashable, Sendable {
             }
         }
         return tuples
+    }
+
+    /// Decode all route tuples in an `RI-Rsp` or `GZN-Rsp` body (returns `[]` on invalid `len % 3 != 0`).
+    public static func decodeResponseTuples(_ data: Data) -> [AURPRouteTuple] {
+        decodeResponseTuplesStrict(data) ?? []
     }
 }
 
@@ -658,7 +683,9 @@ public enum AURPCommand: Equatable, Sendable {
             return .riReq
 
         case .riRsp:
-            return .riRsp(routes: AURPRouteTuple.decodeResponseTuples(body))
+            // AIR 3.0.1 CODE:1 RTMPOSTNETFUNC (0x5f78..0x5f9c): reject bodies where len % 3 != 0.
+            guard let routes = AURPRouteTuple.decodeResponseTuplesStrict(body) else { return nil }
+            return .riRsp(routes: routes)
 
         case .riAck:
             return .riAck
@@ -676,7 +703,9 @@ public enum AURPCommand: Equatable, Sendable {
             let rawSub = (UInt16(body[base]) << 8) | UInt16(body[base + 1])
             guard let sub = AURPZoneSubcode(rawValue: rawSub) else { return nil }
             switch sub {
-            case .zoneInfoNonExtended:
+            case .zoneInfoNonExtended, .zoneInfoExtended:
+                // AIR 3.0.1 CODE:3 RouteReceive (0x51a4..0x51ca): subcodes 1 and 2 are both
+                // accepted identically on Zone-Req and carry a list of 2-byte network numbers.
                 var nets: [UInt16] = []
                 var offset = 2
                 while offset + 2 <= body.count {
@@ -688,15 +717,13 @@ public enum AURPCommand: Equatable, Sendable {
             case .getZonesNet:
                 guard body.count >= 3 else { return nil }
                 let len = Int(body[base + 2])
-                guard 3 + len <= body.count else { return nil }
+                guard len <= AURPConstants.maxZoneNameLength, 3 + len <= body.count else { return nil }
                 let name = AppleTalkNameCodec.decode(body[(base + 3)..<(base + 3 + len)])
                 return .gznReq(zoneName: name)
             case .getDomainZoneList:
                 guard body.count >= 4 else { return nil }
                 let startIndex = (UInt16(body[base + 2]) << 8) | UInt16(body[base + 3])
                 return .gdzlReq(startIndex: startIndex)
-            case .zoneInfoExtended:
-                return nil
             }
 
         case .zoneRsp:
@@ -707,21 +734,27 @@ public enum AURPCommand: Equatable, Sendable {
             case .zoneInfoNonExtended, .zoneInfoExtended:
                 guard body.count >= 4 else { return nil }
                 let count = (UInt16(body[base + 2]) << 8) | UInt16(body[base + 3])
-                let tuples = decodeZoneTuples(from: body, start: 4)
+                let isExtended = (sub == .zoneInfoExtended)
+                guard let tuples = decodeZoneTuples(
+                    from: body,
+                    start: 4,
+                    isExtended: isExtended,
+                    declaredCount: count
+                ) else { return nil }
                 return .ziRsp(
-                    isExtended: sub == .zoneInfoExtended,
+                    isExtended: isExtended,
                     declaredCount: count,
                     tuples: tuples
                 )
             case .getZonesNet:
                 guard body.count >= 3 else { return nil }
                 let len = Int(body[base + 2])
-                guard 3 + len + 2 <= body.count else { return nil }
+                guard len <= AURPConstants.maxZoneNameLength, 3 + len + 2 <= body.count else { return nil }
                 let name = AppleTalkNameCodec.decode(body[(base + 3)..<(base + 3 + len)])
                 let countOff = base + 3 + len
                 let rawCount = (UInt16(body[countOff]) << 8) | UInt16(body[countOff + 1])
                 let tupleSlice = Data(body[(countOff + 2)..<body.endIndex])
-                let routes = AURPRouteTuple.decodeResponseTuples(tupleSlice)
+                guard let routes = AURPRouteTuple.decodeResponseTuplesStrict(tupleSlice) else { return nil }
                 return .gznRsp(zoneName: name, totalTupleCount: Int16(bitPattern: rawCount), routes: routes)
             case .getDomainZoneList:
                 guard body.count >= 4 else { return nil }
@@ -733,7 +766,7 @@ public enum AURPCommand: Equatable, Sendable {
                     while offset < body.count {
                         let len = Int(body[base + offset])
                         offset += 1
-                        guard len > 0, offset + len <= body.count else { break }
+                        guard len > 0, len <= AURPConstants.maxZoneNameLength, offset + len <= body.count else { break }
                         let name = AppleTalkNameCodec.decode(body[(base + offset)..<(base + offset + len)])
                         zones.append(name)
                         offset += len
@@ -768,17 +801,38 @@ public enum AURPCommand: Equatable, Sendable {
     /// Decode `ZI-Rsp` tuples supporting both long tuples (`[net:2][len:1][name]`) and
     /// RFC 1504 p. 53 optimized offset tuples (`[net:2][0x8000 | offset:2]`, where `offset`
     /// is relative to byte 6 of the ZI-Rsp body — the length byte of the first zone name).
-    private static func decodeZoneTuples(from body: Data, start: Int) -> [AURPZoneTuple] {
+    ///
+    /// Verified against `AIR 3.0.1` `CODE:1` `RTMPOSTZONEFUNC` (`0x6ce8`), `RTMPOSTEXTZONEFUNC`
+    /// (`0x6f72`), and `ZMPROCZITUPLESFUNC` (`0x77ee`):
+    /// - Subcode `1` (`isExtended == false`): `declaredCount` is the exact per-packet tuple count;
+    ///   early-exits when `declaredCount == 0` and stops after `declaredCount` tuples.
+    /// - Subcode `2` (`isExtended == true`): `declaredCount` is the **total** zone count for that
+    ///   network across all packets, so all tuples present in this packet are decoded.
+    /// - Rejects any zone name whose length exceeds 32 bytes (`-1200` in `RTMPOSTZONEFUNC`).
+    private static func decodeZoneTuples(
+        from body: Data,
+        start: Int,
+        isExtended: Bool,
+        declaredCount: UInt16
+    ) -> [AURPZoneTuple]? {
+        if !isExtended && declaredCount == 0 {
+            return []
+        }
         var tuples: [AURPZoneTuple] = []
         let base = body.startIndex
         let firstZoneLengthByteOffset = start + 2 // 2B subcode + 2B count + 2B first network number = 6
         var offset = start
 
         while offset + 3 <= body.count {
+            if !isExtended && tuples.count >= Int(declaredCount) {
+                break
+            }
             let net = (UInt16(body[base + offset]) << 8) | UInt16(body[base + offset + 1])
             let flagOrLen = body[base + offset + 2]
             if (flagOrLen & 0x80) == 0 {
                 let len = Int(flagOrLen)
+                // AIR 3.0.1 CODE:1 RTMPOSTZONEFUNC (0x6ce8): reject zone string lengths > 32 (-1200).
+                guard len <= AURPConstants.maxZoneNameLength else { return nil }
                 guard offset + 3 + len <= body.count else { break }
                 let name = AppleTalkNameCodec.decode(body[(base + offset + 3)..<(base + offset + 3 + len)])
                 if !name.isEmpty {
@@ -792,6 +846,7 @@ public enum AURPCommand: Equatable, Sendable {
                 let targetLenPos = firstZoneLengthByteOffset + relOffset
                 if targetLenPos < body.count {
                     let targetLen = Int(body[base + targetLenPos] & 0x7F)
+                    guard targetLen <= AURPConstants.maxZoneNameLength else { return nil }
                     if targetLenPos + 1 + targetLen <= body.count {
                         let name = AppleTalkNameCodec.decode(
                             body[(base + targetLenPos + 1)..<(base + targetLenPos + 1 + targetLen)]

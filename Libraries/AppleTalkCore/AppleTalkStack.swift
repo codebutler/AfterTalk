@@ -858,7 +858,13 @@ public enum DDPHelper {
         }
     }
 
-    /// Human-readable name for ATP control byte
+    /// Human-readable name for an ATP control byte (*Inside AppleTalk, 2nd Ed.* Ch. 9
+    /// Fig. 9-7 pp. 9-14–9-16; Classic `.ATP` `DRVR:10` `0x854..0x86a`; Open Transport 1.1.2
+    /// `OTLib$atp` `CD25:25` `FUN_10001568`/`FUN_10002188`).
+    ///
+    /// Decodes function bits `7..6` (`TReq`/`TResp`/`TRel`), `XO` (`0x20`), `EOM` (`0x10`),
+    /// `STS` (`0x08`), and non-default `TRel` timeout indicator bits `2..0` on `TReq`
+    /// (`1 = 1m`, `2 = 2m`, `3 = 4m`, `4 = 8m`; `0 = 30s` default omitted for compactness).
     public static func atpControlName(_ control: UInt8) -> String {
         let ctrlBits = control & 0xC0
         var name: String
@@ -870,7 +876,30 @@ public enum DDPHelper {
         }
         if control & 0x20 != 0 { name += "+XO" }
         if control & 0x10 != 0 { name += "+EOM" }
+        if control & 0x08 != 0 { name += "+STS" }
+        // Classic .ATP (DRVR:10, 0x854..0x86a) & OTLib$atp (FUN_10002188): TReq bits 2..0
+        // encode responder TRel timeout (0=30s default, 1=1m, 2=2m, 3=4m, 4=8m).
+        if ctrlBits == 0x40 {
+            let tRelBits = control & 0x07
+            if tRelBits != 0 {
+                name += "+TRel=\(atpReleaseTimeoutName(tRelBits))"
+            }
+        }
         return name
+    }
+
+    /// Human-readable label for the 3-bit ATP `TRel` timeout indicator (bits `2..0` of `TReq`).
+    /// Matches *Inside AppleTalk, 2nd Ed.* Ch. 9 pp. 9-15–9-16, Classic `.ATP` (`DRVR:10`
+    /// `0x854..0x86a`), and `OTLib$atp` (`CD25:25` `FUN_10002188`).
+    public static func atpReleaseTimeoutName(_ indicator: UInt8) -> String {
+        switch indicator & 0x07 {
+        case 0: return "30s"
+        case 1: return "1m"
+        case 2: return "2m"
+        case 3: return "4m"
+        case 4: return "8m"
+        default: return "reserved(\(indicator & 0x07))"
+        }
     }
 
     /// Human-readable name for ASP function code

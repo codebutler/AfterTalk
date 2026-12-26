@@ -141,16 +141,21 @@ public actor ASPClient {
         }
     }
 
+    /// Send an outbound ASP `SPTickle` (function `5`) to the server's SLS.
+    ///
+    /// Per *Inside AppleTalk, Second Edition*, Chapter 11 ("Session Maintenance", p. 11-35,
+    /// Fig. 11-14) and verified against Classic Mac OS System 7.6.1 `.XPP` (`DRVR:40`,
+    /// `0x488..0x4b4`), `SPTickle` is sent as an ATP At-Least-Once (`ALO`, `XO = 0`) request
+    /// with **`bitmap = 0x00`** (`numOfBuffs = 0`), expecting no `TResp`.
     func sendTickle() async throws {
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.tickleUserBytes(sessionID: sessionID)
         logger.trace("sendTickle: sessionID=\(sessionID) to SLS \(serverSLS.socket)")
-        // Tickle is ALO (at-least-once), not XO; no response is expected
-        // and none is waited for (Inside AppleTalk 11-35). One packet asked
-        // for: an empty bitmap is not a valid request.
+        // System 7.6.1 .XPP (DRVR:40, 0x488..0x4b4): NSendRequest with atpFlags=0x00 (ALO)
+        // and bitmap=0x00 (numOfBuffs=0); no TResp is expected (Inside AppleTalk Ch. 11 p. 11-35).
         _ = try await atpClient.sendRequestWithoutWait(
             destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false,
-            bitmap: ATPPacketBuilder.bitmapSingle, expectsResponse: false
+            bitmap: ATPPacketBuilder.bitmapNone, expectsResponse: false
         )
     }
 
@@ -291,11 +296,18 @@ public actor ASPClient {
         return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
     }
 
-    /// Send an AFP command that requires write data (like FPWrite) via ASP Command,
-    /// then handle the WriteContinue response to send the actual data.
-    /// Mac OS 9 Personal File Sharing doesn't support ASP Write (function 6),
-    /// but it does send WriteContinue when it sees FPWrite in an ASP Command.
-    func sendCommandWithWriteData(_ commandBlock: Data, writeData: Data) async throws -> ASPWriteResponse {
+    /// Send an AFP command that requires write data (like `FPWrite`) via ASP `SPCommand`
+    /// (function `2`), then handle the `SPWriteContinue` flow to stream the write data.
+    ///
+    /// Mac OS 9 Personal File Sharing accepts `FPWrite` over ASP `SPCommand` (function `2`)
+    /// and responds with `SPWriteContinue`. Initial `TReq` retries follow `retryPolicy` using
+    /// a single XO transaction ID per *Inside AppleTalk, Second Edition*, Ch. 9 (pp. 9-22–9-23)
+    /// and System 7.6.1 `.XPP` (`DRVR:40`, `0x724`).
+    func sendCommandWithWriteData(
+        _ commandBlock: Data,
+        writeData: Data,
+        retryPolicy: ATPRetryPolicy = .default
+    ) async throws -> ASPWriteResponse {
         guard let serverSSS else {
             throw AFPError.protocolError("ASP session not open")
         }
@@ -318,28 +330,38 @@ public actor ASPClient {
             Task { await dispatcher.endWriteCapture(sequence: sequence) }
         }
 
-        // Send command via ASP Command (function 2), not ASP Write (function 6)
-        let transactionID = try await atpClient.sendRequestWithoutWait(
-            destination: serverSSS,
-            userBytes: userBytes,
-            payload: commandBlock,  // Just the command, no CBSize prefix
-            exactlyOnce: true
-        )
-
-        logger.debug("  Waiting for response on TID=0x\(transactionID.hex(4))")
-
-        // Handle WriteContinue responses via stream (event-driven)
+        // Handle initial TReq (with ATP retries) and WriteContinue responses via stream
         return try await handleWriteFlow(
-            transactionID: transactionID,
+            userBytes: userBytes,
+            requestPayload: commandBlock,
             writeData: writeData,
             serverSSS: serverSSS,
-            writeContinueStream: writeContinueStream
+            writeContinueStream: writeContinueStream,
+            retryPolicy: retryPolicy
         )
     }
 
-    /// Send ASP Write (function 6) WITHOUT the CBSize prefix - command block sent directly.
-    /// Some servers (like Mac OS 9) may expect this format.
-    func sendWriteNoCBSize(_ commandBlock: Data, writeData: Data) async throws -> ASPWriteResponse {
+    /// Send ASP `SPWrite` (function `6`) with raw `commandBlock` (no 2-byte `CBSize` prefix).
+    ///
+    /// Per *Inside AppleTalk, Second Edition*, Chapter 11 (Fig. 11-12, pp. 11-32–11-34) and
+    /// Classic Mac OS System 7.6.1 `.XPP` (`DRVR:40`, `0x6d2..0x744`), `SPWrite` always carries
+    /// the raw `commandBlock` directly; this alias delegates directly to ``sendWrite(_:writeData:retryPolicy:)``.
+    func sendWriteNoCBSize(
+        _ commandBlock: Data,
+        writeData: Data,
+        retryPolicy: ATPRetryPolicy = .default
+    ) async throws -> ASPWriteResponse {
+        try await sendWrite(commandBlock, writeData: writeData, retryPolicy: retryPolicy)
+    }
+
+    /// Send an ASP `SPWrite` (function `6`) request with raw `commandBlock` (no 2-byte `CBSize`
+    /// prefix) and ATP `TReq` retries per *Inside AppleTalk, Second Edition*, Chapter 11
+    /// (pp. 11-32–11-34, Fig. 11-12) and System 7.6.1 `.XPP` (`DRVR:40`, `0x6d2..0x744`, `0x724`).
+    func sendWrite(
+        _ commandBlock: Data,
+        writeData: Data,
+        retryPolicy: ATPRetryPolicy = .default
+    ) async throws -> ASPWriteResponse {
         guard let serverSSS else {
             throw AFPError.protocolError("ASP session not open")
         }
@@ -349,52 +371,11 @@ public actor ASPClient {
         defer { releaseCommandSlot() }
 
         let sequence = sequenceCounter.next()
-        // Use ASPPacketBuilder for user bytes construction (no code duplication)
-        let userBytes = ASPPacketBuilder.commandUserBytes(function: .write, sessionID: sessionID, sequence: sequence)
-
-        logger.debug("sendWriteNoCBSize: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
-        logger.debug("  commandBlock: \(commandBlock.count) bytes")
-        logger.debug("  writeData size: \(writeData.count) bytes")
-
-        // Get WriteContinue stream before sending (event-driven)
-        let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)
-        defer {
-            Task { await dispatcher.endWriteCapture(sequence: sequence) }
-        }
-
-        // Send command directly (no CBSize prefix) via ASP Write (function 6)
-        let transactionID = try await atpClient.sendRequestWithoutWait(
-            destination: serverSSS,
-            userBytes: userBytes,
-            payload: commandBlock,  // Command block directly, no size prefix
-            exactlyOnce: true
-        )
-
-        logger.debug("  Waiting for response on TID=0x\(transactionID.hex(4))")
-
-        return try await handleWriteFlow(
-            transactionID: transactionID,
-            writeData: writeData,
-            serverSSS: serverSSS,
-            writeContinueStream: writeContinueStream
-        )
-    }
-
-    func sendWrite(_ commandBlock: Data, writeData: Data) async throws -> ASPWriteResponse {
-        guard let serverSSS else {
-            throw AFPError.protocolError("ASP session not open")
-        }
-
-        // Serialize commands - ASP processes one at a time
-        await acquireCommandSlot()
-        defer { releaseCommandSlot() }
-
-        let sequence = sequenceCounter.next()
-        // Use ASPPacketBuilder for user bytes and payload construction (no code duplication)
+        // Use ASPPacketBuilder for user bytes and raw command block payload (no 2-byte CBSize prefix)
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .write, sessionID: sessionID, sequence: sequence)
         let requestPayload = ASPPacketBuilder.writePayload(commandBlock: commandBlock)
 
-        // Log the exact bytes we're sending
+        // Log the exact lengths we're sending
         logger.debug("sendWrite: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
         logger.debug("  commandBlock: \(commandBlock.count) bytes")
         logger.debug("  requestPayload: \(requestPayload.count) bytes")
@@ -406,18 +387,13 @@ public actor ASPClient {
             Task { await dispatcher.endWriteCapture(sequence: sequence) }
         }
 
-        let transactionID = try await atpClient.sendRequestWithoutWait(
-            destination: serverSSS,
-            userBytes: userBytes,
-            payload: requestPayload,
-            exactlyOnce: true
-        )
-
         return try await handleWriteFlow(
-            transactionID: transactionID,
+            userBytes: userBytes,
+            requestPayload: requestPayload,
             writeData: writeData,
             serverSSS: serverSSS,
-            writeContinueStream: writeContinueStream
+            writeContinueStream: writeContinueStream,
+            retryPolicy: retryPolicy
         )
     }
 
@@ -448,30 +424,47 @@ public actor ASPClient {
 // MARK: - Write Flow Handling
 
 private extension ASPClient {
+    /// Execute an ASP write transaction (`SPWrite` or `SPCommand` + `SPWriteContinue`) with
+    /// full ATP XO `TReq` retries per *Inside AppleTalk, Second Edition*, Chapter 9 (pp. 9-22–9-23)
+    /// & Chapter 11 (pp. 11-32–11-34) and System 7.6.1 `.XPP` (`DRVR:40`, `0x724`).
+    ///
+    /// A single ATP `transactionID` is allocated and registered before transmission so every retry
+    /// carries the same XO TID (preventing duplicate execution on the server). Concurrently, Task 1
+    /// responds to inbound `WriteContinue` requests while Task 2 drives ATP retries and waits for
+    /// the final `WriteReply` `TResp` before issuing `TRel`.
     func handleWriteFlow(
-        transactionID: UInt16,
+        userBytes: UInt32,
+        requestPayload: Data,
         writeData: Data,
         serverSSS: AppleTalkAddress,
-        writeContinueStream: AsyncStream<WriteContinueRequest>
+        writeContinueStream: AsyncStream<WriteContinueRequest>,
+        retryPolicy: ATPRetryPolicy
     ) async throws -> ASPWriteResponse {
-        // Use actor-isolated state for offset tracking
+        // Actor-isolated write transfer progress shared between WriteContinue responder and retry loop.
         actor WriteState {
             var offset = 0
+            var writeContinueCount = 0
             func advance(by amount: Int) { offset += amount }
             func currentOffset() -> Int { offset }
+            func recordWriteContinue() { writeContinueCount += 1 }
+            func currentWriteContinueCount() -> Int { writeContinueCount }
         }
         let state = WriteState()
         let dataSize = writeData.count
+        let initialBitmap = ATPPacketBuilder.bitmapAll
 
-        // Use TaskGroup to concurrently handle WriteContinue requests and wait for final response
+        // Allocate one XO transaction ID and register before transmitting (Inside AppleTalk Ch. 9 p. 9-22).
+        let transactionID = await atpClient.allocateTransactionID()
+        await dispatcher.beginTransaction(transactionID, bitmap: initialBitmap)
+
+        // Use TaskGroup to concurrently handle WriteContinue requests and run the ATP retry loop.
         return try await withThrowingTaskGroup(of: ASPWriteResponse?.self) { group in
             // Task 1: Handle WriteContinue requests from the stream
             group.addTask {
                 for await request in writeContinueStream {
-                    // Use ASPWriteChunkCalculator for pure chunk calculation (no code duplication)
-                    // WriteContinueReply data rides in ATP response packets of
-                    // at most 578 bytes each (Inside AppleTalk 11-34), and only
-                    // as many packets as the request's bitmap asks for.
+                    await state.recordWriteContinue()
+                    // WriteContinueReply data rides in ATP response packets of at most 578 bytes
+                    // each (Inside AppleTalk 11-34), bounded by the request's bitmap.
                     let packetsAllowed = max(1, (~request.bitmap).trailingZeroBitCount)
                     let replyLimit = min(request.bufferSize, packetsAllowed * ATPPacketBuilder.maxUserData)
                     guard let chunkResult = ASPWriteChunkCalculator.calculateChunk(
@@ -500,28 +493,76 @@ private extension ASPClient {
                 return nil
             }
 
-            // Task 2: Wait for final response (with 4 second timeout)
+            // Task 2: Transmit initial TReq with retries per .XPP (DRVR:40, 0x724) and wait for final TResp.
             group.addTask {
-                guard let response = await self.dispatcher.waitForResponse(transactionID: transactionID, timeoutSeconds: 4.0) else {
-                    return nil
+                var retryState = ATPRetryState(policy: retryPolicy)
+                var wanted = initialBitmap
+                var statusResends = 0
+
+                while case .retry(let timeout, let attempt, _) = retryState.evaluateRetry() {
+                    var sendAgain = true
+                    while sendAgain {
+                        sendAgain = false
+                        let wcBeforeWait = await state.currentWriteContinueCount()
+                        try await self.atpClient.sendExistingTransactionRequest(
+                            destination: serverSSS,
+                            transactionID: transactionID,
+                            userBytes: userBytes,
+                            payload: requestPayload,
+                            exactlyOnce: true,
+                            bitmap: wanted
+                        )
+
+                        waitLoop: while true {
+                            switch await self.dispatcher.waitForTransaction(transactionID, timeoutSeconds: timeout) {
+                            case .response(let response):
+                                self.logger.debug("Write: Got final response resultCode=0x\(response.userBytes.hex(8))")
+                                // Send TRel to release the XO transaction (Inside AppleTalk Ch. 9 p. 9-23).
+                                try? await self.atpClient.sendTRel(destination: serverSSS, transactionID: transactionID)
+                                return ASPWriteResponse(resultCode: response.userBytes, payload: response.payload)
+                            case .resendRequested where statusResends < ATPClient.maxStatusResends:
+                                statusResends += 1
+                                wanted = await self.dispatcher.missingBitmap(for: transactionID) ?? wanted
+                                sendAgain = true
+                                break waitLoop
+                            case .resendRequested, .timedOut:
+                                // If WriteContinue exchanges progressed during this wait window, keep
+                                // waiting without re-sending TReq or burning an initial retry attempt.
+                                let wcAfterWait = await state.currentWriteContinueCount()
+                                if wcAfterWait > wcBeforeWait {
+                                    break
+                                }
+                                break waitLoop
+                            }
+                        }
+                    }
+
+                    wanted = await self.dispatcher.missingBitmap(for: transactionID) ?? wanted
+                    self.logger.warning("ASPWrite ATP timeout after \(timeout.fixed(1))s (attempt \(attempt + 1)/\(retryPolicy.totalAttempts)), TID=0x\(transactionID.hex(4))")
+                    await self.dispatcher.deliveryFailed(to: serverSSS)
                 }
-                self.logger.debug("Write: Got final response resultCode=0x\(response.userBytes.hex(8))")
-                // Send TRel to release the XO transaction
-                try? await self.atpClient.sendTRel(destination: serverSSS, transactionID: transactionID)
-                return ASPWriteResponse(resultCode: response.userBytes, payload: response.payload)
+
+                return nil
             }
 
             // Wait for the first non-nil result (the final response)
-            for try await result in group {
-                if let response = result {
-                    group.cancelAll()
-                    return response
+            do {
+                for try await result in group {
+                    if let response = result {
+                        group.cancelAll()
+                        return response
+                    }
                 }
+            } catch {
+                group.cancelAll()
+                await self.dispatcher.endTransaction(transactionID)
+                throw error
             }
 
-            // No final response to the FPWrite (or the dispatcher stopped).
+            // No final response after exhausting all ATP retries.
+            group.cancelAll()
             await self.dispatcher.endTransaction(transactionID)
-            throw ATPResponseTimeout(attempts: 1)
+            throw ATPResponseTimeout(attempts: retryPolicy.totalAttempts)
         }
     }
 }
