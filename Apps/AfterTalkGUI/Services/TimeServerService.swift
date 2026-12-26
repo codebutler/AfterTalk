@@ -109,7 +109,7 @@ final class TimeServerService {
         sntpPortText = cfg.sntpPortText
     }
 
-    func start(availableInterfaces: [String], useXPC: Bool = false) {
+    func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
         timeLordWarning = ""
@@ -136,11 +136,14 @@ final class TimeServerService {
 
         var effectiveSNTPPort: UInt16 = SNTPConstants.defaultPort
         if enableSNTP {
-            guard let parsed = parsedSNTPPort else {
+            if let parsed = parsedSNTPPort {
+                effectiveSNTPPort = parsed
+            } else if allowEphemeralPort && sntpPortText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+                effectiveSNTPPort = 0
+            } else {
                 errorMessage = "Enter a valid UDP port (1–65535) for SNTP."
                 return
             }
-            effectiveSNTPPort = parsed
         }
 
         let cleanName = serverName.trimmingCharacters(in: .whitespacesAndNewlines)

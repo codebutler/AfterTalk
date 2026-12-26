@@ -37,6 +37,8 @@ public enum MCPServerFactory {
         Inspect `aftertalk://capabilities` for active profiles and `aftertalk://gui/state` when GUI-attached.
         """
 
+        let sessionIdentity = SessionClientIdentity(fallbackName: clientNameOverride ?? "MCP Client")
+
         // Enforce trust-once-approved admission when hosted inside AfterTalkGUI.
         // Handshake `initialize` carries `params.clientInfo` and is gated in the Initialize
         // handler below; stateless (2026-07-28) requests without an initialized session run here.
@@ -44,14 +46,29 @@ public enum MCPServerFactory {
         if let approvalStore {
             admissionCheck = { context in
                 guard context.method != Initialize.name else { return }
-                let clientName = clientNameOverride ?? "MCP Client"
+                if let info = context.clientInfo {
+                    let trimmed = info.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        await sessionIdentity.update(name: trimmed, version: info.version)
+                    }
+                }
+                let clientName = await sessionIdentity.resolvedDisplayName(
+                    context: context,
+                    override: clientNameOverride,
+                    approvalStore: approvalStore
+                )
+                let storedVersion = await sessionIdentity.version
+                let clientVersion = context.clientInfo?.version ?? storedVersion
                 let allowed = await approvalStore.authorizeClient(
                     name: clientName,
-                    version: "",
+                    version: clientVersion,
                     transportDescription: transportDescription
                 )
                 guard allowed else {
                     throw MCPError.invalidRequest("MCP client '\(clientName)' was not approved in AfterTalkGUI.")
+                }
+                if let approvedName = await approvalStore.displayName(for: clientName) {
+                    await sessionIdentity.update(name: approvedName, version: clientVersion)
                 }
             }
         } else {
@@ -75,7 +92,8 @@ public enum MCPServerFactory {
         // `params.clientInfo.name` and `params.clientInfo.version` for the Platinum approval UI.
         if let approvalStore {
             await server.setHandler(for: Initialize.self) { [weak server] params, _ in
-                let name = params.clientInfo.name
+                let trimmedName = params.clientInfo.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = trimmedName.isEmpty ? (clientNameOverride ?? "MCP Client") : trimmedName
                 let version = params.clientInfo.version
                 let allowed = await approvalStore.authorizeClient(
                     name: name,
@@ -85,6 +103,8 @@ public enum MCPServerFactory {
                 guard allowed else {
                     throw MCPError.invalidRequest("Connection from '\(name)' was denied in AfterTalkGUI MCP Activity.")
                 }
+                let displayName = await approvalStore.displayName(for: name) ?? name
+                await sessionIdentity.update(name: displayName, version: version)
                 let negotiated = Server.Configuration.default.protocolVersions.contains(params.protocolVersion)
                     ? params.protocolVersion
                     : Version.latestHandshake
@@ -118,7 +138,14 @@ public enum MCPServerFactory {
             on: server,
             backend: backend,
             approvalStore: approvalStore,
-            defaultClientName: clientNameOverride ?? "MCP Client"
+            defaultClientName: clientNameOverride ?? "MCP Client",
+            resolveClientName: { ctx in
+                await sessionIdentity.resolvedDisplayName(
+                    context: ctx,
+                    override: clientNameOverride,
+                    approvalStore: approvalStore
+                )
+            }
         )
         await MCPResourceRegistrar.registerAll(on: server, backend: backend)
         await MCPPromptRegistrar.registerAll(on: server, backend: backend)
@@ -148,6 +175,50 @@ public enum MCPServerFactory {
         }
 
         return (server, eventTask)
+    }
+}
+
+/// Actor tracking the initialized MCP client identity (`clientInfo.name` / `version`)
+/// for a single server session so `MCPActivityScreen` records the real approved client
+/// display name instead of a generic `"MCP Client"` placeholder.
+private actor SessionClientIdentity {
+    private let fallbackName: String
+    private var storedName: String?
+    private(set) var version: String = ""
+
+    init(fallbackName: String) {
+        self.fallbackName = fallbackName
+    }
+
+    func update(name: String, version: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            self.storedName = trimmed
+        }
+        if !version.isEmpty {
+            self.version = version
+        }
+    }
+
+    func resolvedDisplayName(
+        context: Server.HandlerContext,
+        override: String?,
+        approvalStore: MCPApprovalStore?
+    ) async -> String {
+        let candidate: String
+        if let stored = storedName, !stored.isEmpty {
+            candidate = stored
+        } else if let ctxName = context.clientInfo?.name.trimmingCharacters(in: .whitespacesAndNewlines), !ctxName.isEmpty {
+            candidate = ctxName
+        } else if let ov = override?.trimmingCharacters(in: .whitespacesAndNewlines), !ov.isEmpty {
+            candidate = ov
+        } else {
+            candidate = fallbackName
+        }
+        if let approvalStore, let approvedDisplay = await approvalStore.displayName(for: candidate) {
+            return approvedDisplay
+        }
+        return candidate
     }
 }
 

@@ -19,7 +19,8 @@ public enum MCPToolRegistrar {
         on server: Server,
         backend: any AfterTalkMCPBackend,
         approvalStore: MCPApprovalStore?,
-        defaultClientName: String
+        defaultClientName: String,
+        resolveClientName: (@Sendable (Server.HandlerContext) async -> String)? = nil
     ) async {
         let profiles = backend.configuration.enabledProfiles
 
@@ -30,13 +31,28 @@ public enum MCPToolRegistrar {
             handler: @escaping @Sendable ([String: Value], Server.HandlerContext) async throws -> CallTool.Result
         ) async {
             await server.addTool(tool) { args, ctx in
-                if mutating && backend.configuration.readOnly {
+                let resolvedClientName: String
+                if let resolveClientName {
+                    resolvedClientName = await resolveClientName(ctx)
+                } else {
+                    let raw = ctx.clientInfo?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let base = raw.isEmpty ? defaultClientName : raw
+                    resolvedClientName = await approvalStore?.displayName(for: base) ?? base
+                }
+
+                let clientReadOnly: Bool
+                if mutating, let store = approvalStore {
+                    clientReadOnly = await store.isClientReadOnly(resolvedClientName)
+                } else {
+                    clientReadOnly = false
+                }
+                if mutating && (backend.configuration.readOnly || clientReadOnly) {
                     throw AfterTalkMCPError.readOnlyMode(tool.name)
                 }
                 do {
                     let result = try await handler(args, ctx)
                     await approvalStore?.recordActivity(
-                        clientName: defaultClientName,
+                        clientName: resolvedClientName,
                         operation: tool.name,
                         detail: summarizeArgs(args),
                         succeeded: !result.isError
@@ -44,7 +60,7 @@ public enum MCPToolRegistrar {
                     return result
                 } catch {
                     await approvalStore?.recordActivity(
-                        clientName: defaultClientName,
+                        clientName: resolvedClientName,
                         operation: tool.name,
                         detail: error.localizedDescription,
                         succeeded: false
@@ -650,11 +666,11 @@ public enum MCPToolRegistrar {
 
             await add(Tool(
                 name: "service_start",
-                description: "Start a managed AfterTalk service (packet_monitor, afp_server, print_server, router, macip, time_server, netboot, retro_proxy, arap, adsp_bridge). When GUI-attached, omitting config starts using AfterTalkGUI's saved settings.",
+                description: "Start a managed AfterTalk service (packet_monitor, afp_server, print_server/lpr/print, router, macip, time_server, netboot, retro_proxy, arap, adsp_bridge). When GUI-attached, delegates to AfterTalkGUI's live service controllers so started services appear live in Monitor windows (and omitting config uses saved GUI settings). For afp_server, config supports server_name, volumes, enable_appletalk, enable_tcp, tcp_port, allow_guest, auth_user, auth_pass, and allow_change_password (enabling FPChangePassword).",
                 inputSchema: objSchema(
                     properties: [
-                        "kind": ["type": "string", "enum": ["packet_monitor", "afp_server", "print_server", "router", "macip", "time_server", "netboot", "retro_proxy", "arap", "adsp_bridge"]],
-                        "config": ["type": "object", "description": "Kind-specific configuration object."],
+                        "kind": ["type": "string", "enum": ["packet_monitor", "afp_server", "print_server", "print", "lpr", "router", "macip", "time_server", "netboot", "retro_proxy", "arap", "adsp_bridge"]],
+                        "config": ["type": "object", "description": "Kind-specific configuration object (e.g. for afp_server: {server_name?, volumes, enable_appletalk?, enable_tcp?, tcp_port?, allow_guest?, auth_user?, auth_pass?, allow_change_password?})."],
                         "service_id": ["type": "string"],
                     ],
                     required: ["kind"]
