@@ -45,16 +45,6 @@ enum SettingsServiceDotState {
     case starting
     case running
     case error
-
-    var tooltipSuffix: String? {
-        switch self {
-        case .none: return nil
-        case .stopped: return "Off"
-        case .starting: return "Starting..."
-        case .running: return "Running"
-        case .error: return "Error"
-        }
-    }
 }
 
 /// Companion monitor / activity window button placed consistently in the pane header.
@@ -261,13 +251,8 @@ struct SettingsScreen: Screen {
             }
         }
 
-        // Reserve row height and attach helpful hover tooltip with live status
-        if let suffix = dotState.tooltipSuffix {
-            Dummy(size: ImVec2(max(1, availW), navRowHeight))
-                .tooltip("\(title) — \(suffix)")
-        } else {
-            Dummy(size: ImVec2(max(1, availW), navRowHeight))
-        }
+        // Reserve row height
+        Dummy(size: ImVec2(max(1, availW), navRowHeight))
     }
 
     private func statusDotColors(
