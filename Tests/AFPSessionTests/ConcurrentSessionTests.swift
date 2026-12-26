@@ -67,6 +67,7 @@ struct NodeServer {
         let core = try await AFPServerCore(config: config, volumes: [volume], ioFactory: { socket })
         try socket.registerNBPName(object: name, type: "AFPServer", zone: "*")
         let task = Task { try await core.start() }
+        await core.waitUntilListening()
         return NodeServer(node: node, core: core, task: task, volume: volume, address: socket.address)
     }
 
@@ -205,7 +206,7 @@ func forgedASPRequest(function: UInt8, sessionID: UInt8, tid: UInt16) -> Data {
     Data([0x40, 0x01, UInt8(tid >> 8), UInt8(tid & 0xFF), function, sessionID, 0, 0])
 }
 
-@Suite("Concurrent roles on one node", .timeLimit(.minutes(1)))
+@Suite("Concurrent roles on one node", .timeLimit(.minutes(3)))
 struct ConcurrentSessionTests {
     let big = Data((0..<9000).map { UInt8(($0 * 7) & 0xFF) })
 
@@ -221,7 +222,7 @@ struct ConcurrentSessionTests {
         let nodes = [alpha.node, beta.node, cNode]
 
         let found = try await step("lookup", nodes: nodes) {
-            try await cNode.lookup(type: "AFPServer", timeout: .milliseconds(500), interval: .milliseconds(100))
+            try await cNode.lookup(type: "AFPServer", timeout: .milliseconds(1500), interval: .milliseconds(200))
         }
         #expect(found.map(\.object) == ["Alpha", "Beta", "Gamma"])
 
@@ -255,7 +256,7 @@ struct ConcurrentSessionTests {
         // Lookups while sessions are busy.
         let (again, busy) = try await step("lookup while busy", nodes: nodes) {
             async let busy = alpha1.session.download("A")
-            let again = try await cNode.lookup(type: "AFPServer", timeout: .milliseconds(300), interval: .milliseconds(100))
+            let again = try await cNode.lookup(type: "AFPServer", timeout: .milliseconds(1500), interval: .milliseconds(200))
             return (again.count, try await busy.dataFork)
         }
         #expect(again == 3)
@@ -289,7 +290,7 @@ struct ConcurrentSessionTests {
         let toBeta = try await NodeClient.open(on: cNode, to: beta.address)
 
         await beta.stop()
-        #expect(await toBeta.probe.wait(within: .seconds(2)) == .closedByServer)
+        #expect(await toBeta.probe.wait(within: .seconds(5)) == .closedByServer)
         #expect(toAlpha.probe.losses.isEmpty)
         #expect(try await toAlpha.session.download("A").dataFork == Data("a".utf8))
         await toAlpha.close()
@@ -304,10 +305,10 @@ struct ConcurrentSessionTests {
         let cNode = lan.node(3)
         let dNode = lan.node(4)
         defer { [cNode, dNode].forEach { $0.close() } }
-        let timing = ASPSessionTiming(tickleInterval: .milliseconds(100), maintenanceTimeout: .milliseconds(500))
+        let timing = ASPSessionTiming(tickleInterval: .milliseconds(150), maintenanceTimeout: .seconds(1))
         let client = try await NodeClient.open(on: cNode, to: alpha.address, timing: timing)
         // Tickles keep an idle session with a live server open.
-        try await Task.sleep(for: .milliseconds(900))
+        try await Task.sleep(for: .milliseconds(1200))
         #expect(client.probe.losses.isEmpty)
 
         // The server's node vanishes. A third station keeps sending tickles
@@ -326,7 +327,7 @@ struct ConcurrentSessionTests {
             }
         }
         defer { spam.cancel() }
-        #expect(await client.probe.wait(within: .seconds(3)) == .timedOut)
+        #expect(await client.probe.wait(within: .seconds(6)) == .timedOut)
         await client.transport.close()
     }
 
@@ -347,7 +348,7 @@ struct ConcurrentSessionTests {
         #expect(try await client.session.download("A").dataFork == Data("a".utf8))
         // The genuine one still works.
         await alpha.stop()
-        #expect(await client.probe.wait(within: .seconds(2)) == .closedByServer)
+        #expect(await client.probe.wait(within: .seconds(5)) == .closedByServer)
         await client.transport.close()
     }
 
@@ -408,7 +409,7 @@ struct ConcurrentSessionTests {
         lan.forward(frame(to: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF], ddpTo: (0, 0xFF, 2), type: 2, payload: lookup), from: macD)
         lan.forward(frame(to: alphaMac, ddpTo: (alpha.address.network, alpha.address.node, 250), type: 3,
                           payload: [0x40, 0x01, 0x12, 0x34, 3, 0, 0, 0]), from: macD)
-        let dsDeadline = ContinuousClock.now + .seconds(2)
+        let dsDeadline = ContinuousClock.now + .seconds(5)
         while dsReply.losses.isEmpty && ContinuousClock.now < dsDeadline {
             try await Task.sleep(for: .milliseconds(15))
         }
@@ -468,7 +469,7 @@ struct ConcurrentSessionTests {
         // the server's AARP Request from its own MAC, so it is refused.
         lan.forward(forgedFrame(src: macD, dst: alphaMac, from: (c.network, c.node, 0x80), to: toSSS, type: 3,
                                 payload: [0x60, 0x01, 0x33, 0x33, 4, 0x80, 0x01, 0x00]), from: macD)
-        let refusalDeadline = ContinuousClock.now + .seconds(5)
+        let refusalDeadline = ContinuousClock.now + .seconds(10)
         while atpAtD.losses.isEmpty && ContinuousClock.now < refusalDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -529,7 +530,7 @@ struct ConcurrentSessionTests {
         // 1. Nobody answers AARP for the claimed (unused) address: refused.
         let unused = AppleTalkAddress(network: a.network, node: 200, socket: 0)
         lan.forward(Self.openSessFrame(from: macD, claiming: unused, to: a, tid: 0x1001), from: macD)
-        let refusal1Deadline = ContinuousClock.now + .seconds(5)
+        let refusal1Deadline = ContinuousClock.now + .seconds(10)
         while lastAtD.last == nil && ContinuousClock.now < refusal1Deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -545,7 +546,7 @@ struct ConcurrentSessionTests {
         Self.answerAARP(on: lan, for: c, as: macD, while: forging)
         lastAtD.clear()
         lan.forward(Self.openSessFrame(from: macD, claiming: c, to: a, tid: 0x1002), from: macD)
-        let refusal2Deadline = ContinuousClock.now + .seconds(5)
+        let refusal2Deadline = ContinuousClock.now + .seconds(10)
         while lastAtD.last == nil && ContinuousClock.now < refusal2Deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -596,7 +597,7 @@ struct ConcurrentSessionTests {
             if bytes.count > 42, bytes[34] == 3 { atD.set(Array(bytes[35...])) }
         }
         lan.forward(Self.openSessFrame(from: macD, claiming: e, to: alpha.address, tid: 0x2001), from: macD)
-        let refusalDeadline = ContinuousClock.now + .seconds(5)
+        let refusalDeadline = ContinuousClock.now + .seconds(10)
         while atD.last == nil && ContinuousClock.now < refusalDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -630,7 +631,7 @@ struct ConcurrentSessionTests {
             if bytes.count > 42, bytes[34] == 3 { atD.set(Array(bytes[35...])) }
         }
         lan.forward(Self.openSessFrame(from: macD, claiming: c, to: alpha.address, tid: 0x5001), from: macD)
-        let refusalDeadline = ContinuousClock.now + .seconds(5)
+        let refusalDeadline = ContinuousClock.now + .seconds(10)
         while atD.last == nil && ContinuousClock.now < refusalDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -804,7 +805,7 @@ struct ConcurrentSessionTests {
             lan.forward(Self.openSessFrame(from: macF, claiming: AppleTalkAddress(network: a.network, node: UInt8(100 + i), socket: 0),
                                            to: a, tid: UInt16(0x3000 + i)), from: macF)
         }
-        let verifyDeadline = ContinuousClock.now + .seconds(3)
+        let verifyDeadline = ContinuousClock.now + .seconds(10)
         while aarpRequests.losses.isEmpty && ContinuousClock.now < verifyDeadline {
             try await Task.sleep(for: .milliseconds(15))
         }

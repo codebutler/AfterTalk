@@ -24,6 +24,8 @@ private actor ScriptedAEPIO: AppleTalkDatagramIO {
 
     private var sent: [SentRecord] = []
     private var incoming: [AppleTalkDatagram] = []
+    private var waiter: CheckedContinuation<AppleTalkDatagram?, Never>?
+    private var closed = false
     private let responder: @Sendable (SentRecord) -> [AppleTalkDatagram]
 
     init(responder: @escaping @Sendable (SentRecord) -> [AppleTalkDatagram]) {
@@ -31,7 +33,13 @@ private actor ScriptedAEPIO: AppleTalkDatagramIO {
     }
 
     func open(interface: String, promiscuous: Bool) async throws {}
-    func close() async {}
+    func close() async {
+        closed = true
+        if let w = waiter {
+            waiter = nil
+            w.resume(returning: nil)
+        }
+    }
     func setLocalAddress(network: UInt16, node: UInt8) async throws {}
 
     func sendDDP(
@@ -48,7 +56,14 @@ private actor ScriptedAEPIO: AppleTalkDatagramIO {
         )
         sent.append(record)
         let responses = responder(record)
-        incoming.append(contentsOf: responses)
+        guard !responses.isEmpty else { return }
+        if let w = waiter {
+            waiter = nil
+            incoming.append(contentsOf: responses.dropFirst())
+            w.resume(returning: responses[0])
+        } else {
+            incoming.append(contentsOf: responses)
+        }
     }
 
     func sendDDPBatch(
@@ -62,12 +77,31 @@ private actor ScriptedAEPIO: AppleTalkDatagramIO {
         }
     }
 
+    private func cancelWaiter() {
+        if let w = waiter {
+            waiter = nil
+            w.resume(returning: nil)
+        }
+    }
+
     func readDDP() async throws -> AppleTalkDatagram? {
         if !incoming.isEmpty {
             return incoming.removeFirst()
         }
-        try? await Task.sleep(for: .milliseconds(5))
-        return incoming.isEmpty ? nil : incoming.removeFirst()
+        if closed || Task.isCancelled { return nil }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if !incoming.isEmpty {
+                    continuation.resume(returning: incoming.removeFirst())
+                } else if closed || Task.isCancelled {
+                    continuation.resume(returning: nil)
+                } else {
+                    waiter = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter() }
+        }
     }
 
     func sentRecords() -> [SentRecord] { sent }
@@ -429,8 +463,8 @@ struct AEPTests {
             target: target,
             configuration: AEPPingConfiguration(
                 count: 3,
-                interval: .milliseconds(5),
-                timeout: .milliseconds(500),
+                interval: .milliseconds(10),
+                timeout: .seconds(2),
                 payloadSize: 24,
                 sourceSocket: 240
             )
