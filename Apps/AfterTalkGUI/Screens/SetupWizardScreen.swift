@@ -381,6 +381,44 @@ struct SetupWizardScreen: Screen {
                 }
             }
         }
+
+        Spacing()
+
+        PlatinumGroupBox("Command-Line Tool (aft)", width: width) {
+            let innerW = width - 20
+            let cliStatus = fskit.cliSymlinkStatus
+            Text("Status: \(cliStatus.label)").alignTextToFramePadding()
+
+            if !cliStatus.isInstalled {
+                let btnLabel = "Install Command..."
+                let btnW = max(144, ceil(UI.calcTextSize(btnLabel).x + 24))
+                let canInstall = !fskit.needsMoveToApplications
+                SameLine(offsetFromStartX: innerW - btnW)
+                BeginDisabled(!canInstall) {
+                    Button(btnLabel, size: ImVec2(btnW, 0)) {
+                        fskit.installCLISymlink()
+                    }
+                }
+            }
+
+            let cliCaption: String = {
+                if cliStatus.isInstalled {
+                    return "Ready to use from Terminal and AI assistants."
+                }
+                if fskit.needsMoveToApplications {
+                    return "Move AfterTalk to /Applications above first so the /usr/local/bin/aft link stays valid."
+                }
+                return "Creates a /usr/local/bin/aft symlink so you can run 'aft' in Terminal and AI assistants."
+            }()
+            Caption(cliCaption, wrapped: true)
+
+            if !fskit.cliInstallError.isEmpty {
+                Spacing()
+                Text(fskit.cliInstallError)
+                    .wrapped()
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+            }
+        }
     }
 
     // MARK: - Step 3: Vintage Mac Hardware (Built-in Router)
@@ -823,7 +861,8 @@ struct SetupWizardScreen: Screen {
             Caption("Add this to your Claude Desktop or Cursor config (connects to AfterTalk automatically):", wrapped: true)
             Spacing()
 
-            // Crisp document-well monospace snippet
+            // Crisp document-well monospace snippet using full path to `aft`
+            let mcpCmdPath = wizard.mcpCommandPath(appState: appState)
             Child(
                 "##wiz_mcp_snippet",
                 size: ImVec2(innerW, 108),
@@ -831,7 +870,7 @@ struct SetupWizardScreen: Screen {
                 windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_NoScrollbar.rawValue)
             ) {
                 MonospaceScope {
-                    Text(SetupWizardDefaults.mcpClientConfigJSON())
+                    Text(SetupWizardDefaults.mcpClientConfigJSON(command: mcpCmdPath))
                 }
             }
             .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(8, 6))
@@ -839,11 +878,11 @@ struct SetupWizardScreen: Screen {
 
             Spacing()
             Button("Copy Config JSON", size: ImVec2(148, 0)) { [self] in
-                wizard.copyMCPConfig()
+                wizard.copyMCPConfig(appState: appState)
             }
             SameLine(spacing: 8)
             Button("Copy Claude Code Command", size: ImVec2(198, 0)) { [self] in
-                wizard.copyClaudeCodeCommand()
+                wizard.copyClaudeCodeCommand(appState: appState)
             }
             if !wizard.mcpCopyFeedback.isEmpty {
                 SameLine(spacing: 10)

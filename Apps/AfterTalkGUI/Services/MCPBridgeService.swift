@@ -344,7 +344,11 @@ final class MCPBridgeService {
 
     /// Generates a ready-to-paste Claude Desktop / Cursor MCP JSON snippet and copies it.
     func copyClientConfigJSON() {
-        PlatformBridge.copyToClipboard(SetupWizardDefaults.mcpClientConfigJSON())
+        let cmdPath = CLIPathResolver.resolvedMCPCommandPath(
+            bundlePath: Bundle.main.bundlePath,
+            executablePath: Bundle.main.executablePath ?? ""
+        )
+        PlatformBridge.copyToClipboard(SetupWizardDefaults.mcpClientConfigJSON(command: cmdPath))
         copyFeedback = "Copied MCP config JSON to clipboard."
     }
 

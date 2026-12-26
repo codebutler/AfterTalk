@@ -20,6 +20,7 @@ extension ScreenshotCapture {
         appState.interfaceItems = NetworkInterfaceDisplay.items(for: appState.availableInterfaces)
         appState.fskitService.helperStatus = .notRegistered
         appState.fskitService.extensionStatus = .disabled
+        appState.fskitService.cliSymlinkStatus = .notInstalled
         appState.setupWizard.seedForQA(platform: .macOS)
         appState.showSetupWizard = true
         SetWindowFocus.now(AfterTalkWindowID.setupWizard)

@@ -339,13 +339,20 @@ public enum SetupWizardDefaults {
     }
 
     /// Canonical MCP client JSON snippet for Claude Desktop, Cursor, and other stdio MCP hosts.
-    public static func mcpClientConfigJSON(command: String = "aft", args: [String] = ["mcp"]) -> String {
+    /// Always uses a full path to the `aft` executable so GUI hosts without shell `PATH` work reliably.
+    public static func mcpClientConfigJSON(
+        command: String = CLIPathResolver.defaultCommandPath(),
+        args: [String] = ["mcp"]
+    ) -> String {
+        let escapedCmd = command
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
         let argsJSON = args.map { "\"\($0)\"" }.joined(separator: ", ")
         return """
         {
           "mcpServers": {
             "aftertalk": {
-              "command": "\(command)",
+              "command": "\(escapedCmd)",
               "args": [\(argsJSON)]
             }
           }
@@ -353,9 +360,12 @@ public enum SetupWizardDefaults {
         """
     }
 
-    /// One-line CLI setup command for Claude Code.
-    public static var claudeCodeMCPCommand: String {
-        "claude mcp add aftertalk -- aft mcp"
+    /// One-line CLI setup command for Claude Code using the full path to `aft`.
+    public static func claudeCodeMCPCommand(
+        command: String = CLIPathResolver.defaultCommandPath()
+    ) -> String {
+        let quoted = command.contains(" ") ? "\"\(command)\"" : command
+        return "claude mcp add aftertalk -- \(quoted) mcp"
     }
 
     /// Formatted proxy endpoint string (`host:port`) for Classic Mac browser setup.
@@ -401,5 +411,115 @@ public enum ApplicationsInstallPlanner {
         return URL(fileURLWithPath: applicationsDirectory, isDirectory: true)
             .appendingPathComponent(cleanName)
             .path
+    }
+}
+
+/// Status of the `aft` command-line symlink on `PATH` (`/usr/local/bin/aft` or `/usr/bin/aft`).
+public enum CLISymlinkStatus: Equatable, Sendable {
+    case installed(path: String)
+    case notInstalled
+    case unavailable
+
+    public var label: String {
+        switch self {
+        case .installed(let path): return "Installed (\(path))"
+        case .notInstalled: return "Not Installed"
+        case .unavailable: return "Unavailable"
+        }
+    }
+
+    public var isInstalled: Bool {
+        if case .installed = self { return true }
+        return false
+    }
+}
+
+/// Pure resolver for locating the `aft` CLI binary and `/usr/local/bin/aft` PATH symlink.
+public enum CLIPathResolver {
+    /// Standard user-writable PATH symlink target on macOS and Linux.
+    public static let defaultSymlinkPath = "/usr/local/bin/aft"
+
+    /// Expected bundled `aft` location inside `/Applications/AfterTalk.app`.
+    public static let installedAppCLIPath = "/Applications/AfterTalk.app/Contents/MacOS/aft"
+
+    /// Default full command path for the current platform when probing isn't provided.
+    public static func defaultCommandPath(platform: MountPlatformKind = .current) -> String {
+        platform == .linux ? "/usr/bin/aft" : installedAppCLIPath
+    }
+
+    /// Locate the bundled `aft` executable next to the running GUI binary or inside its `.app` bundle.
+    public static func bundledCLIPath(
+        bundlePath: String,
+        executablePath: String,
+        fileExists: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> String? {
+        if ApplicationsInstallPlanner.isAppBundle(bundlePath: bundlePath) {
+            let candidate = URL(fileURLWithPath: bundlePath, isDirectory: true)
+                .appendingPathComponent("Contents/MacOS/aft")
+                .path
+            if fileExists(candidate) {
+                return candidate
+            }
+        }
+        if !executablePath.isEmpty {
+            let sibling = URL(fileURLWithPath: executablePath)
+                .deletingLastPathComponent()
+                .appendingPathComponent("aft")
+                .path
+            if fileExists(sibling) {
+                return sibling
+            }
+        }
+        if fileExists(installedAppCLIPath) {
+            return installedAppCLIPath
+        }
+        return nil
+    }
+
+    /// Resolve the best full path to `aft` for MCP client configs (`claude_desktop_config.json`, Cursor, Claude Code).
+    /// Prefers `/usr/local/bin/aft` (or `/usr/bin/aft` on Linux) when present, then the bundled binary inside
+    /// `AfterTalk.app` or next to the running executable, falling back to the standard install path.
+    public static func resolvedMCPCommandPath(
+        bundlePath: String,
+        executablePath: String,
+        platform: MountPlatformKind = .current,
+        fileExists: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> String {
+        if fileExists(defaultSymlinkPath) {
+            return defaultSymlinkPath
+        }
+        if platform == .linux && fileExists("/usr/bin/aft") {
+            return "/usr/bin/aft"
+        }
+        if platform == .macOS && fileExists(installedAppCLIPath) {
+            return installedAppCLIPath
+        }
+        if let bundled = bundledCLIPath(
+            bundlePath: bundlePath,
+            executablePath: executablePath,
+            fileExists: fileExists
+        ) {
+            return bundled
+        }
+        return defaultCommandPath(platform: platform)
+    }
+
+    /// Check whether `aft` is already installed on a standard system `PATH` directory.
+    public static func inspectSymlinkStatus(
+        bundlePath: String,
+        executablePath: String,
+        platform: MountPlatformKind = .current,
+        fileExists: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> CLISymlinkStatus {
+        if fileExists(defaultSymlinkPath) {
+            return .installed(path: defaultSymlinkPath)
+        }
+        if platform == .linux && fileExists("/usr/bin/aft") {
+            return .installed(path: "/usr/bin/aft")
+        }
+        if bundledCLIPath(bundlePath: bundlePath, executablePath: executablePath, fileExists: fileExists) != nil {
+            return .notInstalled
+        }
+        return .unavailable
     }
 }

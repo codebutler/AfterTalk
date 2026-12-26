@@ -87,6 +87,8 @@ final class FSKitMountService {
     @State var selectedMountID: String? = nil
     @State var extensionStatus: ExtensionStatusKind = .checking
     @State var helperStatus: HelperDaemonStatusKind = .checking
+    @State var cliSymlinkStatus: CLISymlinkStatus = .notInstalled
+    @State var cliInstallError: String = ""
     @State var linuxFuseStatus: LinuxFuseStatusInfo = .unavailable
     @State var linuxMountBaseDirectory: String = ""
     @State var isMounting: Bool = false
@@ -192,11 +194,67 @@ final class FSKitMountService {
         #if os(macOS)
         refreshMountedVolumes()
         refreshHelperStatus()
+        refreshCLISymlinkStatus()
         Task { await refreshExtensionStatus() }
         #elseif os(Linux)
         refreshLinuxFuseStatus()
         refreshMountedVolumes()
+        refreshCLISymlinkStatus()
         #endif
+    }
+
+    func refreshCLISymlinkStatus() {
+        cliSymlinkStatus = CLIPathResolver.inspectSymlinkStatus(
+            bundlePath: Bundle.main.bundlePath,
+            executablePath: Bundle.main.executablePath ?? "",
+            platform: .current
+        )
+    }
+
+    func resolvedMCPCommandPath(platform: MountPlatformKind = .current) -> String {
+        CLIPathResolver.resolvedMCPCommandPath(
+            bundlePath: Bundle.main.bundlePath,
+            executablePath: Bundle.main.executablePath ?? "",
+            platform: platform
+        )
+    }
+
+    /// Create `/usr/local/bin/aft` symlink pointing to the bundled `aft` executable
+    /// so Terminal and AI assistants can run `aft` from `PATH`.
+    func installCLISymlink() {
+        cliInstallError = ""
+        guard let sourcePath = CLIPathResolver.bundledCLIPath(
+            bundlePath: Bundle.main.bundlePath,
+            executablePath: Bundle.main.executablePath ?? ""
+        ) else {
+            cliInstallError = "Could not find the bundled 'aft' executable to link."
+            return
+        }
+
+        let symlinkPath = CLIPathResolver.defaultSymlinkPath
+        let symlinkURL = URL(fileURLWithPath: symlinkPath)
+        let parentDir = symlinkURL.deletingLastPathComponent()
+        let fm = FileManager.default
+
+        do {
+            if !fm.fileExists(atPath: parentDir.path) {
+                try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            }
+            if fm.fileExists(atPath: symlinkPath) || (try? fm.attributesOfItem(atPath: symlinkPath)) != nil {
+                try fm.removeItem(atPath: symlinkPath)
+            }
+            try fm.createSymbolicLink(atPath: symlinkPath, withDestinationPath: sourcePath)
+            refreshCLISymlinkStatus()
+            return
+        } catch {
+            #if os(macOS)
+            if Self.installSymlinkWithAdminPrivileges(from: sourcePath, to: symlinkPath) {
+                refreshCLISymlinkStatus()
+                return
+            }
+            #endif
+            cliInstallError = "Could not create \(symlinkPath): \(PlatinumForm.friendlyError(error))"
+        }
     }
 
     func refreshLinuxFuseStatus() {
@@ -364,6 +422,29 @@ final class FSKitMountService {
             try proc.run()
             proc.waitUntilExit()
             return proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: destPath)
+        } catch {
+            return false
+        }
+    }
+
+    private static func installSymlinkWithAdminPrivileges(from sourcePath: String, to symlinkPath: String) -> Bool {
+        let src = shellSingleQuoted(sourcePath)
+        let dst = shellSingleQuoted(symlinkPath)
+        let parent = shellSingleQuoted(URL(fileURLWithPath: symlinkPath).deletingLastPathComponent().path)
+        let shellCmd = "mkdir -p \(parent) && ln -sf \(src) \(dst)"
+        let escapedForAppleScript = shellCmd
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "do shell script \"\(escapedForAppleScript)\" with administrator privileges"
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", script]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: symlinkPath)
         } catch {
             return false
         }

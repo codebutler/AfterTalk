@@ -100,13 +100,80 @@ final class SetupWizardDefaultsTests: XCTestCase {
     }
 
     func testMCPClientConfigAndProxyEndpointFormatting() {
-        let json = SetupWizardDefaults.mcpClientConfigJSON()
+        let json = SetupWizardDefaults.mcpClientConfigJSON(command: "/usr/local/bin/aft")
         XCTAssertTrue(json.contains("\"aftertalk\""))
-        XCTAssertTrue(json.contains("\"command\": \"aft\""))
+        XCTAssertTrue(json.contains("\"command\": \"/usr/local/bin/aft\""))
         XCTAssertTrue(json.contains("\"args\": [\"mcp\"]"))
+
+        XCTAssertEqual(
+            SetupWizardDefaults.claudeCodeMCPCommand(command: "/Applications/AfterTalk.app/Contents/MacOS/aft"),
+            "claude mcp add aftertalk -- /Applications/AfterTalk.app/Contents/MacOS/aft mcp"
+        )
+        XCTAssertEqual(
+            SetupWizardDefaults.claudeCodeMCPCommand(command: "/Applications/After Talk.app/Contents/MacOS/aft"),
+            "claude mcp add aftertalk -- \"/Applications/After Talk.app/Contents/MacOS/aft\" mcp"
+        )
 
         XCTAssertEqual(SetupWizardDefaults.proxyEndpoint(hostIP: "192.168.1.42", port: "8080"), "192.168.1.42:8080")
         XCTAssertEqual(SetupWizardDefaults.proxyEndpoint(hostIP: nil, port: ""), "<this-computer-ip>:8080")
+    }
+
+    func testCLIPathResolverPriority() {
+        // Prefers /usr/local/bin/aft symlink when present
+        let symlinkPath = CLIPathResolver.resolvedMCPCommandPath(
+            bundlePath: "/Applications/AfterTalk.app",
+            executablePath: "/Applications/AfterTalk.app/Contents/MacOS/AfterTalk",
+            platform: .macOS,
+            fileExists: { $0 == "/usr/local/bin/aft" || $0 == "/Applications/AfterTalk.app/Contents/MacOS/aft" }
+        )
+        XCTAssertEqual(symlinkPath, "/usr/local/bin/aft")
+
+        // Falls back to bundled /Applications/AfterTalk.app/Contents/MacOS/aft when symlink is absent
+        let appCLIPath = CLIPathResolver.resolvedMCPCommandPath(
+            bundlePath: "/Applications/AfterTalk.app",
+            executablePath: "/Applications/AfterTalk.app/Contents/MacOS/AfterTalk",
+            platform: .macOS,
+            fileExists: { $0 == "/Applications/AfterTalk.app/Contents/MacOS/aft" }
+        )
+        XCTAssertEqual(appCLIPath, "/Applications/AfterTalk.app/Contents/MacOS/aft")
+
+        // Falls back to sibling aft next to SwiftPM debug binary
+        let devCLIPath = CLIPathResolver.resolvedMCPCommandPath(
+            bundlePath: "/Users/alice/AfterTalk/.build/debug",
+            executablePath: "/Users/alice/AfterTalk/.build/debug/AfterTalkGUI",
+            platform: .macOS,
+            fileExists: { $0 == "/Users/alice/AfterTalk/.build/debug/aft" }
+        )
+        XCTAssertEqual(devCLIPath, "/Users/alice/AfterTalk/.build/debug/aft")
+
+        // Linux prefers /usr/bin/aft when packaged
+        let linuxPath = CLIPathResolver.resolvedMCPCommandPath(
+            bundlePath: "/usr/bin",
+            executablePath: "/usr/bin/AfterTalkGUI",
+            platform: .linux,
+            fileExists: { $0 == "/usr/bin/aft" }
+        )
+        XCTAssertEqual(linuxPath, "/usr/bin/aft")
+
+        // Symlink status inspection
+        XCTAssertEqual(
+            CLIPathResolver.inspectSymlinkStatus(
+                bundlePath: "/Applications/AfterTalk.app",
+                executablePath: "/Applications/AfterTalk.app/Contents/MacOS/AfterTalk",
+                platform: .macOS,
+                fileExists: { $0 == "/Applications/AfterTalk.app/Contents/MacOS/aft" }
+            ),
+            .notInstalled
+        )
+        XCTAssertEqual(
+            CLIPathResolver.inspectSymlinkStatus(
+                bundlePath: "/Applications/AfterTalk.app",
+                executablePath: "/Applications/AfterTalk.app/Contents/MacOS/AfterTalk",
+                platform: .macOS,
+                fileExists: { $0 == "/usr/local/bin/aft" }
+            ),
+            .installed(path: "/usr/local/bin/aft")
+        )
     }
 
     func testApplicationsInstallPlanner() {

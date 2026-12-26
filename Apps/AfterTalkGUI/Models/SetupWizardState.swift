@@ -119,6 +119,8 @@ final class SetupWizardState {
     @State var enableLToUDP: Bool = true
     @State var linuxMountBaseDirectory: String = ""
     @State var detectedLANIP: String = ""
+    /// Optional deterministic path override for automated QA screenshots.
+    var mcpCommandPathOverride: String?
     @State var showHelpPopover: Bool = false
     @State var showServiceInfoPopup: Bool = false
     @State var infoPopupTitle: String = ""
@@ -131,6 +133,7 @@ final class SetupWizardState {
     /// Populate wizard draft with recommended defaults (preserving user-specific paths if already configured).
     func prepare(from appState: AppState) {
         currentStep = .welcome
+        mcpCommandPathOverride = nil
         showHelpPopover = false
         proxyCopyFeedback = ""
         mcpCopyFeedback = ""
@@ -228,6 +231,9 @@ final class SetupWizardState {
         enableLToUDP = true
         linuxMountBaseDirectory = "\(home)/AfterTalk"
         detectedLANIP = "192.168.1.42"
+        mcpCommandPathOverride = platform == .macOS
+            ? "/Applications/AfterTalk.app/Contents/MacOS/aft"
+            : "/usr/bin/aft"
     }
 
     var routerSeedMode: RouterSeedMode {
@@ -279,18 +285,27 @@ final class SetupWizardState {
         return (idx >= 0 && idx < all.count) ? all[idx] : .passthrough
     }
 
+    func mcpCommandPath(appState: AppState) -> String {
+        if let override = mcpCommandPathOverride, !override.isEmpty {
+            return override
+        }
+        return appState.fskitService.resolvedMCPCommandPath(platform: appState.mountUIPlatform)
+    }
+
     func copyProxyEndpoint() {
         PlatformBridge.copyToClipboard(formattedProxyEndpoint)
         proxyCopyFeedback = "Copied \(formattedProxyEndpoint) to clipboard."
     }
 
-    func copyMCPConfig() {
-        PlatformBridge.copyToClipboard(SetupWizardDefaults.mcpClientConfigJSON())
+    func copyMCPConfig(appState: AppState) {
+        let cmd = mcpCommandPath(appState: appState)
+        PlatformBridge.copyToClipboard(SetupWizardDefaults.mcpClientConfigJSON(command: cmd))
         mcpCopyFeedback = "Copied MCP config JSON to clipboard."
     }
 
-    func copyClaudeCodeCommand() {
-        PlatformBridge.copyToClipboard(SetupWizardDefaults.claudeCodeMCPCommand)
+    func copyClaudeCodeCommand(appState: AppState) {
+        let cmd = mcpCommandPath(appState: appState)
+        PlatformBridge.copyToClipboard(SetupWizardDefaults.claudeCodeMCPCommand(command: cmd))
         mcpCopyFeedback = "Copied Claude Code command to clipboard."
     }
 
