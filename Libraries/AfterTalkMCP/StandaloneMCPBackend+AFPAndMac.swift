@@ -1068,31 +1068,29 @@ extension StandaloneMCPBackend {
             throw AfterTalkMCPError.operationFailed("No Desktop DB icon found for \(cr)/\(ft).")
         }
 
-        // 2. Extract from FileTarget resource fork (icl8 -> icl4 -> ICN# or ics8 -> ics4 -> ics#)
+        // 2. Extract from FileTarget resource fork (custom icon -16455 -> BNDL/FREF -> ID 128 -> any icon ID)
         guard let target else {
             throw AfterTalkMCPError.invalidArgument("Provide 'target' or ('session_id', 'creator', 'file_type').")
         }
         let file = try await extractClassicMacFile(target: target)
-        let preferredTypes = preferSmall
-            ? ["ics8", "ics4", "ics#", "icl8", "icl4", "ICN#"]
-            : ["icl8", "icl4", "ICN#", "ics8", "ics4", "ics#"]
-
-        var parsedIcon: MacIconParser.MacIcon? = nil
-        for iconType in preferredTypes {
-            if let found = MacIconParser.extractIcon(from: file.resourceFork, type: iconType) {
-                parsedIcon = found
-                break
-            }
-        }
-        if parsedIcon == nil {
-            parsedIcon = MacIconParser.extractIcon(from: file.resourceFork)
-        }
-
-        guard let icon = parsedIcon, let png = icon.toPNG() else {
+        let effectiveFileType = fileType ?? (file.fileType.value != 0 ? file.fileType.stringValue : nil)
+        guard let extracted = MacIconParser.extractIconWithMetadata(
+            from: file.resourceFork,
+            preferSmall: preferSmall,
+            fileType: effectiveFileType
+        ),
+              let png = extracted.icon.toPNG() else {
             throw AfterTalkMCPError.operationFailed("No Classic Mac icon resource (icl8/icl4/ICN#/ics8/ics4/ics#) found.")
         }
         return (
-            .object(["source": .string("resource_fork"), "name": .string(file.filename), "width": .int(icon.width), "height": .int(icon.height)]),
+            .object([
+                "source": .string("resource_fork"),
+                "name": .string(file.filename),
+                "resource_type": .string(extracted.resourceType),
+                "resource_id": .int(Int(extracted.resourceID)),
+                "width": .int(extracted.icon.width),
+                "height": .int(extracted.icon.height),
+            ]),
             png
         )
     }

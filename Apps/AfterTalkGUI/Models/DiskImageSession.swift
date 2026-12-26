@@ -297,18 +297,7 @@ final class DiskImageSession: Identifiable {
     }
 
     private static func extractBestIcon(from resources: [ResourceFork.Resource]) -> MacIconParser.MacIcon? {
-        for typeStr in ["icl8", "icl4", "ICN#"] {
-            if let res = resources.first(where: { $0.type.stringValue == typeStr && $0.id == 128 })
-                ?? resources.first(where: { $0.type.stringValue == typeStr }) {
-                let maskData = (typeStr == "ICN#")
-                    ? nil
-                    : resources.first(where: { $0.type.stringValue == "ICN#" && $0.id == res.id })?.data
-                if let icon = MacIconParser.parseIcon(data: res.data, type: typeStr, maskData: maskData) {
-                    return icon
-                }
-            }
-        }
-        return nil
+        MacIconParser.extractIconWithMetadata(from: resources, preferSmall: false)?.icon
     }
 
     // MARK: - Content & Resource Viewers

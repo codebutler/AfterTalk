@@ -120,6 +120,7 @@ final class PrintSharingService {
     @State var boundInterface: String = ""
     @State var boundAddress: String = ""
     @State var boundLPRAddress: String = ""
+    @State var boundLPRPort: UInt16 = 0
     @State var activePrinterSummary: String = ""
 
     @State var receivedJobs: [ReceivedPrintJobRecord] = []
@@ -243,7 +244,7 @@ final class PrintSharingService {
         return value
     }
 
-    func start(availableInterfaces: [String], useXPC: Bool = false) {
+    func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
 
@@ -266,11 +267,14 @@ final class PrintSharingService {
 
         let effectiveLPRPort: UInt16
         if lprEnabled {
-            guard let port = parsedLPRPort else {
+            if let port = parsedLPRPort {
+                effectiveLPRPort = port
+            } else if allowEphemeralPort && lprPort.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+                effectiveLPRPort = 0
+            } else {
                 errorMessage = "Enter a valid LPR TCP port (1–65535)."
                 return
             }
-            effectiveLPRPort = port
         } else {
             effectiveLPRPort = LPRConstants.defaultPort
         }
@@ -408,6 +412,7 @@ final class PrintSharingService {
                     let boundPort = try await lpr.start()
                     activeLPR = lpr
                     self.lprServer = lpr
+                    self.boundLPRPort = boundPort
                     let hostIP = LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1"
                     self.boundLPRAddress = "\(hostIP):\(boundPort)"
                 }
@@ -520,6 +525,7 @@ final class PrintSharingService {
             self.boundInterface = ""
             self.boundAddress = ""
             self.boundLPRAddress = ""
+            self.boundLPRPort = 0
             self.activePrinterSummary = ""
             if self.errorMessage.isEmpty {
                 self.statusMessage = "Virtual printers are off."
@@ -556,6 +562,7 @@ final class PrintSharingService {
         boundInterface = ""
         boundAddress = ""
         boundLPRAddress = ""
+        boundLPRPort = 0
         activePrinterSummary = ""
         if activePAP != nil || activeLPR != nil {
             Task {

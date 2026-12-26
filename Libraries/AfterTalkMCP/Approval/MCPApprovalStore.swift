@@ -274,6 +274,11 @@ public actor MCPApprovalStore {
         approved[Self.normalizeClientID(name)]?.readOnly ?? false
     }
 
+    /// Returns the persisted `displayName` for an approved client matching `name`, if any.
+    public func displayName(for name: String) -> String? {
+        approved[Self.normalizeClientID(name)]?.displayName
+    }
+
     /// Registers an active connected session with its teardown callback.
     public func registerConnection(
         id: UUID = UUID(),

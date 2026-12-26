@@ -179,8 +179,29 @@ public enum MacIconParser {
         #endif
     }
 
-    /// Custom icon resource ID
+    /// Result of extracting an icon from a Classic Mac resource fork, including the
+    /// matched icon resource type (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`) and ID.
+    ///
+    /// References:
+    /// - *Inside Macintosh: More Macintosh Toolbox*, Chapter 5 "Icon Utilities" (pp. 5-5 to 5-9)
+    /// - *Inside Macintosh: Macintosh Toolbox Essentials*, Chapter 7 "Finder Interface" (pp. 7-18 to 7-26, 7-49 to 7-53)
+    public struct ExtractedMacIcon: Sendable {
+        public let icon: MacIcon
+        public let resourceType: String
+        public let resourceID: Int16
+
+        public init(icon: MacIcon, resourceType: String, resourceID: Int16) {
+            self.icon = icon
+            self.resourceType = resourceType
+            self.resourceID = resourceID
+        }
+    }
+
+    /// Custom icon resource ID (`kCustomIconResource`, set via Finder Get Info)
     public static let customIconResourceID: Int16 = -16455
+
+    /// Conventional application icon family resource ID when no `BNDL`/`FREF` mapping is present.
+    public static let defaultApplicationIconResourceID: Int16 = 128
 
     /// Icon type codes
     public static let smallIcon1Bit = "ics#"   // 16x16 1-bit with mask
@@ -190,96 +211,339 @@ public enum MacIconParser {
     public static let largeIcon4Bit = "icl4"   // 32x32 4-bit color
     public static let largeIcon8Bit = "icl8"   // 32x32 8-bit color
 
-    /// Extract the best available icon from a resource fork (parses resource fork once and applies companion masks)
-    /// Prefers small icons (16x16) and higher color depth
-    public static func extractIcon(from resourceFork: Data) -> MacIcon? {
-        guard let resources = ResourceFork.parse(resourceFork) else { return nil }
-        let customResources = resources.filter { $0.id == customIconResourceID }
+    /// All supported Classic Mac icon family resource types (32×32 and 16×16).
+    public static let allIconTypeCodes: [String] = [
+        largeIcon8Bit, largeIcon4Bit, largeIcon1Bit,
+        smallIcon8Bit, smallIcon4Bit, smallIcon1Bit,
+    ]
 
-        func dataFor(_ type: String) -> Data? {
-            let code = FourCharCode(type)
-            return customResources.first { $0.type == code }?.data
+    /// Resolves icon family resource IDs declared by `BNDL` and `FREF` resources.
+    ///
+    /// Follows *Inside Macintosh: Macintosh Toolbox Essentials*, Chapter 7 "Finder Interface":
+    /// - `BNDL` layout (Figure 7-11, p. 7-52): 4-byte owner signature, 2-byte owner ID,
+    ///   2-byte `typeCount - 1`, then repeated `(resType: 4B, mappingCount - 1: 2B,
+    ///   (localID: Int16, resourceID: Int16) × mappingCount)` tables for `'ICN#'` and `'FREF'`.
+    /// - `FREF` layout (Figure 7-10, p. 7-50): 4-byte `fileType` (`'APPL'`, `'TEXT'`, etc.)
+    ///   followed by 2-byte `localIconID` indexing into the `BNDL`'s `'ICN#'` table.
+    ///
+    /// - Parameters:
+    ///   - resources: Parsed resource entries from a Classic Mac resource fork.
+    ///   - fileType: Optional 4-character file type to match first (defaults to `"APPL"`).
+    /// - Returns: Ordered, deduplicated icon family resource IDs referenced by `BNDL`/`FREF`.
+    public static func bundleIconResourceIDs(
+        from resources: [ResourceFork.Resource],
+        fileType: String? = nil
+    ) -> [Int16] {
+        let bndlType = FourCharCode("BNDL")
+        let frefType = FourCharCode("FREF")
+        let icnHashType = FourCharCode(largeIcon1Bit)
+
+        let bndlResources = resources
+            .filter { $0.type == bndlType }
+            .sorted { lhs, rhs in
+                if lhs.id == defaultApplicationIconResourceID && rhs.id != defaultApplicationIconResourceID { return true }
+                if rhs.id == defaultApplicationIconResourceID && lhs.id != defaultApplicationIconResourceID { return false }
+                return lhs.id < rhs.id
+            }
+        guard !bndlResources.isEmpty else { return [] }
+
+        let frefByID: [Int16: ResourceFork.Resource] = Dictionary(
+            resources.filter { $0.type == frefType }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        let desiredType: FourCharCode? = {
+            guard let ft = fileType, !ft.isEmpty else { return nil }
+            return FourCharCode(ft)
+        }()
+        let applType = FourCharCode("APPL")
+
+        var primaryIDs: [Int16] = []
+        var applIDs: [Int16] = []
+        var secondaryIDs: [Int16] = []
+
+        for bndl in bndlResources {
+            let data = bndl.data
+            // BNDL header: signature (4) + ownerID (2) + typeCountMinusOne (2) = 8 bytes
+            guard data.count >= 8 else { continue }
+            let rawTypeCount = data.readUInt16(at: 6)
+            if rawTypeCount == 0xFFFF { continue }
+            let typeCount = Int(rawTypeCount) + 1
+
+            var offset = 8
+            var iconMap: [(localID: Int16, resourceID: Int16)] = []
+            var frefMap: [(localID: Int16, resourceID: Int16)] = []
+
+            for _ in 0..<typeCount {
+                guard offset + 6 <= data.count,
+                      let typeBytes = data.safeSubdata(offset: offset, length: 4),
+                      let entryType = FourCharCode(parsing: typeBytes) else {
+                    break
+                }
+                let rawMapCount = data.readUInt16(at: offset + 4)
+                offset += 6
+                let mapCount = (rawMapCount == 0xFFFF) ? 0 : (Int(rawMapCount) + 1)
+                guard offset + mapCount * 4 <= data.count else { break }
+
+                for _ in 0..<mapCount {
+                    let localID = Int16(bitPattern: data.readUInt16(at: offset))
+                    let resID = Int16(bitPattern: data.readUInt16(at: offset + 2))
+                    offset += 4
+                    if entryType == icnHashType {
+                        iconMap.append((localID, resID))
+                    } else if entryType == frefType {
+                        frefMap.append((localID, resID))
+                    }
+                }
+            }
+
+            guard !iconMap.isEmpty else { continue }
+            let iconByLocalID = Dictionary(iconMap, uniquingKeysWith: { first, _ in first })
+
+            // Resolve FREF entries referenced by this BNDL (or all FREFs if none explicitly listed)
+            let candidateFREFs: [ResourceFork.Resource]
+            if !frefMap.isEmpty {
+                candidateFREFs = frefMap.compactMap { frefByID[$0.resourceID] }
+            } else {
+                candidateFREFs = Array(frefByID.values).sorted { $0.id < $1.id }
+            }
+
+            for fref in candidateFREFs {
+                // FREF layout: fileType (4) + localIconID (2) + optional Pascal filename
+                guard fref.data.count >= 6,
+                      let ftBytes = fref.data.safeSubdata(offset: 0, length: 4),
+                      let frefFileType = FourCharCode(parsing: ftBytes) else {
+                    continue
+                }
+                let localIconID = Int16(bitPattern: fref.data.readUInt16(at: 4))
+                guard let resolvedIconID = iconByLocalID[localIconID] else { continue }
+
+                if let desiredType, frefFileType == desiredType {
+                    primaryIDs.append(resolvedIconID)
+                } else if frefFileType == applType {
+                    applIDs.append(resolvedIconID)
+                } else {
+                    secondaryIDs.append(resolvedIconID)
+                }
+            }
+
+            // Append all remaining BNDL-mapped icon IDs ordered by local ID
+            for (_, resID) in iconMap.sorted(by: { $0.localID < $1.localID }) {
+                secondaryIDs.append(resID)
+            }
         }
 
-        let smallMask = dataFor(smallIcon1Bit)
-        if let d = dataFor(smallIcon8Bit), let icon = parseIcon(data: d, type: smallIcon8Bit, maskData: smallMask) { return icon }
-        if let d = dataFor(smallIcon4Bit), let icon = parseIcon(data: d, type: smallIcon4Bit, maskData: smallMask) { return icon }
-        if let d = smallMask, let icon = parseIcon(data: d, type: smallIcon1Bit) { return icon }
+        var ordered: [Int16] = []
+        var seen: Set<Int16> = []
+        for id in primaryIDs + applIDs + secondaryIDs {
+            if seen.insert(id).inserted {
+                ordered.append(id)
+            }
+        }
+        return ordered
+    }
 
-        let largeMask = dataFor(largeIcon1Bit)
-        if let d = dataFor(largeIcon8Bit), let icon = parseIcon(data: d, type: largeIcon8Bit, maskData: largeMask) { return icon }
-        if let d = dataFor(largeIcon4Bit), let icon = parseIcon(data: d, type: largeIcon4Bit, maskData: largeMask) { return icon }
-        if let d = largeMask, let icon = parseIcon(data: d, type: largeIcon1Bit) { return icon }
+    /// Computes ordered candidate icon family resource IDs for a resource fork:
+    /// 1. Finder custom icon (`-16455`)
+    /// 2. `BNDL`/`FREF`-mapped icon family IDs (matching `fileType`, then `'APPL'`, then others)
+    /// 3. Standard application icon ID (`128`)
+    /// 4. Any remaining icon family IDs present in the resource fork (non-negative ascending, then negative).
+    private static func candidateIconResourceIDs(
+        from resources: [ResourceFork.Resource],
+        fileType: String?
+    ) -> [Int16] {
+        let iconTypeSet = Set(allIconTypeCodes.map { FourCharCode($0) })
+        let presentIconIDs = Set(resources.filter { iconTypeSet.contains($0.type) }.map(\.id))
+        guard !presentIconIDs.isEmpty else { return [] }
+
+        var ordered: [Int16] = []
+        var seen: Set<Int16> = []
+        func appendIfPresent(_ id: Int16) {
+            if presentIconIDs.contains(id), seen.insert(id).inserted {
+                ordered.append(id)
+            }
+        }
+
+        // 1. Finder Get Info custom icon (-16455) always takes precedence
+        appendIfPresent(customIconResourceID)
+
+        // 2. BNDL / FREF application or document icon family IDs
+        for id in bundleIconResourceIDs(from: resources, fileType: fileType) {
+            appendIfPresent(id)
+        }
+
+        // 3. Conventional application icon family ID (128)
+        appendIfPresent(defaultApplicationIconResourceID)
+
+        // 4. Fallback: all remaining icon IDs (positive/zero IDs ascending first, then negative IDs)
+        let remaining = presentIconIDs.filter { !seen.contains($0) }.sorted { lhs, rhs in
+            let lhsNonNeg = lhs >= 0
+            let rhsNonNeg = rhs >= 0
+            if lhsNonNeg != rhsNonNeg { return lhsNonNeg }
+            return lhs < rhs
+        }
+        ordered.append(contentsOf: remaining)
+        return ordered
+    }
+
+    /// Extract the best available icon from already-parsed resources with full `BNDL`/`FREF`
+    /// resolution, custom-icon precedence (`-16455`), companion mask application, and fallback
+    /// across all present icon family IDs and sizes (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`).
+    ///
+    /// - Parameters:
+    ///   - resources: Parsed resources from ``ResourceFork/parse(_:)``.
+    ///   - preferSmall: When `true`, prefers 16×16 (`ics8`/`ics4`/`ics#`) before 32×32 (`icl8`/`icl4`/`ICN#`);
+    ///     when `false`, prefers 32×32 before falling back to 16×16.
+    ///   - fileType: Optional 4-character file type used to select the matching `FREF` entry in `BNDL`.
+    /// - Returns: The decoded ``ExtractedMacIcon`` (icon + matched resource type & ID), or `nil`.
+    public static func extractIconWithMetadata(
+        from resources: [ResourceFork.Resource],
+        preferSmall: Bool = true,
+        fileType: String? = nil
+    ) -> ExtractedMacIcon? {
+        let candidateIDs = candidateIconResourceIDs(from: resources, fileType: fileType)
+        guard !candidateIDs.isEmpty else { return nil }
+
+        let preferredTypes: [String] = preferSmall
+            ? [smallIcon8Bit, smallIcon4Bit, smallIcon1Bit, largeIcon8Bit, largeIcon4Bit, largeIcon1Bit]
+            : [largeIcon8Bit, largeIcon4Bit, largeIcon1Bit, smallIcon8Bit, smallIcon4Bit, smallIcon1Bit]
+
+        // Index icon resources by (type, id) once for O(1) lookup of icon + companion mask
+        var byTypeAndID: [FourCharCode: [Int16: Data]] = [:]
+        let iconTypeSet = Set(allIconTypeCodes.map { FourCharCode($0) })
+        for res in resources where iconTypeSet.contains(res.type) {
+            if byTypeAndID[res.type]?[res.id] == nil {
+                byTypeAndID[res.type, default: [:]][res.id] = res.data
+            }
+        }
+
+        let smallMaskType = FourCharCode(smallIcon1Bit)
+        let largeMaskType = FourCharCode(largeIcon1Bit)
+
+        for candidateID in candidateIDs {
+            for typeStr in preferredTypes {
+                let code = FourCharCode(typeStr)
+                guard let iconData = byTypeAndID[code]?[candidateID] else { continue }
+                let maskData: Data?
+                switch typeStr {
+                case smallIcon4Bit, smallIcon8Bit:
+                    maskData = byTypeAndID[smallMaskType]?[candidateID]
+                case largeIcon4Bit, largeIcon8Bit:
+                    maskData = byTypeAndID[largeMaskType]?[candidateID]
+                default:
+                    maskData = nil
+                }
+                if let icon = parseIcon(data: iconData, type: typeStr, maskData: maskData) {
+                    return ExtractedMacIcon(icon: icon, resourceType: typeStr, resourceID: candidateID)
+                }
+            }
+        }
 
         return nil
     }
 
-    /// Extract a specific icon type from a resource fork (applies companion ics#/ICN# mask if present)
-    public static func extractIcon(from resourceFork: Data, type: String) -> MacIcon? {
+    /// Extract the best available icon from a resource fork with metadata (resource type & ID).
+    ///
+    /// Resolves custom icons (`-16455`), `BNDL`/`FREF` application/document icons, ID `128`,
+    /// and any remaining icon family IDs; automatically decompresses compressed icon resources
+    /// (`dcmp 0–3`) and applies companion `ics#`/`ICN#` transparency masks.
+    public static func extractIconWithMetadata(
+        from resourceFork: Data,
+        preferSmall: Bool = true,
+        fileType: String? = nil
+    ) -> ExtractedMacIcon? {
+        guard let resources = ResourceFork.parse(resourceFork) else { return nil }
+        return extractIconWithMetadata(from: resources, preferSmall: preferSmall, fileType: fileType)
+    }
+
+    /// Extract the best available icon from a resource fork (parses resource fork once and applies companion masks).
+    /// Prefers custom icon (`-16455`), then `BNDL`/`FREF` icon IDs, then ID `128`, then any present icon ID;
+    /// prefers small icons (16×16) and higher color depth by default.
+    public static func extractIcon(from resourceFork: Data) -> MacIcon? {
+        extractIconWithMetadata(from: resourceFork, preferSmall: true, fileType: nil)?.icon
+    }
+
+    /// Extract a specific icon type from a resource fork (applies companion `ics#`/`ICN#` mask if present).
+    /// Checks custom icon ID (`-16455`), `BNDL`/`FREF` icon IDs, ID `128`, and any remaining ID for `type`.
+    public static func extractIcon(from resourceFork: Data, type: String, fileType: String? = nil) -> MacIcon? {
         guard let resources = ResourceFork.parse(resourceFork) else { return nil }
         let targetCode = FourCharCode(type)
-        guard let iconData = resources.first(where: { $0.type == targetCode && $0.id == customIconResourceID })?.data else {
-            return nil
-        }
+        let candidateIDs = candidateIconResourceIDs(from: resources, fileType: fileType)
 
-        let maskType: String?
+        let maskCode: FourCharCode?
         switch type {
-        case smallIcon4Bit, smallIcon8Bit: maskType = smallIcon1Bit
-        case largeIcon4Bit, largeIcon8Bit: maskType = largeIcon1Bit
-        default: maskType = nil
+        case smallIcon4Bit, smallIcon8Bit: maskCode = FourCharCode(smallIcon1Bit)
+        case largeIcon4Bit, largeIcon8Bit: maskCode = FourCharCode(largeIcon1Bit)
+        default: maskCode = nil
         }
 
-        let maskData: Data? = maskType.flatMap { mt in
-            let code = FourCharCode(mt)
-            return resources.first(where: { $0.type == code && $0.id == customIconResourceID })?.data
+        for candidateID in candidateIDs {
+            guard let iconData = resources.first(where: { $0.type == targetCode && $0.id == candidateID })?.data else {
+                continue
+            }
+            let maskData = maskCode.flatMap { mc in
+                resources.first(where: { $0.type == mc && $0.id == candidateID })?.data
+            }
+            if let icon = parseIcon(data: iconData, type: type, maskData: maskData) {
+                return icon
+            }
         }
-        return parseIcon(data: iconData, type: type, maskData: maskData)
+        return nil
     }
 
-    /// Parse raw icon data of a given type
+    /// Parse raw icon data of a given type (transparently decompressing `0xA89F6572` `dcmp 0–3` payloads).
     public static func parseIcon(data: Data, type: String) -> MacIcon? {
-        switch type {
-        case smallIcon1Bit:
-            return parseIcsHash(data)
-        case smallIcon4Bit:
-            return parseIcs4(data, mask: nil)
-        case smallIcon8Bit:
-            return parseIcs8(data, mask: nil)
-        case largeIcon1Bit:
-            return parseIcnHash(data)
-        case largeIcon4Bit:
-            return parseIcl4(data, mask: nil)
-        case largeIcon8Bit:
-            return parseIcl8(data, mask: nil)
-        default:
-            return nil
-        }
+        parseIcon(data: data, type: type, maskData: nil)
     }
 
-    /// Parse raw icon data with an optional mask from the companion B&W icon
+    /// Parse raw icon data with an optional mask from the companion B&W icon.
     ///
-    /// Color icons (ics4, ics8, icl4, icl8) don't have their own transparency data.
-    /// The mask comes from the companion B&W icon (ics# or ICN#).
+    /// Color icons (`ics4`, `ics8`, `icl4`, `icl8`) do not store their own transparency mask;
+    /// the 1-bit mask comes from the second half of the companion `ics#` (16×16) or `ICN#` (32×32).
+    /// If either `data` or `maskData` begins with the Classic Mac compressed resource magic
+    /// `0xA89F6572` (System 7.6.1 `PTCH 0` `0x00DA`), it is decompressed via ``ResourceDecompression``
+    /// prior to pixel decoding.
     ///
     /// - Parameters:
-    ///   - data: The color icon data
-    ///   - type: The icon type (e.g., "ics8", "icl4")
-    ///   - maskData: Optional mask data from ics# (16x16) or ICN# (32x32)
-    /// - Returns: Parsed icon with transparency applied, or nil if parsing fails
+    ///   - data: The icon resource payload (raw or `dcmp`-compressed).
+    ///   - type: The 4-character icon resource type (e.g., `"ics8"`, `"icl4"`, `"ICN#"`).
+    ///   - maskData: Optional mask resource payload from `ics#` (16×16) or `ICN#` (32×32).
+    /// - Returns: Parsed icon with transparency applied, or `nil` if parsing fails.
     public static func parseIcon(data: Data, type: String, maskData: Data?) -> MacIcon? {
+        let effectiveData: Data
+        if ResourceDecompression.isCompressed(data) {
+            guard let decompressed = ResourceDecompression.decompress(data) else {
+                return nil
+            }
+            effectiveData = decompressed
+        } else {
+            effectiveData = data
+        }
+
+        let effectiveMask: Data?
+        if let m = maskData {
+            if ResourceDecompression.isCompressed(m) {
+                effectiveMask = ResourceDecompression.decompress(m)
+            } else {
+                effectiveMask = m
+            }
+        } else {
+            effectiveMask = nil
+        }
+
         switch type {
         case smallIcon1Bit:
-            return parseIcsHash(data)
+            return parseIcsHash(effectiveData)
         case smallIcon4Bit:
-            return parseIcs4(data, mask: maskData)
+            return parseIcs4(effectiveData, mask: effectiveMask)
         case smallIcon8Bit:
-            return parseIcs8(data, mask: maskData)
+            return parseIcs8(effectiveData, mask: effectiveMask)
         case largeIcon1Bit:
-            return parseIcnHash(data)
+            return parseIcnHash(effectiveData)
         case largeIcon4Bit:
-            return parseIcl4(data, mask: maskData)
+            return parseIcl4(effectiveData, mask: effectiveMask)
         case largeIcon8Bit:
-            return parseIcl8(data, mask: maskData)
+            return parseIcl8(effectiveData, mask: effectiveMask)
         default:
             return nil
         }

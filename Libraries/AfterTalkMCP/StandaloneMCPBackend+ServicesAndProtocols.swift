@@ -269,6 +269,7 @@ extension StandaloneMCPBackend {
             guard !volArray.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("afp_server requires config.volumes: [{local_path, name, read_only?}].")
             }
+            let defaultReadOnly = cfg["read_only"]?.boolValue ?? false
             var volumes: [AFPServerVolume] = []
             for (idx, v) in volArray.enumerated() {
                 guard let obj = v.objectValue,
@@ -281,13 +282,38 @@ extension StandaloneMCPBackend {
                     name: volName,
                     volumeID: UInt16(idx + 1),
                     rootPath: URL(fileURLWithPath: expanded),
-                    readOnly: obj["read_only"]?.boolValue ?? false
+                    readOnly: obj["read_only"]?.boolValue ?? defaultReadOnly
                 ))
             }
             let enableAppleTalk = cfg["enable_appletalk"]?.boolValue ?? false
             let enableTCP = cfg["enable_tcp"]?.boolValue ?? true
             let tcpPort = UInt16(cfg["tcp_port"]?.intValue ?? 548)
+            let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? true
+            let enableSLP = cfg["enable_slp"]?.boolValue ?? true
             let allowGuest = cfg["allow_guest"]?.boolValue ?? true
+            let loginMessage = cfg["login_message"]?.stringValue ?? ""
+            let authUserRaw = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let authUser: String? = authUserRaw.isEmpty ? nil : authUserRaw
+            let authPass: String = cfg["auth_pass"]?.stringValue
+                ?? cfg["auth_pass_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
+                ?? ""
+            let allowChangePassword = cfg["allow_change_password"]?.boolValue ?? false
+
+            var users: [AFPServerUser] = []
+            if let user = authUser {
+                users.append(AFPServerUser(
+                    username: user,
+                    password: authPass,
+                    canChangePassword: allowChangePassword
+                ))
+            }
+            if !allowGuest && users.isEmpty {
+                throw AfterTalkMCPError.invalidArgument("afp_server requires 'auth_user' when 'allow_guest' is false.")
+            }
+            let userStore: (any AFPServerUserStore)? = (allowChangePassword && !users.isEmpty)
+                ? InMemoryAFPUserStore(users: users)
+                : nil
+            let supportedUAMs: [String] = users.isEmpty ? ["No User Authent"] : AFPServerUAM.allNames
             let iface = cfg["interface"]?.stringValue ?? configuration.defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
             let afpCfg = AFPServerConfig(
                 serverName: serverName,
@@ -295,20 +321,45 @@ extension StandaloneMCPBackend {
                 enableAppleTalk: enableAppleTalk,
                 enableTCP: enableTCP,
                 tcpPort: tcpPort,
-                allowGuest: allowGuest
+                enableBonjour: enableBonjour,
+                enableSLP: enableSLP,
+                supportedUAMs: supportedUAMs,
+                allowGuest: allowGuest,
+                users: users,
+                userStore: userStore,
+                loginMessage: loginMessage
             )
             let server = try await AFPServerCore(config: afpCfg, volumes: volumes)
-            let task = Task<Void, Never> { _ = try? await server.start() }
+            let startErrorBox = StartErrorBox()
+            let task = Task<Void, Never> {
+                do {
+                    try await server.start()
+                } catch is CancellationError {
+                    // Normal shutdown
+                } catch {
+                    startErrorBox.set(error)
+                    await server.stop()
+                }
+            }
+            await server.waitUntilListening()
+            if let err = startErrorBox.error {
+                task.cancel()
+                throw err
+            }
+            let actualTCPPort = await server.boundTCPPort ?? tcpPort
             let summary: Value = .object([
                 "server_name": .string(serverName),
                 "enable_appletalk": .bool(enableAppleTalk),
                 "enable_tcp": .bool(enableTCP),
-                "tcp_port": .int(Int(tcpPort)),
+                "tcp_port": .int(Int(actualTCPPort)),
+                "allow_guest": .bool(allowGuest),
+                "auth_user": authUser.map { .string($0) } ?? .null,
+                "allow_change_password": .bool(userStore != nil),
                 "volumes": .array(volumes.map { .string($0.name) }),
             ])
             services[sid] = ManagedServiceEntry(id: sid, kind: "afp_server", startedAt: Date(), handle: .afpServer(server: server, task: task, configSummary: summary))
 
-        case "print_server":
+        case "print_server", "print", "lpr":
             let printerName = cfg["printer_name"]?.stringValue ?? "AfterTalk LaserWriter"
             let zone = cfg["zone"]?.stringValue ?? "*"
             let outDirStr = cfg["output_dir"]?.stringValue
@@ -328,8 +379,10 @@ extension StandaloneMCPBackend {
             var papServers: [PAPServer] = []
             var openedIO: (any AppleTalkDatagramIO)? = nil
             var lprServer: LPRServer? = nil
+            var boundLPRPort: UInt16 = 0
 
-            let enablePAP = cfg["enable_pap"]?.boolValue ?? true
+            let defaultEnablePAP = (lowerKind != "lpr")
+            let enablePAP = cfg["enable_pap"]?.boolValue ?? defaultEnablePAP
             if enablePAP {
                 let txSpec = Self.decodeTransportFromDict(cfg["transport"])
                 let tx = try resolveAppleTalkTransport(txSpec)
@@ -352,14 +405,16 @@ extension StandaloneMCPBackend {
                 papServers.append(pap)
             }
 
-            if let lprObj = cfg["lpr"]?.objectValue, lprObj["enabled"]?.boolValue == true {
-                let lprPort = UInt16(lprObj["port"]?.intValue ?? Int(LPRConstants.defaultPort))
+            let lprObj = cfg["lpr"]?.objectValue
+            let enableLPR = lprObj?["enabled"]?.boolValue ?? cfg["enable_lpr"]?.boolValue ?? (lowerKind == "lpr")
+            if enableLPR {
+                let lprPort = UInt16(lprObj?["port"]?.intValue ?? cfg["lpr_port"]?.intValue ?? Int(LPRConstants.defaultPort))
                 let lprCfg = LPRServerConfiguration(printerName: printerName, port: lprPort)
                 let lpr = LPRServer(configuration: lprCfg) { job in
                     let detail = (try? PrintOutputBackend.process(job: job, mode: outputMode).detail) ?? "saved"
                     recorder.record(title: job.metadata.title ?? "LPR Job", source: "LPR", byteCount: job.data.count, outputDetail: detail)
                 }
-                _ = try await lpr.start()
+                boundLPRPort = try await lpr.start()
                 lprServer = lpr
             }
 
@@ -368,6 +423,7 @@ extension StandaloneMCPBackend {
                 "zone": .string(zone),
                 "pap_enabled": .bool(enablePAP),
                 "lpr_enabled": .bool(lprServer != nil),
+                "lpr_port": lprServer != nil ? .int(Int(boundLPRPort)) : .null,
             ])
             services[sid] = ManagedServiceEntry(
                 id: sid,
@@ -1430,6 +1486,20 @@ extension StandaloneMCPBackend {
         } catch {
             return nil
         }
+    }
+}
+
+/// Thread-safe error box used to capture async startup failures before `waitUntilListening()` resumes.
+private final class StartErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Error?
+
+    func set(_ error: Error) {
+        lock.withLock { stored = error }
+    }
+
+    var error: Error? {
+        lock.withLock { stored }
     }
 }
 #endif
