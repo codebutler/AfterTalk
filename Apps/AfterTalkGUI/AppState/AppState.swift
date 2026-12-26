@@ -136,8 +136,8 @@ final class AppState {
         routerService.aurpPeerSpecs
     }
     @State var globalLocalNode: String = "1"
-    @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
-    @State var useSystemAccentScheme: Bool = false
+    @State var currentSchemeIndex: Int = 10  // Fallback when System variation is off: Lavender (index 10)
+    @State var useSystemAccentScheme: Bool = true
     /// Cached Platinum scheme derived from the host OS accent color (Omarchy on Linux, NSColor.controlAccentColor on macOS).
     var systemAccentScheme: PlatinumScheme = PlatinumScheme.fromSystemAccent(rgb: (0x00, 0x7A, 0xFF))
     @State var omarchyThemeAccent: OmarchyThemeAccent? = nil
