@@ -3,6 +3,7 @@
 //
 // Kitty terminal graphics protocol support for inline image display
 
+import Dispatch
 import Foundation
 #if canImport(Darwin)
 import Darwin
@@ -16,6 +17,30 @@ public enum KittyGraphics {
 
     private static let cacheLock = NSLock()
     private nonisolated(unsafe) static var _supportedCache: Bool?
+
+    /// Async wrapper over ``isSupported()`` that runs the fallback 100 ms `poll(2)` / `read(STDIN_FILENO)`
+    /// terminal capability probe off Swift's cooperative thread pool.
+    public static func isSupportedAsync() async -> Bool {
+        if let cached = cacheLock.withLock({ _supportedCache }) {
+            return cached
+        }
+
+        if isatty(STDOUT_FILENO) == 0 {
+            cacheLock.withLock { _supportedCache = false }
+            return false
+        }
+        if isSupportedByEnvironment() {
+            cacheLock.withLock { _supportedCache = true }
+            return true
+        }
+        let result: Bool = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: queryTerminalSupport())
+            }
+        }
+        cacheLock.withLock { _supportedCache = result }
+        return result
+    }
 
     /// Check if the current terminal supports Kitty graphics protocol
     ///

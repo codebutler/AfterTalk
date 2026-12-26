@@ -5,6 +5,7 @@
 
 import ArgumentParser
 import AppleTalkCore
+import Dispatch
 import Foundation
 import Logging
 import AFPProtocol
@@ -18,6 +19,37 @@ import Glibc
 // MARK: - Terminal Helpers
 
 enum TerminalHelpers {
+    /// Dedicated serial GCD queue for blocking `STDIN_FILENO` reads (`read`, `readLine`, `LineNoise.getLine`)
+    /// so interactive CLI input and Tab-completion callbacks never occupy Swift's cooperative thread pool.
+    static let stdinQueue = DispatchQueue(label: "com.codebutler.aftertalk.cli.stdin", qos: .userInteractive)
+
+    /// Read a line from stdin off Swift's cooperative thread pool.
+    static func readLineAsync(strippingNewline: Bool = true) async -> String? {
+        await withCheckedContinuation { continuation in
+            stdinQueue.async {
+                continuation.resume(returning: readLine(strippingNewline: strippingNewline))
+            }
+        }
+    }
+
+    /// Read a password without echo off Swift's cooperative thread pool.
+    static func readPasswordAsync() async -> String? {
+        await withCheckedContinuation { continuation in
+            stdinQueue.async {
+                continuation.resume(returning: readPassword())
+            }
+        }
+    }
+
+    /// Read a single password line from stdin (`--password-stdin`) off Swift's cooperative thread pool.
+    static func readPasswordFromStdinAsync() async -> String? {
+        await withCheckedContinuation { continuation in
+            stdinQueue.async {
+                continuation.resume(returning: readPasswordFromStdin())
+            }
+        }
+    }
+
     /// Read password without echo (supports UTF-8 and restores terminal on Ctrl+C / EOF)
     static func readPassword() -> String? {
         guard isatty(STDIN_FILENO) != 0 else {

@@ -41,6 +41,11 @@ jobs:
       - name: Run tests
         run: swift test
 
+      - name: Run strict cooperative-pool network tests
+        env:
+          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
+        run: swift test --filter 'AfterTalkMCPTests|AppleNetworkAssistantTests|MacIPGatewayTests|PAPProtocolTests|AppleTalkP2PTests'
+
   build-linux:
     name: Build & Test (Linux)
     runs-on: ubuntu-24.04
@@ -66,6 +71,11 @@ jobs:
 
       - name: Run tests
         run: swift test
+
+      - name: Run strict cooperative-pool network tests
+        env:
+          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
+        run: swift test --filter 'AfterTalkMCPTests|AppleNetworkAssistantTests|MacIPGatewayTests|PAPProtocolTests|AppleTalkP2PTests'
 
   build-linux-gui-wayland:
     name: Linux GUI & Headless Wayland (Sway)

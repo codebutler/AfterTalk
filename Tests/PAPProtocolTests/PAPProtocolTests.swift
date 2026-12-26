@@ -1268,5 +1268,29 @@ struct PAPProtocolTests {
         await serverAURP.close()
         await clientAURP.close()
     }
+
+    @Test("PrintOutputBackend async wrappers execute off Swift's cooperative pool")
+    func testPrintOutputBackendAsyncWrappersOffloadFromCooperativePool() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-pap-async-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let inputTxt = tmpDir.appendingPathComponent("hello.txt")
+        try Data("Hello from strict cooperative pool test\n".utf8).write(to: inputTxt)
+
+        let prepared = try await PrintOutputBackend.prepareJobAsync(from: inputTxt, for: .laserWriter)
+        #expect(!prepared.isEmpty)
+
+        let processed = try await PrintOutputBackend.processAsync(
+            data: prepared,
+            title: "StrictPoolJob",
+            mode: .savePostScript(directory: tmpDir)
+        )
+        #expect(processed.outputURL != nil)
+
+        // Ensure listCUPSPrintersAsync completes cleanly off-pool without blocking cooperative threads.
+        _ = await PrintOutputBackend.listCUPSPrintersAsync()
+    }
     #endif
 }

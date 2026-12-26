@@ -213,7 +213,7 @@ struct AFPCommand: AsyncParsableCommand {
                 } else if let username = user {
                     let password: String
                     if passwordStdin {
-                        guard let stdinPass = TerminalHelpers.readPasswordFromStdin() else {
+                        guard let stdinPass = await TerminalHelpers.readPasswordFromStdinAsync() else {
                             await state.disconnect()
                             serverEventTask.cancel()
                             throw ValidationError("Failed to read password from stdin")
@@ -226,7 +226,8 @@ struct AFPCommand: AsyncParsableCommand {
                     } else {
                         // Prompt for password
                         print("Password: ", terminator: "")
-                        guard let prompted = TerminalHelpers.readPassword() else {
+                        fflush(stdout)
+                        guard let prompted = await TerminalHelpers.readPasswordAsync() else {
                             await state.disconnect()
                             serverEventTask.cancel()
                             return
@@ -294,7 +295,8 @@ struct AFPCommand: AsyncParsableCommand {
                         print("  \(index + 1). \(vol.name)\(passwordIndicator)")
                     }
                     print("\nSelect volume (1-\(volumes.count)): ", terminator: "")
-                    if let input = readLine(), let idx = Int(input), idx >= 1, idx <= volumes.count {
+                    fflush(stdout)
+                    if let input = await TerminalHelpers.readLineAsync(), let idx = Int(input), idx >= 1, idx <= volumes.count {
                         selectedVolumeName = volumes[idx - 1].name
                     } else {
                         selectedVolumeName = volumes[0].name
@@ -347,9 +349,23 @@ struct AFPCommand: AsyncParsableCommand {
                     REPLRunner.completions(for: buffer, state: state)
                 }
 
+                // Wrap `LineNoise` for exclusive access on `TerminalHelpers.stdinQueue` so both
+                // blocking `STDIN_FILENO` reads and Tab-completion callbacks (`CLIState.getValueSync`)
+                // run strictly off Swift's cooperative thread pool.
+                final class LineNoiseBox: @unchecked Sendable {
+                    let ln: LineNoise
+                    init(_ ln: LineNoise) { self.ln = ln }
+                }
+                let lnBox = LineNoiseBox(ln)
+
                 while true {
                     let prompt = "afp:\(await state.currentPath)> "
-                    guard let line = try? ln.getLine(prompt: prompt) else {
+                    let line: String? = await withCheckedContinuation { continuation in
+                        TerminalHelpers.stdinQueue.async {
+                            continuation.resume(returning: try? lnBox.ln.getLine(prompt: prompt))
+                        }
+                    }
+                    guard let line else {
                         break
                     }
                     print("")  // Newline after input
@@ -377,7 +393,7 @@ struct AFPCommand: AsyncParsableCommand {
                 try? ln.saveHistory(toFile: historyPath)
             } else {
                 // Simple mode for piped input (no TTY)
-                while let line = readLine() {
+                while let line = await TerminalHelpers.readLineAsync() {
                     let trimmed = line.trimmingCharacters(in: .whitespaces)
                     if trimmed.isEmpty { continue }
 
@@ -502,7 +518,7 @@ struct AFPCommand: AsyncParsableCommand {
                 currentPwd = envPass
             } else {
                 FileHandle.standardOutput.write(Data("Current password for \(user.sanitizedForDisplay()): ".utf8))
-                guard let prompted = TerminalHelpers.readPassword() else {
+                guard let prompted = await TerminalHelpers.readPasswordAsync() else {
                     throw ValidationError("Cancelled.")
                 }
                 currentPwd = prompted
@@ -515,11 +531,11 @@ struct AFPCommand: AsyncParsableCommand {
                 updatedPwd = envNew
             } else {
                 FileHandle.standardOutput.write(Data("New password: ".utf8))
-                guard let first = TerminalHelpers.readPassword() else {
+                guard let first = await TerminalHelpers.readPasswordAsync() else {
                     throw ValidationError("Cancelled.")
                 }
                 FileHandle.standardOutput.write(Data("Verify new password: ".utf8))
-                guard let second = TerminalHelpers.readPassword() else {
+                guard let second = await TerminalHelpers.readPasswordAsync() else {
                     throw ValidationError("Cancelled.")
                 }
                 guard first == second else {

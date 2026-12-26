@@ -202,7 +202,7 @@ struct AFPMountCommand: AsyncParsableCommand {
             } else if let username = user {
                 let password: String
                 if passwordStdin {
-                    guard let stdinPass = TerminalHelpers.readPasswordFromStdin() else {
+                    guard let stdinPass = await TerminalHelpers.readPasswordFromStdinAsync() else {
                         throw ValidationError("Failed to read password from stdin")
                     }
                     password = stdinPass
@@ -212,7 +212,8 @@ struct AFPMountCommand: AsyncParsableCommand {
                     password = envPass
                 } else {
                     print("Password: ", terminator: "")
-                    guard let prompted = TerminalHelpers.readPassword() else {
+                    fflush(stdout)
+                    guard let prompted = await TerminalHelpers.readPasswordAsync() else {
                         await client.disconnect()
                         return
                     }

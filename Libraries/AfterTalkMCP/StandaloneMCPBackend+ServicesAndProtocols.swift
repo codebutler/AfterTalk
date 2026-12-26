@@ -9,6 +9,7 @@
 
 #if !os(WASI)
 import Foundation
+import Dispatch
 import MCP
 import AppleTalkCore
 import AFPProtocol
@@ -133,10 +134,10 @@ extension StandaloneMCPBackend {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-\(UUID().uuidString).txt")
             try Data(txt.utf8).write(to: tmp)
             defer { try? FileManager.default.removeItem(at: tmp) }
-            payload = try PrintOutputBackend.preparePostScript(from: tmp)
+            payload = try await PrintOutputBackend.preparePostScriptAsync(from: tmp)
         } else if let path = localPath {
             let expanded = MCPPathNormalizer.expandLocalPath(path)
-            payload = try PrintOutputBackend.preparePostScript(from: URL(fileURLWithPath: expanded))
+            payload = try await PrintOutputBackend.preparePostScriptAsync(from: URL(fileURLWithPath: expanded))
         } else {
             throw AfterTalkMCPError.invalidArgument("Provide 'local_path', 'text_content', or 'postscript_content'.")
         }
@@ -398,7 +399,7 @@ extension StandaloneMCPBackend {
                     onJobReceived: { job in
                         let title = job.metadata.title ?? "Untitled"
                         let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                        let detail = (try? PrintOutputBackend.process(job: job, mode: outputMode).detail) ?? "saved"
+                        let detail = (try? await PrintOutputBackend.processAsync(job: job, mode: outputMode).detail) ?? "saved"
                         recorder.record(title: title, source: from, byteCount: job.data.count, outputDetail: detail)
                     }
                 )
@@ -412,7 +413,7 @@ extension StandaloneMCPBackend {
                 let lprPort = UInt16(lprObj?["port"]?.intValue ?? cfg["lpr_port"]?.intValue ?? Int(LPRConstants.defaultPort))
                 let lprCfg = LPRServerConfiguration(printerName: printerName, port: lprPort)
                 let lpr = LPRServer(configuration: lprCfg) { job in
-                    let detail = (try? PrintOutputBackend.process(job: job, mode: outputMode).detail) ?? "saved"
+                    let detail = (try? await PrintOutputBackend.processAsync(job: job, mode: outputMode).detail) ?? "saved"
                     recorder.record(title: job.metadata.title ?? "LPR Job", source: "LPR", byteCount: job.data.count, outputDetail: detail)
                 }
                 boundLPRPort = try await lpr.start()
@@ -1084,7 +1085,7 @@ extension StandaloneMCPBackend {
         ])
         #else
         var mounts: [Value] = []
-        if let procOut = Self.runSubprocess("/sbin/mount", args: []) {
+        if let procOut = await Self.runSubprocess("/sbin/mount", args: []) {
             for line in procOut.split(separator: "\n") where line.contains("(aft,") || line.contains("aft://") {
                 mounts.append(.object(["raw": .string(String(line)), "backend": .string("fskit")]))
             }
@@ -1152,7 +1153,7 @@ extension StandaloneMCPBackend {
         let user = credentials?.username ?? saved?.username ?? "guest"
         let volPath = volume.map { "/\($0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? $0)" } ?? "/"
         let urlStr = "aft://\(user)@\(host):\(port)\(volPath)"
-        let output = Self.runSubprocess("/sbin/mount", args: ["-F", "-t", "aft", urlStr, resolvedMP])
+        let output = await Self.runSubprocess("/sbin/mount", args: ["-F", "-t", "aft", urlStr, resolvedMP])
         return .object([
             "mount_point": .string(resolvedMP),
             "url": .string(urlStr),
@@ -1172,10 +1173,10 @@ extension StandaloneMCPBackend {
             await entry.client.disconnect()
             return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         }
-        try? FuseMountSession.unmount(mountPoint: resolvedMP)
+        try? await FuseMountSession.unmountAsync(mountPoint: resolvedMP)
         return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         #else
-        _ = Self.runSubprocess("/sbin/umount", args: [resolvedMP])
+        _ = await Self.runSubprocess("/sbin/umount", args: [resolvedMP])
         return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         #endif
     }
@@ -1500,20 +1501,26 @@ extension StandaloneMCPBackend {
         return try? JSONDecoder().decode(TransportSpec.self, from: data)
     }
 
-    private static func runSubprocess(_ path: String, args: [String]) -> String? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: path)
-        proc.arguments = args
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            return String(data: data, encoding: .utf8)
-        } catch {
-            return nil
+    /// Executes a host command off Swift's cooperative thread pool so blocking `Process.waitUntilExit()`
+    /// and pipe reads never starve the cooperative executor or freeze the backend actor.
+    private static func runSubprocess(_ path: String, args: [String]) async -> String? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: path)
+                proc.arguments = args
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = pipe
+                do {
+                    try proc.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    proc.waitUntilExit()
+                    continuation.resume(returning: String(data: data, encoding: .utf8))
+                } catch {
+                    continuation.resume(returning: nil)
+                }
+            }
         }
     }
 }

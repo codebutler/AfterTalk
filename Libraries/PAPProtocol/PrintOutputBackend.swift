@@ -16,6 +16,7 @@
 import FoundationEssentials
 #else
 import Foundation
+import Dispatch
 #if canImport(ImageIO) && canImport(CoreGraphics)
 import ImageIO
 import CoreGraphics
@@ -123,6 +124,70 @@ public struct SystemPrintOutputBackend: PrintJobOutputBackend {
 
 /// Stateless host-side print job output pipeline and client-side job preparation utilities.
 public enum PrintOutputBackend {
+    /// Handle a received AppleTalk PAP print job (*Inside AppleTalk*, Ch. 10) according to `mode`
+    /// and the receiving virtual printer's ``ClassicPrinterType``, running any host conversion or
+    /// CUPS spool subprocess (`pstopdf`, `gs`, `cupsfilter`, `lp`) off Swift's cooperative pool.
+    public static func processAsync(
+        job: PAPReceivedJob,
+        mode: PrintOutputMode,
+        options: PrintProcessingOptions = PrintProcessingOptions()
+    ) async throws -> PrintOutputResult {
+        try await processAsync(
+            data: job.data,
+            title: job.metadata.title,
+            receivedAt: job.receivedAt,
+            mode: mode,
+            printerType: job.printerType,
+            options: options
+        )
+    }
+
+    /// Handle a received RFC 1179 LPR print job according to `mode`, running any host conversion
+    /// or CUPS spool subprocess off Swift's cooperative thread pool.
+    public static func processAsync(job: LPRReceivedJob, mode: PrintOutputMode) async throws -> PrintOutputResult {
+        try await processAsync(data: job.data, title: job.title, receivedAt: job.receivedAt, mode: mode, printerType: .laserWriter)
+    }
+
+    /// Async wrapper over ``process(data:title:receivedAt:mode:printerType:options:)`` that runs
+    /// blocking host CLI tools (`pstopdf`, `gs`, `cupsfilter`, `lp`) on a non-cooperative GCD queue.
+    public static func processAsync(
+        data: Data,
+        title: String?,
+        receivedAt: Date = Date(),
+        mode: PrintOutputMode,
+        printerType: ClassicPrinterType = .laserWriter,
+        options: PrintProcessingOptions = PrintProcessingOptions()
+    ) async throws -> PrintOutputResult {
+        #if os(WASI)
+        return try process(
+            data: data,
+            title: title,
+            receivedAt: receivedAt,
+            mode: mode,
+            printerType: printerType,
+            options: options
+        )
+        #else
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let result = try process(
+                        data: data,
+                        title: title,
+                        receivedAt: receivedAt,
+                        mode: mode,
+                        printerType: printerType,
+                        options: options
+                    )
+                    continuation.resume(returning: result)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+        #endif
+    }
+
     /// Handle a received AppleTalk PAP print job (*Inside AppleTalk*, Ch. 10) according to `mode`
     /// and the receiving virtual printer's ``ClassicPrinterType``.
     public static func process(
@@ -444,6 +509,20 @@ public enum PrintOutputBackend {
     }
     #endif
 
+    /// Discover locally configured CUPS printer queue names asynchronously via `lpstat -a`
+    /// off Swift's cooperative thread pool.
+    public static func listCUPSPrintersAsync() async -> [String] {
+        #if os(WASI)
+        return []
+        #else
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: listCUPSPrinters())
+            }
+        }
+        #endif
+    }
+
     /// Discover locally configured CUPS printer queue names via `lpstat -a`, sorted case-insensitively.
     public static func listCUPSPrinters() -> [String] {
         #if os(WASI)
@@ -465,6 +544,46 @@ public enum PrintOutputBackend {
     }
 
     // MARK: - Client Input Preparation (.ps / .pdf / .txt / images -> Printer Stream)
+
+    /// Async wrapper over ``prepareJob(from:for:colorMode:)`` that runs any PDF-to-PostScript
+    /// conversion subprocess (`gs` / `pdftops`) off Swift's cooperative thread pool.
+    public static func prepareJobAsync(
+        from fileURL: URL,
+        for printerType: ClassicPrinterType,
+        colorMode: Bool = false
+    ) async throws -> Data {
+        #if os(WASI)
+        return try prepareJob(from: fileURL, for: printerType, colorMode: colorMode)
+        #else
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    continuation.resume(returning: try prepareJob(from: fileURL, for: printerType, colorMode: colorMode))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+        #endif
+    }
+
+    /// Async wrapper over ``preparePostScript(from:)`` that runs any PDF-to-PostScript
+    /// conversion subprocess (`gs` / `pdftops`) off Swift's cooperative thread pool.
+    public static func preparePostScriptAsync(from fileURL: URL) async throws -> Data {
+        #if os(WASI)
+        return try preparePostScript(from: fileURL)
+        #else
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    continuation.resume(returning: try preparePostScript(from: fileURL))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+        #endif
+    }
 
     /// Prepare a local file for transmission to any classic AppleTalk printer over PAP:
     /// - `.laserWriter`: delegates to ``preparePostScript(from:)``.
@@ -956,13 +1075,30 @@ public enum PrintOutputBackend {
         process.standardError = errPipe
         do {
             try process.run()
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            // Drain stdout and stderr concurrently so a verbose tool never deadlocks filling one
+            // OS pipe buffer while the parent is blocked waiting for EOF on the other pipe.
+            final class PipeBuffer: @unchecked Sendable {
+                var data = Data()
+            }
+            let outBox = PipeBuffer()
+            let errBox = PipeBuffer()
+            let group = DispatchGroup()
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
+            group.wait()
             process.waitUntilExit()
             return (
                 process.terminationStatus,
-                String(data: outData, encoding: .utf8) ?? "",
-                String(data: errData, encoding: .utf8) ?? ""
+                String(data: outBox.data, encoding: .utf8) ?? "",
+                String(data: errBox.data, encoding: .utf8) ?? ""
             )
         } catch {
             return (-1, "", error.localizedDescription)

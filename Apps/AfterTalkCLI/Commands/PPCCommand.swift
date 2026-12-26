@@ -139,14 +139,14 @@ struct PPCAuthOptions: ParsableArguments {
     @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD environment variable)")
     var passwordStdin: Bool = false
 
-    func resolveAuth(fallbackUser: String? = nil, fallbackPassword: String? = nil) throws -> PPCAuth {
+    func resolveAuth(fallbackUser: String? = nil, fallbackPassword: String? = nil) async throws -> PPCAuth {
         let effectiveUser = user ?? fallbackUser
         guard let effectiveUser, !effectiveUser.isEmpty else {
             return .guest
         }
         let password: String
         if passwordStdin {
-            password = readLine(strippingNewline: true) ?? ""
+            password = await TerminalHelpers.readLineAsync(strippingNewline: true) ?? ""
         } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
             password = envPass
         } else if let fallbackPassword {
@@ -456,7 +456,7 @@ private func sendEvent(
     if host.lowercased().hasPrefix("eppc://") {
         let parsed = try EPPCURL.parse(host)
         let effectiveApp = parsed.applicationName ?? appName
-        let auth = try authOptions.resolveAuth(fallbackUser: parsed.username, fallbackPassword: parsed.password)
+        let auth = try await authOptions.resolveAuth(fallbackUser: parsed.username, fallbackPassword: parsed.password)
         // Resolve the exact server-advertised PPCPortRec (e.g. Finder -> ppcByString "MACSep01")
         // on a dedicated 'LPRT' connection because Mac OS 9.2.2 closes TCP 3031 after 'LRSP' and
         // rejects wildcard "=" on 'SREQ' with destPortErr (-906) (`04-ppc-eppc.md` §2.3-§2.4).
@@ -467,7 +467,7 @@ private func sendEvent(
         return try await client.sendAppleEvent(event, expectReply: expectReply)
     }
 
-    let auth = try authOptions.resolveAuth()
+    let auth = try await authOptions.resolveAuth()
     let replySocket: UInt8 = 0x92
     let (io, localAddr, _) = try await tx.openDatagramIO(mode: mode, replySocket: replySocket)
     defer { Task { await io.close() } }

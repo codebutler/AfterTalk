@@ -208,14 +208,12 @@ final class PrintSharingService {
     }
 
     func refreshCUPSPrinters() {
-        Task.detached(priority: .utility) {
-            let printers = PrintOutputBackend.listCUPSPrinters()
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.availableCUPSPrinters = printers
-                if self.cupsPrinterName.isEmpty || !printers.contains(self.cupsPrinterName) {
-                    self.cupsPrinterName = printers.first ?? ""
-                }
+        Task { @MainActor [weak self] in
+            let printers = await PrintOutputBackend.listCUPSPrintersAsync()
+            guard let self else { return }
+            self.availableCUPSPrinters = printers
+            if self.cupsPrinterName.isEmpty || !printers.contains(self.cupsPrinterName) {
+                self.cupsPrinterName = printers.first ?? ""
             }
         }
     }
@@ -380,7 +378,7 @@ final class PrintSharingService {
                         onJobReceived: { [weak self] job in
                             let record: ReceivedPrintJobRecord
                             do {
-                                let result = try PrintOutputBackend.process(job: job, mode: outputMode)
+                                let result = try await PrintOutputBackend.processAsync(job: job, mode: outputMode)
                                 record = ReceivedPrintJobRecord(
                                     id: job.id,
                                     title: job.title,
@@ -430,7 +428,7 @@ final class PrintSharingService {
                     let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
                     let record: ReceivedPrintJobRecord
                     do {
-                        let result = try PrintOutputBackend.process(
+                        let result = try await PrintOutputBackend.processAsync(
                             job: job,
                             mode: outputMode,
                             options: processingOptions

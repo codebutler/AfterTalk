@@ -906,4 +906,63 @@ struct MacIPEndToEndTests {
         #expect(active.leases[1].kind.displayLabel == "Static")
         #expect(active.leases[1].expiresAt == nil)
     }
+
+    @Test("HostnameResolver and UserspaceNATEngine ICMP proxy stay off Swift's cooperative pool")
+    func testConcurrentDNSAndICMPProxyDoNotStarveCooperativePool() async throws {
+        // Fan out concurrent `getaddrinfo` lookups ("localhost") alongside a cooperative-pool
+        // responsiveness probe to verify DNS resolution never pins cooperative worker threads.
+        let resolved = await withTaskGroup(of: IPv4Address?.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    await HostnameResolver.resolveIPv4("localhost")
+                }
+            }
+            var ips: [IPv4Address] = []
+            for await ip in group {
+                if let ip { ips.append(ip) }
+            }
+            return ips
+        }
+        #expect(resolved.count == 8)
+        #expect(resolved.allSatisfy { $0 == IPv4Address(127, 0, 0, 1) })
+
+        // Verify concurrent proxied ICMP Echo requests (non-blocking O_NONBLOCK + DispatchSourceRead)
+        // never starve the cooperative executor even if targets do not reply within 1.5s.
+        let nat = UserspaceNATEngine(
+            gatewayIP: IPv4Address(192, 168, 199, 1),
+            dnsServer: IPv4Address(127, 0, 0, 1),
+            enableICMPProxy: true,
+            emitIPv4: { _ in }
+        )
+        await nat.start()
+        defer { Task { await nat.stop() } }
+
+        let clientIP = IPv4Address(192, 168, 199, 10)
+        // Use RFC 5737 TEST-NET-1 (192.0.2.1) so any proxied ICMP ping times out cleanly without reply.
+        let unroutableTarget = IPv4Address(192, 0, 2, 1)
+        for seq in UInt16(1)...UInt16(6) {
+            let icmp = ICMPPacket(
+                type: ICMPPacket.typeEchoRequest,
+                code: 0,
+                identifier: 0x4242,
+                sequence: seq,
+                payload: Data("strict-pool-test".utf8)
+            )
+            let ip = IPv4Packet(
+                identification: seq,
+                ttl: 64,
+                protocolNumber: IPProtocol.icmp.rawValue,
+                source: clientIP,
+                destination: unroutableTarget,
+                payload: icmp.serialize()
+            )
+            await nat.handleInboundPacket(ip)
+        }
+
+        // Cooperative pool must remain immediately responsive (well under the 1.5s ICMP timeout).
+        let start = ContinuousClock.now
+        try await Task.sleep(for: .milliseconds(25))
+        let elapsed = ContinuousClock.now - start
+        #expect(elapsed < .milliseconds(750))
+    }
 }

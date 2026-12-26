@@ -179,9 +179,9 @@ struct ANACommand: AsyncParsableCommand {
         @Option(name: .long, help: "Administrator display name (default: 'Administrator')")
         var adminName: String = "Administrator"
 
-        func resolvePassword() throws -> String {
+        func resolvePassword() async throws -> String {
             if passwordStdin {
-                guard let line = readLine(strippingNewline: true) else {
+                guard let line = await TerminalHelpers.readLineAsync(strippingNewline: true) else {
                     throw ValidationError("--password-stdin specified, but no password was received on stdin.")
                 }
                 return line
@@ -202,7 +202,7 @@ struct ANACommand: AsyncParsableCommand {
         globalOptions: GlobalOptions,
         body: (ANASession) async throws -> T
     ) async throws -> T {
-        let password = try auth.resolvePassword()
+        let password = try await auth.resolvePassword()
         let timeoutDuration = Duration.milliseconds(max(1000, Int(transport.timeout * 1000)))
 
         if transport.transport == .udp {
