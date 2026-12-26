@@ -222,6 +222,10 @@ aft p2p approve A7F2-91C4 --printing --bridge
 aft p2p revoke A7F2-91C4
 aft p2p block A7F2-91C4
 aft p2p unblock A7F2-91C4
+aft p2p ignore A7F2-91C4
+aft p2p cancel A7F2-91C4
+aft p2p permissions A7F2-91C4 --apple-share --printing --no-bridge --no-hub
+aft p2p share-acl A7F2-91C4 "Public" read_only
 
 # Browse live online peers advertising on the public Directory
 aft p2p directory
@@ -329,7 +333,9 @@ aft ana unlock --interface vmenet0 --password-stdin "Lab PowerMac G3"
 aft ana observe --interface vmenet0 --password-stdin --out screen.png "Lab PowerMac G3"
 aft ana observe --interface vmenet0 --password-stdin --control --click 16,10 --out after.png "Lab PowerMac G3"
 
-# Open applications (0x42), Empty Trash (0x26), Log Out (0x41), Ping (0x2D->0x2E), Power (0x3D) & WoL (0x1388)
+# Open applications (0x42), Empty Trash (0x26), Log Out (0x41), Rename, Privileges, Ping (0x2D->0x2E), Power (0x3D) & WoL (0x1388)
+aft ana privileges --interface vmenet0 --password-stdin "Lab PowerMac G3"
+aft ana rename --interface vmenet0 --password-stdin "Lab PowerMac G3" "Lab G3 Station 1"
 aft ana launch --interface vmenet0 --password-stdin "Lab PowerMac G3" "SimpleText"
 aft ana empty-trash --interface vmenet0 --password-stdin "Lab PowerMac G3"
 aft ana logout --interface vmenet0 --password-stdin "Lab PowerMac G3"

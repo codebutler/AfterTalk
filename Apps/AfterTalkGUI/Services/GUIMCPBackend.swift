@@ -143,7 +143,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         openInGUI: Bool,
         uam: String?
     ) async throws -> Value {
-        try await standalone.connectAFP(
+        let base = try await standalone.connectAFP(
             savedServer: savedServer,
             transport: transport,
             credentials: credentials,
@@ -152,6 +152,23 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             openInGUI: openInGUI,
             uam: uam
         )
+        guard openInGUI, let appState else { return base }
+        let openedGUI = await MainActor.run { () -> Bool in
+            if let name = savedServer, !name.isEmpty,
+               let saved = appState.savedServerStore.servers.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame || $0.key == name }) {
+                appState.connectSavedServer(saved)
+                return true
+            }
+            if let host = transport?.host, !host.isEmpty,
+               let saved = appState.savedServerStore.servers.first(where: { $0.host.caseInsensitiveCompare(host) == .orderedSame }) {
+                appState.connectSavedServer(saved)
+                return true
+            }
+            return false
+        }
+        guard case .object(var dict) = base else { return base }
+        dict["opened_in_gui"] = .bool(openedGUI)
+        return .object(dict)
     }
 
     func changeAFPPassword(

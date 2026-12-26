@@ -6,6 +6,7 @@
 import ArgumentParser
 import Foundation
 import Logging
+import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
 import AppleTalkRouter
@@ -19,6 +20,10 @@ struct P2PCommand: AsyncParsableCommand {
             Invite.self,
             Trust.self,
             Approve.self,
+            Ignore.self,
+            Cancel.self,
+            Permissions.self,
+            ShareACL.self,
             Revoke.self,
             Block.self,
             Unblock.self,
@@ -252,6 +257,142 @@ struct P2PCommand: AsyncParsableCommand {
             store.unblockPeer(peerID: match.peerID)
             let label = match.displayName.isEmpty ? match.fingerprint : "\(match.displayName) (\(match.fingerprint))"
             print("Unblocked peer \(label).")
+        }
+    }
+
+    // MARK: - aft p2p ignore / cancel / permissions / share-acl
+
+    struct Ignore: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "ignore",
+            abstract: "Ignore/dismiss a pending incoming trust request"
+        )
+
+        @OptionGroup var globalOptions: GlobalOptions
+
+        @Argument(help: "Peer ID prefix, fingerprint, or display name")
+        var peerQuery: String
+
+        func run() async throws {
+            globalOptions.configureLogging()
+            let store = TrustStore()
+            let query = peerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let req = store.incomingRequests.first(where: {
+                $0.peerID.hasPrefix(query) || $0.fingerprint.lowercased() == query || $0.displayName.lowercased() == query
+            }) else {
+                throw ValidationError("No incoming trust request matching '\(peerQuery)'.")
+            }
+            store.ignoreIncoming(peerID: req.peerID)
+            print("Ignored incoming request from \(req.displayName) (\(req.fingerprint)).")
+        }
+    }
+
+    struct Cancel: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "cancel",
+            abstract: "Cancel a pending outgoing trust request"
+        )
+
+        @OptionGroup var globalOptions: GlobalOptions
+
+        @Argument(help: "Peer ID prefix, fingerprint, or display name")
+        var peerQuery: String
+
+        func run() async throws {
+            globalOptions.configureLogging()
+            let store = TrustStore()
+            let query = peerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let req = store.outgoingRequests.first(where: {
+                $0.peerID.hasPrefix(query) || $0.fingerprint.lowercased() == query || $0.displayName.lowercased() == query
+            }) else {
+                throw ValidationError("No outgoing trust request matching '\(peerQuery)'.")
+            }
+            store.cancelOutgoingRequest(peerID: req.peerID)
+            print("Cancelled outgoing request to \(req.displayName) (\(req.fingerprint)).")
+        }
+    }
+
+    struct Permissions: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "permissions",
+            abstract: "Update per-peer permissions (AppleShare, Printing, Bridge, Hub transit) for a Trusted Peer"
+        )
+
+        @OptionGroup var globalOptions: GlobalOptions
+
+        @Argument(help: "Trusted peer ID prefix, fingerprint, or display name")
+        var peerQuery: String
+
+        @Flag(inversion: .prefixedNo, help: "Allow or disallow AppleShare access")
+        var appleShare: Bool?
+
+        @Flag(inversion: .prefixedNo, help: "Allow or disallow Virtual Printer access")
+        var printing: Bool?
+
+        @Flag(inversion: .prefixedNo, help: "Allow or disallow bridging local AppleTalk Macs")
+        var bridge: Bool?
+
+        @Flag(inversion: .prefixedNo, help: "Allow or disallow peer-to-peer transit (Hub mode)")
+        var hub: Bool?
+
+        func run() async throws {
+            globalOptions.configureLogging()
+            let store = TrustStore()
+            let query = peerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let peer = store.trustedPeers.first(where: {
+                $0.peerID.hasPrefix(query) || $0.fingerprint.lowercased() == query || $0.displayName.lowercased() == query
+            }) else {
+                throw ValidationError("No trusted peer matching '\(peerQuery)'.")
+            }
+            store.updatePermissions(peerID: peer.peerID) { perms in
+                if let v = appleShare { perms.allowAppleShare = v }
+                if let v = printing { perms.allowPrinting = v }
+                if let v = bridge { perms.allowRouterBridge = v }
+                if let v = hub { perms.allowPeerToPeerTransit = v }
+            }
+            if let updated = store.trustedPeer(for: peer.peerID) {
+                print("Updated permissions for \(updated.displayName) (\(updated.fingerprint)): AppleShare=\(updated.permissions.allowAppleShare) Printing=\(updated.permissions.allowPrinting) Bridge=\(updated.permissions.allowRouterBridge) Hub=\(updated.permissions.allowPeerToPeerTransit)")
+            }
+        }
+    }
+
+    struct ShareACL: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "share-acl",
+            abstract: "Set a per-folder AppleShare access override (default, hidden, read_only, read_write) for a Trusted Peer"
+        )
+
+        @OptionGroup var globalOptions: GlobalOptions
+
+        @Argument(help: "Trusted peer ID prefix, fingerprint, or display name")
+        var peerQuery: String
+
+        @Argument(help: "Shared folder / volume name")
+        var shareName: String
+
+        @Argument(help: "Access level: default, hidden, read_only, or read_write")
+        var accessLevel: String
+
+        func run() async throws {
+            globalOptions.configureLogging()
+            let store = TrustStore()
+            let query = peerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let peer = store.trustedPeers.first(where: {
+                $0.peerID.hasPrefix(query) || $0.fingerprint.lowercased() == query || $0.displayName.lowercased() == query
+            }) else {
+                throw ValidationError("No trusted peer matching '\(peerQuery)'.")
+            }
+            let level: AFPShareAccessLevel?
+            switch accessLevel.lowercased() {
+            case "default": level = nil
+            case "hidden": level = .hidden
+            case "read_only", "readonly", "ro": level = .readOnly
+            case "read_write", "readwrite", "rw": level = .readWrite
+            default:
+                throw ValidationError("Invalid access level '\(accessLevel)'. Expected default, hidden, read_only, or read_write.")
+            }
+            store.setShareOverride(peerID: peer.peerID, shareName: shareName, level: level)
+            print("Set share ACL for \(peer.displayName) (\(peer.fingerprint)) on '\(shareName)' -> \(level?.rawValue ?? "default").")
         }
     }
 
