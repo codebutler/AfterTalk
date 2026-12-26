@@ -22,12 +22,21 @@ extension ScreenshotCapture {
         appState.showChooser = false
 
         let ppc = appState.ppcService
-        ppc.transportMode = PPCTransportMode.etherTalk.rawValue
+        ppc.transportMode = PPCTransportMode.appleTalk.rawValue
         ppc.zone = "Studio"
         ppc.hosts = [
-            PPCHost(name: "Power Mac G4", zone: "Studio", address: AppleTalkAddress(network: 65280, node: 142, socket: 249)),
-            PPCHost(name: "Quadra 800", zone: "Studio", address: AppleTalkAddress(network: 65280, node: 88, socket: 251)),
-            PPCHost(name: "PowerBook G3", zone: "Studio", address: AppleTalkAddress(network: 65280, node: 203, socket: 248)),
+            PPCHostEntry(
+                host: PPCHost(name: "Power Mac G4", zone: "Studio", address: AppleTalkAddress(network: 65280, node: 142, socket: 249)),
+                interface: "en0"
+            ),
+            PPCHostEntry(
+                host: PPCHost(name: "Quadra 800", zone: "Studio", address: AppleTalkAddress(network: 65280, node: 88, socket: 251)),
+                interface: "en0"
+            ),
+            PPCHostEntry(
+                host: PPCHost(name: "PowerBook G3", zone: "Studio", address: AppleTalkAddress(network: 65280, node: 203, socket: 248)),
+                interface: "vmenet0"
+            ),
         ]
         ppc.selectedHostIndex = 0
 

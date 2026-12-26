@@ -1169,6 +1169,71 @@ struct SystemTrayTests {
             ]),
         ]
         #expect(TrayMenuItem.signature(for: base) != TrayMenuItem.signature(for: submenuChanged))
+
+        let withSectionHeader: [TrayMenuItem] = [
+            .sectionHeader(title: "Services"),
+            .action(title: "AppleShare", isChecked: false, isEnabled: true) {},
+        ]
+        let withRenamedSectionHeader: [TrayMenuItem] = [
+            .sectionHeader(title: "Utilities"),
+            .action(title: "AppleShare", isChecked: false, isEnabled: true) {},
+        ]
+        let withSeparatorInstead: [TrayMenuItem] = [
+            .separator,
+            .action(title: "AppleShare", isChecked: false, isEnabled: true) {},
+        ]
+        #expect(TrayMenuItem.signature(for: withSectionHeader) != TrayMenuItem.signature(for: withRenamedSectionHeader))
+        #expect(TrayMenuItem.signature(for: withSectionHeader) != TrayMenuItem.signature(for: withSeparatorInstead))
+    }
+}
+
+@Suite("PlatinumBevelButton Popup Toggle", .serialized)
+@MainActor
+struct PlatinumBevelButtonPopupToggleTests {
+    @Test("NativeWindowManager suppresses reopen when popup was dismissed on mouse-down")
+    func nativeWindowManagerToggleSuppression() {
+        withHeadlessImGuiContext {
+            let rootCtx = ImGui.GetCurrentContext()!
+            let atlas = ImGui.GetIO().pointee.Fonts!
+            let host = MockNativeWindowHost()
+            let mgr = NativeWindowManager.shared
+            mgr.start(host: host, rootContext: rootCtx, sharedFontAtlas: atlas)
+            defer { mgr.stop() }
+
+            // Frame 1: Render toolbar window and open popup on its bevel button
+            var openOnFrame = true
+            mgr.beginFrame()
+            Window("AfterTalk###toolbar_test", size: ImVec2(120, 60)) {
+                if openOnFrame {
+                    mgr.openPopup(id: "##bevel_menu_tb_test", anchor: ImVec2(4, 46))
+                    openOnFrame = false
+                }
+                #expect(mgr.isPopupOpen(id: "##bevel_menu_tb_test"))
+                Popup("##bevel_menu_tb_test") {
+                    MenuItem("Action") {}
+                }
+            }.render()
+            mgr.endFrame()
+
+            #expect(mgr.hasOpenMenuOrComboPopup)
+
+            // Mouse-down outside the popup dismisses it and records suppression for toggle-closed
+            mgr.dismissAllPopups(recordForToggleSuppression: true)
+            #expect(!mgr.hasOpenMenuOrComboPopup)
+
+            // Frame 2: Matching release consumes suppression once so button stays closed
+            var firstConsume = false
+            var secondConsume = false
+            mgr.beginFrame()
+            Window("AfterTalk###toolbar_test", size: ImVec2(120, 60)) {
+                firstConsume = mgr.consumePopupDismissedOnMouseDown(id: "##bevel_menu_tb_test")
+                secondConsume = mgr.consumePopupDismissedOnMouseDown(id: "##bevel_menu_tb_test")
+            }.render()
+            mgr.endFrame()
+
+            #expect(firstConsume == true)
+            #expect(secondConsume == false)
+        }
     }
 }
 

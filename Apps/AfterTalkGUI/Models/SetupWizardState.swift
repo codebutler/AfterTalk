@@ -587,6 +587,10 @@ final class SetupWizardState {
             netBoot.stop(persistStop: true)
         }
 
+        // Pin every service enabled in the Setup Assistant onto the floating toolbar
+        // so anything enabled during first-run setup stays visible even if later toggled off.
+        appState.pinToolbarServices(ToolbarServiceButton.servicesEnabled(in: draft))
+
         // Mark completed, close wizard, and bring up main AfterTalk windows
         appState.completeSetupWizard()
     }

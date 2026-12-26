@@ -255,6 +255,9 @@ extension AppState {
             reconcileChooserSelection()
             reconcilePrinterSelection()
         }
+        if showChooser && selectedChooserService == .remoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
+            refreshRemoteControlHosts()
+        }
     }
 
     func selectAppleTalkZone(_ zone: String) {
@@ -268,6 +271,9 @@ extension AppState {
         discoveredPrinters = nbpBrowser.laserWriters
         reconcileChooserSelection()
         reconcilePrinterSelection()
+        if selectedChooserService == .remoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
+            refreshRemoteControlHosts()
+        }
     }
 
     func setNetworkAccessMode(_ mode: Int32) {
@@ -282,6 +288,9 @@ extension AppState {
     func restartDiscovery() {
         stopAppleTalkDiscovery()
         startDiscovery()
+        if showChooser && selectedChooserService == .remoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
+            refreshRemoteControlHosts()
+        }
     }
 
     func autoStartDiscoveryIfNeeded() {

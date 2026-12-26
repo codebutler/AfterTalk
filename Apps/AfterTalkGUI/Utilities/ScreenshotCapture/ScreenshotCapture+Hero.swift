@@ -38,7 +38,7 @@ extension ScreenshotCapture {
         appState.showChooser = true
         appState.appleTalkBrowsingMode = 1
         appState.setBrowseScope(.interface(iface))
-        appState.selectChooserService(.laserWriter)
+        appState.selectChooserService(.printers)
         appState.startDiscovery()
         SetWindowFocus.now(AfterTalkWindowID.chooser)
 

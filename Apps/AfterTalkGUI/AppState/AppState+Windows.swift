@@ -95,6 +95,9 @@ extension AppState {
         case .toolbar:
             showToolbar = false
             _focusedWindow = nil
+        case .customizeToolbar:
+            showCustomizeToolbar = false
+            _focusedWindow = nil
         case .errorAlert:
             dismissErrorAlert()
             _focusedWindow = nil
@@ -188,9 +191,6 @@ extension AppState {
         case .mcpActivity:
             showMCPActivity = false
             _focusedWindow = nil
-        case .networkAssistant:
-            showNetworkAssistant = false
-            _focusedWindow = nil
         case .anaRemoteScreen(let win):
             anaService.disconnectRemoteWindow(win)
             _focusedWindow = nil
@@ -213,11 +213,11 @@ extension AppState {
     }
 
     var hasAnyUtilityWindowOpen: Bool {
-        showWidgetGallery || showSetupWizard || showSettings || showAppleShareActivity || showPrinters
+        showWidgetGallery || showSetupWizard || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
             || showProgramLinking || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity
-            || showNetworkAssistant || anaService.remoteWindows.contains(where: \.isOpen)
+            || anaService.remoteWindows.contains(where: \.isOpen)
     }
 
     /// Show (or bring to front) the floating AfterTalk Toolbar palette.
@@ -236,6 +236,13 @@ extension AppState {
         }
         if appleTalkBrowsingMode == 1 && !isDiscovering {
             startDiscovery()
+        }
+        if selectedChooserService == .remoteControl
+            && (anaService.machines.isEmpty || ppcService.hosts.isEmpty)
+            && !isDiscoveringRemoteControl
+            && !anaService.isDemoMode
+            && !ppcService.isDemoMode {
+            refreshRemoteControlHosts()
         }
         SetWindowFocus.now(AfterTalkWindowID.chooser)
     }

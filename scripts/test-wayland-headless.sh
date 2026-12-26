@@ -17,8 +17,8 @@
 # What it verifies (with zero Sway window rules):
 #   1. SDL3 selects the native `wayland` video driver (never XWayland).
 #   2. Multiple native Wayland `xdg_shell` windows exist with `app_id == "aftertalk"`.
-#   3. Resizable window (`Macintosh HD`) tiles normally (`type == "con"`).
-#   4. Fixed-size windows (`AfterTalk`, `Chooser`, `SimpleText Info`) auto-float
+#   3. Resizable windows (`Macintosh HD`, `Chooser`) tile normally (`type == "con"`).
+#   4. Fixed-size windows (`AfterTalk`, `SimpleText Info`) auto-float
 #      in Sway (`type == "floating_con"`).
 #   5. Overflowing Toolbar `xdg_popup` menu renders cleanly and `grim` captures
 #      a non-blank PNG screenshot of the live compositor output.
@@ -302,16 +302,17 @@ print("Tiled windows:", json.dumps(tiled, indent=2))
 print("Floating windows:", json.dumps(floating, indent=2))
 
 errors = []
-for name in ("AfterTalk", "Chooser", "SimpleText Info"):
+for name in ("AfterTalk", "SimpleText Info"):
     if name not in floating:
         errors.append(f"Fixed-size window '{name}' did not auto-float in Sway!")
     elif floating[name]["shell"] != "xdg_shell":
         errors.append(f"Window '{name}' shell is {floating[name]['shell']}, expected xdg_shell")
 
-if "Macintosh HD" not in tiled:
-    errors.append("Resizable window 'Macintosh HD' was not found in tiled nodes!")
-elif tiled["Macintosh HD"]["shell"] != "xdg_shell":
-    errors.append(f"Window 'Macintosh HD' shell is {tiled['Macintosh HD']['shell']}, expected xdg_shell")
+for name in ("Macintosh HD", "Chooser"):
+    if name not in tiled:
+        errors.append(f"Resizable window '{name}' was not found in tiled nodes!")
+    elif tiled[name]["shell"] != "xdg_shell":
+        errors.append(f"Window '{name}' shell is {tiled[name]['shell']}, expected xdg_shell")
 
 if errors:
     for e in errors:

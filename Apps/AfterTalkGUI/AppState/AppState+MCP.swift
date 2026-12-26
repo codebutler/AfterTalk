@@ -6,6 +6,7 @@
 
 import Foundation
 import MCP
+import AfterTalkClient
 import AfterTalkMCP
 import SwiftImGui
 
@@ -30,6 +31,7 @@ extension AppState {
         let focusedName: String = {
             switch _focusedWindow {
             case .toolbar: return "toolbar"
+            case .customizeToolbar: return "customize_toolbar"
             case .chooser: return "chooser"
             case .serverAddress: return "server_address"
             case .login: return "login"
@@ -58,7 +60,6 @@ extension AppState {
             case .netBootActivity: return "netboot_activity"
             case .arapActivity: return "arap_activity"
             case .mcpActivity: return "mcp_activity"
-            case .networkAssistant: return "network_assistant"
             case .anaRemoteScreen(let win): return "ana_remote:\(win.id.uuidString)"
             case .setupWizard: return "setup_wizard"
             case nil: return "none"
@@ -95,6 +96,7 @@ extension AppState {
             "focused": .string(focusedName),
             "windows": .object([
                 "toolbar": .bool(showToolbar),
+                "customize_toolbar": .bool(showCustomizeToolbar),
                 "chooser": .bool(showChooser),
                 "setup_wizard": .bool(showSetupWizard),
                 "settings": .bool(showSettings),
@@ -111,17 +113,26 @@ extension AppState {
                 "netboot_activity": .bool(showNetBootActivity),
                 "arap_activity": .bool(showARAPActivity),
                 "mcp_activity": .bool(showMCPActivity),
-                "network_assistant": .bool(showNetworkAssistant),
+                "ana_remote_windows": .int(anaService.remoteWindows.filter(\.isOpen).count),
                 "browsers": .array(browserValues),
                 "disk_images": .array(diskImageValues),
             ]),
             "chooser": .object([
-                "service": .string(selectedChooserService == .appleShare ? "AppleShare" : "LaserWriter"),
-                "is_discovering": .bool(isDiscovering),
+                "service": .string({
+                    switch selectedChooserService {
+                    case .appleShare: return "AppleShare"
+                    case .printers: return "Printers"
+                    case .remoteControl: return "Remote Control"
+                    }
+                }()),
+                "is_discovering": .bool(isDiscovering || isDiscoveringRemoteControl),
                 "nbp_servers": .int(discoveredServers.count),
                 "bonjour_servers": .int(bonjourServers.count),
                 "slp_servers": .int(slpServers.count),
                 "printers": .int(discoveredPrinters.count),
+                "remote_control_hosts": .int(remoteControlHosts.count),
+                "network_assistant_machines": .int(anaService.machines.count),
+                "program_linking_hosts": .int(ppcService.hosts.count + ppcService.manualEPPCHosts.count),
                 "saved_servers": .array(savedServerStore.servers.map { .string($0.name) }),
                 "discovery_error": .string(discoveryError),
             ]),
@@ -134,6 +145,11 @@ extension AppState {
                 "telemetry_enabled": .bool(telemetryEnabled),
                 "scheme_index": .int(currentSchemeIndex),
                 "appearance_mode": .int(Int(appearanceMode)),
+                "pinned_toolbar_services": .array(
+                    ToolbarServiceButton.allCases
+                        .filter { pinnedToolbarServices.contains($0) }
+                        .map { .string($0.rawValue) }
+                ),
             ]),
             "diagnostics": .object([
                 "error_alert_visible": .bool(showErrorAlert),
@@ -178,6 +194,7 @@ extension AppState {
     func focusWindowByMCPName(_ name: String) {
         switch name.lowercased() {
         case "toolbar": openToolbarWindow()
+        case "customize_toolbar": openCustomizeToolbarDialog()
         case "chooser": openChooserWindow()
         case "setup_wizard", "setup_assistant": openSetupWizard()
         case "settings": openSettingsWindow()
@@ -196,7 +213,7 @@ extension AppState {
         case "netboot_activity": openNetBootActivityWindow()
         case "arap_activity": openARAPActivityWindow()
         case "mcp_activity": openMCPActivityWindow()
-        case "network_assistant", "ana": openNetworkAssistantWindow()
+        case "remote_control", "network_assistant", "ana": openRemoteControlWindow()
         default:
             if let browser = browserSessions.first(where: { $0.id.uuidString.lowercased() == name.lowercased() || $0.volumeName.lowercased() == name.lowercased() }) {
                 SetWindowFocus.now("###browser_\(browser.id)")
@@ -221,6 +238,7 @@ extension AppState {
             if let target = params["window"]?.stringValue?.lowercased() {
                 switch target {
                 case "chooser": showChooser = false
+                case "customize_toolbar": showCustomizeToolbar = false
                 case "setup_wizard", "setup_assistant": setupWizard.skip(appState: self)
                 case "settings": showSettings = false
                 case "mcp_activity": showMCPActivity = false
@@ -234,7 +252,7 @@ extension AppState {
                 case "retro_proxy_log", "proxy_activity": showRetroProxyLog = false
                 case "netboot_activity": showNetBootActivity = false
                 case "arap_activity": showARAPActivity = false
-                case "network_assistant", "ana": showNetworkAssistant = false
+                case "remote_control", "network_assistant", "ana": showChooser = false
                 default: closeCurrentWindow()
                 }
             } else {
@@ -245,6 +263,9 @@ extension AppState {
         case "chooser.refresh":
             startDiscovery()
             startBonjourDiscovery()
+            if selectedChooserService == .remoteControl {
+                refreshRemoteControlHosts()
+            }
             return .object(["action": .string("chooser.refresh"), "ok": .bool(true)])
 
         case "chooser.connect_saved":

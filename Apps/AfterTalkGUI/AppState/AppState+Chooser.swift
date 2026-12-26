@@ -1,7 +1,7 @@
 // AppState+Chooser.swift
 // AfterTalkGUI
 //
-// Unified Chooser server list deduplication, selection reconciliation, and LaserWriter PAP printing.
+// Unified Chooser server list deduplication, selection reconciliation, and AppleTalk PAP printing.
 
 import Foundation
 import SwiftImGui
@@ -204,7 +204,7 @@ extension AppState {
         }
     }
 
-    // MARK: - Chooser LaserWriter / PAP Printing
+    // MARK: - Chooser Printers / PAP Printing
 
     var selectedPrinter: DiscoveredServer? {
         let idx = Int(selectedPrinterIndex)
@@ -215,10 +215,20 @@ extension AppState {
     func selectChooserService(_ service: ChooserServiceKind) {
         guard selectedChooserService != service else { return }
         selectedChooserService = service
-        if service == .laserWriter {
+        switch service {
+        case .appleShare:
+            break
+        case .printers:
             reconcilePrinterSelection()
             if selectedPrinter != nil && selectedPrinterStatus.isEmpty && !isQueryingPrinterStatus {
                 refreshSelectedPrinterStatus()
+            }
+        case .remoteControl:
+            if (anaService.machines.isEmpty || ppcService.hosts.isEmpty)
+                && !isDiscoveringRemoteControl
+                && !anaService.isDemoMode
+                && !ppcService.isDemoMode {
+                refreshRemoteControlHosts()
             }
         }
     }

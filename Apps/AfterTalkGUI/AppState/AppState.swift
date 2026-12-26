@@ -40,6 +40,9 @@ final class AppState {
     // MARK: - Window Visibility State
 
     @State var showToolbar: Bool = true
+    @State var showCustomizeToolbar: Bool = false
+    /// Persisted set of 1:1 service buttons pinned on the floating toolbar (and mirrored in the menu bar).
+    @State var pinnedToolbarServices: Set<ToolbarServiceButton> = ToolbarServiceButton.defaultPinned
     /// Non-persisted hook used only by automated screenshot QA to open a toolbar popup menu.
     var demoOpenToolbarPopupID: String?
     @State var showChooser: Bool = true
@@ -69,7 +72,6 @@ final class AppState {
     @State var showNetBootActivity: Bool = false
     @State var showARAPActivity: Bool = false
     @State var showMCPActivity: Bool = false
-    @State var showNetworkAssistant: Bool = false
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
     @State var showServerAddressModal: Bool = false
@@ -162,6 +164,7 @@ final class AppState {
     var selectedChooserRowID: String?
     @State var selectedPrinterIndex: Int32 = -1
     var selectedPrinterID: String?
+    @State var selectedRemoteControlHostID: String?
     @State var selectedPrinterStatus: String = ""
     @State var isQueryingPrinterStatus: Bool = false
     @State var isSendingPrintJob: Bool = false
@@ -285,9 +288,8 @@ final class AppState {
         if let storedNode = defaults.string(forKey: Self.localNodeDefaultsKey), !storedNode.isEmpty {
             globalLocalNode = storedNode
         }
-        if defaults.object(forKey: Self.browsingActiveDefaultsKey) != nil {
-            appleTalkBrowsingMode = defaults.bool(forKey: Self.browsingActiveDefaultsKey) ? 1 : 0
-        }
+        // AppleTalk browsing is always active by default now that Chooser no longer exposes an Inactive toggle.
+        appleTalkBrowsingMode = 1
         if defaults.object(forKey: Self.enableLToUDPDefaultsKey) != nil {
             enableLToUDP = defaults.bool(forKey: Self.enableLToUDPDefaultsKey)
         }
@@ -313,6 +315,7 @@ final class AppState {
             openToolbarOnLaunch = defaults.bool(forKey: Self.openToolbarOnLaunchDefaultsKey)
             showToolbar = openToolbarOnLaunch
         }
+        pinnedToolbarServices = ToolbarServiceButton.loadPinned(from: defaults)
         loginItemState = PlatformBridge.loginItemState()
         telemetryEnabled = UserDefaultsTelemetryPreferencesStore(defaults: defaults).isTelemetryEnabled
         hasCompletedSetupWizard = defaults.bool(forKey: Self.hasCompletedSetupWizardDefaultsKey)

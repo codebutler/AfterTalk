@@ -36,9 +36,12 @@ struct AfterTalkScene: Scene {
             SetupWizardScreen(appState: state).render()
         }
 
-        // Render Floating AfterTalk Toolbar palette if open
+        // Render Floating AfterTalk Toolbar palette & Customize Toolbar dialog if open
         if state.showToolbar {
             ToolbarScreen(appState: state).render()
+        }
+        if state.showCustomizeToolbar {
+            CustomizeToolbarDialog(appState: state).render()
         }
 
         // Render unified Settings window
@@ -95,9 +98,6 @@ struct AfterTalkScene: Scene {
         }
         if state.showMCPActivity {
             MCPActivityScreen(appState: state).render()
-        }
-        if state.showNetworkAssistant {
-            NetworkAssistantScreen(appState: state).render()
         }
         for remoteWin in state.anaService.remoteWindows {
             if remoteWin.isOpen {
@@ -642,6 +642,10 @@ MainActor.assumeIsolated {
                 session.resort()
             }
             NativeMenuSeparator()
+            NativeMenuItem("Customize Toolbar...") {
+                appState.openCustomizeToolbarDialog()
+            }
+            NativeMenuSeparator()
             NativeMenu("Appearance") {
                 NativeMenuItem("System", isChecked: { appState.currentAppearanceMode == .system }) {
                     appState.selectAppearanceMode(.system)
@@ -704,9 +708,6 @@ MainActor.assumeIsolated {
                 appState.openRouterActivityWindow()
             }
             NativeMenuSeparator()
-            NativeMenuItem("Network Assistant...") {
-                appState.openNetworkAssistantWindow()
-            }
             NativeMenuItem("Network Inspector...") {
                 appState.openNetworkInspectorWindow()
             }
@@ -782,6 +783,14 @@ MainActor.assumeIsolated {
                         SetWindowFocus.now(AfterTalkWindowID.settings)
                     }
                 }
+                if appState.showCustomizeToolbar {
+                    NativeMenuItem("Customize Toolbar", isChecked: {
+                        if case .customizeToolbar = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.customizeToolbar)
+                    }
+                }
                 if appState.showAppleShareActivity {
                     NativeMenuItem("AppleShare Activity", isChecked: {
                         if case .appleShareActivity = appState._focusedWindow { return true }
@@ -852,14 +861,6 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.arapActivity)
-                    }
-                }
-                if appState.showNetworkAssistant {
-                    NativeMenuItem("Network Assistant", isChecked: {
-                        if case .networkAssistant = appState._focusedWindow { return true }
-                        return false
-                    }) {
-                        SetWindowFocus.now(AfterTalkWindowID.networkAssistant)
                     }
                 }
                 for remoteWin in appState.anaService.remoteWindows where remoteWin.isOpen {

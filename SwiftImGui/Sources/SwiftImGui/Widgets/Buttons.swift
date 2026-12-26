@@ -336,6 +336,14 @@ public struct CheckboxFlags: UIComponent {
 /// AppleShare IP–style icon toolbars with an optional bottom-right popup arrow
 /// and anchored dropdown menu.
 public struct PlatinumBevelButton: UIComponent {
+    /// Per-popup state used in standard single-context ImGui mode so clicking a bevel
+    /// button while its popup is open cleanly toggles the popup closed instead of closing
+    /// on mouse-down and reopening on mouse-up.
+    @MainActor
+    private static var standardPopupWasOpen: Set<String> = []
+    @MainActor
+    private static var standardSuppressReopen: Set<String> = []
+
     private let id: String
     private let icon: ImTextureID
     private let iconSize: Float
@@ -394,28 +402,61 @@ public struct PlatinumBevelButton: UIComponent {
 
     public func render() {
         let pos = ImGui.GetCursorScreenPos()
-        let clicked = ImGui.InvisibleButton(id, buttonSize, 0)
-        let held = ImGui.IsItemActive()
-        let hovered = ImGui.IsItemHovered(0)
         let popupId = "##bevel_menu_\(id)"
 
         let isNativeMultiWindow = NativeWindowManager.shared.isEnabled
             && NativeWindowManager.shared.currentRenderingWindowKey != nil
         let anchor = ImVec2(pos.x, pos.y + buttonSize.y)
 
+        let wasOpenBeforeClick: Bool = {
+            guard menuContent != nil else { return false }
+            if isNativeMultiWindow {
+                return NativeWindowManager.shared.isPopupOpen(id: popupId)
+            }
+            return Self.standardPopupWasOpen.contains(popupId) || ImGui.IsPopupOpen(popupId, 0)
+        }()
+
+        let clicked = ImGui.InvisibleButton(id, buttonSize, 0)
+        let held = ImGui.IsItemActive()
+        let hovered = ImGui.IsItemHovered(0)
+        let activated = ImGui.IsItemActivated()
+
+        if menuContent != nil && !isNativeMultiWindow {
+            // In standard ImGui mode, clicking outside a popup dismisses it on mouse-down
+            // during NewFrame() before InvisibleButton sees the click. Record that the press
+            // began while our popup was open so the matching release does not reopen it.
+            if wasOpenBeforeClick && (activated || (hovered && ImGui.IsMouseClicked(0, false))) {
+                Self.standardSuppressReopen.insert(popupId)
+            }
+        }
+
         if clicked {
             if menuContent != nil {
                 if isNativeMultiWindow {
-                    if NativeWindowManager.shared.isPopupOpen(id: popupId) {
+                    let dismissedOnMouseDown = NativeWindowManager.shared.consumePopupDismissedOnMouseDown(id: popupId)
+                    if dismissedOnMouseDown {
+                        // Already dismissed by the mouse-down that began this click; keep closed.
+                    } else if NativeWindowManager.shared.isPopupOpen(id: popupId) {
                         NativeWindowManager.shared.dismissAllPopups()
                     } else {
                         NativeWindowManager.shared.openPopup(id: popupId, anchor: anchor)
                     }
                 } else {
-                    ImGui.OpenPopup(popupId, 0)
+                    let suppressed = Self.standardSuppressReopen.remove(popupId) != nil
+                    if suppressed || wasOpenBeforeClick {
+                        // Keep closed when clicking the already-open bevel button again.
+                    } else {
+                        ImGui.OpenPopup(popupId, 0)
+                    }
                 }
             } else {
                 action?()
+            }
+        } else if menuContent != nil && !held && !ImGui.IsMouseDown(0) {
+            if isNativeMultiWindow {
+                NativeWindowManager.shared.clearPopupDismissedOnMouseDown(id: popupId)
+            } else {
+                Self.standardSuppressReopen.remove(popupId)
             }
         }
 
@@ -426,6 +467,13 @@ public struct PlatinumBevelButton: UIComponent {
             }
             return ImGui.IsPopupOpen(popupId, 0)
         }()
+        if menuContent != nil && !isNativeMultiWindow {
+            if popupOpen {
+                Self.standardPopupWasOpen.insert(popupId)
+            } else {
+                Self.standardPopupWasOpen.remove(popupId)
+            }
+        }
         let isPressed = (held && hovered) || popupOpen
 
         if let dl = ImGui.GetWindowDrawList() {
