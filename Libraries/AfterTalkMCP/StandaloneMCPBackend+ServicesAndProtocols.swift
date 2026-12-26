@@ -463,8 +463,21 @@ extension StandaloneMCPBackend {
             var tlsSrv: RetroTLSBridgeServer? = nil
             let httpPort = UInt16(cfg["http_port"]?.intValue ?? 8080)
             let bindHost = cfg["bind_host"]?.stringValue ?? "127.0.0.1"
-            let mode = cfg["mode"]?.stringValue.flatMap { RetroTransformMode(rawValue: $0) } ?? .passthrough
-            let httpCfg = RetroHTTPProxyConfiguration(bindHost: bindHost, port: httpPort, transformMode: mode)
+            let rawMode = (cfg["mode"] ?? cfg["transform_mode"] ?? cfg["transform"])?.stringValue?.lowercased()
+            let mode = rawMode.flatMap { RetroTransformMode(rawValue: $0) } ?? .passthrough
+            let upgradeHTTPS = cfg["upgrade_http_to_https"]?.boolValue ?? true
+            let transcodeImages = cfg["transcode_modern_images"]?.boolValue ?? true
+            let maxImgWidth = cfg["max_image_width"]?.intValue ?? 640
+            let waybackDate = cfg["wayback_date"]?.stringValue ?? "19991231"
+            let httpCfg = RetroHTTPProxyConfiguration(
+                bindHost: bindHost,
+                port: httpPort,
+                transformMode: mode,
+                upgradeHTTPToHTTPS: upgradeHTTPS,
+                waybackDate: waybackDate,
+                transcodeModernImages: transcodeImages,
+                maxImageWidth: maxImgWidth
+            )
             let h = RetroHTTPProxyServer(configuration: httpCfg)
             _ = try await h.start()
             httpSrv = h
@@ -617,8 +630,11 @@ extension StandaloneMCPBackend {
             var obj: [String: Value] = ["service_id": .string(serviceID), "kind": .string("retro_proxy"), "is_running": .bool(true)]
             if let http {
                 let st = await http.stats()
+                let httpCfg = await http.configuration
                 obj["http_port"] = .int(Int(st.boundPort))
                 obj["total_requests"] = .int(Int(st.totalRequests))
+                obj["transform_mode"] = .string(httpCfg.transformMode.rawValue)
+                obj["transcode_modern_images"] = .bool(httpCfg.transcodeModernImages)
             }
             return .object(obj)
         case .arap(let arap):
