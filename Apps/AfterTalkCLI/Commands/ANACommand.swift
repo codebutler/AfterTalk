@@ -51,6 +51,7 @@ struct ANACommand: AsyncParsableCommand {
             WakeOnLAN.self,
             Ping.self,
             Observe.self,
+            Input.self,
         ]
     )
 
@@ -816,6 +817,67 @@ struct ANACommand: AsyncParsableCommand {
                 try png.write(to: URL(fileURLWithPath: outputPath))
                 print("Saved decoded framebuffer: \(outputPath) (\(fb.width)x\(fb.height), \(png.count) B, frames=\(frameCount), tiles=\(totalTiles), bitDepth=\(fb.bitDepth), cursor=(\(fb.cursorPosition.h),\(fb.cursorPosition.v)))")
             }
+        }
+    }
+
+    /// Send remote mouse or keyboard input over ANA/ARD control mode (opcode `0x20`).
+    struct Input: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "input",
+            abstract: "Send remote mouse or keyboard input over ANA/ARD control mode (opcode 0x20)"
+        )
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Argument(help: "Workstation IPv4 host, AppleTalk address, or NBP 'MLS 2.0' name") var host: String
+        @Option(name: .long, help: "Action: move, click, double-click, drag, key, or type") var action: String
+        @Option(name: .long, help: "QuickDraw X coordinate") var x: Int?
+        @Option(name: .long, help: "QuickDraw Y coordinate") var y: Int?
+        @Option(name: .long, help: "Destination X coordinate for drag") var toX: Int?
+        @Option(name: .long, help: "Destination Y coordinate for drag") var toY: Int?
+        @Option(name: .long, help: "Key name (return, tab, escape, delete, up/down/left/right, f1-f12) or single character") var key: String?
+        @Option(name: .long, help: "ASCII text string to type for --action type") var text: String?
+        @Option(name: .long, help: "Comma-separated Classic Mac modifiers (command,shift,option,control)") var modifiers: String?
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let modNames = modifiers?.split(separator: ",").map(String.init) ?? []
+            let modFlags = try ANAAdbKeyMapper.parseModifiers(modNames)
+            let norm = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "-", with: "_")
+
+            try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { session in
+                _ = try await session.startObserving(controlMode: .controlShared, useTileProtocol: nil)
+                switch norm {
+                case "move":
+                    guard let x, let y else { throw ValidationError("--x and --y are required for move") }
+                    try await session.sendMove(x: UInt16(clamping: x), y: UInt16(clamping: y), modifiers: modFlags)
+                case "click":
+                    guard let x, let y else { throw ValidationError("--x and --y are required for click") }
+                    try await session.sendClick(x: UInt16(clamping: x), y: UInt16(clamping: y), modifiers: modFlags)
+                case "double_click":
+                    guard let x, let y else { throw ValidationError("--x and --y are required for double-click") }
+                    try await session.sendDoubleClick(x: UInt16(clamping: x), y: UInt16(clamping: y), modifiers: modFlags)
+                case "drag":
+                    guard let x, let y, let toX, let toY else { throw ValidationError("--x, --y, --to-x, --to-y are required for drag") }
+                    try await session.sendDrag(
+                        fromX: UInt16(clamping: x), fromY: UInt16(clamping: y),
+                        toX: UInt16(clamping: toX), toY: UInt16(clamping: toY),
+                        modifiers: modFlags
+                    )
+                case "key":
+                    guard let key, !key.isEmpty else { throw ValidationError("--key is required for key") }
+                    _ = try await session.sendKeyCombo(key: key, modifiers: modFlags)
+                case "type":
+                    guard let text, !text.isEmpty else { throw ValidationError("--text is required for type") }
+                    _ = try await session.typeText(text)
+                default:
+                    throw ValidationError("Unsupported --action '\(action)'. Expected move, click, double-click, drag, key, or type.")
+                }
+                try? await session.stopObserving()
+            }
+            print("Sent ANA input '\(action)' to \(host).")
         }
     }
 }

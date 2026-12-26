@@ -1,0 +1,499 @@
+// ANARemoteControl.swift
+// AppleNetworkAssistant
+//
+// Shared Classic Mac ADB virtual keycode mapper, remote screenshot capture, and
+// high-level mouse/keyboard gesture helpers for Apple Network Assistant (ANA 3.6–4.0)
+// and Apple Remote Desktop (ARD 1.0–1.2) `NetCommander` sessions.
+//
+// Reused across AfterTalkCLI (`aft ana screenshot` / `aft ana input`),
+// AfterTalkMCP (`ana_screenshot` / `ana_input`), and AfterTalkGUI so no frontend
+// duplicates ADB keycode tables, PNG encoding, or multi-step gesture synthesis.
+//
+// Authoritative references:
+// - *Inside Macintosh: Toolbox Essentials* (1992), Chapter 2 (Event Manager),
+//   Figure 2-10 "Virtual key codes for the Apple Extended Keyboard" (US ANSI `KCHR`).
+// - *Inside Macintosh: Text* (1993), Appendix B "Mac OS Roman Character Encoding".
+// - `Documentation/ReverseEngineering/01-ana-ard.md` — `NetCommander` screen sharing
+//   (`0x23` control, `0x03` tile/rect/CLUT stream, `0x05` ARQ) and unified input (`0x20`).
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import Utilities
+
+// MARK: - Classic Mac ADB Virtual Keycode & Modifier Mapper
+
+/// Result of resolving a human-readable key name or ASCII character into Classic Mac
+/// Event Manager fields (*Inside Macintosh: Toolbox Essentials*, Fig. 2-10).
+public struct ANAResolvedKey: Sendable, Equatable {
+    /// Classic Mac ADB virtual key code (`0x00...0x7F`).
+    public let virtualKeyCode: UInt8
+    /// MacRoman character code placed in the low byte of the EventRecord `message` field.
+    public let macRomanChar: UInt8
+    /// Additional modifier flags implied by the character (for example, `.shift` for `'A'` or `'!'`).
+    public let impliedModifiers: ANAModifierFlags
+
+    public init(
+        virtualKeyCode: UInt8,
+        macRomanChar: UInt8,
+        impliedModifiers: ANAModifierFlags = []
+    ) {
+        self.virtualKeyCode = virtualKeyCode
+        self.macRomanChar = macRomanChar
+        self.impliedModifiers = impliedModifiers
+    }
+}
+
+/// Maps human-readable key names, modifier lists, and ASCII/MacRoman text strings to
+/// Classic Mac US-ANSI ADB virtual key codes (`KCHR` resource ID 0; *Inside Macintosh*, Fig. 2-10).
+public enum ANAAdbKeyMapper {
+    /// Parse an array of modifier names (`command`/`cmd`, `shift`, `option`/`opt`/`alt`,
+    /// `control`/`ctrl`, `caps`/`capslock`) into ``ANAModifierFlags``.
+    public static func parseModifiers(_ names: [String]) throws -> ANAModifierFlags {
+        var flags: ANAModifierFlags = []
+        for raw in names {
+            let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !norm.isEmpty else { continue }
+            switch norm {
+            case "command", "cmd", "meta", "super":
+                flags.insert(.command)
+            case "shift":
+                flags.insert(.shift)
+            case "option", "opt", "alt":
+                flags.insert(.option)
+            case "control", "ctrl":
+                flags.insert(.control)
+            case "caps", "capslock", "caps_lock":
+                flags.insert(.capsLock)
+            default:
+                throw ANAClientError.wireError(.invalidField(
+                    "Unknown Classic Mac modifier '\(raw)'. Expected command, shift, option, control, or capslock."
+                ))
+            }
+        }
+        return flags
+    }
+
+    /// Resolve a named key (e.g. `"return"`, `"tab"`, `"escape"`, `"delete"`, `"up"`, `"f1"`)
+    /// or single ASCII character (e.g. `"a"`, `"O"`, `"-"`) into an ``ANAResolvedKey``.
+    public static func resolveKey(_ keyName: String) throws -> ANAResolvedKey {
+        let trimmed = keyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            // Preserve literal space if caller passed `" "`
+            if keyName == " " {
+                return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.space, macRomanChar: 0x20)
+            }
+            throw ANAClientError.wireError(.invalidField("Key name cannot be empty."))
+        }
+
+        // Named special keys (Classic Mac ADB virtual key codes, Inside Macintosh Fig. 2-10)
+        switch trimmed.lowercased() {
+        case "return", "ret":
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.returnKey, macRomanChar: 0x0D)
+        case "enter", "kp_enter":
+            return ANAResolvedKey(virtualKeyCode: 0x4C, macRomanChar: 0x03)
+        case "tab":
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.tab, macRomanChar: 0x09)
+        case "space", "spc":
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.space, macRomanChar: 0x20)
+        case "delete", "backspace", "bs":
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.delete, macRomanChar: 0x08)
+        case "forwarddelete", "forward_delete", "del":
+            return ANAResolvedKey(virtualKeyCode: 0x75, macRomanChar: 0x7F)
+        case "escape", "esc":
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.escape, macRomanChar: 0x1B)
+        case "left", "leftarrow", "left_arrow":
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.leftArrow, macRomanChar: 0x1C)
+        case "right", "rightarrow", "right_arrow":
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.rightArrow, macRomanChar: 0x1D)
+        case "up", "uparrow", "up_arrow":
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.upArrow, macRomanChar: 0x1E)
+        case "down", "downarrow", "down_arrow":
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.downArrow, macRomanChar: 0x1F)
+        case "home":
+            return ANAResolvedKey(virtualKeyCode: 0x73, macRomanChar: 0x01)
+        case "end":
+            return ANAResolvedKey(virtualKeyCode: 0x77, macRomanChar: 0x04)
+        case "pageup", "page_up", "pgup":
+            return ANAResolvedKey(virtualKeyCode: 0x74, macRomanChar: 0x0B)
+        case "pagedown", "page_down", "pgdn":
+            return ANAResolvedKey(virtualKeyCode: 0x79, macRomanChar: 0x0C)
+        case "f1":  return ANAResolvedKey(virtualKeyCode: 0x7A, macRomanChar: 0x10)
+        case "f2":  return ANAResolvedKey(virtualKeyCode: 0x78, macRomanChar: 0x10)
+        case "f3":  return ANAResolvedKey(virtualKeyCode: 0x63, macRomanChar: 0x10)
+        case "f4":  return ANAResolvedKey(virtualKeyCode: 0x76, macRomanChar: 0x10)
+        case "f5":  return ANAResolvedKey(virtualKeyCode: 0x60, macRomanChar: 0x10)
+        case "f6":  return ANAResolvedKey(virtualKeyCode: 0x61, macRomanChar: 0x10)
+        case "f7":  return ANAResolvedKey(virtualKeyCode: 0x62, macRomanChar: 0x10)
+        case "f8":  return ANAResolvedKey(virtualKeyCode: 0x64, macRomanChar: 0x10)
+        case "f9":  return ANAResolvedKey(virtualKeyCode: 0x65, macRomanChar: 0x10)
+        case "f10": return ANAResolvedKey(virtualKeyCode: 0x6D, macRomanChar: 0x10)
+        case "f11": return ANAResolvedKey(virtualKeyCode: 0x67, macRomanChar: 0x10)
+        case "f12": return ANAResolvedKey(virtualKeyCode: 0x6F, macRomanChar: 0x10)
+        default:
+            break
+        }
+
+        // Single character lookup (use original character to preserve uppercase/shift distinction)
+        if keyName.count == 1, let ch = keyName.first, let resolved = resolveCharacter(ch) {
+            return resolved
+        }
+        if trimmed.count == 1, let ch = trimmed.first, let resolved = resolveCharacter(ch) {
+            return resolved
+        }
+
+        throw ANAClientError.wireError(.invalidField("Unsupported Classic Mac key '\(keyName)'."))
+    }
+
+    /// Resolve a single ASCII character into its US-ANSI ADB virtual key code, MacRoman byte,
+    /// and whether `.shift` must be asserted (*Inside Macintosh: Toolbox Essentials*, Fig. 2-10).
+    public static func resolveCharacter(_ ch: Character) -> ANAResolvedKey? {
+        guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else {
+            return nil
+        }
+        switch scalar.value {
+        case 0x0A, 0x0D:
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.returnKey, macRomanChar: 0x0D)
+        case 0x09:
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.tab, macRomanChar: 0x09)
+        case 0x20:
+            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.space, macRomanChar: 0x20)
+        default:
+            break
+        }
+
+        if let entry = usAnsiTable[ch] {
+            return ANAResolvedKey(
+                virtualKeyCode: entry.code,
+                macRomanChar: UInt8(scalar.value & 0xFF),
+                impliedModifiers: entry.shifted ? .shift : []
+            )
+        }
+        return nil
+    }
+
+    /// US-ANSI Apple Extended Keyboard ADB virtual key codes (*Inside Macintosh*, Fig. 2-10).
+    private static let usAnsiTable: [Character: (code: UInt8, shifted: Bool)] = [
+        // Lowercase letters
+        "a": (0x00, false), "s": (0x01, false), "d": (0x02, false), "f": (0x03, false),
+        "h": (0x04, false), "g": (0x05, false), "z": (0x06, false), "x": (0x07, false),
+        "c": (0x08, false), "v": (0x09, false), "b": (0x0B, false), "q": (0x0C, false),
+        "w": (0x0D, false), "e": (0x0E, false), "r": (0x0F, false), "y": (0x10, false),
+        "t": (0x11, false), "o": (0x1F, false), "u": (0x20, false), "i": (0x22, false),
+        "p": (0x23, false), "l": (0x25, false), "j": (0x26, false), "k": (0x28, false),
+        "n": (0x2D, false), "m": (0x2E, false),
+        // Uppercase letters
+        "A": (0x00, true), "S": (0x01, true), "D": (0x02, true), "F": (0x03, true),
+        "H": (0x04, true), "G": (0x05, true), "Z": (0x06, true), "X": (0x07, true),
+        "C": (0x08, true), "V": (0x09, true), "B": (0x0B, true), "Q": (0x0C, true),
+        "W": (0x0D, true), "E": (0x0E, true), "R": (0x0F, true), "Y": (0x10, true),
+        "T": (0x11, true), "O": (0x1F, true), "U": (0x20, true), "I": (0x22, true),
+        "P": (0x23, true), "L": (0x25, true), "J": (0x26, true), "K": (0x28, true),
+        "N": (0x2D, true), "M": (0x2E, true),
+        // Digits
+        "1": (0x12, false), "2": (0x13, false), "3": (0x14, false), "4": (0x15, false),
+        "6": (0x16, false), "5": (0x17, false), "9": (0x19, false), "7": (0x1A, false),
+        "8": (0x1C, false), "0": (0x1D, false),
+        // Shifted digits
+        "!": (0x12, true), "@": (0x13, true), "#": (0x14, true), "$": (0x15, true),
+        "^": (0x16, true), "%": (0x17, true), "(": (0x19, true), "&": (0x1A, true),
+        "*": (0x1C, true), ")": (0x1D, true),
+        // Punctuation (unshifted)
+        "=": (0x18, false), "-": (0x1B, false), "]": (0x1E, false), "[": (0x21, false),
+        "'": (0x27, false), ";": (0x29, false), "\\": (0x2A, false), ",": (0x2B, false),
+        "/": (0x2C, false), ".": (0x2F, false), "`": (0x32, false),
+        // Punctuation (shifted)
+        "+": (0x18, true), "_": (0x1B, true), "}": (0x1E, true), "{": (0x21, true),
+        "\"": (0x27, true), ":": (0x29, true), "|": (0x2A, true), "<": (0x2B, true),
+        "?": (0x2C, true), ">": (0x2F, true), "~": (0x32, true),
+    ]
+}
+
+// MARK: - Screenshot Capture Result
+
+/// Captured remote Classic Mac screenshot encoded as lossless PNG along with
+/// framebuffer geometry, cursor coordinates, and stream update counts.
+public struct ANAScreenshotCapture: Sendable, Equatable {
+    /// Original remote display width in pixels.
+    public let width: Int
+    /// Original remote display height in pixels.
+    public let height: Int
+    /// Output PNG width in pixels (equals `width` unless downscaled via `maxWidth`/`maxHeight`).
+    public let outputWidth: Int
+    /// Output PNG height in pixels (equals `height` unless downscaled via `maxWidth`/`maxHeight`).
+    public let outputHeight: Int
+    /// Effective color depth reported by the remote framebuffer (`1`, `2`, `4`, `8`, or `16`).
+    public let bitDepth: UInt16
+    /// Number of `0x03` frame packets applied during this capture window.
+    public let framesApplied: Int
+    /// Cumulative number of 32×32 tiles or legacy rects composited during this capture window.
+    public let tilesUpdated: Int
+    /// Last reported remote cursor coordinates (`h == -10000` when hidden/unreported).
+    public let cursorPosition: ANAQuickDrawPoint
+    /// Whether the remote cursor is visible.
+    public let cursorVisible: Bool
+    /// Whether the remote Screen Curtain is engaged.
+    public let isScreenLocked: Bool
+    /// Lossless 8-bit RGBA PNG bytes (`ISO/IEC 15948` / `RFC 2083`).
+    public let pngData: Data
+
+    public init(
+        width: Int,
+        height: Int,
+        outputWidth: Int,
+        outputHeight: Int,
+        bitDepth: UInt16,
+        framesApplied: Int,
+        tilesUpdated: Int,
+        cursorPosition: ANAQuickDrawPoint,
+        cursorVisible: Bool,
+        isScreenLocked: Bool,
+        pngData: Data
+    ) {
+        self.width = width
+        self.height = height
+        self.outputWidth = outputWidth
+        self.outputHeight = outputHeight
+        self.bitDepth = bitDepth
+        self.framesApplied = framesApplied
+        self.tilesUpdated = tilesUpdated
+        self.cursorPosition = cursorPosition
+        self.cursorVisible = cursorVisible
+        self.isScreenLocked = isScreenLocked
+        self.pngData = pngData
+    }
+}
+
+// MARK: - High-Level Remote Screenshot & Input Helpers on ANASession
+
+extension ANASession {
+    /// Capture a PNG screenshot from this authenticated ANA/ARD workstation session.
+    ///
+    /// If no opcode `0x23` screen-sharing stream is active yet (or if `controlMode == .control`
+    /// is requested while currently in `.observe`), negotiates a screen stream and waits for
+    /// incoming `0x03` tile/rect/CLUT updates until either `settleDuration` passes after the
+    /// last received frame or `timeout` elapses. When `keepObserving` is `false` (default for
+    /// one-shot captures), sends `0x23 sub=3` (`stopObserving`) before returning.
+    ///
+    /// When a screen stream is already active (persistent observe/control session), optionally
+    /// sends `0x23 sub=0x0C` (`requestDirtyRect`) and waits briefly for incremental updates
+    /// before encoding the latest composited ``ANAFramebuffer`` to PNG.
+    public func captureScreenshot(
+        controlMode: ANAScreenControlMode = .observe,
+        useTileProtocol: Bool? = nil,
+        timeout: Duration = .seconds(4),
+        settleDuration: Duration = .milliseconds(250),
+        maxWidth: Int? = nil,
+        maxHeight: Int? = nil,
+        keepObserving: Bool = false,
+        requestRefresh: Bool = false
+    ) async throws -> ANAScreenshotCapture {
+        let needsUpgrade = isObserving && controlMode != .observe && screenControlMode == .observe
+        if !isObserving || needsUpgrade {
+            if needsUpgrade {
+                try? await stopObserving()
+            }
+            _ = try await startObserving(
+                controlMode: controlMode,
+                useTileProtocol: useTileProtocol,
+                scaleToThumbnail: false
+            )
+            // Trigger an immediate full-screen refresh for agents that wait for a dirty-rect request.
+            try? await requestDirtyRect()
+        } else if requestRefresh {
+            try await requestDirtyRect()
+        }
+
+        let startGen = currentFramebuffer?.generation ?? 0
+        let startTiles = totalScreenTilesApplied
+        var lastGen = startGen
+        var lastUpdateTime: ContinuousClock.Instant? = nil
+        let deadline = ContinuousClock.now + timeout
+
+        while ContinuousClock.now < deadline {
+            let gen = currentFramebuffer?.generation ?? 0
+            if gen != lastGen {
+                lastGen = gen
+                lastUpdateTime = ContinuousClock.now
+            } else if let lastUpdate = lastUpdateTime,
+                      ContinuousClock.now - lastUpdate >= settleDuration {
+                // Burst of tile/rect packets has settled after receiving >= 1 update.
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+
+        let framesApplied = Int(lastGen &- startGen)
+        let tilesUpdated = max(0, totalScreenTilesApplied - startTiles)
+        let snapshotFB = currentFramebuffer
+
+        if !keepObserving {
+            try? await stopObserving()
+        }
+
+        guard let fb = snapshotFB else {
+            throw ANAClientError.timeout("No framebuffer available from remote workstation")
+        }
+
+        let pngData: Data
+        let outW: Int
+        let outH: Int
+        if let mw = maxWidth, let mh = maxHeight, (mw < fb.width || mh < fb.height) {
+            let thumb = fb.makeThumbnail(maxWidth: mw, maxHeight: mh)
+            guard let encoded = MacIconParser.MacIcon(width: thumb.width, height: thumb.height, rgba: Data(thumb.rgba)).toPNG() else {
+                throw ANAClientError.wireError(.invalidField("Failed to encode remote thumbnail PNG"))
+            }
+            pngData = encoded
+            outW = thumb.width
+            outH = thumb.height
+        } else {
+            guard let encoded = fb.toPNG() else {
+                throw ANAClientError.wireError(.invalidField("Failed to encode remote framebuffer PNG"))
+            }
+            pngData = encoded
+            outW = fb.width
+            outH = fb.height
+        }
+
+        return ANAScreenshotCapture(
+            width: fb.width,
+            height: fb.height,
+            outputWidth: outW,
+            outputHeight: outH,
+            bitDepth: fb.bitDepth,
+            framesApplied: framesApplied,
+            tilesUpdated: tilesUpdated,
+            cursorPosition: fb.cursorPosition,
+            cursorVisible: fb.cursorVisible,
+            isScreenLocked: fb.isScreenLocked,
+            pngData: pngData
+        )
+    }
+
+    /// Move the remote cursor to QuickDraw pixel coordinates `(x, y)` via opcode `0x20`.
+    public func sendMove(
+        x: UInt16,
+        y: UInt16,
+        modifiers: ANAModifierFlags = []
+    ) async throws {
+        try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .move, buttonMask: 0, modifiers: modifiers))
+    }
+
+    /// Perform a single left click (move + buttonDown + buttonUp) at `(x, y)` via opcode `0x20`.
+    public func sendClick(
+        x: UInt16,
+        y: UInt16,
+        modifiers: ANAModifierFlags = [],
+        holdDuration: Duration = .milliseconds(40)
+    ) async throws {
+        try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .move, buttonMask: 0, modifiers: modifiers))
+        try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .buttonDown, buttonMask: 1, modifiers: modifiers))
+        if holdDuration > .zero {
+            try? await Task.sleep(for: holdDuration)
+        }
+        try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .buttonUp, buttonMask: 0, modifiers: modifiers))
+    }
+
+    /// Perform a double-click at `(x, y)` via opcode `0x20`.
+    public func sendDoubleClick(
+        x: UInt16,
+        y: UInt16,
+        modifiers: ANAModifierFlags = []
+    ) async throws {
+        try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .move, buttonMask: 0, modifiers: modifiers))
+        try await sendMouseEvent(ANAMouseEvent(x: x, y: y, action: .doubleClick, buttonMask: 1, modifiers: modifiers))
+    }
+
+    /// Perform a pointer drag from `(fromX, fromY)` to `(toX, toY)` in `steps` linear increments.
+    public func sendDrag(
+        fromX: UInt16,
+        fromY: UInt16,
+        toX: UInt16,
+        toY: UInt16,
+        steps: Int = 8,
+        modifiers: ANAModifierFlags = []
+    ) async throws {
+        let clampedSteps = max(1, min(64, steps))
+        try await sendMouseEvent(ANAMouseEvent(x: fromX, y: fromY, action: .move, buttonMask: 0, modifiers: modifiers))
+        try await sendMouseEvent(ANAMouseEvent(x: fromX, y: fromY, action: .buttonDown, buttonMask: 1, modifiers: modifiers))
+        for step in 1...clampedSteps {
+            let t = Double(step) / Double(clampedSteps)
+            let cx = UInt16(clamping: Int((Double(fromX) + (Double(toX) - Double(fromX)) * t).rounded()))
+            let cy = UInt16(clamping: Int((Double(fromY) + (Double(toY) - Double(fromY)) * t).rounded()))
+            try await sendMouseEvent(ANAMouseEvent(x: cx, y: cy, action: .move, buttonMask: 1, modifiers: modifiers))
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        try await sendMouseEvent(ANAMouseEvent(x: toX, y: toY, action: .buttonUp, buttonMask: 0, modifiers: modifiers))
+    }
+
+    /// Press and release a named key or single ASCII character with optional Classic Mac modifiers.
+    public func sendKeyCombo(
+        key: String,
+        modifiers: ANAModifierFlags = [],
+        location: ANAQuickDrawPoint = ANAQuickDrawPoint(v: 0, h: 0)
+    ) async throws -> ANAResolvedKey {
+        let resolved = try ANAAdbKeyMapper.resolveKey(key)
+        let effectiveModifiers = modifiers.union(resolved.impliedModifiers)
+        try await sendKeyEvent(
+            ANAKeyEvent(
+                virtualKeyCode: resolved.virtualKeyCode,
+                macRomanChar: resolved.macRomanChar,
+                action: .keyDown,
+                modifiers: effectiveModifiers
+            ),
+            at: location
+        )
+        try? await Task.sleep(for: .milliseconds(20))
+        try await sendKeyEvent(
+            ANAKeyEvent(
+                virtualKeyCode: resolved.virtualKeyCode,
+                macRomanChar: resolved.macRomanChar,
+                action: .keyUp,
+                modifiers: effectiveModifiers
+            ),
+            at: location
+        )
+        return resolved
+    }
+
+    /// Type an ASCII text string character-by-character via opcode `0x20` keyDown/keyUp pairs.
+    /// Returns the number of characters transmitted.
+    @discardableResult
+    public func typeText(
+        _ text: String,
+        interKeyDelay: Duration = .milliseconds(25),
+        location: ANAQuickDrawPoint = ANAQuickDrawPoint(v: 0, h: 0)
+    ) async throws -> Int {
+        var count = 0
+        for ch in text {
+            guard let resolved = ANAAdbKeyMapper.resolveCharacter(ch) else {
+                throw ANAClientError.wireError(.invalidField("Unsupported character '\(ch)' in Classic Mac text input."))
+            }
+            try await sendKeyEvent(
+                ANAKeyEvent(
+                    virtualKeyCode: resolved.virtualKeyCode,
+                    macRomanChar: resolved.macRomanChar,
+                    action: .keyDown,
+                    modifiers: resolved.impliedModifiers
+                ),
+                at: location
+            )
+            try await sendKeyEvent(
+                ANAKeyEvent(
+                    virtualKeyCode: resolved.virtualKeyCode,
+                    macRomanChar: resolved.macRomanChar,
+                    action: .keyUp,
+                    modifiers: resolved.impliedModifiers
+                ),
+                at: location
+            )
+            count += 1
+            if interKeyDelay > .zero {
+                try? await Task.sleep(for: interKeyDelay)
+            }
+        }
+        return count
+    }
+}

@@ -180,6 +180,7 @@ public protocol AfterTalkMCPBackend: Sendable {
     // MARK: AFP Sessions, Files & Classic Mac Inspection (Unified FileTarget)
     func sessionsSnapshot() async -> Value
     func sessionMessagesSnapshot(sessionID: String) async throws -> Value
+    func transfersSnapshot() async -> Value
     func connectAFP(
         savedServer: String?,
         transport: TransportSpec?,
@@ -220,7 +221,8 @@ public protocol AfterTalkMCPBackend: Sendable {
         destination: FileTarget,
         preserveMetadata: Bool,
         createParents: Bool,
-        clearHasBeenInited: Bool
+        clearHasBeenInited: Bool,
+        progress: MCPProgressReporter?
     ) async throws -> Value
     func manageEntry(
         sessionID: String,
@@ -305,7 +307,7 @@ public protocol AfterTalkMCPBackend: Sendable {
     ) async throws -> Value
     func unmountVolume(mountPoint: String) async throws -> Value
 
-    // MARK: Remote Classic Mac Control (PPCToolbox + future ANA)
+    // MARK: Remote Classic Mac Control (PPCToolbox + ANA)
     func ppcListPorts(
         target: String,
         transport: TransportSpec?,
@@ -327,6 +329,55 @@ public protocol AfterTalkMCPBackend: Sendable {
         transport: TransportSpec?,
         credentials: CredentialRef?
     ) async throws -> Value
+
+    func anaDiscover(
+        transport: TransportSpec?,
+        host: String?,
+        port: UInt16?,
+        zone: String?,
+        timeoutSeconds: Double
+    ) async throws -> Value
+    func anaCommand(
+        target: String?,
+        action: String,
+        anaSessionID: String?,
+        params: [String: Value]?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
+    func anaScreenshot(
+        target: String?,
+        anaSessionID: String?,
+        controlMode: Bool,
+        keepSession: Bool,
+        refresh: Bool,
+        useTileProtocol: Bool?,
+        timeoutSeconds: Double,
+        maxWidth: Int?,
+        maxHeight: Int?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?
+    ) async throws -> (payload: Value, pngData: Data)
+    func anaInput(
+        target: String?,
+        anaSessionID: String?,
+        action: String,
+        x: Int?,
+        y: Int?,
+        toX: Int?,
+        toY: Int?,
+        steps: Int?,
+        key: String?,
+        text: String?,
+        modifiers: [String]?,
+        captureScreenshot: Bool,
+        settleMilliseconds: Int?,
+        keepSession: Bool,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> (payload: Value, pngData: Data?)
 
     // MARK: Generic Platinum GUI Bridge (only active when GUI-attached)
     func guiGetState(path: String?) async throws -> Value

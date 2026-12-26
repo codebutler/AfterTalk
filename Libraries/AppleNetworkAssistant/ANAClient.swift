@@ -1136,6 +1136,7 @@ public actor ANASession {
 
     /// Active screen-sharing state (`0x23` / `0x03` / `0x05`).
     private var activeScreenSessionID: UInt16 = 0
+    private var activeScreenControlMode: ANAScreenControlMode = .observe
     private var screenFramebuffer: ANAFramebuffer?
     private var screenARQ: ANAScreenARQReceiver?
     private var screenStreamContinuation: AsyncStream<ANAScreenFrame>.Continuation?
@@ -1143,6 +1144,7 @@ public actor ANASession {
     /// bit `pktIdx` = `1 << pktIdx` for `pktIdx` in `0...min(31, lastPacketIndex)`).
     private var classicBatchFrameSeq: UInt32 = 0
     private var classicBatchReceivedMask: UInt32 = 0
+    private var screenTilesApplied: Int = 0
 
     /// Strictly increasing per-session `0x20` input event sequence counter (starts at 2 per `Remote Desktop`).
     private var inputSequence: UInt32 = 2
@@ -1172,6 +1174,18 @@ public actor ANASession {
 
     /// Whether the session is currently open.
     public var connected: Bool { !isClosed }
+
+    /// Whether an opcode `0x23` screen-sharing observe/control stream is currently active.
+    public var isObserving: Bool { activeScreenSessionID != 0 }
+
+    /// The negotiated control mode (`.observe` vs `.control`) for the active screen stream.
+    public var screenControlMode: ANAScreenControlMode { activeScreenControlMode }
+
+    /// Snapshot of the latest composited remote framebuffer, if screen sharing has started.
+    public var currentFramebuffer: ANAFramebuffer? { screenFramebuffer }
+
+    /// Cumulative number of 32×32 tiles or legacy rects applied across the active screen session.
+    public var totalScreenTilesApplied: Int { screenTilesApplied }
 
     /// Start the background datagram demultiplexing reader loop.
     internal func startReaderLoop() {
@@ -1411,6 +1425,8 @@ public actor ANASession {
         activeScreenSessionID = sessionID
         classicBatchFrameSeq = 0
         classicBatchReceivedMask = 0
+        activeScreenControlMode = controlMode
+        screenTilesApplied = 0
         screenStreamContinuation = continuation
 
         // Step 2: Send `0x23 sub = 1` (Start Observe / Control).
@@ -1673,6 +1689,7 @@ public actor ANASession {
                     }
                 }
                 screenFramebuffer = fb
+                screenTilesApplied += totalTiles
                 if !ordered.isEmpty {
                     screenStreamContinuation?.yield(
                         ANAScreenFrame(sequence: arq.lastInOrderSeq, framebuffer: fb, appliedTileCount: totalTiles)
@@ -1690,6 +1707,7 @@ public actor ANASession {
                 do {
                     let applied = try fb.apply(pkt)
                     screenFramebuffer = fb
+                    screenTilesApplied += applied
                     screenStreamContinuation?.yield(
                         ANAScreenFrame(sequence: seq, framebuffer: fb, appliedTileCount: applied)
                     )
@@ -1754,6 +1772,7 @@ public actor ANASession {
             // without sending an opcode `0x05` ARQ ACK.
             if let applied = try? fb.apply(pkt) {
                 screenFramebuffer = fb
+                screenTilesApplied += applied
                 if applied > 0 {
                     screenStreamContinuation?.yield(
                         ANAScreenFrame(sequence: fb.lastSequence, framebuffer: fb, appliedTileCount: applied)
