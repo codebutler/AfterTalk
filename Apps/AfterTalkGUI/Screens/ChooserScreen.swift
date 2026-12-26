@@ -113,7 +113,7 @@ struct ChooserScreen: Screen {
 
             // Responsive Platinum two-column split layout pinned above footer + WDEF grow box
             ContentRegion { [self] avail in
-                let footerReserve: Float = 44 + PlatinumForm.resizableBottomGutter
+                let footerReserve: Float = 31 + PlatinumForm.resizableBottomGutter
                 let bodyHeight = max(180, avail.y - footerReserve)
                 let rightWidth = max(320, avail.x - leftWidth - columnGutter)
 
