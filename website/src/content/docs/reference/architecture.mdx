@@ -1,0 +1,59 @@
+---
+title: Architecture & Protocol Specs
+description: Pure-Swift modular library architecture, binary-verified Classic Mac protocols, and the Exhaustive Test Matrix.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+AfterTalk is engineered around a strict **shared-libraries-first** Swift 6.2 architecture: every protocol, transport, codec, archive decoder, and service lives in `Libraries/`, returning pure `Sendable` / `Codable` models so the Platinum GUI, CLI, FSKit extension, Linux FUSE driver, MCP server, and WASI WebAssembly module all share a single implementation.
+
+## Repository Structure
+
+```text
+AfterTalk/
+├── Apps/
+│   ├── AfterTalk/               # macOS SwiftUI host app for FSKit extension
+│   ├── AfterTalkCLI/            # `aft` CLI (talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana, mcp)
+│   ├── AfterTalkFS/             # macOS 26+ FSKit native Finder filesystem extension
+│   ├── AfterTalkGUI/            # Classic Mac OS 9 Platinum multi-window GUI (macOS Metal / Linux SDL3+GL)
+│   └── AfterTalkHelper/         # Privileged macOS XPC launchd daemon for AfterTalkFS
+├── Libraries/
+│   ├── AFPProtocol/             # AFP 2.x/3.x client, DSI (TCP 548), & AppleTalk ASP transport
+│   ├── AFPFuse/                 # Pure-Swift Linux FUSE 3 /dev/fuse filesystem driver
+│   ├── AFPServer/               # AFP 2.x server (EtherTalk, LToUDP, TashTalk, TCP/DSI, SLP, P2P ACLs)
+│   ├── AFPSession/              # High-level AFP session lifecycle & notifications
+│   ├── AfterTalkClient/         # Shared browser tree, transfers, probing & Keychain store
+│   ├── AfterTalkMCP/            # Swift MCP SDK server, Unix socket GUI bridge, Streamable HTTP & approvals
+│   ├── AppleNetworkAssistant/   # Authentic ANA 3.6–4.0 / ARD 1.0–1.2 NetCommander (DDP 0x27 & UDP 3283)
+│   ├── AppleTalkCore/           # EtherTalk/AARP/DDP/RTMP/ZIP/NBP/ATP/ADSP/LToUDP/TashTalk/AURP & dissector
+│   ├── AppleTalkP2P/            # Serverless P2P Trusted Peers (Ed25519/X25519, Trystero/Nostr, hole-punching)
+│   ├── AppleTalkRouter/         # Built-in Phase 2 AppleTalk Internet Router (Seed/Soft-Seed/Non-Seed)
+│   ├── ARAPServer/              # ARAP 1.0/2.0 dial-in (MNP4 V.42 Annex A, DES auth, AT modem, RouterPort)
+│   ├── ClassicMacArchives/      # MacBinary I–III, BinHex 4.0, StuffIt Classic/5, HFS/DC42/APM images
+│   ├── MacIPGateway/            # IP-over-AppleTalk (IPGATEWAY, DDP type 22) + userspace NAT
+│   ├── NetBootServer/           # Classic Mac NetBoot (ProxyDHCP BSDP, TFTP, NetBoot 1.0 BOOTP, AFP shadows)
+│   ├── PAPProtocol/             # PAP client & 5 virtual printers (LW, IW II/LQ, DeskWriter, StyleWriter) + LPR
+│   ├── PPCToolbox/              # Program Linking (ADSP & Mac OS 9 eppc://), AEDesc & GetAETE codecs
+│   ├── Shared/                  # Common networking types
+│   └── Utilities/               # MacRoman, AppleDouble, ResourceFork, icons, snd, PICT, styl decoders
+├── Embed/                       # WebAssembly (WASI) station reactor + browser P2P client (Embed/web/)
+├── SwiftImGui/                  # Declarative SwiftUI-style Dear ImGui + authentic Mac OS 9 Platinum CDEF/WDEF
+├── Documentation/               # Authoritative specs, ReverseEngineering/*.md & REFERENCE.md
+├── docs/                        # Screenshots & Exhaustive Test Matrix dashboard
+└── website/                     # This Astro Starlight documentation & showcase site
+```
+
+## Protocol Support Matrix
+
+- **AFP Client**: AFP 2.0, 2.1, 2.2, and AFP 3.x (UTF-8 filenames, `FPLoginExt`, Guest, Cleartext, Randnum, 2-Way Randnum, DHCAST128, DHX2, `FPChangePassword`, server messages & shutdown cadence).
+- **AFP Server**: AFP 2.0, 2.1, 2.2 over EtherTalk/ASP, LToUDP, TashTalk, TCP/DSI, and P2P with Bonjour & SLPv1/SLPv2 advertisement. *(AFP 3.x server mode and Kerberos `Client Krb v2` are not yet supported.)*
+- **AppleTalk Stack**: Phase 2 EtherTalk (BPF / `AF_PACKET` / rootless `udp://` L2), LocalTalk (TashTalk USB 1 Mbps UART & LToUDP multicast), AURP (RFC 1504), AARP, DDP, RTMP, ZIP, NBP, AEP, ATP, ASP, ADSP, PAP, TimeLord, MacIP, and ARAP 1.0/2.0.
+- **Classic Management & Boot**: ANA 3.6–4.0 / ARD 1.0–1.2 (`NetCommander` over DDP & UDP 3283), PPC Toolbox & `eppc://` (TCP 3031), NetBoot 2.0 ProxyDHCP BSDP + TFTP + `.LANDisk`, and optional NetBoot 1.0 BOOTP.
+
+## Binary Verification & Exhaustive Test Matrix
+
+Undocumented Classic Mac OS protocols are never guessed: every quirky wire format (ANA `NetCommander`, PPC Toolbox / `eppc://`, ARAP MNP4, GrayShare `Printer Share`, DeskWriter PCL3, NetBoot `.LANDisk`, Mac OS 9's HMAC quirk, `dcmp` codecs) is verified against original Classic Mac OS 68k/PPC binaries (documented in clean-room specs under `Documentation/ReverseEngineering/` in the repo) and cross-tested live against real System 7.5.5, 7.6.1, Mac OS 8.1, and Mac OS 9.2.2 VMs in our [Exhaustive Test Matrix](/AfterTalk/test-matrix/).
+
+<Aside type="note" title="Deep Reference & Developer Notes">
+  Looking for raw protocol specs, FSKit crash debugging, or developer workflows? See [`Documentation/REFERENCE.md`](https://github.com/codebutler/AfterTalk/blob/main/Documentation/REFERENCE.md) and [`AGENTS.md`](https://github.com/codebutler/AfterTalk/blob/main/AGENTS.md) in the GitHub repository.
+</Aside>

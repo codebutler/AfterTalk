@@ -1,0 +1,233 @@
+/* AfterTalk Platinum Editorial Theme for Astro Starlight */
+
+:root {
+  --sl-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif;
+  --sl-font-mono: 'SF Mono', ui-monospace, 'Cascadia Code', Menlo, Monaco, Consolas, monospace;
+  --at-font-serif: 'Instrument Serif', 'EB Garamond', Garamond, Georgia, serif;
+
+  /* Dark mode palette (Graphite Platinum + Classic Mac Cobalt accent) */
+  --sl-color-accent-low: #17233d;
+  --sl-color-accent: #5b87e8;
+  --sl-color-accent-high: #b8cdfa;
+  --sl-color-white: #f2f3f7;
+  --sl-color-gray-1: #dcdfe8;
+  --sl-color-gray-2: #b4b9c8;
+  --sl-color-gray-3: #878ea1;
+  --sl-color-gray-4: #4c5263;
+  --sl-color-gray-5: #282c37;
+  --sl-color-gray-6: #1a1d25;
+  --sl-color-black: #12141a;
+
+  --at-surface: #1a1d25;
+  --at-surface-elevated: #212530;
+  --at-border: #2e3342;
+  --at-border-strong: #41485c;
+  --at-shadow: 0 12px 30px rgba(0, 0, 0, 0.36);
+  --at-caption: #9ba2b5;
+}
+
+:root[data-theme='light'] {
+  /* Light mode palette (Authentic Mac OS 9 Platinum neutrals + Cobalt accent) */
+  --sl-color-accent-low: #dbe6fb;
+  --sl-color-accent: #2c529e;
+  --sl-color-accent-high: #1a356e;
+  --sl-color-white: #15171e;
+  --sl-color-gray-1: #232632;
+  --sl-color-gray-2: #3b4050;
+  --sl-color-gray-3: #5b6173;
+  --sl-color-gray-4: #8d93a5;
+  --sl-color-gray-5: #d2d5de;
+  --sl-color-gray-6: #eceef3;
+  --sl-color-gray-7: #f6f7fa;
+  --sl-color-black: #ffffff;
+
+  --at-surface: #f4f5f8;
+  --at-surface-elevated: #ffffff;
+  --at-border: #d4d7e0;
+  --at-border-strong: #b6bccb;
+  --at-shadow: 0 10px 28px rgba(18, 26, 48, 0.08);
+  --at-caption: #53596b;
+}
+
+/* Crisp Starlight refinements */
+header.header {
+  border-bottom: 1px solid var(--at-border);
+  backdrop-filter: blur(10px);
+}
+
+.site-title {
+  font-family: var(--at-font-serif);
+  font-weight: 400;
+  font-size: 1.5rem;
+  line-height: 1;
+  letter-spacing: -0.015em;
+  gap: 0.55rem;
+}
+
+.site-title img {
+  border-radius: 7px;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
+.sl-markdown-content h1,
+h1#_top {
+  font-family: var(--at-font-serif);
+  font-weight: 400;
+  font-size: clamp(2.25rem, 4vw, 3rem);
+  line-height: 1.08;
+  letter-spacing: -0.015em;
+}
+
+.sl-markdown-content h2,
+.sl-markdown-content h3 {
+  letter-spacing: -0.02em;
+}
+
+.sl-markdown-content table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+/* Reusable Screenshot & SideBySide figure framing inside Docs */
+.at-figure {
+  margin: 1.5rem 0;
+  padding: 0;
+  border: 1px solid var(--at-border);
+  border-radius: 10px;
+  background: var(--at-surface);
+  overflow: hidden;
+  box-shadow: var(--at-shadow);
+}
+
+.at-figure-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 0.8rem;
+  border-bottom: 1px solid var(--at-border);
+  background: var(--at-surface-elevated);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--sl-color-gray-2);
+}
+
+.at-figure-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-family: var(--sl-font-mono);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--sl-color-accent-high);
+}
+
+.at-figure-tag::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--sl-color-accent);
+}
+
+.at-figure-tag[data-side='classic']::before {
+  background: #3d7a47;
+}
+
+.at-figure-media {
+  display: block;
+  background: var(--sl-color-gray-6);
+  line-height: 0;
+}
+
+.at-figure-media img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 540px;
+  object-fit: contain;
+  margin: 0 auto;
+}
+
+/* Instant zero-flash CSS Light/Dark Platinum screenshot switching */
+.at-figure-media img.at-img-dark,
+.at-pill-dark {
+  display: none;
+}
+
+.at-figure-media img.at-img-light,
+.at-pill-light {
+  display: block;
+}
+
+:root[data-theme='dark'] .at-figure-media img.at-img-light,
+:root[data-theme='dark'] .at-pill-light {
+  display: none;
+}
+
+:root[data-theme='dark'] .at-figure-media img.at-img-dark,
+:root[data-theme='dark'] .at-pill-dark {
+  display: block;
+}
+
+.at-theme-pill {
+  font-family: var(--sl-font-mono);
+  font-size: 0.68rem;
+  color: var(--sl-color-gray-3);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.at-side-by-side .at-theme-pill {
+  display: none;
+}
+
+.at-figure figcaption {
+  padding: 0.65rem 0.85rem;
+  border-top: 1px solid var(--at-border);
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--at-caption);
+  background: var(--at-surface-elevated);
+}
+
+/* Side-by-side AfterTalk + Classic Mac OS comparison grid */
+.at-side-by-side {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin: 1.5rem 0;
+  align-items: start;
+}
+
+.at-side-by-side .at-figure {
+  margin: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.at-side-by-side .at-figure-media {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+}
+
+.at-side-by-side .at-figure-media img {
+  max-height: 360px;
+}
+
+@media (max-width: 780px) {
+  .at-side-by-side {
+    grid-template-columns: 1fr;
+  }
+}

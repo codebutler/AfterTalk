@@ -1,0 +1,59 @@
+---
+title: Overview
+description: What AfterTalk is, which Classic Mac OS versions it supports, and how modern systems connect to vintage Macs.
+---
+
+import { Card, CardGrid, Aside } from '@astrojs/starlight/components';
+import ThemedScreenshot from '../../../components/ThemedScreenshot.astro';
+
+**AfterTalk** is a pure-Swift networking suite that reconnects modern macOS, Linux, Raspberry Pi, and web browsers with vintage Macintosh computers running **System 7.5 through Mac OS 9.2.2**.
+
+Apple gradually removed AppleTalk, AFP 2.x, PAP printing, Apple Network Assistant, and Classic NetBoot from modern macOS. AfterTalk brings the entire ecosystem back — not as fragile scripts or partial wrappers, but as a single, binary-verified protocol stack with a period-authentic **Mac OS 9 Platinum GUI**, a scriptable **`aft` CLI**, native **macOS FSKit / Linux FUSE 3** mounts, an **MCP server** for AI agents, and a **WebAssembly (WASI)** embeddable station.
+
+<ThemedScreenshot
+  light="/media/aftertalk-action.png"
+  dark="/media/aftertalk-action-dark.png"
+  alt="AfterTalk Platinum Finder, Chooser, Toolbar, and Get Info alongside Mac OS 8.1"
+  label="AfterTalk + Classic Mac OS 8.1"
+  caption="AfterTalkGUI on macOS browsing the same Macintosh HD volume over EtherTalk alongside a live Mac OS 8.1 Quadra 800 (switches automatically between Light & Dark Platinum with the page theme)."
+/>
+
+## What You Can Do With AfterTalk
+
+<CardGrid>
+  <Card title="File Sharing & Native Mounts" icon="document">
+    Browse Classic Macs in a Platinum Finder, share modern folders over AppleTalk + TCP/IP, mount AFP volumes in macOS Finder (FSKit) or Linux (FUSE 3), and decode `.sit`, `.bin`, `.hqx`, and HFS disk images.
+  </Card>
+  <Card title="Five Virtual Vintage Printers" icon="print">
+    Print from System 7–9 to virtual **LaserWriter**, **ImageWriter II** (with green-bar paper), **ImageWriter LQ**, **HP DeskWriter**, and **Color StyleWriter** printers saved as PDF/PNG or forwarded to CUPS — or print to real vintage printers over PAP.
+  </Card>
+  <Card title="Modern Web & Networking" icon="laptop">
+    Browse modern HTTPS sites in IE 4/5 or Netscape via the **Retro HTTP Proxy & TLS 1.3 Bridge**, route IPv4 over AppleTalk with **MacIP**, bridge multi-zone internets, dial in via **ARAP**, and connect over encrypted **Serverless P2P**.
+  </Card>
+  <Card title="Remote Control, NetBoot & AI" icon="rocket">
+    Observe and control Classic Mac screens with **Apple Network Assistant (ANA/ARD)**, trigger **Program Linking** Apple Events, **NetBoot** diskless PowerPC Macs, sync clocks with **TimeLord**, and drive your lab from Claude or Cursor via **MCP**.
+  </Card>
+</CardGrid>
+
+## Supported Classic Mac OS Targets
+
+Every wire format in AfterTalk is verified against Apple specifications (*Inside AppleTalk*, *AFP 2.1*, RFCs), reverse-engineered Classic Mac OS system extensions, and real 68k & PowerPC virtual machines in our automated [Test Matrix](/AfterTalk/test-matrix/):
+
+| Classic OS | Architecture | Primary Transports | Status |
+| --- | --- | --- | --- |
+| **System 7.5.5** | 68k (`q800` / real Macs) | EtherTalk, LocalTalk (TashTalk / LToUDP), ARAP | Verified |
+| **System 7.6.1** | 68k & PowerPC | EtherTalk, LocalTalk, TCP/IP (Open Transport), ARAP | Verified |
+| **Mac OS 8.1** | 68k & PowerPC | EtherTalk, LocalTalk, TCP/IP (AFP/DSI, LPR, Proxy, ANA) | Verified |
+| **Mac OS 8.5 – 8.6** | PowerPC | EtherTalk, TCP/IP, SLP Network Browser, LPR, ANA | Supported |
+| **Mac OS 9.0 – 9.2.2** | PowerPC | EtherTalk, TCP/IP, SLP, `eppc://`, NetBoot 2.0, ANA/ARD | Verified |
+
+## Supported Modern Hosts
+
+- **macOS 14+** (Apple Silicon & Intel): Native Metal Platinum GUI (`AfterTalkGUI`), `aft` CLI, and **macOS 26+ FSKit** Finder integration (`AfterTalk.app`).
+- **Linux (`x86_64` & `aarch64`)**: Native SDL3 + OpenGL 3.3 / Wayland & X11 Platinum GUI, pure-Swift **FUSE 3** mounting, and headless `aft` CLI.
+- **Raspberry Pi (Pi 3, 4, 5, Zero 2 W)**: Prebuilt Debian 12 Bookworm+ packages with statically linked Swift runtime (`--static-swift-stdlib`) and automatic **OpenGL ES 3.0** fallback on Broadcom V3D GPUs.
+- **Web Browsers (WASI)**: `AfterTalkEmbed.wasm` reactor plus zero-backend browser P2P client (`Embed/web/`).
+
+<Aside type="tip" title="How These Docs Are Structured">
+  Every feature guide covers **both sides of the wire**: how to configure AfterTalk (GUI, CLI, and MCP) **and** the exact Control Panels, Chooser selections, and extensions needed on your Classic Mac.
+</Aside>

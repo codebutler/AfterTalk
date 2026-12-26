@@ -1,0 +1,44 @@
+---
+import Screenshot from './Screenshot.astro';
+
+export interface ShotSpec {
+  src: string;
+  darkSrc?: string;
+  alt: string;
+  caption: string;
+  label?: string;
+}
+
+export interface Props {
+  left: ShotSpec;
+  right: ShotSpec;
+  leftSide?: 'aftertalk' | 'classic';
+  rightSide?: 'aftertalk' | 'classic';
+}
+
+const {
+  left,
+  right,
+  leftSide = 'aftertalk',
+  rightSide = 'classic',
+} = Astro.props;
+---
+
+<div class="at-side-by-side">
+  <Screenshot
+    src={left.src}
+    darkSrc={left.darkSrc}
+    alt={left.alt}
+    caption={left.caption}
+    label={left.label}
+    side={leftSide}
+  />
+  <Screenshot
+    src={right.src}
+    darkSrc={right.darkSrc}
+    alt={right.alt}
+    caption={right.caption}
+    label={right.label}
+    side={rightSide}
+  />
+</div>

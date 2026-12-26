@@ -1,0 +1,192 @@
+---
+title: File Sharing & Browsing
+description: Browse Classic Mac shares, host an AppleShare server, mount volumes in macOS Finder (FSKit) or Linux (FUSE 3), and handle Classic Mac archives & resource forks.
+---
+
+import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+import SideBySide from '../../../components/SideBySide.astro';
+
+AfterTalk implements both an **AFP 2.x/3.x client** and an **AFP 2.x file server** over EtherTalk/ASP, LToUDP, TashTalk, AURP, P2P, and TCP/IP (DSI port 548) — preserving **resource forks**, **FinderInfo (Type/Creator codes)**, **MacRoman filenames**, **Desktop Database icons**, and **server messages / shutdown warnings**.
+
+---
+
+## Sharing Modern Folders With Your Classic Mac (AFP Server)
+
+### On AfterTalk
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    1. Open **Settings → AppleShare** (`⌘,`) to choose one or more folders to share (the Setup Assistant preconfigures `~/Public`), set Guest or Users & Groups accounts (Cleartext, Randnum, 2-Way Randnum, DHCAST128), and enable **AppleTalk** and/or **TCP/IP (port 548)** + **Bonjour** + **SLP** (for Mac OS 8.5–9 Network Browser).
+    2. Click **Start** — or monitor live connected Classic Macs and send instant **broadcast messages** or scheduled **shutdown warnings** from the dedicated **AppleShare Activity** window.
+  </TabItem>
+  <TabItem label="CLI (aft)">
+    ```bash
+    # Share over EtherTalk + TCP/IP simultaneously (Mac OS 8.1+ auto-upgrades to TCP/IP!)
+    aft afp serve --transport ethertalk --interface en0 --tcp \
+      --name "AfterTalk" --volume ~/Public:Public
+
+    # TCP/IP (DSI) only — zero elevated privileges, advertises Bonjour & SLP
+    aft afp serve --tcp-only --tcp-port 548 \
+      --name "AfterTalk" --volume ~/Public:Public
+
+    # Zero-privilege LToUDP (Mini vMac / Snow)
+    aft afp serve --ltoudp --name "AfterTalk" --volume ~/Public:Public
+
+    # Native TashTalk USB LocalTalk
+    aft afp serve --transport tashtalk --serial-device /dev/cu.usbserial-FT1234 \
+      --name "AfterTalk" --volume ~/Public:Public
+    ```
+  </TabItem>
+</Tabs>
+
+### On Your Classic Mac (System 7.5 – Mac OS 9.2.2)
+
+<Steps>
+  1. Open **Apple Menu → Chooser** and click **AppleShare** on the left.
+  2. *(Multi-zone networks)* Select your AppleTalk zone in the bottom-left list.
+  3. Double-click your AfterTalk server in **Select a file server:** — or click **Server IP Address…** (Mac OS 8.1+ / AppleShare Client 3.7+) and enter your host IP address for fast TCP/IP transfers.
+  4. On **Mac OS 8.5–9.2.2**, you can also open **Apple Menu → Network Browser** — AfterTalk advertises over **SLPv1/SLPv2 (UDP 427)** automatically!
+  5. Log in as **Guest** or **Registered User** (AfterTalk supports **Set Password…** via `FPChangePassword` across Cleartext, Randnum, and DHCAST128), pick your volume(s), and click **OK**.
+</Steps>
+
+<SideBySide
+  left={{
+    src: '/media/gui-appleshare-activity-light.png',
+    darkSrc: '/media/gui-appleshare-activity-dark.png',
+    alt: 'AfterTalkGUI AppleShare Activity window showing connected Classic Macs and broadcast controls',
+    label: 'AfterTalk · AppleShare Activity',
+    caption: 'See connected Classic Macs, open volumes, and send live AppleShare broadcast messages or shutdown countdowns.',
+  }}
+  right={{
+    src: '/media/classic-macos922-chooser-afp.png',
+    alt: 'Mac OS 9.2.2 Chooser discovering AfterTalk-Host via AppleShare',
+    label: 'Classic Mac OS 9.2.2 · Chooser',
+    caption: 'AfterTalk appears natively in the Classic Mac Chooser (and Network Browser via SLP) with full dual-fork support.',
+  }}
+/>
+
+<SideBySide
+  left={{
+    src: '/media/classic-macos922-afp-mounted.png',
+    alt: 'AfterTalk AFP volume mounted in Mac OS 9.2.2 Finder',
+    label: 'Classic Mac OS 9.2.2 · Mounted Volume',
+    caption: 'Shared folders mount cleanly on the Classic Mac desktop with preserved icons, Creator/Type codes, and resource forks.',
+  }}
+  right={{
+    src: '/media/classic-macos81-broadcast.png',
+    alt: 'Mac OS 8.1 displaying an AppleShare broadcast message alert from AfterTalk',
+    label: 'Classic Mac OS 8.1 · Broadcast Alert',
+    caption: 'Broadcast messages and graceful shutdown warnings sent from AfterTalk appear natively as Classic Mac OS server alerts.',
+  }}
+  leftSide="classic"
+  rightSide="classic"
+/>
+
+---
+
+## Browsing Classic Mac Shares From Your Modern Computer (AFP Client)
+
+### 1. Enable File Sharing on Your Classic Mac
+
+<Steps>
+  1. **System 7.5 – 7.6**: Open **Control Panels → Sharing Setup**, enter an **Owner Name**, **Owner Password** (max 8 characters on Classic Mac OS!), and **Macintosh Name**, then click **Start** under **File Sharing**.
+  2. **Mac OS 8.0 – 9.2.2**: Open **Control Panels → File Sharing**, set your network identity, click **Start**, and *(optional on Mac OS 9)* check **Enable File Sharing clients to connect over TCP/IP**.
+  3. Select your hard drive or folder in Finder, choose **File → Sharing…** (or **Get Info → Sharing**), check **Share this item and its contents**, and set owner/guest privileges.
+</Steps>
+
+### 2. Connect From AfterTalk
+
+<Tabs>
+  <TabItem label="Platinum Finder (GUI)">
+    1. Open **AfterTalk → Chooser** (`⌘K`) and pick your Classic Mac under **On Network** (AppleTalk, Bonjour, or SLP) or click **Server Address…** for TCP/IP.
+    2. Browse folders spatially with authentic Classic Mac icons fetched from the Desktop Database (`DTDB`), drag-and-drop files with automatic fork & FinderInfo preservation, press `⌘I` for **Get Info**, or inspect resource forks in the **Resource Browser**.
+    3. Use **File → Connection Info…** (or `⌘I` on empty space) to see server details and past server messages.
+  </TabItem>
+  <TabItem label="CLI & Interactive REPL">
+    ```bash
+    # Connect over TCP/IP (supply password via --password-stdin or AFTERTALK_PASSWORD)
+    aft afp connect --host 192.168.1.100 --user eric --password-stdin
+
+    # Connect over EtherTalk (use address or NBP name from `aft talk discover`)
+    aft afp connect --transport ethertalk --interface en0 \
+      --host 65280.226.254 --user eric --password-stdin
+
+    # Non-interactive one-shot command (script-safe stdout; server notices go to stderr)
+    AFTERTALK_PASSWORD="secret" aft afp connect \
+      --host 192.168.1.100 --user eric --command "get ReadMe.txt /tmp/ReadMe.txt"
+
+    # Change an AFP account password (supports expired passwords)
+    AFTERTALK_PASSWORD="old" AFTERTALK_NEW_PASSWORD="new" \
+      aft afp passwd --host 192.168.1.100 --user eric
+    ```
+  </TabItem>
+</Tabs>
+
+<SideBySide
+  left={{
+    src: '/media/gui-finder-light.png',
+    darkSrc: '/media/gui-finder-dark.png',
+    alt: 'AfterTalkGUI Platinum Finder browsing a Classic Mac volume',
+    label: 'AfterTalk · Platinum Finder',
+    caption: 'Spatial Platinum Finder with authentic Classic icons, color labels, and dual-fork metadata.',
+  }}
+  right={{
+    src: '/media/classic-sys761-sharing-setup.png',
+    alt: 'System 7.6.1 Sharing Setup Control Panel',
+    label: 'Classic System 7.6.1 · Sharing Setup',
+    caption: 'Enabling File Sharing in Sharing Setup on System 7.6.1 so AfterTalk can discover and browse the Mac.',
+  }}
+/>
+
+---
+
+## Mounting Volumes in Your OS File Manager
+
+<Tabs>
+  <TabItem label="macOS Finder (FSKit, macOS 26+)">
+    AfterTalk ships a native **FSKit** filesystem extension (`AfterTalkFS.appex`) backed by a launchd helper daemon (`AfterTalkHelper`) so Classic Mac volumes mount directly inside modern macOS Finder.
+
+    1. Open **AfterTalk → Settings → Finder** (or run the Setup Assistant) to install `AfterTalkHelper` and enable **AfterTalkFS** in **System Settings → General → Login Items & Extensions → File System Extensions**.
+    2. Mount from AfterTalkGUI or the command line (credentials read from Keychain):
+       ```bash
+       mkdir -p /tmp/afpmount
+       mount -F -t aft "aft://eric@192.168.1.100:548/" /tmp/afpmount
+       open /tmp/afpmount
+       umount /tmp/afpmount
+       ```
+  </TabItem>
+  <TabItem label="Linux VFS (Pure-Swift FUSE 3)">
+    `Libraries/AFPFuse` talks directly to `/dev/fuse` with zero `libfuse3-dev` dependency, automatic reconnection, and extended attributes for resource forks & FinderInfo:
+
+    ```bash
+    mkdir -p /tmp/mac-share
+    aft afp mount /tmp/mac-share --host 192.168.1.100 --user eric --password-stdin --volume "Macintosh HD"
+
+    # Inspect Classic Mac resource forks & FinderInfo as Linux xattrs
+    getfattr -d /tmp/mac-share/SimpleText
+    # -> user.com.apple.ResourceFork, user.com.apple.FinderInfo
+
+    # Unmount cleanly
+    fusermount3 -u /tmp/mac-share
+    ```
+
+    In `AfterTalkGUI` on Linux, manage mounts directly under **Settings → FUSE Mounts** (with one-click `xdg-open`).
+  </TabItem>
+</Tabs>
+
+---
+
+## Classic Mac Archives, Disk Images & Resource Forks
+
+Vintage Mac software is distributed in fork-preserving formats so downloading it on modern OSes doesn't strip the resource fork. AfterTalk decodes and creates them natively in pure Swift across macOS, Linux, and WASI:
+
+- **MacBinary I / II / III (`.bin`)** — Auto-decoded on drag/upload into Platinum Finder, or export any AFP file as `.bin` via right-click.
+- **BinHex 4.0 (`.hqx`)** — Auto-decoded cleanly preserving Type/Creator and resource forks.
+- **StuffIt Classic & StuffIt 5 (`.sit`)** — Supports Methods 0, 1, 2, 3, 13, and 15 (Arsenic) directly in Platinum Finder and MCP.
+- **Classic HFS / Disk Copy 4.2 / Apple Partition Map (`.dsk`, `.img`, `.smi`)** — Double-click to open a read-only Platinum HFS Disk Image browser window preserving resource forks and icons.
+- **Resource Browser & Viewers** — Inspect `'icl8'`/`'ICN#'` icons, play `'snd '` audio with waveform view, view QuickDraw `'PICT'` v1/v2 images, and read SimpleText `'styl'` styled documents directly in `AfterTalkGUI`.
+
+<Aside type="tip" title="Dual-Fork Integrity Tip">
+  Never unzip or extract raw `.sit` / `.hqx` files with a modern archiver that drops resource forks before copying them to a Classic Mac — either drag `.bin`/`.hqx` straight into AfterTalk's Platinum Finder (which auto-decodes both forks onto the AFP volume) or copy the intact `.sit` file and unpack it with StuffIt Expander on the Classic Mac.
+</Aside>

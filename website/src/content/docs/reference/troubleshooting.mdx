@@ -1,0 +1,53 @@
+---
+title: Troubleshooting & Classic Mac Software
+description: Quick fixes for common EtherTalk, Wi-Fi, Chooser, FSKit, FUSE, and Classic Mac OS issues, plus recommended vintage Mac software.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+## Common Connection Issues
+
+### Classic Mac Doesn't Appear in Chooser (or AfterTalk Doesn't See Your Mac)
+- **Check AppleTalk is Active**: Open **Chooser** on the Classic Mac and verify **AppleTalk** is set to **Active**, and check **Control Panels → AppleTalk** matches your physical cable (**Ethernet** vs **Printer Port**).
+- **Wi-Fi multicast filtering**: Many modern Wi-Fi routers drop EtherTalk Phase 2 multicast (`09:00:07:FF:FF:FF`). Connect over wired Ethernet, use **TCP/IP (DSI port 548)** via Chooser → **Server IP Address…**, or bridge via a Raspberry Pi / TashTalk USB LocalTalk.
+- **Permissions on macOS / Linux**:
+  - On Linux, grant rootless EtherTalk capabilities: `sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft /usr/bin/AfterTalkGUI`.
+  - On macOS, ensure your user is in `access_bpf` (e.g. via Wireshark's ChmodBPF) or use `LToUDP` / `TCP/IP` / `socket_vmnet` / rootless `udp://` hubs.
+- **Verify traffic live**: Run `aft talk sniff --interface en0` (or open **Network Inspector → Packet Monitor**) to confirm AARP, NBP, and ZIP frames are arriving on the interface.
+
+### Classic Mac Login Fails With Valid Password
+- **8-Character Limit**: Classic Mac OS Users & Groups truncates passwords at **8 characters** for DES challenge-response (Randnum / 2-Way Randnum / PPC Toolbox). Use an 8-character-or-shorter password for Classic Mac accounts.
+- **DHCAST128 vs Randnum**: System 7.5–8.0 AppleShare Clients support Guest, Cleartext, and Randnum; AppleShare Client 3.8+ (Mac OS 8.5–9.2.2) adds DHCAST128 and TCP/IP.
+
+### Downloaded Classic Mac Apps Show Generic Icons or Won't Launch
+- Their **resource fork** was stripped before reaching the Classic Mac! Always download `.sit`, `.bin`, or `.hqx` files intact, then either drag `.bin`/`.hqx` directly into AfterTalk's Platinum Finder (auto-decodes both forks onto the AFP share) or copy the intact `.sit` to the Classic Mac and unpack it with **StuffIt Expander**.
+
+### macOS FSKit Extension (`mount -F -t aft`) Issues
+- **`File system named aft not found`**: Toggle **AfterTalkFS** off and back on in **System Settings → General → Login Items & Extensions → File System Extensions**.
+- **`invalid file system` or `Stale NFS file handle`**: Mount onto a fresh directory path (e.g. `/tmp/afp2`).
+- **`Couldn't communicate with helper`**: Confirm `AfterTalkHelper` is loaded under `/Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist` (`sudo launchctl list com.codebutler.aftertalk.helper`).
+
+### Linux FUSE 3 (`aft afp mount`) Issues
+- Confirm `fuse3` is installed (`which fusermount3`) and `/dev/fuse` is readable/writable by your user.
+- To inspect preserved Classic Mac forks from Linux shell, install `attr` and run `getfattr -d <file>`.
+
+---
+
+## Essential Classic Mac Software Pairings
+
+All of these vintage Apple and third-party utilities are widely archived on **Macintosh Garden** and **Macintosh Repository** and work seamlessly with AfterTalk:
+
+| Category | Recommended Classic Mac Software | Works With |
+| --- | --- | --- |
+| **File Sharing** | **AppleShare Client 3.7.4 – 3.8.8** (adds TCP/IP & DHCAST128 on System 7.5.5–9.2.2) | `aft afp serve` & AfterTalkGUI |
+| **Archives** | **StuffIt Expander 5.5** (unpacks `.sit`, `.bin`, `.hqx`), **Disk Copy 6.3.3** | `ClassicMacArchives` & Finder |
+| **Web Browsers** | **Internet Explorer 4.5 / 5.1.7**, **Netscape 4.7**, **iCab 2.9**, **Classilla 9.3.3** | Retro HTTP Proxy (`aft proxy`) |
+| **IRC & Mail** | **Ircle 3.x**, **Eudora**, **Outlook Express 5** | TLS / STARTTLS Bridge (`aft proxy tls`) |
+| **Printing** | **LaserWriter 8.5–8.7**, **AppleTalk ImageWriter**, **HP DeskWriter 3.1/6.0**, **Desktop Printer Utility** | `aft print serve` & LPR |
+| **Diagnostics & Time** | **InterPoll 1.0.1**, **Tardis 1.4** (TimeLord client) | Network Inspector & `aft time` |
+| **Remote Control** | **Apple Network Assistant Client 3.6–4.0**, **Apple Remote Desktop Client 1.0–1.2** | `aft ana` & Network Assistant |
+| **Dial-In** | **Apple Remote Access Client 2.1 / 3.1.3** (built into Mac OS 8.5–9.2.2) | `aft talk arap` |
+
+<Aside type="tip" title="Still Stuck?">
+  Check the live [Exhaustive Test Matrix](/AfterTalk/test-matrix/) to see exact verified OS & transport combinations, or open an issue on [GitHub](https://github.com/codebutler/AfterTalk/issues) with a packet capture from `aft talk sniff`.
+</Aside>

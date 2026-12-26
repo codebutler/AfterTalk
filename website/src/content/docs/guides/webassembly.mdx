@@ -1,0 +1,47 @@
+---
+title: WebAssembly Embed & Browser P2P
+description: Run AfterTalk's AppleTalk & AFP stack as a WASI WebAssembly reactor module (AfterTalkEmbed.wasm) or launch the zero-backend browser P2P client.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+AfterTalk compiles its core AppleTalk + AFP client/server stack (`AppleTalkCore`, `AFPProtocol`, `AFPServer`, `ClassicMacArchives`, `Utilities`) cleanly to **`wasm32-unknown-wasip1`** as a standalone WASI **reactor** (`AfterTalkEmbed.wasm`) — plus a zero-backend static browser P2P client (`Embed/web/`) that pairs `trystero/nostr` with WebAssembly!
+
+## What `AfterTalkEmbed.wasm` Does
+
+Give the WASI reactor one virtual Ethernet port and a host-backed storage delegate, and it becomes a full **AppleTalk station** on that LAN segment — running all roles simultaneously on one MAC/node address:
+
+| DDP Socket | Role |
+| --- | --- |
+| **2 (NIS)** | NBP responder & requester (answers lookups for registered names and collects replies) |
+| **4 (AEP)** | AppleTalk Echo Protocol responder |
+| **250** | AFP Server Listening Socket (SLS) serving host-backed volumes |
+| **128–254** | Dynamic Workstation Sockets (WSS) — up to 32 simultaneous AFP client sessions |
+
+### Hardened Security for Untrusted / Shared Segments
+
+Because AppleTalk itself does not authenticate stations, `AfterTalkEmbed.wasm` adds defense-in-depth protections verified by multi-station adversarial test suites (`Embed/test/two-stations.mjs` and `four-stations.mjs`):
+
+- **Hardware-address session binding**: Verifies every peer's MAC via a 300 ms AARP verification window before accepting `OpenSess`, and drops forged packets from any other MAC.
+- **Three-tier AARP binding table**: Separates pinned active-session bindings, verified unbound bindings, and untrusted gleaned entries so spoofing cannot hijack live sessions.
+- **Rate-limited logins & bounded queues**: Enforces UAM allowlists, login failure limits, and bounded per-socket queues so slow or hostile peers cannot exhaust WASM memory.
+
+## Building & Running the Proofs
+
+Prebuilt, `wasm-opt -Oz` optimized `AfterTalkEmbed-<version>.wasm` binaries are published on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases). To build and verify locally:
+
+```bash
+# Requires Swift 6.2+ with the Swift WASI SDK installed (and optional binaryen wasm-opt)
+cd Embed
+./build.sh
+```
+
+`./build.sh` compiles `AfterTalkEmbed.wasm`, optimizes it with `wasm-opt -Oz`, reports binary sizes, and runs both Node (`node:wasi`) multi-station proofs (`two-stations.mjs` and `four-stations.mjs`) covering server/client operations, Chooser lookups, session loss, and forged-packet rejection.
+
+## Static Browser P2P Client (`Embed/web/`)
+
+`Embed/web/` pairs `AfterTalkEmbed.wasm` with `trystero/nostr` WebRTC/Nostr signaling so you can connect directly from a modern web browser to a friend's AfterTalk P2P peer or bridged Classic Mac with **zero backend infrastructure**.
+
+<Aside type="note" title="Embedder ABI & Details">
+  For the full C/WASI export table, wire record format, storage callbacks, and integration guide, read [`Embed/README.md`](https://github.com/codebutler/AfterTalk/blob/main/Embed/README.md) in the repository.
+</Aside>

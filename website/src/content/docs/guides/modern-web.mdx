@@ -1,0 +1,128 @@
+---
+title: Modern Web & MacIP
+description: Browse modern HTTPS websites on Classic Macs with the Retro HTTP Proxy & TLS 1.3 Bridge, and give AppleTalk-only Macs IPv4 internet via MacIP Gateway.
+---
+
+import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
+import SideBySide from '../../../components/SideBySide.astro';
+
+Classic Mac browsers like **Internet Explorer 4/5**, **Netscape Communicator**, **iCab**, and **Classilla** cannot speak modern TLS 1.3, HTTP/2, WebP/AVIF, or modern CSS/JS — and older 68k Macs may not even have a native IPv4 Ethernet router. AfterTalk solves both halves with the **Retro HTTP Proxy & TLS Bridge** and the **MacIP Gateway**.
+
+---
+
+## Retro HTTP Proxy & TLS 1.3 Bridge (`aft proxy`)
+
+The Retro HTTP Proxy sits on your modern host, terminates **TLS 1.3 / HTTPS** on behalf of your Classic Mac, upgrades `http://` requests transparently to `https://` when sites redirect, rewrites HTML5 & modern entities into clean Classic-friendly HTML, transcodes modern images (WebP, AVIF, SVG) into Classic-readable PNG/JPEG/GIF, and provides raw **TLS/STARTTLS TCP bridges** so vintage IRC (`Ircle`), IMAP/POP3/SMTP (`Eudora`, `Outlook Express`), and Gemini/Gopher clients can talk to modern TLS servers.
+
+### 1. Start the Retro Proxy on AfterTalk
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    1. Open **Settings → Proxy** (`⌘,`) — the Setup Assistant enables it automatically on port `8080`.
+    2. Optionally add **TLS Bridge** port forwards (presets included for **Libera.Chat IRC** `:6667 → irc.libera.chat:6697`, **Gmail/Fastmail IMAP & SMTP STARTTLS**, and custom endpoints).
+    3. Watch live HTTP requests, transcodes, and TLS sessions in the **Retro Proxy Log** (`Proxy Activity`) window.
+  </TabItem>
+  <TabItem label="CLI (aft proxy)">
+    ```bash
+    # Start both HTTP Retro Proxy (:8080) and configured TLS Bridges
+    aft proxy serve --port 8080
+
+    # HTTP proxy only (listens on all LAN interfaces so Classic Macs can reach it)
+    aft proxy http --host 0.0.0.0 --port 8080
+
+    # Standalone TLS / STARTTLS bridge presets
+    aft proxy tls --list-presets
+    aft proxy tls --port 6667 --target irc.libera.chat:6697
+    ```
+  </TabItem>
+</Tabs>
+
+### 2. Configure Your Classic Mac Browser
+
+<Steps>
+  1. **Internet Explorer 4.x / 5.x (Mac OS 8.1 – 9.2.2)**: Open **Edit → Preferences… → Network → Proxies**. Check **Web Proxy (HTTP)** (and optionally **Secure Proxy**), enter your AfterTalk host's LAN IP address and port **`8080`**, and click **OK**.
+  2. **Netscape Navigator / Communicator**: Open **Edit → Preferences → Advanced → Proxies → Manual proxy configuration → View…**, enter your AfterTalk IP and port `8080` for HTTP.
+  3. **System-wide (Mac OS 8.5–9.2.2)**: You can also set the Web Proxy once in **Control Panels → Internet → Advanced → Proxies**.
+  4. Type any modern site using `http://` (for example, `http://news.ycombinator.com/` or `http://en.wikipedia.org/`) — AfterTalk transparently fetches HTTPS upstream and delivers crisp Classic-compatible HTML & images!
+</Steps>
+
+<SideBySide
+  left={{
+    src: '/media/gui-proxy-activity-light.png',
+    darkSrc: '/media/gui-proxy-activity-dark.png',
+    alt: 'AfterTalkGUI Proxy Activity window showing live HTTP and TLS bridge sessions',
+    label: 'AfterTalk · Proxy Activity',
+    caption: 'Live HTTP transcoding requests alongside TLS/STARTTLS bridges for classic IRC and email clients.',
+  }}
+  right={{
+    src: '/media/classic-macos922-ie5-hn.png',
+    alt: 'Mac OS 9.2.2 Internet Explorer 5 displaying modern Hacker News over HTTPS via AfterTalk Retro Proxy',
+    label: 'Classic Mac OS 9.2.2 · Internet Explorer 5',
+    caption: 'Modern HTTPS Hacker News rendered cleanly inside Internet Explorer 5 on Mac OS 9.2.2 via AfterTalk’s proxy.',
+  }}
+/>
+
+<SideBySide
+  left={{
+    src: '/media/classic-macos81-ie-proxy-settings.png',
+    alt: 'Mac OS 8.1 Internet Explorer Web Proxy preferences pointing to AfterTalk',
+    label: 'Classic Mac OS 8.1 · IE Proxy Preferences',
+    caption: 'Configuring Web Proxy in Internet Explorer on Mac OS 8.1 — just enter your AfterTalk IP and port 8080.',
+  }}
+  right={{
+    src: '/media/classic-macos81-ie4-hn.png',
+    alt: 'Mac OS 8.1 Internet Explorer 4 rendering HTTPS Hacker News with SVG transcoded cleanly',
+    label: 'Classic Mac OS 8.1 · Internet Explorer 4',
+    caption: 'Even 68k Mac OS 8.1 with IE 4 renders modern HTTPS pages with SVG & PNG icons transcoded on the fly.',
+  }}
+  leftSide="classic"
+  rightSide="classic"
+/>
+
+---
+
+## MacIP Gateway (`aft macip`) — IPv4 Over AppleTalk
+
+Have a LocalTalk-only Macintosh Plus, SE/30, Classic, or 68k Mac with no Ethernet router? **MacIP (`IPGATEWAY`, DDP type 22)** encapsulates IPv4 packets directly inside AppleTalk DDP, with AfterTalk providing dynamic IP leases, DNS forwarding, and userspace TCP/UDP/ICMP NAT!
+
+### 1. Start MacIP Gateway on AfterTalk
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    Open **Settings → MacIP**, pick your AppleTalk interface (EtherTalk, LToUDP, or TashTalk), choose a subnet (default `192.168.199.0/24`) and DNS server (e.g. `1.1.1.1`), and click **Start**. View live Classic Mac IP leases in **Network Inspector → MacIP Leases** (via the **Leases…** button in Settings).
+  </TabItem>
+  <TabItem label="CLI (aft macip)">
+    ```bash
+    # Start MacIP Gateway on EtherTalk
+    aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
+
+    # Start MacIP Gateway over zero-privilege LToUDP (Mini vMac / Snow)
+    aft macip start --interface ltoudp --name "AfterTalk MacIP"
+    ```
+  </TabItem>
+</Tabs>
+
+### 2. Configure TCP/IP or MacTCP on Your Classic Mac
+
+<Steps>
+  1. **Open Transport (System 7.5.3+ / Mac OS 8 / 9)**: Open **Control Panels → TCP/IP**, set **Connect via:** to **AppleTalk (MacIP)**, set **Configure:** to **Using MacIP Server**, select your AppleTalk zone (if routed), and close to save.
+  2. **MacTCP (System 7.1 – 7.5)**: Open **Control Panels → MacTCP**, select **AppleTalk** (or **LocalTalk**), click **More…**, choose **Server** under Obtain Address, and restart.
+  3. Open **TCP/IP** again or launch a browser/FTP/IRC client — AfterTalk automatically assigns an IP from `192.168.199.x` and NATs traffic out to the Internet (and pairs directly with the Retro HTTP Proxy!).
+</Steps>
+
+<SideBySide
+  left={{
+    src: '/media/classic-macos922-macip-tcpip.png',
+    alt: 'Mac OS 9.2.2 TCP/IP Control Panel showing active MacIP lease from AfterTalk',
+    label: 'Classic Mac OS 9.2.2 · TCP/IP (MacIP)',
+    caption: 'Open Transport automatically acquiring a dynamic IPv4 lease and DNS server over AppleTalk DDP.',
+  }}
+  right={{
+    src: '/media/classic-macos922-ie5-macip.png',
+    alt: 'Mac OS 9.2.2 Internet Explorer 5 loading a webpage entirely over MacIP AppleTalk NAT',
+    label: 'Classic Mac OS 9.2.2 · Web Over AppleTalk',
+    caption: 'Browsing the web with zero Ethernet IPv4 stack — every TCP packet rides inside AppleTalk DDP through AfterTalk’s NAT.',
+  }}
+  leftSide="classic"
+  rightSide="classic"
+/>

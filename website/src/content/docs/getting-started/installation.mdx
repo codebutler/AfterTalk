@@ -1,0 +1,136 @@
+---
+title: Installation
+description: Install AfterTalk on macOS, Debian/Ubuntu, Raspberry Pi, Arch Linux / Omarchy, or build from source.
+---
+
+import { Tabs, TabItem, Aside, Steps } from '@astrojs/starlight/components';
+import ThemedScreenshot from '../../../components/ThemedScreenshot.astro';
+
+Prebuilt, checksummed release artifacts are published for every tagged release on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
+
+## Choose Your Platform
+
+<Tabs>
+  <TabItem label="macOS (.dmg)">
+    <Steps>
+      1. Download `AfterTalk-<version>-macOS.dmg` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
+         The disk image is Developer ID signed, hardened-runtime enabled, and Apple notarized (required for the FSKit extension).
+      2. Drag **AfterTalk.app** into `/Applications`.
+      3. Launch **AfterTalk** — the **First-Time Setup Assistant** opens automatically and helps install the optional Finder FSKit helper daemon (macOS 26+).
+      4. *(Optional)* Symlink the bundled `aft` CLI into your `PATH`:
+         ```bash
+         sudo ln -sf /Applications/AfterTalk.app/Contents/MacOS/aft /usr/local/bin/aft
+         ```
+    </Steps>
+
+    <Aside type="note" title="macOS Requirements">
+      - **macOS 14+** for `AfterTalkGUI` and the `aft` CLI.
+      - **macOS 26 (Tahoe)+** for native Finder mounting via the `AfterTalkFS` FSKit extension.
+    </Aside>
+  </TabItem>
+
+  <TabItem label="Linux (.deb)">
+    Prebuilt Debian packages statically link the Swift runtime (`--static-swift-stdlib`) against a **Debian 12 Bookworm (`glibc 2.36`)** floor — no Swift installation is required on Debian 12+, Ubuntu 22.04/24.04+, or Raspberry Pi OS Bookworm & Trixie.
+
+    **Desktop Linux (Full Platinum GUI + FUSE 3 + CLI):**
+    ```bash
+    sudo apt install ./aftertalk_<version>_amd64.deb
+    # (or _arm64.deb on ARM64 / Raspberry Pi Desktop)
+    ```
+
+    **Headless Linux Server (CLI only, zero GUI dependencies):**
+    ```bash
+    sudo apt install ./aftertalk-cli_<version>_amd64.deb
+    ```
+
+    The package `postinst` script automatically grants `cap_net_raw,cap_net_admin=eip` via `setcap` so native `AF_PACKET` EtherTalk works without `sudo`.
+  </TabItem>
+
+  <TabItem label="Raspberry Pi">
+    AfterTalk is ideal as an always-on Raspberry Pi bridge (AFP file server, 5 virtual printers, AppleTalk router, TashTalk USB LocalTalk bridge, ARAP dial-in, Retro Web Proxy, and NetBoot 2.0 appliance).
+
+    Supported models: **64-bit `aarch64` Raspberry Pi 3, 4, 5, and Zero 2 W** running Raspberry Pi OS Bookworm (Debian 12) or Trixie (Debian 13).
+
+    **Raspberry Pi OS Lite / Headless Appliance (Recommended):**
+    ```bash
+    sudo apt install ./aftertalk-cli_<version>_arm64.deb
+    # Or extract the standalone tarball:
+    tar xzf AfterTalk-CLI-<version>-linux-aarch64.tar.gz
+    ```
+    Zero GUI dependencies (`libsdl3`, `libgl1`, and `libpng` are not required), and rootless EtherTalk capabilities are configured automatically.
+
+    **Raspberry Pi OS Desktop (Platinum GUI + CLI):**
+    ```bash
+    sudo apt install ./aftertalk_<version>_arm64.deb
+    ```
+    `AfterTalkGUI` automatically falls back from Desktop OpenGL 3.3 Core to **OpenGL ES 3.0 (`#version 300 es`)** on Broadcom V3D GPUs (Pi 4 / Pi 5), running natively on Wayland or X11.
+  </TabItem>
+
+  <TabItem label="Arch / Omarchy">
+    Ready-to-build AUR packaging files live in [`packaging/arch/`](https://github.com/codebutler/AfterTalk/tree/main/packaging/arch) for both source builds (`PKGBUILD` / `aftertalk`) and prebuilt release tarballs (`PKGBUILD-bin` / `aftertalk-bin`) on `x86_64` and `aarch64`:
+
+    ```bash
+    # Install from source (requires Swift 6.2+, sdl3, libgl, libpng, fuse3)
+    cd packaging/arch
+    makepkg -si
+    ```
+
+    The `aftertalk.install` hook automatically applies `setcap cap_net_raw,cap_net_admin=eip` to `/usr/bin/aft` and `/usr/bin/AfterTalkGUI`. Under **Omarchy** / Hyprland / Sway, selecting **System** in **Settings → Application → Appearance → Platinum Variation** automatically maps your current desktop theme accent color onto a Classic Mac OS 9 Platinum highlight ramp.
+  </TabItem>
+
+  <TabItem label="Build from Source">
+    Building from source requires **Swift 6.2+** (`swift-binary-parsing` requires Swift 6.2).
+
+    ```bash
+    git clone https://github.com/codebutler/AfterTalk.git
+    cd AfterTalk
+
+    # Build debug or release binaries
+    swift build
+    swift build -c release
+
+    # Run the Platinum GUI
+    swift run AfterTalkGUI
+
+    # Run the CLI
+    .build/debug/aft --help
+    ```
+
+    **Linux build prerequisites for `AfterTalkGUI`:** Install `sdl3` (`sdl3.pc` via `pkg-config`), OpenGL 3.3 (or GLES 3.0 on Pi), `libpng-dev`, and `fuse3`. `Package.swift` automatically enables `AfterTalkGUI` on Linux whenever `sdl3.pc` is detected (or when `AFTERTALK_ENABLE_LINUX_GUI=1` is set).
+
+    **macOS Xcode project (FSKit app):** `project.yml` is the source of truth (`AfterTalk.xcodeproj/` is gitignored):
+    ```bash
+    brew install xcodegen
+    xcodegen generate
+    open AfterTalk.xcodeproj
+    ```
+  </TabItem>
+</Tabs>
+
+<ThemedScreenshot
+  light="/media/aftertalk-linux-wayland-light.png"
+  dark="/media/aftertalk-linux-wayland-dark.png"
+  alt="AfterTalkGUI running natively on Linux Wayland (Sway) with multi-window Platinum Finder, Chooser, and Get Info"
+  label="AfterTalkGUI · Linux Native Wayland"
+  caption="Native multi-window Platinum GUI on Linux Wayland (Sway / wlroots, Hyprland / Omarchy, and Raspberry Pi OS) with automatic floating dialogs and OpenGL ES 3.0 fallback."
+/>
+
+## Verifying Release Checksums
+
+Every release publishes a `SHA256SUMS.txt` file:
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
+# On macOS:
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+## Privilege & Network Permissions
+
+| Transport / Service | Privileges Required | Notes |
+| --- | --- | --- |
+| **TCP/IP (DSI 548), LToUDP, AURP, P2P, Retro Proxy, MacIP (LToUDP)** | **None** | Works completely unprivileged on macOS & Linux. |
+| **Rootless QEMU L2 Hub (`udp://127.0.0.1:<port>`)** | **None** | Full L2 AppleTalk with QEMU `-netdev dgram`, zero `sudo`. |
+| **TashTalk USB LocalTalk & ARAP Serial** | Serial device rw | Add Linux user to `dialout`/`uucp`; macOS `/dev/cu.*` works directly. |
+| **Native EtherTalk (`en0`, `eth0`, `vmenet0`)** | macOS: `access_bpf` or `sudo`<br/>Linux: `setcap` or `sudo` | Release `.deb` / Arch packages configure `setcap` automatically. |
+| **Classic Mac NetBoot (`UDP 67/69`)** | Privileged ports (`sudo` or `cap_net_bind_service`) | Uses safe ProxyDHCP (`yiaddr = 0.0.0.0`) so your LAN DHCP server is untouched. |

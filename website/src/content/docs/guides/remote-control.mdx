@@ -1,0 +1,141 @@
+---
+title: Remote Control & Scripting
+description: Observe and control Classic Macs via Apple Network Assistant (ANA/ARD) and automate apps via Program Linking (PPC Toolbox & eppc://).
+---
+
+import { Tabs, TabItem, Steps, Aside } from '@astrojs/starlight/components';
+import SideBySide from '../../../components/SideBySide.astro';
+
+AfterTalk lets you view, control, message, lock, power-manage, and script Classic Macs using Apple's own native management protocols — **Apple Network Assistant (ANA 3.6–4.0 / ARD 1.0–1.2)** and **Program Linking (PPC Toolbox over ADSP & Mac OS 9 `eppc://`)** — both reverse-engineered directly from Apple's original Classic Mac extensions for byte-accurate compatibility.
+
+---
+
+## Apple Network Assistant & ARD (`NetCommander`)
+
+Supports **AppleTalk DDP** (socket `0x27`, DDP type `0xAF`, NBP `"MLS 2.0"`, over EtherTalk, LToUDP, TashTalk, or AURP) and **IPv4 UDP port `3283`**, with all four authentic auth tiers (Classic `Hash32`+`"Mike"`, ANA 3.x `Hash32`, ARD 1.2 `"DHEX"` 512-bit DH + AES-128-ECB, and ARD 1.0 `crypt`+SHA-1).
+
+### 1. Prepare Your Classic Mac
+
+<Steps>
+  1. Install **Apple Network Assistant Client 3.6–4.0** (or **Apple Remote Desktop Client 1.0–1.2** on Mac OS 8.1–9.2.2 / OS X).
+  2. Open **Control Panels → Network Assistant Setup** (or **Apple Remote Desktop**), turn the client **On**, and configure an access password (Classic ANA default is `xyzzy`).
+  3. Enable **Observe** and **Control** permissions (and optionally **Show status in menu bar**, which displays the iconic watching-eyes icon when AfterTalk observes the screen).
+</Steps>
+
+### 2. Observe, Control & Administer From AfterTalk
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    1. Open **Chooser → Network Assistant** (`⌘K`) to browse discovered workstations across all Settings-selected AppleTalk interfaces (`MLS 2.0`) plus IPv4 UDP `3283` (or click **Add IP…**).
+    2. Double-click any Mac for a live resizable **Observe / Control Remote Screen** window, fetch hardware & software **Inventory**, send text **Messages**, engage the **Screen Curtain**, Empty Trash, or Restart / Shut Down / Sleep / Wake-on-LAN.
+  </TabItem>
+  <TabItem label="CLI (aft ana)">
+    ```bash
+    # Discover ANA/ARD workstations over AppleTalk or IPv4 UDP 3283
+    aft ana list --interface en0 --all-zones
+    aft ana list --transport udp --target 255.255.255.255
+
+    # Poll unauthenticated 226-byte status beacon (0x14 -> 0x01)
+    aft ana status --interface en0 "Lab PowerMac G3"
+
+    # Fetch hardware & software inventory report
+    AFTERTALK_PASSWORD="xyzzy" aft ana info --interface en0 "Lab PowerMac G3"
+
+    # Capture live remote screen PNG & send remote clicks/keystrokes
+    aft ana observe --interface en0 --password-stdin --out screen.png "Lab PowerMac G3"
+    aft ana input --transport udp --password-stdin 192.168.10.21 --action click --x 120 --y 80
+    aft ana input --transport udp --password-stdin 192.168.10.21 --action key --key o --modifiers command
+    aft ana input --transport udp --password-stdin 192.168.10.21 --action type --text "Hello Classic Mac"
+
+    # Send administrator message, engage/release Screen Curtain, or manage power
+    aft ana message --interface en0 --password-stdin "Lab PowerMac G3" "Save your work before 3:00 PM."
+    aft ana lock --interface en0 --password-stdin --message "Eyes up front." "Lab PowerMac G3"
+    aft ana unlock --interface en0 --password-stdin "Lab PowerMac G3"
+    aft ana launch --interface en0 --password-stdin "Lab PowerMac G3" "SimpleText"
+    aft ana empty-trash --interface en0 --password-stdin "Lab PowerMac G3"
+    aft ana restart --interface en0 --password-stdin "Lab PowerMac G3"
+    aft ana wol 00:0A:95:10:21:01
+    ```
+  </TabItem>
+  <TabItem label="MCP (AI Agents)">
+    AI agents connected via `aft mcp` can discover workstations (`ana_discover`), run admin commands (`ana_command`), capture live full-color screen PNGs (`ana_screenshot`), and send mouse/keyboard input (`ana_input`)!
+  </TabItem>
+</Tabs>
+
+<SideBySide
+  left={{
+    src: '/media/classic-ana-ddp-fullscreen.png',
+    alt: 'Full-color live screen capture of Mac OS 9.2.2 via Apple Network Assistant over AppleTalk DDP',
+    label: 'AfterTalk ANA · Live DDP Screen',
+    caption: 'Full-color 32×32 adaptive-palette RGB555 tile streaming with 4,001-slot tile cache over AppleTalk DDP (notice the watching-eyes menu bar icon!).',
+  }}
+  right={{
+    src: '/media/classic-ana-curtain.png',
+    alt: 'Mac OS 9.2.2 Screen Curtain lock overlay engaged by AfterTalk ANA',
+    label: 'Classic Mac OS 9.2.2 · Screen Curtain',
+    caption: 'Screen Curtain lock (0x1F) and administrator message dialogs (0x1E) triggered directly from AfterTalk.',
+  }}
+/>
+
+---
+
+## Program Linking & Remote Apple Events (`aft ppc`)
+
+Send **Apple Events** across your network to control Finder or any scriptable Classic Mac application — over **AppleTalk ADSP (`PPCToolBox`)** on System 7.5–Mac OS 9.2.2, or over **TCP/IP (`eppc://`, port 3031)** on Mac OS 9!
+
+### 1. Enable Program Linking on Your Classic Mac
+
+<Steps>
+  1. **System 7.5 – 7.6**: Open **Control Panels → Sharing Setup** and click **Start** under **Program Linking**.
+  2. **Mac OS 8.0 – 9.2.2**: Open **Control Panels → File Sharing**, click **Start** under **Program Linking**, and *(Mac OS 9)* optionally check **Enable Program Linking clients to connect over TCP/IP**.
+  3. Open **Control Panels → Users & Groups**, double-click your user (or Guest), and check **Allow user to link to programs on this Macintosh** under the **Sharing** popup.
+</Steps>
+
+### 2. Trigger Remote Actions & Inspect Scripting Dictionaries
+
+<Tabs>
+  <TabItem label="AfterTalkGUI">
+    Open **Network → Program Linking…** (or the Toolbar Utilities menu) to browse `PPCToolBox` hosts, list linkable running applications, authenticate with Guest or Users & Groups DES auth, run one-click actions (`Empty Trash`, `Quit`, `Restart`, `Shut Down`, `Sleep`), and inspect live decoded **`GetAETE` (`'aete'`) scripting dictionaries**.
+  </TabItem>
+  <TabItem label="CLI (aft ppc)">
+    ```bash
+    # Discover Classic Macs advertising Program Linking over AppleTalk
+    aft ppc hosts --interface en0
+
+    # List running linkable apps over AppleTalk or Mac OS 9 eppc:// (TCP 3031)
+    aft ppc list --interface en0 "Power Mac G4"
+    aft ppc list eppc://192.168.1.50:3031
+
+    # Fetch and decode an app's live 'aete' scripting dictionary (GetAETE)
+    aft ppc dictionary --interface en0 "Power Mac G4" Finder --user eric --password-stdin
+
+    # Run built-in remote actions (empty-trash, open, quit, restart, shutdown, sleep)
+    aft ppc action --interface en0 "Power Mac G4" empty-trash --user eric --password-stdin
+    aft ppc action --interface en0 "Power Mac G4" quit --app SimpleText
+
+    # Send any raw 4CC Apple Event (eventClass + eventID)
+    aft ppc send --interface en0 "Power Mac G4" SimpleText aevt oapp
+    ```
+  </TabItem>
+</Tabs>
+
+<SideBySide
+  left={{
+    src: '/media/classic-ppc-empty-trash.png',
+    alt: 'Mac OS 9.2.2 emptying the Trash remotely triggered by AfterTalk PPC Toolbox over ADSP',
+    label: 'Classic Mac OS 9.2.2 · Remote Apple Event',
+    caption: 'Remote Finder Empty Trash triggered over AppleTalk ADSP using AfterTalk’s authentic PPC Toolbox client.',
+  }}
+  right={{
+    src: '/media/classic-ana-message.png',
+    alt: 'Mac OS 9.2.2 displaying administrator text message sent by AfterTalk ANA',
+    label: 'Classic Mac OS 9.2.2 · Admin Message',
+    caption: 'Administrator broadcast dialog delivered to a Classic Mac workstation via ANA opcode 0x1E.',
+  }}
+  leftSide="classic"
+  rightSide="classic"
+/>
+
+<Aside type="tip" title="Classic Mac Password Length">
+  Classic Mac OS Users &amp; Groups truncates passwords at **8 characters** for DES challenge-response authentication (`PPCStart` and AFP Randnum). Use an 8-character-or-shorter password for Classic Mac Program Linking accounts.
+</Aside>
