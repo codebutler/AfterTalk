@@ -288,6 +288,12 @@ extension StandaloneMCPBackend {
             let enableTCP = cfg["enable_tcp"]?.boolValue ?? true
             let tcpPort = UInt16(cfg["tcp_port"]?.intValue ?? 548)
             let allowGuest = cfg["allow_guest"]?.boolValue ?? true
+            let authUser = cfg["auth_user"]?.stringValue
+            let authPass = cfg["auth_pass"]?.stringValue ?? ""
+            let credentials = AFPServerConfig.makeMutableCredentials(username: authUser, password: authPass)
+            if !allowGuest && credentials.users.isEmpty {
+                throw AfterTalkMCPError.invalidArgument("afp_server with allow_guest=false requires config.auth_user.")
+            }
             let iface = cfg["interface"]?.stringValue ?? configuration.defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
             let afpCfg = AFPServerConfig(
                 serverName: serverName,
@@ -295,7 +301,10 @@ extension StandaloneMCPBackend {
                 enableAppleTalk: enableAppleTalk,
                 enableTCP: enableTCP,
                 tcpPort: tcpPort,
-                allowGuest: allowGuest
+                supportedUAMs: credentials.users.isEmpty ? ["No User Authent"] : AFPServerUAM.allNames,
+                allowGuest: allowGuest,
+                users: credentials.users,
+                userStore: credentials.userStore
             )
             let server = try await AFPServerCore(config: afpCfg, volumes: volumes)
             let task = Task<Void, Never> { _ = try? await server.start() }
@@ -304,6 +313,8 @@ extension StandaloneMCPBackend {
                 "enable_appletalk": .bool(enableAppleTalk),
                 "enable_tcp": .bool(enableTCP),
                 "tcp_port": .int(Int(tcpPort)),
+                "allow_guest": .bool(allowGuest),
+                "supports_change_password": .bool(afpCfg.supportsPasswordChange),
                 "volumes": .array(volumes.map { .string($0.name) }),
             ])
             services[sid] = ManagedServiceEntry(id: sid, kind: "afp_server", startedAt: Date(), handle: .afpServer(server: server, task: task, configSummary: summary))

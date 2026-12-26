@@ -71,4 +71,38 @@ struct AFPServerConfigTests {
 
         #expect(set.count == 1)
     }
+
+    @Test("AFPServerConfig.makeMutableCredentials enables supportsChangePassword for CLI/MCP --auth-user")
+    func testMakeMutableCredentials() async throws {
+        // Empty / nil username yields read-only guest-only config (no password change)
+        let empty = AFPServerConfig.makeMutableCredentials(username: nil, password: "ignored")
+        #expect(empty.users.isEmpty)
+        #expect(empty.userStore == nil)
+        let blank = AFPServerConfig.makeMutableCredentials(username: "   ", password: "ignored")
+        #expect(blank.users.isEmpty)
+        #expect(blank.userStore == nil)
+
+        // Supplied --auth-user wires InMemoryAFPUserStore so FPGetSrvrInfo advertises supportsChangePassword
+        let creds = AFPServerConfig.makeMutableCredentials(username: " testuser ", password: "aft12345")
+        #expect(creds.users.count == 1)
+        #expect(creds.users[0].username == "testuser")
+        #expect(creds.users[0].password == "aft12345")
+        let store = try #require(creds.userStore)
+
+        let config = AFPServerConfig(
+            serverName: "AfterTalk",
+            enableAppleTalk: false,
+            enableTCP: true,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: true,
+            users: creds.users,
+            userStore: store
+        )
+        #expect(config.supportsPasswordChange == true)
+
+        // Live password mutation persists in the backing InMemoryAFPUserStore
+        try await store.updatePassword(username: "testuser", newPasswordBytes: Array("newpass1".utf8))
+        let updated = try #require(await store.findUser(macRomanName: Array("TESTUSER".utf8)))
+        #expect(updated.password == "newpass1")
+    }
 }

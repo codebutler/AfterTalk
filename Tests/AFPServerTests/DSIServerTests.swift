@@ -398,6 +398,258 @@ struct DSIServerTests {
         serverTask.cancel()
         #expect(await server.isSLPActive == false)
     }
+
+    @Test("AppleShare 3.7.4/3.8.8 mount flow: FPGetSrvrInfo non-zero volumeIconOffset >= 0x2a, exact FPOpenVol(0x01FF) byte layout, FPGetVolParms(0x0600/0x0800/0x0FFF), and bitmap validation")
+    func appleShare374MountWireLayoutAndAFP22VolParms() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "AfterTalk RW", volumeID: 1, rootPath: rootDir, readOnly: false)
+        let config = AFPServerConfig(
+            serverName: "AfterTalk",
+            interface: "",
+            localNode: 1,
+            enableAppleTalk: false,
+            enableTCP: true,
+            tcpHost: "127.0.0.1",
+            tcpPort: 0,
+            advertisedTCPAddresses: ["127.0.0.1"],
+            enableBonjour: false,
+            enableSLP: false,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: true,
+            users: [AFPServerUser(username: "testuser", password: "aft12345")]
+        )
+
+        let server = try await AFPServerCore(config: config, volumes: [volume])
+
+        // 1. Verify raw FPGetSrvrInfo header includes non-zero volumeIconOffset >= 0x2a (42)
+        //    and 256-byte ICN# (prevents AppleShare 3.7.4/3.8.8 FSMT 1801 `lea (-0x2a, A2), A1`
+        //    NULL-dereference Bus Error at 0xFFFFFFD6 on AFP2.2).
+        let rawSrvrInfo = await server.buildServerInfo(forTCP: true, tcpPort: 548)
+        let volIconOffset = UInt16(rawSrvrInfo[6]) << 8 | UInt16(rawSrvrInfo[7])
+        #expect(volIconOffset >= UInt16(AFPServerCore.minimumSafeVolumeIconOffset))
+        #expect(Int(volIconOffset) + 256 <= rawSrvrInfo.count)
+        let parsedSrvrInfo = try AFPServerInfo(data: rawSrvrInfo)
+        #expect(parsedSrvrInfo.volumeIconAndMask?.count == 256)
+        #expect(parsedSrvrInfo.serverSignature?.count == 16)
+        #expect(parsedSrvrInfo.afpVersions.contains("AFP2.2"))
+
+        // Even a synthetic minimal server config (empty machineType, empty UAMs) must still
+        // guarantee volumeIconOffset >= 0x2a.
+        let minimalServer = try await AFPServerCore(
+            config: AFPServerConfig(
+                serverName: "A",
+                enableAppleTalk: false,
+                enableTCP: true,
+                tcpHost: "127.0.0.1",
+                tcpPort: 0,
+                enableBonjour: false,
+                enableSLP: false,
+                machineType: "",
+                supportedVersions: ["AFP2.2"],
+                supportedUAMs: [],
+                allowGuest: false
+            ),
+            volumes: [volume]
+        )
+        let minimalInfo = await minimalServer.buildServerInfo(forTCP: true, tcpPort: 548)
+        let minimalIconOffset = UInt16(minimalInfo[6]) << 8 | UInt16(minimalInfo[7])
+        #expect(minimalIconOffset >= 0x2A)
+        #expect(try AFPServerInfo(data: minimalInfo).volumeIconAndMask?.count == 256)
+
+        // Start live TCP/DSI server
+        let serverTask = Task { try? await server.start() }
+        await server.waitUntilListening()
+        defer {
+            Task {
+                await server.stop()
+                serverTask.cancel()
+            }
+        }
+        let port = try #require(await server.boundTCPPort)
+
+        let client = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))
+        try await client.connect()
+        let liveInfo = try #require(await client.serverInfo)
+        #expect(liveInfo.volumeIconAndMask?.count == 256)
+
+        try await client.login(username: "testuser", password: "aft12345")
+
+        // 2. Exact FPOpenVol(bitmap = 0x01FF) byte-for-byte wire layout (AppleShare 3.7.4 FSMT 1801)
+        let openVol01FF = AFPCommandBuilder.openVolume(
+            name: "AfterTalk RW",
+            bitmap: VolumeBitmap(rawValue: 0x01FF)
+        )
+        let reply01FF = try await client.command([UInt8](openVol01FF))
+        // Expected size: 2 (bitmap) + 2 (attrs) + 2 (sig) + 12 (dates) + 2 (volID)
+        //              + 4 (bytesFree) + 4 (bytesTotal) + 2 (nameOffset) + 1 + 12 ("AfterTalk RW") = 43 bytes
+        #expect(reply01FF.count == 43)
+        #expect(UInt16(reply01FF[0]) << 8 | UInt16(reply01FF[1]) == 0x01FF)  // Echoed bitmap
+        #expect(UInt16(reply01FF[4]) << 8 | UInt16(reply01FF[5]) == 0x0002)  // Signature = Fixed Dir IDs (HFS)
+        let backupDate = UInt32(reply01FF[14]) << 24 | UInt32(reply01FF[15]) << 16 | UInt32(reply01FF[16]) << 8 | UInt32(reply01FF[17])
+        #expect(backupDate == 0x8000_0000)                                    // Never backed up
+        let volID = UInt16(reply01FF[18]) << 8 | UInt16(reply01FF[19])
+        #expect(volID == 1)
+        let nameOffset01FF = UInt16(reply01FF[28]) << 8 | UInt16(reply01FF[29])
+        #expect(nameOffset01FF == 28)                                         // Relative to byte 2 -> byte 30
+        let nameStart = 2 + Int(nameOffset01FF)
+        #expect(reply01FF[nameStart] == 12)
+        #expect(String(decoding: reply01FF[(nameStart + 1)..<(nameStart + 13)], as: UTF8.self) == "AfterTalk RW")
+
+        let decoded01FF = try AFPBinaryDecoder.parseOpenVolume(Data(reply01FF), bitmap: VolumeBitmap(rawValue: 0x01FF))
+        #expect(decoded01FF.volumeID == 1)
+        #expect(decoded01FF.signature == 2)
+        #expect(decoded01FF.name == "AfterTalk RW")
+
+        // 3. Exact AppleShare 3.7.4 AFP2.2 follow-up: FPGetVolParms(volID, bitmap = 0x0600)
+        //    (ExtBytesFree 8B + ExtBytesTotal 8B -> exact 18-byte reply)
+        let getVol0600 = AFPCommandBuilder.getVolumeParams(volumeID: volID, bitmap: [.extBytesFree, .extBytesTotal])
+        let reply0600 = try await client.command([UInt8](getVol0600))
+        #expect(reply0600.count == 18)
+        #expect(UInt16(reply0600[0]) << 8 | UInt16(reply0600[1]) == 0x0600)
+        let decoded0600 = try AFPBinaryDecoder.parseOpenVolume(Data(reply0600), bitmap: [.extBytesFree, .extBytesTotal])
+        #expect(decoded0600.totalBytes >= decoded0600.freeBytes)
+        #expect(decoded0600.totalBytes > 0)
+
+        // 4. Exact AppleShare 3.8.8 AFP2.2 follow-up: FPGetVolParms(volID, bitmap = 0x0800)
+        //    (BlockSize 4B -> exact 6-byte reply)
+        let getVol0800 = AFPCommandBuilder.getVolumeParams(volumeID: volID, bitmap: .blockSize)
+        let reply0800 = try await client.command([UInt8](getVol0800))
+        #expect(reply0800.count == 6)
+        #expect(UInt16(reply0800[0]) << 8 | UInt16(reply0800[1]) == 0x0800)
+        let decoded0800 = try AFPBinaryDecoder.parseOpenVolume(Data(reply0800), bitmap: .blockSize)
+        #expect(decoded0800.blockSize == 4096)
+
+        // 5. Combined AFP 2.2 bitmap (0x0FFF: Name + ExtBytesFree + ExtBytesTotal + BlockSize)
+        //    Verifies deferred nameOffset = 48 (points past 8B + 8B + 4B fixed AFP 2.2 fields!)
+        let getVol0FFF = AFPCommandBuilder.getVolumeParams(volumeID: volID, bitmap: VolumeBitmap(rawValue: 0x0FFF))
+        let reply0FFF = try await client.command([UInt8](getVol0FFF))
+        #expect(reply0FFF.count == 63) // 2 + 28 (bits 0..8) + 8 + 8 + 4 + 1 + 12 = 63
+        let nameOffset0FFF = UInt16(reply0FFF[28]) << 8 | UInt16(reply0FFF[29])
+        #expect(nameOffset0FFF == 48) // 28 + 8 (extFree) + 8 (extTotal) + 4 (blockSize)
+        let decoded0FFF = try AFPBinaryDecoder.parseOpenVolume(Data(reply0FFF), bitmap: VolumeBitmap(rawValue: 0x0FFF))
+        #expect(decoded0FFF.name == "AfterTalk RW")
+        #expect(decoded0FFF.blockSize == 4096)
+        #expect(decoded0FFF.totalBytes >= decoded0FFF.freeBytes)
+
+        // 6. Bitmap validation per Inside AppleTalk pp. 13-102, 13-121 & ASIP 6.2.0 @ 10078050:
+        //    - FPOpenVol without bit 5 (VolID 0x0020) -> kFPBitmapErr (-5004)
+        let badOpenVol = AFPCommandBuilder.openVolume(name: "AfterTalk RW", bitmap: .attributes)
+        do {
+            _ = try await client.command([UInt8](badOpenVol))
+            Issue.record("Expected kFPBitmapErr (-5004) for FPOpenVol without VolID bit")
+        } catch let err as AFPError {
+            #expect(err.resultCode == AFPResultCode.bitmapErr.rawValue)
+        }
+
+        //    - FPGetVolParms with reserved bit 0x1000 -> kFPBitmapErr (-5004)
+        let badVolParms = AFPCommandBuilder.getVolumeParams(volumeID: volID, bitmap: VolumeBitmap(rawValue: 0x1000))
+        do {
+            _ = try await client.command([UInt8](badVolParms))
+            Issue.record("Expected kFPBitmapErr (-5004) for reserved volume bitmap bit")
+        } catch let err as AFPError {
+            #expect(err.resultCode == AFPResultCode.bitmapErr.rawValue)
+        }
+
+        await client.disconnect()
+
+        // 7. AFP 2.1 session MUST reject AFP 2.2 bits (0x0600/0x0800) with kFPBitmapErr (-5004)
+        //    per ASIP 6.2.0 AddVolParam__10AFPRequest @ 10078050 (`if (afpVersion < 3 && (bitmap & 0xfe00) != 0)`).
+        let afp21Client = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))
+        try await afp21Client.connect()
+        let login21 = AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1")
+        _ = try await afp21Client.command([UInt8](login21))
+        let open21 = try await afp21Client.command([UInt8](AFPCommandBuilder.openVolume(
+            name: "AfterTalk RW",
+            bitmap: VolumeBitmap(rawValue: 0x01FF)
+        )))
+        #expect(open21.count == 43)
+        let vol21 = UInt16(open21[18]) << 8 | UInt16(open21[19])
+        do {
+            _ = try await afp21Client.command([UInt8](AFPCommandBuilder.getVolumeParams(
+                volumeID: vol21,
+                bitmap: [.extBytesFree, .extBytesTotal]
+            )))
+            Issue.record("Expected kFPBitmapErr (-5004) for AFP 2.2 bitmap 0x0600 on AFPVersion 2.1 session")
+        } catch let err as AFPError {
+            #expect(err.resultCode == AFPResultCode.bitmapErr.rawValue)
+        }
+        await afp21Client.disconnect()
+
+        await server.stop()
+        serverTask.cancel()
+    }
+
+    @Test("CLI/MCP mutable --auth-user config advertises supportsChangePassword (0x0002) and persists live FPChangePassword over DSI")
+    func mutableAuthUserSupportsChangePasswordLoopback() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "AfterTalk RW", volumeID: 1, rootPath: rootDir, readOnly: false)
+        let creds = AFPServerConfig.makeMutableCredentials(username: "testuser", password: "aft12345")
+        let config = AFPServerConfig(
+            serverName: "AfterTalk CLI",
+            interface: "",
+            localNode: 1,
+            enableAppleTalk: false,
+            enableTCP: true,
+            tcpHost: "127.0.0.1",
+            tcpPort: 0,
+            advertisedTCPAddresses: ["127.0.0.1"],
+            enableBonjour: false,
+            enableSLP: false,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: true,
+            users: creds.users,
+            userStore: creds.userStore
+        )
+
+        let server = try await AFPServerCore(config: config, volumes: [volume])
+        let serverTask = Task { try? await server.start() }
+        await server.waitUntilListening()
+        defer {
+            Task {
+                await server.stop()
+                serverTask.cancel()
+            }
+        }
+        let port = try #require(await server.boundTCPPort)
+
+        // Connect and verify FPGetSrvrInfo advertises supportsChangePassword (0x0002)
+        // so Mac OS 8.1 Chooser's "Set Password..." button is enabled.
+        let client = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))
+        try await client.connect()
+        let srvrInfo = try #require(await client.serverInfo)
+        #expect(srvrInfo.serverFlags.contains(.supportsChangeablePasswords))
+        #expect(await client.supportsChangePassword == true)
+
+        // Authenticate and change password end-to-end
+        try await client.login(username: "testuser", password: "aft12345")
+        try await client.changePassword(username: "testuser", oldPassword: "aft12345", newPassword: "newpw789")
+        await client.disconnect()
+
+        // Reconnect and verify old password is rejected and new password succeeds
+        let verifyOld = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))
+        try await verifyOld.connect()
+        do {
+            try await verifyOld.login(username: "testuser", password: "aft12345")
+            Issue.record("Old password should no longer authenticate after FPChangePassword")
+        } catch let err as AFPError {
+            #expect(err.resultCode == AFPResultCode.userNotAuth.rawValue)
+        }
+        await verifyOld.disconnect()
+
+        let verifyNew = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))
+        try await verifyNew.connect()
+        try await verifyNew.login(username: "testuser", password: "newpw789")
+        let vols = try await verifyNew.getVolumes()
+        #expect(vols.map(\.name) == ["AfterTalk RW"])
+        await verifyNew.disconnect()
+
+        await server.stop()
+        serverTask.cancel()
+    }
 }
 
 private final class AttentionBox: @unchecked Sendable {

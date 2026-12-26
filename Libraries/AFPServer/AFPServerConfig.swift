@@ -169,6 +169,28 @@ public struct AFPServerConfig: Sendable {
         userStore != nil || (passwordChangeHandler != nil && !users.isEmpty)
     }
 
+    /// Build a mutable credential pair (`users` + `InMemoryAFPUserStore`) for frontends
+    /// such as `aft afp serve --auth-user` and MCP `service_start(kind: "afp_server")`.
+    ///
+    /// Wiring `InMemoryAFPUserStore` enables `AFPServerFlags.supportsChangePassword` (`0x0002`)
+    /// in `FPGetSrvrInfo` (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-95; `ASIP 6.2.0`
+    /// `SetupGetStatus @ 1006ff9c`; `AppleShareClientAPI 3.8.8` `AFPCanChangePassword @ 10000cd8`)
+    /// so Classic Mac Chooser's `Set Password…` button is active and live `FPChangePassword`
+    /// (`0x24`) requests persist for the lifetime of the server.
+    ///
+    /// Returns `([], nil)` when `username` is `nil` or empty after trimming whitespace.
+    public static func makeMutableCredentials(
+        username: String?,
+        password: String
+    ) -> (users: [AFPServerUser], userStore: InMemoryAFPUserStore?) {
+        guard let trimmed = username?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return ([], nil)
+        }
+        let user = AFPServerUser(username: trimmed, password: password)
+        return ([user], InMemoryAFPUserStore(users: [user]))
+    }
+
     /// The UAMs the server answers to and advertises: of `supportedUAMs`,
     /// the ones it implements and can use (guest only when allowed, the
     /// password UAMs only when there are users or a `userStore`).
