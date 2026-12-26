@@ -1,0 +1,381 @@
+// AppState.swift
+// AfterTalkGUI
+//
+// Global application state — supports multiple simultaneous AFP servers,
+// volumes, Finder browser windows, Get Info windows, Chooser/Login flows,
+// Control Panels, and Utilities.
+
+import Foundation
+import SwiftImGui
+import AfterTalkClient
+import AFPProtocol
+import AppleTalkCore
+import ClassicMacArchives
+import PAPProtocol
+import Shared
+
+/// Active Chooser service tile on the left icon well.
+/// Main application state container
+@MainActor
+final class AppState {
+    private static let schemeDefaultsKey = "AfterTalkGUI.PlatinumSchemeIndex"
+    private static let networkAccessDefaultsKey = "AfterTalkGUI.NetworkAccessMode"
+    private static let defaultInterfaceDefaultsKey = "AfterTalkGUI.DefaultInterface"
+    private static let browseScopeDefaultsKey = "AfterTalkGUI.BrowseScope"
+    private static let localNodeDefaultsKey = "AfterTalkGUI.LocalNode"
+    private static let browsingActiveDefaultsKey = "AfterTalkGUI.AppleTalkBrowsingActive"
+    private static let addressTransportDefaultsKey = "AfterTalkGUI.ServerAddressTransport"
+    private static let enableLToUDPDefaultsKey = "AfterTalkGUI.EnableLToUDP"
+    private static let enableTashTalkDefaultsKey = "AfterTalkGUI.EnableTashTalk"
+    private static let tashTalkDeviceDefaultsKey = "AfterTalkGUI.TashTalkDevice"
+    private static let aurpPeersDefaultsKey = "AfterTalkGUI.AURPPeers"
+    private static let autoDecodeArchivesDefaultsKey = "AfterTalkGUI.AutoDecodeArchivesOnUpload"
+
+    // MARK: - Window Visibility State
+
+    @State var showToolbar: Bool = true
+    /// Non-persisted hook used only by automated screenshot QA to open a toolbar popup menu.
+    var demoOpenToolbarPopupID: String?
+    @State var showChooser: Bool = true
+    @State var showWidgetGallery: Bool = false
+    @State var showSettings: Bool = false
+    @State var selectedSettingsTab: Int32 = 0
+    @State var showAppleTalkTashTalkSection: Bool = false
+    @State var showAppleTalkAURPSection: Bool = false
+    @State var showAppleTalkAdvancedSection: Bool = false
+    @State var showAppleShareActivity: Bool = false
+    @State var showMountedVolumes: Bool = false
+    @State var showAppleTalkTools: Bool = false
+    @State var showAppleTalkRouter: Bool = false
+    @State var showHelperMonitor: Bool = false
+    @State var showPeers: Bool = false
+    @State var showRetroProxyLog: Bool = false
+
+    /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
+    @State var showServerAddressModal: Bool = false
+    @State var addressDraftTransport: Int32 = ServerAddressTransport.tcp.rawValue
+    @State var addressDraftHost: String = ""
+    @State var addressDraftPort: String = "548"
+    @State var addressDraftInterface: String = ""
+    @State var addressDraftAppleTalk: String = ""
+    @State var addressDraftLToUDPGroup: String = LToUDPConstants.defaultMulticastGroup
+    @State var addressDraftLToUDPPort: String = "\(LToUDPConstants.defaultPort)"
+    @State var addressDraftLToUDPTarget: String = ""
+    @State var addressDraftAURPPeer: String = ""
+    @State var addressDraftAURPTarget: String = ""
+    @State var addressDraftTashTalkDevice: String = ""
+    @State var addressDraftTashTalkTarget: String = ""
+    @State var addressDraftError: String = ""
+
+    /// When set, the widget gallery captures itself to this path after a few frames.
+    var widgetGalleryCapturePath: String?
+    var widgetGalleryShouldExit: Bool = false
+    var loginServer: ServerSelection?
+    var volumeSelectState: VolumeSelectState?
+
+    /// When true, connecting via Chooser/File->"Mount in Finder..." defaults VolumeSelect to macOS Finder.
+    var preferFinderDestinationOnNextConnect: Bool = false
+
+    // MARK: - Services (FSKit, File Sharing, Resolver, Helper Monitor)
+
+    let fskitService = FSKitMountService()
+    let fileSharingService = FileSharingService()
+    let printSharingService = PrintSharingService()
+    let macIPGatewayService = MacIPGatewayService()
+    let timeServerService = TimeServerService()
+    let retroProxyService = RetroProxyService()
+    let helperMonitor = HelperMonitorService()
+    let networkInspector = AppleTalkInspectorService()
+    let resolverService = AppleTalkResolverService()
+    let pingService = AppleTalkPingService()
+    let packetMonitor = AppleTalkPacketMonitorService()
+    let routerService = AppleTalkRouterService()
+    let p2pService = P2PService()
+    let nbpBrowser = NBPBrowseService()
+    let bonjourBrowser = BonjourAFPBrowser()
+    let slpBrowser = SLPAFPBrowser()
+
+    // MARK: - Global AppleTalk & Network Settings (AppleTalk Control Panel)
+
+    @State var networkAccessMode: Int32 = NetworkAccessMode.automatic.rawValue
+    var browseScope: AppleTalkBrowseScope = .automatic
+    @State var selectedInterfaceName: String = ""
+    @State var nbpZone: String = "*"
+    @State var appleTalkBrowsingMode: Int32 = 1  // 1 = Active, 0 = Inactive
+    @State var enableLToUDP: Bool = true
+    @State var enableTashTalk: Bool = false
+    @State var tashTalkDevicePath: String = ""
+    @State var availableSerialDevices: [SerialPortDevice] = []
+    @State var aurpPeers: [String] = []
+    @State var aurpPeerDraft: String = ""
+    @State var selectedAURPPeerIndex: Int32 = -1
+    @State var globalLocalNode: String = "1"
+    @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
+    @State var autoDecodeArchivesOnUpload: Bool = true
+
+    // MARK: - Chooser State
+
+    @State var selectedChooserService: ChooserServiceKind = .appleShare
+    @State var discoveredServers: [DiscoveredServer] = []
+    @State var discoveredPrinters: [DiscoveredServer] = []
+    @State var bonjourServers: [BonjourAFPServer] = []
+    @State var slpServers: [SLPAFPServer] = []
+    @State var selectedChooserIndex: Int32 = -1
+    var selectedChooserRowID: String?
+    @State var selectedPrinterIndex: Int32 = -1
+    var selectedPrinterID: String?
+    @State var selectedPrinterStatus: String = ""
+    @State var isQueryingPrinterStatus: Bool = false
+    @State var isSendingPrintJob: Bool = false
+    @State var printJobStatusText: String = ""
+    @State var isDiscovering: Bool = false
+    @State var isBonjourDiscovering: Bool = false
+    @State var isSLPDiscovering: Bool = false
+    @State var discoveryError: String = ""
+    @State var availableInterfaces: [String] = []
+    var interfaceItems: [NetworkInterfaceItem] = []
+    var hasAutoStartedDiscovery: Bool = false
+
+    // MARK: - Login State
+
+    @State var loginMode: Int32 = 1  // 0 = Guest, 1 = Registered User
+    @State var username: String = ""
+    @State var password: String = ""
+    @State var savePassword: Bool = false
+    @State var isConnecting: Bool = false
+    @State var connectionError: String = ""
+    @State var errorAlertTitle: String = "The connection could not be made."
+    @State var showErrorAlert: Bool = false
+    var pendingErrorAlerts: [(title: String, message: String)] = []
+    @State var connectingServerName: String = ""
+
+    // Pending password remembered across Login -> VolumeSelect for Keychain save
+    var pendingVolumePassword: String = ""
+
+    // MARK: - Browser State
+
+    @State var browserSessions: [BrowserSession] = []
+    @State var diskImageSessions: [DiskImageSession] = []
+
+    // MARK: - Get Info & Connection Info Windows
+
+    var getInfoWindows: [GetInfoEntry] = []
+    var connectionInfoWindows: [ConnectionInfoEntry] = []
+
+    /// Clipboard & drag state
+    var fileClipboard: FileClipboard?
+    var activeDrag: ActiveDragPayload?
+
+    // MARK: - Saved Servers
+
+    let savedServerStore = SavedServerStore()
+
+    // MARK: - Active Connections (multi-server)
+
+    var managedClients: [ObjectIdentifier: AFPClient] = [:]
+    var clientContexts: [ObjectIdentifier: ClientConnectionContext] = [:]
+    var clientNoticeStates: [ObjectIdentifier: ClientNoticeState] = [:]
+    var clientEventTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    var connectTask: Task<Void, Never>?
+    var openVolumeTask: Task<Void, Never>?
+    var printerStatusTask: Task<Void, Never>?
+    var printJobTask: Task<Void, Never>?
+
+    // MARK: - Discovery
+
+    var discoveryTask: Task<Void, Never>?
+    var discoveryGeneration: UInt64 = 0
+    #if os(macOS)
+    var networkMonitor: DarwinNetworkInterfaceMonitor?
+    #endif
+
+    // MARK: - Init & Preferences
+
+    init() {
+        let defaults = UserDefaults.standard
+        if let stored = defaults.object(forKey: Self.schemeDefaultsKey) as? Int,
+           stored >= 0, stored < platinumSchemes.count {
+            currentSchemeIndex = stored
+        }
+        if let storedAccess = defaults.object(forKey: Self.networkAccessDefaultsKey) as? Int,
+           let mode = NetworkAccessMode(rawValue: Int32(storedAccess)) {
+            networkAccessMode = mode.rawValue
+        }
+        if let storedIface = defaults.string(forKey: Self.defaultInterfaceDefaultsKey), !storedIface.isEmpty {
+            selectedInterfaceName = storedIface
+        }
+        browseScope = AppleTalkBrowseScope(persistedValue: defaults.string(forKey: Self.browseScopeDefaultsKey))
+        if let storedNode = defaults.string(forKey: Self.localNodeDefaultsKey), !storedNode.isEmpty {
+            globalLocalNode = storedNode
+        }
+        if defaults.object(forKey: Self.browsingActiveDefaultsKey) != nil {
+            appleTalkBrowsingMode = defaults.bool(forKey: Self.browsingActiveDefaultsKey) ? 1 : 0
+        }
+        if defaults.object(forKey: Self.enableLToUDPDefaultsKey) != nil {
+            enableLToUDP = defaults.bool(forKey: Self.enableLToUDPDefaultsKey)
+        }
+        if defaults.object(forKey: Self.enableTashTalkDefaultsKey) != nil {
+            enableTashTalk = defaults.bool(forKey: Self.enableTashTalkDefaultsKey)
+            if enableTashTalk { showAppleTalkTashTalkSection = true }
+        }
+        if let storedSerial = defaults.string(forKey: Self.tashTalkDeviceDefaultsKey) {
+            tashTalkDevicePath = storedSerial
+            addressDraftTashTalkDevice = storedSerial
+        }
+        if let storedPeers = defaults.stringArray(forKey: Self.aurpPeersDefaultsKey) {
+            aurpPeers = storedPeers
+            selectedAURPPeerIndex = storedPeers.isEmpty ? -1 : 0
+        }
+        if let storedTx = defaults.object(forKey: Self.addressTransportDefaultsKey) as? Int,
+           let tx = ServerAddressTransport(rawValue: Int32(storedTx)) {
+            addressDraftTransport = tx.rawValue
+        }
+        if defaults.object(forKey: Self.autoDecodeArchivesDefaultsKey) != nil {
+            autoDecodeArchivesOnUpload = defaults.bool(forKey: Self.autoDecodeArchivesDefaultsKey)
+        }
+
+        nbpBrowser.onUpdate = { [weak self] in
+            guard let self else { return }
+            self.discoveredServers = self.nbpBrowser.afpServers
+            self.discoveredPrinters = self.nbpBrowser.laserWriters
+            self.isDiscovering = self.nbpBrowser.isBrowsing
+            self.reconcileChooserSelection()
+            self.reconcilePrinterSelection()
+        }
+
+        bonjourBrowser.onUpdate = { [weak self] in
+            guard let self else { return }
+            self.bonjourServers = self.bonjourBrowser.servers
+            self.isBonjourDiscovering = self.bonjourBrowser.isBrowsing
+            self.reconcileChooserSelection()
+        }
+
+        slpBrowser.onUpdate = { [weak self] in
+            guard let self else { return }
+            self.slpServers = self.slpBrowser.servers
+            self.isSLPDiscovering = self.slpBrowser.isBrowsing
+            self.reconcileChooserSelection()
+        }
+
+        #if os(macOS)
+        // Observe macOS network interface/link changes automatically via SCDynamicStore
+        let monitor = DarwinNetworkInterfaceMonitor { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let previous = self.availableInterfaces
+                NetworkInterfaceDisplay.invalidateCache()
+                self.refreshInterfaces()
+                if self.availableInterfaces != previous && self.appleTalkBrowsingMode == 1 && self.showChooser {
+                    self.restartDiscovery()
+                }
+            }
+        }
+        monitor.start()
+        networkMonitor = monitor
+        #endif
+    }
+
+    func persistAppleTalkPreferences() {
+        let defaults = UserDefaults.standard
+        defaults.set(Int(networkAccessMode), forKey: Self.networkAccessDefaultsKey)
+        defaults.set(browseScope.persistedValue, forKey: Self.browseScopeDefaultsKey)
+        if !selectedInterfaceName.isEmpty {
+            defaults.set(selectedInterfaceName, forKey: Self.defaultInterfaceDefaultsKey)
+        }
+        defaults.set(globalLocalNode, forKey: Self.localNodeDefaultsKey)
+        defaults.set(appleTalkBrowsingMode == 1, forKey: Self.browsingActiveDefaultsKey)
+        defaults.set(enableLToUDP, forKey: Self.enableLToUDPDefaultsKey)
+        defaults.set(enableTashTalk, forKey: Self.enableTashTalkDefaultsKey)
+        defaults.set(tashTalkDevicePath, forKey: Self.tashTalkDeviceDefaultsKey)
+        defaults.set(aurpPeers, forKey: Self.aurpPeersDefaultsKey)
+    }
+
+    func persistAddressDraftTransport() {
+        UserDefaults.standard.set(Int(addressDraftTransport), forKey: Self.addressTransportDefaultsKey)
+    }
+
+    func setAutoDecodeArchivesOnUpload(_ enabled: Bool) {
+        autoDecodeArchivesOnUpload = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.autoDecodeArchivesDefaultsKey)
+    }
+
+
+    // MARK: - Window Focus Storage
+
+    var _focusedSession: BrowserSession?
+    var _focusedGetInfo: GetInfoEntry?
+    var _focusedWindow: FocusedWindowKind?
+
+
+    /// Optional override used by automated screenshot capture to preview Linux FUSE UI on macOS.
+    var mountUIPlatformOverride: MountPlatformKind? = nil
+
+    var mountUIPlatform: MountPlatformKind {
+        mountUIPlatformOverride ?? .current
+    }
+
+    var mountLabels: MountPlatformLabels {
+        MountPlatformLabels(platform: mountUIPlatform)
+    }
+    /// Resolve whether to route a connection or discovery socket through AfterTalkHelper (XPC).
+    func shouldUseHelper(forInterface interface: String? = nil) -> Bool {
+        #if !os(macOS)
+        return false
+        #else
+        guard mountLabels.supportsHelperDaemon else { return false }
+        if let iface = interface {
+            let lower = iface.lowercased()
+            // LToUDP, AURP, and TashTalk are direct userspace transports; never route through BPF Helper.
+            if lower.hasPrefix(LToUDPConstants.interfacePrefix)
+                || lower.hasPrefix(AURPConstants.interfacePrefix)
+                || TashTalkConstants.isTashTalkInterface(iface) {
+                return false
+            }
+        }
+        switch NetworkAccessMode(rawValue: networkAccessMode) ?? .automatic {
+        case .direct:
+            return false
+        case .helper:
+            return true
+        case .automatic:
+            guard fskitService.helperStatus.isWorking else { return false }
+            if let iface = interface, iface.hasPrefix("vmenet") {
+                return false
+            }
+            return interface != nil
+        }
+        #endif
+    }
+
+    var isGlobalLocalNodeValid: Bool {
+        let trimmed = globalLocalNode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(trimmed) else { return false }
+        return value >= 1 && value <= 254
+    }
+
+    var parsedGlobalLocalNode: UInt8 {
+        let trimmed = globalLocalNode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = UInt8(trimmed), value >= 1, value <= 254 else { return 1 }
+        return value
+    }
+
+    var hasActiveBackgroundServices: Bool {
+        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning || timeServerService.isRunning || routerService.isRunning || retroProxyService.isAnyRunning
+    }
+
+
+    // MARK: - Color Scheme Persistence
+
+    func selectScheme(_ index: Int) {
+        guard index >= 0, index < platinumSchemes.count else { return }
+        currentSchemeIndex = index
+        platinumSchemes[index].apply()
+        UserDefaults.standard.set(index, forKey: Self.schemeDefaultsKey)
+    }
+
+    func applyCurrentScheme() {
+        guard currentSchemeIndex >= 0, currentSchemeIndex < platinumSchemes.count else { return }
+        platinumSchemes[currentSchemeIndex].apply()
+    }
+
+}

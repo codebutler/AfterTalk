@@ -1,0 +1,449 @@
+// ScreenshotCapture+NoticesInspector.swift
+// AfterTalkGUI
+//
+// Server notices, Network Inspector, Packet Monitor, P2P Trusted Peers, and AEP Ping capture sequences.
+
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+import AfterTalkClient
+import SwiftImGui
+import CImGui
+import AFPProtocol
+import AFPServer
+import AppleTalkCore
+import AppleTalkRouter
+import RetroProxy
+import ClassicMacArchives
+import Utilities
+
+extension ScreenshotCapture {
+    /// Capture visual QA screenshots of non-intrusive inline Platinum AFP server
+    /// message banners, shutdown countdown warning banner, and Connection & Volume Info history.
+    static func runServerMessagesCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.discoveryError = ""
+        appState.showToolbar = false
+        appState.showChooser = false
+
+        let baseDate = Date(timeIntervalSince1970: 1_728_246_480)
+        let demoItems: [AFPFileInfo] = [
+            makeDemoItem(nodeID: 10, parentID: 2, name: "Applications", isDir: true, label: 5, loc: (24, 18), offspring: 12, modDate: baseDate),
+            makeDemoItem(nodeID: 11, parentID: 2, name: "Documents", isDir: true, label: 7, loc: (132, 18), offspring: 4, modDate: baseDate),
+            makeDemoItem(nodeID: 12, parentID: 2, name: "System Folder", isDir: true, label: 0, loc: (240, 18), offspring: 24, modDate: baseDate),
+            makeDemoItem(nodeID: 13, parentID: 2, name: "Utilities", isDir: true, label: 2, loc: (348, 18), offspring: 8, modDate: baseDate),
+            makeDemoItem(nodeID: 14, parentID: 2, name: "Read Me First", isDir: false, type: "TEXT", creator: "ttxt", label: 0, loc: (24, 102), dataLen: 1120, modDate: baseDate),
+            makeDemoItem(nodeID: 15, parentID: 2, name: "SimpleText", isDir: false, type: "APPL", creator: "ttxt", label: 0, loc: (132, 102), dataLen: 4096, rsrcLen: 1837, modDate: baseDate),
+            makeDemoItem(nodeID: 16, parentID: 2, name: "Backup Archive.sit", isDir: false, type: "SITD", creator: "SIT!", label: 6, loc: (240, 102), dataLen: 842_240, modDate: baseDate),
+        ]
+
+        let client = AFPClient(transport: DemoNoOpAFPTransport())
+        let session = BrowserSession(
+            client: client,
+            volumeID: 1,
+            volumeName: "Macintosh HD",
+            serverName: "Quadra 800",
+            ownsVolume: false
+        )
+        var volInfo = AFPVolumeInfo()
+        volInfo.volumeID = 1
+        volInfo.name = "Macintosh HD"
+        volInfo.totalBytes = 2_147_483_648
+        volInfo.freeBytes = 1_610_612_736
+        session.volumeInfo = volInfo
+
+        var dirFI = FinderInfo(isDirectory: true)
+        dirFI.windowRect = (top: 80, left: 80, bottom: 440, right: 660)
+        session.directoryFinderInfo = dirFI
+        session.items = demoItems
+        session.rebuildListRows()
+        session.viewMode = .icon
+        session.selectedNodeIDs = [15]
+
+        let notices = appState.noticeState(for: client, serverName: "Quadra 800")
+        notices.machineType = "Macintosh Quadra 800"
+        notices.afpVersionString = "AFP 2.2"
+
+        appState.browserSessions = [session]
+        SetWindowFocus.now("###browser_\(session.id)")
+
+        // 1. Login greeting / info banner
+        notices.record(AFPServerNotice(
+            kind: .loginMessage("Welcome to Quadra 800 AppleShare! Nightly backups run at 11:00 PM."),
+            receivedAt: Date().addingTimeInterval(-180)
+        ))
+        await waitFrames(350)
+        await snap("01-finder-login-greeting-banner.png", in: outputDir, focusedOnly: true)
+
+        // 2. Shutdown warning banner (dismiss info banner first to show standalone shutdown banner)
+        notices.dismissInfoBanner()
+        notices.record(AFPServerNotice(
+            kind: .shutdownWarning(
+                minutes: 5,
+                isUserDisconnect: false,
+                message: "Scheduled SCSI disk maintenance. Please save open documents."
+            ),
+            receivedAt: Date(),
+            attentionCode: AFPAttentionCode(rawValue: 0xA005)
+        ))
+        await waitFrames(350)
+        await snap("02-finder-shutdown-banner.png", in: outputDir, focusedOnly: true)
+
+        // 3. Both shutdown warning + live broadcast message stacked cleanly in List View
+        session.viewMode = .list
+        notices.record(AFPServerNotice(
+            kind: .serverMessage("Please copy any urgent files to PowerMac G4 before shutdown."),
+            receivedAt: Date().addingTimeInterval(5),
+            attentionCode: AFPAttentionCode(rawValue: 0x2000)
+        ))
+        await waitFrames(350)
+        await snap("03-finder-stacked-banners-list.png", in: outputDir, focusedOnly: true)
+
+        // 4. Connection & Volume Info window showing full Server Messages history (including dismissed greeting)
+        appState.openConnectionInfo(for: session)
+        await waitFrames(350)
+        await snap("04-connection-info-message-history.png", in: outputDir, focusedOnly: true)
+
+        PlatformBridge.exitProcess(0)
+    }
+
+
+    static func runInspectorCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
+        appState.resolverService.selectedInterface = iface
+        appState.networkInspector.seedDemo(interface: iface)
+        appState.routerService.seedDemo(primaryInterface: iface)
+        appState.macIPGatewayService.seedDemo(interface: iface)
+
+        // 1. Zones & NBP tab (All Zones + live AEP Echo Test)
+        appState.resolverService.selectedTabIndex = 0
+        appState.showAppleTalkTools = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+        await waitFrames(450)
+        await snap("inspector-zones-nbp.png", in: outputDir, focusedOnly: true)
+
+        // 2. Routing Table tab (Active RTMP Routes + ZIP Zone Table)
+        appState.resolverService.selectedTabIndex = 1
+        await waitFrames(300)
+        await snap("inspector-routing-table.png", in: outputDir, focusedOnly: true)
+
+        // 3. MacIP Leases tab (Active MacIP Gateway leases)
+        appState.resolverService.selectedTabIndex = 2
+        await waitFrames(300)
+        await snap("inspector-macip-leases.png", in: outputDir, focusedOnly: true)
+
+        // 4. MacIP Leases tab empty state (when gateway is off)
+        appState.macIPGatewayService.clearDemo()
+        await waitFrames(250)
+        await snap("inspector-macip-empty.png", in: outputDir, focusedOnly: true)
+
+        appState.routerService.clearDemo()
+        appState.networkInspector.clearDemo()
+        appState.resolverService.selectedTabIndex = 0
+        appState.showAppleTalkTools = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
+
+    static func runPacketMonitorCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
+        appState.resolverService.selectedInterface = iface
+        appState.packetMonitor.seedDemo(interface: iface)
+        appState.resolverService.selectedTabIndex = 5
+        appState.showAppleTalkTools = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+        await waitFrames(450)
+        await snap("packet-monitor.png", in: outputDir, focusedOnly: true)
+        appState.packetMonitor.clear()
+        appState.showAppleTalkTools = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    static func runP2PCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10) // Lavender Platinum
+        await waitFrames(250)
+
+        let savedVolumes = appState.fileSharingService.volumes
+        appState.fileSharingService.volumes = [
+            SharedVolumeConfig(name: "Software Archive", path: "/Users/Shared/Software Archive", p2pAudience: .trustedReadOnly),
+            SharedVolumeConfig(name: "Drop Box", path: "/Users/Shared/Drop Box", p2pAudience: .trustedReadWrite),
+            SharedVolumeConfig(name: "Private Backups", path: "/Users/Shared/Private Backups", p2pAudience: .localLANOnly),
+        ]
+        appState.fileSharingService.selectedVolumeIndex = 0
+        appState.p2pService.seedDemo()
+
+        // 1. Floating Toolbar with 5th Peers button + live red pending badge ("2")
+        appState.showToolbar = true
+        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+        await waitFrames(400)
+        await snap("01-toolbar-peers-badge.png", in: outputDir, focusedOnly: true)
+        appState.demoOpenToolbarPopupID = "##bevel_menu_tb_peers"
+        await waitFrames(350)
+        await snap("01b-toolbar-peers-menu.png", in: outputDir, focusedOnly: false)
+        NativeWindowManager.shared.dismissAllPopups()
+        appState.showToolbar = false
+
+        // 2. Peers — Trusted tab (clean list only) + Trusted Peer detail modal
+        appState.p2pService.selectedPeersTab = 0
+        appState.p2pService.selectedTrustedIndex = 0
+        appState.showPeers = true
+        SetWindowFocus.now(AfterTalkWindowID.peers)
+        await waitFrames(450)
+        await snap("02-peers-trusted.png", in: outputDir, focusedOnly: true)
+
+        if let firstTrusted = appState.p2pService.snapshot.trustedPeers.first {
+            appState.p2pService.detailTrustedPeerID = firstTrusted.peerID
+            appState.p2pService.showTrustedDetailModal = true
+            await waitFrames(350)
+            await snap("02b-peers-trusted-dialog.png", in: outputDir, focusedOnly: false)
+            NativeWindowManager.shared.dismissAllModals()
+            appState.p2pService.showTrustedDetailModal = false
+            await waitFrames(250)
+        }
+
+        // 3. Peers — Requests (2) tab (clean list only) + Trust Request detail modal (full fingerprint!)
+        appState.p2pService.selectedPeersTab = 1
+        appState.p2pService.selectedRequestIndex = 0
+        await waitFrames(350)
+        await snap("03-peers-requests.png", in: outputDir, focusedOnly: true)
+
+        if let firstReq = appState.p2pService.snapshot.incomingRequests.first {
+            appState.p2pService.detailRequestPeerID = firstReq.peerID
+            appState.p2pService.detailRequestDirection = .incoming
+            appState.p2pService.showRequestDetailModal = true
+            await waitFrames(350)
+            await snap("03b-peers-request-dialog.png", in: outputDir, focusedOnly: false)
+            NativeWindowManager.shared.dismissAllModals()
+            appState.p2pService.showRequestDetailModal = false
+            await waitFrames(250)
+        }
+
+        // 4. Peers — Directory (4) tab (clean list, no embedded buttons) + Directory Peer detail modal
+        appState.p2pService.selectedPeersTab = 2
+        appState.p2pService.selectedDirectoryIndex = 1
+        await waitFrames(350)
+        await snap("04-peers-directory.png", in: outputDir, focusedOnly: true)
+
+        if appState.p2pService.snapshot.directoryPeers.count > 1 {
+            appState.p2pService.detailDirectoryPeerID = appState.p2pService.snapshot.directoryPeers[1].peerID
+            appState.p2pService.directoryRequestNoteDraft = "Hey Kira! Love your IIci setup."
+            appState.p2pService.showDirectoryDetailModal = true
+            await waitFrames(350)
+            await snap("04b-peers-directory-dialog.png", in: outputDir, focusedOnly: false)
+            NativeWindowManager.shared.dismissAllModals()
+            appState.p2pService.showDirectoryDetailModal = false
+            await waitFrames(250)
+        }
+
+        // 4c. Create Invite Link modal
+        appState.p2pService.openCreateInviteModal()
+        await waitFrames(350)
+        await snap("04c-peers-create-invite-dialog.png", in: outputDir, focusedOnly: false)
+        NativeWindowManager.shared.dismissAllModals()
+        appState.p2pService.showCreateInviteModal = false
+        await waitFrames(250)
+
+        // 4d. Add Peer modal
+        appState.p2pService.addPeerCodeDraft = "aft1qpzry9x8gf2tvdw0s3jn54khce6mua7l..."
+        appState.p2pService.addPeerNoteDraft = "Hey! Met on 68kMLA — want to share fonts?"
+        appState.p2pService.showAddPeerModal = true
+        await waitFrames(350)
+        await snap("04d-peers-add-peer-dialog.png", in: outputDir, focusedOnly: false)
+        NativeWindowManager.shared.dismissAllModals()
+        appState.p2pService.showAddPeerModal = false
+        appState.p2pService.addPeerCodeDraft = ""
+        appState.p2pService.addPeerNoteDraft = ""
+        await waitFrames(250)
+        appState.showPeers = false
+
+        // 5. Settings — AppleTalk tab (Setup + Peer-to-Peer + Router visible; AURP & Advanced collapsed)
+        appState.showAppleTalkAURPSection = false
+        appState.showAppleTalkAdvancedSection = false
+        appState.selectedSettingsTab = 0
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("05-settings-appletalk-p2p.png", in: outputDir, focusedOnly: true)
+
+        appState.showAppleTalkAURPSection = true
+        await waitFrames(300)
+        await snap("05b-settings-appletalk-expanded.png", in: outputDir, focusedOnly: true)
+        appState.showAppleTalkAURPSection = false
+
+        // 6. Settings — AppleShare tab (multi-column Shared Folders list) + Shared Folder edit modal
+        appState.selectedSettingsTab = 2
+        appState.fileSharingService.selectedVolumeIndex = 0
+        await waitFrames(350)
+        await snap("06-settings-appleshare-p2p.png", in: outputDir, focusedOnly: true)
+
+        appState.p2pService.showFolderEditModal = true
+        await waitFrames(350)
+        await snap("06b-settings-appleshare-folder-dialog.png", in: outputDir, focusedOnly: false)
+        NativeWindowManager.shared.dismissAllModals()
+        appState.p2pService.showFolderEditModal = false
+        await waitFrames(250)
+        appState.showSettings = false
+
+        // 7. AppleShare Activity with a live P2P peer session (single-face icon + display name)
+        let savedRunning = appState.fileSharingService.isRunning
+        let savedStartedAt = appState.fileSharingService.startedAt
+        let savedSessions = appState.fileSharingService.connectedSessions
+        appState.fileSharingService.isRunning = true
+        appState.fileSharingService.startedAt = Date().addingTimeInterval(-3840)
+        appState.fileSharingService.connectedSessions = [
+            AFPServerSessionInfo(
+                id: 1,
+                aspSessionID: 1,
+                client: nil,
+                clientDescription: "p2p:alice",
+                peerID: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+                peerDisplayName: "Alice's Mac",
+                userName: "Guest",
+                isLoggedIn: true,
+                isGuest: true,
+                openForks: 1,
+                openVolumes: ["Software Archive"],
+                connectedSince: Date().addingTimeInterval(-740)
+            ),
+            AFPServerSessionInfo(
+                id: 2,
+                aspSessionID: 2,
+                client: AppleTalkAddress(network: 200, node: 42, socket: 251),
+                clientDescription: "200.42.251",
+                userName: "eric",
+                isLoggedIn: true,
+                isGuest: false,
+                openForks: 0,
+                openVolumes: ["Private Backups"],
+                connectedSince: Date().addingTimeInterval(-2100)
+            ),
+        ]
+        appState.showAppleShareActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+        await waitFrames(400)
+        await snap("07-appleshare-activity-p2p.png", in: outputDir, focusedOnly: true)
+        appState.showAppleShareActivity = false
+        appState.fileSharingService.isRunning = savedRunning
+        appState.fileSharingService.startedAt = savedStartedAt
+        appState.fileSharingService.connectedSessions = savedSessions
+
+        // 8. AppleTalk Router showing dynamic Peer-to-Peer port
+        let iface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+        appState.routerService.seedDemo(primaryInterface: iface)
+        appState.routerService.ports.append(
+            RouterPortDraft(
+                kind: .p2p,
+                interface: "p2p:alice",
+                seedMode: .nonSeed,
+                rangeStart: "",
+                rangeEnd: "",
+                zones: "Alice's Studio"
+            )
+        )
+        let oldSnap = appState.routerService.snapshot
+        appState.routerService.snapshot = RouterSnapshot(
+            isRunning: oldSnap.isRunning,
+            startedAt: oldSnap.startedAt,
+            ports: oldSnap.ports + [
+                RouterPortSnapshot(
+                    id: "p2p:alice",
+                    kind: .p2p,
+                    interface: "p2p:alice",
+                    seedMode: .nonSeed,
+                    isExtended: true,
+                    isActive: true,
+                    isSeeded: false,
+                    address: AppleTalkAddress(network: 65001, node: 1, socket: 0),
+                    networkRange: AppleTalkNetworkRange(start: 65001, end: 65001),
+                    zones: ["Alice's Studio"],
+                    defaultZone: "Alice's Studio",
+                    rxPackets: 612,
+                    txPackets: 648,
+                    forwardedPackets: 390,
+                    droppedPackets: 0,
+                    localDeliveredPackets: 222
+                ),
+            ],
+            routes: oldSnap.routes,
+            zones: oldSnap.zones,
+            stats: oldSnap.stats
+        )
+        appState.routerService.selectedPortIndex = Int32(appState.routerService.ports.count - 1)
+        appState.routerService.selectedTabIndex = 0
+        appState.showAppleTalkRouter = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+        await waitFrames(400)
+        await snap("08-appletalk-router-p2p.png", in: outputDir, focusedOnly: true)
+        appState.showAppleTalkRouter = false
+        appState.routerService.clearDemo()
+
+        appState.fileSharingService.volumes = savedVolumes
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    static func runPingCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
+        appState.resolverService.selectedInterface = iface
+        appState.resolverService.lookupResults = [
+            NBPLookupEntry(id: "1", object: "Mac7", type: "AFPServer", zone: "*", network: 65280, node: 226, socket: 251),
+            NBPLookupEntry(id: "2", object: "Mac9", type: "AFPServer", zone: "*", network: 65280, node: 142, socket: 254),
+        ]
+        appState.resolverService.selectedLookupIndex = 0
+        appState.resolverService.lookupStatus = "Found 2 services."
+        appState.resolverService.selectedTabIndex = 0
+        appState.showAppleTalkTools = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+        await waitFrames(350)
+        await snap("appletalk-tools-nbp.png", in: outputDir, focusedOnly: true)
+
+        appState.resolverService.seedZonesDemo()
+        appState.resolverService.selectedTabIndex = 1
+        await waitFrames(350)
+        await snap("appletalk-tools-zones.png", in: outputDir, focusedOnly: true)
+        appState.resolverService.clearZones()
+
+        appState.pingService.seedDemo()
+        appState.resolverService.transportMode = AppleTalkToolTransportMode.ltoUDP.rawValue
+        appState.resolverService.selectedTabIndex = 4
+        await waitFrames(350)
+        await snap("appletalk-tools-ping.png", in: outputDir, focusedOnly: true)
+
+        appState.resolverService.transportMode = AppleTalkToolTransportMode.etherTalk.rawValue
+        appState.pingService.clear()
+        appState.packetMonitor.seedDemo(interface: iface)
+        appState.resolverService.selectedTabIndex = 5
+        await waitFrames(350)
+        await snap("appletalk-tools-packet-monitor.png", in: outputDir, focusedOnly: true)
+
+        appState.packetMonitor.clear()
+        appState.showAppleTalkTools = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
+}

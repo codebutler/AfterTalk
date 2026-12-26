@@ -1,0 +1,355 @@
+// AppState+Windows.swift
+// AfterTalkGUI
+//
+// Window focus tracking, Cmd+W closing, window/dialog openers, HFS disk image windows, and error alerts.
+
+import Foundation
+import SwiftImGui
+import AfterTalkClient
+import AFPProtocol
+import AppleTalkCore
+import ClassicMacArchives
+import PAPProtocol
+import Shared
+
+extension AppState {
+    // MARK: - HFS Disk Image Browsing
+
+    func openDiskImage(volume: HFSVolume, sourceName: String, sourceLocation: String) {
+        let session = DiskImageSession(
+            volume: volume,
+            sourceName: sourceName,
+            sourceLocation: sourceLocation
+        )
+        session.onError = { [weak self] msg in
+            self?.showError(title: "Disk Image Error", message: msg)
+        }
+        diskImageSessions.append(session)
+        SetWindowFocus.now("###diskimage_\(session.id)")
+    }
+
+    func openLocalDiskImage(url: URL) {
+        do {
+            let data = try Data(contentsOf: url)
+            let volume = try HFSVolume.parse(data)
+            openDiskImage(volume: volume, sourceName: url.lastPathComponent, sourceLocation: url.deletingLastPathComponent().path)
+        } catch {
+            showError(title: "Could Not Open Disk Image \"\(url.lastPathComponent)\"", message: error.localizedDescription)
+        }
+    }
+
+    func handleClosedDiskImages(_ closed: [DiskImageSession]) {
+        for session in closed {
+            switch _focusedWindow {
+            case .diskImage(let focused) where focused === session,
+                 .diskImageContentViewer(let focused) where focused === session,
+                 .diskImageResourceViewer(let focused) where focused === session:
+                _focusedWindow = nil
+            default:
+                break
+            }
+            session.close()
+        }
+    }
+
+    // MARK: - Focus Tracking (for global menu bar & Cmd+W)
+
+    /// Returns the focused browser session ONLY when a Finder browser window is actually focused.
+    /// Prevents Edit/File menu actions (Delete, Paste, Rename) from firing on a background browser
+    /// while a Control Panel or Utility window is active.
+    var focusedSession: BrowserSession? {
+        if case .browser(let s) = _focusedWindow, s.isOpen {
+            return s
+        }
+        return nil
+    }
+
+    var focusedDiskImageSession: DiskImageSession? {
+        if case .diskImage(let s) = _focusedWindow, s.isOpen {
+            return s
+        }
+        return nil
+    }
+
+    /// Returns the focused browser session or the first open browser (for explicit "Use Current Server" actions).
+    var activeBrowserSession: BrowserSession? {
+        if let s = focusedSession { return s }
+        if let s = _focusedSession, s.isOpen { return s }
+        return browserSessions.first(where: { $0.isOpen })
+    }
+
+
+    var hasOpenBrowser: Bool {
+        browserSessions.contains(where: { $0.isOpen }) || diskImageSessions.contains(where: { $0.isOpen })
+    }
+
+    var hasAnyVisibleWindow: Bool {
+        showToolbar || showChooser || hasOpenBrowser || loginServer != nil || volumeSelectState != nil
+            || hasAnyUtilityWindowOpen || getInfoWindows.contains(where: \.isOpen)
+            || connectionInfoWindows.contains(where: \.isOpen)
+    }
+
+    /// Close whichever window is currently focused
+    func closeCurrentWindow() {
+        switch _focusedWindow {
+        case .toolbar:
+            showToolbar = false
+            _focusedWindow = nil
+        case .errorAlert:
+            dismissErrorAlert()
+            _focusedWindow = nil
+        case .textViewer(let session):
+            session.closeContentViewer()
+            _focusedWindow = session.isOpen ? .browser(session) : nil
+        case .resourceViewer(let session):
+            session.closeResourceViewer()
+            _focusedWindow = session.isOpen ? .browser(session) : nil
+        case .getInfo(let entry):
+            entry.isOpen = false
+            _focusedGetInfo = nil
+            _focusedWindow = nil
+        case .connectionInfo(let entry):
+            entry.isOpen = false
+            _focusedWindow = nil
+        case .browser(let session):
+            session.isOpen = false
+            if _focusedSession === session { _focusedSession = nil }
+            _focusedWindow = nil
+        case .diskImage(let session):
+            session.isOpen = false
+            _focusedWindow = nil
+        case .diskImageContentViewer(let session):
+            session.closeContentViewer()
+            _focusedWindow = session.isOpen ? .diskImage(session) : nil
+        case .diskImageResourceViewer(let session):
+            session.closeResourceViewer()
+            _focusedWindow = session.isOpen ? .diskImage(session) : nil
+        case .volumeSelect:
+            dismissVolumeSelect()
+            _focusedWindow = nil
+        case .login:
+            cancelLogin()
+            _focusedWindow = nil
+        case .chooser:
+            stopDiscovery()
+            showChooser = false
+            _focusedWindow = nil
+        case .serverAddress:
+            showServerAddressModal = false
+            addressDraftError = ""
+            _focusedWindow = nil
+        case .widgetGallery:
+            showWidgetGallery = false
+            _focusedWindow = nil
+        case .settings:
+            showSettings = false
+            _focusedWindow = nil
+        case .appleShareActivity:
+            showAppleShareActivity = false
+            _focusedWindow = nil
+        case .mountedVolumes:
+            showMountedVolumes = false
+            _focusedWindow = nil
+        case .appleTalkTools:
+            showAppleTalkTools = false
+            pingService.stop()
+            networkInspector.stopAll()
+            packetMonitor.stop()
+            _focusedWindow = nil
+        case .appleTalkRouter:
+            showAppleTalkRouter = false
+            _focusedWindow = nil
+        case .helperMonitor:
+            showHelperMonitor = false
+            helperMonitor.disconnect()
+            _focusedWindow = nil
+        case .peers:
+            showPeers = false
+            _focusedWindow = nil
+        case .retroProxyLog:
+            showRetroProxyLog = false
+            _focusedWindow = nil
+        case nil:
+            if let entry = _focusedGetInfo {
+                entry.isOpen = false
+                _focusedGetInfo = nil
+            } else if volumeSelectState != nil {
+                dismissVolumeSelect()
+            } else if loginServer != nil {
+                cancelLogin()
+            } else if showChooser {
+                stopDiscovery()
+                showChooser = false
+            }
+        }
+    }
+
+    var hasAnyUtilityWindowOpen: Bool {
+        showWidgetGallery || showSettings || showAppleShareActivity
+            || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter || showHelperMonitor || showRetroProxyLog
+    }
+
+    /// Show (or bring to front) the floating AfterTalk Toolbar palette.
+    func openToolbarWindow() {
+        showToolbar = true
+        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+    }
+
+    /// Show (or bring to front) the Chooser window without disturbing open Finder windows.
+    func openChooserWindow(preferFinderDestination: Bool = false) {
+        preferFinderDestinationOnNextConnect = preferFinderDestination
+        showChooser = true
+        startBonjourDiscovery()
+        if availableInterfaces.isEmpty {
+            refreshInterfaces()
+        }
+        if appleTalkBrowsingMode == 1 && !isDiscovering {
+            startDiscovery()
+        }
+        SetWindowFocus.now(AfterTalkWindowID.chooser)
+    }
+
+    func openSettingsWindow(tab: Int32? = nil) {
+        if let tab {
+            selectedSettingsTab = tab
+        }
+        if (selectedSettingsTab == 0 || selectedSettingsTab == 2 || selectedSettingsTab == 3 || selectedSettingsTab == 4 || selectedSettingsTab == 5) && availableInterfaces.isEmpty {
+            refreshInterfaces()
+        } else if selectedSettingsTab == 1 {
+            fskitService.refreshAll()
+        }
+        if selectedSettingsTab == 3 {
+            printSharingService.refreshCUPSPrinters()
+        }
+        showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+    }
+
+    func openAppleTalkSettingsWindow() {
+        openSettingsWindow(tab: 0)
+    }
+
+    func openFinderIntegrationWindow() {
+        openSettingsWindow(tab: 1)
+    }
+
+    func openAppleShareSettingsWindow() {
+        openSettingsWindow(tab: 2)
+    }
+
+    func openPrintingSettingsWindow() {
+        openSettingsWindow(tab: 3)
+    }
+
+    func openMacIPSettingsWindow() {
+        openSettingsWindow(tab: 4)
+    }
+
+    func openTimeSettingsWindow() {
+        openSettingsWindow(tab: 5)
+    }
+
+    func openRetroProxySettingsWindow() {
+        openSettingsWindow(tab: 6)
+    }
+
+    func openRetroProxyLogWindow() {
+        showRetroProxyLog = true
+        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+    }
+    func openAppleShareActivityWindow() {
+        showAppleShareActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+    }
+
+    func openMountedVolumesWindow() {
+        showMountedVolumes = true
+        fskitService.refreshMountedVolumes()
+        SetWindowFocus.now(AfterTalkWindowID.mountedVolumes)
+    }
+
+    func openAppleTalkToolsWindow(tab: Int32? = nil) {
+        if availableInterfaces.isEmpty { refreshInterfaces() }
+        if let tab {
+            resolverService.selectedTabIndex = tab
+        }
+        showAppleTalkTools = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+    }
+
+    func openNetworkInspectorWindow() {
+        openAppleTalkToolsWindow(tab: 0)
+    }
+
+    func openPacketMonitorWindow() {
+        openAppleTalkToolsWindow(tab: 5)
+    }
+
+    func openAppleTalkRouterWindow() {
+        if availableInterfaces.isEmpty { refreshInterfaces() }
+        routerService.ensureDefaultPorts(defaultInterface: selectedInterfaceName)
+        refreshSerialDevices()
+        showAppleTalkRouter = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+    }
+
+    func openHelperMonitorWindow() {
+        guard mountLabels.supportsHelperDaemon else { return }
+        showHelperMonitor = true
+        helperMonitor.connectAndRefresh()
+        SetWindowFocus.now(AfterTalkWindowID.helperMonitor)
+    }
+
+    func openPeersWindow(tab: Int32 = 0) {
+        p2pService.selectedPeersTab = tab
+        showPeers = true
+        SetWindowFocus.now(AfterTalkWindowID.peers)
+    }
+
+    func openChooserForP2PPeer(peerID: String, displayName: String) {
+        openChooserWindow()
+        p2pService.statusFeedback = "Browsing \(displayName) in Chooser."
+    }
+
+    /// Open the standalone Server Address window
+    func openServerAddressModal() {
+        addressDraftError = ""
+        refreshSerialDevices()
+        if addressDraftInterface.isEmpty || !availableInterfaces.contains(addressDraftInterface) {
+            addressDraftInterface = selectedInterfaceName
+        }
+        if addressDraftTashTalkDevice.isEmpty {
+            addressDraftTashTalkDevice = !tashTalkDevicePath.isEmpty
+                ? tashTalkDevicePath
+                : (availableSerialDevices.first?.path ?? "")
+        }
+        showServerAddressModal = true
+        SetWindowFocus.now(AfterTalkWindowID.serverAddress)
+    }
+
+    /// Show a persistent Mac OS 9 Stop-sign error alert (queued if another alert is already visible).
+    func showError(title: String = "An error occurred.", message: String) {
+        let friendly = PlatinumForm.friendlyError(message)
+        if showErrorAlert {
+            pendingErrorAlerts.append((title: title, message: friendly))
+            return
+        }
+        errorAlertTitle = title
+        connectionError = friendly
+        showErrorAlert = true
+        SetWindowFocus.now("###error_alert")
+    }
+
+    func dismissErrorAlert() {
+        if !pendingErrorAlerts.isEmpty {
+            let next = pendingErrorAlerts.removeFirst()
+            errorAlertTitle = next.title
+            connectionError = next.message
+            showErrorAlert = true
+            SetWindowFocus.now("###error_alert")
+        } else {
+            showErrorAlert = false
+        }
+    }
+
+}
