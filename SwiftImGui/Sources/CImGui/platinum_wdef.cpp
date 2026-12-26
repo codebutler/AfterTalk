@@ -16,7 +16,111 @@ extern "C" uint8_t platinum_scheme_c3[3] = {0x77, 0x77, 0x77};
 extern "C" uint8_t platinum_scheme_c4[3] = {0x55, 0x55, 0x55};
 
 static bool g_platinum_next_button_default = false;
+static bool g_platinum_dark_mode = false;
 static uint32_t g_platinum_scheme_generation = 1;
+
+static const PlatinumChromePalette kLightPlatinumChrome = {
+    IM_COL32(0x00, 0x00, 0x00, 0xFF), // black
+    IM_COL32(0xFF, 0xFF, 0xFF, 0xFF), // white
+    IM_COL32(0xCC, 0xCC, 0xCC, 0xFF), // frame_fill
+    IM_COL32(0xFF, 0xFF, 0xFF, 0xFF), // highlight
+    IM_COL32(0x99, 0x99, 0x99, 0xFF), // shadow
+    IM_COL32(0xFF, 0xFF, 0xFF, 0xFF), // stripe_light
+    IM_COL32(0x77, 0x77, 0x77, 0xFF), // stripe_dark
+    IM_COL32(0x00, 0x00, 0x00, 0xFF), // title_text
+    IM_COL32(0xEE, 0xEE, 0xEE, 0xFF), // text_shadow
+    IM_COL32(0xDD, 0xDD, 0xDD, 0xFF), // inactive_gray
+    IM_COL32(0x99, 0x99, 0x99, 0xFF), // inactive_dark
+    IM_COL32(0x55, 0x55, 0x55, 0xFF), // inactive_border
+    IM_COL32(0x77, 0x77, 0x77, 0xFF), // inactive_title
+    IM_COL32(0xAA, 0xAA, 0xAA, 0xFF), // terminator
+    IM_COL32(0xFF, 0xFF, 0xFF, 0xFF), // mdef_hi
+    IM_COL32(0xAA, 0xAA, 0xAA, 0xFF), // mdef_sh
+    IM_COL32(0xCC, 0xCC, 0xCC, 0xFF), // inactive_sel_bg
+    IM_COL32(0x44, 0x44, 0x44, 0xFF), // inactive_sel_text
+};
+
+static const PlatinumChromePalette kDarkPlatinumChrome = {
+    IM_COL32(0x08, 0x08, 0x0A, 0xFF), // black (crisp outer frame)
+    IM_COL32(0x58, 0x58, 0x62, 0xFF), // white (chrome highlight)
+    IM_COL32(0x31, 0x31, 0x37, 0xFF), // frame_fill
+    IM_COL32(0x52, 0x52, 0x5C, 0xFF), // highlight (top-left bevel)
+    IM_COL32(0x1B, 0x1B, 0x1F, 0xFF), // shadow (bottom-right bevel)
+    IM_COL32(0x4B, 0x4B, 0x55, 0xFF), // stripe_light
+    IM_COL32(0x1D, 0x1D, 0x22, 0xFF), // stripe_dark
+    IM_COL32(0xF0, 0xF0, 0xF6, 0xFF), // title_text
+    IM_COL32(0x12, 0x12, 0x15, 0xFF), // text_shadow (emboss drop shadow)
+    IM_COL32(0x27, 0x27, 0x2C, 0xFF), // inactive_gray
+    IM_COL32(0x3A, 0x3A, 0x42, 0xFF), // inactive_dark
+    IM_COL32(0x4A, 0x4A, 0x54, 0xFF), // inactive_border
+    IM_COL32(0x7E, 0x7E, 0x88, 0xFF), // inactive_title
+    IM_COL32(0x24, 0x24, 0x2A, 0xFF), // terminator
+    IM_COL32(0x4E, 0x4E, 0x58, 0xFF), // mdef_hi
+    IM_COL32(0x19, 0x19, 0x1E, 0xFF), // mdef_sh
+    IM_COL32(0x3B, 0x3B, 0x44, 0xFF), // inactive_sel_bg
+    IM_COL32(0xC6, 0xC6, 0xD0, 0xFF), // inactive_sel_text
+};
+
+const PlatinumChromePalette& PlatinumChrome(void)
+{
+    return g_platinum_dark_mode ? kDarkPlatinumChrome : kLightPlatinumChrome;
+}
+
+static void PlatinumComputeDarkAccentRGB(const uint8_t src[3], float maxLum, uint8_t minMaxChan, uint8_t* outR, uint8_t* outG, uint8_t* outB)
+{
+    bool achromatic = (platinum_scheme_c0[0] == platinum_scheme_c0[1] &&
+                       platinum_scheme_c0[1] == platinum_scheme_c0[2]);
+    if (achromatic)
+    {
+        // Silver vs Black & White: crisp cool graphite highlight visible on #1B1B1E with white text
+        bool isBW = (platinum_scheme_c0[0] <= 0x90);
+        uint8_t base = isBW ? 0x4E : 0x56;
+        *outR = base;
+        *outG = base;
+        *outB = (uint8_t)(base + (isBW ? 4 : 8));
+        return;
+    }
+
+    float r = (float)src[0];
+    float g = (float)src[1];
+    float b = (float)src[2];
+
+    float maxC = (r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b);
+    if (maxC > 1.0f && maxC < (float)minMaxChan)
+    {
+        float boost = (float)minMaxChan / maxC;
+        r *= boost;
+        g *= boost;
+        b *= boost;
+    }
+
+    float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+    if (lum > maxLum && lum > 1.0f)
+    {
+        float scale = maxLum / lum;
+        r *= scale;
+        g *= scale;
+        b *= scale;
+    }
+
+    *outR = (uint8_t)(r > 255.0f ? 255.0f : (r < 0.0f ? 0.0f : r));
+    *outG = (uint8_t)(g > 255.0f ? 255.0f : (g < 0.0f ? 0.0f : g));
+    *outB = (uint8_t)(b > 255.0f ? 255.0f : (b < 0.0f ? 0.0f : b));
+}
+
+extern "C" void PlatinumSetDarkMode(bool dark)
+{
+    if (g_platinum_dark_mode == dark)
+        return;
+    g_platinum_dark_mode = dark;
+    g_platinum_scheme_generation++;
+    CImGui_ApplyCurrentPlatinumColorScheme();
+}
+
+extern "C" bool PlatinumIsDarkMode(void)
+{
+    return g_platinum_dark_mode;
+}
 
 extern "C" void CImGui_UpdateSharedFontAtlasNewFrame(ImFontAtlas* atlas, int frameCount, bool rendererHasTextures)
 {
@@ -33,10 +137,107 @@ extern "C" void CImGui_ApplyCurrentPlatinumColorScheme(void)
 {
     if (!GImGui) return;
     ImGuiStyle& style = ImGui::GetStyle();
-    style.Colors[ImGuiCol_WindowBg]         = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
-    style.Colors[ImGuiCol_TitleBg]          = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
-    style.Colors[ImGuiCol_TitleBgActive]    = ImVec4(0.80f, 0.80f, 0.80f, 1.0f);
-    style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+
+    if (g_platinum_dark_mode)
+    {
+        style.Colors[ImGuiCol_Text]                  = ImVec4(0.925f, 0.925f, 0.950f, 1.0f); // #ECECF2
+        style.Colors[ImGuiCol_TextDisabled]          = ImVec4(0.470f, 0.470f, 0.510f, 1.0f); // #787882
+        style.Colors[ImGuiCol_TextLink]              = ImVec4(0.420f, 0.690f, 1.000f, 1.0f); // #6BB0FF
+        style.Colors[ImGuiCol_WindowBg]              = ImVec4(0.169f, 0.169f, 0.184f, 1.0f); // #2B2B2F
+        style.Colors[ImGuiCol_ChildBg]               = ImVec4(0.000f, 0.000f, 0.000f, 0.0f);
+        style.Colors[ImGuiCol_PopupBg]               = ImVec4(0.169f, 0.169f, 0.184f, 1.0f); // #2B2B2F
+        style.Colors[ImGuiCol_Border]                = ImVec4(0.031f, 0.031f, 0.039f, 1.0f); // #08080A
+        style.Colors[ImGuiCol_BorderShadow]          = ImVec4(0.000f, 0.000f, 0.000f, 0.0f);
+        style.Colors[ImGuiCol_FrameBg]               = ImVec4(0.102f, 0.102f, 0.118f, 1.0f); // #1A1A1E
+        style.Colors[ImGuiCol_FrameBgHovered]        = ImVec4(0.125f, 0.125f, 0.145f, 1.0f);
+        style.Colors[ImGuiCol_FrameBgActive]         = ImVec4(0.140f, 0.140f, 0.160f, 1.0f);
+        style.Colors[ImGuiCol_TitleBg]               = ImVec4(0.153f, 0.153f, 0.173f, 1.0f); // #27272C
+        style.Colors[ImGuiCol_TitleBgActive]         = ImVec4(0.192f, 0.192f, 0.216f, 1.0f); // #313137
+        style.Colors[ImGuiCol_TitleBgCollapsed]      = ImVec4(0.153f, 0.153f, 0.173f, 1.0f);
+        style.Colors[ImGuiCol_MenuBarBg]             = ImVec4(0.169f, 0.169f, 0.184f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarBg]           = ImVec4(0.114f, 0.114f, 0.129f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarGrab]         = ImVec4(0.298f, 0.298f, 0.333f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarGrabHovered]  = ImVec4(0.350f, 0.350f, 0.390f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarGrabActive]   = ImVec4(0.400f, 0.400f, 0.450f, 1.0f);
+        style.Colors[ImGuiCol_CheckMark]             = ImVec4(0.950f, 0.950f, 0.980f, 1.0f);
+        style.Colors[ImGuiCol_SliderGrab]            = ImVec4(0.380f, 0.380f, 0.430f, 1.0f);
+        style.Colors[ImGuiCol_SliderGrabActive]      = ImVec4(0.500f, 0.500f, 0.560f, 1.0f);
+        style.Colors[ImGuiCol_Button]                = ImVec4(0.243f, 0.243f, 0.275f, 1.0f); // #3E3E46
+        style.Colors[ImGuiCol_ButtonHovered]         = ImVec4(0.280f, 0.280f, 0.315f, 1.0f);
+        style.Colors[ImGuiCol_ButtonActive]          = ImVec4(0.122f, 0.122f, 0.141f, 1.0f);
+        style.Colors[ImGuiCol_Separator]             = ImVec4(0.260f, 0.260f, 0.295f, 1.0f);
+        style.Colors[ImGuiCol_SeparatorHovered]      = ImVec4(0.360f, 0.360f, 0.410f, 1.0f);
+        style.Colors[ImGuiCol_SeparatorActive]       = ImVec4(0.460f, 0.460f, 0.520f, 1.0f);
+        style.Colors[ImGuiCol_ResizeGrip]            = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+        style.Colors[ImGuiCol_ResizeGripHovered]     = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+        style.Colors[ImGuiCol_ResizeGripActive]      = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+        style.Colors[ImGuiCol_Tab]                   = ImVec4(0.149f, 0.149f, 0.169f, 1.0f); // #26262B
+        style.Colors[ImGuiCol_TabHovered]            = ImVec4(0.180f, 0.180f, 0.204f, 1.0f);
+        style.Colors[ImGuiCol_TabSelected]           = ImVec4(0.200f, 0.200f, 0.224f, 1.0f); // #333339
+        style.Colors[ImGuiCol_TableHeaderBg]         = ImVec4(0.208f, 0.208f, 0.235f, 1.0f); // #35353C
+        style.Colors[ImGuiCol_TableBorderStrong]     = ImVec4(0.270f, 0.270f, 0.310f, 1.0f);
+        style.Colors[ImGuiCol_TableBorderLight]      = ImVec4(1.000f, 1.000f, 1.000f, 0.09f);
+        style.Colors[ImGuiCol_TableRowBg]            = ImVec4(0.106f, 0.106f, 0.122f, 1.0f); // #1B1B1F
+        style.Colors[ImGuiCol_TableRowBgAlt]         = ImVec4(0.129f, 0.129f, 0.149f, 1.0f); // #212126
+        style.Colors[ImGuiCol_ModalWindowDimBg]      = ImVec4(0.000f, 0.000f, 0.000f, 0.35f);
+        style.Colors[ImGuiCol_NavCursor]             = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+
+        uint8_t hr, hg, hb;
+        PlatinumComputeDarkAccentRGB(platinum_scheme_c2, 110.0f, 0x62, &hr, &hg, &hb);
+        uint8_t hvr, hvg, hvb;
+        PlatinumComputeDarkAccentRGB(platinum_scheme_c0, 126.0f, 0x76, &hvr, &hvg, &hvb);
+
+        float sr = hr / 255.0f, sg = hg / 255.0f, sb = hb / 255.0f;
+        float vr = hvr / 255.0f, vg = hvg / 255.0f, vb = hvb / 255.0f;
+        style.Colors[ImGuiCol_Header]         = ImVec4(sr, sg, sb, 1.0f);
+        style.Colors[ImGuiCol_HeaderHovered]  = ImVec4(vr, vg, vb, 1.0f);
+        style.Colors[ImGuiCol_HeaderActive]   = ImVec4(sr, sg, sb, 1.0f);
+        style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(sr, sg, sb, 0.72f);
+        style.Colors[ImGuiCol_DragDropTarget] = ImVec4(vr, vg, vb, 0.85f);
+        return;
+    }
+
+    style.Colors[ImGuiCol_Text]                  = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
+    style.Colors[ImGuiCol_TextDisabled]          = ImVec4(0.47f, 0.47f, 0.47f, 1.0f); // #777777
+    style.Colors[ImGuiCol_TextLink]              = ImVec4(0.0f, 0.20f, 0.72f, 1.0f);  // #0033B8
+    style.Colors[ImGuiCol_WindowBg]              = ImVec4(0.87f, 0.87f, 0.87f, 1.0f); // #DDDDDD
+    style.Colors[ImGuiCol_ChildBg]               = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    style.Colors[ImGuiCol_PopupBg]               = ImVec4(0.87f, 0.87f, 0.87f, 1.0f); // #DDDDDD
+    style.Colors[ImGuiCol_Border]                = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
+    style.Colors[ImGuiCol_BorderShadow]          = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    style.Colors[ImGuiCol_FrameBg]               = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+    style.Colors[ImGuiCol_FrameBgHovered]        = ImVec4(0.96f, 0.96f, 0.96f, 1.0f);
+    style.Colors[ImGuiCol_FrameBgActive]         = ImVec4(0.93f, 0.93f, 0.93f, 1.0f);
+    style.Colors[ImGuiCol_TitleBg]               = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+    style.Colors[ImGuiCol_TitleBgActive]         = ImVec4(0.80f, 0.80f, 0.80f, 1.0f);
+    style.Colors[ImGuiCol_TitleBgCollapsed]      = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+    style.Colors[ImGuiCol_MenuBarBg]             = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+    style.Colors[ImGuiCol_ScrollbarBg]           = ImVec4(0.93f, 0.93f, 0.93f, 1.0f);
+    style.Colors[ImGuiCol_ScrollbarGrab]         = ImVec4(0.73f, 0.73f, 0.73f, 1.0f);
+    style.Colors[ImGuiCol_ScrollbarGrabHovered]  = ImVec4(0.67f, 0.67f, 0.67f, 1.0f);
+    style.Colors[ImGuiCol_ScrollbarGrabActive]   = ImVec4(0.60f, 0.60f, 0.60f, 1.0f);
+    style.Colors[ImGuiCol_CheckMark]             = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
+    style.Colors[ImGuiCol_SliderGrab]            = ImVec4(0.60f, 0.60f, 0.60f, 1.0f);
+    style.Colors[ImGuiCol_SliderGrabActive]      = ImVec4(0.40f, 0.40f, 0.40f, 1.0f);
+    style.Colors[ImGuiCol_Button]                = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+    style.Colors[ImGuiCol_ButtonHovered]         = ImVec4(0.80f, 0.80f, 0.80f, 1.0f);
+    style.Colors[ImGuiCol_ButtonActive]          = ImVec4(0.60f, 0.60f, 0.60f, 1.0f);
+    style.Colors[ImGuiCol_Separator]             = ImVec4(0.73f, 0.73f, 0.73f, 1.0f);
+    style.Colors[ImGuiCol_SeparatorHovered]      = ImVec4(0.53f, 0.53f, 0.53f, 1.0f);
+    style.Colors[ImGuiCol_SeparatorActive]       = ImVec4(0.33f, 0.33f, 0.33f, 1.0f);
+    style.Colors[ImGuiCol_ResizeGrip]            = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    style.Colors[ImGuiCol_ResizeGripHovered]     = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    style.Colors[ImGuiCol_ResizeGripActive]      = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    style.Colors[ImGuiCol_Tab]                   = ImVec4(0.80f, 0.80f, 0.80f, 1.0f);
+    style.Colors[ImGuiCol_TabHovered]            = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+    style.Colors[ImGuiCol_TabSelected]           = ImVec4(0.93f, 0.93f, 0.93f, 1.0f);
+    style.Colors[ImGuiCol_TableHeaderBg]         = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+    style.Colors[ImGuiCol_TableBorderStrong]     = ImVec4(0.60f, 0.60f, 0.60f, 1.0f);
+    style.Colors[ImGuiCol_TableBorderLight]      = ImVec4(0.0f, 0.0f, 0.0f, 0.13f);
+    style.Colors[ImGuiCol_TableRowBg]            = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+    style.Colors[ImGuiCol_TableRowBgAlt]         = ImVec4(0.97f, 0.97f, 0.97f, 1.0f);
+    style.Colors[ImGuiCol_ModalWindowDimBg]      = ImVec4(0.0f, 0.0f, 0.0f, 0.12f);
+    style.Colors[ImGuiCol_NavCursor]             = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
 
     float s4r = platinum_scheme_c4[0] / 255.0f, s4g = platinum_scheme_c4[1] / 255.0f, s4b = platinum_scheme_c4[2] / 255.0f;
     float s3r = platinum_scheme_c3[0] / 255.0f, s3g = platinum_scheme_c3[1] / 255.0f, s3b = platinum_scheme_c3[2] / 255.0f;
@@ -123,6 +324,11 @@ extern "C" void PlatinumSetColorScheme(
 
 extern "C" void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b)
 {
+    if (g_platinum_dark_mode)
+    {
+        PlatinumComputeDarkAccentRGB(platinum_scheme_c2, 110.0f, 0x62, r, g, b);
+        return;
+    }
     *r = platinum_scheme_c4[0];
     *g = platinum_scheme_c4[1];
     *b = platinum_scheme_c4[2];
@@ -167,7 +373,7 @@ void PlatinumRenderGrowBoxCorner(ImDrawList* dl, float sep_x, float sep_y, float
 
     if (!is_active)
     {
-        const ImU32 inactive_sep = IM_COL32(0x55, 0x55, 0x55, 0xFF);
+        const ImU32 inactive_sep = PlatinumChrome().inactive_border;
         dl->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(cb_right + 1.0f, cb_bottom + 1.0f), PLATINUM_INACTIVE_GRAY);
         dl->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(cb_right + 1.0f, sep_y + 1.0f), inactive_sep);
         dl->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(sep_x + 1.0f, cb_bottom + 1.0f), inactive_sep);
@@ -242,7 +448,7 @@ bool PlatinumRenderWindowOuterBorders(ImGuiWindow* window)
 
         if (!is_active)
         {
-            const ImU32 inactive_border = IM_COL32(0x55, 0x55, 0x55, 255);
+            const ImU32 inactive_border = PlatinumChrome().inactive_border;
             window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
             window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), inactive_border);
             window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), inactive_border);
@@ -372,9 +578,9 @@ bool PlatinumRenderWindowOuterBorders(ImGuiWindow* window)
     {
         const ImVec2 p = window->Pos;
         const ImVec2 s = window->Size;
-        const ImU32 mdef_black = IM_COL32(0x00, 0x00, 0x00, 255);
-        const ImU32 mdef_hi    = IM_COL32(0xFF, 0xFF, 0xFF, 255);
-        const ImU32 mdef_sh    = IM_COL32(0xAA, 0xAA, 0xAA, 255);
+        const ImU32 mdef_black = PlatinumChrome().black;
+        const ImU32 mdef_hi    = PlatinumChrome().mdef_hi;
+        const ImU32 mdef_sh    = PlatinumChrome().mdef_sh;
         window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + s.x - 2, p.y + 2), mdef_hi);
         window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + 2, p.y + s.y - 2), mdef_hi);
         window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + s.y - 2), ImVec2(p.x + s.x - 1, p.y + s.y - 1), mdef_sh);
@@ -389,7 +595,7 @@ bool PlatinumRenderWindowOuterBorders(ImGuiWindow* window)
     if (border_size > 0.0f && (window->Flags & ImGuiWindowFlags_NoBackground) == 0)
     {
         const ImU32 child_border_col = (g.Style.FrameBorderSize > 0.0f && !(window->Flags & ImGuiWindowFlags_Popup) && !PlatinumIsWindowActive())
-            ? IM_COL32(0x55, 0x55, 0x55, 255)
+            ? PlatinumChrome().inactive_border
             : border_col;
         const ImVec2 p = window->Pos;
         const ImVec2 s = window->Size;

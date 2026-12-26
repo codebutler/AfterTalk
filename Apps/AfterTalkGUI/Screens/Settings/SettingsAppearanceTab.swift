@@ -1,8 +1,9 @@
 // SettingsAppearanceTab.swift
 // AfterTalkGUI
 //
-// Settings Tab 7: Appearance (Classic Mac OS 9 Platinum color variation picker,
-// plus optional Omarchy Linux theme accent matching on Linux).
+// Settings Tab 7: Appearance (Light / Dark Platinum mode, plus Classic Mac OS 9
+// Platinum color variation picker with unified System accent color support on
+// macOS and Linux / Omarchy).
 
 import Foundation
 import RetroProxy
@@ -18,91 +19,97 @@ extension SettingsScreen {
 
     @UIBuilder func renderAppearanceTab() -> Void {
         let isLinuxUI = appState.mountUIPlatform == .linux
-        let isOmarchyOverrideActive = isLinuxUI
-            && appState.matchOmarchyThemeAccent
-            && appState.omarchyThemeAccent != nil
-
-        let schemeBinding = Binding<Int32>(
-            get: { Int32(appState.currentSchemeIndex) },
+        let activeMode = appState.effectiveAppearanceMode
+        let appearanceBinding = Binding<Int32>(
+            get: { activeMode.rawValue },
             set: { newValue in
-                let idx = Int(newValue)
-                if idx >= 0 && idx < platinumSchemes.count {
-                    appState.selectScheme(idx)
+                guard newValue != appState.effectiveAppearanceMode.rawValue,
+                      let mode = AppearanceMode(rawValue: newValue) else { return }
+                appState.selectAppearanceMode(mode)
+            }
+        )
+
+        PlatinumGroupBox("Appearance", width: tabInnerWidth) {
+            ForEachIndex(AppearanceMode.allCases.indices) { i in
+                if i > 0 {
+                    SameLine(spacing: 18)
+                }
+                let mode = AppearanceMode.allCases[i]
+                RadioButtonInt(mode.label, value: appearanceBinding, buttonValue: mode.rawValue)
+            }
+            Spacing()
+            Caption(activeMode.caption, wrapped: true)
+        }
+
+        Spacing()
+
+        // Row 0 = System accent color (macOS accent / Omarchy or GNOME accent on Linux);
+        // row 1 = divider; rows 2... = the 21 Classic Mac OS 9 schemes.
+        let totalSchemeRows = platinumSchemes.count + 2
+        let selectedSchemeRow: Int32 = appState.useSystemAccentScheme
+            ? 0
+            : Int32(appState.currentSchemeIndex + 2)
+        let schemeBinding = Binding<Int32>(
+            get: { selectedSchemeRow },
+            set: { newValue in
+                let row = Int(newValue)
+                if row == 0 {
+                    if !appState.useSystemAccentScheme {
+                        appState.selectSystemAccentScheme()
+                    }
+                } else if row >= 2 {
+                    let idx = row - 2
+                    if idx < platinumSchemes.count {
+                        if appState.useSystemAccentScheme || appState.currentSchemeIndex != idx {
+                            appState.selectScheme(idx)
+                        }
+                    }
                 }
             }
         )
 
-        let listHeight: Float = isLinuxUI ? 172 : 210
+        let listHeight: Float = isLinuxUI ? 186 : 210
 
         PlatinumGroupBox("Platinum Variation", width: tabInnerWidth) {
             Caption("Choose the Classic Mac OS 9 highlight and accent color scheme:", wrapped: true)
             Spacing()
             let boxInnerWidth = tabInnerWidth - 20
-            BeginDisabled(isOmarchyOverrideActive) {
-                Child(
-                    "##settings_schemes_list",
-                    size: ImVec2(boxInnerWidth, listHeight),
-                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
-                ) {
-                    ListFontScope {
-                        SelectableList(count: platinumSchemes.count, selection: schemeBinding) { i in
-                            let scheme = platinumSchemes[i]
-                            renderPlatinumSwatch(c0: scheme.c0, c4: scheme.c4)
-                            SameLine(spacing: 6)
-                            Text(scheme.name)
-                        }
+            Child(
+                "##settings_schemes_list",
+                size: ImVec2(boxInnerWidth, listHeight),
+                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            ) {
+                ListFontScope {
+                    SelectableList(count: totalSchemeRows, selection: schemeBinding) { i in
+                        let scheme = (i == 0) ? appState.systemAccentScheme : platinumSchemes[i - 2]
+                        renderPlatinumSwatch(c0: scheme.c0, c4: scheme.c4)
+                        SameLine(spacing: 6)
+                        Text(scheme.name)
                     }
+                    .rowIsDivider { $0 == 1 }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
             }
-        }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
-        if isLinuxUI {
-            Spacing()
-            renderOmarchyThemeAccentBox()
+            if isLinuxUI {
+                Spacing()
+                let refreshW: Float = 76
+                let statusText: String = {
+                    if let accent = appState.omarchyThemeAccent {
+                        return "System accent (Omarchy): \(accent.summaryDescription)"
+                    }
+                    return "System accent reads active Omarchy theme or desktop accent-color."
+                }()
+                Caption(statusText).alignTextToFramePadding()
+                SameLine(offsetFromStartX: boxInnerWidth - refreshW)
+                Button("Refresh##system_accent_refresh", size: ImVec2(refreshW, 0)) {
+                    appState.refreshOmarchyThemeAccent()
+                }
+            }
         }
     }
 
-    @UIBuilder private func renderOmarchyThemeAccentBox() -> Void {
-        let boxInnerWidth = tabInnerWidth - 20
-        let matchBinding = Binding<Bool>(
-            get: { appState.matchOmarchyThemeAccent },
-            set: { appState.setMatchOmarchyThemeAccent($0) }
-        )
-
-        PlatinumGroupBox("Omarchy Desktop Theme", width: tabInnerWidth) {
-            Checkbox("Match Omarchy Theme Accent", value: matchBinding)
-            let refreshW: Float = 76
-            SameLine(offsetFromStartX: boxInnerWidth - refreshW)
-            Button("Refresh##omarchy_theme_refresh", size: ImVec2(refreshW, 0)) {
-                appState.refreshOmarchyThemeAccent()
-            }
-
-            Spacing()
-
-            GenevaScope {
-                if let accent = appState.omarchyThemeAccent {
-                    let ramp = accent.platinumRamp
-                    renderPlatinumSwatch(
-                        c0: (ramp.c0.red, ramp.c0.green, ramp.c0.blue),
-                        c4: (ramp.c4.red, ramp.c4.green, ramp.c4.blue)
-                    )
-                    SameLine(spacing: 6)
-                    Text("Detected theme: \(accent.summaryDescription)")
-                } else {
-                    TextDisabled("No Omarchy theme detected in ~/.config/omarchy/current/theme/")
-                }
-            }
-
-            Spacing()
-            Caption(
-                "Reads colors.toml, hyprland.conf, waybar.css, or alacritty.toml from the active Omarchy theme and maps its accent to Classic Platinum highlights.",
-                wrapped: true
-            )
-        }
-    }
-
-    /// Renders a classic 12×12 black-bordered two-tone Appearance Manager color swatch (`c0` | `c4`).
+    /// Renders a classic 12×12 bordered two-tone Appearance Manager color swatch (`c0` | `c4`).
     @UIBuilder private func renderPlatinumSwatch(
         c0: (UInt8, UInt8, UInt8),
         c4: (UInt8, UInt8, UInt8)
@@ -111,10 +118,13 @@ extension SettingsScreen {
         let swatchSize: Float = 12
         let sy = (cursor.y + 2).rounded()
         let sx = (cursor.x + 2).rounded()
+        let dark = UI.isDarkMode
         DrawList(.window) { dl in
             let fillCol = IM_COL32(c0.0, c0.1, c0.2, 255)
             let accentCol = IM_COL32(c4.0, c4.1, c4.2, 255)
-            let borderCol = IM_COL32(0x00, 0x00, 0x00, 255)
+            let borderCol = dark
+                ? IM_COL32(0x58, 0x58, 0x64, 255)
+                : IM_COL32(0x00, 0x00, 0x00, 255)
             dl.pointee.AddRectFilled(
                 ImVec2(sx, sy),
                 ImVec2(sx + swatchSize, sy + swatchSize),

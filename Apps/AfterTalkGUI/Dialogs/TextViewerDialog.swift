@@ -99,7 +99,7 @@ struct TextViewerDialog: Screen {
                 Image(textureID: session.textViewerImageTextureID, size: ImVec2(drawW, drawH))
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     @UIBuilder private func renderTextView() -> Void {
@@ -163,6 +163,6 @@ struct TextViewerDialog: Screen {
                 Caption("Showing first \(Formatters.formatSize(Int64(session.textViewerRawData.count))) of \(Formatters.formatSize(session.textViewerTotalSize)).")
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 }

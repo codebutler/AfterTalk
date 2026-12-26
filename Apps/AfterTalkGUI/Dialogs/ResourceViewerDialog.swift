@@ -85,7 +85,7 @@ struct ResourceViewerDialog: Screen {
                     }
                 }()
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
             SameLine(spacing: 8)
 
@@ -108,7 +108,7 @@ struct ResourceViewerDialog: Screen {
                     }
                 }()
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
             SameLine(spacing: 8)
 
@@ -158,7 +158,7 @@ struct ResourceViewerDialog: Screen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
@@ -452,6 +452,6 @@ struct ResourceViewerDialog: Screen {
                 Caption("... \(session.resourceViewerData.count - 8192) more bytes not shown ...")
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 }

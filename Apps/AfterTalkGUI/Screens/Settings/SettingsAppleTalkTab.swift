@@ -203,7 +203,7 @@ extension SettingsScreen {
             if !routerSvc.errorMessage.isEmpty {
                 Spacing()
                 TextWrapped(routerSvc.errorMessage)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
             Spacing()
@@ -268,7 +268,7 @@ extension SettingsScreen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
             Spacing()
             let addBtnW: Float = 64
@@ -343,7 +343,7 @@ extension SettingsScreen {
                 Caption("1–254 (default 1)").alignTextToFramePadding()
             } else {
                 Text("Enter 1–254")
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                     .alignTextToFramePadding()
             }
         }

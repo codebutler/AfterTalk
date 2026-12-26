@@ -244,7 +244,9 @@ public struct PlatinumTabView: UIComponent {
                     buf.baseAddress
                 )
             }
-            let textCol: ImU32 = winActive ? 0xFF000000 : 0xFF777777
+            let textCol: ImU32 = winActive
+                ? ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1.0)
+                : ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)
             var labelX = baseX + tabHInset
             for i in 0..<tabs.count {
                 let tw = Float(tabWidths[i])

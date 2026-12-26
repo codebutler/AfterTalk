@@ -300,6 +300,162 @@ enum PlatformBridge {
         #endif
     }
 
+    // MARK: - System Appearance (Light / Dark Mode)
+
+    /// Syncs native OS chrome (menus, alerts, file pickers) with the chosen appearance mode.
+    static func applyNativeAppearance(_ mode: AppearanceMode) {
+        #if os(macOS)
+        switch mode {
+        case .system:
+            NSApp.appearance = nil
+        case .light:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+        #endif
+    }
+
+    /// Returns true if the host desktop environment currently prefers Dark Mode.
+    static func systemPrefersDarkMode() -> Bool {
+        #if os(macOS)
+        if NSApp.appearance == nil {
+            return NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+        return UserDefaults.standard.string(forKey: "AppleInterfaceStyle")?
+            .caseInsensitiveCompare("Dark") == .orderedSame
+        #else
+        if let gtkTheme = ProcessInfo.processInfo.environment["GTK_THEME"],
+           gtkTheme.lowercased().contains("dark") {
+            return true
+        }
+        let scheme = runQuickOutput("/usr/bin/env", arguments: ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"])
+        if scheme.lowercased().contains("prefer-dark") {
+            return true
+        }
+        let theme = runQuickOutput("/usr/bin/env", arguments: ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"])
+        if theme.lowercased().contains("dark") {
+            return true
+        }
+        return false
+        #endif
+    }
+
+    /// Returns the host desktop's current accent color as sRGB bytes.
+    static func systemAccentRGB() -> (UInt8, UInt8, UInt8) {
+        #if os(macOS)
+        var rgb: (UInt8, UInt8, UInt8) = (0x00, 0x7A, 0xFF)
+        let resolve = {
+            if let srgb = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
+                let r = UInt8(max(0, min(255, Int((srgb.redComponent * 255.0).rounded()))))
+                let g = UInt8(max(0, min(255, Int((srgb.greenComponent * 255.0).rounded()))))
+                let b = UInt8(max(0, min(255, Int((srgb.blueComponent * 255.0).rounded()))))
+                rgb = (r, g, b)
+            }
+        }
+        if let aqua = NSAppearance(named: .aqua) {
+            aqua.performAsCurrentDrawingAppearance(resolve)
+        } else {
+            resolve()
+        }
+        return rgb
+        #else
+        let raw = runQuickOutput("/usr/bin/env", arguments: ["gsettings", "get", "org.gnome.desktop.interface", "accent-color"])
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "'\"")))
+            .lowercased()
+        switch raw {
+        case "teal":   return (0x21, 0x90, 0xA4)
+        case "green":  return (0x3A, 0x94, 0x4A)
+        case "yellow": return (0xC8, 0x88, 0x00)
+        case "orange": return (0xED, 0x5B, 0x00)
+        case "red":    return (0xE6, 0x2D, 0x42)
+        case "pink":   return (0xD5, 0x61, 0x99)
+        case "purple": return (0x91, 0x41, 0xAC)
+        case "slate":  return (0x6F, 0x83, 0x96)
+        default:       return (0x35, 0x84, 0xE4) // GNOME default blue
+        }
+        #endif
+    }
+
+    /// Begins observing live OS Light/Dark and Accent Color changes. Returns an opaque token that keeps observation active.
+    static func observeSystemAppearanceChanges(_ onChange: @escaping @MainActor () -> Void) -> AnyObject? {
+        #if os(macOS)
+        final class AppearanceObserverToken: NSObject {
+            var kvo: NSKeyValueObservation?
+            var distributedThemeObserver: NSObjectProtocol?
+            var distributedColorObserver: NSObjectProtocol?
+            var systemColorsObserver: NSObjectProtocol?
+            deinit {
+                kvo?.invalidate()
+                if let distributedThemeObserver {
+                    DistributedNotificationCenter.default().removeObserver(distributedThemeObserver)
+                }
+                if let distributedColorObserver {
+                    DistributedNotificationCenter.default().removeObserver(distributedColorObserver)
+                }
+                if let systemColorsObserver {
+                    NotificationCenter.default.removeObserver(systemColorsObserver)
+                }
+            }
+        }
+        let token = AppearanceObserverToken()
+        token.kvo = NSApp.observe(\.effectiveAppearance, options: [.new]) { _, _ in
+            Task { @MainActor in
+                onChange()
+            }
+        }
+        token.distributedThemeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                onChange()
+            }
+        }
+        token.distributedColorObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleColorPreferencesChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                onChange()
+            }
+        }
+        token.systemColorsObserver = NotificationCenter.default.addObserver(
+            forName: NSColor.systemColorsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                onChange()
+            }
+        }
+        return token
+        #else
+        return nil
+        #endif
+    }
+
+    #if !os(macOS)
+    private static func runQuickOutput(_ executable: String, arguments: [String]) -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return "" }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            return String(data: data, encoding: .utf8) ?? ""
+        } catch {
+            return ""
+        }
+    }
+    #endif
     #if !os(macOS)
     private static func runZenityFileDialog(
         title: String,

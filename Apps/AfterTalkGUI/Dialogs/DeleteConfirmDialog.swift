@@ -46,7 +46,7 @@ struct DeleteConfirmDialog: Screen {
             if !session.operationError.isEmpty {
                 Spacing()
                 TextWrapped(session.operationError)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.85, 0.1, 0.1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
             Spacing()

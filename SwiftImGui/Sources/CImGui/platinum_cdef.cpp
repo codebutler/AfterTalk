@@ -10,6 +10,74 @@
 #include <cmath>
 
 // ===========================================================================
+// Dark Platinum Helpers — monotonic cool-graphite chrome & semantic ink
+// ===========================================================================
+
+static inline QDColor cdef_qd(QDColor light, QDColor dark) {
+    return PlatinumIsDarkMode() ? dark : light;
+}
+
+static inline ImU32 cdef_u32(ImU32 light, ImU32 dark) {
+    return PlatinumIsDarkMode() ? dark : light;
+}
+
+static inline ImU32 cdef_qd_u32(QDColor light, QDColor dark) {
+    return qd_color_to_imu32(PlatinumIsDarkMode() ? dark : light);
+}
+
+// Monotonic dark-mode mapping for CDEF 2 bevel button layers & fills.
+static inline ImU32 cdef2_tone(uint8_t light_g, bool active, bool pressed_or_toggled) {
+    if (!PlatinumIsDarkMode()) {
+        return IM_COL32(light_g, light_g, light_g, 255);
+    }
+    if (!active) {
+        if (pressed_or_toggled) {
+            // Inactive toggled: recessed dark graphite
+            if (light_g >= 0xB0) return IM_COL32(0x23, 0x23, 0x29, 255);
+            if (light_g >= 0x90) return IM_COL32(0x46, 0x46, 0x50, 255);
+            if (light_g >= 0x80) return IM_COL32(0x3B, 0x3B, 0x44, 255);
+            return IM_COL32(0x34, 0x34, 0x3C, 255);
+        } else {
+            // Inactive normal: flat muted graphite with soft border
+            if (light_g >= 0xD0) return IM_COL32(0x2C, 0x2C, 0x32, 255);
+            if (light_g >= 0xA0) return IM_COL32(0x46, 0x46, 0x50, 255);
+            return IM_COL32(0x3E, 0x3E, 0x48, 255);
+        }
+    }
+    if (pressed_or_toggled) {
+        // Pressed / toggled: sunken deep graphite with dark top-left & lighter bottom-right
+        switch (light_g >> 4) {
+            case 0xB: return IM_COL32(0x48, 0x48, 0x52, 255);
+            case 0xA: return IM_COL32(0x42, 0x42, 0x4C, 255);
+            case 0x9: return IM_COL32(0x3A, 0x3A, 0x43, 255);
+            case 0x8: return IM_COL32(0x23, 0x23, 0x29, 255); // face fill
+            case 0x7: return IM_COL32(0x2C, 0x2C, 0x34, 255);
+            case 0x6: return IM_COL32(0x1E, 0x1E, 0x24, 255);
+            case 0x5: return IM_COL32(0x18, 0x18, 0x1D, 255);
+            case 0x4: return IM_COL32(0x1A, 0x1A, 0x20, 255);
+            case 0x3: return IM_COL32(0x14, 0x14, 0x19, 255);
+            case 0x2: return IM_COL32(0x10, 0x10, 0x14, 255);
+            default:  return IM_COL32(0x0A, 0x0A, 0x0D, 255);
+        }
+    }
+    // Active normal bevel button: elevated above #2B2B2F window chrome
+    switch (light_g >> 4) {
+        case 0xF: return IM_COL32(0x5E, 0x5E, 0x68, 255); // bright TL inner highlight
+        case 0xE: return IM_COL32(0x50, 0x50, 0x5A, 255);
+        case 0xC: return IM_COL32(0x3A, 0x3A, 0x42, 255); // face fill
+        case 0xB: return IM_COL32(0x34, 0x34, 0x3C, 255);
+        case 0xA: return IM_COL32(0x2E, 0x2E, 0x35, 255);
+        case 0x9: return IM_COL32(0x28, 0x28, 0x2F, 255);
+        case 0x8: return IM_COL32(0x22, 0x22, 0x28, 255); // inner BR shadow
+        case 0x7: return IM_COL32(0x1E, 0x1E, 0x24, 255);
+        case 0x6: return IM_COL32(0x1C, 0x1C, 0x22, 255); // outer TL border
+        case 0x5: return IM_COL32(0x16, 0x16, 0x1B, 255);
+        case 0x3: return IM_COL32(0x0B, 0x0B, 0x0E, 255); // outer BR border
+        default:  return IM_COL32(0x09, 0x09, 0x0C, 255);
+    }
+}
+
+// ===========================================================================
 // Shared Helpers: PIL → ImGui coordinate translation
 // PIL draws INCLUSIVE on both endpoints; ImGui uses exclusive max.
 // ===========================================================================
@@ -139,7 +207,7 @@ static void cdef23_normal_bevel(ImDrawList* dl, int left, int top, int right, in
     // Layer 1: ForeColor(whiteColor) ≈ WHITE — 0x1A4E
     // Top-left highlight edge
     // -----------------------------------------------------------------------
-    col = qd_color_to_imu32(C23_BN_L1);
+    col = cdef_qd_u32(C23_BN_L1, {0x62, 0x62, 0x6D});
 
     // 0x1A60: MoveTo(h=left+2, v=bottom-4)
     px = left + 2; py = bottom - 4;
@@ -167,7 +235,7 @@ static void cdef23_normal_bevel(ImDrawList* dl, int left, int top, int right, in
     // -----------------------------------------------------------------------
     // Layer 2: #BBBBBB — 0x1A9C
     // -----------------------------------------------------------------------
-    col = qd_color_to_imu32(C23_BN_L2);
+    col = cdef_qd_u32(C23_BN_L2, {0x4E, 0x4E, 0x57});
 
     // 0x1AA2: pea $2.w → $00000002 → Move(dh=2, dv=0) — RIGHT 2
     px += 2;  // pen = (right-2, top+2)
@@ -199,7 +267,7 @@ static void cdef23_normal_bevel(ImDrawList* dl, int left, int top, int right, in
     // -----------------------------------------------------------------------
     // Layer 3: #777777 — 0x1AE4
     // -----------------------------------------------------------------------
-    col = qd_color_to_imu32(C23_BN_L3);
+    col = cdef_qd_u32(C23_BN_L3, {0x22, 0x22, 0x28});
 
     // 0x1AEA: pea $1.w → $00000001 → Move(dh=1, dv=0) — RIGHT 1
     px += 1;  // pen = (left+3, bottom-2)
@@ -227,7 +295,7 @@ static void cdef23_normal_bevel(ImDrawList* dl, int left, int top, int right, in
     // -----------------------------------------------------------------------
     // Layer 4: #AAAAAA — 0x1B20
     // -----------------------------------------------------------------------
-    col = qd_color_to_imu32(C23_BN_L4);
+    col = cdef_qd_u32(C23_BN_L4, {0x30, 0x30, 0x38});
 
     // 0x1B28: $0000FFFF → (dv=0, dh=-1) → Move(dh=-1, dv=0) — LEFT 1
     px -= 1;  // pen = (right-3, top+3)
@@ -270,7 +338,7 @@ static void cdef23_pressed_bevel(ImDrawList* dl, int left, int top, int right, i
     // -----------------------------------------------------------------------
     // Layer 1: #888888 — 0x1B88 — bottom-right highlight
     // -----------------------------------------------------------------------
-    col = qd_color_to_imu32(C23_BP_L1);
+    col = cdef_qd_u32(C23_BP_L1, {0x44, 0x44, 0x4E});
 
     // 0x1B9A: MoveTo(h=left+3, v=bottom-2)
     px = left + 3; py = bottom - 2;
@@ -298,7 +366,7 @@ static void cdef23_pressed_bevel(ImDrawList* dl, int left, int top, int right, i
     // -----------------------------------------------------------------------
     // Layer 2: #777777 — 0x1BD4 — inner shadow
     // -----------------------------------------------------------------------
-    col = qd_color_to_imu32(C23_BP_L2);
+    col = cdef_qd_u32(C23_BP_L2, {0x33, 0x33, 0x3C});
 
     // 0x1BDC: $FFFF0000 → Move(dh=0, dv=-1) — UP 1
     py -= 1;  // pen = (right-2, top+2)
@@ -338,7 +406,7 @@ static void cdef23_pressed_bevel(ImDrawList* dl, int left, int top, int right, i
     // -----------------------------------------------------------------------
     // Layer 3: #444444 — 0x1C28 — top-left shadow (sunken)
     // -----------------------------------------------------------------------
-    col = qd_color_to_imu32(C23_BP_L3);
+    col = cdef_qd_u32(C23_BP_L3, {0x11, 0x11, 0x15});
 
     // 0x1C2E: pea $FFFF.w → $FFFFFFFF → Move(dh=-1, dv=-1) — diagonal UL
     px -= 1; py -= 1;  // pen = (left+1, bottom-3)
@@ -366,7 +434,7 @@ static void cdef23_pressed_bevel(ImDrawList* dl, int left, int top, int right, i
     // -----------------------------------------------------------------------
     // Layer 4: #555555 — 0x1C64 — anti-alias
     // -----------------------------------------------------------------------
-    col = qd_color_to_imu32(C23_BP_L4);
+    col = cdef_qd_u32(C23_BP_L4, {0x17, 0x17, 0x1C});
 
     // 0x1C6C: $0001FFFF → Move(dh=-1, dv=1) — (dv=1, dh=-1)
     px -= 1; py += 1;  // pen = (right-4, top+2)
@@ -404,18 +472,18 @@ static void cdef23_frame_bevel(QDGrafPort* port, int left, int top, int right, i
 
     if (active) {
         // 0x15A8: ForeColor(blackColor=0x21) then FrameRoundRect
-        qd_fore_color(port, C23_BLACK);
+        qd_fore_color(port, cdef_qd(C23_BLACK, {0x08, 0x08, 0x0A}));
         qd_frame_round_rect(port, rect, 8, 8);
     } else {
         // 0x157A-0x1590: SetThemeBackground(#888888) for disabled
-        qd_fore_color(port, C23_INACTIVE_FRAME);
+        qd_fore_color(port, cdef_qd(C23_INACTIVE_FRAME, {0x48, 0x48, 0x52}));
         qd_frame_round_rect(port, rect, 8, 8);
     }
 
     // Corner dots — only for active, hilite < 254 — 0x15BA-0x15C6 check
     if (!active) return;
 
-    QDColor color = C23_CORNER;  // 0x15CA-0x15E0: #222222
+    QDColor color = cdef_qd(C23_CORNER, {0x14, 0x14, 0x18});  // 0x15CA-0x15E0: #222222
 
     // Corner 1: Top-left — 0x15E2-0x15FC
     // MoveTo(h=left, v=top+2) — Line(0,0) = dot
@@ -465,15 +533,15 @@ static void cdef23_default_ring(QDGrafPort* port, ImDrawList* dl,
 
     // 0x21C4: ForeColor(blackColor)
     // 0x21D4: FrameRoundRect(outset, 11, 11) — outer ring in BLACK
-    qd_fore_color(port, C23_BLACK);
+    qd_fore_color(port, cdef_qd(C23_BLACK, {0x08, 0x08, 0x0A}));
     qd_frame_round_rect(port, outset, 11, 11);
 
-    ImU32 col77 = qd_color_to_imu32(C23_DR_77);
-    ImU32 col88 = qd_color_to_imu32(C23_DR_88);
-    ImU32 colAA = qd_color_to_imu32(C23_DR_AA);
-    ImU32 colBB = qd_color_to_imu32(C23_DR_BB);
-    ImU32 colCC = qd_color_to_imu32(C23_DR_CC);
-    ImU32 colDD = qd_color_to_imu32(C23_DR_DD);
+    ImU32 col77 = cdef_qd_u32(C23_DR_77, {0x1C, 0x1C, 0x21});
+    ImU32 col88 = cdef_qd_u32(C23_DR_88, {0x24, 0x24, 0x2B});
+    ImU32 colAA = cdef_qd_u32(C23_DR_AA, {0x30, 0x30, 0x38});
+    ImU32 colBB = cdef_qd_u32(C23_DR_BB, {0x3B, 0x3B, 0x44});
+    ImU32 colCC = cdef_qd_u32(C23_DR_CC, {0x44, 0x44, 0x4E});
+    ImU32 colDD = cdef_qd_u32(C23_DR_DD, {0x52, 0x52, 0x5E});
 
     // --- #77 shadow (0x21EE-225C): bottom-right edges ---
 
@@ -621,22 +689,23 @@ static void cdef23_default_ring(QDGrafPort* port, ImDrawList* dl,
 
     // --- #22 corner dots (0x2412-247C) ---
     // 4 pairs at the outset rect corners, same pattern as sub_154E
+    QDColor dr22 = cdef_qd(C23_DR_22, {0x14, 0x14, 0x18});
 
     // 0x2422: TL: (L, T+3) and (L+3, T)
-    qd_draw_point(port, L, T + 3, C23_DR_22);
-    qd_draw_point(port, L + 3, T, C23_DR_22);
+    qd_draw_point(port, L, T + 3, dr22);
+    qd_draw_point(port, L + 3, T, dr22);
 
     // 0x2438+: TR: (R - 1, T + 3) and (R - 4, T)
-    qd_draw_point(port, R - 1, T + 3, C23_DR_22);
-    qd_draw_point(port, R - 4, T, C23_DR_22);
+    qd_draw_point(port, R - 1, T + 3, dr22);
+    qd_draw_point(port, R - 4, T, dr22);
 
     // 0x2452+: BR: (R - 1, B - 4) and (R - 4, B - 1)
-    qd_draw_point(port, R - 1, B - 4, C23_DR_22);
-    qd_draw_point(port, R - 4, B - 1, C23_DR_22);
+    qd_draw_point(port, R - 1, B - 4, dr22);
+    qd_draw_point(port, R - 4, B - 1, dr22);
 
     // 0x246C+: BL: (L, B - 4) and (L + 3, B - 1)
-    qd_draw_point(port, L, B - 4, C23_DR_22);
-    qd_draw_point(port, L + 3, B - 1, C23_DR_22);
+    qd_draw_point(port, L, B - 4, dr22);
+    qd_draw_point(port, L + 3, B - 1, dr22);
 }
 
 
@@ -654,14 +723,14 @@ static void cdef23_inactive_default_ring(QDGrafPort* port,
     // Outset by 3 — same as active ring (0x20E6: InsetRect -3,-3)
     int L = left - 3, T = top - 3, R = right + 3, B = bottom + 3;
 
-    // Step 1: Soft background erase frame (blends with #DDDDDD Platinum window bg)
-    QDColor BG_DD = {0xDD, 0xDD, 0xDD};
+    // Step 1: Soft background erase frame (blends with Platinum window bg)
+    QDColor BG_DD = cdef_qd({0xDD, 0xDD, 0xDD}, {0x2B, 0x2B, 0x2F});
     qd_fore_color(port, BG_DD);
     qd_frame_round_rect(port, qd_set_rect(L + 1, T + 1, R - 1, B - 1), 11, 11);
     qd_frame_round_rect(port, qd_set_rect(L + 2, T + 2, R - 2, B - 2), 11, 11);
 
     // Step 2: Gray 1px frame on outset rect
-    QDColor GRAY88 = {0x88, 0x88, 0x88};
+    QDColor GRAY88 = cdef_qd({0x88, 0x88, 0x88}, {0x48, 0x48, 0x52});
     qd_fore_color(port, GRAY88);
     qd_frame_round_rect(port, qd_set_rect(L, T, R, B), 11, 11);
 
@@ -712,7 +781,7 @@ void platinum_draw_push_button(ImDrawList* dl, int left, int top, int right, int
     // Step 2: FrameRoundRect(work_rect, 8, 8) — 0x0DBE
     // Only draw black outer work_rect frame when active (inactive default ring uses (11,11) gray).
     if (active) {
-        qd_fore_color(&port, C23_BLACK);
+        qd_fore_color(&port, cdef_qd(C23_BLACK, {0x08, 0x08, 0x0A}));
         qd_frame_round_rect(&port, qd_set_rect(wl, wt, wr, wb), 8, 8);
     }
 
@@ -723,23 +792,21 @@ void platinum_draw_push_button(ImDrawList* dl, int left, int top, int right, int
 
     if (active && !pressed) {
         // NORMAL state — 0x14B4-0x14D4
-        // Step 3: EraseRoundRect(ctrl_rect, 8, 8) with #DDDDDD
-        qd_back_color(&port, C23_FILL_NORMAL);
+        // Step 3: EraseRoundRect(ctrl_rect, 8, 8)
+        qd_back_color(&port, cdef_qd(C23_FILL_NORMAL, {0x3E, 0x3E, 0x46}));
         qd_erase_round_rect(&port, qd_set_rect(left, top, right, bottom), 8, 8);
         // Step 4: Normal bevel — sub_1A30
         cdef23_normal_bevel(dl, left, top, right, bottom);
     } else if (active && pressed) {
         // PRESSED state — 0x1486-0x14AA
-        // Step 3: EraseRoundRect(ctrl_rect, 8, 8) with #666666
-        qd_back_color(&port, C23_FILL_PRESSED);
+        // Step 3: EraseRoundRect(ctrl_rect, 8, 8)
+        qd_back_color(&port, cdef_qd(C23_FILL_PRESSED, {0x1F, 0x1F, 0x25}));
         qd_erase_round_rect(&port, qd_set_rect(left, top, right, bottom), 8, 8);
         // Step 4: Pressed bevel — sub_1B58
         cdef23_pressed_bevel(dl, left, top, right, bottom);
     } else {
         // INACTIVE state — 0x14E8-0x150C
-        // EraseRoundRect with indexed lightGray (BackColor 0x1E)
-        // The indexed lightGray maps to approximately #CCCCCC in QuickDraw
-        qd_back_color(&port, C23_FILL_INACTIVE);
+        qd_back_color(&port, cdef_qd(C23_FILL_INACTIVE, {0x2C, 0x2C, 0x32}));
         qd_erase_round_rect(&port, qd_set_rect(left, top, right, bottom), 8, 8);
     }
 
@@ -857,11 +924,11 @@ extern "C" void platinum_draw_separator(ImDrawList* dl, int left, int top, int r
 
     QDColor dark, light;
     if (active) {
-        dark  = SEPARATOR_ACTIVE_DARK;
-        light = SEPARATOR_ACTIVE_LIGHT;
+        dark  = cdef_qd(SEPARATOR_ACTIVE_DARK,  {0x16, 0x16, 0x1A});
+        light = cdef_qd(SEPARATOR_ACTIVE_LIGHT, {0x44, 0x44, 0x4E});
     } else {
-        dark  = SEPARATOR_INACTIVE_DARK;
-        light = SEPARATOR_INACTIVE_LIGHT;
+        dark  = cdef_qd(SEPARATOR_INACTIVE_DARK,  {0x1C, 0x1C, 0x21});
+        light = cdef_qd(SEPARATOR_INACTIVE_LIGHT, {0x3A, 0x3A, 0x42});
     }
 
     ImU32 col_dark  = qd_color_to_imu32(dark);
@@ -918,24 +985,22 @@ static const QDColor C17_FRAME_INACTIVE = {0x88, 0x88, 0x88};
 extern "C" void platinum_draw_edit_text_frame(ImDrawList* dl, int left, int top, int right, int bottom,
                                       bool active, bool focused)
 {
-    ImU32 col_shadow    = qd_color_to_imu32(C17_FRAME_SHADOW);
-    ImU32 col_highlight = qd_color_to_imu32(C17_FRAME_HIGHLIGHT);
-    ImU32 col_inner     = qd_color_to_imu32(C17_FRAME_INNER);
-    ImU32 col_white     = qd_color_to_imu32(C17_WHITE);
-    ImU32 col_inactive  = qd_color_to_imu32(C17_FRAME_INACTIVE);
+    ImU32 col_shadow    = cdef_qd_u32(C17_FRAME_SHADOW,    {0x12, 0x12, 0x16});
+    ImU32 col_highlight = cdef_qd_u32(C17_FRAME_HIGHLIGHT, {0x4B, 0x4B, 0x56});
+    ImU32 col_inactive  = cdef_qd_u32(C17_FRAME_INACTIVE,  {0x48, 0x48, 0x52});
 
     // Step 1: Draw focus ring (behind frame, 3px outset) — tracks active Platinum color scheme
     if (focused && active) {
         bool is_colored = (platinum_scheme_c0[0] != platinum_scheme_c0[1] ||
                            platinum_scheme_c0[1] != platinum_scheme_c0[2]);
-        uint8_t r = is_colored ? platinum_scheme_c2[0] : C17_FOCUS_RING.r;
-        uint8_t g = is_colored ? platinum_scheme_c2[1] : C17_FOCUS_RING.g;
-        uint8_t b = is_colored ? platinum_scheme_c2[2] : C17_FOCUS_RING.b;
+        uint8_t r = is_colored ? platinum_scheme_c2[0] : (PlatinumIsDarkMode() ? 0x58 : C17_FOCUS_RING.r);
+        uint8_t g = is_colored ? platinum_scheme_c2[1] : (PlatinumIsDarkMode() ? 0x80 : C17_FOCUS_RING.g);
+        uint8_t b = is_colored ? platinum_scheme_c2[2] : (PlatinumIsDarkMode() ? 0xCC : C17_FOCUS_RING.b);
         ImU32 ring = IM_COL32(r, g, b, 255);
         ImU32 ring_outer = IM_COL32(
-            std::min(255, (int)r + 0x33),
-            std::min(255, (int)g + 0x33),
-            std::min(255, (int)b + 0x33),
+            std::min(255, (int)r + (PlatinumIsDarkMode() ? 0x22 : 0x33)),
+            std::min(255, (int)g + (PlatinumIsDarkMode() ? 0x22 : 0x33)),
+            std::min(255, (int)b + (PlatinumIsDarkMode() ? 0x22 : 0x33)),
             255
         );
 
@@ -947,9 +1012,9 @@ extern "C" void platinum_draw_edit_text_frame(ImDrawList* dl, int left, int top,
     // Step 2: Fill background
     ImU32 bg;
     if (active) {
-        bg = qd_color_to_imu32(C17_BACKGROUND);
+        bg = cdef_qd_u32(C17_BACKGROUND, {0x1A, 0x1A, 0x1E});
     } else {
-        bg = qd_color_to_imu32(C17_INACTIVE_BG);
+        bg = cdef_qd_u32(C17_INACTIVE_BG, {0x23, 0x23, 0x28});
     }
     // draw.rectangle([left, top, right-1, bottom-1], fill=bg)
     draw_filled_rect(dl, left, top, right - 1, bottom - 1, bg);
@@ -967,8 +1032,7 @@ extern "C" void platinum_draw_edit_text_frame(ImDrawList* dl, int left, int top,
         draw_hline(dl, left, right - 1, bottom - 1, col_highlight);
 
         // Inner frame: complete 4-sided 1px black border (Mac OS 9 Appearance Manager CDEF 17)
-        // sits cleanly inside the outer bevel (top/left shadow #888888, bottom/right highlight #FFFFFF).
-        ImU32 col_black = qd_color_to_imu32(C17_BLACK);
+        ImU32 col_black = cdef_qd_u32(C17_BLACK, {0x07, 0x07, 0x0A});
         draw_outline_rect(dl, left + 1, top + 1, right - 2, bottom - 2, col_black);
     } else {
         // draw.rectangle([left, top, right-1, bottom-1], outline=FRAME_INACTIVE)
@@ -1031,9 +1095,9 @@ extern "C" void platinum_draw_progress_bar(ImDrawList* dl, int left, int top, in
 {
     if (!dl || left >= right || top >= bottom) return;
 
-    ImU32 col_frame_dark  = qd_color_to_imu32(C5_TRACK_FRAME_DARK);
-    ImU32 col_frame_light = qd_color_to_imu32(C5_TRACK_FRAME_LIGHT);
-    ImU32 col_frame_inner = qd_color_to_imu32(C5_TRACK_FRAME_INNER);
+    ImU32 col_frame_dark  = cdef_qd_u32(C5_TRACK_FRAME_DARK,  {0x14, 0x14, 0x18});
+    ImU32 col_frame_light = cdef_qd_u32(C5_TRACK_FRAME_LIGHT, {0x4A, 0x4A, 0x54});
+    ImU32 col_frame_inner = cdef_qd_u32(C5_TRACK_FRAME_INNER, {0x07, 0x07, 0x0A});
 
     // Step 1: Draw track frame (beveled 2px border)
     // Outer bevel: dark top/left, light bottom/right
@@ -1061,11 +1125,11 @@ extern "C" void platinum_draw_progress_bar(ImDrawList* dl, int left, int top, in
 
     if (track_width >= 5) {
         // Full sunken bevel — FUN_00000a52 width>=5 path (lines 866-947)
-        ImU32 col_bb = qd_color_to_imu32(C5_TRACK_BB);
-        ImU32 col_black = qd_color_to_imu32(C5_BLACK);
-        ImU32 col_55 = qd_color_to_imu32(C5_TRACK_55);
-        ImU32 col_88 = qd_color_to_imu32(C5_TRACK_88);
-        ImU32 col_dd = qd_color_to_imu32(C5_TRACK_DD);
+        ImU32 col_bb    = cdef_qd_u32(C5_TRACK_BB, {0x1E, 0x1E, 0x23});
+        ImU32 col_black = cdef_qd_u32(C5_BLACK,    {0x0A, 0x0A, 0x0D});
+        ImU32 col_55    = cdef_qd_u32(C5_TRACK_55, {0x13, 0x13, 0x17});
+        ImU32 col_88    = cdef_qd_u32(C5_TRACK_88, {0x18, 0x18, 0x1D});
+        ImU32 col_dd    = cdef_qd_u32(C5_TRACK_DD, {0x34, 0x34, 0x3C});
 
         // Fill with #BB first
         // draw.rectangle([inner_left, inner_top, inner_right-1, inner_bottom-1], fill=(0xBB,...))
@@ -1095,8 +1159,8 @@ extern "C" void platinum_draw_progress_bar(ImDrawList* dl, int left, int top, in
         // draw.point((inner_right-1, inner_top), fill=(0xBB,...))
         draw_point(dl, inner_right - 1, inner_top, col_bb);
     } else {
-        // Narrow track — simple white fill
-        ImU32 col_bg = qd_color_to_imu32(C5_TRACK_BACKGROUND);
+        // Narrow track — simple fill
+        ImU32 col_bg = cdef_qd_u32(C5_TRACK_BACKGROUND, {0x1B, 0x1B, 0x1F});
         // draw.rectangle([inner_left, inner_top, inner_right-1, inner_bottom-1], fill=TRACK_BACKGROUND)
         draw_filled_rect(dl, inner_left, inner_top, inner_right - 1, inner_bottom - 1, col_bg);
     }
@@ -1110,9 +1174,9 @@ extern "C" void platinum_draw_progress_bar(ImDrawList* dl, int left, int top, in
         // step, creating a smooth cylindrical shading effect.
         // Animation shifts the diagonal offset by 2px per frame.
         if (!active) {
-            // Inactive barber pole is a uniform flat #CC fill — draw as a single quad
+            // Inactive barber pole is a uniform flat fill — draw as a single quad
             draw_filled_rect(dl, inner_left, inner_top, inner_right - 1, inner_bottom - 1,
-                             qd_color_to_imu32(C5_BARBERPOLE_INACTIVE));
+                             cdef_qd_u32(C5_BARBERPOLE_INACTIVE, {0x32, 0x32, 0x3A}));
             return;
         }
 
@@ -1186,7 +1250,7 @@ extern "C" void platinum_draw_progress_bar(ImDrawList* dl, int left, int top, in
             } else if (active) {
                 col_fill = qd_color_to_imu32(C5_INDICATOR_ACTIVE);  // default blue #3366CC
             } else {
-                col_fill = qd_color_to_imu32(C5_INDICATOR_INACTIVE);  // gray #AAAAAA
+                col_fill = cdef_qd_u32(C5_INDICATOR_INACTIVE, {0x3E, 0x3E, 0x48});  // gray inactive
             }
 
             int fl = inner_left;
@@ -1360,11 +1424,11 @@ extern "C" void platinum_draw_popup_button(ImDrawList* dl, int left, int top, in
     // Step 1: Draw button background fill — EraseRoundRect(rect, 8, 8)
     QDColor fill;
     if (!active) {
-        fill = C25_INACTIVE_FILL;
+        fill = cdef_qd(C25_INACTIVE_FILL, {0x2C, 0x2C, 0x32});
     } else if (pressed) {
-        fill = C25_FILL_PRESSED;
+        fill = cdef_qd(C25_FILL_PRESSED, {0x1F, 0x1F, 0x25});
     } else {
-        fill = C25_FILL_NORMAL;
+        fill = cdef_qd(C25_FILL_NORMAL, {0x3E, 0x3E, 0x46});
     }
 
     // port.back_color(fill)
@@ -1377,10 +1441,10 @@ extern "C" void platinum_draw_popup_button(ImDrawList* dl, int left, int top, in
     // Step 2: Draw bevel — FUN_00000588 inner bevel layers (lines 618-727)
     // C draws inside a RoundRect clipping region (OpenRgn/CloseRgn at lines 466-481)
     // so bevels are auto-clipped. We draw bevels BEFORE frame so frame covers corners.
-    ImU32 col_bevel_light  = qd_color_to_imu32(C25_BEVEL_LIGHT);
-    ImU32 col_bevel_shadow = qd_color_to_imu32(C25_BEVEL_SHADOW);
-    ImU32 col_pressed_tl   = qd_color_to_imu32(C25_PRESSED_TL);
-    ImU32 col_pressed_br   = qd_color_to_imu32(C25_PRESSED_BR);
+    ImU32 col_bevel_light  = cdef_qd_u32(C25_BEVEL_LIGHT,  {0x60, 0x60, 0x6B});
+    ImU32 col_bevel_shadow = cdef_qd_u32(C25_BEVEL_SHADOW, {0x24, 0x24, 0x2B});
+    ImU32 col_pressed_tl   = cdef_qd_u32(C25_PRESSED_TL,   {0x12, 0x12, 0x16});
+    ImU32 col_pressed_br   = cdef_qd_u32(C25_PRESSED_BR,   {0x42, 0x42, 0x4B});
 
     if (active && !pressed) {
         // Normal bevel: white highlight top/left, #AA shadow bottom/right
@@ -1411,19 +1475,16 @@ extern "C" void platinum_draw_popup_button(ImDrawList* dl, int left, int top, in
     // Step 3: Draw frame — FrameRoundRect(rect, 8, 8) — line 615 in C
     // Drawn AFTER bevels so frame covers any bevel pixels in the corner areas
     if (active) {
-        // port.fore_color(POPUP_FRAME)
-        qd_fore_color(&port, C25_FRAME);
+        qd_fore_color(&port, cdef_qd(C25_FRAME, {0x08, 0x08, 0x0A}));
     } else {
-        // port.fore_color(INACTIVE_FRAME)
-        qd_fore_color(&port, C25_INACTIVE_FRAME);
+        qd_fore_color(&port, cdef_qd(C25_INACTIVE_FRAME, {0x48, 0x48, 0x52}));
     }
     // port.frame_round_rect(rect, 8, 8)
     qd_frame_round_rect(&port, button_rect, 8, 8);
 
     // Corner anti-aliasing pixels — FUN_00000588 @ 0x0729-0x078a
-    // 8 dots at #222222 at the corner transitions of the RoundRect
     if (active) {
-        ImU32 aa = qd_color_to_imu32(C25_AA_CORNER);
+        ImU32 aa = cdef_qd_u32(C25_AA_CORNER, {0x14, 0x14, 0x18});
         // Top-left corner
         // draw.point((left, top+2), fill=aa)
         draw_point(dl, left, top + 2, aa);
@@ -1455,11 +1516,11 @@ extern "C" void platinum_draw_popup_button(ImDrawList* dl, int left, int top, in
 
     ImU32 arrow_col;
     if (!active) {
-        arrow_col = qd_color_to_imu32(C25_ARROW_INACTIVE);
+        arrow_col = cdef_qd_u32(C25_ARROW_INACTIVE, {0x74, 0x74, 0x7E});
     } else if (pressed) {
-        arrow_col = qd_color_to_imu32(C25_ARROW_PRESSED);
+        arrow_col = cdef_qd_u32(C25_ARROW_PRESSED, {0xFF, 0xFF, 0xFF});
     } else {
-        arrow_col = qd_color_to_imu32(C25_ARROW_COLOR);
+        arrow_col = cdef_qd_u32(C25_ARROW_COLOR, {0xEC, 0xEC, 0xF2});
     }
 
     draw_popup_arrow(dl, arrow_x, arrow_y, arrow_col);
@@ -1599,13 +1660,15 @@ extern "C" void platinum_draw_group_box(
     // Select outer color
     ImU32 outer;
     if (is_secondary) {
-        outer = active ? qd_color_to_imu32(CDEF10_SECONDARY_ACTIVE_OUTER)
-                       : qd_color_to_imu32(CDEF10_SECONDARY_INACTIVE_OUTER);
+        outer = active ? cdef_qd_u32(CDEF10_SECONDARY_ACTIVE_OUTER,   {0x1A, 0x1A, 0x1F})
+                       : cdef_qd_u32(CDEF10_SECONDARY_INACTIVE_OUTER, {0x3C, 0x3C, 0x45});
     } else {
-        outer = active ? qd_color_to_imu32(CDEF10_PRIMARY_ACTIVE_OUTER)
-                       : qd_color_to_imu32(CDEF10_PRIMARY_INACTIVE_OUTER);
+        outer = active ? cdef_qd_u32(CDEF10_PRIMARY_ACTIVE_OUTER,   {0x17, 0x17, 0x1C})
+                       : cdef_qd_u32(CDEF10_PRIMARY_INACTIVE_OUTER, {0x3B, 0x3B, 0x44});
     }
-    ImU32 inner = qd_color_to_imu32(CDEF10_INNER_HIGHLIGHT);
+    ImU32 inner = active
+        ? cdef_qd_u32(CDEF10_INNER_HIGHLIGHT, {0x44, 0x44, 0x4E})
+        : cdef_qd_u32(CDEF10_INNER_HIGHLIGHT, {0x30, 0x30, 0x37});
 
     if (has_title) {
         if (is_secondary) {
@@ -1713,41 +1776,21 @@ extern "C" void platinum_draw_placard(
     bool active)
 {
     if (active) {
-        // Step 1: Fill background — EraseRect with #DDDDDD
-        // draw.rectangle([left, top, right - 1, bottom - 1], fill=PLACARD_ACTIVE_FILL)
         fill_rect(dl, left, top, right - 1, bottom - 1,
-                  qd_color_to_imu32(CDEF14_ACTIVE_FILL));
-
-        // Step 2: Frame — FrameRect in black
-        // draw.rectangle([left, top, right - 1, bottom - 1], outline=PLACARD_ACTIVE_FRAME)
+                  cdef_qd_u32(CDEF14_ACTIVE_FILL, {0x32, 0x32, 0x38}));
         frame_rect(dl, left, top, right - 1, bottom - 1,
-                   qd_color_to_imu32(CDEF14_ACTIVE_FRAME));
-
-        // Step 3: InsetRect(1,1) — bevel lines drawn on interior
-
-        // Step 4: White highlight — L-shaped: left edge + top edge
-        // draw.line([(left + 1, bottom - 3), (left + 1, top + 1)], fill=HIGHLIGHT)
-        vline(dl, left + 1, top + 1, bottom - 3,
-              qd_color_to_imu32(CDEF14_ACTIVE_HIGHLIGHT));
-        // draw.line([(left + 1, top + 1), (right - 2, top + 1)], fill=HIGHLIGHT)
-        hline(dl, left + 1, right - 2, top + 1,
-              qd_color_to_imu32(CDEF14_ACTIVE_HIGHLIGHT));
-
-        // Step 5: Shadow — bottom + right edges (L-shape)
-        // draw.line([(left + 2, bottom - 2), (right - 2, bottom - 2)], fill=SHADOW)
-        hline(dl, left + 2, right - 2, bottom - 2,
-              qd_color_to_imu32(CDEF14_ACTIVE_SHADOW));
-        // draw.line([(right - 2, bottom - 2), (right - 2, top + 2)], fill=SHADOW)
-        vline(dl, right - 2, top + 2, bottom - 2,
-              qd_color_to_imu32(CDEF14_ACTIVE_SHADOW));
+                   cdef_qd_u32(CDEF14_ACTIVE_FRAME, {0x08, 0x08, 0x0A}));
+        ImU32 hi = cdef_qd_u32(CDEF14_ACTIVE_HIGHLIGHT, {0x52, 0x52, 0x5C});
+        ImU32 sh = cdef_qd_u32(CDEF14_ACTIVE_SHADOW,    {0x1F, 0x1F, 0x25});
+        vline(dl, left + 1, top + 1, bottom - 3, hi);
+        hline(dl, left + 1, right - 2, top + 1, hi);
+        hline(dl, left + 2, right - 2, bottom - 2, sh);
+        vline(dl, right - 2, top + 2, bottom - 2, sh);
     } else {
-        // Disabled: flat fill + #555555 frame, no bevel
-        // draw.rectangle([left, top, right - 1, bottom - 1], fill=PLACARD_DISABLED_FILL)
         fill_rect(dl, left, top, right - 1, bottom - 1,
-                  qd_color_to_imu32(CDEF14_DISABLED_FILL));
-        // draw.rectangle([left, top, right - 1, bottom - 1], outline=PLACARD_DISABLED_FRAME)
+                  cdef_qd_u32(CDEF14_DISABLED_FILL, {0x28, 0x28, 0x2E}));
         frame_rect(dl, left, top, right - 1, bottom - 1,
-                   qd_color_to_imu32(CDEF14_DISABLED_FRAME));
+                   cdef_qd_u32(CDEF14_DISABLED_FRAME, {0x48, 0x48, 0x52}));
     }
 }
 
@@ -1779,59 +1822,45 @@ extern "C" void platinum_draw_window_header(
     bool active,
     int variant)
 {
-    ImU32 fill_col = qd_color_to_imu32(CDEF21_FILL);
+    ImU32 fill_col = active
+        ? cdef_qd_u32(CDEF21_FILL, {0x33, 0x33, 0x39})
+        : cdef_qd_u32(CDEF21_FILL, {0x28, 0x28, 0x2D});
 
-    // Step 1: Fill background — EraseRect with #DDDDDD
-    // draw.rectangle([left, top, right - 1, bottom - 1], fill=HEADER_FILL)
+    // Step 1: Fill background
     fill_rect(dl, left, top, right - 1, bottom - 1, fill_col);
 
     if (active) {
-        ImU32 frame_col     = qd_color_to_imu32(CDEF21_ACTIVE_FRAME);
-        ImU32 highlight_col = qd_color_to_imu32(CDEF21_ACTIVE_HIGHLIGHT);
-        ImU32 shadow_col    = qd_color_to_imu32(CDEF21_ACTIVE_SHADOW);
+        ImU32 frame_col     = cdef_qd_u32(CDEF21_ACTIVE_FRAME,     {0x08, 0x08, 0x0A});
+        ImU32 highlight_col = cdef_qd_u32(CDEF21_ACTIVE_HIGHLIGHT, {0x52, 0x52, 0x5C});
+        ImU32 shadow_col    = cdef_qd_u32(CDEF21_ACTIVE_SHADOW,    {0x20, 0x20, 0x26});
 
         // Step 2: Outer frame
         if (variant == 0) {
-            // FrameRect — 4-sided black border
-            // draw.rectangle([left, top, right - 1, bottom - 1], outline=frame)
             frame_rect(dl, left, top, right - 1, bottom - 1, frame_col);
         } else {
-            // 3-sided frame (no bottom) — MoveTo/LineTo path
-            // draw.line([(left, bottom - 1), (left, top)], fill=frame)
             vline(dl, left, top, bottom - 1, frame_col);
-            // draw.line([(left, top), (right - 1, top)], fill=frame)
             hline(dl, left, right - 1, top, frame_col);
-            // draw.line([(right - 1, top), (right - 1, bottom - 1)], fill=frame)
             vline(dl, right - 1, top, bottom - 1, frame_col);
         }
 
         const int shadow_b = (variant == 0) ? (bottom - 2) : (bottom - 1);
 
-        // Step 3: Inner bevel — white highlight on top-left
-        // draw.line([(left + 1, shadow_b - 1), (left + 1, top + 1)], fill=highlight)
+        // Step 3: Inner bevel — highlight on top-left
         vline(dl, left + 1, top + 1, shadow_b - 1, highlight_col);
-        // draw.line([(left + 1, top + 1), (right - 2, top + 1)], fill=highlight)
         hline(dl, left + 1, right - 2, top + 1, highlight_col);
 
         // Step 4: Inner bevel — shadow on bottom-right
-        // draw.line([(left + 2, shadow_b), (right - 2, shadow_b)], fill=shadow)
         hline(dl, left + 2, right - 2, shadow_b, shadow_col);
-        // draw.line([(right - 2, shadow_b), (right - 2, top + 2)], fill=shadow)
         vline(dl, right - 2, top + 2, shadow_b, shadow_col);
     } else {
         // Inactive: frame only, no inner bevel
-        ImU32 frame_col = qd_color_to_imu32(CDEF21_INACTIVE_FRAME);
+        ImU32 frame_col = cdef_qd_u32(CDEF21_INACTIVE_FRAME, {0x48, 0x48, 0x52});
 
         if (variant == 0) {
-            // draw.rectangle([left, top, right - 1, bottom - 1], outline=frame)
             frame_rect(dl, left, top, right - 1, bottom - 1, frame_col);
         } else {
-            // 3-sided frame (no bottom)
-            // draw.line([(left, bottom - 1), (left, top)], fill=frame)
             vline(dl, left, top, bottom - 1, frame_col);
-            // draw.line([(left, top), (right - 1, top)], fill=frame)
             hline(dl, left, right - 1, top, frame_col);
-            // draw.line([(right - 1, top), (right - 1, bottom - 1)], fill=frame)
             vline(dl, right - 1, top, bottom - 1, frame_col);
         }
     }
@@ -1866,9 +1895,36 @@ extern "C" void platinum_draw_list_header_cell(
     const int ir = draw_right_border ? (R - 1) : R;
     const int ib = B - 1;
 
+    const bool dark = PlatinumIsDarkMode();
     if (active) {
         ImU32 face_col, outer_tl, outer_br, outer_mix, inner_tl, inner_br, inner_mix;
-        if (pressed) {
+        if (dark) {
+            if (pressed) {
+                face_col  = IM_COL32(0x1D, 0x1D, 0x22, 0xFF);
+                outer_tl  = IM_COL32(0x08, 0x08, 0x0A, 0xFF);
+                outer_br  = IM_COL32(0x16, 0x16, 0x1B, 0xFF);
+                outer_mix = IM_COL32(0x0E, 0x0E, 0x12, 0xFF);
+                inner_tl  = IM_COL32(0x12, 0x12, 0x16, 0xFF);
+                inner_br  = IM_COL32(0x36, 0x36, 0x3F, 0xFF);
+                inner_mix = IM_COL32(0x22, 0x22, 0x28, 0xFF);
+            } else if (sorted) {
+                face_col  = IM_COL32(0x26, 0x26, 0x2C, 0xFF);
+                outer_tl  = IM_COL32(0x09, 0x09, 0x0C, 0xFF);
+                outer_br  = IM_COL32(0x1A, 0x1A, 0x20, 0xFF);
+                outer_mix = IM_COL32(0x10, 0x10, 0x14, 0xFF);
+                inner_tl  = IM_COL32(0x16, 0x16, 0x1B, 0xFF);
+                inner_br  = IM_COL32(0x3E, 0x3E, 0x48, 0xFF);
+                inner_mix = IM_COL32(0x2A, 0x2A, 0x31, 0xFF);
+            } else {
+                face_col  = IM_COL32(0x35, 0x35, 0x3C, 0xFF);
+                outer_tl  = IM_COL32(0x1E, 0x1E, 0x24, 0xFF);
+                outer_br  = IM_COL32(0x0B, 0x0B, 0x0E, 0xFF);
+                outer_mix = IM_COL32(0x15, 0x15, 0x1A, 0xFF);
+                inner_tl  = IM_COL32(0x56, 0x56, 0x62, 0xFF);
+                inner_br  = IM_COL32(0x22, 0x22, 0x28, 0xFF);
+                inner_mix = IM_COL32(0x35, 0x35, 0x3C, 0xFF);
+            }
+        } else if (pressed) {
             face_col  = IM_COL32(0x66, 0x66, 0x66, 0xFF);
             outer_tl  = IM_COL32(0x11, 0x11, 0x11, 0xFF);
             outer_br  = IM_COL32(0x33, 0x33, 0x33, 0xFF);
@@ -1923,11 +1979,12 @@ extern "C" void platinum_draw_list_header_cell(
             }
         }
     } else {
-        // Inactive window: flat light gray fill, subtle #888888 dividers & #555555 bottom border
-        const ImU32 fill_col = sorted ? IM_COL32(0xCC, 0xCC, 0xCC, 0xFF)
-                                      : IM_COL32(0xEE, 0xEE, 0xEE, 0xFF);
-        const ImU32 frame_col = IM_COL32(0x88, 0x88, 0x88, 0xFF);
-        const ImU32 bot_col   = IM_COL32(0x55, 0x55, 0x55, 0xFF);
+        // Inactive window: flat fill, subtle dividers & bottom border
+        const ImU32 fill_col = dark
+            ? (sorted ? IM_COL32(0x22, 0x22, 0x28, 0xFF) : IM_COL32(0x2B, 0x2B, 0x31, 0xFF))
+            : (sorted ? IM_COL32(0xCC, 0xCC, 0xCC, 0xFF) : IM_COL32(0xEE, 0xEE, 0xEE, 0xFF));
+        const ImU32 frame_col = dark ? IM_COL32(0x42, 0x42, 0x4C, 0xFF) : IM_COL32(0x88, 0x88, 0x88, 0xFF);
+        const ImU32 bot_col   = dark ? IM_COL32(0x4A, 0x4A, 0x54, 0xFF) : IM_COL32(0x55, 0x55, 0x55, 0xFF);
         draw_filled_rect(dl, L, T, R, B, fill_col);
         draw_hline(dl, L, R, B, bot_col);
         if (draw_top_border)   draw_hline(dl, L, R, T, frame_col);
@@ -1955,9 +2012,9 @@ extern "C" void platinum_draw_image_well(
     bool active,
     bool fill_center)
 {
-    ImU32 white_col   = IM_COL32(0xFF, 0xFF, 0xFF, 255);
-    ImU32 shadow_col  = qd_color_to_imu32(CDEF11_SHADOW);
-    ImU32 highlight_col = qd_color_to_imu32(CDEF11_HIGHLIGHT);
+    ImU32 white_col     = cdef_u32(IM_COL32(0xFF, 0xFF, 0xFF, 255), IM_COL32(0x1B, 0x1B, 0x1F, 255));
+    ImU32 shadow_col    = cdef_qd_u32(CDEF11_SHADOW,    {0x13, 0x13, 0x17});
+    ImU32 highlight_col = cdef_qd_u32(CDEF11_HIGHLIGHT, {0x4A, 0x4A, 0x54});
 
     // Fill center with white
     if (fill_center) {
@@ -2181,7 +2238,9 @@ static void cdef2_draw_bevel_layers(
     ImDrawList* dl,
     int left, int top, int right, int bottom,
     const BevelLayer* layers,
-    int num_layers)
+    int num_layers,
+    bool active,
+    bool pressed_or_toggled)
 {
     for (int i = 0; i < num_layers; i++) {
         int l = left + i;
@@ -2191,9 +2250,9 @@ static void cdef2_draw_bevel_layers(
 
         if (l >= r || t >= b) break;
 
-        ImU32 tl = gray(layers[i].top_left);
-        ImU32 br = gray(layers[i].bottom_right);
-        ImU32 cn = gray(layers[i].corner);
+        ImU32 tl = cdef2_tone(layers[i].top_left, active, pressed_or_toggled);
+        ImU32 br = cdef2_tone(layers[i].bottom_right, active, pressed_or_toggled);
+        ImU32 cn = cdef2_tone(layers[i].corner, active, pressed_or_toggled);
 
         // Corner pixels — sub_1724 @ 0x174c: (left, bottom-1) and (right-1, top)
         // draw.point((l, b), fill=cn)
@@ -2236,7 +2295,8 @@ extern "C" void platinum_draw_bevel_button(
     // FUN_16e4: EraseRect with fill color, inset by num_layers
     // draw.rectangle([left + num_layers, top + num_layers,
     //                 right - 1 - num_layers, bottom - 1 - num_layers], fill=fill_color)
-    ImU32 fill_col = gray(ct->fill);
+    const bool pressed_or_toggled = pressed || toggled;
+    ImU32 fill_col = cdef2_tone(ct->fill, active, pressed_or_toggled);
     fill_rect(dl,
               left + num_layers, top + num_layers,
               right - 1 - num_layers, bottom - 1 - num_layers,
@@ -2244,7 +2304,7 @@ extern "C" void platinum_draw_bevel_button(
 
     // Draw bevel layers (no separate frame — outermost layer IS the border)
     cdef2_draw_bevel_layers(dl, left, top, right, bottom,
-                            ct->layers, num_layers);
+                            ct->layers, num_layers, active, pressed_or_toggled);
 }
 
 
@@ -2410,6 +2470,30 @@ static const ImU32 arrow_clut_inactive[5] = {
     IM_COL32(0x88, 0x88, 0x88, 255),  // 4: grayed frame
 };
 
+static const ImU32 arrow_clut_normal_dark[5] = {
+    IM_COL32(0x54, 0x54, 0x5E, 255),  // 0: highlight edge
+    IM_COL32(0x38, 0x38, 0x40, 255),  // 1: button face
+    IM_COL32(0x22, 0x22, 0x28, 255),  // 2: shadow edge
+    IM_COL32(0xE6, 0xE6, 0xEE, 255),  // 3: arrow glyph (interior)
+    IM_COL32(0x08, 0x08, 0x0A, 255),  // 4: frame
+};
+
+static const ImU32 arrow_clut_pressed_dark[5] = {
+    IM_COL32(0x1A, 0x1A, 0x20, 255),  // 0: sunken dark top-left
+    IM_COL32(0x24, 0x24, 0x2B, 255),  // 1: sunken face
+    IM_COL32(0x3F, 0x3F, 0x48, 255),  // 2: lighter bottom-right
+    IM_COL32(0xFF, 0xFF, 0xFF, 255),  // 3: arrow glyph (interior)
+    IM_COL32(0x08, 0x08, 0x0A, 255),  // 4: frame
+};
+
+static const ImU32 arrow_clut_inactive_dark[5] = {
+    IM_COL32(0x27, 0x27, 0x2D, 255),  // 0: uniform flat face
+    IM_COL32(0x27, 0x27, 0x2D, 255),  // 1: uniform flat face
+    IM_COL32(0x27, 0x27, 0x2D, 255),  // 2: uniform flat face
+    IM_COL32(0x64, 0x64, 0x6E, 255),  // 3: muted glyph (interior)
+    IM_COL32(0x46, 0x46, 0x50, 255),  // 4: muted frame
+};
+
 // ===========================================================================
 // _draw_arrow_button — Render one 16x16 arrow using embedded 4bpp PixMap
 // sub_1c64: selects bitmap by direction (d4=0-3), CLUT by state (d6).
@@ -2425,13 +2509,14 @@ static void _draw_arrow_button(ImDrawList* dl,
     if (w <= 0 || h <= 0) return;
 
     // Select CLUT based on state
+    const bool dark = PlatinumIsDarkMode();
     const ImU32* clut;
     if (!active)
-        clut = arrow_clut_inactive;
+        clut = dark ? arrow_clut_inactive_dark : arrow_clut_inactive;
     else if (pressed)
-        clut = arrow_clut_pressed;
+        clut = dark ? arrow_clut_pressed_dark : arrow_clut_pressed;
     else
-        clut = arrow_clut_normal;
+        clut = dark ? arrow_clut_normal_dark : arrow_clut_normal;
 
     // Select bitmap
     const uint8_t (*bitmap)[8];
@@ -2444,18 +2529,18 @@ static void _draw_arrow_button(ImDrawList* dl,
     }
 
     // Render 16x16 4bpp bitmap pixel-by-pixel
-    // CopyBits stretches source to fill destination rect; we only handle 1:1 case
-    // (scrollbar arrows are always 16x16 in practice)
     for (int row = 0; row < 16; row++) {
         for (int col = 0; col < 16; col++) {
             int byte_off = col / 2;
             uint8_t b = bitmap[row][byte_off];
             int px = (col % 2 == 0) ? ((b >> 4) & 0xF) : (b & 0xF);
             if (px < 5) {
-                ImU32 color = clut[px];
+                // Note: outer seam edge pixels in arrow bitmaps use index 3 for the shared 1px border.
+                // In Dark mode, keep the 1px outer seam dark (clut[4]) while lighting the interior glyph (clut[3]).
+                const bool on_edge = (row == 0 || row == 15 || col == 0 || col == 15);
+                ImU32 color = (dark && px == 3 && on_edge) ? clut[4] : clut[px];
                 draw_point(dl, left + col, top + row, color);
             }
-            // px >= 5: out of CLUT range = transparent (shouldn't happen in arrow bitmaps)
         }
     }
 }
@@ -2478,20 +2563,23 @@ static void _draw_thumb(ImDrawList* dl,
 
     if (!active) {
         // Inactive thumb: fill + frame
-        draw_filled_rect(dl, left, top, right - 1, bottom - 1, C24_INACTIVE_FILL);
-        draw_outline_rect(dl, left, top, right - 1, bottom - 1, C24_INACTIVE_FRAME);
+        draw_filled_rect(dl, left, top, right - 1, bottom - 1,
+                         cdef_u32(C24_INACTIVE_FILL, IM_COL32(0x2B, 0x2B, 0x31, 255)));
+        draw_outline_rect(dl, left, top, right - 1, bottom - 1,
+                          cdef_u32(C24_INACTIVE_FRAME, IM_COL32(0x46, 0x46, 0x50, 255)));
         return;
     }
 
     // Check if using a colored scheme (non-Silver)
-    // accent_colors() in Python: fill=c0, highlight=c1, shadow=c3, pressed=c2
     bool is_colored = (platinum_scheme_c0[0] != platinum_scheme_c0[1] ||
                        platinum_scheme_c0[1] != platinum_scheme_c0[2]);
+    const bool dark = PlatinumIsDarkMode();
 
     ImU32 fill, inner_tl, inner_br, grip_hi, grip_sh;
     if (is_colored) {
-        // Colored scheme: thumb uses c0, bevels computed by ±0x22
-        uint8_t fr = platinum_scheme_c0[0], fg = platinum_scheme_c0[1], fb = platinum_scheme_c0[2];
+        // Colored scheme: in Dark mode use deeper c2 for balanced luminance on dark track
+        const uint8_t* base = dark ? platinum_scheme_c2 : platinum_scheme_c0;
+        uint8_t fr = base[0], fg = base[1], fb = base[2];
         fill = IM_COL32(fr, fg, fb, 255);
         uint8_t hr = (uint8_t)(fr + 0x22 > 255 ? 255 : fr + 0x22);
         uint8_t hg = (uint8_t)(fg + 0x22 > 255 ? 255 : fg + 0x22);
@@ -2503,13 +2591,18 @@ static void _draw_thumb(ImDrawList* dl,
         inner_br = IM_COL32(sr, sg, sb, 255);
         grip_hi  = inner_tl;
         grip_sh  = inner_br;
+    } else if (dark) {
+        fill     = IM_COL32(0x4C, 0x4C, 0x56, 255);
+        inner_tl = IM_COL32(0x68, 0x68, 0x74, 255);
+        inner_br = IM_COL32(0x2D, 0x2D, 0x35, 255);
+        grip_hi  = inner_tl;
+        grip_sh  = inner_br;
     } else {
-        // Silver: use hardcoded defaults
         fill = C24_THUMB_FILL;
-        inner_tl = C24_THUMB_BEVEL_OUTER_BR;   // #DD — highlight on top-left
-        inner_br = C24_THUMB_BEVEL_OUTER_TL;   // #99 — shadow on bottom-right
-        grip_hi  = C24_THUMB_GRIP_HIGHLIGHT;    // #DD
-        grip_sh  = C24_THUMB_GRIP_SHADOW;       // #99
+        inner_tl = C24_THUMB_BEVEL_OUTER_BR;
+        inner_br = C24_THUMB_BEVEL_OUTER_TL;
+        grip_hi  = C24_THUMB_GRIP_HIGHLIGHT;
+        grip_sh  = C24_THUMB_GRIP_SHADOW;
     }
     // Note: pressed state uses same fill (#BB) per Python source
     draw_filled_rect(dl, left + 1, top + 1, right - 2, bottom - 2, fill);
@@ -2599,17 +2692,17 @@ static void _draw_vertical_scrollbar(ImDrawList* dl,
     int track_bottom = up_top + 1;
     int track_height = track_bottom - track_top;
 
-    // Draw track background -- FUN_00001330: RGBBackColor(0xEE) + EraseRect
-    // draw.rectangle([left, track_top, right - 1, track_bottom - 1], fill=TRACK_FILL)
-    draw_filled_rect(dl, left, track_top, right - 1, track_bottom - 1, C24_TRACK_FILL);
+    // Draw track background
+    const ImU32 track_fill = cdef_u32(C24_TRACK_FILL,           IM_COL32(0x1E, 0x1E, 0x23, 255));
+    const ImU32 track_tl   = cdef_u32(C24_TRACK_BEVEL_OUTER_TL, IM_COL32(0x12, 0x12, 0x16, 255));
+    const ImU32 track_br   = cdef_u32(C24_TRACK_BEVEL_OUTER_BR, IM_COL32(0x32, 0x32, 0x3A, 255));
+    const ImU32 track_frm  = cdef_u32(C24_TRACK_FRAME,          IM_COL32(0x08, 0x08, 0x0A, 255));
+    draw_filled_rect(dl, left, track_top, right - 1, track_bottom - 1, track_fill);
 
     // Track bevel -- L-shape pattern matching FUN_000014e2
-    // draw.line([(left, track_bottom - 1), (left, track_top)], fill=TRACK_BEVEL_OUTER_TL)
-    draw_vline(dl, left, track_top, track_bottom - 1, C24_TRACK_BEVEL_OUTER_TL);
-    // draw.line([(left, track_top), (right - 1, track_top)], fill=TRACK_BEVEL_OUTER_TL)
-    draw_hline(dl, left, right - 1, track_top, C24_TRACK_BEVEL_OUTER_TL);
-    // draw.line([(right - 1, track_top), (right - 1, track_bottom - 1)], fill=TRACK_BEVEL_OUTER_BR)
-    draw_vline(dl, right - 1, track_top, track_bottom - 1, C24_TRACK_BEVEL_OUTER_BR);
+    draw_vline(dl, left, track_top, track_bottom - 1, track_tl);
+    draw_hline(dl, left, right - 1, track_top, track_tl);
+    draw_vline(dl, right - 1, track_top, track_bottom - 1, track_br);
 
     // Draw thumb if there's space
     if (active && track_height > MIN_THUMB_SIZE) {
@@ -2649,8 +2742,7 @@ static void _draw_vertical_scrollbar(ImDrawList* dl,
                        1 /* down */, active, arrow_pressed == 2);
 
     // Outer frame -- FUN_0000071e: FrameRect on full control rect
-    // draw.rectangle([left, top, right - 1, bottom - 1], outline=TRACK_FRAME)
-    draw_outline_rect(dl, left, top, right - 1, bottom - 1, C24_TRACK_FRAME);
+    draw_outline_rect(dl, left, top, right - 1, bottom - 1, track_frm);
 }
 
 // ===========================================================================
@@ -2676,17 +2768,17 @@ static void _draw_horizontal_scrollbar(ImDrawList* dl,
     int track_right = left_arrow_left + 1;
     int track_width = track_right - track_left;
 
-    // Draw track background -- FUN_00001330: RGBBackColor(0xEE) + EraseRect
-    // draw.rectangle([track_left, top, track_right - 1, bottom - 1], fill=TRACK_FILL)
-    draw_filled_rect(dl, track_left, top, track_right - 1, bottom - 1, C24_TRACK_FILL);
+    // Draw track background
+    const ImU32 track_fill = cdef_u32(C24_TRACK_FILL,           IM_COL32(0x1E, 0x1E, 0x23, 255));
+    const ImU32 track_tl   = cdef_u32(C24_TRACK_BEVEL_OUTER_TL, IM_COL32(0x12, 0x12, 0x16, 255));
+    const ImU32 track_br   = cdef_u32(C24_TRACK_BEVEL_OUTER_BR, IM_COL32(0x32, 0x32, 0x3A, 255));
+    const ImU32 track_frm  = cdef_u32(C24_TRACK_FRAME,          IM_COL32(0x08, 0x08, 0x0A, 255));
+    draw_filled_rect(dl, track_left, top, track_right - 1, bottom - 1, track_fill);
 
     // Track bevel -- L-shape pattern matching FUN_000014e2
-    // draw.line([(track_left, bottom - 1), (track_left, top)], fill=TRACK_BEVEL_OUTER_TL)
-    draw_vline(dl, track_left, top, bottom - 1, C24_TRACK_BEVEL_OUTER_TL);
-    // draw.line([(track_left, top), (track_right - 1, top)], fill=TRACK_BEVEL_OUTER_TL)
-    draw_hline(dl, track_left, track_right - 1, top, C24_TRACK_BEVEL_OUTER_TL);
-    // draw.line([(track_left, bottom - 1), (track_right - 1, bottom - 1)], fill=TRACK_BEVEL_OUTER_BR)
-    draw_hline(dl, track_left, track_right - 1, bottom - 1, C24_TRACK_BEVEL_OUTER_BR);
+    draw_vline(dl, track_left, top, bottom - 1, track_tl);
+    draw_hline(dl, track_left, track_right - 1, top, track_tl);
+    draw_hline(dl, track_left, track_right - 1, bottom - 1, track_br);
 
     // Draw thumb if there's space
     if (active && track_width > MIN_THUMB_SIZE) {
@@ -2725,8 +2817,7 @@ static void _draw_horizontal_scrollbar(ImDrawList* dl,
                        3 /* right */, active, arrow_pressed == 2);
 
     // Outer frame -- FUN_0000071e: FrameRect on full control rect
-    // draw.rectangle([left, top, right - 1, bottom - 1], outline=TRACK_FRAME)
-    draw_outline_rect(dl, left, top, right - 1, bottom - 1, C24_TRACK_FRAME);
+    draw_outline_rect(dl, left, top, right - 1, bottom - 1, track_frm);
 }
 
 // ===========================================================================
@@ -2751,8 +2842,10 @@ void platinum_draw_scrollbar(ImDrawList* dl,
 
     // Unfocused window: plain gray rect with frame, no buttons
     if (!window_focused) {
-        draw_filled_rect(dl, left, top, right - 1, bottom - 1, C24_INACTIVE_TRACK);
-        draw_outline_rect(dl, left, top, right - 1, bottom - 1, C24_TRACK_FRAME);
+        draw_filled_rect(dl, left, top, right - 1, bottom - 1,
+                         cdef_u32(C24_INACTIVE_TRACK, IM_COL32(0x23, 0x23, 0x28, 255)));
+        draw_outline_rect(dl, left, top, right - 1, bottom - 1,
+                          cdef_u32(C24_TRACK_FRAME, IM_COL32(0x46, 0x46, 0x50, 255)));
         return;
     }
 
@@ -2824,38 +2917,35 @@ static const int TICK_OFFSET = 2;   // gap between track and ticks
 // From sub_0884 in cdef_3.bin.
 // ---------------------------------------------------------------------------
 static void _draw_track_groove(ImDrawList* dl, int left, int top, int right, int bottom, bool horizontal) {
+    const ImU32 t_fill = cdef_u32(TRACK_FILL,      IM_COL32(0x1A, 0x1A, 0x1F, 255));
+    const ImU32 t_shad = cdef_u32(TRACK_SHADOW,    IM_COL32(0x0E, 0x0E, 0x12, 255));
+    const ImU32 t_hi   = cdef_u32(TRACK_HIGHLIGHT, IM_COL32(0x4A, 0x4A, 0x54, 255));
+    const ImU32 t_frm  = cdef_u32(TRACK_FRAME,     IM_COL32(0x2E, 0x2E, 0x36, 255));
+
     if (horizontal) {
-        // Center groove vertically
         int cy = (top + bottom) / 2;
         int groove_top = cy - TRACK_WIDTH / 2;
         int groove_bottom = groove_top + TRACK_WIDTH;
 
-        // Fill
-        draw_filled_rect(dl, left, groove_top, right - 1, groove_bottom - 1, TRACK_FILL);
-        // Sunken bevel: shadow on top/left, highlight on bottom/right
-        draw_hline(dl, left, right - 1, groove_top, TRACK_SHADOW);
-        draw_vline(dl, left, groove_top, groove_bottom - 1, TRACK_SHADOW);
-        draw_hline(dl, left, right - 1, groove_bottom - 1, TRACK_HIGHLIGHT);
-        draw_vline(dl, right - 1, groove_top, groove_bottom - 1, TRACK_HIGHLIGHT);
-        // Inner frame
-        draw_hline(dl, left + 1, right - 2, groove_top + 1, TRACK_FRAME);
-        draw_vline(dl, left + 1, groove_top + 1, groove_bottom - 2, TRACK_FRAME);
+        draw_filled_rect(dl, left, groove_top, right - 1, groove_bottom - 1, t_fill);
+        draw_hline(dl, left, right - 1, groove_top, t_shad);
+        draw_vline(dl, left, groove_top, groove_bottom - 1, t_shad);
+        draw_hline(dl, left, right - 1, groove_bottom - 1, t_hi);
+        draw_vline(dl, right - 1, groove_top, groove_bottom - 1, t_hi);
+        draw_hline(dl, left + 1, right - 2, groove_top + 1, t_frm);
+        draw_vline(dl, left + 1, groove_top + 1, groove_bottom - 2, t_frm);
     } else {
-        // Center groove horizontally
         int cx = (left + right) / 2;
         int groove_left = cx - TRACK_WIDTH / 2;
         int groove_right = groove_left + TRACK_WIDTH;
 
-        // Fill
-        draw_filled_rect(dl, groove_left, top, groove_right - 1, bottom - 1, TRACK_FILL);
-        // Sunken bevel
-        draw_hline(dl, groove_left, groove_right - 1, top, TRACK_SHADOW);
-        draw_vline(dl, groove_left, top, bottom - 1, TRACK_SHADOW);
-        draw_hline(dl, groove_left, groove_right - 1, bottom - 1, TRACK_HIGHLIGHT);
-        draw_vline(dl, groove_right - 1, top, bottom - 1, TRACK_HIGHLIGHT);
-        // Inner frame
-        draw_hline(dl, groove_left + 1, groove_right - 2, top + 1, TRACK_FRAME);
-        draw_vline(dl, groove_left + 1, top + 1, bottom - 2, TRACK_FRAME);
+        draw_filled_rect(dl, groove_left, top, groove_right - 1, bottom - 1, t_fill);
+        draw_hline(dl, groove_left, groove_right - 1, top, t_shad);
+        draw_vline(dl, groove_left, top, bottom - 1, t_shad);
+        draw_hline(dl, groove_left, groove_right - 1, bottom - 1, t_hi);
+        draw_vline(dl, groove_right - 1, top, bottom - 1, t_hi);
+        draw_hline(dl, groove_left + 1, groove_right - 2, top + 1, t_frm);
+        draw_vline(dl, groove_left + 1, top + 1, bottom - 2, t_frm);
     }
 }
 
@@ -2965,15 +3055,36 @@ static ImU32 _slider_lerp(ImU32 a, ImU32 b, float t) {
                     (int)(ab + (bb - ab) * t), 255);
 }
 
+static const ImU32 kSliderClutSilverDark[16] = {
+    IM_COL32(0x64, 0x64, 0x70, 255), // 0 highlight
+    IM_COL32(0x99, 0xAA, 0xEE, 255), // 1 light blue
+    IM_COL32(0x66, 0x80, 0xCC, 255), // 2 face
+    IM_COL32(0x44, 0x5A, 0xAA, 255), // 3 mid
+    IM_COL32(0x28, 0x38, 0x7A, 255), // 4 dark
+    IM_COL32(0x16, 0x22, 0x55, 255), // 5
+    IM_COL32(0x0E, 0x16, 0x3A, 255), // 6
+    IM_COL32(0x08, 0x08, 0x0A, 255), // 7 black
+    IM_COL32(0x46, 0x46, 0x50, 255), // 8 inactive border
+    IM_COL32(0x3D, 0x3D, 0x46, 255), // 9
+    IM_COL32(0x36, 0x36, 0x3E, 255), // A
+    IM_COL32(0x30, 0x30, 0x38, 255), // B
+    IM_COL32(0x2C, 0x2C, 0x33, 255), // C
+    IM_COL32(0x28, 0x28, 0x2F, 255), // D
+    IM_COL32(0x38, 0x38, 0x42, 255), // E
+    IM_COL32(0x00, 0x00, 0x00,   0), // F
+};
+
 static ImU32 _slider_clut_color(int idx, bool active) {
     if (idx == 0xF) return IM_COL32(0, 0, 0, 0);
+    const bool dark = PlatinumIsDarkMode();
+    const ImU32* base_clut = dark ? kSliderClutSilverDark : kSliderClutSilver;
     if (!active)
-        return kSliderClutSilver[idx & 0xF];
+        return base_clut[idx & 0xF];
 
     bool is_colored = (platinum_scheme_c0[0] != platinum_scheme_c0[1] ||
                        platinum_scheme_c0[1] != platinum_scheme_c0[2]);
     if (!is_colored)
-        return kSliderClutSilver[idx & 0xF];
+        return base_clut[idx & 0xF];
 
     ImU32 fill = IM_COL32(platinum_scheme_c0[0], platinum_scheme_c0[1], platinum_scheme_c0[2], 255);
     ImU32 hi   = IM_COL32(std::min(255, platinum_scheme_c0[0] + 0x33),
@@ -2982,19 +3093,19 @@ static ImU32 _slider_clut_color(int idx, bool active) {
     ImU32 sh   = IM_COL32(std::max(0, platinum_scheme_c0[0] - 0x33),
                           std::max(0, platinum_scheme_c0[1] - 0x33),
                           std::max(0, platinum_scheme_c0[2] - 0x33), 255);
-    ImU32 dark = IM_COL32(std::max(0, platinum_scheme_c0[0] - 0x66),
-                          std::max(0, platinum_scheme_c0[1] - 0x66),
-                          std::max(0, platinum_scheme_c0[2] - 0x66), 255);
+    ImU32 darkc = IM_COL32(std::max(0, platinum_scheme_c0[0] - 0x66),
+                           std::max(0, platinum_scheme_c0[1] - 0x66),
+                           std::max(0, platinum_scheme_c0[2] - 0x66), 255);
     switch (idx) {
-        case 0: return IM_COL32(0xEE, 0xEE, 0xEE, 255);
+        case 0: return dark ? IM_COL32(0x64, 0x64, 0x70, 255) : IM_COL32(0xEE, 0xEE, 0xEE, 255);
         case 1: return _slider_lerp(hi, fill, 0.5f);
         case 2: return fill;
         case 3: return sh;
-        case 4: return dark;
-        case 5: return _slider_lerp(dark, COL_BLACK, 0.5f);
-        case 6: return _slider_lerp(dark, COL_BLACK, 0.75f);
-        case 7: return COL_BLACK;
-        default: return kSliderClutSilver[idx & 0xF];
+        case 4: return darkc;
+        case 5: return _slider_lerp(darkc, COL_BLACK, 0.5f);
+        case 6: return _slider_lerp(darkc, COL_BLACK, 0.75f);
+        case 7: return dark ? IM_COL32(0x08, 0x08, 0x0A, 255) : COL_BLACK;
+        default: return base_clut[idx & 0xF];
     }
 }
 
@@ -3040,12 +3151,14 @@ static void _draw_tick_marks(ImDrawList* dl, int left, int top, int right, int b
                              bool horizontal, int num_ticks, bool active) {
     if (num_ticks < 2) return;
 
-    ImU32 color = active ? TICK_ACTIVE : TICK_INACTIVE;
+    const ImU32 color   = active
+        ? cdef_u32(TICK_ACTIVE,   IM_COL32(0xA4, 0xA4, 0xB0, 255))
+        : cdef_u32(TICK_INACTIVE, IM_COL32(0x58, 0x58, 0x62, 255));
+    const ImU32 tick_sh = cdef_u32(TICK_SHADOW, IM_COL32(0x14, 0x14, 0x18, 255));
+    const ImU32 tick_hi = cdef_u32(COL_WHITE,   IM_COL32(0x46, 0x46, 0x50, 255));
 
     if (horizontal) {
         int cy = (top + bottom) / 2;
-        // Ticks below the thumb — offset from center by half thumb size
-        // sub_0d52: tick_y = cy + THUMB_SIZE // 2 + TICK_OFFSET
         int tick_y = cy + THUMB_SIZE / 2 + TICK_OFFSET;
         int track_start = left + THUMB_SIZE / 2;
         int track_end = right - THUMB_SIZE / 2;
@@ -3054,22 +3167,16 @@ static void _draw_tick_marks(ImDrawList* dl, int left, int top, int right, int b
 
         for (int i = 0; i < num_ticks; i++) {
             int x = track_start + (i * track_len + (num_ticks - 1) / 2) / (num_ticks - 1);
-            // Main tick — vertical line (FUN_00000efe: Line(0, 5))
             draw_vline(dl, x, tick_y, tick_end_y, color);
             if (active) {
-                // 3D bevel — FUN_00000efe deep-color path
-                // Shadow #888888 on right + bottom
-                draw_vline(dl, x + 1, tick_y, tick_end_y + 1, TICK_SHADOW);
-                draw_point(dl, x, tick_end_y + 1, TICK_SHADOW);
-                // Highlight white on left + top
-                draw_vline(dl, x - 1, tick_y - 1, tick_end_y, COL_WHITE);
-                draw_point(dl, x, tick_y - 1, COL_WHITE);
+                draw_vline(dl, x + 1, tick_y, tick_end_y + 1, tick_sh);
+                draw_point(dl, x, tick_end_y + 1, tick_sh);
+                draw_vline(dl, x - 1, tick_y - 1, tick_end_y, tick_hi);
+                draw_point(dl, x, tick_y - 1, tick_hi);
             }
         }
     } else {
         int cx = (left + right) / 2;
-        // Ticks to the right of the thumb — offset from center by half thumb size
-        // sub_0d52: tick_x = cx + THUMB_SIZE // 2 + TICK_OFFSET
         int tick_x = cx + THUMB_SIZE / 2 + TICK_OFFSET;
         int track_start = top + THUMB_SIZE / 2;
         int track_end = bottom - THUMB_SIZE / 2;
@@ -3078,16 +3185,12 @@ static void _draw_tick_marks(ImDrawList* dl, int left, int top, int right, int b
 
         for (int i = 0; i < num_ticks; i++) {
             int y = track_start + (i * track_len + (num_ticks - 1) / 2) / (num_ticks - 1);
-            // Main tick — horizontal line (FUN_00000e4c: Line(5, 0))
             draw_hline(dl, tick_x, tick_end_x, y, color);
             if (active) {
-                // 3D bevel — FUN_00000e4c deep-color path
-                // Shadow #888888 on bottom + right
-                draw_hline(dl, tick_x, tick_end_x + 1, y + 1, TICK_SHADOW);
-                draw_point(dl, tick_end_x + 1, y, TICK_SHADOW);
-                // Highlight white on top + left
-                draw_hline(dl, tick_x - 1, tick_end_x, y - 1, COL_WHITE);
-                draw_point(dl, tick_x - 1, y, COL_WHITE);
+                draw_hline(dl, tick_x, tick_end_x + 1, y + 1, tick_sh);
+                draw_point(dl, tick_end_x + 1, y, tick_sh);
+                draw_hline(dl, tick_x - 1, tick_end_x, y - 1, tick_hi);
+                draw_point(dl, tick_x - 1, y, tick_hi);
             }
         }
     }
@@ -3360,9 +3463,9 @@ extern "C" void platinum_draw_disclosure_triangle(ImDrawList* dl,
                                                    bool open, bool active, bool pressed) {
     // Select color based on state — from RGBForeColor calls before CopyBits
     ImU32 color;
-    if (!active)       color = gray(0x88);  // TRIANGLE_INACTIVE
-    else if (pressed)  color = gray(0x44);  // TRIANGLE_PRESSED
-    else               color = COL_BLACK;   // TRIANGLE_ACTIVE
+    if (!active)       color = cdef_u32(gray(0x88), IM_COL32(0x6E, 0x6E, 0x78, 255));  // TRIANGLE_INACTIVE
+    else if (pressed)  color = cdef_u32(gray(0x44), IM_COL32(0xFF, 0xFF, 0xFF, 255));  // TRIANGLE_PRESSED
+    else               color = cdef_u32(COL_BLACK,  IM_COL32(0xE2, 0xE2, 0xEC, 255));  // TRIANGLE_ACTIVE
 
     // Center the triangle in the control rect
     int cx = (left + right) / 2;
@@ -3431,7 +3534,28 @@ static const int TAB_H_INSET       = 5;   // sub_0ab4 @ 0x0ae4: addq.w #$5
 // '.' = index 0 = #FFFFFF (white)
 // '1'-'9','A'-'F' = color table lookup
 // ---------------------------------------------------------------------------
-static ImU32 _glyph_color(char ch) {
+static ImU32 _glyph_color(char ch, bool active) {
+    if (PlatinumIsDarkMode()) {
+        switch (ch) {
+            case '.': return IM_COL32(0x52, 0x52, 0x5C, 255); // index 0 (highlight)
+            case '1': return IM_COL32(0x33, 0x33, 0x39, 255); // selected tab / pane fill
+            case '2': return IM_COL32(0x2A, 0x2A, 0x30, 255); // inactive unselected fill
+            case '3': return IM_COL32(0x26, 0x26, 0x2C, 255); // unselected tab fill / outer bevel
+            case '4': return IM_COL32(0x3B, 0x3B, 0x44, 255); // soft bevel
+            case '5': return IM_COL32(0x22, 0x22, 0x28, 255);
+            case '6': return IM_COL32(0x1E, 0x1E, 0x24, 255);
+            case '7': return IM_COL32(0x1C, 0x1C, 0x22, 255);
+            case '8': return IM_COL32(0x18, 0x18, 0x1E, 255);
+            case '9': return IM_COL32(0x1E, 0x1E, 0x24, 255);
+            case 'A': return active ? IM_COL32(0x15, 0x15, 0x1A, 255) : IM_COL32(0x48, 0x48, 0x52, 255);
+            case 'B': return IM_COL32(0x15, 0x15, 0x1A, 255);
+            case 'C': return IM_COL32(0x12, 0x12, 0x16, 255);
+            case 'D': return IM_COL32(0x13, 0x13, 0x18, 255); // corner AA
+            case 'E': return IM_COL32(0x0B, 0x0B, 0x0E, 255);
+            case 'F': return IM_COL32(0x08, 0x08, 0x0A, 255); // active black outline
+            default:  return IM_COL32(0xFF, 0x00, 0xFF, 255);
+        }
+    }
     switch (ch) {
         case '.': return IM_COL32(0xFF, 0xFF, 0xFF, 255); // index 0
         case '1': return IM_COL32(0xEE, 0xEE, 0xEE, 255);
@@ -3655,7 +3779,7 @@ static const int SMALL_RIGHT_MASK_LEN = 16;
 // ---------------------------------------------------------------------------
 static void _render_corner_glyph(ImDrawList* dl, const char** glyph, int num_rows,
                                   int x_off, int y_off, int height,
-                                  bool is_left, const int* mask, int mask_len) {
+                                  bool is_left, bool active, const int* mask, int mask_len) {
     int actual_rows = height < num_rows ? height : num_rows;
     for (int y = 0; y < actual_rows; y++) {
         const char* row = glyph[y];
@@ -3668,7 +3792,7 @@ static void _render_corner_glyph(ImDrawList* dl, const char** glyph, int num_row
                     continue;
             }
             char ch = row[x];
-            draw_point(dl, x_off + x, y_off + y, _glyph_color(ch));
+            draw_point(dl, x_off + x, y_off + y, _glyph_color(ch, active));
         }
     }
 }
@@ -3783,9 +3907,11 @@ static void _draw_single_tab_north(ImDrawList* dl, int left, int top, int right,
     // d3=2 (inactive unselected) uses #DDDD
     ImU32 fill;
     if (selected)
-        fill = TAB_SELECTED_FILL;    // #EEEE for both active and inactive selected
+        fill = cdef_u32(TAB_SELECTED_FILL, IM_COL32(0x33, 0x33, 0x39, 255));
     else
-        fill = active ? TAB_UNSELECTED_FILL : TAB_INACTIVE_FILL;
+        fill = active
+            ? cdef_u32(TAB_UNSELECTED_FILL, IM_COL32(0x26, 0x26, 0x2C, 255))
+            : cdef_u32(TAB_INACTIVE_FILL,   IM_COL32(0x2A, 0x2A, 0x30, 255));
 
     // 1. Fill middle section between corners
     int mid_left = left + CORNER_WIDTH;
@@ -3793,68 +3919,56 @@ static void _draw_single_tab_north(ImDrawList* dl, int left, int top, int right,
     if (mid_left < mid_right) {
         draw_filled_rect(dl, mid_left, top, mid_right - 1, bottom - 1, fill);
 
-        // Top frame line — sub_0e66 @ 0x0fee: black for active, #555555 for inactive
-        ImU32 frame_color = active ? COL_BLACK : gray(0x55);
+        // Top frame line
+        ImU32 frame_color = active
+            ? cdef_u32(COL_BLACK,  IM_COL32(0x08, 0x08, 0x0A, 255))
+            : cdef_u32(gray(0x55), IM_COL32(0x48, 0x48, 0x52, 255));
         draw_hline(dl, mid_left, mid_right - 1, top, frame_color);
     }
 
     // 2. Draw left body glyph
     _render_corner_glyph(dl, v.left_glyph, v.left_rows, left, top,
-                          actual_height, true, left_mask, left_mask_len);
+                          actual_height, true, active, left_mask, left_mask_len);
 
     // 3. Draw right body glyph
     _render_corner_glyph(dl, v.right_glyph, v.right_rows, right - CORNER_WIDTH, top,
-                          actual_height, false, right_mask, right_mask_len);
+                          actual_height, false, active, right_mask, right_mask_len);
 
     // 4. Middle section bevel lines (between corners, below row 0)
-    // From sub_0e66 @ 0x108e-0x1106: active tabs (both selected and unselected)
-    // draw #CCCCCC at y+1 and #FFFFFF at y+2. Inactive tabs skip bevel.
     if (mid_left < mid_right && active) {
-        draw_hline(dl, mid_left, mid_right - 1, top + 1, gray(0xCC));
-        draw_hline(dl, mid_left, mid_right - 1, top + 2, COL_WHITE);
+        draw_hline(dl, mid_left, mid_right - 1, top + 1, _glyph_color('3', true));
+        draw_hline(dl, mid_left, mid_right - 1, top + 2, _glyph_color('.', true));
     }
 }
 
-// ===========================================================================
-// platinum_draw_tab_pane — Draw the tab pane (content area).
-//
-// 3D beveled rectangle with light gray fill.
-//
-// Disassembly references (from sub_0c16):
-//   - 0x0c7a: PaintRect with #EEEEEE
-//   - 0x0cba-0x0cd0: FrameRect with BLACK
-//   - 0x0cf0: #CCCCCC outer top/left bevel (InsetRect 1)
-//   - 0x0d28: #999999 outer bottom/right shadow
-//   - 0x0dd8: #FFFFFF inner top/left highlight (InsetRect 2)
-//   - 0x0e10: #BBBBBB inner bottom/right shadow
-// ===========================================================================
 extern "C" void platinum_draw_tab_pane(ImDrawList* dl,
                                         int left, int top, int right, int bottom,
                                         bool active) {
     if (!dl || left >= right || top >= bottom) return;
     // Fill
-    draw_filled_rect(dl, left, top, right - 1, bottom - 1, PANE_FILL);
+    draw_filled_rect(dl, left, top, right - 1, bottom - 1,
+                     cdef_u32(PANE_FILL, IM_COL32(0x33, 0x33, 0x39, 255)));
 
     // Outer frame
-    ImU32 frame = active ? PANE_FRAME_ACTIVE : PANE_FRAME_INACTIVE;
+    ImU32 frame = active
+        ? cdef_u32(PANE_FRAME_ACTIVE,   IM_COL32(0x08, 0x08, 0x0A, 255))
+        : cdef_u32(PANE_FRAME_INACTIVE, IM_COL32(0x48, 0x48, 0x52, 255));
     draw_outline_rect(dl, left, top, right - 1, bottom - 1, frame);
 
     if (active) {
-        // Outer bevel (1px inside frame) — sub_0c16 @ 0x0cf0-0x0d68
-        // #CCCCCC top/left
-        draw_vline(dl, left + 1, top + 1, bottom - 3, PANE_BEVEL_LIGHT);
-        draw_hline(dl, left + 1, right - 3, top + 1, PANE_BEVEL_LIGHT);
-        // #999999 bottom/right
-        draw_hline(dl, left + 2, right - 2, bottom - 2, PANE_BEVEL_DARK);
-        draw_vline(dl, right - 2, top + 2, bottom - 2, PANE_BEVEL_DARK);
+        ImU32 bevel_light = cdef_u32(PANE_BEVEL_LIGHT, IM_COL32(0x26, 0x26, 0x2C, 255));
+        ImU32 bevel_dark  = cdef_u32(PANE_BEVEL_DARK,  IM_COL32(0x1D, 0x1D, 0x23, 255));
+        ImU32 hi          = cdef_u32(PANE_HIGHLIGHT,   IM_COL32(0x52, 0x52, 0x5C, 255));
+        ImU32 sh          = cdef_u32(PANE_SHADOW,      IM_COL32(0x24, 0x24, 0x2A, 255));
+        draw_vline(dl, left + 1, top + 1, bottom - 3, bevel_light);
+        draw_hline(dl, left + 1, right - 3, top + 1, bevel_light);
+        draw_hline(dl, left + 2, right - 2, bottom - 2, bevel_dark);
+        draw_vline(dl, right - 2, top + 2, bottom - 2, bevel_dark);
 
-        // Inner bevel (2px inside frame) — sub_0c16 @ 0x0dd8-0x0e50
-        // #FFFFFF top/left highlight
-        draw_vline(dl, left + 2, top + 2, bottom - 3, PANE_HIGHLIGHT);
-        draw_hline(dl, left + 2, right - 4, top + 2, PANE_HIGHLIGHT);
-        // #BBBBBB bottom/right shadow
-        draw_hline(dl, left + 3, right - 3, bottom - 3, PANE_SHADOW);
-        draw_vline(dl, right - 3, top + 3, bottom - 3, PANE_SHADOW);
+        draw_vline(dl, left + 2, top + 2, bottom - 3, hi);
+        draw_hline(dl, left + 2, right - 4, top + 2, hi);
+        draw_hline(dl, left + 3, right - 3, bottom - 3, sh);
+        draw_vline(dl, right - 3, top + 3, bottom - 3, sh);
     }
 }
 
@@ -3955,7 +4069,9 @@ extern "C" void platinum_draw_tabs_labeled(ImDrawList* dl,
     platinum_draw_tabs(dl, left, top, right, bottom, num_tabs, selected, active, is_small, widths);
 
     int pane_offset = is_small ? SMALL_PANE_OFFSET : LARGE_PANE_OFFSET;
-    ImU32 text_col = active ? IM_COL32(0x00, 0x00, 0x00, 255) : IM_COL32(0x88, 0x88, 0x88, 255);
+    ImU32 text_col = active
+        ? cdef_u32(IM_COL32(0x00, 0x00, 0x00, 255), IM_COL32(0xEC, 0xEC, 0xF2, 255))
+        : cdef_u32(IM_COL32(0x88, 0x88, 0x88, 255), IM_COL32(0x78, 0x78, 0x82, 255));
     int tab_x = left + TAB_H_INSET;
     for (int i = 0; i < num_tabs; i++) {
         const char* label = labels[i] ? labels[i] : "";
@@ -3979,7 +4095,9 @@ extern "C" void platinum_draw_group_box_titled(ImDrawList* dl,
     int gap_start = title_x - 3;
     int gap_end = title_x + (int)sz.x + 3;
     platinum_draw_group_box(dl, left, top, right, bottom, active, variant, gap_start, gap_end);
-    ImU32 col = active ? IM_COL32(0x00, 0x00, 0x00, 255) : IM_COL32(0x88, 0x88, 0x88, 255);
+    ImU32 col = active
+        ? cdef_u32(IM_COL32(0x00, 0x00, 0x00, 255), IM_COL32(0xEC, 0xEC, 0xF2, 255))
+        : cdef_u32(IM_COL32(0x88, 0x88, 0x88, 255), IM_COL32(0x78, 0x78, 0x82, 255));
     dl->AddText(ImVec2((float)title_x, (float)top - sz.y * 0.5f), col, title);
 }
 
@@ -4013,11 +4131,16 @@ extern "C" void platinum_draw_little_arrows(ImDrawList* dl,
                                              int left, int top, int right, int bottom,
                                              bool active, int pressed_part) {
     int mid_y = top + (bottom - top) / 2;
-    ImU32 border = active ? IM_COL32(0x00, 0x00, 0x00, 255) : IM_COL32(0x88, 0x88, 0x88, 255);
-    ImU32 fill_normal  = IM_COL32(0xDD, 0xDD, 0xDD, 255);
-    ImU32 fill_pressed = IM_COL32(0x99, 0x99, 0x99, 255);
-    ImU32 arrow = border;
-    ImU32 shadow = IM_COL32(0xAA, 0xAA, 0xAA, 255);
+    const bool dark = PlatinumIsDarkMode();
+    ImU32 border = active
+        ? (dark ? IM_COL32(0x08, 0x08, 0x0A, 255) : IM_COL32(0x00, 0x00, 0x00, 255))
+        : (dark ? IM_COL32(0x48, 0x48, 0x52, 255) : IM_COL32(0x88, 0x88, 0x88, 255));
+    ImU32 fill_normal  = dark ? IM_COL32(0x3C, 0x3C, 0x44, 255) : IM_COL32(0xDD, 0xDD, 0xDD, 255);
+    ImU32 fill_pressed = dark ? IM_COL32(0x22, 0x22, 0x28, 255) : IM_COL32(0x99, 0x99, 0x99, 255);
+    ImU32 arrow = active
+        ? (dark ? IM_COL32(0xEC, 0xEC, 0xF2, 255) : IM_COL32(0x00, 0x00, 0x00, 255))
+        : (dark ? IM_COL32(0x74, 0x74, 0x7E, 255) : IM_COL32(0x88, 0x88, 0x88, 255));
+    ImU32 shadow = dark ? IM_COL32(0x22, 0x22, 0x28, 255) : IM_COL32(0xAA, 0xAA, 0xAA, 255);
 
     draw_filled_rect(dl, left, top, right - 1, mid_y, (pressed_part == 1) ? fill_pressed : fill_normal);
     draw_outline_rect(dl, left, top, right - 1, mid_y, border);
@@ -4052,7 +4175,9 @@ static const uint8_t CHASING_FRAMES[8][32] = {
 extern "C" void platinum_draw_chasing_arrows(ImDrawList* dl,
                                               int left, int top, int right, int bottom,
                                               int frame, bool active) {
-    ImU32 col = active ? IM_COL32(0x00, 0x00, 0x00, 255) : IM_COL32(0x88, 0x88, 0x88, 255);
+    ImU32 col = active
+        ? cdef_u32(IM_COL32(0x00, 0x00, 0x00, 255), IM_COL32(0xE6, 0xE6, 0xEE, 255))
+        : cdef_u32(IM_COL32(0x88, 0x88, 0x88, 255), IM_COL32(0x6E, 0x6E, 0x78, 255));
     const uint8_t* bits = CHASING_FRAMES[frame & 7];
     int cx = (left + right - 16) / 2;
     int cy = (top + bottom - 16) / 2;
@@ -4070,9 +4195,9 @@ extern "C" void platinum_draw_popup_arrow(ImDrawList* dl,
                                            int left, int top, int right, int bottom,
                                            int direction, bool small, bool active, bool pressed) {
     ImU32 color;
-    if (!active) color = IM_COL32(0x77, 0x77, 0x77, 255);
+    if (!active) color = cdef_u32(IM_COL32(0x77, 0x77, 0x77, 255), IM_COL32(0x74, 0x74, 0x7E, 255));
     else if (pressed) color = IM_COL32(0xFF, 0xFF, 0xFF, 255);
-    else color = IM_COL32(0x00, 0x00, 0x00, 255);
+    else color = cdef_u32(IM_COL32(0x00, 0x00, 0x00, 255), IM_COL32(0xEC, 0xEC, 0xF2, 255));
 
     int cx = (left + right) / 2;
     int cy = (top + bottom) / 2;
@@ -4117,10 +4242,12 @@ extern "C" void platinum_draw_list_box_frame(ImDrawList* dl,
 
 extern "C" void platinum_draw_picture_frame(ImDrawList* dl,
                                              int left, int top, int right, int bottom) {
-    draw_filled_rect(dl, left, top, right - 1, bottom - 1, IM_COL32(0xFF, 0xFF, 0xFF, 255));
+    draw_filled_rect(dl, left, top, right - 1, bottom - 1,
+                     cdef_u32(IM_COL32(0xFF, 0xFF, 0xFF, 255), IM_COL32(0x1B, 0x1B, 0x1F, 255)));
 }
 
 extern "C" void platinum_draw_icon_frame(ImDrawList* dl,
                                           int left, int top, int right, int bottom) {
-    draw_filled_rect(dl, left, top, right - 1, bottom - 1, IM_COL32(0xFF, 0xFF, 0xFF, 255));
+    draw_filled_rect(dl, left, top, right - 1, bottom - 1,
+                     cdef_u32(IM_COL32(0xFF, 0xFF, 0xFF, 255), IM_COL32(0x1B, 0x1B, 0x1F, 255)));
 }

@@ -37,6 +37,7 @@ struct StyledTextView: Screen {
         let (lines, totalHeight) = computeLayout(maxWidth: layoutWidth)
         let canvasHeight = max(24, totalHeight + 12)
 
+        let dark = UI.isDarkMode
         Canvas(width: layoutWidth, height: canvasHeight) { dl, rect in
             let originX = rect.minX + 6
             let originY = rect.minY + 6
@@ -47,11 +48,22 @@ struct StyledTextView: Screen {
                     // Align pieces of mixed point sizes cleanly along a shared baseline
                     let drawY = baselineBottom - piece.height
                     let drawX = originX + piece.x
-                    let fg = IM_COL32(piece.style.color.r, piece.style.color.g, piece.style.color.b, 255)
+                    let rawR = piece.style.color.r
+                    let rawG = piece.style.color.g
+                    let rawB = piece.style.color.b
+                    let fg: ImU32
+                    if dark && rawR < 40 && rawG < 40 && rawB < 40 {
+                        // Classic Mac 'styl' default black ink -> light ink on Dark Platinum paper
+                        fg = IM_COL32(0xEC, 0xEC, 0xF2, 255)
+                    } else {
+                        fg = IM_COL32(rawR, rawG, rawB, 255)
+                    }
                     let face = piece.style.face
 
                     if face.contains(.shadow) {
-                        let shadowCol = IM_COL32(0x88, 0x88, 0x88, 210)
+                        let shadowCol = dark
+                            ? IM_COL32(0x00, 0x00, 0x00, 210)
+                            : IM_COL32(0x88, 0x88, 0x88, 210)
                         dl.pointee.AddText(
                             piece.font, piece.fontSize,
                             ImVec2(drawX + 1.5, drawY + 1.5),
@@ -68,11 +80,13 @@ struct StyledTextView: Screen {
                                 fg, piece.text, nil, 0, nil
                             )
                         }
-                        let white = IM_COL32(255, 255, 255, 255)
+                        let interior = dark
+                            ? IM_COL32(0x19, 0x19, 0x1D, 255)
+                            : IM_COL32(255, 255, 255, 255)
                         dl.pointee.AddText(
                             piece.font, piece.fontSize,
                             ImVec2(drawX, drawY),
-                            white, piece.text, nil, 0, nil
+                            interior, piece.text, nil, 0, nil
                         )
                     } else {
                         dl.pointee.AddText(

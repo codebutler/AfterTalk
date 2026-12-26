@@ -219,7 +219,7 @@ struct ServerAddressDialog: Screen {
                     Spacing()
                     GenevaScope {
                         TextWrapped(state.addressDraftError)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.1, 0.1, 1.0))
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                     }
                 }
 

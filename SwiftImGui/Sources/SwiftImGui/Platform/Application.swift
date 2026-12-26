@@ -377,6 +377,15 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
+        if PlatinumIsDarkMode() {
+            view.clearColor = MTLClearColor(
+                red: 32.0 / 255.0, green: 32.0 / 255.0, blue: 46.0 / 255.0, alpha: 1.0
+            )
+        } else {
+            view.clearColor = MTLClearColor(
+                red: 102.0 / 255.0, green: 102.0 / 255.0, blue: 153.0 / 255.0, alpha: 1.0
+            )
+        }
         guard let renderPassDescriptor = view.currentRenderPassDescriptor,
               let commandBuffer = commandQueue.makeCommandBuffer(),
               let drawable = view.currentDrawable else {
@@ -587,7 +596,11 @@ public final class Application {
                 var displayH: Int32 = 0
                 SDL_GetWindowSizeInPixels(window, &displayW, &displayH)
                 glViewport(0, 0, displayW, displayH)
-                glClearColor(102.0 / 255.0, 102.0 / 255.0, 153.0 / 255.0, 1.0)
+                if PlatinumIsDarkMode() {
+                    glClearColor(32.0 / 255.0, 32.0 / 255.0, 46.0 / 255.0, 1.0)
+                } else {
+                    glClearColor(102.0 / 255.0, 102.0 / 255.0, 153.0 / 255.0, 1.0)
+                }
                 glClear(UInt32(GL_COLOR_BUFFER_BIT))
                 ImGui_ImplOpenGL3_RenderDrawData(ImGui.GetDrawData())
 
