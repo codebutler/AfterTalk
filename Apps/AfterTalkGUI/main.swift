@@ -325,6 +325,7 @@ MainActor.assumeIsolated {
             appState.applyCurrentAppearance()
             appState.startObservingSystemAppearance()
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
+                || ProcessInfo.processInfo.environment["AFTERTALK_IDLE_PURITY_CHECK"] == "1"
             let isWaylandDemo = ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1"
             if !appState.showWidgetGallery && !isCapturing {
                 statusBar.start()
@@ -952,6 +953,7 @@ MainActor.assumeIsolated {
             appState.applyCurrentAppearance()
             appState.startObservingSystemAppearance()
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
+                || ProcessInfo.processInfo.environment["AFTERTALK_IDLE_PURITY_CHECK"] == "1"
             let isWaylandDemo = ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1"
             if !appState.showWidgetGallery && !isCapturing {
                 statusBar.start()

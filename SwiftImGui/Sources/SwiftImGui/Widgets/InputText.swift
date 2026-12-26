@@ -190,7 +190,7 @@ public struct InputText: UIComponent {
             return (changed, changed ? String(cString: buffer) : nil)
         }
 
-        if result.0, let newValue = result.1 {
+        if result.0, let newValue = result.1, newValue != currentValue {
             text.value = newValue
             onChange?(newValue)
         }
@@ -273,7 +273,7 @@ public struct InputTextMultiline: UIComponent {
             return (changed, changed ? String(cString: buffer) : nil)
         }
 
-        if result.0, let newValue = result.1 {
+        if result.0, let newValue = result.1, newValue != currentValue {
             text.value = newValue
             onChange?(newValue)
         }
@@ -352,7 +352,7 @@ public struct InputTextWithHint: UIComponent {
             return (changed, changed ? String(cString: buffer) : nil)
         }
 
-        if result.0, let newValue = result.1 {
+        if result.0, let newValue = result.1, newValue != currentValue {
             text.value = newValue
             onChange?(newValue)
         }

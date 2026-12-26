@@ -185,7 +185,7 @@ public struct PlatinumTabView: UIComponent {
             let tw = Float(tabWidths[i])
             ImGui.SetCursorScreenPos(ImVec2(tabX, baseY))
             if ImGui.InvisibleButton("##ptab_\(i)", ImVec2(tw, tabHeaderHeight), 0) {
-                selection.value = Int32(i)
+                selection.setIfChanged(Int32(i))
             }
             tabX += tw
         }

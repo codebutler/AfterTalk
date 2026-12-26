@@ -377,6 +377,7 @@ final class AppState {
     }
 
     func setAutoDecodeArchivesOnUpload(_ enabled: Bool) {
+        guard autoDecodeArchivesOnUpload != enabled else { return }
         autoDecodeArchivesOnUpload = enabled
         UserDefaults.standard.set(enabled, forKey: Self.autoDecodeArchivesDefaultsKey)
     }

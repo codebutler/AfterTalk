@@ -170,7 +170,7 @@ public struct SelectableList: UIComponent {
                     : ImGuiSelectableFlags(0)
                 let minRowH = max(_rowHeight ?? 18.0, ImGui.GetTextLineHeight())
                 if ImGui.Selectable("##row", &isSelected, selectableFlags, ImVec2(0, minRowH)), !disabled {
-                    selection.value = Int32(i)
+                    selection.setIfChanged(Int32(i))
                 }
 
                 // Check interactions while Selectable is still the "last item"
@@ -178,7 +178,7 @@ public struct SelectableList: UIComponent {
 
                 if !disabled, let onDoubleClick = _onDoubleClick {
                     if itemHovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) {
-                        selection.value = Int32(i)
+                        selection.setIfChanged(Int32(i))
                         onDoubleClick(i)
                     }
                 }
@@ -187,7 +187,7 @@ public struct SelectableList: UIComponent {
                     if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
                         let popupKey = "##sellist_\(ImGui.GetItemID())_row_\(i)"
                         if itemHovered && ImGui.IsMouseReleased(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue)) {
-                            selection.value = Int32(i)
+                            selection.setIfChanged(Int32(i))
                             NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
                         }
                         if NativeWindowManager.shared.isPopupOpen(id: popupKey) {

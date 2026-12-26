@@ -200,6 +200,7 @@ extension SettingsScreen {
         let destBinding = Binding<Int32>(
             get: { printing.destinationKind },
             set: { newValue in
+                guard newValue != printing.destinationKind else { return }
                 printing.destinationKind = newValue
                 printing.persistConfig()
                 if newValue == PrintDestinationKind.cupsPrinter.rawValue {

@@ -85,7 +85,7 @@ struct BindingAndDeferredQueueTests {
         #expect(constant.value == "Fixed")
     }
 
-    @Test("Equatable Binding.withUnsafeMutablePointer skips setter when value is unchanged")
+    @Test("Equatable Binding.withUnsafeMutablePointer and setIfChanged skip setter when unchanged")
     func equatablePointerWritebackSkipsUnchanged() {
         var flag = true
         var setCalls = 0
@@ -104,62 +104,107 @@ struct BindingAndDeferredQueueTests {
         #expect(setCalls == 0)
         #expect(flag == true)
 
+        // setIfChanged with the same value must NOT trigger the setter
+        binding.setIfChanged(true)
+        #expect(setCalls == 0)
+
         // Mutating the pointee to a different value MUST trigger the setter once
         binding.withUnsafeMutablePointer { ptr in
             ptr.pointee = false
         }
         #expect(setCalls == 1)
         #expect(flag == false)
+
+        // setIfChanged with a new value MUST trigger the setter once
+        binding.setIfChanged(true)
+        #expect(setCalls == 2)
+        #expect(flag == true)
     }
 
-    @Test("Checkbox and RadioButtonInt do not invoke Binding setter when not interacted with")
-    func widgetsDoNotTriggerSetterWithoutInteraction() {
-        var checked = true
-        var checkboxSets = 0
-        let checkboxBinding = Binding<Bool>(
-            get: { checked },
-            set: { newValue in
-                checkboxSets += 1
-                checked = newValue
-            }
-        )
+    @Test("All Binding-backed SwiftImGui widgets skip setters on idle frames")
+    func allBindingWidgetsSkipSettersOnIdleFrames() {
+        var setCounts: [String: Int] = [:]
+        func tracked<T>(_ name: String, _ box: Box<T>) -> Binding<T> {
+            Binding<T>(
+                get: { box.value },
+                set: { newValue in
+                    setCounts[name, default: 0] += 1
+                    box.value = newValue
+                }
+            )
+        }
+        final class Box<T> {
+            var value: T
+            init(_ value: T) { self.value = value }
+        }
 
-        var radio: Int32 = 1
-        var radioSets = 0
-        let radioBinding = Binding<Int32>(
-            get: { radio },
-            set: { newValue in
-                radioSets += 1
-                radio = newValue
-            }
-        )
-
-        var comboIdx: Int32 = 0
-        var comboSets = 0
-        let comboBinding = Binding<Int32>(
-            get: { comboIdx },
-            set: { newValue in
-                comboSets += 1
-                comboIdx = newValue
-            }
-        )
+        let windowOpen = Box(true)
+        let checked = Box(true)
+        let flags = Box(Int32(0b01))
+        let radio = Box(Int32(1))
+        let comboIdx = Box(Int32(0))
+        let selectable = Box(true)
+        let listSel = Box(Int32(0))
+        let text = Box("Hello")
+        let multiline = Box("Line 1\nLine 2")
+        let hinted = Box("")
+        let tabOpen = Box(true)
+        let platinumTab = Box(Int32(0))
+        let menuSel = Box(true)
+        let popupTrigger = Box(false)
+        let closedPopupOpen = Box(false)
+        let openPopupOpen = Box(true)
 
         withHeadlessImGuiContext {
-            for _ in 0..<5 {
+            for frame in 0..<6 {
                 runHeadlessFrame {
-                    Window("BindingSetterTest", size: ImVec2(320, 200)) {
-                        Checkbox("Enable MCP", value: checkboxBinding)
-                        RadioButtonInt("Option A", value: radioBinding, buttonValue: 0)
-                        RadioButtonInt("Option B", value: radioBinding, buttonValue: 1)
-                        Combo("##combo_test", currentItem: comboBinding, items: ["One", "Two"])
+                    Window(
+                        "BindingPurityTest",
+                        open: tracked("Window.open", windowOpen),
+                        size: ImVec2(520, 420),
+                        flags: ImGuiWindowFlags(ImGuiWindowFlags_MenuBar.rawValue)
+                    ) {
+                        if frame == 0 {
+                            let _ = ImGui.OpenPopup("OpenPurityModal", 0)
+                        }
+                        MenuBar {
+                            Menu("File") {
+                                MenuItem("Active", selected: tracked("MenuItem.selected", menuSel))
+                            }
+                        }
+                        Checkbox("Enable MCP", value: tracked("Checkbox", checked))
+                        CheckboxFlags("Flag Bit 0", flags: tracked("CheckboxFlags", flags), flagsValue: 0b01)
+                        RadioButtonInt("Option A", value: tracked("RadioButtonInt", radio), buttonValue: 0)
+                        RadioButtonInt("Option B", value: tracked("RadioButtonInt", radio), buttonValue: 1)
+                        Combo("##combo_test", currentItem: tracked("Combo", comboIdx), items: ["One", "Two"])
+                        Selectable("Row 0", selected: tracked("Selectable", selectable))
+                        SelectableList(count: 2, selection: tracked("SelectableList", listSel)) { i in
+                            Text("Item \(i)")
+                        }
+                        InputText("##input_test", text: tracked("InputText", text))
+                        InputTextMultiline("##multi_test", text: tracked("InputTextMultiline", multiline), size: ImVec2(200, 48))
+                        InputTextWithHint("##hint_test", hint: "Hint", text: tracked("InputTextWithHint", hinted))
+                        TabBar("##tabs_test") {
+                            TabItem("Tab 1", open: tracked("TabItem.open", tabOpen)) {
+                                Text("Tab content")
+                            }
+                        }
+                        PlatinumTabView("##ptab_test", tabs: ["General", "Services"], selection: tracked("PlatinumTabView", platinumTab)) {
+                            Text("Platinum tab")
+                        }
+                        OpenPopupTrigger("ClosedPurityModal", trigger: tracked("OpenPopupTrigger", popupTrigger))
+                        PopupModal("ClosedPurityModal", open: tracked("PopupModal.closed", closedPopupOpen)) {
+                            Text("Closed Modal")
+                        }
+                        PopupModal("OpenPurityModal", open: tracked("PopupModal.open", openPopupOpen)) {
+                            Text("Open Modal")
+                        }
                     }
                 }
             }
         }
 
-        #expect(checkboxSets == 0)
-        #expect(radioSets == 0)
-        #expect(comboSets == 0)
+        #expect(setCounts.isEmpty, "Unexpected idle-frame Binding setter calls: \(setCounts)")
     }
 
     @Test("DeferredActionQueue executes FIFO and defers re-entrant actions to next flush")

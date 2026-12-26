@@ -57,6 +57,7 @@ final class MCPBridgeService {
     @State var selectedPendingIndex: Int32 = -1
     @State var selectedApprovedIndex: Int32 = -1
     @State var copyFeedback: String = ""
+    private(set) var startInvocationCount: Int = 0
 
     private let approvalStore: MCPApprovalStore
     private var unixListener: UnixSocketListener?
@@ -111,6 +112,7 @@ final class MCPBridgeService {
     }
 
     func start(appState: AppState, persistStart: Bool = true) {
+        startInvocationCount += 1
         boundAppState = appState
         if persistStart && !isEnabled {
             isEnabled = true

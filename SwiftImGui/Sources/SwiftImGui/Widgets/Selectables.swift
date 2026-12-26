@@ -103,7 +103,7 @@ public struct Combo: UIComponent {
                         for (i, item) in items.enumerated() {
                             let isSelected = (Int(currentItem.value) == i)
                             if ImGui.Selectable(item, isSelected, 0, ImVec2(0, 0)) {
-                                currentItem.value = Int32(i)
+                                currentItem.setIfChanged(Int32(i))
                                 NativeWindowManager.shared.closeCurrentOverlay()
                             }
                         }

@@ -370,6 +370,7 @@ extension SettingsScreen {
                     get: { Int32(editableKinds.firstIndex(of: router.ports[index].kind) ?? 0) },
                     set: { newVal in
                         let picked = editableKinds[max(0, min(Int(newVal), editableKinds.count - 1))]
+                        guard picked != router.ports[index].kind else { return }
                         router.updatePort(at: index) { p in
                             p.kind = picked
                             switch picked {
@@ -429,6 +430,7 @@ extension SettingsScreen {
                         set: { newVal in
                             let all = RouterSeedMode.allCases
                             let picked = all[max(0, min(Int(newVal), all.count - 1))]
+                            guard picked != router.ports[index].seedMode else { return }
                             router.updatePort(at: index) { $0.seedMode = picked }
                         }
                     )
@@ -443,7 +445,10 @@ extension SettingsScreen {
                 // Row 2: Interface / Multicast / USB Device
                 let ifaceBinding = Binding<String>(
                     get: { router.ports[index].interface },
-                    set: { val in router.updatePort(at: index) { $0.interface = val } }
+                    set: { val in
+                        guard val != router.ports[index].interface else { return }
+                        router.updatePort(at: index) { $0.interface = val }
+                    }
                 )
                 let endpointWidth = max(160, innerWidth - labelColX)
                 switch draft.kind {
