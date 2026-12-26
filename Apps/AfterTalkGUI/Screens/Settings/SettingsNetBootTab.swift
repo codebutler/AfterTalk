@@ -145,7 +145,7 @@ extension SettingsScreen {
                 SameLine(spacing: 10)
                 Checkbox("AFP:", value: startAFPBinding)
                 SameLine(spacing: 4)
-                BeginDisabled(!netBoot.startAFPServer) { [self] in
+                BeginDisabled(!netBoot.startAFPServer) {
                     SetNextItemWidth(52)
                     InputText("##netboot_afp_port", text: afpPortBinding)
                 }

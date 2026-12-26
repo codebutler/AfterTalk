@@ -501,7 +501,7 @@ struct DiskImageBrowserScreen: Screen {
                     Child("##dimg_rsrc_ids", size: ImVec2(140, avail.y),
                           childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
                         let prev = session.resourceViewerSelectedResIndex
-                        SelectableList(count: resList.count, selection: session.$resourceViewerSelectedResIndex) { [self] i in
+                        SelectableList(count: resList.count, selection: session.$resourceViewerSelectedResIndex) { i in
                             let r = resList[i]
                             let label: String = if let name = r.name, !name.isEmpty {
                                 "#\(r.id) \(name)"

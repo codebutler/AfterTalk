@@ -608,6 +608,13 @@ if enableGUI {
     )
 }
 
+// Enforce warnings-as-errors (SE-0443) on every AfterTalk Swift target.
+for target in packageTargets {
+    target.swiftSettings = (target.swiftSettings ?? []) + [
+        .treatAllWarnings(as: .error),
+    ]
+}
+
 let package = Package(
     name: "AfterTalk",
     platforms: [

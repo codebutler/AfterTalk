@@ -322,10 +322,10 @@ public actor AFPFuseReconnectController<Value: Sendable> {
                 if delay > .zero {
                     try await sleep(delay)
                 }
-                await self.recordAttempt()
+                self.recordAttempt()
                 do {
                     let value = try await perform()
-                    return await self.recordSuccess(value: value)
+                    return self.recordSuccess(value: value)
                 } catch {
                     if error is CancellationError {
                         throw error

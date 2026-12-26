@@ -20,7 +20,7 @@
 @_spi(ExperimentalCustomExecutors) @_spi(ExperimentalScheduling) import _Concurrency
 
 final class ReactorExecutor: MainExecutor, TaskExecutor, SchedulingExecutor, @unchecked Sendable {
-    nonisolated(unsafe) static let shared = ReactorExecutor()
+    static let shared = ReactorExecutor()
 
     private var ready: [UnownedJob] = []
     private var timers: [(deadline: ContinuousClock.Instant, job: UnownedJob)] = []

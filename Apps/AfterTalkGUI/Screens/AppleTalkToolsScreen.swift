@@ -1200,7 +1200,7 @@ struct AppleTalkToolsScreen: Screen {
 
             Child("##pkt_hex", size: ImVec2(hexW, inspectorH),
                   childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
-                  windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_HorizontalScrollbar.rawValue)) { [self] in
+                  windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_HorizontalScrollbar.rawValue)) {
                 if let pkt = selected {
                     let bytesPerLine = hexW >= 500 ? 16 : 8
                     let lines = pkt.formattedHexDump(bytesPerLine: bytesPerLine)

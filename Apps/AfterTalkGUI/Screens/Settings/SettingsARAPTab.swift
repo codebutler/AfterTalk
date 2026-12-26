@@ -43,11 +43,11 @@ extension SettingsScreen {
         let startBtnW: Float = 84
         SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
         if arap.isRunning {
-            Button("Stop", size: ImVec2(startBtnW, 0)) { [self] in
+            Button("Stop", size: ImVec2(startBtnW, 0)) {
                 arap.stop()
             }
         } else if arap.isStarting {
-            Button("Cancel", size: ImVec2(startBtnW, 0)) { [self] in
+            Button("Cancel", size: ImVec2(startBtnW, 0)) {
                 arap.stop()
             }
         } else {
@@ -90,7 +90,7 @@ extension SettingsScreen {
                     Text("Serial Port:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
                     SetNextItemWidth(pickerW)
-                    Combo("##arap_serial_picker", previewValue: pickerPreview) { [self] in
+                    Combo("##arap_serial_picker", previewValue: pickerPreview) {
                         if devices.isEmpty {
                             Selectable(
                                 "No USB serial devices detected",
@@ -165,7 +165,7 @@ extension SettingsScreen {
                 )
                 Checkbox("Enable TCP Listener (WiModem232 / Emulators)", value: tcpEnableBinding)
 
-                BeginDisabled(!arap.enableTCP) { [self] in
+                BeginDisabled(!arap.enableTCP) {
                     let portBinding = Binding<String>(
                         get: { arap.tcpPortText },
                         set: { val in
@@ -186,8 +186,8 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: AppleTalk Network & DES Authentication
-        PlatinumGroupBox("AppleTalk Network & Authentication", width: tabInnerWidth) { [self] in
-            BeginDisabled(locked) { [self] in
+        PlatinumGroupBox("AppleTalk Network & Authentication", width: tabInnerWidth) {
+            BeginDisabled(locked) {
                 let nameBinding = Binding<String>(
                     get: { arap.serverName },
                     set: { arap.serverName = $0; arap.persistConfig() }

@@ -382,13 +382,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         guard !relativePath.isEmpty else { throw AFPVolumeError.accessDenied }
         let fullPath = try contained(relativePath)
 
-        guard FileManager.default.fileExists(atPath: fullPath.path) else {
+        // Check if path exists and whether it is a non-empty directory
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir) else {
             throw AFPVolumeError.objectNotFound
         }
-
-        // Check if directory is empty
-        var isDir: ObjCBool = false
-        FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir)
         if isDir.boolValue {
             let contents = try? FileManager.default.contentsOfDirectory(atPath: fullPath.path)
             if let contents = contents, !contents.isEmpty {
@@ -832,7 +830,7 @@ actor LocalForkHandle: ForkHandle {
         if forWriting && !readOnly {
             // Create file if it doesn't exist (including resource fork AppleDouble files)
             if !FileManager.default.fileExists(atPath: url.path) {
-                FileManager.default.createFile(atPath: url.path, contents: nil)
+                _ = FileManager.default.createFile(atPath: url.path, contents: nil)
             }
             fileHandle = try FileHandle(forUpdating: url)
         } else {

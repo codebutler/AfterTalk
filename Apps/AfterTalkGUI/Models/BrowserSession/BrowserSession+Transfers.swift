@@ -221,7 +221,7 @@ extension BrowserSession {
 
         let tempURL = localURL.deletingLastPathComponent()
             .appendingPathComponent(".\(localURL.lastPathComponent).afttmp.\(UUID().uuidString)")
-        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        _ = FileManager.default.createFile(atPath: tempURL.path, contents: nil)
         defer {
             try? FileManager.default.removeItem(at: tempURL)
         }

@@ -1053,7 +1053,7 @@ extension AFPSessionHandler {
             let comment = try reader.pascal()
             if isReadOnly(volume) { return r(.accessDenied) }
             let node = try await lookUp(volume, directoryID, path)
-            try await withDesktop(volume) {
+            _ = try await withDesktop(volume) {
                 try await $0.setComment(nodeID: node.nodeID, comment: Data(comment.prefix(AFPDesktopLimits.maxCommentLength)))
             }
             return .success()

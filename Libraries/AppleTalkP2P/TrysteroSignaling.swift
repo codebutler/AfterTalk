@@ -542,7 +542,7 @@ private final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandl
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        var frame = unwrapInboundIn(data)
+        let frame = unwrapInboundIn(data)
         switch frame.opcode {
         case .text, .continuation:
             var payload = frame.unmaskedData
@@ -765,22 +765,16 @@ public actor NostrRelayPool: SignalingTransport {
                         }
                     )
 
-                    let addTLS: EventLoopFuture<Void>
-                    if let sslContext {
-                        do {
+                    do {
+                        if let sslContext {
                             let sslHandler = try NIOSSLClientHandler(context: sslContext, serverHostname: host)
-                            addTLS = channel.pipeline.addHandler(sslHandler)
-                        } catch {
-                            return channel.eventLoop.makeFailedFuture(error)
+                            try channel.pipeline.syncOperations.addHandler(sslHandler)
                         }
-                    } else {
-                        addTLS = channel.eventLoop.makeSucceededVoidFuture()
-                    }
-
-                    return addTLS.flatMap {
-                        channel.pipeline.addHTTPClientHandlers(withClientUpgrade: config)
-                    }.flatMap {
-                        channel.pipeline.addHandler(httpHandler)
+                        try channel.pipeline.syncOperations.addHTTPClientHandlers(withClientUpgrade: config)
+                        try channel.pipeline.syncOperations.addHandler(httpHandler)
+                        return channel.eventLoop.makeSucceededVoidFuture()
+                    } catch {
+                        return channel.eventLoop.makeFailedFuture(error)
                     }
                 }
 

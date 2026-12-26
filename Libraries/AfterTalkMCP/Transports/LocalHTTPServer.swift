@@ -323,9 +323,10 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
             let head = HTTPResponseHead(version: version, status: HTTPResponseStatus(statusCode: response.statusCode), headers: nioHeaders)
             var buf = channel.allocator.buffer(capacity: data.count)
             buf.writeBytes(data)
+            let immutableBuf = buf
             try? await channel.eventLoop.submit {
                 channel.write(HTTPServerResponsePart.head(head), promise: nil)
-                channel.write(HTTPServerResponsePart.body(.byteBuffer(buf)), promise: nil)
+                channel.write(HTTPServerResponsePart.body(.byteBuffer(immutableBuf)), promise: nil)
                 channel.writeAndFlush(HTTPServerResponsePart.end(nil), promise: nil)
             }.get()
 

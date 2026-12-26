@@ -310,7 +310,8 @@ MainActor.assumeIsolated {
     }
     app.run(
         scene,
-        onConfigure: { dpiScale in
+        onConfigure: { [weak appState] dpiScale in
+            guard let appState else { return }
             AppFonts.load(dpiScale: dpiScale)
             appState.applyCurrentScheme()
             appState.applyCurrentAppearance()
@@ -899,7 +900,8 @@ MainActor.assumeIsolated {
     }
     app.run(
         scene,
-        onConfigure: { dpiScale in
+        onConfigure: { [weak appState] dpiScale in
+            guard let appState else { return }
             AppFonts.load(dpiScale: dpiScale)
             appState.applyCurrentScheme()
             appState.applyCurrentAppearance()

@@ -1036,7 +1036,7 @@ public actor AURPRouterPort: RouterPort {
         tickleTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
-                let interval = await self.tickleInterval
+                let interval = self.tickleInterval
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled else { break }
                 await self.sendTickle()

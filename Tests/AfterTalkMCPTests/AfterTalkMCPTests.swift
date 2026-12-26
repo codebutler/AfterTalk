@@ -37,7 +37,7 @@ struct AfterTalkMCPTests {
         )
         let backend = StandaloneMCPBackend(configuration: config)
         let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
-        let (clientTransport, serverTransport) = await InMemoryTransport.makePair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await server.start(transport: serverTransport)
         let client = Client(name: "AfterTalkTestClient", version: "1.0.0")
@@ -125,7 +125,7 @@ struct AfterTalkMCPTests {
         )
         let backend = StandaloneMCPBackend(configuration: config)
         let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
-        let (clientTransport, serverTransport) = await InMemoryTransport.makePair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await server.start(transport: serverTransport)
         let client = Client(name: "ReadOnlyTest", version: "1.0.0")
@@ -286,7 +286,7 @@ struct AfterTalkMCPTests {
 
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
         let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
-        let (cTx, sTx) = await InMemoryTransport.makePair()
+        let (cTx, sTx) = InMemoryTransport.makePair()
         try await server.start(transport: sTx)
         let client = Client(name: "AFPLoopbackTest", version: "1.0.0")
         _ = try await client.connect(transport: cTx)
@@ -543,7 +543,7 @@ struct AfterTalkMCPTests {
     func testGUIBackendAndStateSlicing() async throws {
         let mockGUI = MockGUIMCPBackend()
         let (server, eventTask) = await MCPServerFactory.makeServer(backend: mockGUI)
-        let (cTx, sTx) = await InMemoryTransport.makePair()
+        let (cTx, sTx) = InMemoryTransport.makePair()
         try await server.start(transport: sTx)
         let client = Client(name: "GUITestClient", version: "1.0.0")
         _ = try await client.connect(transport: cTx)

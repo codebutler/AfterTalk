@@ -563,14 +563,12 @@ struct AURPTests {
         let (cLink, sLink) = AURPLoopbackWireLink.makePair()
         let riReqCountLock = NSLock()
         nonisolated(unsafe) var riReqSeen = 0
-        nonisolated(unsafe) var rxConnID: UInt16 = 0
 
         _ = try await sLink.open { raw in
             guard let pkt = AURPPacket.decode(raw),
                   case .routing(let hdr, let cmd) = pkt.body else { return }
             switch cmd {
             case .openReq:
-                riReqCountLock.withLock { rxConnID = hdr.connectionID }
                 let rsp = AURPPacket.routing(
                     destinationDI: .null, sourceDI: .null,
                     connectionID: hdr.connectionID, sequenceNumber: 0,

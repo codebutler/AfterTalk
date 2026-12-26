@@ -90,7 +90,7 @@ struct PPCTransportOptions: ParsableArguments {
         }
 
         if isEtherTalk, let configurable = io as? any AppleTalkRouterConfigurable {
-            let router = try? await AppleTalkZoneDiscovery.probeRouter(
+            let router = await AppleTalkZoneDiscovery.probeRouter(
                 io: io,
                 replySocket: replySocket,
                 timeout: .milliseconds(450)
