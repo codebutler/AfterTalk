@@ -169,7 +169,7 @@ extension SettingsScreen {
                     TextDisabled("No active fuse.aftertalk volumes mounted.")
                     TextDisabled("Connect to a server in Chooser and select File Manager (FUSE) to mount.")
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
                 ListFontScope { [self] in
                     Table(
@@ -234,9 +234,9 @@ extension SettingsScreen {
                                 .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 
@@ -264,7 +264,7 @@ extension SettingsScreen {
                 Spacing()
                 Text(fskit.errorMessage)
                     .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             } else if !fskit.statusMessage.isEmpty {
                 Spacing()
                 Caption(fskit.statusMessage, wrapped: true)

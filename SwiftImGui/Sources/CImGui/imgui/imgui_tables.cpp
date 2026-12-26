@@ -201,7 +201,9 @@ Index of this file:
 #ifndef IMGUI_DISABLE
 #include "imgui_internal.h"
 #include "../include/platinum_cdef.h"
+#include "../include/platinum_hooks.h"
 extern "C" bool PlatinumIsWindowActive(void);
+extern "C" bool PlatinumIsDarkMode(void);
 
 // System includes
 #include <stdint.h>     // intptr_t
@@ -3001,7 +3003,7 @@ void ImGui::TableDrawBorders(ImGuiTable* table)
         ImRect outer_border = table->OuterRect;
         outer_border.Max.y = ImMin(outer_border.Max.y, draw_y2_limit); // Clamp but keep bottom border non-visible.
         const ImU32 outer_col = is_platinum
-            ? (win_active ? IM_COL32(0x00, 0x00, 0x00, 0xFF) : IM_COL32(0x55, 0x55, 0x55, 0xFF))
+            ? (win_active ? PlatinumChrome().black : PlatinumChrome().inactive_border)
             : table->BorderColorStrong;
         if ((table->Flags & ImGuiTableFlags_BordersOuter) == ImGuiTableFlags_BordersOuter)
         {
@@ -3560,9 +3562,12 @@ void ImGui::TableHeader(const char* label)
     //window->DrawList->AddCircleFilled(ImVec2(ellipsis_max, label_pos.y), 40, IM_COL32_WHITE);
     if (is_platinum_hdr)
     {
-        const ImU32 hdr_text_col = !hdr_win_active ? IM_COL32(0x55, 0x55, 0x55, 0xFF)
-                                 : hdr_pressed ? IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-                                 : IM_COL32(0x00, 0x00, 0x00, 0xFF);
+        const bool hdr_dark = PlatinumIsDarkMode();
+        const ImU32 hdr_text_col = !hdr_win_active
+            ? (hdr_dark ? IM_COL32(0x7A, 0x7A, 0x84, 0xFF) : IM_COL32(0x55, 0x55, 0x55, 0xFF))
+            : hdr_pressed
+            ? IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+            : (hdr_dark ? IM_COL32(0xEC, 0xEC, 0xF2, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF));
         PushStyleColor(ImGuiCol_Text, hdr_text_col);
         RenderTextEllipsis(window->DrawList, label_pos, ImVec2(ellipsis_max, bb.Max.y), ellipsis_max, label, label_end, &label_size);
         PopStyleColor();

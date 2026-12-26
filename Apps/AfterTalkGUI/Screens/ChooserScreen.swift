@@ -163,7 +163,7 @@ struct ChooserScreen: Screen {
                 state.selectChooserService(.laserWriter)
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     @UIBuilder private func renderZonesList(zones: [String], height: Float) -> Void {
@@ -190,7 +190,7 @@ struct ChooserScreen: Screen {
                 Text(zones[i])
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     @UIBuilder private func renderServiceTile(
@@ -229,12 +229,12 @@ struct ChooserScreen: Screen {
                         Text(title)
                             .styleColor(
                                 ImGuiCol(ImGuiCol_Text.rawValue),
-                                winActive ? ImVec4(1, 1, 1, 1) : ImVec4(0.27, 0.27, 0.27, 1)
+                                UI.platinumRowTextColor(selected: true)
                             )
                     }
                     .styleColor(
                         ImGuiCol(ImGuiCol_ChildBg.rawValue),
-                        winActive ? UI.platinumHighlightColor : ImVec4(0.80, 0.80, 0.80, 1.0)
+                        winActive ? UI.platinumHighlightColor : UI.platinumInactiveSelectionBgColor
                     )
                 } else {
                     SetCursorPos(ImVec2(labelX, labelY))
@@ -372,7 +372,7 @@ struct ChooserScreen: Screen {
                 }
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     private struct LiveNameCollisionInfo {
@@ -543,7 +543,7 @@ struct ChooserScreen: Screen {
                 }
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     // MARK: - Footer

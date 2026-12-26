@@ -148,6 +148,58 @@ public enum UI {
         PlatinumIsWindowActive()
     }
 
+    /// Whether Dark Platinum mode is currently active.
+    public static var isDarkMode: Bool {
+        PlatinumIsDarkMode()
+    }
+
+    /// Document / list / table interior background (`#FFFFFF` in Light Platinum, `#1B1B1F` in Dark Platinum).
+    public static var platinumDocumentBgColor: ImVec4 {
+        isDarkMode
+            ? ImVec4(0.106, 0.106, 0.122, 1.0)
+            : ImVec4(1.0, 1.0, 1.0, 1.0)
+    }
+
+    /// Primary table row background matching `platinumDocumentBgColor`.
+    public static var platinumTableRowBgColor: ImVec4 {
+        platinumDocumentBgColor
+    }
+
+    /// Alternating table row background (`#F6F6F6` in Light Platinum, `#212126` in Dark Platinum).
+    public static var platinumTableRowAltBgColor: ImVec4 {
+        isDarkMode
+            ? ImVec4(0.129, 0.129, 0.149, 1.0)
+            : ImVec4(0.96, 0.96, 0.96, 1.0)
+    }
+
+    /// Inactive list/pill selection background (`#CCCCCC` in Light Platinum, `#3B3B44` in Dark Platinum).
+    public static var platinumInactiveSelectionBgColor: ImVec4 {
+        isDarkMode
+            ? ImVec4(0.231, 0.231, 0.267, 1.0)
+            : ImVec4(0.80, 0.80, 0.80, 1.0)
+    }
+
+    /// Inactive list/pill selection text (`#444444` in Light Platinum, `#C6C6D0` in Dark Platinum).
+    public static var platinumInactiveSelectionTextColor: ImVec4 {
+        isDarkMode
+            ? ImVec4(0.776, 0.776, 0.816, 1.0)
+            : ImVec4(0.27, 0.27, 0.27, 1.0)
+    }
+
+    /// Semantic error text color calibrated for Light or Dark Platinum surfaces.
+    public static var platinumErrorTextColor: ImVec4 {
+        isDarkMode
+            ? ImVec4(1.0, 0.43, 0.43, 1.0)
+            : ImVec4(0.75, 0.12, 0.12, 1.0)
+    }
+
+    /// Semantic warning / attention text color calibrated for Light or Dark Platinum surfaces.
+    public static var platinumWarningTextColor: ImVec4 {
+        isDarkMode
+            ? ImVec4(0.96, 0.67, 0.27, 1.0)
+            : ImVec4(0.58, 0.27, 0.05, 1.0)
+    }
+
     /// Active Platinum scheme highlight/accent color as ImVec4.
     public static var platinumHighlightColor: ImVec4 {
         var r: UInt8 = 0x33
@@ -167,15 +219,22 @@ public enum UI {
     }
 
     /// Selection row background for Platinum lists and tables:
-    /// full accent highlight when the window is active, muted #CCCCCC when inactive.
+    /// full accent highlight when the window is active, muted neutral when inactive.
     public static func platinumRowHighlightU32() -> ImU32 {
-        isWindowActive ? platinumHighlightU32() : 0xFFCCCCCC
+        if isWindowActive {
+            return platinumHighlightU32()
+        }
+        return isDarkMode ? 0xFF443B3B : 0xFFCCCCCC
     }
 
-    /// Text color for Platinum list and table rows (white on active selection, #444444 on inactive selection).
+    /// Text color for Platinum list and table rows (white on active selection, muted on inactive selection).
     public static func platinumRowTextColor(selected: Bool) -> ImVec4 {
-        guard selected else { return ImVec4(0, 0, 0, 1) }
-        return isWindowActive ? ImVec4(1, 1, 1, 1) : ImVec4(0.27, 0.27, 0.27, 1)
+        guard selected else {
+            return isDarkMode
+                ? ImVec4(0.925, 0.925, 0.950, 1.0)
+                : ImVec4(0.0, 0.0, 0.0, 1.0)
+        }
+        return isWindowActive ? ImVec4(1, 1, 1, 1) : platinumInactiveSelectionTextColor
     }
 
     /// Printable ASCII/Unicode characters typed this frame (empty when an InputText is focused).

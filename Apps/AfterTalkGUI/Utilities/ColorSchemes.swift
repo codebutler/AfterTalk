@@ -6,6 +6,29 @@
 import AfterTalkClient
 import CImGui
 
+/// User-selectable light/dark appearance mode for AfterTalkGUI.
+enum AppearanceMode: Int32, CaseIterable {
+    case system = 0
+    case light = 1
+    case dark = 2
+
+    var label: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var caption: String {
+        switch self {
+        case .system: return "Matches your desktop Light or Dark appearance automatically."
+        case .light: return "Classic Mac OS 9 Platinum light chrome and white document surfaces."
+        case .dark: return "Dark Platinum chrome with matching accent highlights and dark document surfaces."
+        }
+    }
+}
+
 struct PlatinumScheme {
     let name: String
     let c0: (UInt8, UInt8, UInt8)
@@ -47,6 +70,92 @@ struct PlatinumScheme {
             c3.0, c3.1, c3.2,
             c4.0, c4.1, c4.2
         )
+    }
+
+    /// Generates an authentic 5-stop Mac OS 9 Platinum color ramp (`c0..c4`) from an OS accent RGB color.
+    /// Achromatic accents (e.g. macOS Graphite) map to a clean Graphite/Silver ramp; chromatic accents
+    /// preserve the exact system hue across highlight (`c1`), base (`c0`), shadow (`c2`), dark (`c3`), and
+    /// selection (`c4`) stops with guaranteed text contrast in both Light and Dark Platinum modes.
+    static func fromSystemAccent(rgb: (UInt8, UInt8, UInt8), name: String = "System") -> PlatinumScheme {
+        let r = Double(rgb.0) / 255.0
+        let g = Double(rgb.1) / 255.0
+        let b = Double(rgb.2) / 255.0
+
+        let maxC = max(r, max(g, b))
+        let minC = min(r, min(g, b))
+        let delta = maxC - minC
+        let l = (maxC + minC) * 0.5
+        let s: Double = {
+            guard delta > 0.0001 else { return 0 }
+            return delta / (1.0 - abs(2.0 * l - 1.0))
+        }()
+
+        // Achromatic / Graphite accent (e.g. macOS Graphite)
+        if s < 0.08 {
+            return PlatinumScheme(
+                name: name,
+                c0: (0xBB, 0xBB, 0xBB),
+                c1: (0xDD, 0xDD, 0xDD),
+                c2: (0x88, 0x88, 0x88),
+                c3: (0x66, 0x66, 0x66),
+                c4: (0x44, 0x44, 0x44)
+            )
+        }
+
+        // Hue in [0, 360)
+        var h: Double = 0
+        if delta > 0.0001 {
+            if maxC == r {
+                h = 60.0 * (((g - b) / delta).truncatingRemainder(dividingBy: 6.0))
+            } else if maxC == g {
+                h = 60.0 * (((b - r) / delta) + 2.0)
+            } else {
+                h = 60.0 * (((r - g) / delta) + 4.0)
+            }
+            if h < 0 { h += 360.0 }
+        }
+
+        func hslToRGB(hue: Double, sat: Double, light: Double) -> (UInt8, UInt8, UInt8) {
+            let c = (1.0 - abs(2.0 * light - 1.0)) * sat
+            let x = c * (1.0 - abs((hue / 60.0).truncatingRemainder(dividingBy: 2.0) - 1.0))
+            let m = light - c * 0.5
+            let (r1, g1, b1): (Double, Double, Double)
+            switch hue {
+            case 0..<60:    (r1, g1, b1) = (c, x, 0)
+            case 60..<120:  (r1, g1, b1) = (x, c, 0)
+            case 120..<180: (r1, g1, b1) = (0, c, x)
+            case 180..<240: (r1, g1, b1) = (0, x, c)
+            case 240..<300: (r1, g1, b1) = (x, 0, c)
+            default:        (r1, g1, b1) = (c, 0, x)
+            }
+            let rByte = UInt8(max(0, min(255, Int(((r1 + m) * 255.0).rounded()))))
+            let gByte = UInt8(max(0, min(255, Int(((g1 + m) * 255.0).rounded()))))
+            let bByte = UInt8(max(0, min(255, Int(((b1 + m) * 255.0).rounded()))))
+            return (rByte, gByte, bByte)
+        }
+
+        let satSoft = min(max(s, 0.30), 0.78)
+        let satRich = min(max(s, 0.35), 0.82)
+        let satDeep = min(max(s, 0.38), 0.85)
+
+        let c1 = hslToRGB(hue: h, sat: satSoft, light: 0.80)
+        let c0 = hslToRGB(hue: h, sat: satSoft, light: 0.60)
+        let c2 = hslToRGB(hue: h, sat: satRich, light: 0.45)
+        let c3 = hslToRGB(hue: h, sat: satRich, light: 0.34)
+
+        // Cap c4 perceived luminance <= 96 so white text in Light Mode always has strong contrast (even for Yellow/Green)
+        var c4 = hslToRGB(hue: h, sat: satDeep, light: 0.24)
+        let c4Lum = 0.299 * Double(c4.0) + 0.587 * Double(c4.1) + 0.114 * Double(c4.2)
+        if c4Lum > 96.0 {
+            let scale = 96.0 / c4Lum
+            c4 = (
+                UInt8(max(0, min(255, Int((Double(c4.0) * scale).rounded())))),
+                UInt8(max(0, min(255, Int((Double(c4.1) * scale).rounded())))),
+                UInt8(max(0, min(255, Int((Double(c4.2) * scale).rounded()))))
+            )
+        }
+
+        return PlatinumScheme(name: name, c0: c0, c1: c1, c2: c2, c3: c3, c4: c4)
     }
 }
 
@@ -91,6 +200,13 @@ struct FinderLabelInfo {
 
     /// Subtle tint for unselected icon/list label pill in Finder
     var tintU32: ImU32 {
+        if PlatinumIsDarkMode() {
+            // Blend 36% label color with 64% dark document surface (#1B1B1F) for crisp light text readability
+            let r = UInt8((Int(rgb.0) * 36 + 0x1B * 64) / 100)
+            let g = UInt8((Int(rgb.1) * 36 + 0x1B * 64) / 100)
+            let b = UInt8((Int(rgb.2) * 36 + 0x1F * 64) / 100)
+            return ImU32(r) | (ImU32(g) << 8) | (ImU32(b) << 16) | (ImU32(255) << 24)
+        }
         // Blend 28% label color with 72% white for crisp readability on black text
         let r = UInt8((Int(rgb.0) * 28 + 255 * 72) / 100)
         let g = UInt8((Int(rgb.1) * 28 + 255 * 72) / 100)

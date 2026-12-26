@@ -2156,7 +2156,7 @@ bool ImGui::BeginComboPopup(ImGuiID popup_id, const ImRect& bb, ImGuiComboFlags 
     if (PLATINUM_STYLE)
     {
         PushFont(GetDefaultFont());
-        PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        PushStyleColor(ImGuiCol_Text, g.Style.Colors[ImGuiCol_Text]);
         PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
     }
     if (!ret)
@@ -7818,7 +7818,7 @@ bool ImGui::Selectable(const char* label, bool selected, ImGuiSelectableFlags fl
             if (is_platinum_menu)
                 col = GetColorU32(ImGuiCol_Header); // Authentic deep Platinum menu highlight (s4)
             else if (PLATINUM_STYLE && !is_popup_menu && !sel_win_active)
-                col = IM_COL32(0xCC, 0xCC, 0xCC, 255);
+                col = PlatinumChrome().inactive_sel_bg;
             else
                 col = GetColorU32((held && highlighted) ? ImGuiCol_HeaderActive : highlighted ? ImGuiCol_HeaderHovered : ImGuiCol_Header);
             RenderFrame(bb.Min, bb.Max, col, false, style.SelectableRounding);

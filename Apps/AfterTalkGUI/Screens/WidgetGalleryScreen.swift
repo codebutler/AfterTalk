@@ -48,13 +48,14 @@ struct CDEFBox: Screen {
                  Int32(rect.maxY.rounded(.down)))
             if let label {
                 let size = UI.calcTextSize(label)
+                let dark = UI.isDarkMode
                 let color: ImU32
                 if labelPressed {
                     color = galleryCol32(0xFF, 0xFF, 0xFF)
                 } else if labelActive {
-                    color = galleryCol32(0x00, 0x00, 0x00)
+                    color = dark ? galleryCol32(0xEC, 0xEC, 0xF2) : galleryCol32(0x00, 0x00, 0x00)
                 } else {
-                    color = galleryCol32(0x88, 0x88, 0x88)
+                    color = dark ? galleryCol32(0x78, 0x78, 0x82) : galleryCol32(0x88, 0x88, 0x88)
                 }
                 dl.pointee.AddText(
                     nil, 0,
@@ -81,7 +82,7 @@ struct WidgetGalleryScreen: Screen {
                position: ImVec2(16, 16),
                positionCondition: windowCond) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .widgetGallery }
-            TextDisabled("AfterTalk Platinum CDEF / WDEF drawing — \(platinumSchemes[appState.currentSchemeIndex].name) scheme")
+            TextDisabled("AfterTalk Platinum CDEF / WDEF drawing — \(appState.activeScheme.name) scheme")
             Spacing()
             Group {
                 renderButtons()

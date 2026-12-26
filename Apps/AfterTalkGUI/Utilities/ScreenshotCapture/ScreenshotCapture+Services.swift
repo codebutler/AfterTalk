@@ -630,12 +630,12 @@ extension ScreenshotCapture {
         await waitFrames(250)
 
         let savedPlatformOverride = appState.mountUIPlatformOverride
-        let savedMatch = appState.matchOmarchyThemeAccent
+        let savedUseSystem = appState.useSystemAccentScheme
         let savedAccent = appState.omarchyThemeAccent
 
         // 1. macOS Settings -> Appearance (confirm zero regression on macOS)
         appState.mountUIPlatformOverride = .macOS
-        appState.matchOmarchyThemeAccent = false
+        appState.useSystemAccentScheme = false
         appState.omarchyThemeAccent = nil
         appState.applyCurrentScheme()
         appState.selectedSettingsTab = 7
@@ -644,21 +644,21 @@ extension ScreenshotCapture {
         await waitFrames(350)
         await snap("01-settings-appearance-macos.png", in: outputDir, focusedOnly: true)
 
-        // 2. Linux / Omarchy Settings -> Appearance (Tokyo Night accent matched)
+        // 2. Linux / Omarchy Settings -> Appearance (System variation with Tokyo Night accent)
         appState.mountUIPlatformOverride = .linux
         appState.omarchyThemeAccent = OmarchyThemeAccent(
             color: RGBColor(red: 0x7A, green: 0xA2, blue: 0xF7),
             source: .colorsToml,
             themeName: "Tokyo Night"
         )
-        appState.matchOmarchyThemeAccent = true
+        appState.useSystemAccentScheme = true
         appState.applyCurrentScheme()
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
         await snap("02-settings-appearance-omarchy-active.png", in: outputDir, focusedOnly: true)
 
-        // 3. Linux / Omarchy Settings -> Appearance (Unchecked / no theme detected)
-        appState.matchOmarchyThemeAccent = false
+        // 3. Linux / Omarchy Settings -> Appearance (No Omarchy theme detected)
+        appState.useSystemAccentScheme = false
         appState.omarchyThemeAccent = nil
         appState.applyCurrentScheme()
         SetWindowFocus.now(AfterTalkWindowID.settings)
@@ -667,7 +667,7 @@ extension ScreenshotCapture {
 
         appState.showSettings = false
         appState.mountUIPlatformOverride = savedPlatformOverride
-        appState.matchOmarchyThemeAccent = savedMatch
+        appState.useSystemAccentScheme = savedUseSystem
         appState.omarchyThemeAccent = savedAccent
         appState.applyCurrentScheme()
         await waitFrames(150)

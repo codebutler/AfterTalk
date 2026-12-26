@@ -7771,13 +7771,13 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     {
         // Embossed shadow at +1,+1 (TEXT_SHADOW color)
         window->DrawList->AddText(NULL, 0.0f, ImVec2(text_pos.x + 1.0f, text_pos.y + 1.0f), PLATINUM_TEXT_SHADOW, name, name_end);
-        // Main text (black)
-        window->DrawList->AddText(NULL, 0.0f, text_pos, PLATINUM_BLACK, name, name_end);
+        // Main text (black in Light Platinum, crisp off-white in Dark Platinum)
+        window->DrawList->AddText(NULL, 0.0f, text_pos, PLATINUM_TITLE_TEXT, name, name_end);
     }
     else
     {
-        // Authentic Mac OS 9 WDEF 64 inactive title: crisp #777777 gray, no emboss shadow
-        window->DrawList->AddText(NULL, 0.0f, text_pos, IM_COL32(0x77, 0x77, 0x77, 255), name, name_end);
+        // Authentic Mac OS 9 WDEF 64 inactive title: muted gray, no emboss shadow
+        window->DrawList->AddText(NULL, 0.0f, text_pos, PlatinumChrome().inactive_title, name, name_end);
     }
 
     window->DrawList->PopClipRect();
@@ -13062,7 +13062,7 @@ bool ImGui::BeginPopupEx(ImGuiID id, ImGuiWindowFlags extra_window_flags)
     {
         PopStyleVar();
         PushFont(GetDefaultFont());
-        PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        PushStyleColor(ImGuiCol_Text, g.Style.Colors[ImGuiCol_Text]);
         PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
     }
     if (!is_open) // NB: Begin can return false when the popup is completely clipped (e.g. zero size display)
@@ -13096,7 +13096,7 @@ bool ImGui::BeginPopupMenuEx(ImGuiID id, const char* label, ImGuiWindowFlags ext
     {
         PopStyleVar();
         PushFont(GetDefaultFont());
-        PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        PushStyleColor(ImGuiCol_Text, g.Style.Colors[ImGuiCol_Text]);
         PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
     }
     if (!is_open) // NB: Begin can return false when the popup is completely clipped (e.g. zero size display)

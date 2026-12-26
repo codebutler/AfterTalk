@@ -907,6 +907,62 @@ struct NativeWindowManagerLifecycleTests {
         stepFrame()
         #expect(mgr.activeOverlayCount == 0)
     }
+
+    @Test("Dark Platinum mode toggles global state, bumps generation, and renders all controls cleanly")
+    func darkPlatinumModeToggleAndRendering() {
+        let originalDark = PlatinumIsDarkMode()
+        defer { PlatinumSetDarkMode(originalDark) }
+
+        withHeadlessImGuiContext {
+            PlatinumSetDarkMode(false)
+            #expect(!UI.isDarkMode)
+            #expect(UI.platinumDocumentBgColor.x > 0.9)
+            #expect(UI.platinumRowTextColor(selected: false).x < 0.1)
+
+            let genBefore = CImGui_GetPlatinumSchemeGeneration()
+            PlatinumSetDarkMode(true)
+            #expect(UI.isDarkMode)
+            #expect(CImGui_GetPlatinumSchemeGeneration() > genBefore)
+            #expect(UI.platinumDocumentBgColor.x < 0.2)
+            #expect(UI.platinumRowTextColor(selected: false).x > 0.85)
+            #expect(UI.platinumErrorTextColor.x > 0.9)
+
+            // Verify ImGuiStyle updated to dark chrome and light text
+            let style = ImGui.GetStyle()
+            #expect(style.pointee.Colors.0.x > 0.85)  // ImGuiCol_Text
+            #expect(style.pointee.Colors.2.x < 0.25)  // ImGuiCol_WindowBg
+
+            var checked = true
+            var radio: Int32 = 1
+            var comboIdx: Int32 = 0
+            var inputText = "Dark Platinum"
+            var tabSel: Int32 = 0
+
+            runHeadlessFrame {
+                Window("Dark Platinum Test", size: ImVec2(500, 400)) {
+                    PlatinumTabView("##dark_tabs", tabs: ["General", "Appearance"], selection: Binding(get: { tabSel }, set: { tabSel = $0 })) {
+                        PlatinumGroupBox("Controls") {
+                            Button("OK") {}.isDefault()
+                            SameLine()
+                            Button("Cancel") {}
+                            Checkbox("Enable Dark Mode", value: Binding(get: { checked }, set: { checked = $0 }))
+                            RadioButtonInt("Dark", value: Binding(get: { radio }, set: { radio = $0 }), buttonValue: 1)
+                            Combo("##dark_combo", currentItem: Binding(get: { comboIdx }, set: { comboIdx = $0 }), items: ["System", "Light", "Dark"])
+                            InputText("##dark_input", text: Binding(get: { inputText }, set: { inputText = $0 }))
+                            ProgressBar(fraction: 0.65)
+                            StatusBar("5 items, Dark Platinum")
+                        }
+                    }
+                }
+            }
+
+            // Switching back to Light restores classic light palette
+            PlatinumSetDarkMode(false)
+            #expect(!UI.isDarkMode)
+            #expect(ImGui.GetStyle().pointee.Colors.0.x < 0.1)  // ImGuiCol_Text
+            #expect(ImGui.GetStyle().pointee.Colors.2.x > 0.8)  // ImGuiCol_WindowBg
+        }
+    }
 }
 
 @Suite("SystemTray")

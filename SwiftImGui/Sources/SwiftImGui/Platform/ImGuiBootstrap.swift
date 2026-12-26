@@ -70,56 +70,8 @@ public enum ImGuiBootstrap {
         // Mac OS 9 scrollbar interior track is 15pt (matches WDEF 64 grow box: 22 - 7 = 15pt)
         style.pointee.ScrollbarSize = 15.0
 
-        withUnsafeMutablePointer(to: &style.pointee.Colors) { colorsPtr in
-            colorsPtr.withMemoryRebound(to: ImVec4.self, capacity: Int(ImGuiCol_COUNT.rawValue)) { colors in
-                colors[Int(ImGuiCol_Text.rawValue)]                 = ImVec4(0.0, 0.0, 0.0, 1.0)
-                colors[Int(ImGuiCol_TextDisabled.rawValue)]         = ImVec4(0.47, 0.47, 0.47, 1.0) // #777777
-                colors[Int(ImGuiCol_TextLink.rawValue)]             = ImVec4(0.0, 0.20, 0.72, 1.0)  // Classic Mac blue link (#0033B8)
-                colors[Int(ImGuiCol_WindowBg.rawValue)]             = ImVec4(0.87, 0.87, 0.87, 1.0) // #DDDDDD
-                colors[Int(ImGuiCol_ChildBg.rawValue)]              = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_PopupBg.rawValue)]              = ImVec4(0.87, 0.87, 0.87, 1.0) // #DDDDDD
-                colors[Int(ImGuiCol_Border.rawValue)]               = ImVec4(0.0, 0.0, 0.0, 1.0)
-                colors[Int(ImGuiCol_BorderShadow.rawValue)]         = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_FrameBg.rawValue)]              = ImVec4(1.0, 1.0, 1.0, 1.0)
-                colors[Int(ImGuiCol_FrameBgHovered.rawValue)]       = ImVec4(0.96, 0.96, 0.96, 1.0)
-                colors[Int(ImGuiCol_FrameBgActive.rawValue)]        = ImVec4(0.93, 0.93, 0.93, 1.0)
-                colors[Int(ImGuiCol_TitleBg.rawValue)]              = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_TitleBgActive.rawValue)]        = ImVec4(0.80, 0.80, 0.80, 1.0)
-                colors[Int(ImGuiCol_TitleBgCollapsed.rawValue)]     = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_MenuBarBg.rawValue)]            = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_ScrollbarBg.rawValue)]          = ImVec4(0.93, 0.93, 0.93, 1.0)
-                colors[Int(ImGuiCol_ScrollbarGrab.rawValue)]        = ImVec4(0.73, 0.73, 0.73, 1.0)
-                colors[Int(ImGuiCol_ScrollbarGrabHovered.rawValue)] = ImVec4(0.67, 0.67, 0.67, 1.0)
-                colors[Int(ImGuiCol_ScrollbarGrabActive.rawValue)]  = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_CheckMark.rawValue)]            = ImVec4(0.0, 0.0, 0.0, 1.0)
-                colors[Int(ImGuiCol_SliderGrab.rawValue)]           = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_SliderGrabActive.rawValue)]     = ImVec4(0.40, 0.40, 0.40, 1.0)
-                colors[Int(ImGuiCol_Button.rawValue)]               = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_ButtonHovered.rawValue)]        = ImVec4(0.80, 0.80, 0.80, 1.0)
-                colors[Int(ImGuiCol_ButtonActive.rawValue)]         = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_Separator.rawValue)]            = ImVec4(0.73, 0.73, 0.73, 1.0)
-                colors[Int(ImGuiCol_SeparatorHovered.rawValue)]     = ImVec4(0.53, 0.53, 0.53, 1.0)
-                colors[Int(ImGuiCol_SeparatorActive.rawValue)]      = ImVec4(0.33, 0.33, 0.33, 1.0)
-                // WDEF 64 draws its own diagonal grow box — hide ImGui's resize triangle
-                colors[Int(ImGuiCol_ResizeGrip.rawValue)]           = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_ResizeGripHovered.rawValue)]    = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_ResizeGripActive.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_Tab.rawValue)]                  = ImVec4(0.80, 0.80, 0.80, 1.0)
-                colors[Int(ImGuiCol_TabHovered.rawValue)]           = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_TabSelected.rawValue)]          = ImVec4(0.93, 0.93, 0.93, 1.0)
-                colors[Int(ImGuiCol_TableHeaderBg.rawValue)]        = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_TableBorderStrong.rawValue)]    = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_TableBorderLight.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.13)
-                colors[Int(ImGuiCol_TableRowBg.rawValue)]           = ImVec4(1.0, 1.0, 1.0, 1.0)
-                colors[Int(ImGuiCol_TableRowBgAlt.rawValue)]        = ImVec4(0.97, 0.97, 0.97, 1.0)
-                colors[Int(ImGuiCol_ModalWindowDimBg.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.12)
-                // Hide ImGui's nav cursor — Platinum uses its own focus ring (CDEF 17)
-                colors[Int(ImGuiCol_NavCursor.rawValue)]            = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_DragDropTarget.rawValue)]       = ImVec4(0.20, 0.20, 0.40, 0.75)
-            }
-        }
-
-        // Default Platinum color scheme: Lavender (only set if not yet customized)
+        // Default Platinum color scheme: Lavender (only set if not yet customized).
+        // CImGui_ApplyCurrentPlatinumColorScheme applies the full Light or Dark Platinum palette.
         if CImGui_GetPlatinumSchemeGeneration() <= 1 {
             PlatinumSetColorScheme(
                 0x99, 0x99, 0xCC,

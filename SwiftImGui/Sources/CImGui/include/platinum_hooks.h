@@ -5,18 +5,42 @@
 #include "imgui_internal.h"
 #include <stdint.h>
 
-// Shared Mac OS 9 Platinum WDEF 64 constants (state 0 grayscale window chrome)
-static const ImU32 PLATINUM_BLACK         = IM_COL32(0x00, 0x00, 0x00, 0xFF);
-static const ImU32 PLATINUM_WHITE         = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
-static const ImU32 PLATINUM_FRAME_FILL    = IM_COL32(0xCC, 0xCC, 0xCC, 0xFF);
-static const ImU32 PLATINUM_HIGHLIGHT     = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
-static const ImU32 PLATINUM_SHADOW        = IM_COL32(0x99, 0x99, 0x99, 0xFF);
-static const ImU32 PLATINUM_STRIPE_LIGHT  = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
-static const ImU32 PLATINUM_STRIPE_DARK   = IM_COL32(0x77, 0x77, 0x77, 0xFF);
-static const ImU32 PLATINUM_TEXT_SHADOW   = IM_COL32(0xEE, 0xEE, 0xEE, 0xFF);
-static const ImU32 PLATINUM_INACTIVE_GRAY = IM_COL32(0xDD, 0xDD, 0xDD, 0xFF);
-static const ImU32 PLATINUM_INACTIVE_DARK = IM_COL32(0x99, 0x99, 0x99, 0xFF);
-static const ImU32 PLATINUM_TERMINATOR    = IM_COL32(0xAA, 0xAA, 0xAA, 0xFF);
+// Shared Mac OS 9 Platinum WDEF 64 chrome palette (supports Light & Dark Platinum modes)
+struct PlatinumChromePalette {
+    ImU32 black;
+    ImU32 white;
+    ImU32 frame_fill;
+    ImU32 highlight;
+    ImU32 shadow;
+    ImU32 stripe_light;
+    ImU32 stripe_dark;
+    ImU32 title_text;
+    ImU32 text_shadow;
+    ImU32 inactive_gray;
+    ImU32 inactive_dark;
+    ImU32 inactive_border;
+    ImU32 inactive_title;
+    ImU32 terminator;
+    ImU32 mdef_hi;
+    ImU32 mdef_sh;
+    ImU32 inactive_sel_bg;
+    ImU32 inactive_sel_text;
+};
+
+const PlatinumChromePalette& PlatinumChrome(void);
+
+#define PLATINUM_BLACK         (PlatinumChrome().black)
+#define PLATINUM_WHITE         (PlatinumChrome().white)
+#define PLATINUM_FRAME_FILL    (PlatinumChrome().frame_fill)
+#define PLATINUM_HIGHLIGHT     (PlatinumChrome().highlight)
+#define PLATINUM_SHADOW        (PlatinumChrome().shadow)
+#define PLATINUM_STRIPE_LIGHT  (PlatinumChrome().stripe_light)
+#define PLATINUM_STRIPE_DARK   (PlatinumChrome().stripe_dark)
+#define PLATINUM_TITLE_TEXT    (PlatinumChrome().title_text)
+#define PLATINUM_TEXT_SHADOW   (PlatinumChrome().text_shadow)
+#define PLATINUM_INACTIVE_GRAY (PlatinumChrome().inactive_gray)
+#define PLATINUM_INACTIVE_DARK (PlatinumChrome().inactive_dark)
+#define PLATINUM_TERMINATOR    (PlatinumChrome().terminator)
 
 static const float PLATINUM_TITLEBAR_HEIGHT = 19.0f;
 static const int   PLATINUM_STRIPE_COUNT    = 6;
