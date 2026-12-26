@@ -278,7 +278,8 @@ struct ANALoopbackTests {
             timeout: .seconds(2)
         )
         #expect(discovered.count == 1)
-        #expect(discovered[0].discovery.computerName == "Power Mac G4 OSX")
+        let found = try #require(discovered.first)
+        #expect(found.discovery.computerName == "Power Mac G4 OSX")
 
         // 2. Unauthenticated 0x14 -> 0x01 status beacon over UDP.
         let status = try await ANAClient.pollStatusUDP(host: "127.0.0.1", port: udpPort)

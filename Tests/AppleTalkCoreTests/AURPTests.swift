@@ -468,7 +468,10 @@ struct AURPTests {
         try await remotePeer.pushRouteUpdate([
             AURPEventTuple(eventCode: .netZoneChange, route: AURPRouteTuple(rangeStart: 200, rangeEnd: 205, isExtended: true, distance: 1))
         ])
-        try await Task.sleep(for: .milliseconds(80))
+        for _ in 0..<40 {
+            if await localPeer.learnedZones() == ["NewZone"] { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
         #expect(await localPeer.learnedZones() == ["NewZone"])
 
         // Verify RI-Ack sent in response to RI-Upd had SZI (0x4000) set (AIR 3.0.1 CODE:3 0x46c6).

@@ -110,11 +110,15 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 2. **MCP parity (`Libraries/AfterTalkMCP`)**: Expose the new capability in `AfterTalkMCP` in the same PR — extending existing generalized surfaces first (`TransportSpec`, `FileTarget`, `talk_probe`, `service_*` daemon kinds, `mac_*` decoders, or `AppState.buildMCPStateTree()` / `dispatchMCPGUIAction()` for GUI windows) rather than adding redundant one-off tools, and add tests in `Tests/AfterTalkMCPTests/`.
 3. When adding a GUI feature, also add a demo seed / capture step in `Apps/AfterTalkGUI/Utilities/ScreenshotCapture/` so it is covered by screenshot QA.
 
-### Pull Requests - ALWAYS Include Screenshots for UI Changes
-**IMPORTANT**: Every PR that touches GUI or visual code (`Apps/AfterTalkGUI/`, `SwiftImGui/`, `Apps/AfterTalk/`, icons, themes, layout, dialogs):
-1. **MUST** capture and visually inspect screenshots of every affected window/state (using `./scripts/capture-readme-screenshots.sh qa` or `AFTERTALK_CAPTURE_DIR=/tmp/shots .build/debug/AfterTalkGUI`) before opening or merging the PR.
-2. **MUST** upload and embed the actual screenshots directly in the GitHub PR description using `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit <num> --attach '<path>#<alt text>'`) — do NOT leave text-only notes or local `/tmp/...` paths.
-3. Non-UI PRs must explicitly note `Screenshots: N/A (no UI changes)` in the PR description.
+### Pull Requests - ALWAYS Include Screenshots / Media for UI Changes & Bug/Crash Fixes
+**IMPORTANT**: Every PR that touches GUI/visual code (`Apps/AfterTalkGUI/`, `SwiftImGui/`, `Apps/AfterTalk/`, icons, themes, layout, dialogs, web dashboards such as `docs/test-matrix/`) **OR** fixes a crash or user-visible/VM-reproducible bug:
+1. **UI / visual changes**: **MUST** capture and visually inspect screenshots (and/or short screen-recording videos/GIFs for animations, interactions, or multi-step flows) of every affected window/state (using `./scripts/capture-readme-screenshots.sh qa`, `AFTERTALK_CAPTURE_DIR=/tmp/shots .build/debug/AfterTalkGUI`, or live VM captures) before opening or merging the PR.
+2. **Crash & bug fix PRs (Before & After proof)**: **MUST** include **Before** and **After** visual evidence (screenshots and/or video/GIF) demonstrating the bug/crash reproducing before the fix and the working behavior after the fix:
+   - Covers host GUI crashes/glitches (`AfterTalkGUI` / `AfterTalk`) as well as Classic Mac VM interop crashes and bugs (e.g. Mac OS bomb / Bus Error dialogs, mangled IE rendering, stalled PrintMonitor / Chooser dialogs, broken icons — capture via `scripts/vm-lab/aft-vm-lab screenshot` / QMP `screendump`, `AFTERTALK_CAPTURE_DIR`, or screen recording).
+   - Clearly label **Before** and **After** (for example, `### Before` / `### After` or a side-by-side Markdown table) so reviewers can immediately verify the fix.
+   - If a bug fix is strictly headless/protocol-only with no GUI or Classic Mac visual symptom, explicitly state why visual media does not apply (`Screenshots / Media: N/A (headless protocol/test-only fix with no visual symptom)`) and include concise before/after terminal or test output instead.
+3. **Upload & embed directly in GitHub**: **MUST** upload and embed the actual images/videos directly in the GitHub PR description using `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit <num> --attach '<path>#<alt text>'`) — do NOT leave text-only notes, unattached filenames, or local `/tmp/...` paths.
+4. **Purely non-UI, non-bug-fix PRs** (e.g., docs-only, CI config, internal refactors): must explicitly note `Screenshots / Media: N/A (no UI changes or visual bug fix)` in the PR description.
 
 ### README & Documentation - ALWAYS Keep `README.md` Up to Date
 **IMPORTANT**: Every PR that adds or modifies user-facing features, CLI commands/flags, transports, protocols, GUI screens/dialogs, platforms, or library targets:

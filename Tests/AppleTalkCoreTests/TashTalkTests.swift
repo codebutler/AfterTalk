@@ -15,6 +15,23 @@
 import Testing
 import Foundation
 @testable import AppleTalkCore
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+
+@_silgen_name("posix_openpt")
+private func posix_openpt(_ flags: Int32) -> Int32
+
+@_silgen_name("grantpt")
+private func grantpt(_ fd: Int32) -> Int32
+
+@_silgen_name("unlockpt")
+private func unlockpt(_ fd: Int32) -> Int32
+
+@_silgen_name("ptsname")
+private func ptsname(_ fd: Int32) -> UnsafeMutablePointer<CChar>?
+#endif
 
 @Suite("TashTalk USB LocalTalk Tests")
 struct TashTalkTests {
@@ -507,4 +524,96 @@ struct TashTalkTests {
         }
         return nil
     }
+
+    #if !os(WASI) && (canImport(Darwin) || canImport(Glibc))
+    @Test("POSIXSerialPort keeps PTY open across empty non-blocking reads (VMIN=1, VTIME=0 regression)")
+    func posixSerialPortSurvivesIdleReadsAcrossChunksOnPTY() async throws {
+        // Open a real POSIX pseudo-terminal pair (matching QEMU -chardev pty,id=serial0).
+        // Regression test: with VMIN=0, VTIME=0 under O_NONBLOCK, Darwin termios returns 0
+        // instead of -1/EAGAIN on empty reads, causing drainReadableBytes() to treat the
+        // first drained chunk as EOF and close the serial port immediately.
+        let masterFD = posix_openpt(O_RDWR | O_NOCTTY)
+        try #require(masterFD >= 0)
+        var masterClosed = false
+        defer {
+            if !masterClosed {
+                #if canImport(Darwin)
+                _ = Darwin.close(masterFD)
+                #else
+                _ = Glibc.close(masterFD)
+                #endif
+            }
+        }
+        try #require(grantpt(masterFD) == 0)
+        try #require(unlockpt(masterFD) == 0)
+        let slavePtr = try #require(ptsname(masterFD))
+        let slavePath = String(cString: slavePtr)
+
+        let port = POSIXSerialPort(
+            path: slavePath,
+            configuration: SerialPortConfiguration.arap(baudRate: 57_600, hardwareFlowControl: false)
+        )
+        try await port.open()
+        defer { Task { await port.close() } }
+
+        let stream = await port.incomingBytes()
+        var iterator = stream.makeAsyncIterator()
+
+        // 1. Write chunk 1 from master -> slave; wait so slave drains to empty buffer.
+        let chunk1 = Data("AT\r".utf8)
+        _ = chunk1.withUnsafeBytes { raw in
+            #if canImport(Darwin)
+            Darwin.write(masterFD, raw.baseAddress!, raw.count)
+            #else
+            Glibc.write(masterFD, raw.baseAddress!, raw.count)
+            #endif
+        }
+        let rx1 = try #require(await iterator.next())
+        #expect(rx1 == chunk1)
+
+        // Pause briefly so any second non-blocking read() in drainReadableBytes() runs on empty PTY.
+        try await Task.sleep(for: .milliseconds(80))
+
+        // 2. Write chunk 2; port MUST still be open and deliver chunk 2 intact.
+        let chunk2 = Data("ATDT5551212\r".utf8)
+        _ = chunk2.withUnsafeBytes { raw in
+            #if canImport(Darwin)
+            Darwin.write(masterFD, raw.baseAddress!, raw.count)
+            #else
+            Glibc.write(masterFD, raw.baseAddress!, raw.count)
+            #endif
+        }
+        let rx2 = try #require(await iterator.next())
+        #expect(rx2 == chunk2)
+
+        // 3. Verify outbound write from POSIXSerialPort -> masterFD succeeds.
+        let reply = Data("\r\nCONNECT 57600\r\n".utf8)
+        try await port.write(reply)
+        var readBuf = [UInt8](repeating: 0, count: 64)
+        var collected = Data()
+        for _ in 0..<20 where collected.count < reply.count {
+            #if canImport(Darwin)
+            let n = Darwin.read(masterFD, &readBuf, readBuf.count)
+            #else
+            let n = Glibc.read(masterFD, &readBuf, readBuf.count)
+            #endif
+            if n > 0 {
+                collected.append(contentsOf: readBuf[0..<n])
+            }
+        }
+        #expect(collected == reply)
+
+        // 4. Closing masterFD MUST produce genuine EOF and end the AsyncStream cleanly.
+        #if canImport(Darwin)
+        _ = Darwin.close(masterFD)
+        #else
+        _ = Glibc.close(masterFD)
+        #endif
+        masterClosed = true
+
+        let eof = await iterator.next()
+        #expect(eof == nil)
+        await port.close()
+    }
+    #endif
 }

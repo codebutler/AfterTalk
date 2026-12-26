@@ -430,4 +430,62 @@ struct SettableFileDirParamsTests {
             _ = try SettableFileDirParams(bitmap: SettableFileDirParams.finderInfoBit, parameters: Data(count: 10))
         }
     }
+
+    @Test("LocalFilesystemVolume.setFileDirParams persists 32-byte FinderInfo across getFileDirParams and rename")
+    func testLocalVolumePersistsFinderInfo() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-finderinfo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let volume = LocalFilesystemVolume(name: "TestVolume", volumeID: 1, rootPath: tempDir)
+        try await volume.createFile(directoryID: 2, name: "About Mac OS 8.1 Update")
+
+        var finderInfo = Data("ttrottxt".utf8)
+        finderInfo.append(contentsOf: [0x01, 0x00])
+        finderInfo.append(Data(count: 22))
+        var params = SettableFileDirParams()
+        params.bitmap = SettableFileDirParams.finderInfoBit
+        params.finderInfo = finderInfo
+
+        try await volume.setFileDirParams(directoryID: 2, path: "About Mac OS 8.1 Update", params: params)
+        let info = try await volume.getFileDirParams(directoryID: 2, path: "About Mac OS 8.1 Update")
+        #expect(info.finderInfo == finderInfo)
+
+        // FinderInfo must travel with rename
+        try await volume.rename(directoryID: 2, oldPath: "About Mac OS 8.1 Update", newName: "ReadMe Renamed")
+        let renamedInfo = try await volume.getFileDirParams(directoryID: 2, path: "ReadMe Renamed")
+        #expect(renamedInfo.finderInfo == finderInfo)
+    }
+
+    @Test("AFPByteRangeLockTable enforces Inside AppleTalk Ch. 13 lock/unlock/conflict/release rules")
+    func testByteRangeLockTableSemantics() {
+        let table = AFPByteRangeLockTable()
+        let key = AFPByteRangeLockTable.ForkKey(
+            volumeID: 1,
+            directoryID: 3,
+            foldedPath: [0x54, 0x52, 0x41, 0x53, 0x48],
+            isResourceFork: false
+        )
+
+        // Fork 1 acquires byte 0 (length 1)
+        #expect(table.acquire(forkKey: key, sessionID: 1, forkRef: 1, start: 0, length: 1) == .noError)
+        // Same fork re-locking overlapping range -> kFPRangeOverlap (-5021)
+        #expect(table.acquire(forkKey: key, sessionID: 1, forkRef: 1, start: 0, length: 1) == .rangeOverlap)
+        // Different fork locking overlapping range -> kFPLockErr (-5013)
+        #expect(table.acquire(forkKey: key, sessionID: 1, forkRef: 2, start: 0, length: 1) == .lockErr)
+        // Different fork locking adjacent byte 1 -> succeeds (Trash Can Usage Map slot probe)
+        #expect(table.acquire(forkKey: key, sessionID: 1, forkRef: 2, start: 1, length: 1) == .noError)
+        // Partial/mismatched unlock -> kFPRangeNotLocked (-5020)
+        #expect(table.unlock(forkKey: key, sessionID: 1, forkRef: 1, start: 0, length: 2) == .rangeNotLocked)
+        // Unlock by wrong fork -> kFPRangeNotLocked (-5020)
+        #expect(table.unlock(forkKey: key, sessionID: 1, forkRef: 2, start: 0, length: 1) == .rangeNotLocked)
+        // Exact unlock succeeds
+        #expect(table.unlock(forkKey: key, sessionID: 1, forkRef: 1, start: 0, length: 1) == .noError)
+        // Now fork 2 can acquire byte 0
+        #expect(table.acquire(forkKey: key, sessionID: 1, forkRef: 2, start: 0, length: 1) == .noError)
+        // Closing fork 2 releases all its locks
+        table.release(sessionID: 1, forkRef: 2)
+        #expect(table.acquire(forkKey: key, sessionID: 2, forkRef: 1, start: 0, length: 2) == .noError)
+    }
 }

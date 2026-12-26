@@ -19,6 +19,7 @@
 import FoundationEssentials
 #else
 import Foundation
+import Dispatch
 #endif
 import AppleTalkCore
 import Logging
@@ -313,6 +314,23 @@ public final class ANAUDPSocket: @unchecked Sendable {
         return (Data(buffer.prefix(n)), ip, port)
     }
 
+    /// Async wrapper over ``receiveOnce(maxBytes:)`` that runs the blocking `SO_RCVTIMEO`
+    /// `recvfrom` call on a global `DispatchQueue` rather than Swift's bounded cooperative
+    /// thread pool, preventing starvation on 3-core macOS runners under heavy parallel load.
+    public func receiveOnceAsync(
+        maxBytes: Int = 2048
+    ) async throws -> (data: Data, sourceIPv4: UInt32, sourcePort: UInt16)? {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    continuation.resume(returning: try self.receiveOnce(maxBytes: maxBytes))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     /// Close the UDP socket immediately.
     public func closeSync() {
         let shouldClose: Bool = lock.withLock {
@@ -360,9 +378,7 @@ internal final class ANAUDPTransport: ANADatagramTransport, @unchecked Sendable 
 
     func receive() async throws -> ANADatagram? {
         while !socket.isClosed && !Task.isCancelled {
-            let result = try await Task.detached(priority: .userInitiated) { [socket] in
-                try socket.receiveOnce(maxBytes: 2048)
-            }.value
+            let result = try await socket.receiveOnceAsync(maxBytes: 2048)
             if let (data, srcIP, srcPort) = result {
                 // Accept replies from the target host (or loopback in tests).
                 if remoteIPv4 != 0xFFFF_FFFF && srcIP != remoteIPv4 {
@@ -507,9 +523,7 @@ public enum ANAClient {
         var resultsByKey: [String: (ANAClientEndpoint, ANADiscoveryReply)] = [:]
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while ContinuousClock.now < deadline && !Task.isCancelled {
-            let received = try await Task.detached(priority: .userInitiated) {
-                try sock.receiveOnce(maxBytes: 2048)
-            }.value
+            let received = try await sock.receiveOnceAsync(maxBytes: 2048)
             guard let (raw, srcIP, srcPort) = received else { continue }
             guard let dgram = try? ANAWireCodec.decodeDatagram(raw) else { continue }
 
