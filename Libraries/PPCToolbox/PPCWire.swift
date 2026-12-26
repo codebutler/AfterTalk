@@ -87,6 +87,14 @@ public enum PPCConstants {
 
     /// `HighLevelEventMsg` `what` field value (`kHighLevelEvent = 23`, *Macintosh Toolbox Essentials* p. 2-71).
     public static let highLevelEventWhat: UInt16 = 23
+
+    /// `HighLevelEventMsg.postingOptions` receiver-ID mask for remote requests (`receiverIDisTargetID = 0x5000`,
+    /// `EPPC.h`; verified in System 7.6.1 / Mac OS 8.1 `PACK 8` `FUN_000042e0 @ 0x42f4..0x434a`).
+    public static let postingReceiverIDIsTargetID: UInt32 = 0x0000_5000
+
+    /// `HighLevelEventMsg.postingOptions` receiver-ID mask for `'aevt'/'ansr'` replies (`receiverIDisSessionID = 0x6000`,
+    /// `EPPC.h`; verified in System 7.6.1 / Mac OS 8.1 `PACK 8` `FUN_000042e0 @ 0x42f4..0x434a`).
+    public static let postingReceiverIDIsSessionID: UInt32 = 0x0000_6000
 }
 
 /// Authentic Classic Mac OS `'SREJ'` session/authentication rejection codes returned in the

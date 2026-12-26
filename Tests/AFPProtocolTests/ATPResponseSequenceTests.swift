@@ -127,6 +127,33 @@ private final class CapturingIO: AppleTalkDatagramIO, @unchecked Sendable {
         #expect(rebuilt == Data((0..<byteCount).map { UInt8($0 % 251) }))
     }
 
+    @Test("Bitmap filters TResp packets for XO WriteContinue selective retransmissions")
+    func bitmapFiltersResponsePackets() async throws {
+        // Inside AppleTalk, Ch. 9 pp. 9-6–9-12: when a peer retransmits an XO TReq with a
+        // reduced bitmap (e.g. only packets 1 and 7 missing), only those TResp packets are sent.
+        let io = CapturingIO()
+        let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: 244)
+        let client = ATPClient(dispatcher: dispatcher, sourceSocket: 244)
+        let payload = Data((0..<4624).map { UInt8($0 % 251) })
+
+        try await client.sendResponsePackets(
+            destination: destination,
+            transactionID: 0x5678,
+            userBytes: 0,
+            payload: payload,
+            bitmap: 0b1000_0010 // only seq 1 and seq 7 (last packet -> EOM)
+        )
+
+        let packets = io.packets
+        #expect(packets.count == 2)
+        #expect(header(packets[0]).sequence == 1)
+        #expect(header(packets[0]).control & eomBit == 0)
+        #expect(header(packets[1]).sequence == 7)
+        #expect(header(packets[1]).control & eomBit != 0)
+        #expect(packets[0].dropFirst(8) == payload[578..<(578 * 2)])
+        #expect(packets[1].dropFirst(8) == payload[(578 * 7)..<4624])
+    }
+
     @Test("More than eight packets' worth is refused, not silently truncated")
     func beyondEightPacketsIsRefused() async throws {
         // 8 * 578 = 4624 is the ceiling; one byte more cannot be a TResp.

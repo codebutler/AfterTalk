@@ -441,16 +441,57 @@ private extension ASPClient {
         retryPolicy: ATPRetryPolicy
     ) async throws -> ASPWriteResponse {
         // Actor-isolated write transfer progress shared between WriteContinue responder and retry loop.
+        // Per Inside AppleTalk, 2nd Ed., Ch. 9 ("Exactly-Once Transactions", pp. 9-12–9-15) and
+        // Ch. 11 ("SPWrite", pp. 11-16–11-18), each server WriteContinue is an XO ATP transaction:
+        // if a Classic Mac NIC drops one TResp packet from an 8-packet burst, the server retransmits
+        // the SAME WriteContinue TID with an updated ATP bitmap (e.g. 0x80 for missing seq 7).
+        // Caching sent chunks by TID lets us retransmit strictly the requested missing packets
+        // without advancing `offset` (preventing both infinite hangs and silent corruption).
         actor WriteState {
             var offset = 0
-            var writeContinueCount = 0
-            func advance(by amount: Int) { offset += amount }
+            var progressCount = 0
+            var duplicateResendCount = 0
+            var sentChunksByTID: [UInt16: Data] = [:]
+
+            /// Returns `(chunk, isRetransmission)` for an inbound `WriteContinue` request.
+            func resolveChunk(
+                for request: WriteContinueRequest,
+                writeData: Data
+            ) -> (chunk: Data, isRetransmission: Bool)? {
+                if let cached = sentChunksByTID[request.transactionID] {
+                    duplicateResendCount += 1
+                    // Count a bounded number of legitimate XO packet-loss retransmissions as progress
+                    // so Task 2 lets ATP recovery finish without allowing an infinite hang.
+                    if duplicateResendCount <= 8 {
+                        progressCount += 1
+                    }
+                    return (cached, true)
+                }
+
+                // WriteContinueReply data rides in ATP response packets of at most 578 bytes
+                // each (Inside AppleTalk 11-34), bounded by the request's bitmap.
+                let packetsAllowed = max(1, (~request.bitmap).trailingZeroBitCount)
+                let replyLimit = min(request.bufferSize, packetsAllowed * ATPPacketBuilder.maxUserData)
+                guard let chunkResult = ASPWriteChunkCalculator.calculateChunk(
+                    dataSize: writeData.count,
+                    currentOffset: offset,
+                    requestedBufferSize: replyLimit
+                ) else {
+                    return nil
+                }
+
+                let chunk = writeData.subdata(in: chunkResult.range)
+                offset += chunkResult.chunkSize
+                sentChunksByTID[request.transactionID] = chunk
+                progressCount += 1
+                duplicateResendCount = 0
+                return (chunk, false)
+            }
+
             func currentOffset() -> Int { offset }
-            func recordWriteContinue() { writeContinueCount += 1 }
-            func currentWriteContinueCount() -> Int { writeContinueCount }
+            func currentProgressCount() -> Int { progressCount }
         }
         let state = WriteState()
-        let dataSize = writeData.count
         let initialBitmap = ATPPacketBuilder.bitmapAll
 
         // Allocate one XO transaction ID and register before transmitting (Inside AppleTalk Ch. 9 p. 9-22).
@@ -459,34 +500,27 @@ private extension ASPClient {
 
         // Use TaskGroup to concurrently handle WriteContinue requests and run the ATP retry loop.
         return try await withThrowingTaskGroup(of: ASPWriteResponse?.self) { group in
-            // Task 1: Handle WriteContinue requests from the stream
+            // Task 1: Handle WriteContinue requests (and XO bitmap retransmissions) from the stream
             group.addTask {
                 for await request in writeContinueStream {
-                    await state.recordWriteContinue()
-                    // WriteContinueReply data rides in ATP response packets of at most 578 bytes
-                    // each (Inside AppleTalk 11-34), bounded by the request's bitmap.
-                    let packetsAllowed = max(1, (~request.bitmap).trailingZeroBitCount)
-                    let replyLimit = min(request.bufferSize, packetsAllowed * ATPPacketBuilder.maxUserData)
-                    guard let chunkResult = ASPWriteChunkCalculator.calculateChunk(
-                        dataSize: dataSize,
-                        currentOffset: await state.currentOffset(),
-                        requestedBufferSize: replyLimit
-                    ) else {
-                        // No more data to send
+                    guard let resolved = await state.resolveChunk(for: request, writeData: writeData) else {
+                        // No more data to send and not a known XO TID
                         continue
                     }
 
-                    let chunk = writeData.subdata(in: chunkResult.range)
-                    await state.advance(by: chunkResult.chunkSize)
                     let newOffset = await state.currentOffset()
-
-                    self.logger.trace("Write: Responding to WriteContinue TID=0x\(request.transactionID.hex(4)) with \(chunkResult.chunkSize) bytes (offset now \(newOffset))")
+                    if resolved.isRetransmission {
+                        self.logger.debug("Write: Retransmitting WriteContinue TID=0x\(request.transactionID.hex(4)) bitmap=0x\(request.bitmap.hex(2)) (\(resolved.chunk.count)B cached)")
+                    } else {
+                        self.logger.trace("Write: Responding to WriteContinue TID=0x\(request.transactionID.hex(4)) with \(resolved.chunk.count) bytes (offset now \(newOffset))")
+                    }
 
                     try await self.atpClient.sendResponsePackets(
                         destination: request.destination,
                         transactionID: request.transactionID,
                         userBytes: 0,
-                        payload: chunk
+                        payload: resolved.chunk,
+                        bitmap: request.bitmap
                     )
                 }
                 // Stream ended without getting final response
@@ -503,7 +537,7 @@ private extension ASPClient {
                     var sendAgain = true
                     while sendAgain {
                         sendAgain = false
-                        let wcBeforeWait = await state.currentWriteContinueCount()
+                        let wcBeforeWait = await state.currentProgressCount()
                         try await self.atpClient.sendExistingTransactionRequest(
                             destination: serverSSS,
                             transactionID: transactionID,
@@ -528,7 +562,7 @@ private extension ASPClient {
                             case .resendRequested, .timedOut:
                                 // If WriteContinue exchanges progressed during this wait window, keep
                                 // waiting without re-sending TReq or burning an initial retry attempt.
-                                let wcAfterWait = await state.currentWriteContinueCount()
+                                let wcAfterWait = await state.currentProgressCount()
                                 if wcAfterWait > wcBeforeWait {
                                     break
                                 }

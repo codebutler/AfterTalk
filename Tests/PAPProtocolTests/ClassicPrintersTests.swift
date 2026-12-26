@@ -619,25 +619,31 @@ struct ClassicPrintersTests {
         #expect(capHdr.errorCode == 0)
         #expect(capBody == Data([0x00, 0x00, 0x00, 0xFF]))
 
-        // Opcode 0x08 -> 0x09: Query Installed Fonts ("Geneva" installed ID 3, "Helvetica" missing -1)
-        var fontPayload = Data([0xAB, 0xCD, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00])
-        // Entry 0: hint=0x0001, len=6, "Geneva" (+ 1 pad byte for even alignment -> 10B)
-        fontPayload.append(contentsOf: [0x00, 0x01, 6])
+        // Opcode 0x08 -> 0x09: Query Installed Fonts
+        // Entry 0: smRoman (0x0000), "Geneva" (installed ID 3) -> (0x0003, 0x0000)
+        // Entry 1: smRoman (0x0000), "Helvetica" (missing font, installed script) -> (0xFFFF, 0x0000)
+        // Entry 2: smJapanese (0x0001), "Osaka" (missing script) -> (0xFFFF, 0xFFF9)
+        var fontPayload = Data([0xAB, 0xCD, 0x00, 0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00])
+        // Entry 0: script=0x0000, len=6, "Geneva" (+ 1 pad byte for even alignment -> 10B)
+        fontPayload.append(contentsOf: [0x00, 0x00, 6])
         fontPayload.append(contentsOf: Array("Geneva".utf8))
         fontPayload.append(0x00)
-        // Entry 1: hint=0x0002, len=9, "Helvetica" (12B)
-        fontPayload.append(contentsOf: [0x00, 0x02, 9])
+        // Entry 1: script=0x0000, len=9, "Helvetica" (12B)
+        fontPayload.append(contentsOf: [0x00, 0x00, 9])
         fontPayload.append(contentsOf: Array("Helvetica".utf8))
+        // Entry 2: script=0x0001 (uninstalled), len=5, "Osaka" (8B)
+        fontPayload.append(contentsOf: [0x00, 0x01, 5])
+        fontPayload.append(contentsOf: Array("Osaka".utf8))
         let (fontHdr, fontBody, _) = try sendRPC(.queryFontsRequest, txID: 6, payload: fontPayload)
         #expect(fontHdr.opcode == GrayShareOpcode.queryFontsReply.rawValue)
         #expect(fontHdr.errorCode == 0)
-        #expect(fontBody == Data([0x00, 0x03, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xF9]))
+        #expect(fontBody == Data([0x00, 0x03, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xF9]))
 
-        // Opcode 0x0A -> 0x0B: Get Status
+        // Opcode 0x0A -> 0x0B: Begin / Create Spool Job (`FUN_00001398 @ 0x14b6`)
         let (stHdr, stBody, _) = try sendRPC(.getStatusRequest, txID: 7, payload: Data([0xAB, 0xCD, 0x00, 0x01]))
         #expect(stHdr.opcode == GrayShareOpcode.getStatusReply.rawValue)
         #expect(stHdr.errorCode == 0)
-        #expect(stBody == Data([0x00, 0x00, 0x00, 0x00]))
+        #expect(stBody == Data([0xAB, 0x4D, 0x00, 0x01]))
 
         // Opcode 0x10 -> 0x11: Get Driver Resource (hit + miss -192)
         var getResPayload = Data([0xAB, 0xCD, 0x00, 0x01])
@@ -690,8 +696,9 @@ struct ClassicPrintersTests {
         #expect(addHdr.opcode == GrayShareOpcode.addSpoolResourceReply.rawValue)
         #expect(addHdr.errorCode == 0)
 
-        // Opcode 0x0C -> 0x0D: Commit Job (`cancelFlag == 0`)
-        let (commitHdr, _, commitRes) = try sendRPC(.commitJobRequest, txID: 15, payload: Data([0xAB, 0xCD, 0x00, 0x01, 0x00, 0x00]))
+        // Opcode 0x0C -> 0x0D: Commit Job (`cancelFlag == 0`, dirty pad byte `+5 = 0x98` ignored!)
+        // Verified in Mac OS 8.1 `Printer Share` `CODE 12` `FUN_00001508 @ 0x160e` (`tst.b 4(a0)`).
+        let (commitHdr, _, commitRes) = try sendRPC(.commitJobRequest, txID: 15, payload: Data([0xAB, 0xCD, 0x00, 0x01, 0x00, 0x98]))
         #expect(commitHdr.opcode == GrayShareOpcode.commitJobReply.rawValue)
         #expect(commitHdr.errorCode == 0)
         let job = try #require(commitRes.committedJob)
@@ -703,6 +710,30 @@ struct ClassicPrintersTests {
         #expect(job.namedResources.count == 1)
         #expect(job.namedResources[0].primaryData == Data([0xAA, 0xBB, 0xCC]))
         #expect(job.namedResources[0].secondaryData == Data([0x11, 0x22]))
+
+        // Verify Classic Mac OS 8.1 `Color SW 2500` driver defaults & binary-verified quirks:
+        // 1. Default capabilities advertise Color QuickDraw (`'qd  ' = 0x0230`), `'qdrw' = 0x000F`, `'sysv' = 0x0810`
+        let caps = GrayShareServerConfiguration.defaultCapabilities
+        #expect(caps[0x7164_2020] == 0x0230) // 'qd  '
+        #expect(caps[0x7164_7277] == 0x000F) // 'qdrw'
+        #expect(caps[0x7379_7376] == 0x0810) // 'sysv'
+        // 2. Default driver resources include `'vers' 1/2` and 54-byte `'ENGC' 1`
+        let resKeys = Set(GrayShareServerConfiguration.defaultDriverResources.map { "\($0.type)#\($0.id)" })
+        #expect(resKeys.contains("vers#1"))
+        #expect(resKeys.contains("vers#2"))
+        let engc = try #require(GrayShareServerConfiguration.defaultDriverResources.first(where: { $0.type == "ENGC" && $0.id == 1 }))
+        #expect(engc.data.count == 54)
+        // 3. GetStatus (`0x0A`) returns 4-byte non-zero spool token accepted by CommitJob (`0x0C`) with cancelFlag = 1
+        let (st2Hdr, st2Body, _) = try sendRPC(.getStatusRequest, txID: 19, payload: Data([0xAB, 0xCD, 0x00, 0x01]))
+        #expect(st2Hdr.opcode == GrayShareOpcode.getStatusReply.rawValue)
+        #expect(st2Body.count == 4)
+        #expect(st2Body != Data([0x00, 0x00, 0x00, 0x00]))
+        var cancelPayload = st2Body
+        cancelPayload.append(contentsOf: [0x01, 0x00]) // cancelFlag = 1 at +4
+        let (cancelHdr, _, cancelRes) = try sendRPC(.commitJobRequest, txID: 20, payload: cancelPayload)
+        #expect(cancelHdr.opcode == GrayShareOpcode.commitJobReply.rawValue)
+        #expect(cancelHdr.errorCode == 0)
+        #expect(cancelRes.committedJob == nil)
 
         // Opcode 0x00 -> 0x01 then 0x02 -> 0x03: Open new session & Close
         let (_, open2Body, _) = try sendRPC(.openRequest, txID: 16, payload: Data())
@@ -925,8 +956,9 @@ struct ClassicPrintersTests {
                 let openReply = try await gsClient.open()
                 #expect(openReply.version == GrayShareConstants.protocolVersion)
                 #expect(openReply.passwordRequired == false)
-                let statusWord = try await gsClient.getStatus(jobToken: openReply.jobToken)
-                #expect(statusWord == 0)
+                // Opcode 0x0A (`FUN_00001398 @ 0x14b6`) allocates & returns a non-zero 4-byte spoolJobToken
+                let spoolToken = try await gsClient.getStatus(jobToken: openReply.jobToken)
+                #expect(spoolToken != 0)
 
                 var qdSpool = Data([0x00, 0x01, 0x00, 0x00])
                 qdSpool.append(contentsOf: Array("Indx".utf8))
@@ -934,14 +966,14 @@ struct ClassicPrintersTests {
                 qdSpool.append(contentsOf: Array("Text".utf8))
                 qdSpool.append(contentsOf: Array("Hello GrayShare ADSP".utf8))
 
-                try await gsClient.writeDataFork(jobToken: openReply.jobToken, data: qdSpool)
+                try await gsClient.writeDataFork(jobToken: spoolToken, data: qdSpool)
                 try await gsClient.addSpoolResource(
-                    jobToken: openReply.jobToken,
+                    jobToken: spoolToken,
                     type: "PREC",
                     id: 0,
                     data: Data([0x00, 0x01, 0x02, 0x03])
                 )
-                try await gsClient.commitJob(jobToken: openReply.jobToken, cancel: false)
+                try await gsClient.commitJob(jobToken: spoolToken, cancel: false)
                 await gsClient.close()
             }
         }
