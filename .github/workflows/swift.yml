@@ -8,14 +8,75 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Fast path-filter job so PRs only boot runners for affected targets while
+  # emitting `conclusion: skipped` (satisfying GitHub Rulesets in 0s) for
+  # unaffected required checks. Pushes to `main` and `workflow_dispatch`
+  # always run every job.
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      swift_core: ${{ steps.filter.outputs.swift_core }}
+      wayland_gui: ${{ steps.filter.outputs.wayland_gui }}
+      wasm: ${{ steps.filter.outputs.wasm }}
+    steps:
+      - name: Filter changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            swift_core:
+              - 'Package.swift'
+              - 'Package.resolved'
+              - 'Libraries/**'
+              - 'Apps/**'
+              - 'Tests/**'
+              - 'SwiftImGui/**'
+              - 'Embed/AfterTalkEmbed/**'
+              - 'Embed/AfterTalkEmbedKit/**'
+              - '.github/workflows/swift.yml'
+              - '.github/scripts/**'
+              - '.github/problem-matchers/**'
+            wayland_gui:
+              - 'Package.swift'
+              - 'Package.resolved'
+              - 'Apps/AfterTalkGUI/**'
+              - 'SwiftImGui/**'
+              - 'Tests/SwiftImGuiTests/**'
+              - 'Libraries/**'
+              - 'scripts/test-wayland-headless.sh'
+              - '.github/workflows/swift.yml'
+              - '.github/scripts/**'
+              - '.github/problem-matchers/**'
+            wasm:
+              - 'Package.swift'
+              - 'Package.resolved'
+              - 'Embed/**'
+              - 'Libraries/Shared/**'
+              - 'Libraries/Utilities/**'
+              - 'Libraries/AppleTalkCore/**'
+              - 'Libraries/AFPProtocol/**'
+              - 'Libraries/AFPServer/**'
+              - 'Libraries/AFPSession/**'
+              - '.github/workflows/swift.yml'
+              - '.github/scripts/**'
+
   build-macos:
     name: Build & Test (macOS)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.swift_core == 'true'
     runs-on: macos-26
     timeout-minutes: 25
     steps:
@@ -45,10 +106,12 @@ jobs:
           swift build
 
       - name: Run tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (macOS)" -- swift test
+        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (macOS)" -- swift test --parallel --num-workers 3
 
   build-linux:
     name: Build & Test (Linux)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.swift_core == 'true'
     runs-on: ubuntu-24.04
     container: swift:6.2.4-noble
     timeout-minutes: 25
@@ -83,6 +146,8 @@ jobs:
 
   build-linux-gui-wayland:
     name: Linux GUI & Headless Wayland (Sway)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.wayland_gui == 'true'
     runs-on: ubuntu-24.04
     container: swift:6.2.4-noble
     timeout-minutes: 25
@@ -161,6 +226,8 @@ jobs:
 
   build-wasm:
     name: WebAssembly embed (build + two-station proof)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.wasm == 'true'
     runs-on: ubuntu-24.04
     # Pinned: Reactor.swift uses Swift 6.4.2's experimental custom-executor
     # interface. Move toolchain and SDK together, deliberately.
