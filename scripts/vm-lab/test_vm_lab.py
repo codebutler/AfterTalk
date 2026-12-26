@@ -1,0 +1,469 @@
+"""Unit tests for AfterTalk's test matrix catalog, results store, QMP client, and VM lab CLI."""
+
+from __future__ import annotations
+
+import json
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+VM_LAB_DIR = Path(__file__).resolve().parent
+REPO_ROOT = VM_LAB_DIR.parents[1]
+CATALOG_PATH = REPO_ROOT / "docs" / "test-matrix" / "catalog.json"
+CLI_PATH = VM_LAB_DIR / "aft-vm-lab"
+
+if str(VM_LAB_DIR) not in sys.path:
+    sys.path.insert(0, str(VM_LAB_DIR))
+
+from qmp import QMPClient, QMPError, ppm_bytes_to_png_bytes, ppm_to_png  # noqa: E402
+from results_store import (  # noqa: E402
+    import_swift_test_log,
+    init_results,
+    load_catalog,
+    parse_swift_test_log,
+    save_results_and_history,
+    validate_catalog,
+    validate_results,
+)
+from runner import build_exec_argv, lab_run, lab_up  # noqa: E402
+from vm_profiles import PROFILES, init_vm_dir, parse_vm_list  # noqa: E402
+
+
+class CatalogSchemaTests(unittest.TestCase):
+    def test_catalog_schema_and_exhaustive_coverage(self) -> None:
+        catalog = load_catalog(CATALOG_PATH)
+        validate_catalog(catalog)
+
+        target_ids = [t["id"] for t in catalog["targets"]]
+        self.assertEqual(
+            target_ids,
+            ["host-macos", "host-linux", "sys755", "sys761", "macos81", "macos86", "macos922", "wasm"],
+        )
+
+        # All 16 subsystems numbered 1..16
+        self.assertEqual(len(catalog["areas"]), 16)
+        self.assertEqual([a["number"] for a in catalog["areas"]], list(range(1, 17)))
+
+        # Exhaustive test count (~90-115 cases)
+        self.assertGreaterEqual(len(catalog["tests"]), 90)
+        self.assertLessEqual(len(catalog["tests"]), 120)
+
+        # Key features explicitly present
+        test_ids = {t["id"] for t in catalog["tests"]}
+        for expected_id in (
+            "AT-001", "AFPC-012", "AFPS-009", "PRT-005", "MIP-001",
+            "TIM-001", "PPC-004", "NBT-004", "ARP-002", "ANA-001", "FUT-001",
+        ):
+            self.assertIn(expected_id, test_ids, f"Missing expected test case {expected_id}")
+
+        # Tracked planned item (#94 AfterTalkMCP)
+        fut = next(t for t in catalog["tests"] if t["id"] == "FUT-001")
+        self.assertEqual(fut["defaultStatus"], "planned")
+        self.assertIn("#94", fut["refs"])
+
+        # Phase 1 m68k targets (sys755, sys761, macos81) are represented broadly
+        for col in ("sys755", "sys761", "macos81"):
+            count = len([t for t in catalog["tests"] if col in t["targets"]])
+            self.assertGreaterEqual(count, 40, f"Expected broad coverage for {col}")
+
+
+class ResultsStoreTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.catalog = load_catalog(CATALOG_PATH)
+
+    def test_init_results_and_save_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            results_path = tmp_path / "results.json"
+            history_path = tmp_path / "history.json"
+
+            doc = init_results(self.catalog, repo_root=REPO_ROOT, run_id="test-baseline")
+            validate_results(self.catalog, doc)
+
+            self.assertEqual(doc["results"]["PKG-001"]["wasm"]["status"], "untested")
+            self.assertEqual(doc["results"]["PKG-001"]["sys755"]["status"], "na")
+            self.assertEqual(doc["results"]["PKG-001"]["sys761"]["status"], "na")
+            self.assertEqual(doc["results"]["FUT-001"]["host-macos"]["status"], "planned")
+            self.assertEqual(doc["results"]["FUT-001"]["wasm"]["status"], "na")
+            self.assertEqual(doc["summary"]["counts"]["pass"], 0)
+            self.assertEqual(doc["summary"]["counts"]["fail"], 0)
+            self.assertGreater(doc["summary"]["counts"]["untested"], 200)
+            self.assertGreater(doc["summary"]["counts"]["planned"], 0)
+
+            save_results_and_history(self.catalog, doc, results_path, history_path, write_snapshot=True)
+            self.assertTrue(results_path.is_file())
+            self.assertTrue(history_path.is_file())
+            self.assertTrue((tmp_path / "runs" / "test-baseline.json").is_file())
+
+            history = json.loads(history_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(history["runs"]), 1)
+            self.assertEqual(history["runs"][0]["runId"], "test-baseline")
+            self.assertEqual(history["runs"][0]["resultsFile"], "runs/test-baseline.json")
+
+    def test_parse_and_import_swift_test_log(self) -> None:
+        sample_log = "\n".join([
+            "Test Suite 'All tests' started at 2026-12-26 00:00:00.000.",
+            "Test Case '-[AppleTalkCoreTests.AEPTests testEchoRoundTrip]' passed (0.015 seconds).",
+            "Test Case '-[AppleTalkCoreTests.AEPTests testEchoTimeout]' passed (0.025 seconds).",
+            "Test Case '-[ARAPServerTests.MNP4FramingTests testSOHESCSTX]' failed (0.008 seconds).",
+            "Test Case 'TimeServerTests.testLocalEpoch' passed (0.004 seconds).",
+            "◇ Suite \"StuffItTests\" started.",
+            "✔ Test \"Method 13 ROM table\" passed after 0.012 seconds.",
+            "✔ Test \"Method 15 Arsenic\" passed after 0.019 seconds.",
+        ])
+
+        parsed = parse_swift_test_log(sample_log)
+        self.assertIn("AEPTests", parsed)
+        self.assertEqual(parsed["AEPTests"]["passed"], 2)
+        self.assertEqual(parsed["MNP4FramingTests"]["failed"], 1)
+        self.assertEqual(parsed["TimeServerTests"]["passed"], 1)
+        self.assertEqual(parsed["StuffItTests"]["passed"], 2)
+
+        doc = init_results(self.catalog, repo_root=REPO_ROOT, run_id="swift-import-test")
+        summary = import_swift_test_log(self.catalog, doc, sample_log, target_id="host-macos")
+
+        self.assertEqual(summary["target"], "host-macos")
+        self.assertIn("AT-004", summary["updatedTests"])
+        self.assertIn("ARP-002", summary["updatedTests"])
+        self.assertIn("TIM-001", summary["updatedTests"])
+        self.assertIn("ARC-004", summary["updatedTests"])
+
+        self.assertEqual(doc["results"]["AT-004"]["host-macos"]["status"], "pass")
+        self.assertAlmostEqual(doc["results"]["AT-004"]["host-macos"]["durationMs"], 40.0)
+        self.assertEqual(doc["results"]["ARP-002"]["host-macos"]["status"], "fail")
+        self.assertIn("testSOHESCSTX", doc["results"]["ARP-002"]["host-macos"]["stderr"])
+        self.assertEqual(doc["results"]["TIM-001"]["host-macos"]["status"], "pass")
+        self.assertEqual(doc["results"]["ARC-004"]["host-macos"]["status"], "pass")
+        self.assertEqual(doc["results"]["AT-004"]["sys755"]["status"], "untested")
+        self.assertEqual(doc["results"]["AT-004"]["sys761"]["status"], "untested")
+        self.assertGreater(doc["summary"]["counts"]["pass"], 0)
+        self.assertEqual(doc["summary"]["counts"]["fail"], 1)
+
+
+class MockQMPServer:
+    """Minimal local Unix-socket QMP server for deterministic unit testing."""
+
+    def __init__(self, sock_path: Path) -> None:
+        self.sock_path = sock_path
+        self.received: list[dict] = []
+        self._stop = threading.Event()
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._sock.bind(str(sock_path))
+        self._sock.listen(5)
+        self._sock.settimeout(0.2)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+        self._sock.close()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.sendall(
+                    b'{"QMP": {"version": {"qemu": {"major": 9, "minor": 1, "micro": 0}}, "capabilities": []}}\r\n'
+                )
+                buf = b""
+                while not self._stop.is_set():
+                    data = conn.recv(4096)
+                    if not data:
+                        break
+                    buf += data
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        if not line.strip():
+                            continue
+                        req = json.loads(line.decode("utf-8"))
+                        self.received.append(req)
+                        cmd = req.get("execute")
+                        args = req.get("arguments", {})
+
+                        if cmd == "qmp_capabilities":
+                            conn.sendall(b'{"return": {}}\r\n')
+                        elif cmd == "query-status":
+                            conn.sendall(b'{"event": "RESUME", "timestamp": {"seconds": 1, "microseconds": 0}}\r\n')
+                            conn.sendall(b'{"return": {"running": true, "singlestep": false, "status": "running"}}\r\n')
+                        elif cmd == "query-chardev":
+                            conn.sendall(
+                                b'{"return": [{"label": "serial0", "filename": "pty:/dev/ttys042"}]}\r\n'
+                            )
+                        elif cmd == "screendump":
+                            ppm_file = Path(args["filename"])
+                            ppm_bytes = b"P6\n2 2\n255\n" + bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])
+                            ppm_file.write_bytes(ppm_bytes)
+                            conn.sendall(b'{"return": {}}\r\n')
+                        elif cmd == "input-send-event":
+                            conn.sendall(b'{"return": {}}\r\n')
+                        elif cmd == "fail-me":
+                            conn.sendall(b'{"error": {"class": "GenericError", "desc": "simulated failure"}}\r\n')
+                        else:
+                            conn.sendall(b'{"return": {}}\r\n')
+
+
+class QMPClientTests(unittest.TestCase):
+    def test_qmp_protocol_and_ppm_to_png(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sock_path = tmp_path / "test.qmp"
+            server = MockQMPServer(sock_path)
+            server.start()
+            try:
+                with QMPClient(sock_path, timeout=3.0) as client:
+                    st = client.query_status()
+                    self.assertTrue(st["running"])
+                    self.assertEqual(len(client.events), 1)
+                    self.assertEqual(client.events[0]["event"], "RESUME")
+
+                    pty = client.get_serial_pty("serial0")
+                    self.assertEqual(pty, "/dev/ttys042")
+
+                    ppm_path = tmp_path / "frame.ppm"
+                    png_path = tmp_path / "frame.png"
+                    client.screendump(ppm_path)
+                    ppm_to_png(ppm_path, png_path)
+
+                    png_bytes = png_path.read_bytes()
+                    self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+                    ihdr_len, ihdr_type, width, height = struct.unpack(">I4sII", png_bytes[8:24])
+                    self.assertEqual(ihdr_len, 13)
+                    self.assertEqual(ihdr_type, b"IHDR")
+                    self.assertEqual((width, height), (2, 2))
+
+                    client.tap_key("ret")
+                    client.send_mouse_click(12000, 16000)
+
+                    with self.assertRaises(QMPError):
+                        client.execute("fail-me")
+            finally:
+                server.stop()
+
+    def test_ppm_with_comments_converts_to_png(self) -> None:
+        ppm = b"P6\n# QEMU screendump\n1 1\n255\n\x10\x20\x30"
+        png = ppm_bytes_to_png_bytes(ppm)
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+
+
+def _populate_mock_macemu(macemu_dir: Path) -> None:
+    """Create a synthetic ~/macemu directory mirroring macos755, macos761, and macos81."""
+    specs = [
+        ("macos755", "MacOS7.5.5.img", "pram-32bit.img"),
+        ("macos761", "MacOS7.6.1.hda", "pram-24bit.img"),
+        ("macos81", "MacOS8.1.img", "pram-24bit.img"),
+    ]
+    for sub, disk, pram in specs:
+        d = macemu_dir / sub
+        (d / "shared").mkdir(parents=True, exist_ok=True)
+        (d / disk).write_bytes(b"\x00" * 16)
+        (d / pram).write_bytes(b"\x00" * 256)
+        (d / "quadra.rom").write_bytes(b"\x00" * 16)
+        (d / "declrom").write_bytes(b"\x00" * 16)
+
+
+class VMLabDryRunTests(unittest.TestCase):
+    def test_vm_profile_presets_and_apple_oui_macs(self) -> None:
+        self.assertEqual(parse_vm_list("phase1"), ["sys755", "sys761", "macos81"])
+        self.assertEqual(parse_vm_list("macos755,macos761"), ["sys755", "sys761"])
+        self.assertEqual(parse_vm_list("phase2"), ["macos86", "macos922"])
+        self.assertEqual(parse_vm_list("all"), ["sys755", "sys761", "macos81", "macos86", "macos922"])
+
+        self.assertEqual(PROFILES["sys755"].mac, "08:00:07:12:34:75")
+        self.assertEqual(PROFILES["sys761"].mac, "08:00:07:12:34:76")
+        self.assertEqual(PROFILES["macos81"].mac, "08:00:07:12:34:81")
+        self.assertEqual(PROFILES["macos86"].mac, "08:00:07:12:34:86")
+        self.assertEqual(PROFILES["macos922"].mac, "08:00:07:12:34:92")
+
+    def test_macemu_auto_discovery_and_q800_boot_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vm_dir = Path(tmp) / "vms"
+            macemu_dir = Path(tmp) / "macemu"
+            runtime_dir = Path(tmp) / "runtime"
+            _populate_mock_macemu(macemu_dir)
+
+            manifest_path, readiness = init_vm_dir(vm_dir, macemu_dir=macemu_dir)
+            self.assertTrue(manifest_path.is_file())
+            for vm_id in ("sys755", "sys761", "macos81"):
+                self.assertTrue(readiness[vm_id]["ready"])
+                self.assertTrue(readiness[vm_id]["declrom"])
+                self.assertEqual(readiness[vm_id]["source"], "macemu")
+            self.assertFalse(readiness["macos922"]["ready"])
+
+            # Shared vmnet topology on macOS matching ~/macemu/*/boot.sh
+            plan_shared = lab_up(
+                ["sys755", "sys761", "macos81"],
+                vm_dir=vm_dir,
+                macemu_dir=macemu_dir,
+                runtime_dir=runtime_dir,
+                topology="shared",
+                dry_run=True,
+                host_platform="darwin",
+            )
+            self.assertTrue(plan_shared["dryRun"])
+            p755, p761, p81 = plan_shared["plans"]
+
+            # Exact PRAM distinction: 7.5.5 -> pram-32bit.img; 7.6.1 & 8.1 -> pram-24bit.img
+            self.assertTrue(p755["basePram"].endswith("pram-32bit.img"))
+            self.assertTrue(p761["basePram"].endswith("pram-24bit.img"))
+            self.assertTrue(p81["basePram"].endswith("pram-24bit.img"))
+
+            # CoW overlay backs onto raw golden disk (-F raw); golden disk & golden PRAM NEVER passed to QEMU
+            self.assertEqual(p755["backingFormat"], "raw")
+            self.assertEqual(p755["overlayArgv"][:8], [
+                "qemu-img", "create", "-f", "qcow2", "-b", p755["baseDisk"], "-F", "raw",
+            ])
+            q_str = " ".join(p755["qemuArgv"])
+            self.assertNotIn(p755["baseDisk"], q_str)
+            self.assertNotIn(p755["basePram"], q_str)
+            self.assertIn(p755["overlayDisk"], q_str)
+            self.assertIn(p755["pramCopy"], q_str)
+
+            # Exact q800 flags matching boot.sh
+            self.assertIn("-m", p755["qemuArgv"])
+            self.assertEqual(p755["qemuArgv"][p755["qemuArgv"].index("-m") + 1], "64")
+            self.assertIn("tcg,tb-size=256", p755["qemuArgv"])
+            self.assertIn("800x600x24", p755["qemuArgv"])
+            self.assertIn("cache=writeback", q_str)
+            self.assertIn(f"nubus-virtio-mmio,romfile={p755['declrom']}", p755["qemuArgv"])
+            self.assertIn("virtio-tablet-device", p755["qemuArgv"])
+            self.assertIn("virtio-9p-device,fsdev=qemu-m68k-share,mount_tag=Shared", p755["qemuArgv"])
+            self.assertIn(f"local,id=qemu-m68k-share,security_model=none,path={p755['sharedDir']}", p755["qemuArgv"])
+            self.assertIn("vmnet-shared,model=dp83932,mac=08:00:07:12:34:75", p755["qemuArgv"])
+            self.assertIn("vmnet-shared,model=dp83932,mac=08:00:07:12:34:76", p761["qemuArgv"])
+            self.assertIn("vmnet-shared,model=dp83932,mac=08:00:07:12:34:81", p81["qemuArgv"])
+            self.assertIn("pty,id=serial0", p755["qemuArgv"])
+            # vmnet-shared on macOS requires sudo
+            self.assertTrue(p755["needsSudo"])
+            self.assertEqual(p755["launchArgv"][0], "sudo")
+            # Raw base disk does not pass -loadvm ready
+            self.assertNotIn("-loadvm", p755["qemuArgv"])
+
+            # --user-net fallback requires NO sudo and emits -nic user,...
+            plan_usernet = lab_up(
+                ["sys755"],
+                vm_dir=vm_dir,
+                macemu_dir=macemu_dir,
+                runtime_dir=runtime_dir,
+                user_net=True,
+                headed=True,
+                dry_run=True,
+                host_platform="darwin",
+            )
+            pu = plan_usernet["plans"][0]
+            self.assertFalse(pu["needsSudo"])
+            self.assertNotEqual(pu["launchArgv"][0], "sudo")
+            self.assertIn("user,model=dp83932,mac=08:00:07:12:34:75", pu["qemuArgv"])
+            self.assertIn("cocoa,swap-opt-cmd=on", pu["qemuArgv"])
+            self.assertIn("q800,audiodev=audio0", pu["qemuArgv"])
+
+    def test_multizone_and_qcow2_snapshot_and_ppc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vm_dir = Path(tmp) / "vms"
+            empty_macemu = Path(tmp) / "no-macemu"
+            runtime_dir = Path(tmp) / "runtime"
+            init_vm_dir(vm_dir, macemu_dir=empty_macemu)
+
+            # Without ~/macemu, defaults to qcow2 base disk -> includes -loadvm ready unless --cold-boot
+            plan_qcow2 = lab_up(
+                ["sys761", "macos81", "macos86", "macos922"],
+                vm_dir=vm_dir,
+                macemu_dir=empty_macemu,
+                runtime_dir=runtime_dir,
+                topology="multi-zone",
+                cold_boot=False,
+                dry_run=True,
+                host_platform="darwin",
+            )
+            netdevs_mac = {p["id"]: p["qemuArgv"][p["qemuArgv"].index("-netdev") + 1] for p in plan_qcow2["plans"]}
+            self.assertIn("230.0.0.1:1234", netdevs_mac["sys761"])
+            self.assertIn("230.0.0.2:1235", netdevs_mac["macos81"])
+            self.assertFalse(plan_qcow2["plans"][0]["needsSudo"])
+            self.assertIn("-loadvm", plan_qcow2["plans"][0]["qemuArgv"])
+
+            p922 = next(p for p in plan_qcow2["plans"] if p["id"] == "macos922")
+            self.assertEqual(p922["qemuArgv"][0], "qemu-system-ppc")
+            self.assertIn("sungem,netdev=net0,mac=08:00:07:12:34:92", p922["qemuArgv"])
+            self.assertNotIn("-bios", p922["qemuArgv"])
+
+            # Linux multi-zone tap interfaces
+            plan_mz_linux = lab_up(
+                ["sys755", "macos81"],
+                vm_dir=vm_dir,
+                macemu_dir=empty_macemu,
+                runtime_dir=runtime_dir,
+                topology="multi-zone",
+                cold_boot=True,
+                dry_run=True,
+                host_platform="linux",
+            )
+            netdevs_linux = {p["id"]: p["qemuArgv"][p["qemuArgv"].index("-netdev") + 1] for p in plan_mz_linux["plans"]}
+            self.assertIn("ifname=tapa-sys755", netdevs_linux["sys755"])
+            self.assertIn("ifname=tapb-macos81", netdevs_linux["macos81"])
+            self.assertNotIn("-loadvm", plan_mz_linux["plans"][0]["qemuArgv"])
+
+    def test_exec_and_run_dry_run_and_cli_invocation(self) -> None:
+        argv = build_exec_argv("macos755", "ping", interface="vmenet0", aft_bin="/usr/local/bin/aft")
+        self.assertEqual(
+            argv,
+            ["/usr/local/bin/aft", "ppc", "send", "--interface", "vmenet0", "AfterTalk-755", "AfterTalkTestAgent", "AFTL", "PING"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            rpath = tmp_path / "results.json"
+            hpath = tmp_path / "history.json"
+            res = lab_run(
+                suite="afp-client",
+                vm_ids=["sys755", "sys761", "macos81"],
+                catalog_path=CATALOG_PATH,
+                results_path=rpath,
+                history_path=hpath,
+                dry_run=True,
+            )
+            self.assertTrue(res["dryRun"])
+            self.assertEqual(res["selectedTests"], 12)
+            self.assertTrue(rpath.is_file())
+            self.assertTrue(hpath.is_file())
+
+            mock_macemu = tmp_path / "macemu"
+            _populate_mock_macemu(mock_macemu)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_PATH),
+                    "--vm-dir",
+                    str(tmp_path / "vms"),
+                    "--macemu-dir",
+                    str(mock_macemu),
+                    "--json",
+                    "up",
+                    "--vms",
+                    "sys755,sys761,macos81",
+                    "--user-net",
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["dryRun"])
+            self.assertTrue(payload["userNet"])
+            self.assertEqual([p["id"] for p in payload["plans"]], ["sys755", "sys761", "macos81"])
+
+
+if __name__ == "__main__":
+    unittest.main()

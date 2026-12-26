@@ -1,0 +1,128 @@
+# AfterTalk Classic Mac QEMU VM Lab Setup Guide
+
+This guide explains how `scripts/vm-lab/aft-vm-lab` works with local immutable Classic Mac OS disk images (auto-discovered from `~/macemu/` or stored under `$AFTERTALK_VM_DIR`, default `~/AfterTalkTestVMs/`, outside git) for the Exhaustive Test Matrix (`docs/test-matrix/`).
+
+> **Zero golden-image mutation:** `aft-vm-lab up` always creates throwaway copy-on-write (CoW) `qcow2` overlays (`qemu-img create -f qcow2 -b <golden> -F <raw|qcow2> ...`) and temporary copies of PRAM images in `$AFTERTALK_VM_DIR/.runtime/`. Your golden images in `~/macemu/` or `~/AfterTalkTestVMs/` are never written to during test runs.
+
+---
+
+## 1. Prerequisites
+
+- **QEMU:** `brew install qemu` (provides `qemu-system-m68k`, `qemu-system-ppc`, `qemu-img`, and `/opt/homebrew/share/qemu`)
+- **Python 3:** Built-in or Homebrew `python3` (zero third-party pip packages required)
+- **Classic Mac Media & ROMs:** Kept locally outside git (`~/macemu/` and/or `~/AfterTalkTestVMs/`) — **never commit ROMs or OS images to git**
+
+Initialize the manifest (auto-discovers `~/macemu/macos755`, `~/macemu/macos761`, and `~/macemu/macos81` automatically):
+
+```bash
+./scripts/vm-lab/aft-vm-lab init
+```
+
+---
+
+## 2. Phase 1 m68k Auto-Discovery (`~/macemu/` on `qemu-system-m68k -M q800`)
+
+`aft-vm-lab` automatically discovers existing Quadra 800 VM bundles in `~/macemu/` (override with `$AFTERTALK_MACEMU_DIR` or `--macemu-dir`) and matches the exact `q800` configuration from `~/macemu/*/boot.sh`:
+
+| VM ID | Aliases | Directory | Golden Disk (Raw, Read-Only Backing) | PRAM (Copied per Run) | Apple OUI MAC | VNC |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`sys755`** | `macos755`, `755` | `~/macemu/macos755/` | `MacOS7.5.5.img` | **`pram-32bit.img`** | `08:00:07:12:34:75` | `:10` (5910) |
+| **`sys761`** | `macos761`, `761` | `~/macemu/macos761/` | `MacOS7.6.1.hda` | **`pram-24bit.img`** | `08:00:07:12:34:76` | `:11` (5911) |
+| **`macos81`** | `81` | `~/macemu/macos81/` | `MacOS8.1.img` | **`pram-24bit.img`** | `08:00:07:12:34:81` | `:12` (5912) |
+
+### Key `q800` Flags Used by `aft-vm-lab`
+
+- **Machine & CPU:** `-M q800 -accel tcg,tb-size=256 -m 64 -g 800x600x24 -bios <quadra.rom>` (with `-L /opt/homebrew/share/qemu` on macOS)
+- **Disk & PRAM safety:**
+  - `qemu-img create -f qcow2 -b <golden-raw-disk> -F raw .runtime/<vm>/<vm>-overlay.qcow2` (zero conversion of raw base images required; `cache=writeback` on `scsi-hd`)
+  - Copies `pram-32bit.img` (`sys755`) or `pram-24bit.img` (`sys761`, `macos81`) into `.runtime/<vm>/<vm>-pram.img`
+- **ClassicVirtIO (`declrom`):** Automatically attached whenever `declrom` is present:
+  - `-device nubus-virtio-mmio,romfile=<declrom>`
+  - `-device virtio-tablet-device` (enables accurate QMP absolute mouse coordinates via `aft-vm-lab input --click x,y`)
+  - `-device virtio-9p-device,fsdev=qemu-m68k-share,mount_tag=Shared` + `-fsdev local,id=qemu-m68k-share,security_model=none,path=<shared_dir>` (mounts host `shared/` folder directly in Classic Mac Finder for seeding fixtures or installing `AfterTalkTestAgent`)
+- **Networking & `sudo` Handling:**
+  - Default (`--topology shared` on macOS): `-nic vmnet-shared,model=dp83932,mac=08:00:07:12:34:XX`. Because `vmnet-shared` requires root on macOS, `aft-vm-lab up` refreshes `sudo -v` once, launches QEMU under `sudo`, and adjusts QMP socket ownership (`chown`/`chmod 0660`) so subsequent non-root `status`, `screenshot`, `input`, and `down` commands communicate cleanly without `EACCES`.
+  - Unprivileged fallback (`--user-net`): `-nic user,model=dp83932,mac=...` — requires zero `sudo` (useful for quick boot/UI checks without AppleTalk L2 bridging).
+  - Multi-zone router tests (`--topology multi-zone`): places Zone A (`sys755`, `sys761`, `macos86`) and Zone B (`macos81`, `macos922`) on isolated L2 multicast/tap segments so `aft router` can bridge them across separate zones.
+- **Virtual Serial PTY (ARAP):** `-chardev pty,id=serial0 -serial chardev:serial0` allocates a host PTY (reported by `aft-vm-lab status` via QMP `query-chardev`) for `aft talk arap --serial <pty>`.
+- **Display Mode:** Defaults to headless VNC (`-display none -vnc 127.0.0.1:<display>`); pass `--headed` on macOS for native `-display cocoa,swap-opt-cmd=on` + CoreAudio matching `boot.sh`.
+
+---
+
+## 3. Golden Guest Configuration Checklist (One-Time per VM)
+
+Boot a golden image directly (e.g., via `~/macemu/macos81/boot.sh`) once to configure:
+
+1. **Identity & Networking:**
+   - Computer Name: `AfterTalk-755` (`sys755`), `AfterTalk-761` (`sys761`), `AfterTalk-81` (`macos81`), `AfterTalk-86` (`macos86`), `AfterTalk-922` (`macos922`).
+   - **AppleTalk** Control Panel -> Connect via **Ethernet**.
+   - **TCP/IP** Control Panel -> Connect via **Ethernet** (DHCP) for DSI/TCP tests (plus a saved **MacIP** configuration for `MIP-*` tests).
+2. **Accounts & Services:**
+   - Create user `testuser` / password `aftertalk` in **Users & Groups** with File Sharing & **Program Linking** enabled, plus **Guest** access enabled.
+   - Share `Macintosh HD` and start **File Sharing** and **Program Linking**.
+3. **Install `AfterTalkTestAgent` (via ClassicVirtIO `Shared` folder):**
+   - Copy `scripts/vm-lab/AfterTalkTestAgent.applescript` into `~/macemu/macos*/shared/`.
+   - Open it from the `Shared` volume in **Script Editor** -> **Save As…** -> Format: **Application**, check **Stay Open** and **Never Show Startup Screen**.
+   - Move `AfterTalkTestAgent` into `Macintosh HD:System Folder:Startup Items:`.
+4. **Install Standard Classic Test Utilities** (from `/Volumes/mediaz/Retro Mac/`):
+   - `SimpleText`, `ResEdit`, `InterPoll_Admin.sit` (`AT-005`), `timelord_1_6_tardis_1_4.sit_.hqx` (`TIM-001`)
+   - Printer drivers: `LaserWriter 8`, `ImageWriter`, `ImageWriter LQ`, `DeskWriter`, `Color_SW_2200.sit` / `Printer Share` (`PRT-*`)
+   - On `macos81`+: `ARA_Client_Only_3.1.3.smi_.bin` (Remote Access over Modem port for `ARP-004`), `Desktop Printer Utility` (LPR `PRT-007`), and Netscape/IE (`PRX-*`).
+5. **Seed Standard Test Fixtures (`Macintosh HD:AfterTalk Fixtures:`):**
+   - `Hello.txt`, `Café résumé.txt`, `™•£©.txt`, `1234567890123456789012345678901` (31-byte max)
+   - `StyledSample` (SimpleText with `'styl'` + `'PICT'`), `Beep.snd` (`'snd '`), `4MB-Fixture.bin`
+   - `Sample.bin` (MacBinary III), `Sample.hqx` (BinHex 4.0), `Sample.sit` (StuffIt Classic & 5)
+
+*(Optional fast-resume snapshots: raw `~/macemu` base images boot cold cleanly every time; if you convert a golden image to `qcow2` inside `~/AfterTalkTestVMs/<vm>/disk.qcow2` and run QMP `savevm ready`, `aft-vm-lab up` automatically passes `-loadvm ready` unless `--cold-boot` is given.)*
+
+---
+
+## 4. Phase 2: Preparing `macos86` and `macos922` (`qemu-system-ppc -M mac99`)
+
+PowerPC guests use QEMU's built-in OpenBIOS (no external ROM or PRAM required):
+
+```bash
+qemu-img create -f qcow2 ~/AfterTalkTestVMs/macos86/disk.qcow2  4G
+qemu-img create -f qcow2 ~/AfterTalkTestVMs/macos922/disk.qcow2 4G
+
+qemu-system-ppc \
+  -M mac99,via=pmu -m 512 -g 1024x768x32 \
+  -boot d \
+  -drive file=~/AfterTalkTestVMs/macos922/disk.qcow2,format=qcow2,media=disk \
+  -drive file=/tmp/macos-922-uni.iso,format=raw,media=cdrom,readonly=on \
+  -nic vmnet-shared,model=sungem,mac=08:00:07:12:34:92 \
+  -qmp unix:/tmp/mac99-prep.qmp,server=on,wait=off
+```
+
+- Enable **File Sharing over TCP/IP** (and **Program Linking over TCP/IP** on `macos922` for `PPC-004`).
+- Install Remote Access, IE 5 / Classilla, Desktop Printer Utility, and ANA/ARD Client (`ANA-*`).
+- Optionally unpack `/Volumes/mediaz/Retro Mac/NetBoot9.dmg_.zip` into `~/AfterTalkTestVMs/netboot/` for `NBT-001..005`.
+
+---
+
+## 5. Daily Lab Workflow
+
+```bash
+# 1. Inspect auto-discovered ~/macemu VMs and exact QEMU commands without booting
+./scripts/vm-lab/aft-vm-lab init
+./scripts/vm-lab/aft-vm-lab up --vms sys755,sys761,macos81 --dry-run
+
+# 2. Boot Phase 1 m68k VMs concurrently on shared vmnet (or --user-net without sudo, or --topology multi-zone)
+./scripts/vm-lab/aft-vm-lab up --vms sys755,sys761,macos81
+./scripts/vm-lab/aft-vm-lab up --vms sys761,macos81 --user-net --headed
+
+# 3. Check live status, VNC ports, ClassicVirtIO shared dirs, and ARAP serial PTYs
+./scripts/vm-lab/aft-vm-lab status
+
+# 4. Probe guest agent and capture lossless PNG screenshot via QMP
+./scripts/vm-lab/aft-vm-lab exec sys761 ping
+./scripts/vm-lab/aft-vm-lab screenshot sys761 /tmp/sys761.png
+
+# 5. Import host `swift test` results & view the static Test Matrix dashboard
+swift test > /tmp/swift-test.log 2>&1 || true
+./scripts/vm-lab/aft-vm-lab import-swift-test /tmp/swift-test.log
+python3 -m http.server -d docs/test-matrix 8080
+
+# 6. Tear down VMs and delete throwaway CoW overlays & copied PRAM
+./scripts/vm-lab/aft-vm-lab down
+```
