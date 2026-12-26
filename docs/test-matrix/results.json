@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "runId": "20261226-phase1-fixes-live",
+  "runId": "20261226T130739Z-m68k-arap-live",
   "timestamp": "2026-12-26T13:20:48Z",
   "gitSha": "76d100d",
   "gitBranch": "test/verify-phase1-fixes-live",
@@ -16,24 +16,24 @@
     "totalCells": 848,
     "applicableCells": 542,
     "counts": {
-      "pass": 104,
+      "pass": 106,
       "fail": 0,
-      "skip": 192,
+      "skip": 190,
       "untested": 246,
       "na": 306,
       "planned": 0
     },
-    "passRate": 19.19,
+    "passRate": 19.56,
     "byTarget": {
       "host-macos": {
-        "pass": 91,
+        "pass": 93,
         "fail": 0,
-        "skip": 10,
+        "skip": 8,
         "untested": 0,
         "na": 5,
         "planned": 0,
         "applicable": 101,
-        "passRate": 90.1
+        "passRate": 92.08
       },
       "host-linux": {
         "pass": 0,
