@@ -38,7 +38,7 @@ swift run AfterTalkGUI
 swift run AfterTalkGUI --setup-wizard
 ```
 
-On first launch, **AfterTalk Setup Assistant** walks you through system integration (Helper/FSKit on macOS, FUSE 3 on Linux), optional **AppleTalk Router** setup for real vintage Mac hardware, AppleShare file sharing (preconfigured for `~/Public`), all five virtual Classic AppleTalk printers, the Retro Web Proxy (with Classic Mac browser instructions), Discoverable AfterTalk P2P, the MCP Server (with copyable Claude Desktop / Cursor / Claude Code config), and optional Classic Mac extras. Starting or stopping any background service is persisted automatically so running services restart on future launches.
+On first launch, **AfterTalk Setup Assistant** walks you through system integration (Helper/FSKit on macOS, FUSE 3 on Linux), optional **AppleTalk Router** setup for real vintage Mac hardware, AppleShare file sharing (preconfigured for `~/Public`), all five virtual Classic AppleTalk printers, the Retro Web Proxy (with Classic Mac browser instructions), Discoverable AfterTalk P2P, the MCP Server (with copyable Claude Desktop / Cursor / Claude Code config), and optional Classic Mac extras. Starting or stopping any background service is persisted automatically so running services restart on future launches, and every service enabled during setup is pinned to the customizable 1:1 floating Platinum toolbar (also mirrored in the native section-header menu bar icon menu; customize anytime via **Utilities → Customize Toolbar…**, **View → Customize Toolbar…**, or right-clicking the toolbar).
 
 On Linux, install SDL3 (`sdl3.pc` via `pkg-config`), OpenGL 3.3 (or OpenGL ES 3.0+ on Raspberry Pi 4/5 V3D), and `libpng-dev`. `Package.swift` automatically enables `AfterTalkGUI` on Linux when `sdl3.pc` is detected (or when `AFTERTALK_ENABLE_LINUX_GUI=1` is set). Under native Wayland (`SDL_VIDEODRIVER=wayland`), each AfterTalk window is an independent `xdg_shell` toplevel with overflowing `xdg_popup` menus and automatic floating hints for fixed-size toolbars and dialogs on tiling compositors (Sway, Hyprland, Omarchy).
 
@@ -259,7 +259,7 @@ Claude Desktop / Cursor configuration (`claude_desktop_config.json` or `.cursor/
 }
 ```
 
-In `AfterTalkGUI`, configure the built-in MCP bridge, copy the ready-to-paste client config, and review/approve first-time MCP clients or revoke access in **Settings → MCP**, and inspect live tool activity in the dedicated **MCP Activity** window (accessible from the toolbar Utilities menu or **Settings → MCP → Activity…**).
+In `AfterTalkGUI`, configure the built-in MCP bridge, copy the ready-to-paste client config, and review/approve first-time MCP clients or revoke access in **Settings → MCP**, and inspect live tool activity in the dedicated **MCP Activity** window (accessible from the **MCP** toolbar button or **Settings → MCP → Activity…**).
 
 ### Built-in AppleTalk Router (`aft router`)
 

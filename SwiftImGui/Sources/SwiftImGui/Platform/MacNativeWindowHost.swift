@@ -683,7 +683,7 @@ final class MacNativeWindowHost: NativeWindowHost {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             if NativeWindowManager.shared.hasOpenMenuOrComboPopup,
                !NativeWindowManager.shared.isMenuOrComboPopup(windowKey: handle.key) {
-                NativeWindowManager.shared.dismissAllPopups()
+                NativeWindowManager.shared.dismissAllPopups(recordForToggleSuppression: true)
             }
         }
 

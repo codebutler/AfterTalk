@@ -60,11 +60,18 @@ public enum TrayMenuItem {
     /// A horizontal separator line.
     case separator
 
+    /// A native section header dividing logical groups of menu items.
+    /// Uses `NSMenuItem.sectionHeader(title:)` on macOS 14+ and falls back to
+    /// a disabled label item on Linux (`SDL_Tray`).
+    case sectionHeader(title: String)
+
     /// Deterministic structural signature used to detect menu changes without comparing closures.
     public var structuralSignature: String {
         switch self {
         case .separator:
             return "---"
+        case .sectionHeader(let title):
+            return "h:\(title)"
         case .action(let title, let isChecked, let isEnabled, _):
             let checkTag: String
             switch isChecked {
@@ -214,6 +221,12 @@ public final class SystemTray {
             switch element {
             case .separator:
                 nsMenu.addItem(.separator())
+
+            case .sectionHeader(let title):
+                if !nsMenu.items.isEmpty && nsMenu.items.last?.isSeparatorItem == false {
+                    nsMenu.addItem(.separator())
+                }
+                nsMenu.addItem(.sectionHeader(title: title))
 
             case .action(let title, let isChecked, let isEnabled, let action):
                 let target = ActionTarget(action)
@@ -459,10 +472,25 @@ public final class SystemTray {
     }
 
     private func populateSDLMenu(_ menu: OpaquePointer, with items: [TrayMenuItem]) {
+        var addedAny = false
+        var lastWasSeparator = false
         for element in items {
             switch element {
             case .separator:
                 _ = SDL_InsertTrayEntryAt(menu, -1, nil, 0)
+                addedAny = true
+                lastWasSeparator = true
+
+            case .sectionHeader(let title):
+                if addedAny && !lastWasSeparator {
+                    _ = SDL_InsertTrayEntryAt(menu, -1, nil, 0)
+                }
+                let flags = CSDL3_TRAYENTRY_BUTTON() | CSDL3_TRAYENTRY_DISABLED()
+                _ = title.withCString { cTitle in
+                    SDL_InsertTrayEntryAt(menu, -1, cTitle, flags)
+                }
+                addedAny = true
+                lastWasSeparator = false
 
             case .action(let title, let isChecked, let isEnabled, let action):
                 var flags: SDL_TrayEntryFlags
@@ -492,6 +520,8 @@ public final class SystemTray {
                         Unmanaged.passUnretained(box).toOpaque()
                     )
                 }
+                addedAny = true
+                lastWasSeparator = false
 
             case .submenu(let title, let isEnabled, let children):
                 var flags = CSDL3_TRAYENTRY_SUBMENU()
@@ -504,6 +534,8 @@ public final class SystemTray {
                 if let entry, let submenu = SDL_CreateTraySubmenu(entry) {
                     populateSDLMenu(submenu, with: children)
                 }
+                addedAny = true
+                lastWasSeparator = false
             }
         }
     }
