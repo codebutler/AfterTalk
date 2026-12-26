@@ -131,6 +131,7 @@ extension AppState {
                 "enable_ltoudp": .bool(enableLToUDP),
                 "enable_tashtalk": .bool(enableTashTalk),
                 "auto_decode_archives": .bool(autoDecodeArchivesOnUpload),
+                "telemetry_enabled": .bool(telemetryEnabled),
                 "scheme_index": .int(currentSchemeIndex),
                 "appearance_mode": .int(Int(appearanceMode)),
             ]),
@@ -275,6 +276,9 @@ extension AppState {
             }
             if let autoDecode = params["auto_decode_archives"]?.boolValue {
                 autoDecodeArchivesOnUpload = autoDecode
+            }
+            if let telemetry = params["telemetry_enabled"]?.boolValue {
+                setTelemetryEnabled(telemetry)
             }
             return .object(["action": .string("settings.set"), "ok": .bool(true)])
 
