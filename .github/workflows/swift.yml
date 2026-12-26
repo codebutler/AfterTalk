@@ -28,6 +28,7 @@ jobs:
       pull-requests: read
     outputs:
       swift_core: ${{ steps.filter.outputs.swift_core }}
+      macos_xcode: ${{ steps.filter.outputs.macos_xcode }}
       wayland_gui: ${{ steps.filter.outputs.wayland_gui }}
       wasm: ${{ steps.filter.outputs.wasm }}
     steps:
@@ -48,6 +49,18 @@ jobs:
               - 'Embed/AfterTalkEmbedKit/**'
               - '.github/workflows/swift.yml'
               - '.github/scripts/**'
+              - '.github/problem-matchers/**'
+            macos_xcode:
+              - 'project.yml'
+              - 'Package.swift'
+              - 'Package.resolved'
+              - 'Apps/AfterTalk/**'
+              - 'Apps/AfterTalkGUI/**'
+              - 'Apps/AfterTalkFS/**'
+              - 'Apps/AfterTalkHelper/**'
+              - 'SwiftImGui/**'
+              - 'Libraries/**'
+              - '.github/workflows/swift.yml'
               - '.github/problem-matchers/**'
             wayland_gui:
               - 'Package.swift'
@@ -110,6 +123,8 @@ jobs:
 
   build-macos-xcode:
     name: Build Xcode App & FSKit (macOS)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.macos_xcode == 'true'
     runs-on: macos-26
     timeout-minutes: 25
     steps:
@@ -143,6 +158,8 @@ jobs:
       - name: Build AfterTalk.app, AfterTalkFS, and AfterTalkHelper
         run: |
           set -o pipefail
+          echo "::add-matcher::.github/problem-matchers/swift-compiler.json"
+          trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
           xcodebuild \
             -project AfterTalk.xcodeproj \
             -scheme AfterTalk \
