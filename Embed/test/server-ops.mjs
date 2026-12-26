@@ -398,7 +398,13 @@ try {
       expectOK(await session.command([...head, ...(head.length % 2 ? [0] : []), ...pw]), "FPLogin alice");
       const vol = expectOK(await session.command([0x18, 0, ...be16(0x0020), ...pstr("Desktop Host")]), "FPOpenVol").readUInt16BE(2);
       expectOK(await session.command([0x1a, 0, ...be16(vol), ...be32(2), ...be16(0), ...be16(1), 2, ...pstr("SimpleText")]), "FPOpenFork");
-      const conn = ok(await req(C, OP.clientConnect, new Writer().u16(sls.net).u8(sls.node).u8(sls.socket).done(), "connect"), "connect");
+      // Match C's client ASP tickle/timeout timing (1 s / 3 s) to S's shortened server timing:
+      // per Inside AppleTalk Ch. 11 & .XPP (DRVR:40), server tickles are never answered with TResp,
+      // so each end keeps the session alive by sending its own outbound tickles.
+      const conn = ok(
+        await req(C, OP.clientConnect, new Writer().u16(sls.net).u8(sls.node).u8(sls.socket).u32(1000).u32(3000).done(), "connect"),
+        "connect"
+      );
       const handle = conn.u32();
       ok(await req(C, OP.clientLoginGuest, H(handle).done(), "login"), "login");
       ok(await req(C, OP.clientOpenVolume, H(handle).str("Desktop Host").done(), "open volume"), "open volume");

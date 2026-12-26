@@ -505,13 +505,19 @@ struct AURPTests {
     func aurpPaginationRetriesAndLastHeard() async throws {
         // 1. Test MTU pagination across RI-Rsp, ZI-Rsp subcode 2 (single network many zones), and GDZL-Rsp.
         let (linkClient, linkRouter) = AURPLoopbackWireLink.makePair()
-        let manyZones = (1...8).map { "ZoneNumber_\($0)" }
-        let manyRoutes = (1...6).map { i in
-            AURPRouteTuple(rangeStart: UInt16(i * 100), rangeEnd: UInt16(i * 100 + 5), isExtended: true, distance: 1)
+        var manyZones: [String] = []
+        for idx in 1...8 {
+            manyZones.append("ZoneNumber_\(idx)")
         }
+        var manyRoutes: [AURPRouteTuple] = []
         var zonesMap: [UInt16: [String]] = [100: manyZones]
-        for i in 2...6 {
-            zonesMap[UInt16(i * 100)] = ["Zone_\(i)"]
+        for idx: UInt16 in 1...6 {
+            let startNet: UInt16 = idx * 100
+            let endNet: UInt16 = startNet + 5
+            manyRoutes.append(AURPRouteTuple(rangeStart: startNet, rangeEnd: endNet, isExtended: true, distance: 1))
+            if idx >= 2 {
+                zonesMap[startNet] = ["Zone_\(idx)"]
+            }
         }
 
         // Small maxPacketSize (72 B -> ~42 B command body) forces multi-packet RI-Rsp, subcode 2 ZI-Rsp, and paginated GDZL-Rsp!
