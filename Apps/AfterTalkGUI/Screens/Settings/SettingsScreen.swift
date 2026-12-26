@@ -26,13 +26,14 @@ struct SettingsScreen: Screen {
     var printing: PrintSharingService { appState.printSharingService }
     var macip: MacIPGatewayService { appState.macIPGatewayService }
     var timeServer: TimeServerService { appState.timeServerService }
+    var netBoot: NetBootSharingService { appState.netBootService }
     var proxy: RetroProxyService { appState.retroProxyService }
 
-    // Outer 664pt -> usable content width = 664 - 29 = 635pt (fits all 8 top tabs cleanly on one row)
-    private let panelWidth: Float = 664
-    private let contentWidth: Float = 635
-    // Inside PlatinumTabView (panePadX = 12 each side): 635 - 24 = 611pt
-    let tabInnerWidth: Float = 611
+    // Outer 728pt -> usable content width = 728 - 29 = 699pt (fits all 9 top tabs cleanly on one row)
+    private let panelWidth: Float = 728
+    private let contentWidth: Float = 699
+    // Inside PlatinumTabView (panePadX = 12 each side): 699 - 24 = 675pt
+    let tabInnerWidth: Float = 675
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
@@ -63,6 +64,8 @@ struct SettingsScreen: Screen {
                     if newValue == 3 {
                         appState.printSharingService.refreshCUPSPrinters()
                     } else if newValue == 7 {
+                        appState.netBootService.rescanImages()
+                    } else if newValue == 8 {
                         appState.refreshOmarchyThemeAccent()
                     }
                 }
@@ -71,7 +74,7 @@ struct SettingsScreen: Screen {
             let labels = appState.mountLabels
             PlatinumTabView(
                 "##aftertalk_settings_tabs",
-                tabs: ["AppleTalk", labels.settingsTabTitle, "AppleShare", "Printing", "MacIP", "Time", "Proxy", "Appearance"],
+                tabs: ["AppleTalk", labels.settingsTabTitle, "AppleShare", "Printing", "MacIP", "Time", "Proxy", "NetBoot", "Appearance"],
                 selection: tabBinding,
                 width: contentWidth
             ) { [self] in
@@ -94,6 +97,8 @@ struct SettingsScreen: Screen {
                     renderTimeTab()
                 case 6:
                     renderProxyTab()
+                case 7:
+                    renderNetBootTab()
                 default:
                     renderAppearanceTab()
                 }
