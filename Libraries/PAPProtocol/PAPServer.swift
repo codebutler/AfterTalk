@@ -1031,111 +1031,128 @@ public actor PAPServer {
         let handleDeskWriterQuery = configuration.printerType.supportsDeskWriterDeviceQuery
 
         do {
-            while !Task.isCancelled && !receivedEOF {
-                let result = try await connection.read()
-                receivedEOF = result.eof
+            // Outer multi-document loop: Mac OS 9.2.2 LaserWriter 8 (`PrintingLib` over Open
+            // Transport PAP) uses PAP `EOF=1` as a per-query TSDU boundary and issues multiple
+            // sequential EOF-delimited DSC queries over a single PAP connection (e.g. Query #1
+            // `RBIUAMListQuery`, followed by `SendData(seq=2)` + `rUaSpooler` / PPD auto-setup
+            // queries). Per Inside AppleTalk Ch. 10 pp. 10-10–10-11 (and Netatalk `papd`), PAP
+            // is pull-driven and connection teardown is client-driven: after replying to a DSC
+            // query with `EOF=1`, the server MUST loop back to `connection.read()` (`SendData`)
+            // until the client sends `CloseConn` (which throws `PAPError.connectionClosed`).
+            while !Task.isCancelled {
+                accumulated.removeAll(keepingCapacity: true)
+                receivedEOF = false
+                sentReplyEOF = false
 
-                // Handle ImageWriter LQ interactive `ESC ?` (0x1B 0x3F) bidirectional device query.
-                // Both job-start (`FUN_00001dac`) and job-end (`FUN_00001ce6`) flush pending output
-                // first and transmit `ESC ?` as a standalone 2-byte PAPWrite, so matching an exact
-                // 2-byte `[0x1B, 0x3F]` chunk avoids false positives inside 24-pin raster payloads.
-                if handleLQDeviceQuery, result.data == Self.imageWriterLQQueryBytes {
-                    let reply = Data(configuration.imageWriterLQDeviceIDResponse.utf8)
-                    try await connection.writeAll(reply, eof: receivedEOF)
-                    answeredInteractiveQuery = true
-                    if receivedEOF {
-                        sentReplyEOF = true
-                    }
-                    continue
-                }
+                while !Task.isCancelled && !receivedEOF {
+                    let result = try await connection.read()
+                    receivedEOF = result.eof
 
-                // Handle HP DeskWriter 3.1 bidirectional PCL3 queries (`CODE 8157` `FUN_000008a2`/`0c10`).
-                if handleDeskWriterQuery, !result.data.isEmpty {
-                    let replies = Self.deskWriterQueryReplies(for: result.data)
-                    if !replies.isEmpty {
-                        for reply in replies {
-                            papServerLogger.debug("PAPServer '\(configuration.printerName)' TX DeskWriter query reply (\(reply.count)B)")
-                            try await connection.writeAll(reply, eof: false)
-                        }
+                    // Handle ImageWriter LQ interactive `ESC ?` (0x1B 0x3F) bidirectional device query.
+                    // Both job-start (`FUN_00001dac`) and job-end (`FUN_00001ce6`) flush pending output
+                    // first and transmit `ESC ?` as a standalone 2-byte PAPWrite, so matching an exact
+                    // 2-byte `[0x1B, 0x3F]` chunk avoids false positives inside 24-pin raster payloads.
+                    if handleLQDeviceQuery, result.data == Self.imageWriterLQQueryBytes {
+                        let reply = Data(configuration.imageWriterLQDeviceIDResponse.utf8)
+                        try await connection.writeAll(reply, eof: receivedEOF)
                         answeredInteractiveQuery = true
-                        // Do not accumulate standalone query chunks as raster print data.
-                        if Self.isPureDeskWriterQueryChunk(result.data) {
-                            continue
+                        if receivedEOF {
+                            sentReplyEOF = true
+                        }
+                        continue
+                    }
+
+                    // Handle HP DeskWriter 3.1 bidirectional PCL3 queries (`CODE 8157` `FUN_000008a2`/`0c10`).
+                    if handleDeskWriterQuery, !result.data.isEmpty {
+                        let replies = Self.deskWriterQueryReplies(for: result.data)
+                        if !replies.isEmpty {
+                            for reply in replies {
+                                papServerLogger.debug("PAPServer '\(configuration.printerName)' TX DeskWriter query reply (\(reply.count)B)")
+                                try await connection.writeAll(reply, eof: false)
+                            }
+                            answeredInteractiveQuery = true
+                            // Do not accumulate standalone query chunks as raster print data.
+                            if Self.isPureDeskWriterQueryChunk(result.data) {
+                                continue
+                            }
                         }
                     }
-                }
 
-                if !result.data.isEmpty {
-                    accumulated.append(result.data)
-                }
+                    if !result.data.isEmpty {
+                        accumulated.append(result.data)
+                    }
 
-                // Handle interactive PostScript DSC queries sent without PAP EOF.
-                // 1) Pre-job queries (e.g. rUaSpooler) without a `%!PS-Adobe-... Query` header
-                //    expect an inline reply (`eof: false`) followed by the actual print job.
-                // 2) Classic Mac LaserWriter 8 Auto Setup sends `%!PS-Adobe-3.0 Query ... flush %%EOF`
-                //    with PAP `EOF = 0` and blocks waiting for the query reply before sending
-                //    PAP `EOF = 1` or `CloseConn` (verified live on System 7.5.5 LaserWriter 8).
-                if handleDSCQueries,
-                   !receivedEOF,
-                   !accumulated.isEmpty,
-                   queryResponder.isQueryDocument(accumulated) {
-                    if startsWithQueryHeader(accumulated) {
-                        if endsWithPostScriptEOF(accumulated) {
+                    // Handle interactive PostScript DSC queries sent without PAP EOF.
+                    // 1) Pre-job queries (e.g. rUaSpooler) without a `%!PS-Adobe-... Query` header
+                    //    expect an inline reply (`eof: false`) followed by the actual print job.
+                    // 2) Classic Mac LaserWriter 8 Auto Setup sends `%!PS-Adobe-3.0 Query ... flush %%EOF`
+                    //    with PAP `EOF = 0` and blocks waiting for the query reply before sending
+                    //    PAP `EOF = 1` or `CloseConn` (verified live on System 7.5.5 LaserWriter 8).
+                    if handleDSCQueries,
+                       !receivedEOF,
+                       !accumulated.isEmpty,
+                       queryResponder.isQueryDocument(accumulated) {
+                        if startsWithQueryHeader(accumulated) {
+                            if endsWithPostScriptEOF(accumulated) {
+                                let reply = queryResponder.respond(to: accumulated)
+                                if !reply.isEmpty {
+                                    try await connection.writeAll(reply, eof: true)
+                                    sentReplyEOF = true
+                                }
+                                accumulated.removeAll(keepingCapacity: true)
+                                answeredInteractiveQuery = true
+                            }
+                        } else if queryResponder.hasCompleteQueryBlock(accumulated) {
                             let reply = queryResponder.respond(to: accumulated)
-                            papServerLogger.debug("PAPServer '\(configuration.printerName)' DSC inline query (\(accumulated.count)B) -> reply (\(reply.count)B)")
                             if !reply.isEmpty {
-                                try await connection.writeAll(reply, eof: true)
-                                sentReplyEOF = true
+                                try await connection.writeAll(reply, eof: false)
                             }
                             accumulated.removeAll(keepingCapacity: true)
                             answeredInteractiveQuery = true
                         }
-                    } else if queryResponder.hasCompleteQueryBlock(accumulated) {
-                        let reply = queryResponder.respond(to: accumulated)
-                        papServerLogger.debug("PAPServer '\(configuration.printerName)' DSC pre-job query (\(accumulated.count)B) -> reply (\(reply.count)B)")
-                        if !reply.isEmpty {
-                            try await connection.writeAll(reply, eof: false)
-                        }
-                        accumulated.removeAll(keepingCapacity: true)
-                        answeredInteractiveQuery = true
                     }
                 }
-            }
 
-            if handleDSCQueries && !accumulated.isEmpty && queryResponder.isQueryDocument(accumulated) {
-                let reply = queryResponder.respond(to: accumulated)
-                papServerLogger.debug("PAPServer '\(configuration.printerName)' DSC EOF query (\(accumulated.count)B) -> reply (\(reply.count)B)")
-                try await connection.writeAll(reply, eof: true)
-                await connection.waitForPeerClose(timeout: .milliseconds(500))
-            } else if !accumulated.isEmpty {
-                papServerLogger.debug("PAPServer '\(configuration.printerName)' received print job (\(accumulated.count)B)")
-                // Standard print job: signal EOF back to workstation so it closes cleanly
-                if !sentReplyEOF {
-                    try? await connection.write(Data(), eof: true)
-                }
-                await connection.waitForPeerClose(timeout: .milliseconds(500))
+                if handleDSCQueries && !accumulated.isEmpty && queryResponder.isQueryDocument(accumulated) {
+                    let reply = queryResponder.respond(to: accumulated)
+                    try await connection.writeAll(reply, eof: true)
+                    answeredInteractiveQuery = true
+                    // Do NOT unilaterally send `CloseConn`: wait for the next EOF-delimited DSC
+                    // query (or client `CloseConn`) by looping back to `connection.read()`.
+                    continue
+                } else if !accumulated.isEmpty {
+                    // Standard print job: signal EOF back to workstation so it closes cleanly
+                    if !sentReplyEOF {
+                        try? await connection.write(Data(), eof: true)
+                    }
+                    await connection.waitForPeerClose(timeout: .milliseconds(500))
 
-                let metadata = handleDSCQueries ? PostScriptMetadata.parse(accumulated) : PostScriptMetadata()
-                let job = PAPReceivedJob(
-                    id: jobID,
-                    data: accumulated,
-                    metadata: metadata,
-                    sourceAddress: sourceAddress,
-                    receivedAt: Date(),
-                    printerType: configuration.printerType,
-                    printerName: configuration.printerName
-                )
-                if let handler = onJobReceived {
-                    await handler(job)
+                    let metadata = handleDSCQueries ? PostScriptMetadata.parse(accumulated) : PostScriptMetadata()
+                    let job = PAPReceivedJob(
+                        id: jobID,
+                        data: accumulated,
+                        metadata: metadata,
+                        sourceAddress: sourceAddress,
+                        receivedAt: Date(),
+                        printerType: configuration.printerType,
+                        printerName: configuration.printerName
+                    )
+                    if let handler = onJobReceived {
+                        await handler(job)
+                    }
+                    break
+                } else if answeredInteractiveQuery || receivedEOF {
+                    // Clean empty EOF after interactive query or empty job: keep the peer-close
+                    // grace brief so LaserWriter 8's immediate post-query SendStatus / print OpenConn
+                    // sees the printer back in idle state without hitting PrinterBusy.
+                    if !sentReplyEOF {
+                        try? await connection.write(Data(), eof: true)
+                    }
+                    await connection.waitForPeerClose(timeout: .milliseconds(50))
+                    break
+                } else {
+                    break
                 }
-            } else if answeredInteractiveQuery || receivedEOF {
-                // Clean empty EOF after interactive query or empty job: keep the peer-close
-                // grace brief so LaserWriter 8's immediate post-query SendStatus / print OpenConn
-                // sees the printer back in idle state without hitting PrinterBusy.
-                if !sentReplyEOF {
-                    try? await connection.write(Data(), eof: true)
-                }
-                await connection.waitForPeerClose(timeout: .milliseconds(50))
             }
         } catch PAPError.connectionClosed {
             // Peer closed after completing transfer (or aborted).

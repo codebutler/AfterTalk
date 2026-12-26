@@ -92,6 +92,7 @@ private struct PersistedPrintSharingConfig: Codable {
     var enableDeskWriter: Bool?
     var enableStyleWriter: Bool?
     var imageWriterGreenBar: Bool?
+    var autoStart: Bool?
 }
 
 @MainActor
@@ -108,6 +109,7 @@ final class PrintSharingService {
     @State var imageWriterGreenBar: Bool = false
     @State var enableLPR: Bool = false
     @State var lprPort: String = "\(LPRConstants.defaultPort)"
+    @State var autoStart: Bool = false
     @State var destinationKind: Int32 = PrintDestinationKind.savePDF.rawValue
     @State var outputDirectory: String = ""
     @State var cupsPrinterName: String = ""
@@ -171,7 +173,8 @@ final class PrintSharingService {
             enableImageWriterLQ: enableImageWriterLQ,
             enableDeskWriter: enableDeskWriter,
             enableStyleWriter: enableStyleWriter,
-            imageWriterGreenBar: imageWriterGreenBar
+            imageWriterGreenBar: imageWriterGreenBar,
+            autoStart: autoStart
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -201,6 +204,7 @@ final class PrintSharingService {
         enableDeskWriter = cfg.enableDeskWriter ?? false
         enableStyleWriter = cfg.enableStyleWriter ?? false
         imageWriterGreenBar = cfg.imageWriterGreenBar ?? false
+        autoStart = cfg.autoStart ?? false
     }
 
     func refreshCUPSPrinters() {
@@ -300,6 +304,9 @@ final class PrintSharingService {
         let cleanName = printerName.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveBaseName = cleanName.isEmpty ? "AfterTalk" : cleanName
         let processingOptions = PrintProcessingOptions(greenBarPaper: imageWriterGreenBar)
+        if !allowEphemeralPort {
+            autoStart = true
+        }
         persistConfig()
 
         let papConfigs: [PAPServerConfiguration] = selectedTypes.map { pType in
@@ -545,7 +552,11 @@ final class PrintSharingService {
         }
     }
 
-    func stop() {
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
         guard isRunning || isStarting || multiServer != nil || lprServer != nil else {
             statusMessage = "Virtual printers are off."
             return

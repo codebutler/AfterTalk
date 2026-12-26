@@ -187,7 +187,7 @@ extension ScreenshotCapture {
 
         if let hit = discovered {
             print("[LIVE] Discovered \(hit.object) at \(hit.addressString) on \(hit.interface)")
-            fflush(stdout)
+            fflush(nil)
             if let idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == hit.object }) {
                 appState.selectedChooserIndex = Int32(idx)
                 appState.syncChooserSelectionIDFromIndex()
@@ -196,7 +196,7 @@ extension ScreenshotCapture {
                   let liveAddrStr = env["AFTERTALK_LIVE_ADDRESS"],
                   let liveAddr = try? AddressParser.parseAddress(liveAddrStr) {
             print("[LIVE] Using direct live server \(targetName) at \(liveAddrStr) on \(liveIface) (nbp statuses=\(appState.nbpBrowser.interfaceStatuses))")
-            fflush(stdout)
+            fflush(nil)
             let direct = DiscoveredServer(
                 object: targetName,
                 type: "AFPServer",
@@ -212,7 +212,7 @@ extension ScreenshotCapture {
             appState.syncChooserSelectionIDFromIndex()
         } else {
             print("[LIVE] Failed to discover \(targetName); seen=\(appState.discoveredServers.map(\.object)) statuses=\(appState.nbpBrowser.interfaceStatuses)")
-            fflush(stdout)
+            fflush(nil)
             PlatformBridge.exitProcess(1)
         }
         await waitFrames(300)

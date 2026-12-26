@@ -56,6 +56,18 @@ struct OSLogHandler: Logging.LogHandler {
         set { metadata[key] = newValue }
     }
 
+    func log(event: Logging.LogEvent) {
+        self.log(
+            level: event.level,
+            message: event.message,
+            metadata: event.metadata,
+            source: event.source,
+            file: event.file,
+            function: event.function,
+            line: event.line
+        )
+    }
+
     func log(
         level: Logging.Logger.Level,
         message: Logging.Logger.Message,

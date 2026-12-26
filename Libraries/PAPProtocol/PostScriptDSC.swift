@@ -390,6 +390,11 @@ public struct PostScriptQueryResponder: Sendable {
                 // direct PostScript printers execute `0 ==` -> `"0\r"`, whereas spoolers return `"spooler\r"`.
                 return profile.isSpooler ? "spooler\r" : "0\r"
             }
+            if queryName == "RBIUAMListQuery" {
+                // Mac OS 9.2.2 LaserWriter 8.7 PSSP UAM probe (`%%?BeginQuery: RBIUAMListQuery`):
+                // `"*\r"` indicates no print authentication UAM is required.
+                return "*\r"
+            }
             if queryName == "ADOIsBinaryOK?" {
                 // `PrintingLib` `STR# 1014` query #11 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
                 return "\(profile.supportsBinaryPostScript ? "True" : "False")\r"

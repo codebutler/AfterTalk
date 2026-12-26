@@ -178,6 +178,10 @@ When `AESend` sends an Apple Event over **Classic PPC Toolbox (both ADSP and Mac
 | | var | var | parameters | Zero or more `[keyword:4B][descType:4B][dataLen:BE32][data][odd-pad]` entries |
 
 - **Bidirectional Reply Routing (`PACK 8` `FUN_00004bf6`)**: Incoming remote events have target address type `'targ'` (`TargetID`, 252 bytes = `0xfc`, starting with `PPCSessRefNum sessionID`). When creating the `'aevt'`/`'ansr'` reply, `AECreateAppleEvent` converts `'targ'` to `'ssid'` (`typeSessionID`, 4 bytes = `TargetID.sessionID`), sending the reply **back over the exact same bidirectional PPC session** via `PPCWrite` (`blockCreator = 'aevt'`, `blockType = 'ansr'`, echoing `HighLevelEventMsg.userRefcon`).
+- **Reply-Gating Attribute Requirement (`PACK 8 AevtMgr` `FUN_000047fe` lines 3186–3225 & `FUN_00005d40` lines 3715–3765 — Live-Verified on Mac OS 9.2.2)**:
+  - `AESend` (`FUN_00005d40`) writes **`'timo'` (`keyTimeoutAttr`, `'long'` `Int32 BE` ticks, e.g. `3600` = 60 s)** for `kAEWaitReply`, or **`'repq'` (`keyReplyRequestedAttr`, `'true'`, 0 B)** for `kAEQueueReply`, into the wire `'aevt'` attribute section (before `';;;;'`).
+  - `AEProcessAppleEvent` (`FUN_000047fe`) checks for `'timo'`, falling back to `'repq'`; if **neither** attribute is present, it skips `FUN_000051be()` (reply event creation) and sends **zero** `'aevt'`/`'ansr'` reply even though the event itself executes!
+  - Likewise, live Mac OS 9.2.2 `'SREQ'` (`nlib -20987` `FUN_10008518`) requires exact `(name, portKindSelector, union)` matching — real Mac OS 9.2.2 advertises High-Level Event ports such as `Finder` with `portKindSelector = 2` (`ppcByString`, `"MACSep01"`), and rejects wildcard `portTypeStr = "="` on `'SREQ'` with `'SREJ'` code `2` (`destPortErr = -906`). Callers MUST resolve the exact `PPCPortRec` via `'LPRT'` on a separate connection first.
 
 ### 3.2 CarbonLib / macOS `AEFlattenDesc` (`'dle2'` vs `'dle1'`)
 Verified in Mac OS 9.2.2 `CarbonLib` (`AESizeOfFlattenedDesc @ 0x1007a3c8`, `AEFlattenDesc @ 0x1007a3f4`, `FUN_1007a52c @ 0x1007a52c`, `AEUnflattenDesc @ 0x1007a63c`):

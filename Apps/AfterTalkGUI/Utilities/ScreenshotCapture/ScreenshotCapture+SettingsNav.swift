@@ -1,0 +1,246 @@
+// ScreenshotCapture+SettingsNav.swift
+// AfterTalkGUI
+//
+// Automated Retina Metal screenshot capture sequence verifying the left-side
+// Settings navigation list (alphabetical General & Services sections, Classic Mac
+// OS 9 icons, inline pending counter badges, and right-aligned service status dots)
+// and all 8 unified Service Activity windows in Light & Dark Platinum.
+// Triggered via AFTERTALK_SETTINGS_NAV_CAPTURE=1.
+
+import Foundation
+import SwiftImGui
+import AppleTalkCore
+import AFPServer
+
+extension ScreenshotCapture {
+    static func runSettingsNavCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        appState.selectAppearanceMode(.light)
+        await waitFrames(250)
+
+        // Seed a realistic mix of service statuses so all dot states and inline badges are visible:
+        // Running (green): AppleShare, MCP (badge 1), NetBoot, Peers (badge 2), Proxy, Router
+        // Starting (amber): Time
+        // Error (red): Dial-In
+        // Stopped (muted gray): MacIP, Printing
+        appState.fileSharingService.serverName = "Eric's Mac"
+        appState.fileSharingService.enableTCP = true
+        appState.fileSharingService.enableBonjour = true
+        appState.fileSharingService.enableSLP = true
+        appState.fileSharingService.tcpPort = "548"
+        appState.fileSharingService.volumes = [
+            SharedVolumeConfig(name: "Macintosh Files", path: "/Users/eric/Shared/Macintosh Files"),
+            SharedVolumeConfig(name: "Classic Software", path: "/Users/eric/Shared/Classic Software"),
+        ]
+        appState.fileSharingService.selectedVolumeIndex = 0
+        appState.fileSharingService.isRunning = true
+        appState.fileSharingService.boundTCPAddress = "192.168.1.42:548"
+        appState.fileSharingService.connectedSessions = [
+            AFPServerSessionInfo(
+                id: 1, aspSessionID: 1,
+                client: AppleTalkAddress(network: 65280, node: 226, socket: 251),
+                userName: "Akira", isLoggedIn: true, isGuest: false, openForks: 1,
+                openVolumes: ["Macintosh Files"],
+                connectedSince: Date().addingTimeInterval(-1800)
+            ),
+        ]
+
+        appState.retroProxyService.seedDemo(mode: .retro)
+        appState.netBootService.seedDemo(withNetBoot1: false)
+        appState.p2pService.seedDemo()
+        let routerIface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+        appState.routerService.seedDemo(primaryInterface: routerIface)
+        appState.mcpService.seedDemo(active: true)
+
+        appState.timeServerService.isStarting = true
+        appState.arapService.errorMessage = "Serial port /dev/cu.usbserial-FT232R not connected."
+
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+
+        // 01–03: General section (alphabetical: Application, Finder, Network)
+        appState.selectedSettingsTab = 9
+        appState.selectedApplicationSettingsTab = 0
+        await waitFrames(250)
+        await snap("01a-application-general.png", in: outputDir, focusedOnly: true)
+        appState.selectedApplicationSettingsTab = 1
+        await waitFrames(200)
+        await snap("01b-application-appearance.png", in: outputDir, focusedOnly: true)
+        appState.selectedApplicationSettingsTab = 0
+
+        appState.selectedSettingsTab = 1
+        await waitFrames(250)
+        await snap("02-finder.png", in: outputDir, focusedOnly: true)
+
+        let savedIfaces = appState.availableInterfaces
+        let savedIfaceItems = appState.interfaceItems
+        let savedScope = appState.browseScope
+        appState.availableInterfaces = ["en0", "en5", "vmenet0"]
+        appState.interfaceItems = NetworkInterfaceDisplay.items(for: appState.availableInterfaces)
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Mac9", type: "AFPServer", zone: "Engineering", network: 100, node: 42, socket: 254, interface: "en0"),
+                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 100, node: 88, socket: 254, interface: "en0"),
+                DiscoveredServer(object: "Mac7", type: "AFPServer", zone: "*", network: 65280, node: 226, socket: 254, interface: "vmenet0"),
+            ],
+            statuses: [
+                InterfaceBrowseStatus(interface: "en0", state: .browsing, serverCount: 2, deviceCount: 2),
+                InterfaceBrowseStatus(interface: "en5", state: .browsing, serverCount: 0, deviceCount: 0),
+                InterfaceBrowseStatus(interface: "vmenet0", state: .browsing, serverCount: 1, deviceCount: 1),
+            ]
+        )
+
+        appState.selectedSettingsTab = 0
+        appState.selectedNetworkSettingsTab = 0
+        appState.browseScope = .automatic
+        await waitFrames(250)
+        await snap("03a-network-interfaces.png", in: outputDir, focusedOnly: true)
+        appState.browseScope = .interfaces(["en0", "vmenet0"])
+        await waitFrames(200)
+        await snap("03a2-network-interfaces-manual.png", in: outputDir, focusedOnly: true)
+        appState.browseScope = .automatic
+        appState.selectedNetworkSettingsTab = 1
+        await waitFrames(200)
+        await snap("03b-network-localtalk.png", in: outputDir, focusedOnly: true)
+        appState.selectedNetworkSettingsTab = 2
+        await waitFrames(200)
+        await snap("03c-network-advanced.png", in: outputDir, focusedOnly: true)
+        appState.selectedNetworkSettingsTab = 0
+        appState.availableInterfaces = savedIfaces
+        appState.interfaceItems = savedIfaceItems
+        appState.browseScope = savedScope
+
+        // 04–13: Services section (alphabetical: AppleShare .. Time)
+        let servicePanes: [(Int32, String)] = [
+            (2,  "04-appleshare.png"),
+            (8,  "05-dialin.png"),
+            (4,  "06-macip.png"),
+            (10, "07-mcp.png"),
+            (7,  "08-netboot.png"),
+            (11, "09-peers.png"),
+            (3,  "10-printing.png"),
+            (6,  "11-proxy.png"),
+            (12, "12a-router-ports.png"),
+            (5,  "13-time.png"),
+        ]
+        appState.routerService.selectedSettingsTab = 0
+        for (tab, filename) in servicePanes {
+            appState.selectedSettingsTab = tab
+            await waitFrames(250)
+            await snap(filename, in: outputDir, focusedOnly: true)
+            if tab == 12 {
+                appState.routerService.selectedSettingsTab = 1
+                await waitFrames(200)
+                await snap("12b-router-aurp.png", in: outputDir, focusedOnly: true)
+                appState.routerService.selectedSettingsTab = 0
+            }
+        }
+
+        // 14–15: Dark Platinum spot-checks (AppleShare + Peers)
+        appState.selectAppearanceMode(.dark)
+        appState.selectedSettingsTab = 2
+        await waitFrames(300)
+        await snap("14-appleshare-dark.png", in: outputDir, focusedOnly: true)
+
+        appState.selectedSettingsTab = 11
+        await waitFrames(250)
+        await snap("15-peers-dark.png", in: outputDir, focusedOnly: true)
+
+        // 16–23: All 8 unified Service Activity windows (alphabetical, Light Platinum)
+        appState.showSettings = false
+        appState.selectAppearanceMode(.light)
+        await waitFrames(200)
+
+        appState.showAppleShareActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+        await waitFrames(300)
+        await snap("16-activity-appleshare.png", in: outputDir, focusedOnly: true)
+        appState.showAppleShareActivity = false
+
+        appState.arapService.seedDemo(active: true)
+        appState.showARAPActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.arapActivity)
+        await waitFrames(300)
+        await snap("17-activity-dialin.png", in: outputDir, focusedOnly: true)
+        appState.showARAPActivity = false
+        appState.arapService.clearDemo()
+
+        appState.showMCPActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+        await waitFrames(300)
+        await snap("18-activity-mcp.png", in: outputDir, focusedOnly: true)
+        appState.showMCPActivity = false
+
+        appState.showNetBootActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
+        await waitFrames(300)
+        await snap("19-activity-netboot.png", in: outputDir, focusedOnly: true)
+        appState.showNetBootActivity = false
+
+        appState.p2pService.selectedActivityTab = 0
+        appState.showP2PActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.p2pActivity)
+        await waitFrames(300)
+        await snap("20a-activity-peers-peers.png", in: outputDir, focusedOnly: true)
+        appState.p2pService.selectedActivityTab = 1
+        await waitFrames(250)
+        await snap("20b-activity-peers-relays.png", in: outputDir, focusedOnly: true)
+        appState.p2pService.selectedActivityTab = 2
+        await waitFrames(250)
+        await snap("20c-activity-peers-log.png", in: outputDir, focusedOnly: true)
+        appState.p2pService.selectedActivityTab = 0
+        appState.showP2PActivity = false
+
+        appState.printSharingService.isRunning = true
+        appState.printSharingService.boundInterface = LToUDPConstants.interfaceString()
+        appState.printSharingService.boundAddress = "65280.1"
+        appState.showPrinters = true
+        SetWindowFocus.now(AfterTalkWindowID.printers)
+        await waitFrames(300)
+        await snap("21-activity-printing.png", in: outputDir, focusedOnly: true)
+        appState.showPrinters = false
+        appState.printSharingService.isRunning = false
+        appState.printSharingService.boundInterface = ""
+        appState.printSharingService.boundAddress = ""
+
+        appState.showRetroProxyLog = true
+        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+        await waitFrames(300)
+        await snap("22-activity-proxy.png", in: outputDir, focusedOnly: true)
+        appState.showRetroProxyLog = false
+
+        appState.routerService.selectedTabIndex = 0
+        appState.showRouterActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
+        await waitFrames(300)
+        await snap("23a-activity-router-ports.png", in: outputDir, focusedOnly: true)
+        appState.routerService.selectedTabIndex = 1
+        await waitFrames(250)
+        await snap("23b-activity-router-routes.png", in: outputDir, focusedOnly: true)
+        appState.routerService.selectedTabIndex = 2
+        await waitFrames(250)
+        await snap("23c-activity-router-zones.png", in: outputDir, focusedOnly: true)
+        appState.routerService.selectedTabIndex = 3
+        await waitFrames(250)
+        await snap("23d-activity-router-log.png", in: outputDir, focusedOnly: true)
+        appState.routerService.selectedTabIndex = 0
+        appState.showRouterActivity = false
+
+        // Cleanup
+        appState.fileSharingService.isRunning = false
+        appState.fileSharingService.connectedSessions = []
+        appState.fileSharingService.boundTCPAddress = ""
+        appState.retroProxyService.clearDemo()
+        appState.netBootService.clearDemo()
+        appState.routerService.clearDemo()
+        appState.mcpService.clearDemo()
+        appState.timeServerService.isStarting = false
+        appState.arapService.errorMessage = ""
+        appState.showSettings = false
+        appState.selectAppearanceMode(.light)
+        await waitFrames(150)
+        Application.quit()
+    }
+}

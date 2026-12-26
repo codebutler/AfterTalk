@@ -20,6 +20,7 @@ private struct PersistedTimeServerConfig: Codable {
     var timeZoneModeRaw: String
     var enableSNTP: Bool
     var sntpPortText: String
+    var autoStart: Bool?
 }
 
 struct UnifiedTimeSyncRow: Sendable, Equatable, Identifiable {
@@ -41,6 +42,7 @@ final class TimeServerService {
 
     @State var enableSNTP: Bool = true
     @State var sntpPortText: String = "\(SNTPConstants.defaultPort)"
+    @State var autoStart: Bool = false
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
@@ -89,7 +91,8 @@ final class TimeServerService {
             selectedInterface: selectedInterface,
             timeZoneModeRaw: timeZoneMode.rawValue,
             enableSNTP: enableSNTP,
-            sntpPortText: sntpPortText
+            sntpPortText: sntpPortText,
+            autoStart: autoStart
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -107,6 +110,7 @@ final class TimeServerService {
         timeZoneModeIndex = (cfg.timeZoneModeRaw == TimeLordTimeZoneMode.local.rawValue) ? 1 : 0
         enableSNTP = cfg.enableSNTP
         sntpPortText = cfg.sntpPortText
+        autoStart = cfg.autoStart ?? false
     }
 
     func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
@@ -151,6 +155,9 @@ final class TimeServerService {
         let startTimeLord = enableTimeLord
         let startSNTP = enableSNTP
         let tzMode = timeZoneMode
+        if !allowEphemeralPort {
+            autoStart = true
+        }
         persistConfig()
 
         isStarting = true
@@ -270,7 +277,11 @@ final class TimeServerService {
         }
     }
 
-    func stop() {
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
         guard isRunning || isStarting || timeLordServer != nil || sntpServer != nil else {
             statusMessage = "Network Time Server is off."
             return

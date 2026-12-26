@@ -23,6 +23,7 @@ private struct PersistedNetBootConfig: Codable {
     var netBoot1RangeText: String
     var netBoot1MaskText: String
     var netBoot1ReservationsText: String
+    var autoStart: Bool?
 }
 
 /// Unified activity table row merging BSDP/BOOTP boot events and TFTP transfers.
@@ -48,6 +49,7 @@ final class NetBootSharingService {
     @State var bsdpPortText: String = "\(BOOTPConstants.serverPort)"
     @State var afpPortText: String = "548"
     @State var startAFPServer: Bool = true
+    @State var autoStart: Bool = false
 
     // Strictly disabled by default for LAN DHCP safety!
     @State var enableNetBoot1: Bool = false
@@ -164,7 +166,8 @@ final class NetBootSharingService {
             enableNetBoot1: enableNetBoot1,
             netBoot1RangeText: netBoot1RangeText,
             netBoot1MaskText: netBoot1MaskText,
-            netBoot1ReservationsText: netBoot1ReservationsText
+            netBoot1ReservationsText: netBoot1ReservationsText,
+            autoStart: autoStart
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -189,6 +192,7 @@ final class NetBootSharingService {
         netBoot1RangeText = cfg.netBoot1RangeText
         netBoot1MaskText = cfg.netBoot1MaskText
         netBoot1ReservationsText = cfg.netBoot1ReservationsText
+        autoStart = cfg.autoStart ?? false
     }
 
     private static func expandUserPath(_ path: String) -> String {
@@ -270,6 +274,7 @@ final class NetBootSharingService {
             )
         }
 
+        autoStart = true
         persistConfig()
         isStarting = true
         statusMessage = "Starting NetBoot Server..."
@@ -320,7 +325,11 @@ final class NetBootSharingService {
         }
     }
 
-    func stop() {
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
         guard isRunning || isStarting || coordinator != nil else {
             statusMessage = "NetBoot Server is off."
             return

@@ -33,6 +33,12 @@ final class SystemIconTextures {
     private(set) var devices32: ImTextureID = ImTextureID_Invalid
     private(set) var laserWriter32: ImTextureID = ImTextureID_Invalid
     private(set) var peers32: ImTextureID = ImTextureID_Invalid
+    private(set) var mcp32: ImTextureID = ImTextureID_Invalid
+    private(set) var time32: ImTextureID = ImTextureID_Invalid
+    private(set) var macip32: ImTextureID = ImTextureID_Invalid
+    private(set) var proxy32: ImTextureID = ImTextureID_Invalid
+    private(set) var router32: ImTextureID = ImTextureID_Invalid
+    private(set) var modem32: ImTextureID = ImTextureID_Invalid
 
     // 16x16 icons
     private(set) var folder16: ImTextureID = ImTextureID_Invalid
@@ -54,6 +60,12 @@ final class SystemIconTextures {
     private(set) var laserWriter16: ImTextureID = ImTextureID_Invalid
     private(set) var peers16: ImTextureID = ImTextureID_Invalid
     private(set) var peer16: ImTextureID = ImTextureID_Invalid
+    private(set) var mcp16: ImTextureID = ImTextureID_Invalid
+    private(set) var time16: ImTextureID = ImTextureID_Invalid
+    private(set) var macip16: ImTextureID = ImTextureID_Invalid
+    private(set) var proxy16: ImTextureID = ImTextureID_Invalid
+    private(set) var router16: ImTextureID = ImTextureID_Invalid
+    private(set) var modem16: ImTextureID = ImTextureID_Invalid
 
     private var loaded = false
 
@@ -83,6 +95,12 @@ final class SystemIconTextures {
         devices32 = loadIcon("devices_32")
         laserWriter32 = loadIcon("laserWriter_32")
         peers32 = loadIcon("peers_32")
+        mcp32 = loadIcon("mcp_32")
+        time32 = loadIcon("time_32")
+        macip32 = loadIcon("macip_32")
+        proxy32 = loadIcon("proxy_32")
+        router32 = loadIcon("router_32")
+        modem32 = loadIcon("modem_32")
 
         // Open folder: load the normal folder and apply the ttOpen silhouette transform
         if let (rgba, w, h) = loadIconRGBA("folder_32") {
@@ -110,6 +128,12 @@ final class SystemIconTextures {
         laserWriter16 = loadIcon("laserWriter_16")
         peers16 = loadIcon("peers_16")
         peer16 = loadIcon("peer_16")
+        mcp16 = loadIcon("mcp_16")
+        time16 = loadIcon("time_16")
+        macip16 = loadIcon("macip_16")
+        proxy16 = loadIcon("proxy_16")
+        router16 = loadIcon("router_16")
+        modem16 = loadIcon("modem_16")
 
         // Open folder 16: apply ttOpen silhouette transform
         if let (rgba, w, h) = loadIconRGBA("folder_16") {

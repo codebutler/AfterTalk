@@ -12,58 +12,56 @@ import AppleTalkCore
 import ARAPServer
 
 extension SettingsScreen {
-    // MARK: - Tab 7: ARAP Dial-In Server
+    // MARK: - Pane 8: ARAP Dial-In Server
 
-    @UIBuilder func renderARAPTab() -> Void {
+    @UIBuilder func renderARAPHeader(width: Float) -> Void {
         let arap = appState.arapService
-        let boxInnerWidth: Float = tabInnerWidth - 20
+        let title: String
+        let subtitle: String
+        let control: SettingsServiceControl
+
+        if arap.isRunning {
+            title = "Dial-In Server is on."
+            subtitle = "\(arap.statusMessage) · \(PlatinumForm.plural(arap.snapshot.clients.count, "client"))"
+            control = .running { arap.stop() }
+        } else if arap.isStarting {
+            title = "Starting Dial-In Server..."
+            subtitle = "Opening serial / TCP ARAP dial-in listeners..."
+            control = .starting { arap.stop() }
+        } else {
+            title = "Dial-In Server is off."
+            subtitle = "Accepts Classic Mac ARAP 1.0/2.0 dial-in sessions over serial, modem, or TCP."
+            control = .stopped(canStart: arap.canStart) { [self] in
+                arap.start(attachedRouter: appState.routerService.activeRouter)
+            }
+        }
+
+        renderPaneHeader(
+            id: "arap",
+            icon: SystemIconTextures.shared.modem32,
+            title: title,
+            subtitle: subtitle,
+            width: width,
+            monitor: SettingsMonitorAction("Activity...", tooltip: "Open Dial-In Activity") { [self] in
+                appState.openARAPActivityWindow()
+            },
+            serviceControl: control
+        )
+    }
+
+    @UIBuilder func renderARAPBody(width: Float) -> Void {
+        let arap = appState.arapService
+        let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
             labels: ["Serial Port:", "Device Path:", "Baud Rate:", "TCP Port:", "Server Name:", "Network:", "Username:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(140, boxInnerWidth - labelColX)
-
-        // Header row: Classic Mac 32x32 AppleTalk icon, status summary, and Start/Stop button
-        Image(textureID: SystemIconTextures.shared.appleTalk32, size: ImVec2(32, 32))
-        SameLine(spacing: 12)
-        Group {
-            if arap.isRunning {
-                Text("Dial-In Server is on.")
-                Caption("\(arap.statusMessage) · \(PlatinumForm.plural(arap.snapshot.clients.count, "client"))")
-            } else if arap.isStarting {
-                Text("Starting Dial-In Server...")
-                Caption("Opening serial / TCP ARAP dial-in listeners...")
-            } else {
-                Text("Dial-In Server is off.")
-                Caption("Accepts Classic Mac ARAP 1.0/2.0 dial-in sessions over serial, modem, or WiModem232 TCP.")
-            }
-        }
-
-        let startBtnW: Float = 84
-        SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
-        if arap.isRunning {
-            Button("Stop", size: ImVec2(startBtnW, 0)) {
-                arap.stop()
-            }
-        } else if arap.isStarting {
-            Button("Cancel", size: ImVec2(startBtnW, 0)) {
-                arap.stop()
-            }
-        } else {
-            BeginDisabled(!arap.canStart) { [self] in
-                Button("Start", size: ImVec2(startBtnW, 0)) { [self] in
-                    arap.start(attachedRouter: appState.routerService.activeRouter)
-                }
-            }
-        }
-
-        Spacing()
-
         let locked = arap.isRunning || arap.isStarting
 
         // Group 1: Serial Port & TCP Transports
-        PlatinumGroupBox("Dial-In Transports (MNP4 Async Framing)", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Dial-In Transports (MNP4 Async Framing)", width: width) { [self] in
             BeginDisabled(locked) { [self] in
                 let serialEnableBinding = Binding<Bool>(
                     get: { arap.enableSerial },
@@ -186,7 +184,7 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: AppleTalk Network & DES Authentication
-        PlatinumGroupBox("AppleTalk Network & Authentication", width: tabInnerWidth) {
+        PlatinumGroupBox("AppleTalk Network & Authentication", width: width) {
             BeginDisabled(locked) {
                 let nameBinding = Binding<String>(
                     get: { arap.serverName },
@@ -257,27 +255,13 @@ extension SettingsScreen {
             }
         }
 
-        Spacing()
+        renderPaneError(arap.errorMessage)
 
-        // Footer bar: Classic Mac software link on left + dedicated ARAP Activity monitor button on right.
-        // Live connected clients and session logs live in ARAPActivityScreen (Settings = config only).
-        let activityBtnW: Float = 160
-        ClassicSoftwareLinks(
+        renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",
             links: [
                 ExternalLinkItem(label: "Apple Remote Access Client 2.1", url: "https://macintoshgarden.org/apps/apple-remote-access"),
             ]
         )
-        SameLine(offsetFromStartX: tabInnerWidth - activityBtnW)
-        Button("Show Dial-In Activity...", size: ImVec2(activityBtnW, 0)) { [self] in
-            appState.openARAPActivityWindow()
-        }
-
-        if !arap.errorMessage.isEmpty {
-            Spacing()
-            Text(arap.errorMessage)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-        }
     }
 }

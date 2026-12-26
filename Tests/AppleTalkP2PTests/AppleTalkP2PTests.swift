@@ -303,6 +303,18 @@ struct NetworkNumberRemapperTests {
         let mappedOut = remapper.rewriteEgress(outbound)
         #expect(mappedOut.destination.network == 102)
         #expect(mappedOut.source.network == 300)
+
+        // Symmetrical collision: when both LANs occupy 100..105, ingress must rewrite
+        // remote source 102 -> aliasStart + 2 while preserving local destination 100!
+        let symmetricIn = DDPDatagram(
+            source: AppleTalkAddress(network: 102, node: 42, socket: 250),
+            destination: AppleTalkAddress(network: 100, node: 7, socket: 128),
+            protocolType: DDPConstants.protocolATP,
+            payload: Data([0x80, 0x00, 0x00, 0x01, 0, 0, 0, 0])
+        )
+        let mappedSymIn = remapper.rewriteIngress(symmetricIn)
+        #expect(mappedSymIn.source.network == aliasStart + 2)
+        #expect(mappedSymIn.destination.network == 100)
     }
 }
 
@@ -670,5 +682,38 @@ struct P2PEndToEndTests {
 
         await aliceMgr.stop()
         await bobMgr.stop()
+    }
+
+    @Test("P2PSnapshot exposes per-relay connection status before and after stop")
+    func snapshotReportsPerRelayStatuses() async throws {
+        let id = try NodeIdentity()
+        let hub = InMemorySignalingHub()
+        let store = TrustStore(storageURL: nil)
+        let mgr = P2PManager(
+            identity: id,
+            trustStore: store,
+            config: P2PNodeConfig(displayName: "RelayTest", zoneName: "Test", visibility: .unlisted, powDifficulty: 4),
+            signaling: await hub.makeClient(),
+            inMemoryPeerNetwork: InMemoryPeerNetwork()
+        )
+
+        let beforeSnap = await mgr.snapshot()
+        #expect(beforeSnap.connectedRelayCount == 0)
+        #expect(beforeSnap.relayStatuses.count == 1)
+        #expect(beforeSnap.relayStatuses.first?.state == .disconnected)
+
+        await mgr.start()
+        let runningSnap = await mgr.snapshot()
+        #expect(runningSnap.isRunning)
+        #expect(runningSnap.connectedRelayCount == 1)
+        #expect(runningSnap.relayStatuses.count == 1)
+        #expect(runningSnap.relayStatuses.first?.url == "in-memory://local")
+        #expect(runningSnap.relayStatuses.first?.state == .connected)
+
+        await mgr.stop()
+        let stoppedSnap = await mgr.snapshot()
+        #expect(!stoppedSnap.isRunning)
+        #expect(stoppedSnap.connectedRelayCount == 0)
+        #expect(stoppedSnap.relayStatuses.first?.state == .disconnected)
     }
 }

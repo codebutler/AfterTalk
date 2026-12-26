@@ -100,12 +100,8 @@ extension AppState {
         switch browseScope {
         case .automatic:
             targets = valid
-        case .interface(let bsd):
-            if valid.contains(bsd) {
-                targets = [bsd]
-            } else {
-                targets = valid.isEmpty ? [] : [selectedInterfaceName].filter { !$0.isEmpty }
-            }
+        case .interfaces(let selected):
+            targets = valid.filter { selected.contains($0) }
         }
         if enableLToUDP {
             targets.append(LToUDPConstants.interfaceString())
@@ -114,44 +110,18 @@ extension AppState {
         if enableTashTalk && !trimmedSerial.isEmpty {
             targets.append(TashTalkConstants.interfaceString(device: trimmedSerial))
         }
-        for peer in aurpPeers {
-            if let parsed = AURPConstants.parseSpec(peer) {
-                targets.append(AURPConstants.interfaceString(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                ))
+        if !routerService.isRunning {
+            for peer in aurpPeers {
+                if let parsed = AURPConstants.parseSpec(peer) {
+                    targets.append(AURPConstants.interfaceString(
+                        peerHost: parsed.peerHost,
+                        peerPort: parsed.peerPort,
+                        localPort: parsed.localPort
+                    ))
+                }
             }
         }
         return targets
-    }
-
-    func addAURPPeer(_ raw: String) {
-        guard let parsed = AURPConstants.parseSpec(raw) else { return }
-        let normalized = parsed.peerPort == AURPConstants.defaultPort
-            ? parsed.peerHost
-            : "\(parsed.peerHost):\(parsed.peerPort)"
-        guard !aurpPeers.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) else { return }
-        aurpPeers.append(normalized)
-        selectedAURPPeerIndex = Int32(aurpPeers.count - 1)
-        aurpPeerDraft = ""
-        persistAppleTalkPreferences()
-        if appleTalkBrowsingMode == 1 && showChooser {
-            restartDiscovery()
-        }
-    }
-
-    func removeSelectedAURPPeer() {
-        let idx = Int(selectedAURPPeerIndex)
-        guard idx >= 0, idx < aurpPeers.count else { return }
-        aurpPeers.remove(at: idx)
-        if selectedAURPPeerIndex >= Int32(aurpPeers.count) {
-            selectedAURPPeerIndex = Int32(aurpPeers.count) - 1
-        }
-        persistAppleTalkPreferences()
-        if appleTalkBrowsingMode == 1 && showChooser {
-            restartDiscovery()
-        }
     }
 
     func setEnableLToUDP(_ enabled: Bool) {
@@ -229,8 +199,8 @@ extension AppState {
     func setBrowseScope(_ scope: AppleTalkBrowseScope) {
         guard browseScope != scope else { return }
         browseScope = scope
-        if case .interface(let bsd) = scope, !bsd.isEmpty {
-            selectedInterfaceName = bsd
+        if case .interfaces(let set) = scope, let first = availableInterfaces.first(where: { set.contains($0) }) ?? set.sorted().first {
+            selectedInterfaceName = first
         }
         persistAppleTalkPreferences()
         selectedChooserRowID = nil
@@ -238,6 +208,31 @@ extension AppState {
         if appleTalkBrowsingMode == 1 && showChooser {
             restartDiscovery()
         }
+    }
+
+    func setAutomaticBrowseScope(_ automatic: Bool) {
+        if automatic {
+            setBrowseScope(.automatic)
+        } else {
+            let valid = Set(availableInterfaces.filter { !$0.isEmpty })
+            setBrowseScope(.interfaces(valid))
+        }
+    }
+
+    func setInterfaceEnabled(_ bsdName: String, enabled: Bool) {
+        var current: Set<String>
+        switch browseScope {
+        case .automatic:
+            current = Set(availableInterfaces.filter { !$0.isEmpty })
+        case .interfaces(let existing):
+            current = existing
+        }
+        if enabled {
+            current.insert(bsdName)
+        } else {
+            current.remove(bsdName)
+        }
+        setBrowseScope(.interfaces(current))
     }
 
     func setSelectedInterface(_ bsdName: String) {

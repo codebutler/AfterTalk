@@ -2,6 +2,40 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261226T152126Z-socket-vmnet-netboot",
+      "timestamp": "2026-12-26T15:21:26Z",
+      "gitSha": "d2cbf5d",
+      "gitBranch": "feat/socket-vmnet-and-live-netboot",
+      "label": "Wave 3B: socket_vmnet + native macOS BPF EtherTalk (TR-001/AFPS-001..002) + live Mac OS 9 NetBoot 2.0 (NBT-001..005)",
+      "resultsFile": "results.json",
+      "summary": {
+        "pass": 223,
+        "fail": 0,
+        "skip": 180,
+        "untested": 139,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 41.14
+      }
+    },
+    {
+      "runId": "20261226-wasm-p2p-xcode",
+      "timestamp": "2026-12-26T15:12:21Z",
+      "gitSha": "d2cbf5d",
+      "gitBranch": "test/wasm-p2p-100pct-and-xcode-fskit",
+      "label": "Wave 3C: WebAssembly P2P TR-007 (wasm 9/9 = 100%) & Xcode / Live macOS FSKit Verification (FS-002..004)",
+      "resultsFile": "runs/20261226-wasm-p2p-xcode.json",
+      "summary": {
+        "pass": 217,
+        "fail": 0,
+        "skip": 180,
+        "untested": 145,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 40.04
+      }
+    },
+    {
       "runId": "20261226-m68k-rootless-l2",
       "timestamp": "2026-12-26T15:10:06Z",
       "gitSha": "5cf51b6",
@@ -50,6 +84,114 @@
         "planned": 0,
         "applicable": 542,
         "passRate": 19.19
+      }
+    },
+    {
+      "runId": "20261226-ppc-macos922-netboot",
+      "timestamp": "2026-12-26T13:20:48Z",
+      "gitSha": "76d100d",
+      "gitBranch": "test/verify-phase1-fixes-live",
+      "label": "Phase 2 PowerPC Mac OS 9.2.2 & NetBoot 2.0 live integration sweep (zero sudo) + 3 live wire fixes",
+      "resultsFile": "runs/20261226-ppc-macos922-netboot.json",
+      "summary": {
+        "pass": 147,
+        "fail": 0,
+        "skip": 191,
+        "untested": 204,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 27.12
+      },
+      "counts": {
+        "pass": 258,
+        "fail": 0,
+        "skip": 181,
+        "untested": 103,
+        "na": 306,
+        "planned": 0
+      },
+      "passRate": 47.6,
+      "byTarget": {
+        "host-macos": {
+          "pass": 96,
+          "fail": 0,
+          "skip": 5,
+          "untested": 0,
+          "na": 5,
+          "planned": 0,
+          "applicable": 101,
+          "passRate": 95.05
+        },
+        "host-linux": {
+          "pass": 99,
+          "fail": 0,
+          "skip": 2,
+          "untested": 0,
+          "na": 5,
+          "planned": 0,
+          "applicable": 101,
+          "passRate": 98.02
+        },
+        "sys755": {
+          "pass": 1,
+          "fail": 0,
+          "skip": 56,
+          "untested": 0,
+          "na": 49,
+          "planned": 0,
+          "applicable": 57,
+          "passRate": 1.75
+        },
+        "sys761": {
+          "pass": 0,
+          "fail": 0,
+          "skip": 57,
+          "untested": 0,
+          "na": 49,
+          "planned": 0,
+          "applicable": 57,
+          "passRate": 0.0
+        },
+        "macos81": {
+          "pass": 12,
+          "fail": 0,
+          "skip": 60,
+          "untested": 0,
+          "na": 34,
+          "planned": 0,
+          "applicable": 72,
+          "passRate": 16.67
+        },
+        "macos86": {
+          "pass": 0,
+          "fail": 0,
+          "skip": 0,
+          "untested": 68,
+          "na": 38,
+          "planned": 0,
+          "applicable": 68,
+          "passRate": 0.0
+        },
+        "macos922": {
+          "pass": 41,
+          "fail": 0,
+          "skip": 1,
+          "untested": 35,
+          "na": 29,
+          "planned": 0,
+          "applicable": 77,
+          "passRate": 53.25
+        },
+        "wasm": {
+          "pass": 9,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 97,
+          "planned": 0,
+          "applicable": 9,
+          "passRate": 100.0
+        }
       }
     },
     {

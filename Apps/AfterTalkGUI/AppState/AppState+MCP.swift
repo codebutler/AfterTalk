@@ -50,16 +50,17 @@ extension AppState {
             case .printers: return "printers"
             case .mountedVolumes: return "mounted_volumes"
             case .appleTalkTools: return "appletalk_tools"
-            case .appleTalkRouter: return "appletalk_router"
+            case .routerActivity: return "router_activity"
             case .programLinking: return "program_linking"
             case .helperMonitor: return "helper_monitor"
-            case .peers: return "peers"
+            case .p2pActivity: return "p2p_activity"
             case .retroProxyLog: return "retro_proxy_log"
             case .netBootActivity: return "netboot_activity"
             case .arapActivity: return "arap_activity"
             case .mcpActivity: return "mcp_activity"
             case .networkAssistant: return "network_assistant"
             case .anaRemoteScreen(let win): return "ana_remote:\(win.id.uuidString)"
+            case .setupWizard: return "setup_wizard"
             case nil: return "none"
             }
         }()
@@ -95,16 +96,17 @@ extension AppState {
             "windows": .object([
                 "toolbar": .bool(showToolbar),
                 "chooser": .bool(showChooser),
+                "setup_wizard": .bool(showSetupWizard),
                 "settings": .bool(showSettings),
                 "settings_tab": .int(Int(selectedSettingsTab)),
                 "appleshare_activity": .bool(showAppleShareActivity),
                 "printers": .bool(showPrinters),
                 "mounted_volumes": .bool(showMountedVolumes),
                 "appletalk_tools": .bool(showAppleTalkTools),
-                "appletalk_router": .bool(showAppleTalkRouter),
+                "router_activity": .bool(showRouterActivity),
                 "program_linking": .bool(showProgramLinking),
                 "helper_monitor": .bool(showHelperMonitor),
-                "peers": .bool(showPeers),
+                "p2p_activity": .bool(showP2PActivity),
                 "retro_proxy_log": .bool(showRetroProxyLog),
                 "netboot_activity": .bool(showNetBootActivity),
                 "arap_activity": .bool(showARAPActivity),
@@ -176,17 +178,20 @@ extension AppState {
         switch name.lowercased() {
         case "toolbar": openToolbarWindow()
         case "chooser": openChooserWindow()
+        case "setup_wizard", "setup_assistant": openSetupWizard()
         case "settings": openSettingsWindow()
         case "appleshare_activity": openAppleShareActivityWindow()
-        case "printers": openPrintersWindow()
+        case "printers", "printing_activity": openPrintersWindow()
         case "mounted_volumes": openMountedVolumesWindow()
         case "appletalk_tools", "network_inspector": openNetworkInspectorWindow()
         case "packet_monitor": openPacketMonitorWindow()
-        case "appletalk_router", "router": openAppleTalkRouterWindow()
+        case "appletalk_router", "router", "router_activity": openRouterActivityWindow()
+        case "router_settings": openRouterSettingsWindow()
         case "program_linking", "ppc": openProgramLinkingWindow()
         case "helper_monitor": openHelperMonitorWindow()
-        case "peers", "p2p": openPeersWindow()
-        case "retro_proxy_log": openRetroProxyLogWindow()
+        case "p2p_activity", "peers_activity": openP2PActivityWindow()
+        case "peers", "p2p", "p2p_settings", "peers_settings": openP2PSettingsWindow()
+        case "retro_proxy_log", "proxy_activity": openRetroProxyLogWindow()
         case "netboot_activity": openNetBootActivityWindow()
         case "arap_activity": openARAPActivityWindow()
         case "mcp_activity": openMCPActivityWindow()
@@ -215,16 +220,17 @@ extension AppState {
             if let target = params["window"]?.stringValue?.lowercased() {
                 switch target {
                 case "chooser": showChooser = false
+                case "setup_wizard", "setup_assistant": setupWizard.skip(appState: self)
                 case "settings": showSettings = false
                 case "mcp_activity": showMCPActivity = false
                 case "appleshare_activity": showAppleShareActivity = false
-                case "printers": showPrinters = false
+                case "printers", "printing_activity": showPrinters = false
                 case "mounted_volumes": showMountedVolumes = false
                 case "appletalk_tools", "packet_monitor": showAppleTalkTools = false
-                case "appletalk_router", "router": showAppleTalkRouter = false
+                case "appletalk_router", "router", "router_activity": showRouterActivity = false
                 case "program_linking": showProgramLinking = false
-                case "peers": showPeers = false
-                case "retro_proxy_log": showRetroProxyLog = false
+                case "peers", "p2p", "p2p_activity", "peers_activity": showP2PActivity = false
+                case "retro_proxy_log", "proxy_activity": showRetroProxyLog = false
                 case "netboot_activity": showNetBootActivity = false
                 case "arap_activity": showARAPActivity = false
                 case "network_assistant", "ana": showNetworkAssistant = false

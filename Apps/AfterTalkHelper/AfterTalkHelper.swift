@@ -30,6 +30,18 @@ public struct BroadcastLogHandler: Logging.LogHandler {
         set { metadata[key] = newValue }
     }
 
+    public func log(event: Logging.LogEvent) {
+        self.log(
+            level: event.level,
+            message: event.message,
+            metadata: event.metadata,
+            source: event.source,
+            file: event.file,
+            function: event.function,
+            line: event.line
+        )
+    }
+
     public func log(
         level: Logging.Logger.Level,
         message: Logging.Logger.Message,

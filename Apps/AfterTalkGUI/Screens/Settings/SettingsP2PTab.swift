@@ -1,15 +1,13 @@
-// PeersScreen.swift
+// SettingsP2PTab.swift
 // AfterTalkGUI
 //
-// Classic Mac OS 9 Platinum `Peers` window for Serverless P2P Trusted Peers.
-// Follows a consistent Classic Mac OS 9 List -> Double-Click -> Modal Dialog pattern
-// across all three tabs:
-// - Tab 0: Trusted         — Clean multi-column list; double-click -> Trusted Peer details modal
-// - Tab 1: Requests (N)    — Clean multi-column list; double-click -> Trust Request review modal
-//                            (includes full public key fingerprint for verification)
-// - Tab 2: Directory (N)   — Searchable multi-column list (no embedded row buttons);
-//                            double-click -> Directory Peer details & Connect/Request modal
-// - Footer actions         — Copy My Peer Code, Create Invite Link... (modal), Add Peer... (modal)
+// Settings Tab 11: Serverless Peer-to-Peer (P2P) Networking configuration & Trusted Peers management.
+// Consolidates the former standalone Peers window and AppleTalk P2P settings under the unified
+// Platinum Services layout:
+// - Common ServiceHeaderBar with 32x32 Peers icon, live status subtitle, Activity... button, Start/Stop
+// - Trusted / Requests (N) / Directory (N) tabs using the Classic Mac OS 9 List -> Double-Click -> Modal pattern
+// - Persistent peer actions (Copy My Peer Code, Create Invite Link..., Add Peer...)
+// - Identity, Visibility, Backup/Restore, and TURN Relay configuration
 
 import Foundation
 import SwiftImGui
@@ -17,127 +15,232 @@ import CImGui
 import AFPServer
 import AppleTalkP2P
 
-@MainActor
-struct PeersScreen: Screen {
-    let appState: AppState
+extension SettingsScreen {
+    // MARK: - Pane 11: P2P
 
-    private var p2p: P2PService { appState.p2pService }
+    @UIBuilder func renderP2PHeader(width: Float) -> Void {
+        let snap = p2p.snapshot
+        let title: String
+        let subtitle: String
+        let control: SettingsServiceControl
 
-    // Outer 576pt -> usable content width = 547pt; tab inner = 523pt
-    private let panelWidth: Float = 576
-    private let contentWidth: Float = 547
-    private let tabInnerWidth: Float = 523
+        if snap.isRunning {
+            title = "Peer Sharing is on."
+            let vis = snap.visibility.displayLabel
+            subtitle = "ID \(snap.fingerprint) · \(vis) · \(PlatinumForm.plural(snap.onlineTrustedCount, "peer")) online · \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
+            control = .running { [self] in p2p.stop() }
+        } else if p2p.isStarting {
+            title = "Starting Peer Sharing..."
+            subtitle = "ID \(snap.fingerprint) · Connecting to signaling relays..."
+            control = .starting { [self] in p2p.stop() }
+        } else {
+            title = "Peer Sharing is off."
+            subtitle = "ID \(snap.fingerprint) · Connect with Trusted Peers over the Internet."
+            control = .stopped(canStart: true) { [self] in p2p.start() }
+        }
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
-    )
+        renderPaneHeader(
+            id: "peers",
+            icon: SystemIconTextures.shared.peers32,
+            title: title,
+            subtitle: subtitle,
+            width: width,
+            monitor: SettingsMonitorAction("Activity...", tooltip: "Open Peers Activity") { [self] in
+                appState.openP2PActivityWindow()
+            },
+            serviceControl: control
+        )
+    }
 
-    @UIBuilder var body: Void {
+    @UIBuilder func renderP2PBody(width: Float) -> Void {
         let snap = p2p.snapshot
         let reqTabTitle = snap.pendingRequestCount > 0 ? "Requests (\(snap.pendingRequestCount))" : "Requests"
         let dirTabTitle = snap.directoryCount > 0 ? "Directory (\(snap.directoryCount))" : "Directory"
+        let tabInnerW = max(320, width - 24)
+        let boxInnerWidth = max(320, width - 20)
 
-        Window("Peers\(AfterTalkWindowID.peers)",
-               open: appState.$showPeers,
-               size: ImVec2(panelWidth, 0),
-               sizeCondition: .always,
-               flags: windowFlags) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .peers }
+        // 1. Peers management tabs (Trusted / Requests / Directory) stretched to fill available height
+        let availY = UI.contentRegionAvail.y
+        let feedbackReserve: Float = p2p.statusFeedback.isEmpty ? 0 : 22
+        let errorReserve: Float = p2p.errorMessage.isEmpty ? 0 : 24
+        // Action button bar (~34) + Identity & Network group box (~118) + spacing (~16)
+        let bottomReserve: Float = 168 + feedbackReserve + errorReserve
+        let tabHeight = max(210, (availY - bottomReserve).rounded(.down))
 
-            // Header bar: Users & Groups two-faces icon + live status + On/Off toggle
-            Image(textureID: SystemIconTextures.shared.peers32, size: ImVec2(32, 32))
-            SameLine(spacing: 12)
-            Group {
-                if snap.isRunning {
-                    let onlineCount = snap.onlineTrustedCount
-                    let vis = snap.visibility.displayLabel
-                    Text("Peer-to-Peer is on · \(vis)")
-                    Caption("ID \(snap.fingerprint) · \(PlatinumForm.plural(onlineCount, "peer")) online · \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected")
-                } else {
-                    Text("Peer-to-Peer is off")
-                    Caption("ID \(snap.fingerprint) · Turn on to connect with Trusted Peers over the Internet.")
+        PlatinumTabView(
+            "##settings_p2p_peers_tabs",
+            tabs: ["Trusted", reqTabTitle, dirTabTitle],
+            selection: p2p.$selectedPeersTab,
+            width: width,
+            height: tabHeight
+        ) { [self] in
+            switch p2p.selectedPeersTab {
+            case 0:
+                renderP2PTrustedTab(snap: snap, innerWidth: tabInnerW)
+            case 1:
+                renderP2PRequestsTab(snap: snap, innerWidth: tabInnerW)
+            default:
+                renderP2PDirectoryTab(snap: snap, innerWidth: tabInnerW)
+            }
+        }
+
+        Spacing()
+
+        // Peer quick-action bar
+        let actionOriginX = UI.cursorPos.x
+        Button("Copy My Peer Code", size: ImVec2(148, 0)) { [self] in
+            p2p.copyMyPeerCode()
+        }
+        SameLine(spacing: 8)
+        Button("Create Invite Link...", size: ImVec2(152, 0)) { [self] in
+            p2p.openCreateInviteModal()
+        }
+        let selectedTrustedPeer: TrustedPeerRecord? = {
+            guard p2p.selectedPeersTab == 0 else { return nil }
+            let idx = Int(p2p.selectedTrustedIndex)
+            return (idx >= 0 && idx < snap.trustedPeers.count) ? snap.trustedPeers[idx] : nil
+        }()
+        let peerBtnW: Float = 104
+        let rightGroupW = peerBtnW * 2 + 8
+        SameLine(spacing: 0)
+        SetCursorPosX(max(UI.cursorPos.x + 8, actionOriginX + width - rightGroupW))
+        Button("Add Peer...", size: ImVec2(peerBtnW, 0)) { [self] in
+            p2p.errorMessage = ""
+            p2p.showAddPeerModal = true
+        }
+        SameLine(spacing: 8)
+        BeginDisabled(selectedTrustedPeer == nil) { [self] in
+            Button("Remove Peer", size: ImVec2(peerBtnW, 0)) { [self] in
+                if let peer = selectedTrustedPeer {
+                    p2p.revokePeer(peer)
+                    let remaining = snap.trustedPeers.count - 1
+                    if remaining <= 0 {
+                        p2p.selectedTrustedIndex = -1
+                    } else if Int(p2p.selectedTrustedIndex) >= remaining {
+                        p2p.selectedTrustedIndex = Int32(remaining - 1)
+                    }
                 }
             }
+        }
 
-            let toggleW: Float = 84
-            SameLine(offsetFromStartX: PlatinumForm.windowPadX + contentWidth - toggleW)
-            if snap.isRunning {
-                Button("Turn Off", size: ImVec2(toggleW, 0)) { [self] in
-                    p2p.stop()
-                }
-            } else {
-                Button("Turn On", size: ImVec2(toggleW, 0)) { [self] in
-                    p2p.start()
-                }
-            }
-
+        if !p2p.statusFeedback.isEmpty {
             Spacing()
+            Caption(p2p.statusFeedback, wrapped: true)
+        }
 
-            PlatinumTabView(
-                "##aftertalk_peers_tabs",
-                tabs: ["Trusted", reqTabTitle, dirTabTitle],
-                selection: p2p.$selectedPeersTab,
-                width: contentWidth
-            ) { [self] in
-                switch p2p.selectedPeersTab {
-                case 0:
-                    renderTrustedTab(snap: snap)
-                case 1:
-                    renderRequestsTab(snap: snap)
-                default:
-                    renderDirectoryTab(snap: snap)
+        Spacing()
+
+        // 2. Identity & Discovery configuration
+        let labelColX = PlatinumForm.labelColumnX(
+            labels: ["Visibility:", "Display Name:", "Zone Name:", "TURN Relay:"],
+            startX: 0,
+            gap: 10
+        )
+        let fieldWidth = max(160, boxInnerWidth - labelColX)
+
+        PlatinumGroupBox("Identity & Network", width: width) { [self] in
+            let visBinding = Binding<Int32>(
+                get: { p2p.visibilityIndex },
+                set: { idx in
+                    let all = PeerVisibility.allCases
+                    if idx >= 0 && Int(idx) < all.count {
+                        p2p.setVisibility(all[Int(idx)])
+                    }
                 }
-            }
-
-            if !p2p.statusFeedback.isEmpty {
-                Spacing()
-                Caption(p2p.statusFeedback)
-            }
-            if !p2p.errorMessage.isEmpty {
-                Spacing()
-                Text(p2p.errorMessage)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-            }
-
-            Spacing()
-
-            // Persistent action footer
-            Button("Copy My Peer Code", size: ImVec2(148, 0)) { [self] in
-                p2p.copyMyPeerCode()
+            )
+            let idBtnW: Float = 92
+            let visComboW = max(140, fieldWidth - idBtnW * 2 - 16)
+            Text("Visibility:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            Combo(
+                "##p2p_visibility_combo",
+                currentItem: visBinding,
+                items: PeerVisibility.allCases.map(\.displayLabel)
+            )
+            .itemWidth(visComboW)
+            SameLine(spacing: 8)
+            Button("Export ID...", size: ImVec2(idBtnW, 0)) { [self] in
+                p2p.beginExportIdentity()
             }
             SameLine(spacing: 8)
-            Button("Create Invite Link...", size: ImVec2(152, 0)) { [self] in
-                p2p.openCreateInviteModal()
-            }
-            let addW: Float = 104
-            SameLine(offsetFromStartX: PlatinumForm.windowPadX + contentWidth - addW)
-            Button("Add Peer...", size: ImVec2(addW, 0)) { [self] in
-                p2p.errorMessage = ""
-                p2p.showAddPeerModal = true
+            Button("Import ID...", size: ImVec2(idBtnW, 0)) { [self] in
+                p2p.beginImportIdentity()
             }
 
-            // Detail & action modals
-            renderTrustedDetailModal(snap: snap)
-            renderRequestDetailModal(snap: snap)
-            renderDirectoryDetailModal(snap: snap)
-            renderCreateInviteModal()
-            renderAddPeerModal()
-            renderBackupPassphraseModal()
+            let nameBinding = Binding<String>(
+                get: { p2p.displayName },
+                set: { val in
+                    guard val != p2p.displayName else { return }
+                    p2p.displayName = val
+                    p2p.applySettingsChanges()
+                }
+            )
+            let zoneBinding = Binding<String>(
+                get: { p2p.zoneName },
+                set: { val in
+                    guard val != p2p.zoneName else { return }
+                    p2p.zoneName = val
+                    p2p.applySettingsChanges()
+                }
+            )
+            let rowOriginX = UI.cursorPos.x
+            let halfFieldW = max(120, floor((fieldWidth - 62) * 0.5))
+            Text("Display Name:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            SetNextItemWidth(halfFieldW)
+            InputTextWithHint("##p2p_display_name", hint: "AfterTalk Mac", text: nameBinding)
+            SameLine(spacing: 12)
+            Text("Zone:").alignTextToFramePadding()
+            SameLine(spacing: 8)
+            let zoneInputW = max(100, boxInnerWidth - (UI.cursorPos.x - rowOriginX))
+            SetNextItemWidth(zoneInputW)
+            InputTextWithHint("##p2p_zone_name", hint: "AfterTalk", text: zoneBinding)
+
+            let turnHostBinding = Binding<String>(
+                get: { p2p.turnHost },
+                set: { val in
+                    guard val != p2p.turnHost else { return }
+                    p2p.turnHost = val
+                    p2p.applySettingsChanges()
+                }
+            )
+            let relayOnlyBinding = Binding<Bool>(
+                get: { p2p.turnRelayOnly },
+                set: { val in
+                    guard val != p2p.turnRelayOnly else { return }
+                    p2p.turnRelayOnly = val
+                    p2p.applySettingsChanges()
+                }
+            )
+            Text("TURN Relay:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            SetNextItemWidth(max(120, fieldWidth - 110))
+            InputTextWithHint("##p2p_turn_host", hint: "Optional TURN server host", text: turnHostBinding)
+            SameLine(spacing: 8)
+            Checkbox("Relay Only", value: relayOnlyBinding)
         }
+
+        renderPaneError(p2p.errorMessage)
+
+        // Detail & action modals
+        renderP2PTrustedDetailModal(snap: snap)
+        renderP2PRequestDetailModal(snap: snap)
+        renderP2PDirectoryDetailModal(snap: snap)
+        renderP2PCreateInviteModal()
+        renderP2PAddPeerModal()
+        renderP2PBackupPassphraseModal()
     }
 
     // MARK: - Tab 0: Trusted (Clean List Only -> Double-Click for Details Dialog)
 
-    @UIBuilder private func renderTrustedTab(snap: P2PSnapshot) -> Void {
+    @UIBuilder private func renderP2PTrustedTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
+        let tableHeight = max(120, UI.contentRegionAvail.y)
         ListFontScope { [self] in
             Table(
                 "##p2p_trusted_table",
                 columns: 3,
                 flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(tabInnerWidth, 240)
+                outerSize: ImVec2(innerWidth, tableHeight)
             ) { [self] in
                 TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
                 TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
@@ -165,7 +268,7 @@ struct PeersScreen: Screen {
                             )
                         }
                         TableNextColumn()
-                        let dotColor = statusColor(for: connState)
+                        let dotColor = p2pStatusColor(for: connState)
                         let peerIcon = SystemIconTextures.shared.peer16
                         Canvas(width: 26, height: 14) { dl, rect in
                             dl.pointee.AddCircleFilled(
@@ -220,15 +323,16 @@ struct PeersScreen: Screen {
 
     // MARK: - Tab 1: Requests (N) (Clean List Only -> Double-Click for Verification Dialog)
 
-    @UIBuilder private func renderRequestsTab(snap: P2PSnapshot) -> Void {
+    @UIBuilder private func renderP2PRequestsTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
         let allRequests = snap.incomingRequests + snap.outgoingRequests
+        let tableHeight = max(120, UI.contentRegionAvail.y)
 
         ListFontScope { [self] in
             Table(
                 "##p2p_requests_table",
                 columns: 4,
                 flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(tabInnerWidth, 240)
+                outerSize: ImVec2(innerWidth, tableHeight)
             ) { [self] in
                 TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
                 TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
@@ -301,7 +405,7 @@ struct PeersScreen: Screen {
 
     // MARK: - Tab 2: Directory (N) (Clean List Only -> Double-Click for Connect/Request Dialog)
 
-    @UIBuilder private func renderDirectoryTab(snap: P2PSnapshot) -> Void {
+    @UIBuilder private func renderP2PDirectoryTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
         let query = p2p.directorySearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filtered = snap.directoryPeers.filter { card in
             if query.isEmpty { return true }
@@ -313,17 +417,18 @@ struct PeersScreen: Screen {
 
         Text("Search:").alignTextToFramePadding()
         SameLine(spacing: 8)
-        SetNextItemWidth(max(160, tabInnerWidth - 62))
+        SetNextItemWidth(max(160, innerWidth - 62))
         InputTextWithHint("##p2p_dir_search", hint: "Filter by name, zone, or note...", text: p2p.$directorySearch)
 
         Spacing()
 
+        let dirTableHeight = max(110, UI.contentRegionAvail.y)
         ListFontScope { [self] in
             Table(
                 "##p2p_directory_table",
                 columns: 4,
                 flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(tabInnerWidth, 174)
+                outerSize: ImVec2(innerWidth, dirTableHeight)
             ) { [self] in
                 TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
                 TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
@@ -335,7 +440,7 @@ struct PeersScreen: Screen {
                 if filtered.isEmpty {
                     TableNextRow()
                     TableNextColumn()
-                    TextDisabled(snap.isRunning ? "No peers found in Directory." : "Turn on Peer-to-Peer to browse Directory.")
+                    TextDisabled(snap.isRunning ? "No peers found in Directory." : "Start Peer Sharing to browse Directory.")
                     TableNextColumn()
                     TableNextColumn()
                     TableNextColumn()
@@ -400,31 +505,11 @@ struct PeersScreen: Screen {
             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
             .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
-
-        Spacing()
-
-        let visBinding = Binding<Int32>(
-            get: { p2p.visibilityIndex },
-            set: { idx in
-                let all = PeerVisibility.allCases
-                if idx >= 0 && Int(idx) < all.count {
-                    p2p.setVisibility(all[Int(idx)])
-                }
-            }
-        )
-        Text("My Visibility:").alignTextToFramePadding()
-        SameLine(spacing: 8)
-        Combo(
-            "##p2p_visibility_combo",
-            currentItem: visBinding,
-            items: PeerVisibility.allCases.map(\.displayLabel)
-        )
-        .itemWidth(156)
     }
 
     // MARK: - Modal 1: Trusted Peer Details
 
-    @UIBuilder private func renderTrustedDetailModal(snap: P2PSnapshot) -> Void {
+    @UIBuilder private func renderP2PTrustedDetailModal(snap: P2PSnapshot) -> Void {
         OpenPopupTrigger("Trusted Peer###p2p_trusted_detail_modal", trigger: p2p.$showTrustedDetailModal)
         let modalFlags = ImGuiWindowFlags(
             ImGuiWindowFlags_NoResize.rawValue |
@@ -444,7 +529,7 @@ struct PeersScreen: Screen {
                 }
 
                 Spacing()
-                renderFingerprintBox(peerID: peer.peerID, shortFingerprint: peer.fingerprint, width: modalW)
+                renderP2PFingerprintBox(peerID: peer.peerID, shortFingerprint: peer.fingerprint, width: modalW)
 
                 if let firstRemapped = aliases.first(where: { !$0.isIdentity }) {
                     Spacing()
@@ -535,7 +620,7 @@ struct PeersScreen: Screen {
 
     // MARK: - Modal 2: Trust Request Details (Full Public Key Fingerprint Verification)
 
-    @UIBuilder private func renderRequestDetailModal(snap: P2PSnapshot) -> Void {
+    @UIBuilder private func renderP2PRequestDetailModal(snap: P2PSnapshot) -> Void {
         OpenPopupTrigger("Trust Request###p2p_request_detail_modal", trigger: p2p.$showRequestDetailModal)
         let modalFlags = ImGuiWindowFlags(
             ImGuiWindowFlags_NoResize.rawValue |
@@ -560,7 +645,7 @@ struct PeersScreen: Screen {
                 }
 
                 Spacing()
-                renderFingerprintBox(peerID: req.peerID, shortFingerprint: req.fingerprint, width: modalW)
+                renderP2PFingerprintBox(peerID: req.peerID, shortFingerprint: req.fingerprint, width: modalW)
 
                 if req.direction == .incoming {
                     let draft = p2p.requestDraftPermissions[req.peerID] ?? req.draftPermissions
@@ -664,7 +749,7 @@ struct PeersScreen: Screen {
 
     // MARK: - Modal 3: Directory Peer Details
 
-    @UIBuilder private func renderDirectoryDetailModal(snap: P2PSnapshot) -> Void {
+    @UIBuilder private func renderP2PDirectoryDetailModal(snap: P2PSnapshot) -> Void {
         OpenPopupTrigger("Directory Peer###p2p_directory_detail_modal", trigger: p2p.$showDirectoryDetailModal)
         let modalFlags = ImGuiWindowFlags(
             ImGuiWindowFlags_NoResize.rawValue |
@@ -694,7 +779,7 @@ struct PeersScreen: Screen {
                 }
 
                 Spacing()
-                renderFingerprintBox(peerID: card.peerID, shortFingerprint: card.fingerprint, width: modalW)
+                renderP2PFingerprintBox(peerID: card.peerID, shortFingerprint: card.fingerprint, width: modalW)
 
                 if !card.isPublicOpen && !isTrusted && !isPending {
                     Spacing()
@@ -745,7 +830,7 @@ struct PeersScreen: Screen {
 
     // MARK: - Modal 4: Create One-Time Invite Link
 
-    @UIBuilder private func renderCreateInviteModal() -> Void {
+    @UIBuilder private func renderP2PCreateInviteModal() -> Void {
         OpenPopupTrigger("Create Invite Link###p2p_create_invite_modal", trigger: p2p.$showCreateInviteModal)
         let modalFlags = ImGuiWindowFlags(
             ImGuiWindowFlags_NoResize.rawValue |
@@ -820,7 +905,7 @@ struct PeersScreen: Screen {
 
     // MARK: - Modal 5: Add Peer
 
-    @UIBuilder private func renderAddPeerModal() -> Void {
+    @UIBuilder private func renderP2PAddPeerModal() -> Void {
         OpenPopupTrigger("Add Peer###p2p_add_peer_modal", trigger: p2p.$showAddPeerModal)
         let modalFlags = ImGuiWindowFlags(
             ImGuiWindowFlags_NoResize.rawValue |
@@ -862,7 +947,7 @@ struct PeersScreen: Screen {
 
     // MARK: - Modal 6: Identity Backup Passphrase
 
-    @UIBuilder private func renderBackupPassphraseModal() -> Void {
+    @UIBuilder private func renderP2PBackupPassphraseModal() -> Void {
         OpenPopupTrigger("Identity Backup###p2p_backup_modal", trigger: p2p.$showBackupPassphraseModal)
         let modalFlags = ImGuiWindowFlags(
             ImGuiWindowFlags_NoResize.rawValue |
@@ -893,9 +978,9 @@ struct PeersScreen: Screen {
         }
     }
 
-    // MARK: - Shared Fingerprint Verification Box
+    // MARK: - Shared Fingerprint Verification Box & Status Colors
 
-    @UIBuilder private func renderFingerprintBox(peerID: String, shortFingerprint: String, width: Float) -> Void {
+    @UIBuilder private func renderP2PFingerprintBox(peerID: String, shortFingerprint: String, width: Float) -> Void {
         let full = P2PService.formattedFullPublicKey(peerID)
         PlatinumGroupBox("Public Key Fingerprint — \(shortFingerprint)", width: width) {
             GenevaScope {
@@ -905,7 +990,7 @@ struct PeersScreen: Screen {
         }
     }
 
-    private func statusColor(for state: PeerConnectionState) -> ImU32 {
+    private func p2pStatusColor(for state: PeerConnectionState) -> ImU32 {
         switch state {
         case .connectedDirect: return 0xFF3CB844
         case .connectedRelayed: return 0xFF289EE0

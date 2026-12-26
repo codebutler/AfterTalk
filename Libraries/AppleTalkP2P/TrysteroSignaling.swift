@@ -325,6 +325,60 @@ public struct SignalingEvent: Sendable, Equatable {
     }
 }
 
+/// Live connection state and counters for a single Nostr/Trystero signaling relay.
+///
+/// Tracks WebSocket transport lifecycle (`wss://` NIP-01 relay sessions per Trystero signaling
+/// spec) so the GUI `P2P Activity` window and MCP `p2p_status` tool can inspect individual
+/// relays rather than only an aggregate count.
+public struct SignalingRelayStatus: Equatable, Sendable, Codable {
+    /// Connection lifecycle state for a signaling relay endpoint.
+    public enum State: String, Equatable, Sendable, Codable {
+        case disconnected
+        case connecting
+        case connected
+        case failed
+
+        /// Human-readable status label for Classic Mac OS Platinum tables.
+        public var displayLabel: String {
+            switch self {
+            case .disconnected: return "Disconnected"
+            case .connecting: return "Connecting..."
+            case .connected: return "Connected"
+            case .failed: return "Error"
+            }
+        }
+    }
+
+    /// WebSocket relay URL (for example, `wss://relay.damus.io`).
+    public let url: String
+    /// Current connection state of this relay.
+    public let state: State
+    /// Last transport or handshake error, if any.
+    public let lastError: String?
+    /// Timestamp when this relay most recently completed WebSocket upgrade.
+    public let lastConnectedAt: Date?
+    /// Count of NIP-01 `EVENT` frames received from this relay during the current run.
+    public let eventsReceived: Int
+    /// Count of signed NIP-01 `EVENT` frames published to this relay during the current run.
+    public let eventsPublished: Int
+
+    public init(
+        url: String,
+        state: State,
+        lastError: String? = nil,
+        lastConnectedAt: Date? = nil,
+        eventsReceived: Int = 0,
+        eventsPublished: Int = 0
+    ) {
+        self.url = url
+        self.state = state
+        self.lastError = lastError
+        self.lastConnectedAt = lastConnectedAt
+        self.eventsReceived = eventsReceived
+        self.eventsPublished = eventsPublished
+    }
+}
+
 public protocol SignalingTransport: Sendable {
     func start() async
     func stop() async
@@ -333,6 +387,13 @@ public protocol SignalingTransport: Sendable {
     func publish(topicTag: String, content: String, ephemeral: Bool) async throws
     var events: AsyncStream<SignalingEvent> { get }
     func connectedRelayCount() async -> Int
+    /// Returns per-relay connection status and frame counters for monitoring UIs and MCP.
+    func relayStatuses() async -> [SignalingRelayStatus]
+}
+
+public extension SignalingTransport {
+    /// Default fallback for custom or test transports that do not track individual relays.
+    func relayStatuses() async -> [SignalingRelayStatus] { [] }
 }
 
 // MARK: - InMemorySignalingHub (Deterministic Zero-Network Test Relay)
@@ -443,6 +504,17 @@ public final class InMemorySignalingClient: SignalingTransport, @unchecked Senda
 
     public func connectedRelayCount() async -> Int {
         lock.withLock { started ? 1 : 0 }
+    }
+
+    public func relayStatuses() async -> [SignalingRelayStatus] {
+        let isUp = lock.withLock { started }
+        return [
+            SignalingRelayStatus(
+                url: "in-memory://local",
+                state: isUp ? .connected : .disconnected,
+                lastConnectedAt: isUp ? Date() : nil
+            ),
+        ]
     }
 }
 
@@ -615,6 +687,7 @@ public actor NostrRelayPool: SignalingTransport {
     private let ephemeralNostrSecret: Data
 
     private var channels: [String: Channel] = [:]
+    private var relayStatusMap: [String: SignalingRelayStatus] = [:]
     private var subscriptions: [String: Int64?] = [:]
     private var seenEventIDs: Set<String> = []
     private var seenOrder: [String] = []
@@ -633,6 +706,11 @@ public actor NostrRelayPool: SignalingTransport {
         let (stream, cont) = AsyncStream.makeStream(of: SignalingEvent.self)
         self.events = stream
         self.continuation = cont
+        var initialMap: [String: SignalingRelayStatus] = [:]
+        for url in self.relayURLs {
+            initialMap[url] = SignalingRelayStatus(url: url, state: .disconnected)
+        }
+        self.relayStatusMap = initialMap
     }
 
     deinit {
@@ -664,6 +742,17 @@ public actor NostrRelayPool: SignalingTransport {
         maintainTask = nil
         let active = Array(channels.values)
         channels.removeAll()
+        for url in relayURLs {
+            let prev = relayStatusMap[url]
+            relayStatusMap[url] = SignalingRelayStatus(
+                url: url,
+                state: .disconnected,
+                lastError: nil,
+                lastConnectedAt: prev?.lastConnectedAt,
+                eventsReceived: prev?.eventsReceived ?? 0,
+                eventsPublished: prev?.eventsPublished ?? 0
+            )
+        }
         for ch in active {
             try? await ch.close().get()
         }
@@ -696,13 +785,44 @@ public actor NostrRelayPool: SignalingTransport {
             throw P2PIdentityError.signatureFailed
         }
         recordSeen(built.id)
-        for ch in channels.values {
+        for (url, ch) in channels {
+            guard ch.isActive else { continue }
             sendText(built.frame, on: ch)
+            if let prev = relayStatusMap[url] {
+                relayStatusMap[url] = SignalingRelayStatus(
+                    url: url,
+                    state: .connected,
+                    lastError: nil,
+                    lastConnectedAt: prev.lastConnectedAt,
+                    eventsReceived: prev.eventsReceived,
+                    eventsPublished: prev.eventsPublished + 1
+                )
+            }
         }
     }
 
     public func connectedRelayCount() async -> Int {
         channels.values.filter(\.isActive).count
+    }
+
+    public func relayStatuses() async -> [SignalingRelayStatus] {
+        relayURLs.map { url in
+            if let existing = relayStatusMap[url] {
+                // Reconcile against live channel liveness in case close callback is still queued
+                if existing.state == .connected, let ch = channels[url], !ch.isActive {
+                    return SignalingRelayStatus(
+                        url: url,
+                        state: .disconnected,
+                        lastError: existing.lastError,
+                        lastConnectedAt: existing.lastConnectedAt,
+                        eventsReceived: existing.eventsReceived,
+                        eventsPublished: existing.eventsPublished
+                    )
+                }
+                return existing
+            }
+            return SignalingRelayStatus(url: url, state: .disconnected)
+        }
     }
 
     private func reconnectDisconnectedRelays() async {
@@ -718,8 +838,22 @@ public actor NostrRelayPool: SignalingTransport {
               let host = url.host,
               let scheme = url.scheme?.lowercased(),
               (scheme == "wss" || scheme == "ws") else {
+            relayStatusMap[urlString] = SignalingRelayStatus(
+                url: urlString,
+                state: .failed,
+                lastError: "Invalid WebSocket URL"
+            )
             return
         }
+        let prevBeforeConnect = relayStatusMap[urlString]
+        relayStatusMap[urlString] = SignalingRelayStatus(
+            url: urlString,
+            state: .connecting,
+            lastError: nil,
+            lastConnectedAt: prevBeforeConnect?.lastConnectedAt,
+            eventsReceived: prevBeforeConnect?.eventsReceived ?? 0,
+            eventsPublished: prevBeforeConnect?.eventsPublished ?? 0
+        )
         let useTLS = (scheme == "wss")
         let port = url.port ?? (useTLS ? 443 : 80)
         let path = url.path.isEmpty ? "/" : url.path
@@ -747,7 +881,7 @@ public actor NostrRelayPool: SignalingTransport {
                     ) { ch, _ in
                         let handler = NostrWSHandler(
                             onText: { text in
-                                Task { await pool?.handleRelayText(text) }
+                                Task { await pool?.handleRelayText(text, from: urlString) }
                             },
                             onClose: {
                                 Task { await pool?.handleRelayClosed(urlString) }
@@ -792,6 +926,15 @@ public actor NostrRelayPool: SignalingTransport {
                 }
             }
             channels[urlString] = upgraded
+            let prevConnected = relayStatusMap[urlString]
+            relayStatusMap[urlString] = SignalingRelayStatus(
+                url: urlString,
+                state: .connected,
+                lastError: nil,
+                lastConnectedAt: Date(),
+                eventsReceived: prevConnected?.eventsReceived ?? 0,
+                eventsPublished: prevConnected?.eventsPublished ?? 0
+            )
             sigLogger.info("Connected to Nostr relay \(urlString)")
 
             for (topic, since) in subscriptions {
@@ -800,21 +943,49 @@ public actor NostrRelayPool: SignalingTransport {
             }
         } catch {
             wsPromise.fail(error)
+            let prevErr = relayStatusMap[urlString]
+            relayStatusMap[urlString] = SignalingRelayStatus(
+                url: urlString,
+                state: isRunning ? .failed : .disconnected,
+                lastError: error.localizedDescription,
+                lastConnectedAt: prevErr?.lastConnectedAt,
+                eventsReceived: prevErr?.eventsReceived ?? 0,
+                eventsPublished: prevErr?.eventsPublished ?? 0
+            )
             sigLogger.warning("Nostr relay \(urlString) connect failed: \(error.localizedDescription)")
         }
     }
 
     private func handleRelayClosed(_ url: String) {
         channels.removeValue(forKey: url)
+        let prev = relayStatusMap[url]
+        relayStatusMap[url] = SignalingRelayStatus(
+            url: url,
+            state: .disconnected,
+            lastError: prev?.lastError,
+            lastConnectedAt: prev?.lastConnectedAt,
+            eventsReceived: prev?.eventsReceived ?? 0,
+            eventsPublished: prev?.eventsPublished ?? 0
+        )
     }
 
-    private func handleRelayText(_ text: String) {
+    private func handleRelayText(_ text: String, from relayURL: String) {
         if text.hasPrefix("[\"NOTICE\"") || text.contains(",false,") {
             sigLogger.warning("Nostr relay response: \(text.prefix(240))")
         } else if text.hasPrefix("[\"OK\"") {
             sigLogger.debug("Nostr relay OK: \(text.prefix(180))")
         }
         guard let ev = NostrEventBuilder.parseEventFrame(text) else { return }
+        if let prev = relayStatusMap[relayURL] {
+            relayStatusMap[relayURL] = SignalingRelayStatus(
+                url: relayURL,
+                state: prev.state == .disconnected ? .connected : prev.state,
+                lastError: nil,
+                lastConnectedAt: prev.lastConnectedAt ?? Date(),
+                eventsReceived: prev.eventsReceived + 1,
+                eventsPublished: prev.eventsPublished
+            )
+        }
         guard recordSeen(ev.id) else { return }
         continuation.yield(ev)
     }

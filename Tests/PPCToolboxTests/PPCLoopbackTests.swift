@@ -365,5 +365,65 @@ struct PPCLoopbackTests {
         #expect(headers[2].creator == "fndr" && headers[2].type == "snoz" && headers[2].userData == 0)
         #expect(headers[3].creator == "fndr" && headers[3].type == "rest" && headers[3].userData == 0)
     }
+
+    @Test("Mac OS 9.2.2 regression: reject '=' wildcard on SREQ, resolve ppcByString port, and attach 'timo' reply attr")
+    func eppcRejectsWildcardPortAndResolvesExactPortWithTimoAttr() async throws {
+        // Real Mac OS 9.2.2 advertises Finder with portKindSelector=2 (ppcByString) "MACSep01".
+        let finderApp = PPCVirtualApplication(
+            portInfo: PortInfoRec(
+                authRequired: true,
+                port: PPCPortRec(name: "Finder", kind: .string("MACSep01"))
+            ),
+            dictionary: PPCBuiltinDictionaries.finder
+        )
+
+        let responder = try await EPPCResponder.start(
+            host: "127.0.0.1",
+            port: 0,
+            applications: [finderApp],
+            users: ["testuser": "afttest1"]
+        )
+        defer { Task { await responder.stop() } }
+        let port = responder.boundPort
+
+        // 1. Wildcard portTypeStr="=" on 'SREQ' must be rejected with 'SREJ' code 2 (destPortErr -906),
+        //    matching Mac OS 9.2.2 `nlib -20987` `FUN_10008518` (`04-ppc-eppc.md` §2.4).
+        do {
+            let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
+            defer { Task { await client.close() } }
+            do {
+                try await client.startSession(
+                    targetPort: PPCPortRec(name: "Finder", kind: .string("=")),
+                    auth: .registeredUser(username: "testuser", password: "afttest1")
+                )
+                Issue.record("Expected wildcard '=' on 'SREQ' to fail with destPortNotFound (-906)")
+            } catch PPCError.sessionRejected(let code) {
+                #expect(code == PPCSessionRejectCode.destPortNotFound.rawValue)
+            }
+        }
+
+        // 2. EPPCClient.resolvePort performs dedicated 'LPRT' lookup and returns exact ppcByString "MACSep01".
+        let resolved = try await EPPCClient.resolvePort(named: "Finder", host: "127.0.0.1", port: port)
+        #expect(resolved == PPCPortRec(name: "Finder", kind: .string("MACSep01")))
+
+        // 3. Starting a session with the resolved port succeeds and sendAppleEvent(..., expectReply: true)
+        //    attaches 'timo' (keyTimeoutAttr = 3600 ticks) required by Mac OS 9.2.2 `PACK 8 AevtMgr` `FUN_000047fe`.
+        do {
+            let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
+            defer { Task { await client.close() } }
+            try await client.startSession(
+                targetPort: resolved,
+                auth: .registeredUser(username: "testuser", password: "afttest1")
+            )
+            let reply = try await client.sendAppleEvent(.getAETE(), expectReply: true, throwOnReplyError: true)
+            let dicts = try AETEDecoder.decodeFromReply(try #require(reply))
+            #expect(dicts == [PPCBuiltinDictionaries.finder])
+        }
+
+        let received = await responder.receivedEvents
+        #expect(received.count == 1)
+        let timoAttr = received[0].event.attributes.first { $0.keyword == AEConstants.keyTimeoutAttr }
+        #expect(timoAttr?.value == .int32(3600))
+    }
     #endif
 }
