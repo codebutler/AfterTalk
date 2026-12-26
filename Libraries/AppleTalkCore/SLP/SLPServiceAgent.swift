@@ -233,29 +233,44 @@ public enum SLPNetworkInterfaceHelper {
         return results
     }
 
-    /// Return `in_addr` values for every active, non-loopback, multicast-capable IPv4 interface.
-    static func activeMulticastInterfaceAddresses() -> [in_addr] {
+    /// Return `in_addr` values for every active, multicast-capable IPv4 interface.
+    ///
+    /// - Parameter includeLoopback: When `true`, also includes an active multicast-capable loopback
+    ///   interface (`lo0` / `127.0.0.1` on macOS, `lo` / `127.0.0.1` on Linux). Including loopback
+    ///   is critical on macOS where the Application Firewall (ALF) can silently drop inbound UDP on
+    ///   `en0` for unsigned local builds while always permitting loopback multicast (`lo0`), and on
+    ///   offline/air-gapped hosts where no non-loopback multicast interface is active.
+    static func activeMulticastInterfaceAddresses(includeLoopback: Bool = false) -> [in_addr] {
         var addrs: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&addrs) == 0, let first = addrs else { return [] }
         defer { freeifaddrs(addrs) }
 
         var results: [in_addr] = []
+        var loopbackAddrs: [in_addr] = []
         var seen = Set<UInt32>()
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let current = ptr {
             defer { ptr = current.pointee.ifa_next }
             let flags = Int(current.pointee.ifa_flags)
             guard (flags & Int(IFF_UP)) != 0,
-                  (flags & Int(IFF_LOOPBACK)) == 0,
                   (flags & Int(IFF_MULTICAST)) != 0 else { continue }
+            let isLoopback = (flags & Int(IFF_LOOPBACK)) != 0
+            if isLoopback && !includeLoopback { continue }
             guard let sa = current.pointee.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET) else {
                 continue
             }
             let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
             if seen.insert(sin.sin_addr.s_addr).inserted {
-                results.append(sin.sin_addr)
+                if isLoopback {
+                    loopbackAddrs.append(sin.sin_addr)
+                } else {
+                    results.append(sin.sin_addr)
+                }
             }
         }
+        // Keep physical/virtual LAN interfaces first, followed by loopback (`127.0.0.1`) so
+        // same-host discovery succeeds even when non-loopback interfaces are firewalled or offline.
+        results.append(contentsOf: loopbackAddrs)
         return results
     }
 
@@ -330,6 +345,15 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             }
             _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
             _ = setsockopt(sockFD, SOL_SOCKET, SO_BROADCAST, &one, socklen_t(MemoryLayout<Int32>.size))
+            // Enable multicast loopback on the SA socket as well (Darwin `ip(4)` uses `u_char`,
+            // Linux `ip(7)` uses `int`) for consistent same-host multicast delivery.
+            #if canImport(Darwin)
+            var mcastLoop: UInt8 = 1
+            _ = setsockopt(sockFD, IPPROTO_IP, IP_MULTICAST_LOOP, &mcastLoop, socklen_t(MemoryLayout<UInt8>.size))
+            #elseif canImport(Glibc)
+            var mcastLoop: Int32 = 1
+            _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &mcastLoop, socklen_t(MemoryLayout<Int32>.size))
+            #endif
 
             // Request packet destination IPv4 via recvmsg() cmsg so SLPv1 (which has no header
             // REQUEST_MCAST flag unlike SLPv2) can still distinguish multicast vs unicast requests.
@@ -435,7 +459,10 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         guard inet_pton(AF_INET, groupStr, &groupAddr) == 1 else {
             throw SLPAgentError.invalidAddress(groupStr)
         }
-        let ifaceAddrs = SLPNetworkInterfaceHelper.activeMulticastInterfaceAddresses()
+        // Join across all active LAN interfaces AND loopback (`lo0` / `127.0.0.1`) so same-host
+        // SLP User Agents (e.g. `aft talk discover --slp`) receive multicast replies even when
+        // macOS Application Firewall blocks inbound `en0` UDP or no LAN interface is up.
+        let ifaceAddrs = SLPNetworkInterfaceHelper.activeMulticastInterfaceAddresses(includeLoopback: true)
         var memberships: [ip_mreq] = []
         var joinedAny = false
         for ifAddr in ifaceAddrs {

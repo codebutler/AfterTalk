@@ -486,7 +486,10 @@ public struct SLPUserAgent: Sendable {
 
         let totalNanos = max(50_000_000, timeout.totalNanoseconds)
         let perRetryNanos = totalNanos / Int64(retries)
-        let multicastIfaces = SLPNetworkInterfaceHelper.activeMulticastInterfaceAddresses()
+        // Include loopback (`lo0` / `127.0.0.1`) in multicast fan-out so same-host SAs receive
+        // multicast queries even when non-loopback interfaces are firewalled (macOS ALF) or offline.
+        let multicastIfaces = SLPNetworkInterfaceHelper.activeMulticastInterfaceAddresses(includeLoopback: true)
+        let localHostIPs = Set(SLPNetworkInterfaceHelper.localIPv4Addresses() + ["127.0.0.1"])
 
         for attempt in 0..<retries {
             if Task.isCancelled { break }
@@ -511,7 +514,44 @@ public struct SLPUserAgent: Sendable {
                     sendUDP(data, on: sock, host: q.destHost, port: targetPort, isMulticast: q.isMulticast, multicastIfaces: multicastIfaces)
                 }
             }
-            try? await Task.sleep(for: .nanoseconds(perRetryNanos))
+
+            if attempt == 0 && unicastHost == nil {
+                // Give multicast loopback a short window first; if no local SA responded (for example,
+                // macOS Application Firewall dropped multicast on `en0`/`lo0` or a local SA did not join
+                // `lo0`), send a direct unicast fallback probe to `127.0.0.1:<targetPort>` so local
+                // services are still discovered without disturbing LAN multicast convergence.
+                let fallbackDelayNanos = min(perRetryNanos / 2, 250_000_000)
+                try? await Task.sleep(for: .nanoseconds(fallbackDelayNanos))
+                if !Task.isCancelled {
+                    for q in queries {
+                        let responders = state.responderHosts(forXID: q.xid)
+                        let heardFromLocal = responders.contains { localHostIPs.contains($0) }
+                        if !heardFromLocal {
+                            let reqScopes = Self.wireScopes(for: q.version, scopes: scopes)
+                            let unicastPkt = SLPPacket(
+                                version: q.version,
+                                xid: q.xid,
+                                isMulticast: false,
+                                body: .srvRqst(SLPSrvRqst(
+                                    prList: responders,
+                                    serviceType: q.serviceType,
+                                    scopes: reqScopes,
+                                    predicate: predicate
+                                ))
+                            )
+                            if let data = try? SLPCodec.encode(unicastPkt) {
+                                sendUDP(data, on: sock, host: "127.0.0.1", port: targetPort, isMulticast: false, multicastIfaces: [])
+                            }
+                        }
+                    }
+                }
+                let remainingNanos = perRetryNanos - fallbackDelayNanos
+                if remainingNanos > 0 {
+                    try? await Task.sleep(for: .nanoseconds(remainingNanos))
+                }
+            } else {
+                try? await Task.sleep(for: .nanoseconds(perRetryNanos))
+            }
         }
 
         return state.matchingReplies()
@@ -567,13 +607,47 @@ public struct SLPUserAgent: Sendable {
         source.resume()
         defer { source.cancel() }
 
-        let multicastIfaces = SLPNetworkInterfaceHelper.activeMulticastInterfaceAddresses()
+        let multicastIfaces = SLPNetworkInterfaceHelper.activeMulticastInterfaceAddresses(includeLoopback: true)
+        var multicastRequests: [SLPPacket] = []
         for (pkt, destHost, isMcast) in requests {
+            if isMcast { multicastRequests.append(pkt) }
             if let data = try? SLPCodec.encode(pkt) {
                 sendUDP(data, on: sock, host: destHost, port: port, isMulticast: isMcast, multicastIfaces: multicastIfaces)
             }
         }
-        try await waitForReplies(state: state, timeout: timeout, stopOnFirst: stopOnFirstReply)
+
+        if !multicastRequests.isEmpty && unicastHost == nil && !stopOnFirstReply {
+            // Same-host unicast `127.0.0.1:<port>` fallback for multicast `SrvTypeRqst` when
+            // multicast loopback is blocked by macOS Application Firewall or unjoined on `lo0`.
+            let totalNanos = max(50_000_000, timeout.totalNanoseconds)
+            let fallbackDelayNanos = min(totalNanos / 3, 250_000_000)
+            try? await Task.sleep(for: .nanoseconds(fallbackDelayNanos))
+            if !Task.isCancelled {
+                let localHostIPs = Set(SLPNetworkInterfaceHelper.localIPv4Addresses() + ["127.0.0.1"])
+                for pkt in multicastRequests {
+                    let responders = state.responderHosts(forXID: pkt.xid)
+                    if !responders.contains(where: { localHostIPs.contains($0) }) {
+                        let unicastPkt = SLPPacket(
+                            version: pkt.version,
+                            xid: pkt.xid,
+                            languageTag: pkt.languageTag,
+                            isMulticast: false,
+                            charEncoding: pkt.charEncoding,
+                            body: pkt.body
+                        )
+                        if let data = try? SLPCodec.encode(unicastPkt) {
+                            sendUDP(data, on: sock, host: "127.0.0.1", port: port, isMulticast: false, multicastIfaces: [])
+                        }
+                    }
+                }
+            }
+            let remainingNanos = totalNanos - fallbackDelayNanos
+            if remainingNanos > 0 {
+                try? await Task.sleep(for: .nanoseconds(remainingNanos))
+            }
+        } else {
+            try await waitForReplies(state: state, timeout: timeout, stopOnFirst: stopOnFirstReply)
+        }
         return state.matchingReplies()
     }
 
@@ -604,11 +678,25 @@ public struct SLPUserAgent: Sendable {
             throw SLPAgentError.socketFailed(operation: "socket", errno: errno)
         }
 
+        // Enable SO_REUSEADDR + SO_REUSEPORT for BSD/macOS UDP socket hygiene.
+        var one: Int32 = 1
+        _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
+
         // Multicast TTL=16 reaches local routed subnets; IP_MULTICAST_LOOP=1 lets local SA respond too.
+        // Darwin `ip(4)` expects `u_char` (`UInt8`) for IP_MULTICAST_TTL / IP_MULTICAST_LOOP,
+        // whereas Linux `ip(7)` expects `int` (`Int32`).
+        #if canImport(Darwin)
         var ttl: UInt8 = 16
         _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
         var loop: UInt8 = 1
         _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<UInt8>.size))
+        #elseif canImport(Glibc)
+        var ttl: Int32 = 16
+        _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<Int32>.size))
+        var loop: Int32 = 1
+        _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<Int32>.size))
+        #endif
 
         var bindAddr = sockaddr_in()
         #if canImport(Darwin)
