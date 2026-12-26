@@ -122,9 +122,20 @@ public struct AFPAttentionCode: Sendable, Equatable, Hashable {
     public static let minutesMask: UInt16 = 0x0FFF
     /// Sentinel value (`0x0FFF` / `4095`) in the low 12 bits cancelling a previously announced shutdown.
     public static let cancelSentinel: UInt16 = 0x0FFF
+    /// AFP 2.2+ Server Notification attention code (`0x3001`, `kSupportsSrvrNotify`).
+    /// Verified from `AppleShare Client 3.8.8` (`DRVR 41 @ 0x0cde` → `FUN_0000282e`):
+    /// upper nibble `0x3` with bit 0 set signals a volume/directory change notification (cache invalidation)
+    /// and must NOT be treated as a `0x2000` Server Message (`FPGetSrvrMsg`) or `0x1000` Disconnect!
+    public static let serverNotificationRawValue: UInt16 = 0x3001
 
     public init(rawValue: UInt16) {
         self.rawValue = rawValue
+    }
+
+    /// True when this attention is an AFP 2.2+ Server Notification (`0x3001`, upper nibble `0x3` + bit 0).
+    /// Verified from `AppleShare Client 3.8.8` (`DRVR 41 @ 0x0cde`, `FUN_0000282e`).
+    public var isServerNotification: Bool {
+        (rawValue & 0xF000) == 0x3000 && (rawValue & 0x0001) != 0
     }
 
     /// Bit 15 (`0x8000`): Server is shutting down or disconnecting the user.
@@ -140,15 +151,20 @@ public struct AFPAttentionCode: Sendable, Equatable, Hashable {
     }
 
     /// Bit 13 (`0x2000`): A server message is available via `FPGetSrvrMsg(type: .server)`.
+    /// Note: `0x3001` (AFP 2.2+ Server Notification) also has bit 13 set in its upper nibble `0x3`
+    /// and is explicitly excluded here per `DRVR 41 @ 0x0cde`.
     public var hasServerMessage: Bool {
+        guard !isServerNotification else { return false }
         // Test AFP 2.1 Server Message flag (bit 13, 0x2000)
-        (rawValue & Self.serverMessageMask) != 0
+        return (rawValue & Self.serverMessageMask) != 0
     }
 
     /// Bit 12 (`0x1000`): User is being disconnected / do not reconnect.
+    /// Excludes `0x3001` (AFP 2.2+ Server Notification) per `DRVR 41 @ 0x0cde`.
     public var isDisconnect: Bool {
+        guard !isServerNotification else { return false }
         // Test AFP 2.1 Disconnect / dontReconnect flag (bit 12, 0x1000)
-        (rawValue & Self.disconnectMask) != 0
+        return (rawValue & Self.disconnectMask) != 0
     }
 
     /// Raw lower 12-bit value (`0...4095`).
@@ -255,6 +271,9 @@ public enum AFPServerEventKind: Sendable, Equatable {
     case shutdownCancelled(isUserDisconnect: Bool, message: String?)
     /// Server crash / immediate disconnect (`0x4000`).
     case serverCrash
+    /// AFP 2.2+ Server Notification (`0x3001`, `DRVR 41 :: FUN_0000282e`): volume/directory change
+    /// signal for client cache invalidation.
+    case serverNotification
     /// Unclassified non-zero attention code (e.g. Apple-reserved bit pattern).
     case attention(AFPAttentionCode)
 }
@@ -284,7 +303,7 @@ public struct AFPServerNotice: Sendable, Equatable, Identifiable {
         switch kind {
         case .shutdownWarning, .serverCrash:
             return true
-        case .loginMessage, .serverMessage, .shutdownCancelled, .attention:
+        case .loginMessage, .serverMessage, .shutdownCancelled, .serverNotification, .attention:
             return false
         }
     }
@@ -294,7 +313,7 @@ public struct AFPServerNotice: Sendable, Equatable, Identifiable {
         switch kind {
         case .loginMessage:
             return false
-        case .serverMessage, .shutdownWarning, .shutdownCancelled, .serverCrash, .attention:
+        case .serverMessage, .shutdownWarning, .shutdownCancelled, .serverCrash, .serverNotification, .attention:
             return true
         }
     }
@@ -306,7 +325,7 @@ public struct AFPServerNotice: Sendable, Equatable, Identifiable {
             return text
         case .shutdownWarning(_, _, let message), .shutdownCancelled(_, let message):
             return message
-        case .serverCrash, .attention:
+        case .serverCrash, .serverNotification, .attention:
             return nil
         }
     }
@@ -324,6 +343,8 @@ public struct AFPServerNotice: Sendable, Equatable, Identifiable {
             return isUserDisconnect ? "Disconnect Cancelled" : "Shutdown Cancelled"
         case .serverCrash:
             return "Server Disconnected"
+        case .serverNotification:
+            return "Server Notification"
         case .attention:
             return "Server Attention"
         }
@@ -359,6 +380,8 @@ public struct AFPServerNotice: Sendable, Equatable, Identifiable {
             return base
         case .serverCrash:
             return "Server disconnected unexpectedly (crash)."
+        case .serverNotification:
+            return "Server volume notification received (0x3001)."
         case .attention(let code):
             return "Server attention (0x\(String(code.rawValue, radix: 16, uppercase: true)))."
         }

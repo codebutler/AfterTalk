@@ -200,8 +200,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public nonisolated let rootPath: URL
     public nonisolated let isReadOnly: Bool
 
-    // Node ID tracking
-    private var pathToNodeID: [String: UInt32] = [:]
+    // Node ID tracking (keyed by ASIP 6.2.0 MacRoman FastRelString folded path bytes)
+    private var pathToNodeID: [[UInt8]: UInt32] = [:]
     private var nodeIDToPath: [UInt32: String] = [:]
     private var nextNodeID: UInt32 = 3  // 2 is root
 
@@ -212,7 +212,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         self.isReadOnly = readOnly
 
         // Root directory is always nodeID 2
-        pathToNodeID[""] = 2
+        pathToNodeID[Self.foldedPathKey("")] = 2
         nodeIDToPath[2] = ""
     }
 
@@ -247,7 +247,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     }
 
     public func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
-        let dirPath = try resolvePath(directoryID: directoryID, path: path)
+        let dirPath = try resolveExistingPath(directoryID: directoryID, path: path)
         let fullPath = try contained(dirPath)
 
         guard FileManager.default.fileExists(atPath: fullPath.path) else {
@@ -282,12 +282,14 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     }
 
     public func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
-        let relativePath = try resolvePath(directoryID: directoryID, path: path)
+        let relativePath = try resolveExistingPath(directoryID: directoryID, path: path)
         logger.debug("Volume.getFileDirParams: dirID=\(directoryID) path='\(path)' -> relativePath='\(relativePath)'")
 
-        // Root directory check: empty path, or path equals volume name
-        // (Mac OS 7 sometimes passes the volume name as the path to query root)
-        let isRoot = relativePath.isEmpty || relativePath == Self.hostName(name) || path == name
+        // Root directory check: empty path, or path equals volume name via MacRoman FastRelString
+        // (Mac OS 7 sometimes passes the volume name as the path to query root; ASIP 6.2.0 s1[0x2904c])
+        let isRoot = relativePath.isEmpty
+            || MacRomanFastRelString.equal(relativePath, Self.hostName(name))
+            || MacRomanFastRelString.equal(path, name)
 
         if isRoot {
             // Root directory
@@ -319,11 +321,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func createFile(directoryID: UInt32, name: String) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        let name = try hostElement(name)
+        let hostLeaf = try hostElement(name)
         guard let dirPath = nodeIDToPath[directoryID] else { throw AFPVolumeError.objectNotFound }
-        let fullPath = try contained(join(dirPath, name))
+        let fullPath = try contained(join(dirPath, hostLeaf))
 
-        if FileManager.default.fileExists(atPath: fullPath.path) {
+        if try FileManager.default.fileExists(atPath: fullPath.path) || findMatchingChild(in: dirPath, macName: name) != nil {
             throw AFPVolumeError.objectExists
         }
 
@@ -337,11 +339,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        let name = try hostElement(name)
+        let hostLeaf = try hostElement(name)
         guard let dirPath = nodeIDToPath[directoryID] else { throw AFPVolumeError.objectNotFound }
-        let fullPath = try contained(join(dirPath, name))
+        let fullPath = try contained(join(dirPath, hostLeaf))
 
-        if FileManager.default.fileExists(atPath: fullPath.path) {
+        if try FileManager.default.fileExists(atPath: fullPath.path) || findMatchingChild(in: dirPath, macName: name) != nil {
             throw AFPVolumeError.objectExists
         }
 
@@ -351,7 +353,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.miscErr, "Failed to create directory: \(error)")
         }
 
-        let relativePath = dirPath.isEmpty ? name : dirPath + "/" + name
+        let relativePath = dirPath.isEmpty ? hostLeaf : dirPath + "/" + hostLeaf
         let nodeID = getOrCreateNodeID(for: relativePath)
 
         logger.debug("Created directory: \(fullPath.path) nodeID=\(nodeID)")
@@ -361,7 +363,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func delete(directoryID: UInt32, path: String) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        let relativePath = try resolvePath(directoryID: directoryID, path: path)
+        let relativePath = try resolveExistingPath(directoryID: directoryID, path: path)
         guard !relativePath.isEmpty else { throw AFPVolumeError.accessDenied }
         let fullPath = try contained(relativePath)
 
@@ -393,7 +395,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         // Remove from nodeID cache
-        pathToNodeID.removeValue(forKey: relativePath)
+        if let removedID = pathToNodeID.removeValue(forKey: Self.foldedPathKey(relativePath)) {
+            nodeIDToPath.removeValue(forKey: removedID)
+        }
 
         logger.debug("Deleted: \(fullPath.path)")
     }
@@ -401,17 +405,28 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        let newName = try hostElement(newName)
-        let relativePath = try resolvePath(directoryID: directoryID, path: oldPath)
+        let newHostLeaf = try hostElement(newName)
+        let relativePath = try resolveExistingPath(directoryID: directoryID, path: oldPath)
         guard !relativePath.isEmpty else { throw AFPVolumeError(.cantRename) }
+        let parentRelativePath = (relativePath as NSString).deletingLastPathComponent
         let srcPath = try contained(relativePath)
-        let dstPath = try contained(join((relativePath as NSString).deletingLastPathComponent, newName))
+        let dstPath = try contained(join(parentRelativePath, newHostLeaf))
 
         guard FileManager.default.fileExists(atPath: srcPath.path) else {
             throw AFPVolumeError.objectNotFound
         }
 
-        if FileManager.default.fileExists(atPath: dstPath.path) {
+        // Allow case-only rename of the same item, but reject colliding with a different MacRoman entry
+        let isSameEntry = MacRomanFastRelString.equal(
+            Self.macName((relativePath as NSString).lastPathComponent),
+            newName
+        )
+        if !isSameEntry {
+            if try FileManager.default.fileExists(atPath: dstPath.path)
+                || findMatchingChild(in: parentRelativePath, macName: newName) != nil {
+                throw AFPVolumeError.objectExists
+            }
+        } else if FileManager.default.fileExists(atPath: dstPath.path) && srcPath.path == dstPath.path {
             throw AFPVolumeError.objectExists
         }
 
@@ -422,17 +437,16 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         // The resource fork (AppleDouble) travels with its renamed file.
-        let parentRelativePath = (relativePath as NSString).deletingLastPathComponent
-        let newRelative = parentRelativePath.isEmpty ? newName : parentRelativePath + "/" + newName
+        let newRelative = parentRelativePath.isEmpty ? newHostLeaf : parentRelativePath + "/" + newHostLeaf
         if let srcFork = try? sidecar(relativePath),
            FileManager.default.fileExists(atPath: srcFork.path),
            let dstFork = try? sidecar(newRelative) {
             try? FileManager.default.moveItem(at: srcFork, to: dstFork)
         }
 
-        // Update nodeID cache
-        if let nodeID = pathToNodeID.removeValue(forKey: relativePath) {
-            pathToNodeID[newRelative] = nodeID
+        // Update nodeID cache (keyed by folded MacRoman path)
+        if let nodeID = pathToNodeID.removeValue(forKey: Self.foldedPathKey(relativePath)) {
+            pathToNodeID[Self.foldedPathKey(newRelative)] = nodeID
             nodeIDToPath[nodeID] = newRelative
         }
 
@@ -441,13 +455,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
-        let newName = try newName.map { try hostElement($0) }
-        let relativePath = try resolvePath(directoryID: directoryID, path: path)
+        let newHostLeaf = try newName.map { try hostElement($0) }
+        let relativePath = try resolveExistingPath(directoryID: directoryID, path: path)
         guard !relativePath.isEmpty, FileManager.default.fileExists(atPath: try contained(relativePath).path) else {
             throw AFPVolumeError.objectNotFound
         }
         guard let destinationDir = nodeIDToPath[destinationID] else { throw AFPVolumeError.objectNotFound }
-        let name = newName ?? (relativePath as NSString).lastPathComponent
+        let name = newHostLeaf ?? (relativePath as NSString).lastPathComponent
         let newPath = destinationDir.isEmpty ? name : destinationDir + "/" + name
         // A directory cannot move into itself or one of its descendants.
         if destinationDir == relativePath || destinationDir.hasPrefix(relativePath + "/") {
@@ -456,7 +470,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if newPath == relativePath { return }
         let source = try contained(relativePath)
         let destination = try contained(newPath)
-        if FileManager.default.fileExists(atPath: destination.path) { throw AFPVolumeError.objectExists }
+        let targetMacName = newName ?? Self.macName((relativePath as NSString).lastPathComponent)
+        if try FileManager.default.fileExists(atPath: destination.path)
+            || findMatchingChild(in: destinationDir, macName: targetMacName) != nil {
+            throw AFPVolumeError.objectExists
+        }
         do {
             try FileManager.default.moveItem(at: source, to: destination)
         } catch {
@@ -468,16 +486,17 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             try? FileManager.default.moveItem(at: sourceFork, to: destinationFork)
         }
         // Node IDs follow the object and everything under it.
-        for (path, nodeID) in pathToNodeID where path == relativePath || path.hasPrefix(relativePath + "/") {
-            let moved = newPath + path.dropFirst(relativePath.count)
-            pathToNodeID.removeValue(forKey: path)
-            pathToNodeID[moved] = nodeID
+        let snapshot = nodeIDToPath
+        for (nodeID, oldPath) in snapshot where oldPath == relativePath || oldPath.hasPrefix(relativePath + "/") {
+            let moved = newPath + oldPath.dropFirst(relativePath.count)
+            pathToNodeID.removeValue(forKey: Self.foldedPathKey(oldPath))
+            pathToNodeID[Self.foldedPathKey(moved)] = nodeID
             nodeIDToPath[nodeID] = moved
         }
     }
 
     public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
-        let relativePath = try resolvePath(directoryID: directoryID, path: path)
+        let relativePath = try resolveExistingPath(directoryID: directoryID, path: path)
         let fullPath = try contained(relativePath)
 
         guard FileManager.default.fileExists(atPath: fullPath.path) else {
@@ -584,14 +603,71 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         return basePath + "/" + path
     }
 
+    /// Canonical ASIP 6.2.0 `FastRelString` cache key for a host-relative path:
+    /// converts each `/`-separated host component back to its Mac name (`:` ↔ `/`), folds via
+    /// `MacRomanFastRelString.foldKey`, and joins components with `0x00` (never valid in an AFP name).
+    private static func foldedPathKey(_ relativePath: String) -> [UInt8] {
+        guard !relativePath.isEmpty else { return [] }
+        var key: [UInt8] = []
+        let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false)
+        for (idx, part) in parts.enumerated() {
+            if idx > 0 { key.append(0x00) }
+            key.append(contentsOf: MacRomanFastRelString.foldKey(Self.macName(String(part))))
+        }
+        return key
+    }
+
+    /// Scan `dirPath` for an existing child whose Mac name matches `macName` under authentic
+    /// ASIP 6.2.0 `FastRelString` rules (ASCII case, 13 Table D-2 pairs, `0xCA` NBSP ↔ `0x20` Space;
+    /// System 6/7 accented letters do NOT fold).
+    private func findMatchingChild(in dirPath: String, macName: String) throws -> String? {
+        let dirURL = try contained(dirPath)
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dirURL.path) else {
+            return nil
+        }
+        for entry in entries where !entry.hasPrefix(".") {
+            if MacRomanFastRelString.equal(Self.macName(entry), macName) {
+                return entry
+            }
+        }
+        return nil
+    }
+
+    /// Resolve `(directoryID, path)` to an existing host-relative path, falling back to an
+    /// authentic ASIP 6.2.0 `FastRelString` directory scan when direct lookup misses (or on
+    /// case-insensitive host filesystems where Unicode folding differs from MacRoman `FastRelString`).
+    private func resolveExistingPath(directoryID: UInt32, path: String) throws -> String {
+        let basePath = nodeIDToPath[directoryID] ?? ""
+        if path.isEmpty {
+            return basePath
+        }
+        let hostLeaf = try hostElement(path)
+        let direct = join(basePath, hostLeaf)
+        if let directURL = try? contained(direct),
+           FileManager.default.fileExists(atPath: directURL.path) {
+            // Confirm exact FastRelString match against on-disk entry so non-folding System 6/7
+            // accented characters (e.g. á 0x87 vs Á 0xE7) don't falsely alias on case-insensitive APFS.
+            if let matched = try findMatchingChild(in: basePath, macName: path) {
+                return join(basePath, matched)
+            }
+            // Direct path existed on a case-insensitive filesystem only via non-FastRelString Unicode folding
+            return direct
+        }
+        if let matched = try findMatchingChild(in: basePath, macName: path) {
+            return join(basePath, matched)
+        }
+        return direct
+    }
+
     private func getOrCreateNodeID(for path: String) -> UInt32 {
-        if let existing = pathToNodeID[path] {
+        let key = Self.foldedPathKey(path)
+        if let existing = pathToNodeID[key] {
             return existing
         }
 
         let id = nextNodeID
         nextNodeID += 1
-        pathToNodeID[path] = id
+        pathToNodeID[key] = id
         nodeIDToPath[id] = path
         return id
     }

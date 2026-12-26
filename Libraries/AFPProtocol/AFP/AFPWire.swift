@@ -221,6 +221,21 @@ public enum AFPWire {
 
     public static func logout() -> [UInt8] { Block(0x14).bytes }
 
+    /// Encode an `FPChangePassword` (`0x24` / `36`) command block with raw MacRoman `user`
+    /// and UAM-specific `userAuthInfo` bytes.
+    ///
+    /// Wire layout (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-59; `ASIP 6.2.0 @ 1007a9e8`;
+    /// `uamc -4096 :: FUN_00000ba2`): `[0x24, 0x00] | pstr(uam) | [evenPad] | pstr(user) | [evenPad] | userAuthInfo`.
+    public static func changePassword(uam: String, user: [UInt8], userAuthInfo: [UInt8]) -> [UInt8] {
+        var block = Block(0x24)
+        block.pstr(ascii(uam))
+        block.alignEven()
+        block.pstr(user)
+        block.alignEven()
+        block.raw(userAuthInfo)
+        return block.bytes
+    }
+
     public static func getServerParams() -> [UInt8] { Block(0x10).bytes }
 
     /// FPOpenVol: bitmap, volume name, then (when there is one) a pad to an

@@ -303,9 +303,11 @@ public actor DSIServer: AFPServerTransport {
         }
 
         let peerDesc = Self.describePeer(channel.remoteAddress)
+        let peerIP = channel.remoteAddress?.ipAddress ?? peerDesc
         let session = DSIServerSessionImpl(
             sessionID: sid,
             clientDescription: peerDesc,
+            clientIPAddress: peerIP,
             channel: channel,
             server: self
         )
@@ -587,6 +589,9 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
 actor DSIServerSessionImpl: AFPServerSession {
     public nonisolated let sessionID: UInt8
     public nonisolated let clientDescription: String
+    /// Remote client IP address (without ephemeral TCP port) used to bucket `AFPLoginThrottle`
+    /// independently per TCP client instead of collapsing all TCP clients onto key `0`.
+    public nonisolated let clientIPAddress: String
 
     private let channel: any Channel
     private weak var server: DSIServer?
@@ -612,16 +617,22 @@ actor DSIServerSessionImpl: AFPServerSession {
     init(
         sessionID: UInt8,
         clientDescription: String,
+        clientIPAddress: String,
         channel: any Channel,
         server: DSIServer
     ) {
         self.sessionID = sessionID
         self.clientDescription = clientDescription
+        self.clientIPAddress = clientIPAddress
         self.channel = channel
         self.server = server
     }
 
     public nonisolated var workstationAddress: AppleTalkAddress? { nil }
+
+    /// Per-client IP throttle key (`"tcp:<ip>"`) so distinct TCP/DSI clients are throttled
+    /// independently rather than sharing the AppleTalk `nil` bucket.
+    public nonisolated var clientThrottleKey: String { "tcp:\(clientIPAddress)" }
 
     func noteActivity() {
         lastActivity = .now

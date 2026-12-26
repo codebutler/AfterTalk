@@ -136,7 +136,7 @@ struct ServerHardeningTests {
 
     @Test("Advertised UAMs follow the configuration exactly")
     func advertisedUAMs() {
-        #expect(config(guest: false).advertisedUAMs == ["Cleartxt Passwrd", "Randnum Exchange", "2-Way Randnum exchange"])
+        #expect(config(guest: false).advertisedUAMs == ["Cleartxt Passwrd", "Randnum Exchange", "2-Way Randnum exchange", "DHCAST128"])
         #expect(config(guest: true, users: []).advertisedUAMs == ["No User Authent"])
         #expect(config(guest: false, users: []).advertisedUAMs.isEmpty)
     }
@@ -145,7 +145,7 @@ struct ServerHardeningTests {
     func guestAndUAM() async {
         let codes = await run(config: config(guest: false)) { session in
             await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
-            await session.add(cat([0x12], pstr(Array("AFPVersion 2.1".utf8)), pstr(Array("DHCAST128".utf8))))
+            await session.add(cat([0x12], pstr(Array("AFPVersion 2.1".utf8)), pstr(Array("DHX2".utf8))))
         }.map(\.errorCode)
         #expect(codes == [AFPServerResultCode.badUAM.rawValue, AFPServerResultCode.badUAM.rawValue])
         let noUsers = await run(config: config(guest: true, users: [])) { session in

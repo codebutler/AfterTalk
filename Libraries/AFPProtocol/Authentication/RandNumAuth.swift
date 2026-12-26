@@ -142,4 +142,53 @@ enum RandNumAuth {
         }
         return diff == 0
     }
+
+    /// Build the 16-byte `UserAuthInfo` block for `FPChangePassword` (`0x24`) using `"Randnum Exchange"`.
+    ///
+    /// Spec: *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-58–13-59; *AFP Version 2.1* pp. 4–5;
+    /// verified against `ASIP 6.2.0` (`ChangePassword @ 1007a9e8`) & `RandnumUAM.pef` (`FUN_10000114(..., 1)`):
+    /// - Bytes `0..<8`: `DES_ECB(key = unshifted(newPwd[8]), data = oldPwd[8])`
+    /// - Bytes `8..<16`: `DES_ECB(key = unshifted(oldPwd[8]), data = newPwd[8])`
+    /// Both keys are strictly **UNSHIFTED** (`shiftLeft = false`). `"2-Way Randnum exchange"` is
+    /// forbidden for `FPChangePassword` and clients MUST fall back to `"Randnum Exchange"`.
+    static func encryptChangePassword(oldPassword: String, newPassword: String) throws -> Data {
+        var oldKey = PasswordKeyPreparer.prepareKey(oldPassword, shiftLeft: false)
+        var newKey = PasswordKeyPreparer.prepareKey(newPassword, shiftLeft: false)
+        defer {
+            _ = oldKey.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
+            _ = newKey.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
+        }
+        return try encryptChangePasswordBlocks(oldBlock: oldKey, newBlock: newKey)
+    }
+
+    /// Build the 16-byte `FPChangePassword` `"Randnum Exchange"` `UserAuthInfo` from raw MacRoman password bytes.
+    static func encryptChangePassword(oldPasswordBytes: [UInt8], newPasswordBytes: [UInt8]) throws -> Data {
+        var oldBlock = Data(AFPWire.paddedPassword(oldPasswordBytes))
+        var newBlock = Data(AFPWire.paddedPassword(newPasswordBytes))
+        defer {
+            _ = oldBlock.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
+            _ = newBlock.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
+        }
+        return try encryptChangePasswordBlocks(oldBlock: oldBlock, newBlock: newBlock)
+    }
+
+    private static func encryptChangePasswordBlocks(oldBlock: Data, newBlock: Data) throws -> Data {
+        do {
+            // Block 0 (bytes 0..<8): old password encrypted with NEW password as unshifted DES key
+            let encryptedOld = try DESEncryptor.encrypt(oldBlock, key: newBlock)
+            // Block 1 (bytes 8..<16): new password encrypted with OLD password as unshifted DES key
+            let encryptedNew = try DESEncryptor.encrypt(newBlock, key: oldBlock)
+            var result = Data(capacity: 16)
+            result.append(encryptedOld)
+            result.append(encryptedNew)
+            return result
+        } catch let error as DESEncryptor.EncryptionError {
+            switch error {
+            case .encryptionFailed(let status):
+                throw AuthError.encryptionFailed(status)
+            default:
+                throw AuthError.invalidData
+            }
+        }
+    }
 }
