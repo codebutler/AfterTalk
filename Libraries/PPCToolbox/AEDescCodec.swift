@@ -3,14 +3,19 @@
 //
 // Pure-Swift, WASI-safe binary serializer and deserializer for Classic Mac OS
 // Apple Event Manager descriptors (`AEDesc`) and Apple Events (`'aevt'`),
-// supporting both the 16-byte `'dle2'` flattened envelope (`AEFlattenDesc` /
-// `AEUnflattenDesc`) and raw `AEDesc.dataHandle` wire payloads.
+// supporting:
+// 1. Classic Mac OS PPC wire format (`HighLevelEventMsg` 36 B + `'aevt'` / `0x00010001` /
+//    attributes / `';;;;'` / parameters), verified against System 7.6.1 `scod -16463`
+//    (`0x7090`, `FUN_000058be`, `FUN_00005dd8`), System 7.6.1/8.1 `PACK 8` (`FUN_00002d84`,
+//    `FUN_00002ff4`, `FUN_00004f3c`), and Mac OS 9.2.2 `PACK 8 AevtMgr` (`FUN_00002bd6`).
+// 2. Carbon / macOS 16-byte `'dle2'` flattened envelopes (`CarbonLib` `AEFlattenDesc @
+//    0x1007a3f4` / `AEUnflattenDesc @ 0x1007a63c`) and 136-byte OS X `AEEventRecord` bodies.
 //
 // Authoritative references:
 // - *Inside Macintosh: Interapplication Communication* (1993), Chapters 3–6.
-// - Apple `AE.framework` Headers (`AEDataModel.h`, `AppleEvents.h`, `AEObjects.h`).
-// - Byte-for-byte layout verified against Apple's `AEFlattenDesc` / `AEUnflattenDesc`
-//   implementation in CoreServices `AE.framework`.
+// - *Inside Macintosh: Macintosh Toolbox Essentials* (1992), Chapter 2 (`HighLevelEventMsg`).
+// - System 7.6.1 / Mac OS 8.1 `System` -> `PACK 8` (`AevtMgr`) & `scod -16463` (Process Mgr).
+// - Mac OS 9.2.2 `System` -> `PACK 8` (`AevtMgr`) & `CarbonLib` PEF (`AEFlattenDesc`).
 
 #if os(WASI)
 import FoundationEssentials
@@ -137,7 +142,208 @@ public enum AEDescCodec {
         return try decodePayload(type: descType, data: payload, isTopLevel: true, depth: 0)
     }
 
-    // MARK: - Public API (Raw Classic 'aevt' Payload)
+    // MARK: - Public API (Classic Mac OS PPC Wire Format: HighLevelEventMsg + Wire 'aevt')
+
+    /// Serialize an ``AppleEvent`` into the Classic Mac OS wire `'aevt'` body transmitted after
+    /// `HighLevelEventMsg` over PPC Toolbox (both ADSP and Mac OS 9.2.2 `eppc://` TCP 3031).
+    ///
+    /// Wire layout verified against System 7.6.1 `PACK 8` (`FUN_00004f3c`, `FUN_00002d84`),
+    /// System 7.6.1 `scod -16463` (`FUN_000058be`, `FUN_00005dd8`), and Mac OS 9.2.2 `PACK 8`:
+    /// - `+0x00..0x03`: `'aevt'` (`0x61657674`) signature
+    /// - `+0x04..0x07`: `0x00010001` (wire format major 1, minor 1)
+    /// - `+0x08..`: zero or more attribute entries (`[keyword:4B][descType:4B][dataLen:BE32][data][odd-pad]`)
+    /// - separator: `';;;;'` (`0x3B3B3B3B`)
+    /// - zero or more parameter entries (`[keyword:4B][descType:4B][dataLen:BE32][data][odd-pad]`)
+    public static func encodeClassicWireAppleEventBody(_ event: AppleEvent) throws -> Data {
+        // Include non-zero transactionID in attributes per PACK 8 convention if not already present.
+        var effectiveAttrs = event.attributes
+        if event.transactionID != AEConstants.anyTransactionID,
+           !effectiveAttrs.contains(where: { $0.keyword == AEConstants.keyTransactionIDAttr }) {
+            effectiveAttrs.insert(
+                AERecordField(keyword: AEConstants.keyTransactionIDAttr, value: .int32(event.transactionID)),
+                at: 0
+            )
+        }
+
+        var out = Data()
+        out.reserveCapacity(12 + effectiveAttrs.count * 20 + event.parameters.count * 20)
+        // +0x00..0x03: 'aevt' signature (PACK 8 FUN_00004f3c)
+        appendFourCC(&out, AEConstants.typeAppleEvent)
+        // +0x04..0x07: version 0x00010001 (major 1, minor 1)
+        appendBE32(&out, appleEventWireVersion)
+        // +0x08..: optional attributes (word-aligned)
+        for attr in effectiveAttrs {
+            try appendKeyedEntry(&out, field: attr, depth: 1)
+        }
+        // ';;;;' attribute/parameter separator sentinel
+        appendFourCC(&out, appleEventSeparator)
+        // parameters (word-aligned)
+        for param in event.parameters {
+            try appendKeyedEntry(&out, field: param, depth: 1)
+        }
+        return out
+    }
+
+    /// Serialize an ``AppleEvent`` into the complete Classic Mac OS PPC payload placed inside a
+    /// 12-byte `PPCWrite` block (`blockCreator = eventClass`, `blockType = eventID`, `userData = 0`):
+    /// 36-byte ``HighLevelEventMsg`` (`userRefCon = returnID`, `msgLength = body.count`) followed
+    /// immediately by the Classic wire `'aevt'` body.
+    ///
+    /// Verified against System 7.6.1 `scod -16463 @ 0x7090` (`PostHighLevelEvent` -> `PPCWrite`),
+    /// `0x8332`/`0x6880` (`PPCRead`), and Mac OS 9.2.2 `PACK 8 AevtMgr` (reply `userRefcon` echo).
+    public static func encodeClassicPPCAppleEvent(
+        _ event: AppleEvent,
+        postingOptions: UInt32 = 0
+    ) throws -> Data {
+        let body = try encodeClassicWireAppleEventBody(event)
+        let header = HighLevelEventMsg(
+            eventClass: event.eventClass,
+            eventID: event.eventID,
+            when: 0,
+            modifiers: 0,
+            userRefCon: UInt32(event.returnID),
+            postingOptions: postingOptions,
+            messageLength: UInt32(body.count),
+            version: 1
+        )
+        var out = header.encode()
+        out.reserveCapacity(HighLevelEventMsg.wireSize + body.count)
+        out.append(body)
+        return out
+    }
+
+    /// Deserialize a Classic Mac OS wire `'aevt'` body (without the 36-byte `HighLevelEventMsg`
+    /// prefix and without the 136-byte Carbon/OS X header).
+    ///
+    /// Per System 7.6.1 `PACK 8` `FUN_00004f3c`, an empty 0-byte body is valid for parameterless
+    /// events (such as `scod -16463` `FUN_000058be`'s `'oapp'` shortcut); non-empty bodies must
+    /// begin with `'aevt'` + `0x00010001` and contain the `';;;;'` separator.
+    public static func decodeClassicWireAppleEventBody(
+        _ body: Data,
+        eventClass: AEFourCC,
+        eventID: AEFourCC,
+        returnID: UInt16 = 0
+    ) throws -> AppleEvent {
+        // PACK 8 FUN_00004f3c explicitly accepts msgLength == 0 as a valid empty Apple Event.
+        if body.isEmpty {
+            return AppleEvent(
+                eventClass: eventClass,
+                eventID: eventID,
+                returnID: returnID
+            )
+        }
+        guard body.count >= 12 else {
+            throw AEDescCodecError.truncated(
+                expected: 12,
+                available: body.count,
+                context: "Classic wire 'aevt' header + separator"
+            )
+        }
+        var cursor = BinaryCursor(data: body)
+        let signature = try cursor.readFourCC(context: "Classic wire 'aevt' signature")
+        guard signature == AEConstants.typeAppleEvent else {
+            throw AEDescCodecError.invalidAppleEventFormat(
+                "Classic wire signature was \(signature.quotedDescription), expected 'aevt'"
+            )
+        }
+        let version = try cursor.readBE32(context: "Classic wire 'aevt' version")
+        guard version == appleEventWireVersion else {
+            throw AEDescCodecError.invalidAppleEventFormat(
+                "Unsupported Classic wire 'aevt' version 0x\(String(version, radix: 16))"
+            )
+        }
+
+        // Scan attribute entries until the 4-byte ';;;;' separator sentinel (PACK 8 FUN_00002d84).
+        var attributes: [AERecordField] = []
+        var foundSeparator = false
+        while cursor.remaining >= 4 {
+            let nextFourCC = try cursor.peekFourCC(context: "Classic wire 'aevt' attr/separator")
+            if nextFourCC == appleEventSeparator {
+                _ = try cursor.readFourCC(context: "Classic wire 'aevt' separator")
+                foundSeparator = true
+                break
+            }
+            attributes.append(try decodeKeyedEntry(&cursor, depth: 1))
+        }
+        guard foundSeparator else {
+            throw AEDescCodecError.invalidAppleEventFormat(
+                "Classic wire 'aevt' body missing ';;;;' separator"
+            )
+        }
+
+        // Remaining bytes after ';;;;' are word-aligned parameter entries.
+        var parameters: [AERecordField] = []
+        while cursor.remaining > 0 {
+            parameters.append(try decodeKeyedEntry(&cursor, depth: 1))
+        }
+
+        // Extract transactionID from 'tran' attribute if present.
+        var transactionID = AEConstants.anyTransactionID
+        if let tranAttr = attributes.first(where: { $0.keyword == AEConstants.keyTransactionIDAttr })?.value,
+           case .int32(let tid) = tranAttr {
+            transactionID = tid
+        }
+
+        return AppleEvent(
+            eventClass: eventClass,
+            eventID: eventID,
+            returnID: returnID,
+            transactionID: transactionID,
+            attributes: attributes,
+            parameters: parameters
+        )
+    }
+
+    /// Deserialize a Classic Mac OS PPC payload (`36-byte HighLevelEventMsg` + Classic wire `'aevt'`
+    /// body, verified in System 7.6.1 `scod -16463` `0x8332`/`0x6880` & `PACK 8` `FUN_00004f3c`).
+    public static func decodeClassicPPCAppleEvent(
+        _ data: Data
+    ) throws -> (header: HighLevelEventMsg, event: AppleEvent) {
+        let header = try HighLevelEventMsg.decode(data)
+        let bodyStart = HighLevelEventMsg.wireSize
+        let declaredLen = Int(header.messageLength)
+        guard data.count >= bodyStart + declaredLen else {
+            throw AEDescCodecError.lengthMismatch(
+                declared: declaredLen,
+                available: max(0, data.count - bodyStart),
+                context: "HighLevelEventMsg wire 'aevt' body"
+            )
+        }
+        let bodyStartIdx = data.index(data.startIndex, offsetBy: bodyStart)
+        let bodyEndIdx = data.index(bodyStartIdx, offsetBy: declaredLen)
+        let body = Data(data[bodyStartIdx..<bodyEndIdx])
+        let returnID = UInt16(truncatingIfNeeded: header.userRefCon)
+        let event = try decodeClassicWireAppleEventBody(
+            body,
+            eventClass: header.eventClass,
+            eventID: header.eventID,
+            returnID: returnID
+        )
+        return (header: header, event: event)
+    }
+
+    /// Deserialize an incoming PPC message payload into an ``AppleEvent``, automatically supporting
+    /// both authentic Classic Mac OS 7.6.1/8.1/9.2.2 (`HighLevelEventMsg` + Classic wire `'aevt'`)
+    /// and Carbon/macOS `AEServer` (`'dle2'` / 136-byte `AEEventRecord`) payloads.
+    public static func decodePPCAppleEventPayload(_ data: Data) throws -> AppleEvent {
+        // 1. Carbon / macOS 'dle2' flattened descriptor envelope.
+        if data.count >= 4, let prefix = AEFourCC(data: Data(data.prefix(4))), prefix == flattenedMagic {
+            return try decodeAppleEvent(data)
+        }
+        // 2. Classic Mac OS HighLevelEventMsg (headerLength == 36 at +0x00, what == 23 at +0x08).
+        if data.count >= HighLevelEventMsg.wireSize {
+            let s = data.startIndex
+            let headerLen = (UInt16(data[s]) << 8) | UInt16(data[s + 1])
+            let what = (UInt16(data[s + 8]) << 8) | UInt16(data[s + 9])
+            if headerLen == UInt16(HighLevelEventMsg.wireSize) && what == PPCConstants.highLevelEventWhat {
+                return try decodeClassicPPCAppleEvent(data).event
+            }
+        }
+        // 3. Fallback: 136-byte raw Carbon/OS X 'aevt' payload.
+        return try decodeAppleEvent(data)
+    }
+
+    // MARK: - Public API (Raw Carbon/OS X 136-Byte 'aevt' Payload)
 
     /// Serialize an ``AppleEvent`` to its raw Classic Mac OS `'aevt'` binary payload
     /// (starting at offset `0x00`, without the 16-byte `'dle2'` wrapper).
@@ -753,6 +959,18 @@ internal struct BinaryCursor {
 
     mutating func readFourCC(context: String) throws -> AEFourCC {
         AEFourCC(rawValue: try readBE32(context: context))
+    }
+
+    /// Peek the next 4 bytes as an ``AEFourCC`` without advancing `offset`.
+    func peekFourCC(context: String) throws -> AEFourCC {
+        guard remaining >= 4 else {
+            throw AEDescCodecError.truncated(expected: 4, available: remaining, context: context)
+        }
+        let v = (UInt32(bytes[offset]) << 24)
+            | (UInt32(bytes[offset + 1]) << 16)
+            | (UInt32(bytes[offset + 2]) << 8)
+            | UInt32(bytes[offset + 3])
+        return AEFourCC(rawValue: v)
     }
 
     mutating func readData(count: Int, context: String) throws -> Data {

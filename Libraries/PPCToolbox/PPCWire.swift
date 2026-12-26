@@ -13,11 +13,19 @@
 // - *Inside Macintosh: Macintosh Toolbox Essentials* (1992), Chapter 2
 //   ("Event Manager", pp. 2-70–2-78): `HighLevelEventMsg` (36 B), `EventRecord`,
 //   `kHighLevelEvent = 23`, posting options (`nAttnMsg`, `nReturnReceipt`).
-// - Apple `AEServer` (`CoreServices/.../AE.framework/Support/AEServer`) verified
-//   wire protocol for `'PPCT'` TCP port 3031: 12-byte version handshake, Stuart
-//   Cheshire's COBS-ZPE (`0x00`-terminated) framing, `'LPRT'`/`'SREQ'`/`'ACNT'`/
-//   `'ARSP'`/`'ASEC'`/`'SAPT'`/`'SREJ'`/`'UREJ'` messages, PBKDF2-HMAC-SHA1 + DES
-//   challenge-response, and chained 20-byte HMAC-SHA1 integrity trailer.
+// - System 7.6.1 & Mac OS 8.1 `System` -> `lpch` ID `31` (m68k PPC Toolbox state machine,
+//   byte-identical 6,912 B protocol engine: `FUN_000031fe` `'SAPT'`, `FUN_0000322a` `'UREJ'`,
+//   `FUN_00003580` `'SREQ'`/`'LPRT'`, `FUN_000037c6` `'ACNT'`/`'SAPT'`/`'SREJ'`/`'UREJ'`,
+//   `FUN_00003ab2`/`454a` `'LRSP'`, `FUN_00004700`/`495a` 12-byte `PPCWrite`/`PPCRead`,
+//   `0x27cae`/`0x27d3c` FIPS-46 DES with zero key shift).
+// - Mac OS 9.2.2 `System` -> `nlib` ID `-20987` (`PPCToolbox`, PowerPC PEF `Joy!peff`):
+//   `FUN_10006b54`/`6c20`/`6e7c` symmetric 12-byte `'PPCT'` handshake (`0x100101a8`),
+//   `FUN_1000bf9c`/`c10c` COBS-ZPE framing with trailing-zero suppression across all
+//   zero-emitting codes, `FUN_100029fc`/`2c9c`/`2df0` mandatory 20-byte COBS frame trailer,
+//   `FUN_1000c41c @ 0x1000c4a0` (`li r5, 0x10`) authentic 16-byte inner SHA-1 HMAC quirk,
+//   `FUN_100022c8`/`236c`/`e378`/`e4a0` PBKDF2-HMAC-SHA1, `FUN_10008d70`/`8e80`/`8288`
+//   two-message `'LPRT'`/`'LRSP'`, `FUN_10009044`/`9304` 12-byte `PPCWrite`/`PPCRead`,
+//   `FUN_100073fc`/`28c8` direct `PPCEnd` close, `FUN_100087ec @ 0x100088c8` TCP guest reject.
 // - RFC 3174 (SHA-1), RFC 2104 (HMAC), RFC 2898 (PBKDF2).
 
 #if os(WASI)
@@ -44,37 +52,75 @@ public enum PPCConstants {
     /// `eppc://` protocol version 1 (macOS TLS-encrypted session).
     public static let eppcVersion1: UInt32 = 1
 
-    /// Opcode: `IPCListPorts` request (`'LPRT'`, min 114 bytes).
+    /// Opcode: `IPCListPorts` request (`'LPRT'`, 114 bytes / `0x72`).
     public static let opcodeListPorts: AEFourCC = "LPRT"
-    /// Opcode: `PPCStart` session start request (`'SREQ'`, min 290 bytes).
+    /// Opcode: `IPCListPorts` second-message trailer (`'LRSP'` + `BE16 actualCount`, 6 bytes;
+    /// verified in System 7.6.1 `lpch 31` `FUN_00003ab2`/`454a` & Mac OS 9.2.2 `nlib -20987`
+    /// `FUN_10008288`/`8e80`).
+    public static let opcodeListPortsResponse: AEFourCC = "LRSP"
+    /// Opcode: `PPCStart` session start request (`'SREQ'`, 290 bytes / `0x122`).
     public static let opcodeSessionRequest: AEFourCC = "SREQ"
     /// Opcode: Auth Continue challenge from responder (`'ACNT'`, 12 bytes).
     public static let opcodeAuthContinue: AEFourCC = "ACNT"
     /// Opcode: DES challenge response from client (`'ARSP'`, 12 bytes).
     public static let opcodeAuthResponse: AEFourCC = "ARSP"
-    /// Opcode: TLS plaintext auth response (`'ASEC'`).
+    /// Opcode: TLS plaintext auth response (`'ASEC'`, macOS v1 only; not in Mac OS 9.2.2).
     public static let opcodeAuthSecure: AEFourCC = "ASEC"
-    /// Opcode: Session Accepted (`'SAPT'` + `BE32 0`, 8 bytes).
+    /// Opcode: Session Accepted (`'SAPT'` + `BE32(0)`, 8 bytes; verified in `lpch 31`
+    /// `FUN_000031fe` and `nlib -20987` `FUN_10007670`/`7aa4`).
     public static let opcodeSessionAccept: AEFourCC = "SAPT"
-    /// Opcode: Session Rejected (`'SREJ'` + `BE32 reason`, 8 bytes).
+    /// Opcode: System / Auth Session Rejected (`'SREJ'` + `BE32 reasonCode`, 8 bytes;
+    /// codes `1..7`, verified in `lpch 31` `FUN_000037c6` & `nlib -20987` `FUN_10008518`–`8a6c`).
     public static let opcodeSessionReject: AEFourCC = "SREJ"
-    /// Opcode: User / Auth Rejected (`'UREJ'` + `BE32 reason`, 8 bytes).
+    /// Opcode: Application-level `PPCReject(rejectInfo)` (`'UREJ'` + `BE32 rejectInfo`, 8 bytes;
+    /// maps to `userRejectErr = -912`, verified in `lpch 31` `FUN_0000322a` & `nlib -20987` `FUN_100076a4`).
     public static let opcodeUserReject: AEFourCC = "UREJ"
-    /// Opcode: `PPCWrite` / `PPCRead` typed data block over ADSP (`'PBLK'`).
-    public static let opcodeDataBlock: AEFourCC = "PBLK"
-    /// Opcode: `PPCEnd` graceful session termination (`'PEND'`, 8 bytes).
-    public static let opcodeSessionEnd: AEFourCC = "PEND"
 
-    /// Default `blockCreator` and `blockType` used by Apple Event Manager over PPC
-    /// (*Inside Macintosh: IAC*, Ch. 11 & *Macintosh Toolbox Essentials*, Ch. 2).
-    public static let appleEventBlockCreator: AEFourCC = "aevt"
-    public static let appleEventBlockType: AEFourCC = "aevt"
+    /// Maximum `PortInfoRec` entries written per ADSP chunk in `IPCListPorts`
+    /// (`7 * 74 = 518` bytes; verified in Mac OS 9.2.2 `nlib -20987` `FUN_10008d70`).
+    public static let listPortsChunkCount = 7
 
-    /// ADSP Attention code (`0x0001`) signaling out-of-band `PPCEnd` / session abort.
-    public static let attentionEndSession: UInt16 = 0x0001
+    /// Mandatory 20-byte trailer appended to EVERY Mac OS 9.2.2 `eppc://` COBS-ZPE frame
+    /// (20 zero bytes prior to `'SAPT'`, 20-byte chained Mac OS 9 HMAC-SHA1 after `'SAPT'`;
+    /// verified in `nlib -20987` `FUN_100029fc @ 0x10002ac8` and `FUN_10002df0 @ 0x10002e90`).
+    public static let eppcTrailerLength = 20
 
     /// `HighLevelEventMsg` `what` field value (`kHighLevelEvent = 23`, *Macintosh Toolbox Essentials* p. 2-71).
     public static let highLevelEventWhat: UInt16 = 23
+}
+
+/// Authentic Classic Mac OS `'SREJ'` session/authentication rejection codes returned in the
+/// 4-byte payload of `'SREJ'` (`'SREJ'` + `BE32 code`, 8 bytes).
+///
+/// Verified in System 7.6.1/8.1 `lpch 31` (`FUN_000037c6`) and Mac OS 9.2.2 `nlib -20987`
+/// (`FUN_10008518`, `FUN_100087ec`, `FUN_100089ac`, `FUN_10008a6c`).
+public enum PPCSessionRejectCode: UInt32, Equatable, Sendable {
+    /// `1` -> `destPortErr` (`-906`): destination port exists but is not network-visible.
+    case destPortNotVisible = 1
+    /// `2` -> `destPortErr` (`-906`): destination port does not exist on server.
+    case destPortNotFound = 2
+    /// `3` -> `noUserNameErr` (`-911`): unknown username or Users & Groups not active.
+    case noUserName = 3
+    /// `4` -> `authFailErr` (`-927`): `'ARSP'` DES challenge response mismatch.
+    case authFail = 4
+    /// `5` -> `noInformErr` (`-926`): target port had no pending `PPCInform` request.
+    case noInform = 5
+    /// `6` -> `guestNotAllowedErr` (`-932`): guest access disabled or guest attempted over TCP 3031.
+    case guestNotAllowed = 6
+    /// `7` -> `userRejectErr` (`-912`): user exists but lacks Program Linking privilege (`bit 0` at `+0x66`).
+    case userNotPermitted = 7
+
+    /// Corresponding Classic Mac OS `OSErr` (`PPCToolbox.h`).
+    public var classicOSErr: Int16 {
+        switch self {
+        case .destPortNotVisible, .destPortNotFound: return -906 // destPortErr
+        case .noUserName: return -911                             // noUserNameErr
+        case .authFail: return -927                               // authFailErr
+        case .noInform: return -926                               // noInformErr
+        case .guestNotAllowed: return -932                        // guestNotAllowedErr
+        case .userNotPermitted: return -912                       // userRejectErr
+        }
+    }
 }
 
 /// Errors returned by PPC Toolbox wire codecs, authentication, and sessions.
@@ -85,13 +131,16 @@ public enum PPCError: Error, Equatable, Sendable, LocalizedError {
     case protocolError(String)
     /// COBS-ZPE frame contained an invalid control code (`0xD1`, `0xD2`, `0xFF`) or truncated run.
     case invalidCOBSFrame(String)
-    /// Remote `PPCToolBox` host rejected the session (`'SREJ'`, e.g. target app not running or not linkable).
+    /// Remote `PPCToolBox` host rejected the session or authentication via `'SREJ'`
+    /// (`1,2`=`-906` `destPortErr`, `3`=`-911` `noUserNameErr`, `4`=`-927` `authFailErr`,
+    /// `5`=`-926` `noInformErr`, `6`=`-932` `guestNotAllowedErr`, `7`=`-912` `userRejectErr`).
     case sessionRejected(code: UInt32)
-    /// Remote `PPCToolBox` host rejected authentication (`'UREJ'`: `3` = user not permitted, `4` = bad password).
-    case authenticationRejected(code: UInt32)
+    /// Remote target application explicitly rejected the session via `PPCReject(rejectInfo)`
+    /// (`'UREJ'` -> `userRejectErr = -912`, carrying app-defined `rejectInfo`).
+    case userRejected(rejectInfo: UInt32)
     /// Remote host requires Users & Groups authentication (`authRequired == true`) but Guest was requested.
     case authenticationRequired
-    /// HMAC-SHA1 verification failed on an `eppc://` v0 frame.
+    /// HMAC-SHA1 verification failed on an `eppc://` v0 frame (`networkErr = -925` in Mac OS 9.2.2).
     case integrityCheckFailed
     /// Remote Apple Event reply carried a non-zero `'errn'` error number.
     case appleEventError(code: Int32, message: String?)
@@ -102,6 +151,20 @@ public enum PPCError: Error, Equatable, Sendable, LocalizedError {
     /// Invalid `eppc://` URL syntax.
     case invalidEPPCURL(String)
 
+    /// Classic Mac OS `OSErr` value when this error maps directly to a PPC Toolbox status code.
+    public var classicOSErr: Int16? {
+        switch self {
+        case .sessionRejected(let code):
+            return PPCSessionRejectCode(rawValue: code)?.classicOSErr
+        case .userRejected:
+            return -912 // userRejectErr
+        case .integrityCheckFailed:
+            return -925 // networkErr (FUN_10002df0 @ 0x10003084)
+        default:
+            return nil
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .truncated(let expected, let available, let context):
@@ -111,18 +174,30 @@ public enum PPCError: Error, Equatable, Sendable, LocalizedError {
         case .invalidCOBSFrame(let detail):
             return "Invalid COBS-ZPE frame: \(detail)"
         case .sessionRejected(let code):
-            return "PPC session rejected by remote host (code \(code))"
-        case .authenticationRejected(let code):
-            if code == 3 {
-                return "Program Linking user is not permitted to link to this application (code 3)"
-            } else if code == 4 {
-                return "Program Linking authentication failed: incorrect password (code 4)"
+            switch PPCSessionRejectCode(rawValue: code) {
+            case .destPortNotVisible:
+                return "PPC destination port is not network-visible ('SREJ' code 1, destPortErr -906)"
+            case .destPortNotFound:
+                return "PPC destination port not found ('SREJ' code 2, destPortErr -906)"
+            case .noUserName:
+                return "Program Linking user name not found ('SREJ' code 3, noUserNameErr -911)"
+            case .authFail:
+                return "Program Linking authentication failed: incorrect password ('SREJ' code 4, authFailErr -927)"
+            case .noInform:
+                return "PPC target port is not accepting sessions ('SREJ' code 5, noInformErr -926)"
+            case .guestNotAllowed:
+                return "Program Linking guest access is not allowed ('SREJ' code 6, guestNotAllowedErr -932)"
+            case .userNotPermitted:
+                return "User does not have Program Linking privilege ('SREJ' code 7, userRejectErr -912)"
+            case nil:
+                return "PPC session rejected by remote host ('SREJ' code \(code))"
             }
-            return "Program Linking authentication rejected (code \(code))"
+        case .userRejected(let rejectInfo):
+            return "PPC session rejected by remote application via PPCReject ('UREJ', rejectInfo=\(rejectInfo), userRejectErr -912)"
         case .authenticationRequired:
             return "Remote application requires Users & Groups authentication"
         case .integrityCheckFailed:
-            return "EPPC HMAC-SHA1 message integrity check failed"
+            return "EPPC HMAC-SHA1 message integrity check failed (networkErr -925)"
         case .appleEventError(let code, let message):
             if let message, !message.isEmpty {
                 return "Apple Event error \(code): \(message)"
@@ -286,8 +361,11 @@ public struct PPCPortRec: Equatable, Sendable {
     }
 
     /// Check whether this port matches an `IPCListPorts` filter template (supports `"="` wildcard).
+    ///
+    /// Per Mac OS 9.2.2 `nlib -20987` (`FUN_10009ec4`), Classic PPC Toolbox compares port names
+    /// and string port types using case-sensitive byte comparison (`memcmp`).
     public func matches(template: PPCPortRec) -> Bool {
-        if template.name != "=" && template.name.lowercased() != name.lowercased() {
+        if template.name != "=" && template.name != name {
             return false
         }
         switch template.kind {
@@ -295,7 +373,7 @@ public struct PPCPortRec: Equatable, Sendable {
             return true
         case .string(let s):
             if case .string(let mine) = kind {
-                return mine.lowercased() == s.lowercased()
+                return mine == s
             }
             return false
         case .creatorAndType(let tCreator, let tType):
@@ -359,32 +437,80 @@ public struct PortInfoRec: Equatable, Sendable, Identifiable {
 }
 
 /// Classic Mac OS `LocationNameRec` (104 bytes / `0x68`, 68k 2-byte aligned;
-/// *Inside Macintosh: IAC*, Ch. 11 p. 11-49; `PPCToolbox.h`).
+/// *Inside Macintosh: IAC*, Ch. 11 p. 11-49; `PPCToolbox.h`; Mac OS 9.2.2 `nlib -20987`
+/// `FUN_10009990`).
 ///
 /// Wire layout (104 bytes):
-/// - `0x00..0x01`: `locationKindSelector` (`BE16`: `0`=`ppcNoLocation`, `1`=`ppcNBPLocation`, `2`=`ppcNBPTypeLocation`)
-/// - `0x02..0x23`: `objStr` (`Str32`, 34 bytes)
-/// - `0x24..0x45`: `typeStr` (`Str32`, 34 bytes)
-/// - `0x46..0x67`: `zoneStr` (`Str32`, 34 bytes)
+/// - `0x00..0x01`: `locationKindSelector` (`BE16`: `0`=`ppcNoLocation`, `1`=`ppcNBPLocation`,
+///   `2`=`ppcNBPTypeLocation`, `3`=`ppcXTIAddrLocation` for Mac OS 9 TCP/IP `eppc://`)
+/// - When `1` (`ppcNBPLocation`): `EntityName` = `objStr` (34B) + `typeStr` (34B) + `zoneStr` (34B).
+/// - When `3` (`ppcXTIAddrLocation`): `PPCAddrRec` = `Reserved[3]` (`+0x02..0x04` = `0`),
+///   `xtiAddrLen` (`+0x05` = `2 + addr.count`), `fAddressType` (`+0x06..0x07`: `2`=`kINETAddrType`
+///   or `42`=`kDNSAddrType`), `fAddress` (`+0x08..`: 4-byte IPv4 or NUL-terminated DNS string),
+///   zero-padded to 104 bytes total.
 public struct LocationNameRec: Equatable, Sendable {
     /// Fixed wire size of `LocationNameRec` (`0x68` = 104 bytes).
     public static let wireSize = 104
+    /// `ppcNBPLocation = 1` (AppleTalk NBP entity name).
+    public static let kindNBPLocation: UInt16 = 1
+    /// `ppcXTIAddrLocation = 3` (Mac OS 9 Open Transport XTI TCP/IP address).
+    public static let kindXTIAddrLocation: UInt16 = 3
+    /// Open Transport `kINETAddrType = 2` (4-byte IPv4 address).
+    public static let xtiTypeIPv4: UInt16 = 2
+    /// Open Transport `kDNSAddrType = 42` (NUL-terminated DNS hostname).
+    public static let xtiTypeDNS: UInt16 = 42
 
     public let kindSelector: UInt16
     public let object: String
     public let type: String
     public let zone: String
+    /// XTI `fAddressType` when `kindSelector == 3` (`ppcXTIAddrLocation`).
+    public let xtiAddressType: UInt16?
+    /// XTI `fAddress` bytes when `kindSelector == 3` (4-byte IPv4 or NUL-terminated DNS name).
+    public let xtiAddress: Data?
 
     public init(
         kindSelector: UInt16 = 1,
         object: String = "AfterTalk",
         type: String = PPCConstants.nbpType,
-        zone: String = "*"
+        zone: String = "*",
+        xtiAddressType: UInt16? = nil,
+        xtiAddress: Data? = nil
     ) {
         self.kindSelector = kindSelector
         self.object = object
         self.type = type
         self.zone = zone
+        self.xtiAddressType = xtiAddressType
+        self.xtiAddress = xtiAddress
+    }
+
+    /// Construct a Mac OS 9 `ppcXTIAddrLocation` (`kindSelector = 3`) carrying a 4-byte IPv4 address
+    /// (`fAddressType = 2` `kINETAddrType`, `xtiAddrLen = 6`).
+    public static func xtiIPv4(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8) -> LocationNameRec {
+        LocationNameRec(
+            kindSelector: kindXTIAddrLocation,
+            object: "",
+            type: "",
+            zone: "",
+            xtiAddressType: xtiTypeIPv4,
+            xtiAddress: Data([a, b, c, d])
+        )
+    }
+
+    /// Construct a Mac OS 9 `ppcXTIAddrLocation` (`kindSelector = 3`) carrying a NUL-terminated
+    /// DNS hostname (`fAddressType = 42` `kDNSAddrType`).
+    public static func xtiDNS(_ hostName: String) -> LocationNameRec {
+        var bytes = Data(hostName.utf8.prefix(95))
+        bytes.append(0x00)
+        return LocationNameRec(
+            kindSelector: kindXTIAddrLocation,
+            object: "",
+            type: "",
+            zone: "",
+            xtiAddressType: xtiTypeDNS,
+            xtiAddress: bytes
+        )
     }
 
     /// Encode this `LocationNameRec` into exactly 104 big-endian bytes.
@@ -392,6 +518,23 @@ public struct LocationNameRec: Equatable, Sendable {
         var out = Data()
         out.reserveCapacity(Self.wireSize)
         AEDescCodec.appendBE16(&out, kindSelector)
+        if kindSelector == Self.kindXTIAddrLocation {
+            // PPCAddrRec (Mac OS 9 nlib -20987 FUN_10009990):
+            // +0x02..0x04: Reserved[3] = 0
+            // +0x05: xtiAddrLen = 2 (fAddressType) + addr.count
+            // +0x06..0x07: fAddressType (BE16: 2 = kINETAddrType, 42 = kDNSAddrType)
+            // +0x08..: fAddress (zero-padded to 104 bytes total)
+            let addrType = xtiAddressType ?? Self.xtiTypeIPv4
+            let addrBytes = Data((xtiAddress ?? Data([127, 0, 0, 1])).prefix(96))
+            out.append(contentsOf: [0x00, 0x00, 0x00])
+            out.append(UInt8(min(255, 2 + addrBytes.count)))
+            AEDescCodec.appendBE16(&out, addrType)
+            out.append(addrBytes)
+            if out.count < Self.wireSize {
+                out.append(contentsOf: repeatElement(UInt8(0), count: Self.wireSize - out.count))
+            }
+            return out
+        }
         appendStr32Padded(&out, object)
         appendStr32Padded(&out, type)
         appendStr32Padded(&out, zone)
@@ -405,6 +548,21 @@ public struct LocationNameRec: Equatable, Sendable {
         }
         var cursor = BinaryCursor(data: data)
         let selector = try cursor.readBE16(context: "LocationNameRec.selector")
+        if selector == kindXTIAddrLocation {
+            try cursor.skip(3, context: "LocationNameRec.xtiReserved")
+            let xtiLen = Int(try cursor.readUInt8(context: "LocationNameRec.xtiAddrLen"))
+            let addrType = try cursor.readBE16(context: "LocationNameRec.fAddressType")
+            let payloadLen = max(0, min(96, xtiLen - 2))
+            let addr = try cursor.readData(count: payloadLen, context: "LocationNameRec.fAddress")
+            return LocationNameRec(
+                kindSelector: selector,
+                object: "",
+                type: "",
+                zone: "",
+                xtiAddressType: addrType,
+                xtiAddress: addr
+            )
+        }
         let obj = try readStr32Padded(&cursor, context: "LocationNameRec.objStr")
         let type = try readStr32Padded(&cursor, context: "LocationNameRec.typeStr")
         let zone = try readStr32Padded(&cursor, context: "LocationNameRec.zoneStr")
@@ -509,28 +667,37 @@ public struct HighLevelEventMsg: Equatable, Sendable {
 /// A typed message block transmitted via `PPCWrite` and received via `PPCRead`
 /// (*Inside Macintosh: IAC*, Ch. 11 pp. 11-36–11-40).
 ///
-/// Apple Event Manager messages use `blockCreator = 'aevt'` and `blockType = 'aevt'`.
-/// Over ADSP, each block is framed with a 24-byte header (`'PBLK'` + `blockCreator` +
-/// `blockType` + `userData` + `flags` (`bit 0 = more`) + `payloadLength`) followed by
-/// `payloadLength` payload bytes in an ADSP EOM message.
+/// Verified against System 7.6.1/8.1 `lpch 31` (`FUN_00004700`, `FUN_0000495a`) and
+/// Mac OS 9.2.2 `nlib -20987` (`FUN_10009044`, `FUN_10009304`) for **both** ADSP and TCP 3031:
+/// - There is NO `'PBLK'` opcode, NO flags word, and NO wire length field.
+/// - Each logical PPC message begins with a **12-byte (`0x0C`) header** written ONLY on the
+///   first chunk of the message (`atMessageStart == true`):
+///   - `+0x00..0x03`: `blockCreator` (`OSType`, 4 bytes — e.g. `eventClass` for Apple Events)
+///   - `+0x04..0x07`: `blockType` (`OSType`, 4 bytes — e.g. `eventID` for Apple Events)
+///   - `+0x08..0x0B`: `userData` (`UInt32 BE`, 4 bytes — `0` for Apple Events)
+/// - Message end (`more == false`) is signaled exclusively by transport framing: ADSP `EOM`
+///   over AppleTalk or COBS-ZPE `0x00` delimiter over TCP 3031.
+/// - Continuation `PPCWrite` calls while `more == true` transmit raw payload bytes directly
+///   without repeating the 12-byte header.
 public struct PPCMessageBlock: Equatable, Sendable {
-    /// Fixed ADSP block header length (24 bytes).
-    public static let headerSize = 24
+    /// Authentic Classic Mac OS PPC block header size (`0x0C` = 12 bytes: `blockCreator` +
+    /// `blockType` + `userData`; verified in `lpch 31` `FUN_00004700` & `nlib -20987` `FUN_10009044`).
+    public static let headerSize = 12
 
-    /// 4-byte block creator (`'aevt'` for Apple Events).
+    /// 4-byte block creator (for Apple Events: `eventClass`, e.g. `'aevt'`, `'fndr'`, `'core'`, `'ascr'`).
     public let blockCreator: AEFourCC
-    /// 4-byte block type (`'aevt'` for Apple Events).
+    /// 4-byte block type (for Apple Events: `eventID`, e.g. `'oapp'`, `'rest'`, `'snoz'`, `'getd'`, `'ansr'`).
     public let blockType: AEFourCC
-    /// Application-defined 32-bit `userData` tag (passed through `PPCWrite`/`PPCRead`).
+    /// Application-defined 32-bit `userData` tag (`0` for Apple Events per `scod -16463 @ 0x83f0`).
     public let userData: UInt32
-    /// True if additional blocks belong to the same logical PPC message (`more == true`).
+    /// True if additional continuation chunks follow before EOM (`more == true`).
     public let more: Bool
-    /// Block payload bytes.
+    /// Block payload bytes (for Apple Events: 36-byte `HighLevelEventMsg` + Classic wire `'aevt'` body).
     public let data: Data
 
     public init(
-        blockCreator: AEFourCC = PPCConstants.appleEventBlockCreator,
-        blockType: AEFourCC = PPCConstants.appleEventBlockType,
+        blockCreator: AEFourCC,
+        blockType: AEFourCC,
         userData: UInt32 = 0,
         more: Bool = false,
         data: Data
@@ -542,61 +709,62 @@ public struct PPCMessageBlock: Equatable, Sendable {
         self.data = data
     }
 
-    /// Encode this block into its wire representation (`'PBLK'` + header + payload).
-    public func encode() -> Data {
+    /// Encode only the 12-byte Classic PPC block header (`blockCreator` + `blockType` + `userData`).
+    public func encodeHeader() -> Data {
         var out = Data()
-        out.reserveCapacity(Self.headerSize + data.count)
-        // 0x00..0x03: 'PBLK' opcode
-        AEDescCodec.appendFourCC(&out, PPCConstants.opcodeDataBlock)
-        // 0x04..0x07: blockCreator
+        out.reserveCapacity(Self.headerSize)
+        // +0x00..0x03: blockCreator
         AEDescCodec.appendFourCC(&out, blockCreator)
-        // 0x08..0x0B: blockType
+        // +0x04..0x07: blockType
         AEDescCodec.appendFourCC(&out, blockType)
-        // 0x0C..0x0F: userData
+        // +0x08..0x0B: userData (BE32)
         AEDescCodec.appendBE32(&out, userData)
-        // 0x10..0x13: flags (bit 0 = more)
-        AEDescCodec.appendBE32(&out, more ? 1 : 0)
-        // 0x14..0x17: payload length
-        AEDescCodec.appendBE32(&out, UInt32(data.count))
-        // 0x18..: payload bytes
+        return out
+    }
+
+    /// Encode the first (or complete) PPC message block: 12-byte header immediately followed by `data`.
+    public func encode() -> Data {
+        var out = encodeHeader()
+        out.reserveCapacity(Self.headerSize + data.count)
         out.append(data)
         return out
     }
 
-    /// Decode a `'PBLK'` wire frame into a ``PPCMessageBlock``.
-    public static func decode(_ frame: Data) throws -> PPCMessageBlock {
+    /// Decode a complete EOM/COBS-delimited PPC message (`12-byte header + payload`) into a ``PPCMessageBlock``.
+    public static func decode(_ frame: Data, more: Bool = false) throws -> PPCMessageBlock {
         guard frame.count >= headerSize else {
             throw PPCError.truncated(expected: headerSize, available: frame.count, context: "PPCMessageBlock")
         }
         var cursor = BinaryCursor(data: frame)
-        let op = try cursor.readFourCC(context: "PPCMessageBlock.opcode")
-        guard op == PPCConstants.opcodeDataBlock else {
-            throw PPCError.protocolError("Expected 'PBLK' block opcode, got \(op.quotedDescription)")
-        }
         let creator = try cursor.readFourCC(context: "PPCMessageBlock.blockCreator")
         let type = try cursor.readFourCC(context: "PPCMessageBlock.blockType")
         let userData = try cursor.readBE32(context: "PPCMessageBlock.userData")
-        let flags = try cursor.readBE32(context: "PPCMessageBlock.flags")
-        let length = Int(try cursor.readBE32(context: "PPCMessageBlock.length"))
-        let payload = try cursor.readData(count: length, context: "PPCMessageBlock.payload")
+        let payload = try cursor.readData(count: cursor.remaining, context: "PPCMessageBlock.payload")
         return PPCMessageBlock(
             blockCreator: creator,
             blockType: type,
             userData: userData,
-            more: (flags & 1) != 0,
+            more: more,
             data: payload
         )
     }
 }
 
-// MARK: - PPC Session Control Messages ('LPRT', 'SREQ', 'ACNT', 'ARSP', 'SAPT', 'SREJ', 'UREJ', 'PEND')
+// MARK: - PPC Session Control Messages ('LPRT', 'LRSP', 'SREQ', 'ACNT', 'ARSP', 'SAPT', 'SREJ', 'UREJ')
 
-/// Structured PPC Toolbox session control messages shared across ADSP and `eppc://`
-/// (verified byte-for-byte against Apple's `AEServer` binary and *Inside Macintosh: IAC*, Ch. 11).
+/// Structured PPC Toolbox session control messages shared across Classic ADSP and Mac OS 9.2.2
+/// `eppc://` TCP 3031 (verified byte-for-byte against System 7.6.1/8.1 `lpch 31`, Mac OS 9.2.2
+/// `nlib -20987`, and *Inside Macintosh: IAC*, Ch. 11).
+///
+/// Note: `PPCEnd` has NO wire control message (`FUN_100073fc` / `FUN_100028c8`) — it closes
+/// the underlying ADSP/TCP connection directly.
 public enum PPCControlMessage: Equatable, Sendable {
-    /// `IPCListPorts` request (`'LPRT'`, 114 bytes).
+    /// `IPCListPorts` request (`'LPRT'`, 114 bytes / `0x72`).
     case listPorts(startIndex: UInt16, requestCount: UInt16, matchPort: PPCPortRec, userName: String)
-    /// `PPCStart` session start request (`'SREQ'` / `BE_IPCStartBlk`, 290 bytes).
+    /// `IPCListPorts` second-message completion trailer (`'LRSP'` + `BE16 actualCount`, 6 bytes;
+    /// verified in `lpch 31` `FUN_00003ab2`/`454a` and `nlib -20987` `FUN_10008288`/`8e80`).
+    case listPortsResponse(actualCount: UInt16)
+    /// `PPCStart` session start request (`'SREQ'` / `BE_IPCStartBlk`, 290 bytes / `0x122`).
     case sessionStart(
         userData: UInt32,
         sourcePort: PPCPortRec,
@@ -608,14 +776,13 @@ public enum PPCControlMessage: Equatable, Sendable {
     case authContinue(challenge: Data)
     /// Authentication Response from client (`'ARSP'`, 12 bytes: 4B op + 8B DES-encrypted challenge).
     case authResponse(encryptedChallenge: Data)
-    /// Session Accepted (`'SAPT'` + `BE32 0`, 8 bytes).
-    case sessionAccept(sessionRefNum: UInt32)
-    /// Session Rejected (`'SREJ'` + `BE32 code`, 8 bytes).
+    /// Session Accepted (`'SAPT'` + `BE32(0)`, 8 bytes; no wire `sessionRefNum` — both peers
+    /// allocate their own local `PPCSessRefNum` via `FUN_1000a13c`).
+    case sessionAccept
+    /// System or authentication rejection (`'SREJ'` + `BE32 reasonCode`, 8 bytes; codes `1..7`).
     case sessionReject(code: UInt32)
-    /// User / Auth Rejected (`'UREJ'` + `BE32 code`, 8 bytes).
-    case userReject(code: UInt32)
-    /// Graceful `PPCEnd` notification (`'PEND'` + `BE32 sessionRefNum`, 8 bytes).
-    case sessionEnd(sessionRefNum: UInt32)
+    /// Application-level `PPCReject(rejectInfo)` (`'UREJ'` + `BE32 rejectInfo`, 8 bytes -> `-912`).
+    case userReject(rejectInfo: UInt32)
 
     /// Encode this control message into its wire payload.
     public func encode() -> Data {
@@ -630,14 +797,21 @@ public enum PPCControlMessage: Equatable, Sendable {
             AEDescCodec.appendBE16(&out, requestCount)
             // 0x08..0x4F: PPCPortRec match template (72B)
             out.append(matchPort.encode())
-            // 0x50..0x71: 34B Str32 user/padding (total = 114 bytes / 0x72)
+            // 0x50..0x71: 34B padding/Str32 (server zeroes +0x50 in FUN_10008518; total = 114 B / 0x72)
             appendStr32Padded(&out, userName)
 
+        case .listPortsResponse(let actualCount):
+            // 6-byte 'LRSP' trailer (nlib -20987 FUN_10008e80 / lpch 31 FUN_0000454a):
+            // 0x00..0x03: 'LRSP'
+            AEDescCodec.appendFourCC(&out, PPCConstants.opcodeListPortsResponse)
+            // 0x04..0x05: actualCount (BE16)
+            AEDescCodec.appendBE16(&out, actualCount)
+
         case .sessionStart(let userData, let srcPort, let dstPort, let srcLoc, let userName):
-            // Verified against Apple AEServer BE_IPCStartBlk (290 bytes / 0x122):
+            // Verified against lpch 31 FUN_00003580 & nlib -20987 FUN_10007c7c (290 bytes / 0x122):
             // 0x00..0x03: 'SREQ'
             AEDescCodec.appendFourCC(&out, PPCConstants.opcodeSessionRequest)
-            // 0x04..0x07: userData / flags
+            // 0x04..0x07: userData
             AEDescCodec.appendBE32(&out, userData)
             // 0x08..0x4F: srcPortName (72B)
             out.append(srcPort.encode())
@@ -660,21 +834,19 @@ public enum PPCControlMessage: Equatable, Sendable {
             if fixed.count < 8 { fixed.append(contentsOf: repeatElement(UInt8(0), count: 8 - fixed.count)) }
             out.append(fixed)
 
-        case .sessionAccept(let refNum):
+        case .sessionAccept:
+            // Verified in lpch 31 FUN_000031fe & nlib -20987 FUN_10007670/7aa4:
+            // 'SAPT' + BE32(0) (8 bytes, no wire sessionRefNum).
             AEDescCodec.appendFourCC(&out, PPCConstants.opcodeSessionAccept)
-            AEDescCodec.appendBE32(&out, refNum)
+            AEDescCodec.appendBE32(&out, 0)
 
         case .sessionReject(let code):
             AEDescCodec.appendFourCC(&out, PPCConstants.opcodeSessionReject)
             AEDescCodec.appendBE32(&out, code)
 
-        case .userReject(let code):
+        case .userReject(let rejectInfo):
             AEDescCodec.appendFourCC(&out, PPCConstants.opcodeUserReject)
-            AEDescCodec.appendBE32(&out, code)
-
-        case .sessionEnd(let refNum):
-            AEDescCodec.appendFourCC(&out, PPCConstants.opcodeSessionEnd)
-            AEDescCodec.appendBE32(&out, refNum)
+            AEDescCodec.appendBE32(&out, rejectInfo)
         }
         return out
     }
@@ -698,6 +870,13 @@ public enum PPCControlMessage: Equatable, Sendable {
             let matchPort = try PPCPortRec.decode(portBytes)
             let userName = try readStr32Padded(&cursor, context: "'LPRT'.userName")
             return .listPorts(startIndex: startIndex, requestCount: reqCount, matchPort: matchPort, userName: userName)
+
+        case PPCConstants.opcodeListPortsResponse:
+            guard data.count >= 6 else {
+                throw PPCError.truncated(expected: 6, available: data.count, context: "'LRSP'")
+            }
+            let actualCount = try cursor.readBE16(context: "'LRSP'.actualCount")
+            return .listPortsResponse(actualCount: actualCount)
 
         case PPCConstants.opcodeSessionRequest:
             guard data.count >= 0x122 else {
@@ -725,20 +904,16 @@ public enum PPCControlMessage: Equatable, Sendable {
             return .authResponse(encryptedChallenge: response)
 
         case PPCConstants.opcodeSessionAccept:
-            let refNum = try cursor.readBE32(context: "'SAPT'.sessionRefNum")
-            return .sessionAccept(sessionRefNum: refNum)
+            _ = try cursor.readBE32(context: "'SAPT'.reserved")
+            return .sessionAccept
 
         case PPCConstants.opcodeSessionReject:
             let code = try cursor.readBE32(context: "'SREJ'.code")
             return .sessionReject(code: code)
 
         case PPCConstants.opcodeUserReject:
-            let code = try cursor.readBE32(context: "'UREJ'.code")
-            return .userReject(code: code)
-
-        case PPCConstants.opcodeSessionEnd:
-            let refNum = try cursor.readBE32(context: "'PEND'.sessionRefNum")
-            return .sessionEnd(sessionRefNum: refNum)
+            let rejectInfo = try cursor.readBE32(context: "'UREJ'.rejectInfo")
+            return .userReject(rejectInfo: rejectInfo)
 
         default:
             throw PPCError.protocolError("Unknown PPC control opcode \(opcode.quotedDescription)")
@@ -777,41 +952,68 @@ public enum PPCControlMessage: Equatable, Sendable {
     }
 }
 
-// MARK: - EPPC 12-Byte Version Handshake & COBS-ZPE Framing
+// MARK: - EPPC 12-Byte Symmetric Version Handshake & COBS-ZPE Framing
 
-/// 12-byte unframed TCP handshake exchanged at the start of every `eppc://` (port 3031)
-/// connection (verified against Apple `AEServer`):
-/// - Client -> Server: `'PPCT'` + `BE32 minVersion` + `BE32 maxVersion`
-/// - Server -> Client: `'PPCT'` + `BE32 1` + `BE32 selectedVersion` (`0xFFFFFFFF` on error)
+/// Symmetric 12-byte unframed TCP handshake exchanged at the start of every Mac OS 9.2.2
+/// `eppc://` (port 3031) connection (verified in `nlib -20987 PPCToolbox`: `PackedData @
+/// 0x100101a8`, `FUN_10006c20` client, `FUN_10006e7c` server, `FUN_10006b54` validator):
+/// - **Client -> Server**: `'PPCT'` + `BE32(minVersion=0)` + `BE32(maxVersion=0)`
+/// - **Server -> Client**: `'PPCT'` + `BE32(minVersion=0)` + `BE32(maxVersion=0)`
+/// - **Both sides validate (`FUN_10006b54`)**:
+///   `magic == 'PPCT' && peerMin <= myMax && myMin <= peerMax`, negotiating
+///   `min(peerMax, myMax)`.
 public struct EPPCHandshake: Equatable, Sendable {
     public static let wireSize = 12
     public static let versionError: UInt32 = 0xFFFF_FFFF
 
-    public let firstValue: UInt32
-    public let secondValue: UInt32
+    /// Minimum supported protocol version (`0` on Mac OS 9.2.2).
+    public let minVersion: UInt32
+    /// Maximum supported protocol version (`0` on Mac OS 9.2.2).
+    public let maxVersion: UInt32
 
-    public init(firstValue: UInt32, secondValue: UInt32) {
-        self.firstValue = firstValue
-        self.secondValue = secondValue
+    public init(minVersion: UInt32, maxVersion: UInt32) {
+        self.minVersion = minVersion
+        self.maxVersion = maxVersion
     }
 
-    /// Build a client version-offer handshake (`minVersion...maxVersion`).
-    public static func clientOffer(minVersion: UInt32 = PPCConstants.eppcVersion0, maxVersion: UInt32 = PPCConstants.eppcVersion0) -> EPPCHandshake {
-        EPPCHandshake(firstValue: minVersion, secondValue: maxVersion)
+    /// Standard Mac OS 9.2.2 symmetric handshake constant (`50 50 43 54 00 00 00 00 00 00 00 00`,
+    /// `nlib -20987` `PackedData @ 0x100101a8`).
+    public static let macOS9 = EPPCHandshake(
+        minVersion: PPCConstants.eppcVersion0,
+        maxVersion: PPCConstants.eppcVersion0
+    )
+
+    /// Build a symmetric version-range handshake (`minVersion...maxVersion`).
+    public static func offer(
+        minVersion: UInt32 = PPCConstants.eppcVersion0,
+        maxVersion: UInt32 = PPCConstants.eppcVersion0
+    ) -> EPPCHandshake {
+        EPPCHandshake(minVersion: minVersion, maxVersion: maxVersion)
     }
 
-    /// Build a server version-selection handshake (`1`, `selectedVersion`).
-    public static func serverSelect(version: UInt32) -> EPPCHandshake {
-        EPPCHandshake(firstValue: 1, secondValue: version)
+    /// Negotiate a protocol version against `peer` using Mac OS 9.2.2's symmetric range-overlap
+    /// check (`nlib -20987` `FUN_10006b54`).
+    ///
+    /// Returns `min(peer.maxVersion, self.maxVersion)` when `peer.minVersion <= self.maxVersion`
+    /// and `self.minVersion <= peer.maxVersion` (and neither side sent `versionError`), or `nil`
+    /// when version ranges do not overlap.
+    public func negotiate(with peer: EPPCHandshake) -> UInt32? {
+        guard peer.minVersion != Self.versionError,
+              peer.maxVersion != Self.versionError,
+              peer.minVersion <= maxVersion,
+              minVersion <= peer.maxVersion else {
+            return nil
+        }
+        return min(peer.maxVersion, maxVersion)
     }
 
-    /// Encode into 12 big-endian bytes (`'PPCT'` + `firstValue` + `secondValue`).
+    /// Encode into 12 big-endian bytes (`'PPCT'` + `minVersion` + `maxVersion`).
     public func encode() -> Data {
         var out = Data()
         out.reserveCapacity(Self.wireSize)
         AEDescCodec.appendFourCC(&out, PPCConstants.protocolMagic)
-        AEDescCodec.appendBE32(&out, firstValue)
-        AEDescCodec.appendBE32(&out, secondValue)
+        AEDescCodec.appendBE32(&out, minVersion)
+        AEDescCodec.appendBE32(&out, maxVersion)
         return out
     }
 
@@ -825,86 +1027,104 @@ public struct EPPCHandshake: Equatable, Sendable {
         guard magic == PPCConstants.protocolMagic else {
             throw PPCError.protocolError("Invalid EPPC magic \(magic.quotedDescription), expected 'PPCT'")
         }
-        let v1 = try cursor.readBE32(context: "EPPCHandshake.first")
-        let v2 = try cursor.readBE32(context: "EPPCHandshake.second")
-        return EPPCHandshake(firstValue: v1, secondValue: v2)
+        let minV = try cursor.readBE32(context: "EPPCHandshake.minVersion")
+        let maxV = try cursor.readBE32(context: "EPPCHandshake.maxVersion")
+        return EPPCHandshake(minVersion: minV, maxVersion: maxV)
     }
 }
 
 /// Stuart Cheshire's **Consistent Overhead Byte Stuffing with Zero Pair Elimination (COBS-ZPE)**,
-/// used as the `0x00`-delimited message framing layer in Mac OS 9 & macOS `eppc://` (port 3031)
-/// (verified against Apple's `AEServer` binary; Cheshire & Baker, IEEE/ACM ToN 1999).
+/// used as the `0x00`-delimited message framing layer in Mac OS 9.2.2 `eppc://` (port 3031)
+/// (verified instruction-for-instruction against Mac OS 9.2.2 `nlib -20987 PPCToolbox`:
+/// `FUN_1000bf9c` encoder and `FUN_1000c10c` decoder; Cheshire & Baker, IEEE/ACM ToN 1999).
 ///
 /// Code byte table (never emits `0x00` inside an encoded body; `0x00` strictly terminates frames):
-/// - `0x01...0xCF`: copy `(code - 1)` non-zero literal bytes, followed by one implicit `0x00`
-///   (suppressed if this run is the last run before the `0x00` frame delimiter).
-/// - `0xD0`: copy `0xCF` (207) non-zero literal bytes, NO implicit zero.
-/// - `0xD1`, `0xD2`, `0xFF`: reserved / invalid.
-/// - `0xD3...0xDF`: emit `(code & 0x0F)` zero bytes (`3...15` zeros); no literal bytes follow.
-/// - `0xE0...0xFE`: copy `(code & 0x1F)` (`0...30`) non-zero literal bytes, followed by an
-///   implicit zero pair (`0x00, 0x00`).
+/// - `0x01...0xCF`: copy `(code - 1)` (`0..206`) non-zero literals + `1` trailing zero
+///   (suppressed to `0` zeros immediately before `0x00` frame delimiter).
+/// - `0xD0`: copy `207` (`0xCF`) non-zero literals + `0` trailing zeros.
+/// - `0xD1`, `0xD2`, `0xFF`: invalid (decoder aborts).
+/// - `0xD3...0xDF`: `0` literals + `(code & 0x0F)` (`3..15`) trailing zeros
+///   (suppressed by `1` to `(code & 0x0F) - 1` (`2..14`) zeros immediately before `0x00`!).
+/// - `0xE0...0xFE`: copy `(code & 0x1F)` (`0..30`) non-zero literals + `2` trailing zeros
+///   (suppressed by `1` to `1` zero immediately before `0x00`!).
+///
+/// **Verified Mac OS 9.2.2 examples (`FUN_1000bf9c` / `FUN_1000c10c`):**
+/// - Empty payload `""` -> `01 00`
+/// - `[0x00]` -> `e0 00`
+/// - `[0x00, 0x00]` -> `d3 00`
+/// - 20 zero bytes -> `df d6 00` (`15 + (6 - 1) = 20`)
+/// - `'SAPT' + BE32(0) + 20 zero trailer` (28 B) -> `e4 53 41 50 54 df d8 00`
 public enum COBSZPE {
-    /// Encode `input` into a zero-free COBS-ZPE body (without the trailing `0x00` delimiter).
-    /// Append `0x00` on the stream to delimit the frame.
+    /// Encode `input` into a zero-free COBS-ZPE body (without the trailing `0x00` delimiter),
+    /// matching Mac OS 9.2.2 `nlib -20987` `FUN_1000bf9c` byte-for-byte.
     public static func encode(_ input: Data) -> Data {
         let bytes = Array(input)
-        var out = Data()
+        // Reserve initial code byte slot (`out[codeIdx]`) and track pending code byte `code`.
+        // Note: empty input commits `code = 0x01`, producing `01` (+ `00` delimiter = `01 00`).
+        var out: [UInt8] = [0x01]
         out.reserveCapacity(bytes.count + bytes.count / 207 + 2)
+        var codeIdx = 0
+        var code: UInt8 = 0x01
 
-        var i = 0
-        while i < bytes.count {
-            // Check for runs of 3..15 consecutive zeros first -> emit 0xD3..0xDF directly.
-            if bytes[i] == 0 {
-                var zeroCount = 0
-                while i + zeroCount < bytes.count && bytes[i + zeroCount] == 0 && zeroCount < 15 {
-                    zeroCount += 1
-                }
-                if zeroCount >= 3 {
-                    out.append(UInt8(0xD0 | zeroCount))
-                    i += zeroCount
-                    continue
-                }
-            }
-
-            // Collect up to 207 consecutive non-zero literal bytes.
-            let litStart = i
-            while i < bytes.count && bytes[i] != 0 && (i - litStart) < 0xCF {
-                i += 1
-            }
-            let litLen = i - litStart
-
-            if litLen == 0xCF {
-                // Full 207-byte literal block (0xD0) with no implicit zero.
-                out.append(0xD0)
-                out.append(contentsOf: bytes[litStart..<i])
-            } else if i + 1 < bytes.count && bytes[i] == 0 && bytes[i + 1] == 0 && litLen <= 30 {
-                // Literal run (0..30 bytes) terminated by a zero pair -> 0xE0..0xFE.
-                out.append(UInt8(0xE0 | litLen))
-                if litLen > 0 {
-                    out.append(contentsOf: bytes[litStart..<i])
-                }
-                i += 2
-            } else if i < bytes.count && bytes[i] == 0 {
-                // Literal run (0..206 bytes) terminated by a single zero -> 0x01..0xCF.
-                out.append(UInt8(litLen + 1))
-                if litLen > 0 {
-                    out.append(contentsOf: bytes[litStart..<i])
-                }
-                i += 1
-                // If that zero was the very last byte of `input`, we must emit a trailing 0x01
-                // so the decoder does not suppress the final implicit zero before the delimiter!
-                if i == bytes.count {
+        for byte in bytes {
+            if byte == 0x00 {
+                // Zero byte transitions (`FUN_1000bf9c` @ 0x1000bff4..0x1000c044):
+                // - 0xD3..0xDE: grow zero run up to 0xDF (15 zeros; 14 if at EOF)
+                // - 0xE0 (0 lits + 1 zero seen, waiting for EOF): promote to 0xD3 (2 zeros at EOF)
+                // - 0x01..0x1F (0..30 lits + 0 zeros): promote via `code &- 0x21` -> 0xE0..0xFE
+                // - otherwise (0x20..0xCF, 0xDF, 0xE1..0xFE): commit `code` and start new 0x01 block
+                if (code & 0xF0) == 0xD0 && code < 0xDF {
+                    code &+= 1
+                } else if code == 0xE0 {
+                    code = 0xD3
+                } else if code < 0x20 {
+                    code = code &- 0x21
+                } else {
+                    out[codeIdx] = code
+                    codeIdx = out.count
                     out.append(0x01)
+                    code = 0x01
                 }
             } else {
-                // Final literal run at end of input (no trailing zero).
-                out.append(UInt8(litLen + 1))
-                if litLen > 0 {
-                    out.append(contentsOf: bytes[litStart..<i])
+                // Non-zero literal transitions (`FUN_1000bf9c` @ 0x1000c048..0x1000c0e4):
+                // If `code` was tentatively holding trailing zeros for EOF suppression,
+                // convert it to its non-EOF equivalent (emitting 1 fewer trailing zero since
+                // the next block is NOT `0x00`) and begin a fresh literal block!
+                var currentCode = code
+                if (code & 0xE0) == 0xE0 {
+                    // 0xE0..0xFE -> 0x01..0x1F (same literal count, 1 trailing zero instead of 2)
+                    out[codeIdx] = code &+ 0x21
+                    codeIdx = out.count
+                    out.append(0x01)
+                    currentCode = 0x01
+                } else if code == 0xD3 {
+                    // 2 zeros followed by non-zero -> 0xE0 (0 lits + 2 zeros when not at EOF)
+                    out[codeIdx] = 0xE0
+                    codeIdx = out.count
+                    out.append(0x01)
+                    currentCode = 0x01
+                } else if (code & 0xF0) == 0xD0 {
+                    // 0xD4..0xDF (3..14 zeros followed by non-zero) -> 0xD3..0xDE
+                    out[codeIdx] = code &- 1
+                    codeIdx = out.count
+                    out.append(0x01)
+                    currentCode = 0x01
+                }
+
+                out.append(byte)
+                code = currentCode &+ 1
+                // Full 207-literal block (0xD0 = 207 literals, 0 trailing zeros): commit & open new slot.
+                if currentCode == 0xCF {
+                    out[codeIdx] = code // 0xD0
+                    codeIdx = out.count
+                    out.append(0x01)
+                    code = 0x01
                 }
             }
         }
-        return out
+
+        out[codeIdx] = code
+        return Data(out)
     }
 
     /// Encode `input` and append the terminating `0x00` frame delimiter byte.
@@ -914,7 +1134,13 @@ public enum COBSZPE {
         return framed
     }
 
-    /// Decode a COBS-ZPE body (excluding any trailing `0x00` frame delimiter).
+    /// Decode a COBS-ZPE body (excluding the terminating `0x00` frame delimiter),
+    /// matching Mac OS 9.2.2 `nlib -20987` `FUN_1000c10c` byte-for-byte.
+    ///
+    /// Per `FUN_1000c10c @ 0x1000c194..0x1000c20c`, EVERY zero-emitting code (`0x01..0xCF`,
+    /// `0xD3..0xDF`, and `0xE0..0xFE`) emits `zeros - 1` zero bytes unconditionally, and emits
+    /// the final zero byte ONLY when followed by another non-zero code byte (i.e. NOT at end
+    /// of frame immediately before the `0x00` delimiter).
     public static func decode(_ encoded: Data) throws -> Data {
         let bytes = Array(encoded)
         var out = Data()
@@ -925,48 +1151,47 @@ public enum COBSZPE {
             let code = bytes[i]
             i += 1
 
+            let litLen: Int
+            let trailingZeros: Int
+
             if code == 0x00 {
                 throw PPCError.invalidCOBSFrame("Unexpected 0x00 delimiter inside COBS-ZPE body")
-            } else if code <= 0xCF {
-                // Copy (code - 1) literal non-zero bytes; emit trailing 0x00 unless at end of frame.
-                let litLen = Int(code) - 1
-                guard i + litLen <= bytes.count else {
-                    throw PPCError.invalidCOBSFrame("Truncated literal run of \(litLen) bytes")
-                }
-                if litLen > 0 {
-                    out.append(contentsOf: bytes[i..<(i + litLen)])
-                    i += litLen
-                }
-                if i < bytes.count {
-                    out.append(0x00)
-                }
+            } else if code == 0xD1 || code == 0xD2 || code == 0xFF {
+                // Invalid control codes (`FUN_1000c10c @ 0x1000c1e8`: returns NULL pointer).
+                throw PPCError.invalidCOBSFrame("Invalid COBS-ZPE code byte 0x\(String(code, radix: 16))")
             } else if code == 0xD0 {
-                // Copy 207 literal non-zero bytes, NO implicit zero.
-                let litLen = 0xCF
-                guard i + litLen <= bytes.count else {
-                    throw PPCError.invalidCOBSFrame("Truncated 0xD0 literal run")
-                }
+                // 207 literal non-zero bytes, 0 trailing zeros.
+                litLen = 0xCF
+                trailingZeros = 0
+            } else if (code & 0xF0) == 0xD0 {
+                // 0xD3..0xDF: 0 literals + (code & 0x0F) zeros (3..15; 2..14 at end of frame).
+                litLen = 0
+                trailingZeros = Int(code & 0x0F)
+            } else if (code & 0xE0) == 0xE0 {
+                // 0xE0..0xFE: (code & 0x1F) literals (0..30) + 2 zeros (1 at end of frame).
+                litLen = Int(code & 0x1F)
+                trailingZeros = 2
+            } else {
+                // 0x01..0xCF: (code - 1) literals (0..206) + 1 zero (0 at end of frame).
+                litLen = Int(code) - 1
+                trailingZeros = 1
+            }
+
+            guard i + litLen <= bytes.count else {
+                throw PPCError.invalidCOBSFrame("Truncated COBS-ZPE literal run of \(litLen) bytes")
+            }
+            if litLen > 0 {
                 out.append(contentsOf: bytes[i..<(i + litLen)])
                 i += litLen
-            } else if code >= 0xD3 && code <= 0xDF {
-                // Run of (code & 0x0F) zero bytes (3..15 zeros).
-                let zeroCount = Int(code & 0x0F)
-                out.append(contentsOf: repeatElement(UInt8(0), count: zeroCount))
-            } else if code >= 0xE0 && code <= 0xFE {
-                // Copy (code & 0x1F) literal non-zero bytes followed by two zero bytes.
-                let litLen = Int(code & 0x1F)
-                guard i + litLen <= bytes.count else {
-                    throw PPCError.invalidCOBSFrame("Truncated ZPE literal run of \(litLen) bytes")
+            }
+
+            if trailingZeros > 0 {
+                // Emit `trailingZeros - 1` zeros unconditionally; emit the last zero ONLY if
+                // more code bytes follow (not immediately before the `0x00` frame delimiter).
+                let zerosToEmit = (i < bytes.count) ? trailingZeros : (trailingZeros - 1)
+                if zerosToEmit > 0 {
+                    out.append(contentsOf: repeatElement(UInt8(0), count: zerosToEmit))
                 }
-                if litLen > 0 {
-                    out.append(contentsOf: bytes[i..<(i + litLen)])
-                    i += litLen
-                }
-                out.append(0x00)
-                out.append(0x00)
-            } else {
-                // 0xD1, 0xD2, 0xFF are invalid control codes in COBS-ZPE.
-                throw PPCError.invalidCOBSFrame("Invalid COBS-ZPE code byte 0x\(String(code, radix: 16))")
             }
         }
         return out
@@ -1059,8 +1284,34 @@ public enum PPCCrypto {
         return digest
     }
 
-    /// Compute the 20-byte HMAC-SHA1 tag of `message` using `key` (RFC 2104).
+    /// Compute the 20-byte HMAC-SHA1 tag of `message` using `key` (standard RFC 2104).
     public static func hmacSHA1(key: Data, message: Data) -> Data {
+        hmacSHA1Internal(key: key, message: message, innerDigestLength: 20)
+    }
+
+    /// Compute Mac OS 9.2.2's authentic truncated-inner HMAC-SHA1 (`nlib -20987 PPCToolbox`
+    /// `FUN_1000c41c @ 0x1000c4a0`: `li r5, 0x10`!).
+    ///
+    /// Authentic Apple bug verified directly from PowerPC disassembly of Mac OS 9.2.2 `System`
+    /// -> `nlib` ID `-20987` (`PPCToolbox`, PEF `Joy!peff`):
+    /// ```
+    /// 1000c488  addi  r4, r29, 0x40   ; k_opad (64 bytes)
+    /// 1000c48c  li    r5, 0x40
+    /// 1000c490  bl    0x1000e108      ; SHA1_Update(ctx, k_opad, 64)
+    /// 1000c49c  or    r4, r30, r30    ; inner SHA-1 digest (20 bytes)
+    /// 1000c4a0  li    r5, 0x10        ; <--- 16 BYTES (0x10), NOT 20 (0x14)!!
+    /// 1000c4a4  bl    0x1000e108      ; SHA1_Update(ctx, inner_digest, 16)
+    /// 1000c4b4  bl    0x1000e208      ; SHA1_Final(out_digest_20B, ctx)
+    /// ```
+    /// `HMAC_MacOS9(key, msg) = SHA1((key ^ 0x5c*64) || SHA1((key ^ 0x36*64) || msg)[0..<16])`,
+    /// outputting the full 20-byte outer SHA-1 digest. Used by Mac OS 9.2.2 in **both**
+    /// `PBKDF2` key derivation (`FUN_100022c8` -> `FUN_1000c41c`) and post-`'SAPT'` chained
+    /// COBS frame MACs (`FUN_10002c9c`/`FUN_10002df0` -> `FUN_1000c41c`).
+    public static func macOS9HMACSHA1(key: Data, message: Data) -> Data {
+        hmacSHA1Internal(key: key, message: message, innerDigestLength: 16)
+    }
+
+    private static func hmacSHA1Internal(key: Data, message: Data, innerDigestLength: Int) -> Data {
         let blockSize = 64
         var keyBytes = Array(key)
         if keyBytes.count > blockSize {
@@ -1070,7 +1321,7 @@ public enum PPCCrypto {
             keyBytes.append(contentsOf: repeatElement(UInt8(0), count: blockSize - keyBytes.count))
         }
 
-        var oKeyPad = Data(capacity: blockSize + 20)
+        var oKeyPad = Data(capacity: blockSize + innerDigestLength)
         var iKeyPad = Data(capacity: blockSize + message.count)
         for byte in keyBytes {
             oKeyPad.append(byte ^ 0x5C)
@@ -1078,16 +1329,51 @@ public enum PPCCrypto {
         }
         iKeyPad.append(message)
         let innerHash = sha1(iKeyPad)
-        oKeyPad.append(innerHash)
+        // Standard RFC 2104 feeds all 20 bytes; Mac OS 9.2.2 FUN_1000c41c feeds only 16 bytes!
+        oKeyPad.append(innerHash.prefix(innerDigestLength))
         return sha1(oKeyPad)
     }
 
-    /// Derive `keyLength` bytes using PBKDF2-HMAC-SHA1 (RFC 2898 §5.2).
+    /// Derive `keyLength` bytes using standard PBKDF2-HMAC-SHA1 (RFC 2898 §5.2).
     public static func pbkdf2HMACSHA1(
         password: Data,
         salt: Data,
         iterations: Int,
         keyLength: Int
+    ) -> Data {
+        pbkdf2Internal(
+            password: password,
+            salt: salt,
+            iterations: iterations,
+            keyLength: keyLength,
+            prf: hmacSHA1
+        )
+    }
+
+    /// Derive `keyLength` bytes using Mac OS 9.2.2's authentic PBKDF2 (`nlib -20987`
+    /// `FUN_1000236c` -> `FUN_1000e4a0` -> `FUN_1000e378` -> `FUN_100022c8` -> `FUN_1000c41c`),
+    /// which uses ``macOS9HMACSHA1(key:message:)`` (16-byte inner SHA-1 digest truncation) as its PRF.
+    public static func macOS9PBKDF2HMACSHA1(
+        password: Data,
+        salt: Data,
+        iterations: Int,
+        keyLength: Int
+    ) -> Data {
+        pbkdf2Internal(
+            password: password,
+            salt: salt,
+            iterations: iterations,
+            keyLength: keyLength,
+            prf: macOS9HMACSHA1
+        )
+    }
+
+    private static func pbkdf2Internal(
+        password: Data,
+        salt: Data,
+        iterations: Int,
+        keyLength: Int,
+        prf: (Data, Data) -> Data
     ) -> Data {
         guard iterations > 0, keyLength > 0 else { return Data() }
         let blockCount = (keyLength + 19) / 20
@@ -1097,11 +1383,11 @@ public enum PPCCrypto {
         for blockIndex in 1...blockCount {
             var saltPlusIndex = salt
             AEDescCodec.appendBE32(&saltPlusIndex, UInt32(blockIndex))
-            var u = hmacSHA1(key: password, message: saltPlusIndex)
+            var u = prf(password, saltPlusIndex)
             var t = Array(u)
             if iterations > 1 {
                 for _ in 2...iterations {
-                    u = hmacSHA1(key: password, message: u)
+                    u = prf(password, u)
                     let uBytes = Array(u)
                     for j in 0..<20 {
                         t[j] ^= uBytes[j]
@@ -1124,7 +1410,9 @@ public enum PPCCrypto {
     }
 
     /// Classic PPC Users & Groups DES-ECB challenge response: encrypts the 8-byte challenge
-    /// with the 8-byte zero-padded password key.
+    /// with the 8-byte zero-padded password key (standard FIPS-46 DES, NO 1-bit key shift;
+    /// verified in System 7.6.1 `lpch 31 @ 0x27d3c` and Mac OS 9.2.2 `nlib -20987` `FUN_100005e8`
+    /// with `mode = 1`).
     public static func classicDESResponse(challenge: Data, password: String) throws -> Data {
         guard challenge.count == 8 else {
             throw PPCError.protocolError("Auth challenge must be exactly 8 bytes")
@@ -1133,9 +1421,12 @@ public enum PPCCrypto {
         return try DESEncryptor.encrypt(challenge, key: key)
     }
 
-    /// Mac OS 9 `eppc://` v0 key derivation & challenge response (verified against Apple `AEServer`):
-    /// - Derives a 20-byte session key via `PBKDF2-HMAC-SHA1(password_8B, challenge_8B, 1000, 20)`.
-    /// - Encrypts `challenge_8B` with DES-ECB using `derivedKey[0..<8]` to produce the 8-byte `'ARSP'` body.
+    /// Mac OS 9.2.2 `eppc://` v0 key derivation & challenge response (`nlib -20987` `FUN_10001384`,
+    /// `FUN_100014d0`, `FUN_1000236c`, `FUN_1000c41c @ 0x1000c4a0`):
+    /// - Derives a 20-byte session key via `PBKDF2_HMAC_MacOS9(password_8B, challenge_8B, 1000, 20)`
+    ///   (using Mac OS 9.2.2's authentic 16-byte inner SHA-1 truncation quirk!).
+    /// - Encrypts `challenge_8B` with standard DES-ECB (`mode = 1`, no key shift) using
+    ///   `derivedKey[0..<8]` to produce the 8-byte `'ARSP'` payload.
     public static func eppcV0Auth(
         challenge: Data,
         password: String
@@ -1144,14 +1435,15 @@ public enum PPCCrypto {
             throw PPCError.protocolError("EPPC challenge must be exactly 8 bytes")
         }
         let pwBlock = classicPasswordBlock(password)
-        let sessionKey = pbkdf2HMACSHA1(password: pwBlock, salt: challenge, iterations: 1000, keyLength: 20)
+        let sessionKey = macOS9PBKDF2HMACSHA1(password: pwBlock, salt: challenge, iterations: 1000, keyLength: 20)
         let desKey = Data(sessionKey.prefix(8))
         let encrypted = try DESEncryptor.encrypt(challenge, key: desKey)
         return (response: encrypted, sessionKey: sessionKey)
     }
 
-    /// Compute the chained 20-byte HMAC-SHA1 trailer used on `eppc://` v0 frames after `'SAPT'`:
-    /// `HMAC_SHA1(sessionKey20, message || previousDigest20)`.
+    /// Compute the chained 20-byte Mac OS 9.2.2 HMAC-SHA1 trailer used on `eppc://` v0 frames
+    /// after `'SAPT'` (`nlib -20987` `FUN_10002c9c`, `FUN_10002df0`, `FUN_1000c41c @ 0x1000c4a0`):
+    /// `HMAC_MacOS9(sessionKey20, message || previousDigest20)` where `MAC_0 = 20 zero bytes`.
     public static func eppcV0ChainedMAC(
         sessionKey: Data,
         message: Data,
@@ -1160,7 +1452,7 @@ public enum PPCCrypto {
         var input = Data(capacity: message.count + previousDigest.count)
         input.append(message)
         input.append(previousDigest)
-        return hmacSHA1(key: sessionKey, message: input)
+        return macOS9HMACSHA1(key: sessionKey, message: input)
     }
 
     /// Generate 8 random non-zero bytes for a PPC `'ACNT'` challenge.

@@ -151,6 +151,83 @@ struct AEDescCodecTests {
         #expect(decoded.errorString == "Finder refused restart while copy in progress")
     }
 
+    @Test func classicFinderSleepUsesAuthenticSystem761SnoozeID() {
+        // Verified against System 7.6.1 Finder Scripting Extension 'aete' resource ID 0 (22,688 B).
+        #expect(AEConstants.eventSleep == "snoz")
+        let sleepEvent = AppleEvent.sleep(returnID: 7)
+        #expect(sleepEvent.eventClass == AEConstants.classFinder)
+        #expect(sleepEvent.eventID == "snoz")
+        #expect(PPCRemoteAction.sleep.makeAppleEvent().eventID == "snoz")
+    }
+
+    @Test func classicPPCWireAppleEventEncodesHighLevelEventMsgAndWireBody() throws {
+        let obj = AEObjectSpecifier.property("vers", of: .null)
+        let event = AppleEvent(
+            eventClass: AEConstants.classCore,
+            eventID: AEConstants.eventGetData,
+            returnID: 0x0456,
+            transactionID: 99,
+            attributes: [
+                AERecordField(keyword: AEConstants.keyReplyRequestedAttr, value: .int32(1)),
+            ],
+            parameters: [
+                AERecordField(keyword: AEConstants.keyDirectObject, value: .objectSpecifier(obj)),
+                AERecordField(keyword: "odd ", value: .text("abc")), // odd-length param verifies word padding
+            ]
+        )
+
+        let wire = try AEDescCodec.encodeClassicPPCAppleEvent(event)
+        // Verify exact 36-byte HighLevelEventMsg header (scod -16463 @ 0x7090):
+        // +0x00: headerLength = 36 (0x0024), +0x02: version = 1 (0x0001)
+        // +0x08: what = 23 (0x0017), +0x0A: eventClass = 'core', +0x12: eventID = 'getd'
+        // +0x18: userRefCon = 0x00000456, +0x20: msgLength = wire.count - 36
+        #expect(wire.count > HighLevelEventMsg.wireSize + 12)
+        #expect(wire[0] == 0x00 && wire[1] == 0x24)
+        #expect(wire[2] == 0x00 && wire[3] == 0x01)
+        #expect(wire[8] == 0x00 && wire[9] == 0x17)
+        #expect(wire[10..<14] == Data("core".utf8))
+        #expect(wire[18..<22] == Data("getd".utf8))
+        #expect(wire[24..<28] == Data([0x00, 0x00, 0x04, 0x56]))
+
+        // Verify Classic wire 'aevt' body immediately at offset 36 (NO 136-byte OS X header!):
+        #expect(wire[36..<40] == Data("aevt".utf8))
+        #expect(wire[40..<44] == Data([0x00, 0x01, 0x00, 0x01]))
+
+        let (header, decoded) = try AEDescCodec.decodeClassicPPCAppleEvent(wire)
+        #expect(header.eventClass == AEConstants.classCore)
+        #expect(header.eventID == AEConstants.eventGetData)
+        #expect(header.userRefCon == 0x0456)
+        #expect(Int(header.messageLength) == wire.count - HighLevelEventMsg.wireSize)
+        #expect(decoded.eventClass == AEConstants.classCore)
+        #expect(decoded.eventID == AEConstants.eventGetData)
+        #expect(decoded.returnID == 0x0456)
+        #expect(decoded.transactionID == 99)
+        #expect(decoded.directObject == .objectSpecifier(obj))
+        #expect(decoded.parameter(for: "odd ") == .text("abc"))
+
+        // Auto-detect decoder handles BOTH Classic HighLevelEventMsg + wire 'aevt' AND 'dle2'!
+        #expect(try AEDescCodec.decodePPCAppleEventPayload(wire) == decoded)
+        let flat = try AEDescCodec.encodeFlattened(.appleEvent(event))
+        #expect(try AEDescCodec.decodePPCAppleEventPayload(flat).eventID == AEConstants.eventGetData)
+    }
+
+    @Test func classicPPCWireAppleEventAcceptsEmptyZeroByteBody() throws {
+        // Verified in System 7.6.1 PACK 8 FUN_00004f3c & scod -16463 FUN_000058be:
+        // msgLength == 0 is valid for parameterless events such as 'aevt'/'oapp'.
+        let emptyHLE = HighLevelEventMsg(
+            eventClass: AEConstants.classRequired,
+            eventID: AEConstants.eventOpenApplication,
+            userRefCon: 12,
+            messageLength: 0
+        ).encode()
+        let (_, decoded) = try AEDescCodec.decodeClassicPPCAppleEvent(emptyHLE)
+        #expect(decoded.eventClass == AEConstants.classRequired)
+        #expect(decoded.eventID == AEConstants.eventOpenApplication)
+        #expect(decoded.returnID == 12)
+        #expect(decoded.parameters.isEmpty)
+        #expect(try AEDescCodec.decodePPCAppleEventPayload(emptyHLE) == decoded)
+    }
+
     @Test func malformedInputsThrowCleanErrors() {
         #expect(throws: AEDescCodecError.self) {
             _ = try AEDescCodec.decodeFlattened(Data([0x01, 0x02]))
