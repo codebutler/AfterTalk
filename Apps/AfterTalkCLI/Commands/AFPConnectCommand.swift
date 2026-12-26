@@ -794,7 +794,7 @@ struct AFPCommand: AsyncParsableCommand {
                 let config = AFPServerConfig(
                     serverName: name,
                     interface: interfaceName,
-                    localNode: localNode ?? 1,
+                    localNode: localNode ?? 0,
                     network: (useLToUDP || useTashTalk) ? 0 : network,
                     enableAppleTalk: enableAppleTalk,
                     enableTCP: enableTCP,

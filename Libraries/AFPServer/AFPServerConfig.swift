@@ -114,7 +114,7 @@ public struct AFPServerConfig: Sendable {
     public init(
         serverName: String,
         interface: String = "",
-        localNode: UInt8 = 1,
+        localNode: UInt8 = 0,
         network: UInt16 = 0xFF00,
         enableAppleTalk: Bool = true,
         enableTCP: Bool = false,

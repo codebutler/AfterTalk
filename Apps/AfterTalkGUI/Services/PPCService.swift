@@ -433,7 +433,7 @@ final class PPCService {
             errorMessage = "Event ID must be exactly 4 MacRoman characters."
             return
         }
-        let targetPort = selectedPort?.port ?? PPCPortRec(name: "Finder", kind: .string("="))
+        let targetPort = selectedPort?.port ?? PPCClient.matchPort(named: "Finder", from: ports)
         var params: [AERecordField] = []
         let trimmedText = customDirectText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedText.isEmpty {

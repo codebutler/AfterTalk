@@ -214,11 +214,18 @@ actor ATPClient {
     /// numbers and EOM on the last. An empty payload is one empty packet.
     /// Rejects payloads exceeding the 8-packet ATP TResp maximum (Inside
     /// AppleTalk, Chapter 9).
+    /// Transmits an ATP multi-packet `TResp` sequence (up to 8 packets of 578 bytes each;
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 9 pp. 9-12–9-15).
+    ///
+    /// When responding to a retransmitted XO `TReq` (such as an ASP `WriteContinue` retry after
+    /// a lost packet), only the packets whose sequence bits are set in `bitmap` are transmitted,
+    /// while preserving `EOM` exclusively on the final packet of the response (`sequence == count - 1`).
     func sendResponsePackets(
         destination: AppleTalkAddress,
         transactionID: UInt16,
         userBytes: UInt32,
-        payload: Data
+        payload: Data,
+        bitmap: UInt8 = ATPPacketBuilder.bitmapAll
     ) async throws {
         let size = ATPPacketBuilder.maxUserData
         let count = max(1, (payload.count + size - 1) / size)
@@ -228,7 +235,11 @@ actor ATPClient {
                     + "more than the \(ATPConstants.maxResponsePackets) the protocol allows"
             )
         }
+        // Per Inside AppleTalk Ch. 9 p. 9-13, a zero bitmap means the requester still expects
+        // packet 0 (or no selective mask); default to transmitting all packets when bitmap == 0.
+        let effectiveBitmap = bitmap == 0 ? ATPPacketBuilder.bitmapAll : bitmap
         for sequence in 0..<count {
+            guard (effectiveBitmap & (UInt8(1) << UInt8(sequence))) != 0 else { continue }
             let start = payload.startIndex + sequence * size
             let end = min(payload.endIndex, start + size)
             try await sendResponse(
