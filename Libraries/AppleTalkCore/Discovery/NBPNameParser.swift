@@ -53,7 +53,16 @@ public enum NBPNameParser {
     ///   - defaultType: NBP type substituted when omitted (defaults to `"AFPServer"`).
     /// - Returns: Normalized ``ParsedNBPName``.
     public static func parse(_ raw: String, defaultType: String = "AFPServer") -> ParsedNBPName {
-        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Trim leading/trailing whitespace using Swift stdlib so this parser remains WASI-compatible
+        // without relying on Foundation's `CharacterSet` / `trimmingCharacters(in:)`.
+        var slice = Substring(raw)
+        while let first = slice.first, first.isWhitespace || first.isNewline {
+            slice = slice.dropFirst()
+        }
+        while let last = slice.last, last.isWhitespace || last.isNewline {
+            slice = slice.dropLast()
+        }
+        let name = String(slice)
         // Prefer standard Inside AppleTalk `object:type@zone` syntax when `@` is present.
         if let atIndex = name.lastIndex(of: "@") {
             let left = String(name[..<atIndex])

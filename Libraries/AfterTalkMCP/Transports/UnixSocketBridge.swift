@@ -124,7 +124,7 @@ public actor UnixSocketTransport: Transport {
                     if err == EBADF || err == ECONNRESET || err == EPIPE {
                         continuation.finish()
                     } else {
-                        continuation.finish(throwing: MCPError.transportError(POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)))
+                        continuation.finish(throwing: MCPError.internalError("Unix socket read failed (errno \(err))"))
                     }
                     return
                 }

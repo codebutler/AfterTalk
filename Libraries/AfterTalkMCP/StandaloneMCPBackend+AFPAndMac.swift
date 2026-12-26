@@ -685,7 +685,7 @@ extension StandaloneMCPBackend {
                 }
                 MetadataPreserver.setFinderInfo(finderInfo, at: expanded)
                 #elseif os(Linux)
-                if !classicFile.resourceFork.isEmpty || finderInfo.fileType.rawValue != 0 {
+                if !classicFile.resourceFork.isEmpty || finderInfo.fileType.value != 0 {
                     try? MetadataPreserver.writeResourceFork(classicFile.resourceFork, at: expanded, finderInfo: finderInfo)
                 }
                 #endif

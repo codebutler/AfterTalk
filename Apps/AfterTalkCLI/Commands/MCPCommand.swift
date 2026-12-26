@@ -6,6 +6,7 @@
 // AfterTalkGUI is running, or starts a full StandaloneMCPBackend when headless.
 
 import ArgumentParser
+import Dispatch
 import Foundation
 import Logging
 import MCP

@@ -46,7 +46,7 @@ jobs:
       - name: Setup Swift
         uses: swift-actions/setup-swift@v2
         with:
-          swift-version: "6.2"
+          swift-version: "6.2.3"
 
       - name: Cache SwiftPM dependencies
         uses: actions/cache@v4
@@ -74,7 +74,7 @@ jobs:
       - name: Setup Swift
         uses: swift-actions/setup-swift@v2
         with:
-          swift-version: "6.2"
+          swift-version: "6.2.3"
 
       - name: Install Linux GUI & Wayland dependencies
         run: |

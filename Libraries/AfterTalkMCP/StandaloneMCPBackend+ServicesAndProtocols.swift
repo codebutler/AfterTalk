@@ -983,7 +983,7 @@ extension StandaloneMCPBackend {
 
     public func listMounts() async -> Value {
         #if os(Linux)
-        let status = LinuxFuseStatusInfo.probe()
+        let status = FuseMountSession.probeEnvironment()
         let active: [Value] = fuseMounts.map { mp, entry in
             .object([
                 "mount_point": .string(mp),
@@ -1047,7 +1047,7 @@ extension StandaloneMCPBackend {
         )
         let fs = AFPFuseFileSystem(client: client, config: cfg)
         let fuseSession = FuseMountSession(mountPoint: resolvedMP, filesystem: fs, fsName: "aft://\(managed.hostDescription)/\(volName)")
-        let task = Task { try? await fuseSession.mountAndRun() }
+        let task = Task<Void, Never> { _ = try? await fuseSession.mountAndRun() }
         fuseMounts[resolvedMP] = (fuseSession, client, volID, volName, managed.hostDescription, task)
         return .object([
             "mount_point": .string(resolvedMP),
@@ -1087,7 +1087,7 @@ extension StandaloneMCPBackend {
             await entry.client.disconnect()
             return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         }
-        _ = Self.runSubprocess("/usr/bin/fusermount3", args: ["-u", resolvedMP])
+        try? FuseMountSession.unmount(mountPoint: resolvedMP)
         return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         #else
         _ = Self.runSubprocess("/sbin/umount", args: [resolvedMP])
