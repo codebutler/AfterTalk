@@ -159,6 +159,10 @@ extension AppState {
         case .appleTalkRouter:
             showAppleTalkRouter = false
             _focusedWindow = nil
+        case .programLinking:
+            showProgramLinking = false
+            ppcService.stop()
+            _focusedWindow = nil
         case .helperMonitor:
             showHelperMonitor = false
             helperMonitor.disconnect()
@@ -190,7 +194,7 @@ extension AppState {
     var hasAnyUtilityWindowOpen: Bool {
         showWidgetGallery || showSettings || showAppleShareActivity
             || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter
-            || showHelperMonitor || showRetroProxyLog || showARAPActivity
+            || showProgramLinking || showHelperMonitor || showRetroProxyLog || showARAPActivity
     }
 
     /// Show (or bring to front) the floating AfterTalk Toolbar palette.

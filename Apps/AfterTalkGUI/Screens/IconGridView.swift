@@ -37,15 +37,15 @@ struct IconGridView: Screen {
                 SetCursorPosX(12)
                 TextDisabled("Loading...")
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else if !session.error.isEmpty {
             Child("##icon_error", size: ImVec2(-1, -1)) {
                 Spacing()
                 SetCursorPosX(12)
                 TextWrapped(session.error)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.85, 0.1, 0.1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
             let availHeight = UI.contentRegionAvail.y
 
@@ -248,7 +248,7 @@ struct IconGridView: Screen {
             renderCrossWindowDropHighlight()
             let _ = handleDragEnd(offsetH: bounds.offsetH, offsetV: bounds.offsetV, originScreen: originScreen)
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     // MARK: - Grid Layout
@@ -317,7 +317,7 @@ struct IconGridView: Screen {
             renderCrossWindowDropHighlight()
             let _ = handleGridDragEnd(columns: columns, originScreen: originScreen)
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     @UIBuilder private func renderCrossWindowDropHighlight() -> Void {

@@ -49,7 +49,9 @@ enum ScreenshotCapture {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         Task { @MainActor in
-            if ProcessInfo.processInfo.environment["AFTERTALK_P2P_CAPTURE"] == "1" {
+            if ProcessInfo.processInfo.environment["AFTERTALK_PPC_CAPTURE"] == "1" {
+                await runPPCCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_P2P_CAPTURE"] == "1" {
                 await runP2PCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_SERVER_MESSAGES_CAPTURE"] == "1" {
                 await runServerMessagesCaptureSequence(appState: appState, outputDir: outputDir)
@@ -57,6 +59,8 @@ enum ScreenshotCapture {
                 await runRichViewersCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ARCHIVES_CAPTURE"] == "1" {
                 await runArchivesCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_OMARCHY_CAPTURE"] == "1" {
+                await runOmarchyAppearanceCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_FUSE_CAPTURE"] == "1" {
                 await runFuseSettingsCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ROUTER_CAPTURE"] == "1" {
@@ -77,6 +81,8 @@ enum ScreenshotCapture {
                 await runPacketMonitorCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_PING_CAPTURE"] == "1" {
                 await runPingCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_CLASSIC_PRINTERS_CAPTURE"] == "1" {
+                await runClassicPrintersCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_LPR_CAPTURE"] == "1" {
                 await runLPRPrintingCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_PAP_CAPTURE"] == "1" {

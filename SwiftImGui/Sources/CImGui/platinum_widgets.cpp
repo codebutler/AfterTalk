@@ -38,6 +38,112 @@ static void PlatinumRenderGlyph(
     }
 }
 
+// Dark Platinum checkbox glyph renderer (preserves 3D bevels + bright checkmark ink)
+static void PlatinumRenderDarkCheckboxGlyph(
+    ImDrawList* dl,
+    ImVec2 pos,
+    float scale,
+    const uint8_t* data,
+    bool dimmed)
+{
+    for (int y = 0; y < 12; y++)
+    {
+        for (int x = 0; x < 12; x++)
+        {
+            uint8_t val = data[y * 12 + x];
+            bool is_border = (x == 0 || x == 11 || y == 0 || y == 11);
+            ImU32 col = 0;
+            if (is_border)
+            {
+                col = dimmed ? IM_COL32(0x48, 0x48, 0x52, 0xFF) : IM_COL32(0x08, 0x08, 0x0A, 0xFF);
+            }
+            else if (val == 0)
+            {
+                // Checkmark or mixed-value dash stroke
+                col = dimmed ? IM_COL32(0x7C, 0x7C, 0x86, 0xFF) : IM_COL32(0xF4, 0xF4, 0xFA, 0xFF);
+            }
+            else if (val == 15)
+            {
+                // Top-left interior highlight bevel
+                col = dimmed ? IM_COL32(0x33, 0x33, 0x3B, 0xFF) : IM_COL32(0x52, 0x52, 0x5C, 0xFF);
+            }
+            else if (val == 13)
+            {
+                // Checkbox interior face
+                col = dimmed ? IM_COL32(0x2B, 0x2B, 0x31, 0xFF) : IM_COL32(0x36, 0x36, 0x3E, 0xFF);
+            }
+            else if (val == 10)
+            {
+                // Subtle shadow beneath checkmark
+                col = dimmed ? IM_COL32(0x26, 0x26, 0x2C, 0xFF) : IM_COL32(0x25, 0x25, 0x2C, 0xFF);
+            }
+            else if (val == 8)
+            {
+                // Bottom-right interior bevel shadow
+                col = dimmed ? IM_COL32(0x25, 0x25, 0x2B, 0xFF) : IM_COL32(0x1D, 0x1D, 0x22, 0xFF);
+            }
+            else
+            {
+                // Checkmark drop-shadow (val == 5, 7)
+                col = dimmed ? IM_COL32(0x22, 0x22, 0x28, 0xFF) : IM_COL32(0x17, 0x17, 0x1C, 0xFF);
+            }
+            float px = pos.x + x * scale;
+            float py = pos.y + y * scale;
+            dl->AddRectFilled(ImVec2(px, py), ImVec2(px + scale, py + scale), col);
+        }
+    }
+}
+
+// Dark Platinum radio button glyph renderer (dark circular bezel + bright center dot)
+static void PlatinumRenderDarkRadioGlyph(
+    ImDrawList* dl,
+    ImVec2 pos,
+    float scale,
+    const uint8_t* data,
+    bool selected,
+    bool dimmed)
+{
+    for (int y = 0; y < 12; y++)
+    {
+        for (int x = 0; x < 12; x++)
+        {
+            uint8_t val = data[y * 12 + x];
+            float dx = (float)x - 5.5f;
+            float dy = (float)y - 5.5f;
+            float r2 = dx * dx + dy * dy;
+
+            if (val == 15 && r2 > 22.0f)
+                continue; // Transparent outside circular mask
+
+            ImU32 col;
+            if (selected && val == 0 && r2 <= 9.5f)
+            {
+                // Bright selected center dot
+                col = dimmed ? IM_COL32(0x7C, 0x7C, 0x86, 0xFF) : IM_COL32(0xF4, 0xF4, 0xFA, 0xFF);
+            }
+            else if (r2 >= 21.0f && val <= 5)
+            {
+                // Outer circular border & AA edge
+                if (val == 0)
+                    col = dimmed ? IM_COL32(0x48, 0x48, 0x52, 0xFF) : IM_COL32(0x08, 0x08, 0x0A, 0xFF);
+                else
+                    col = dimmed ? IM_COL32(0x3D, 0x3D, 0x46, 0xFF) : IM_COL32(0x18, 0x18, 0x1D, 0xFF);
+            }
+            else
+            {
+                // Monotonic dark bevel shading (preserves 3D spherical lighting)
+                // val in 0..15 -> map into dark graphite range [0x18 .. 0x58]
+                int t = (int)val;
+                int base = dimmed ? (0x24 + (t * 0x10) / 15) : (0x18 + (t * 0x40) / 15);
+                col = IM_COL32(base, base, base + 5, 0xFF);
+            }
+            float px = pos.x + x * scale;
+            float py = pos.y + y * scale;
+            dl->AddRectFilled(ImVec2(px, py), ImVec2(px + scale, py + scale), col);
+        }
+    }
+}
+
 // Shared WDEF 64 13x13 titlebar widget glyph renderer (Close & Collapse boxes)
 static void PlatinumRenderTitlebarGlyph(
     ImGuiWindow* window,
@@ -53,7 +159,7 @@ static void PlatinumRenderTitlebarGlyph(
     const float gy = bb.Min.y;
     const float scale = bb.GetWidth() / 13.0f;
 
-    static const ImU32 clut_inactive[9] = {
+    static const ImU32 clut_inactive_light[9] = {
         IM_COL32(0xFF, 0xFF, 0xFF, 0xFF),  // 0x0
         IM_COL32(0xCC, 0xCC, 0xCC, 0xFF),  // 0x1
         IM_COL32(0x99, 0x99, 0x99, 0xFF),  // 0x2
@@ -65,7 +171,7 @@ static void PlatinumRenderTitlebarGlyph(
         IM_COL32(0x22, 0x22, 0x22, 0xFF),  // 0x8
     };
 
-    static const ImU32 clut_active[11] = {
+    static const ImU32 clut_active_light[11] = {
         IM_COL32(0xFF, 0xFF, 0xFF, 0xFF),  // 0x0
         IM_COL32(0xCC, 0xCC, 0xCC, 0xFF),  // 0x1
         IM_COL32(0x99, 0x99, 0x99, 0xFF),  // 0x2
@@ -79,8 +185,37 @@ static void PlatinumRenderTitlebarGlyph(
         IM_COL32(0x22, 0x22, 0x22, 0xFF),  // 0xA
     };
 
+    static const ImU32 clut_inactive_dark[9] = {
+        IM_COL32(0x58, 0x58, 0x63, 0xFF),  // 0x0 (highlight)
+        IM_COL32(0x3C, 0x3C, 0x45, 0xFF),  // 0x1 (mid)
+        IM_COL32(0x2A, 0x2A, 0x31, 0xFF),  // 0x2 (shadow)
+        IM_COL32(0x4E, 0x4E, 0x58, 0xFF),  // 0x3 (bright inner)
+        IM_COL32(0x45, 0x45, 0x4F, 0xFF),  // 0x4 (inner face)
+        IM_COL32(0x36, 0x36, 0x3E, 0xFF),  // 0x5
+        IM_COL32(0x30, 0x30, 0x38, 0xFF),  // 0x6
+        IM_COL32(0x1D, 0x1D, 0x22, 0xFF),  // 0x7 (outer top-left groove)
+        IM_COL32(0x0B, 0x0B, 0x0E, 0xFF),  // 0x8 (crisp dark box frame)
+    };
+
+    static const ImU32 clut_active_dark[11] = {
+        IM_COL32(0x54, 0x54, 0x5F, 0xFF),  // 0x0 (bottom-right outer highlight)
+        IM_COL32(0x36, 0x36, 0x3E, 0xFF),  // 0x1
+        IM_COL32(0x2C, 0x2C, 0x33, 0xFF),  // 0x2
+        IM_COL32(0x1D, 0x1D, 0x22, 0xFF),  // 0x3
+        IM_COL32(0x42, 0x42, 0x4B, 0xFF),  // 0x4
+        IM_COL32(0x38, 0x38, 0x41, 0xFF),  // 0x5
+        IM_COL32(0x22, 0x22, 0x28, 0xFF),  // 0x6
+        IM_COL32(0x1F, 0x1F, 0x25, 0xFF),  // 0x7
+        IM_COL32(0x18, 0x18, 0x1D, 0xFF),  // 0x8
+        IM_COL32(0x14, 0x14, 0x19, 0xFF),  // 0x9
+        IM_COL32(0x08, 0x08, 0x0A, 0xFF),  // 0xA (crisp dark frame)
+    };
+
+    const bool dark = PlatinumIsDarkMode();
     const uint8_t (*glyph)[13] = depressed ? glyph_active : glyph_inactive;
-    const ImU32* clut = depressed ? clut_active : clut_inactive;
+    const ImU32* clut = dark
+        ? (depressed ? clut_active_dark : clut_inactive_dark)
+        : (depressed ? clut_active_light : clut_inactive_light);
 
     for (int y = 0; y < 13; y++)
     {
@@ -184,10 +319,12 @@ void PlatinumRenderPushButton(
         (int)bb.Min.x, (int)bb.Min.y, (int)bb.Max.x, (int)bb.Max.y,
         btn_active, (held && hovered), is_default_btn);
 
+    const bool dark = PlatinumIsDarkMode();
     ImGui::PushStyleColor(
         ImGuiCol_Text,
-        !btn_active ? ImVec4(0.53f, 0.53f, 0.53f, 1.0f) :
-        (held && hovered) ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        !btn_active ? (dark ? ImVec4(0.46f, 0.46f, 0.50f, 1.0f) : ImVec4(0.53f, 0.53f, 0.53f, 1.0f)) :
+        (held && hovered) ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f) :
+        (dark ? ImVec4(0.925f, 0.925f, 0.950f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 1.0f)));
     ImGui::RenderTextClipped(
         bb.Min + style.FramePadding,
         bb.Max - style.FramePadding,
@@ -467,17 +604,28 @@ void PlatinumRenderCheckbox(
     if (mixed_value) glyph = &cb_mixed[0][0];
 
     const bool cb_active = !(g.CurrentItemFlags & ImGuiItemFlags_Disabled) && PlatinumIsWindowActive();
+    const bool dark = PlatinumIsDarkMode();
     const float native_sz = 12.0f;
     const float offset_x = (square_sz - native_sz) * 0.5f;
     const float offset_y = (square_sz - native_sz) * 0.5f;
-    PlatinumRenderGlyph(
-        window->DrawList,
-        ImVec2(check_bb.Min.x + offset_x, check_bb.Min.y + offset_y),
-        1.0f, glyph, 12, 12, true, !cb_active);
+    if (dark)
+    {
+        PlatinumRenderDarkCheckboxGlyph(
+            window->DrawList,
+            ImVec2(check_bb.Min.x + offset_x, check_bb.Min.y + offset_y),
+            1.0f, glyph, !cb_active);
+    }
+    else
+    {
+        PlatinumRenderGlyph(
+            window->DrawList,
+            ImVec2(check_bb.Min.x + offset_x, check_bb.Min.y + offset_y),
+            1.0f, glyph, 12, 12, true, !cb_active);
+    }
 
     if (label_size.x > 0.0f)
     {
-        if (!cb_active) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0x77, 0x77, 0x77, 255));
+        if (!cb_active) ImGui::PushStyleColor(ImGuiCol_Text, dark ? IM_COL32(0x78, 0x78, 0x82, 255) : IM_COL32(0x77, 0x77, 0x77, 255));
         ImGui::RenderText(
             ImVec2(check_bb.Min.x + native_sz + style.ItemInnerSpacing.x + offset_x, check_bb.Min.y + style.FramePadding.y),
             label);
@@ -527,16 +675,20 @@ void PlatinumRenderRadioButton(
     };
 
     const bool rb_active = !(g.CurrentItemFlags & ImGuiItemFlags_Disabled) && PlatinumIsWindowActive();
+    const bool dark = PlatinumIsDarkMode();
     const uint8_t* glyph = active ? &rb_sel[0][0] : &rb_unsel[0][0];
     const float native_sz = 12.0f;
     const float offset_x = (square_sz - native_sz) * 0.5f;
     const float offset_y = (square_sz - native_sz) * 0.5f;
     const ImVec2 glyph_pos(check_bb.Min.x + offset_x, check_bb.Min.y + offset_y);
-    PlatinumRenderGlyph(window->DrawList, glyph_pos, 1.0f, glyph, 12, 12, true, !rb_active);
+    if (dark)
+        PlatinumRenderDarkRadioGlyph(window->DrawList, glyph_pos, 1.0f, glyph, active, !rb_active);
+    else
+        PlatinumRenderGlyph(window->DrawList, glyph_pos, 1.0f, glyph, 12, 12, true, !rb_active);
 
     if (label_size.x > 0.0f)
     {
-        if (!rb_active) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0x77, 0x77, 0x77, 255));
+        if (!rb_active) ImGui::PushStyleColor(ImGuiCol_Text, dark ? IM_COL32(0x78, 0x78, 0x82, 255) : IM_COL32(0x77, 0x77, 0x77, 255));
         ImGui::RenderText(
             ImVec2(glyph_pos.x + native_sz + style.ItemInnerSpacing.x + 2.0f, check_bb.Min.y + style.FramePadding.y),
             label);
@@ -590,8 +742,9 @@ void PlatinumRenderMenuSeparator(ImGuiWindow* window)
     if (ImGui::ItemAdd(bb, 0))
     {
         const float y = IM_TRUNC(bb.Min.y + 2.0f);
-        window->DrawList->AddRectFilled(ImVec2(x1, y), ImVec2(x2, y + 1.0f), IM_COL32(0xAA, 0xAA, 0xAA, 255));
-        window->DrawList->AddRectFilled(ImVec2(x1, y + 1.0f), ImVec2(x2, y + 2.0f), IM_COL32(0xFF, 0xFF, 0xFF, 255));
+        const bool dark = PlatinumIsDarkMode();
+        window->DrawList->AddRectFilled(ImVec2(x1, y), ImVec2(x2, y + 1.0f), dark ? IM_COL32(0x16, 0x16, 0x1A, 255) : IM_COL32(0xAA, 0xAA, 0xAA, 255));
+        window->DrawList->AddRectFilled(ImVec2(x1, y + 1.0f), ImVec2(x2, y + 2.0f), dark ? IM_COL32(0x42, 0x42, 0x4A, 255) : IM_COL32(0xFF, 0xFF, 0xFF, 255));
     }
 }
 
@@ -621,8 +774,10 @@ void PlatinumRenderComboButton(
         (int)bb.Min.x, (int)bb.Min.y, (int)bb.Max.x, (int)bb.Max.y,
         combo_active, popup_open);
 
-    ImVec4 text_col = !combo_active ? ImVec4(0.53f, 0.53f, 0.53f, 1.0f) :
-                      popup_open ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
+    const bool dark = PlatinumIsDarkMode();
+    ImVec4 text_col = !combo_active ? (dark ? ImVec4(0.46f, 0.46f, 0.50f, 1.0f) : ImVec4(0.53f, 0.53f, 0.53f, 1.0f)) :
+                      popup_open ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f) :
+                      (dark ? ImVec4(0.925f, 0.925f, 0.950f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
     if (preview_value != NULL && !(flags & ImGuiComboFlags_NoPreview))
     {
         ImGui::PushStyleColor(ImGuiCol_Text, text_col);
@@ -635,7 +790,9 @@ void PlatinumRenderComboButton(
     }
     if (label_size.x > 0.0f)
     {
-        ImGui::PushStyleColor(ImGuiCol_Text, !combo_active ? ImVec4(0.53f, 0.53f, 0.53f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        ImVec4 lbl_col = !combo_active ? (dark ? ImVec4(0.46f, 0.46f, 0.50f, 1.0f) : ImVec4(0.53f, 0.53f, 0.53f, 1.0f))
+                                       : (dark ? ImVec4(0.925f, 0.925f, 0.950f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, lbl_col);
         ImGui::RenderText(ImVec2(bb.Max.x + style.ItemInnerSpacing.x, bb.Min.y + style.FramePadding.y), label);
         ImGui::PopStyleColor();
     }
@@ -643,9 +800,10 @@ void PlatinumRenderComboButton(
 
 void PlatinumPushComboPopupStyle(void)
 {
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.87f, 0.87f, 0.87f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+    const bool dark = PlatinumIsDarkMode();
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, dark ? ImVec4(0.169f, 0.169f, 0.184f, 1.0f) : ImVec4(0.87f, 0.87f, 0.87f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border,  dark ? ImVec4(0.031f, 0.031f, 0.039f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text,    dark ? ImVec4(0.925f, 0.925f, 0.950f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f, 3.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.0f);
@@ -787,7 +945,7 @@ void PlatinumRenderSelectableText(
     if (platinum_invert)
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
     else if (platinum_inactive_sel)
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0x44, 0x44, 0x44, 255));
+        ImGui::PushStyleColor(ImGuiCol_Text, PlatinumChrome().inactive_sel_text);
 
     if (is_platinum_combo_item)
     {

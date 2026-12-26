@@ -92,7 +92,7 @@ struct DiskImageBrowserScreen: Screen {
                 emptyContextMenuItems()
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     @UIBuilder private func renderIconCell(item: AFPFileInfo, cellX: Float) -> Void {
@@ -186,8 +186,8 @@ struct DiskImageBrowserScreen: Screen {
                     emptyContextMenuItems()
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
             .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.97, 0.97, 0.97, 1.0))
         }
     }

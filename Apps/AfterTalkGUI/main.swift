@@ -59,6 +59,12 @@ struct AfterTalkScene: Scene {
         if state.showAppleTalkRouter {
             AppleTalkRouterScreen(appState: state).render()
         }
+        if state.showProgramLinking {
+            ProgramLinkingScreen(appState: state).render()
+            if !state.showProgramLinking {
+                state.ppcService.stop()
+            }
+        }
         if state.showPeers {
             PeersScreen(appState: state).render()
         }
@@ -154,12 +160,20 @@ struct AfterTalkScene: Scene {
 @MainActor
 private func parseWidgetGalleryArgs(into appState: AppState) {
     let args = CommandLine.arguments
+    if args.contains("--dark") {
+        appState.appearanceOverride = .dark
+    } else if args.contains("--light") {
+        appState.appearanceOverride = .light
+    }
     guard args.contains("--widget-gallery") else { return }
 
     appState.showWidgetGallery = true
     appState.showChooser = false
     appState.showToolbar = false
-    appState.currentSchemeIndex = 0
+    if ProcessInfo.processInfo.environment["AFTERTALK_SCHEME"]?.isEmpty != false {
+        appState.useSystemAccentScheme = false
+        appState.currentSchemeIndex = 0
+    }
 
     if let outArg = args.first(where: { $0.hasPrefix("--widget-gallery-out=") }) {
         appState.widgetGalleryCapturePath = String(outArg.dropFirst("--widget-gallery-out=".count))
@@ -273,11 +287,9 @@ MainActor.assumeIsolated {
         scene,
         onConfigure: { dpiScale in
             AppFonts.load(dpiScale: dpiScale)
-            if appState.showWidgetGallery {
-                platinumSchemes[0].apply()
-            } else {
-                appState.applyCurrentScheme()
-            }
+            appState.applyCurrentScheme()
+            appState.applyCurrentAppearance()
+            appState.startObservingSystemAppearance()
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
             if !appState.showWidgetGallery && !isCapturing {
                 statusBar.start()
@@ -580,6 +592,18 @@ MainActor.assumeIsolated {
                 session.showInvisibleFiles = !session.showInvisibleFiles
                 session.resort()
             }
+            NativeMenuSeparator()
+            NativeMenu("Appearance") {
+                NativeMenuItem("System", isChecked: { appState.currentAppearanceMode == .system }) {
+                    appState.selectAppearanceMode(.system)
+                }
+                NativeMenuItem("Light", isChecked: { appState.currentAppearanceMode == .light }) {
+                    appState.selectAppearanceMode(.light)
+                }
+                NativeMenuItem("Dark", isChecked: { appState.currentAppearanceMode == .dark }) {
+                    appState.selectAppearanceMode(.dark)
+                }
+            }
         }
         NativeMenu("Network") {
             NativeMenuItem("Mounted Volumes...") {
@@ -618,6 +642,9 @@ MainActor.assumeIsolated {
             }
             NativeMenuItem("AppleTalk Router...") {
                 appState.openAppleTalkRouterWindow()
+            }
+            NativeMenuItem("Program Linking...") {
+                appState.openProgramLinkingWindow()
             }
             NativeMenuItem("Helper Monitor...") {
                 appState.openHelperMonitorWindow()
@@ -803,11 +830,9 @@ MainActor.assumeIsolated {
         scene,
         onConfigure: { dpiScale in
             AppFonts.load(dpiScale: dpiScale)
-            if appState.showWidgetGallery {
-                platinumSchemes[0].apply()
-            } else {
-                appState.applyCurrentScheme()
-            }
+            appState.applyCurrentScheme()
+            appState.applyCurrentAppearance()
+            appState.startObservingSystemAppearance()
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
             if !appState.showWidgetGallery && !isCapturing {
                 statusBar.start()

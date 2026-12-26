@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+#
+# validate-release-packaging.sh — Lightweight verification harness for AfterTalk
+# release packaging scripts, GitHub Actions release workflow, .deb control/postinst
+# generation, WASM packaging, macOS entitlements rendering, and PKGBUILD-bin alignment.
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aftertalk-release-validate.XXXXXX")"
+cleanup() {
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+echo "==> 1. Checking shell script syntax (bash -n & shellcheck if available)..."
+SCRIPTS=(
+  "scripts/package-macos.sh"
+  "scripts/package-linux.sh"
+  "scripts/package-wasm.sh"
+  "scripts/validate-release-packaging.sh"
+)
+for s in "${SCRIPTS[@]}"; do
+  bash -n "${ROOT_DIR}/${s}"
+  echo "  OK: bash -n ${s}"
+  if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck -S warning "${ROOT_DIR}/${s}"
+    echo "  OK: shellcheck ${s}"
+  fi
+done
+
+echo "==> 2. Running existing Arch packaging checks..."
+"${ROOT_DIR}/packaging/arch/validate-packaging.sh"
+
+echo "==> 3. Validating .github/workflows/release.yml YAML syntax and required jobs/secrets..."
+WORKFLOW_PATH="${ROOT_DIR}/.github/workflows/release.yml"
+if python3 -c "import yaml" 2>/dev/null; then
+  python3 - "$WORKFLOW_PATH" <<'PY'
+import sys, yaml
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    doc = yaml.safe_load(f)
+assert isinstance(doc, dict), "Workflow YAML must parse to a mapping"
+jobs = doc.get("jobs", {})
+for req_job in ("prepare", "macos-dmg", "linux-packages", "wasm-embed", "github-release"):
+    assert req_job in jobs, f"Missing required job: {req_job}"
+runners = [item["runner"] for item in jobs["linux-packages"]["strategy"]["matrix"]["include"]]
+assert "ubuntu-24.04" in runners and "ubuntu-24.04-arm" in runners, f"Unexpected Linux runners: {runners}"
+macos_steps = jobs["macos-dmg"]["steps"]
+assert any(step.get("if") == "always()" and "delete-keychain" in step.get("run", "") for step in macos_steps), \
+    "macos-dmg must clean up temporary keychain with if: always()"
+text = open(sys.argv[1], "r", encoding="utf-8").read()
+for secret in (
+    "MACOS_CERT_P12",
+    "MACOS_CERT_PASSWORD",
+    "APPLE_NOTARY_KEY_P8",
+    "APPLE_NOTARY_KEY_ID",
+    "APPLE_NOTARY_ISSUER_ID",
+    "APPLE_TEAM_ID",
+):
+    assert secret in text, f"Missing expected secret reference: {secret}"
+print("  OK: release.yml parsed via PyYAML and verified.")
+PY
+elif command -v ruby >/dev/null 2>&1; then
+  ruby -ryaml -e '
+    path = ARGV[0]
+    doc = YAML.safe_load(File.read(path), aliases: true)
+    raise "Workflow YAML must parse to a Hash" unless doc.is_a?(Hash)
+    jobs = doc["jobs"] || {}
+    %w[prepare macos-dmg linux-packages wasm-embed github-release].each do |j|
+      raise "Missing required job: #{j}" unless jobs.key?(j)
+    end
+    runners = jobs["linux-packages"]["strategy"]["matrix"]["include"].map { |i| i["runner"] }
+    raise "Unexpected Linux runners: #{runners}" unless runners.include?("ubuntu-24.04") && runners.include?("ubuntu-24.04-arm")
+    macos_steps = jobs["macos-dmg"]["steps"]
+    has_cleanup = macos_steps.any? { |s| s["if"] == "always()" && s["run"].to_s.include?("delete-keychain") }
+    raise "macos-dmg must clean up temporary keychain with if: always()" unless has_cleanup
+    text = File.read(path)
+    %w[MACOS_CERT_P12 MACOS_CERT_PASSWORD APPLE_NOTARY_KEY_P8 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID APPLE_TEAM_ID].each do |sec|
+      raise "Missing expected secret reference: #{sec}" unless text.include?(sec)
+    end
+    puts "  OK: release.yml parsed via Ruby Psych YAML and verified."
+  ' "$WORKFLOW_PATH"
+else
+  echo "Error: Neither PyYAML nor ruby is available to validate YAML syntax." >&2
+  exit 1
+fi
+
+echo "==> 4. Verifying macOS packaging dry-run & entitlements expansion..."
+"${ROOT_DIR}/scripts/package-macos.sh" \
+  --dry-run \
+  --version v1.2.3 \
+  --team-id ZJ9GEQ36AH \
+  --out-dir "${WORK_DIR}/macos-out"
+
+echo "==> 5. Verifying Linux .tar.gz, .deb control/postinst generation, and PKGBUILD-bin alignment..."
+MOCK_BIN="${WORK_DIR}/mock-bin"
+mkdir -p "${MOCK_BIN}/AfterTalk_AfterTalkGUI.resources/Fonts"
+printf '#!/bin/sh\necho aft\n' > "${MOCK_BIN}/aft"
+printf '#!/bin/sh\necho AfterTalkGUI\n' > "${MOCK_BIN}/AfterTalkGUI"
+printf 'mock-font\n' > "${MOCK_BIN}/AfterTalk_AfterTalkGUI.resources/Fonts/Charcoal.ttf"
+chmod 755 "${MOCK_BIN}/aft" "${MOCK_BIN}/AfterTalkGUI"
+
+TEST_VER="1.2.3"
+for arch_pair in "x86_64:amd64" "aarch64:arm64"; do
+  arch="${arch_pair%%:*}"
+  deb_arch="${arch_pair##*:}"
+  out_dir="${WORK_DIR}/linux-out-${arch}"
+  stage_dir="${WORK_DIR}/linux-stage-${arch}"
+
+  "${ROOT_DIR}/scripts/package-linux.sh" \
+    --version "v${TEST_VER}" \
+    --arch "$arch" \
+    --bin-dir "$MOCK_BIN" \
+    --skip-build \
+    --stage-only \
+    --stage-dir "$stage_dir" \
+    --out-dir "$out_dir"
+
+  tar_file="${out_dir}/AfterTalk-${TEST_VER}-linux-${arch}.tar.gz"
+  if [[ ! -f "$tar_file" ]]; then
+    echo "FAIL: Missing expected tarball ${tar_file}" >&2
+    exit 1
+  fi
+
+  # Verify tarball contents & PKGBUILD-bin expected layout
+  tar_entries="$(tar -tzf "$tar_file")"
+  for expected in \
+    "AfterTalk-${TEST_VER}-linux-${arch}/bin/aft" \
+    "AfterTalk-${TEST_VER}-linux-${arch}/bin/AfterTalkGUI" \
+    "AfterTalk-${TEST_VER}-linux-${arch}/share/aftertalk/AfterTalk_AfterTalkGUI.resources/Fonts/Charcoal.ttf" \
+    "AfterTalk-${TEST_VER}-linux-${arch}/share/applications/aftertalk.desktop" \
+    "AfterTalk-${TEST_VER}-linux-${arch}/share/icons/hicolor/16x16/apps/aftertalk.png" \
+    "AfterTalk-${TEST_VER}-linux-${arch}/share/icons/hicolor/32x32/apps/aftertalk.png" \
+    "AfterTalk-${TEST_VER}-linux-${arch}/share/icons/hicolor/128x128/apps/aftertalk.png" \
+    "AfterTalk-${TEST_VER}-linux-${arch}/share/icons/hicolor/256x256/apps/aftertalk.png" \
+    "AfterTalk-${TEST_VER}-linux-${arch}/share/icons/hicolor/512x512/apps/aftertalk.png" \
+    "AfterTalk-${TEST_VER}-linux-${arch}/README.md" \
+    "AfterTalk-${TEST_VER}-linux-${arch}/LICENSE"; do
+    if ! printf '%s\n' "$tar_entries" | grep -Fxq "$expected"; then
+      echo "FAIL: Tarball ${tar_file} missing entry: ${expected}" >&2
+      exit 1
+    fi
+  done
+
+  # Verify .deb DEBIAN/control & DEBIAN/postinst metadata
+  control_file="${stage_dir}/deb/DEBIAN/control"
+  postinst_file="${stage_dir}/deb/DEBIAN/postinst"
+  for needle in \
+    "Package: aftertalk" \
+    "Version: ${TEST_VER}" \
+    "Architecture: ${deb_arch}" \
+    "Depends: libsdl3-0 | libsdl3, libgl1, libpng16-16t64 | libpng16-16, fuse3" \
+    "Recommends: ghostscript, cups-client, xdg-utils"; do
+    if ! grep -Fq "$needle" "$control_file"; then
+      echo "FAIL: ${control_file} missing '${needle}'" >&2
+      exit 1
+    fi
+  done
+
+  if [[ ! -x "$postinst_file" ]]; then
+    echo "FAIL: ${postinst_file} is not executable" >&2
+    exit 1
+  fi
+  if ! grep -Fq "setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft /usr/bin/AfterTalkGUI" "$postinst_file"; then
+    echo "FAIL: ${postinst_file} missing setcap command" >&2
+    exit 1
+  fi
+  if ! grep -Fq "|| true" "$postinst_file"; then
+    echo "FAIL: ${postinst_file} missing graceful || true fallback" >&2
+    exit 1
+  fi
+  sh -n "$postinst_file"
+  sh -n "${stage_dir}/deb/DEBIAN/postrm"
+  echo "  OK: Linux ${arch} (.tar.gz + .deb control/postinst) verified."
+done
+
+# Verify PKGBUILD-bin URL pattern and extraction root match scripts/package-linux.sh 100%
+python3 - "${ROOT_DIR}/packaging/arch/PKGBUILD-bin" <<'PY'
+import sys
+text = open(sys.argv[1], "r", encoding="utf-8").read()
+expected = [
+    'source_x86_64=("AfterTalk-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/AfterTalk-${pkgver}-linux-x86_64.tar.gz")',
+    'source_aarch64=("AfterTalk-${pkgver}-linux-aarch64.tar.gz::${url}/releases/download/v${pkgver}/AfterTalk-${pkgver}-linux-aarch64.tar.gz")',
+    'local root="${srcdir}/AfterTalk-${pkgver}-linux-${CARCH}"',
+]
+for item in expected:
+    assert item in text, f"PKGBUILD-bin alignment mismatch: missing {item!r}"
+print("  OK: packaging/arch/PKGBUILD-bin matches AfterTalk-<version>-linux-<arch>.tar.gz 100%.")
+PY
+
+echo "==> 6. Verifying WASM packaging script..."
+printf '\0asm\x01\x00\x00\x00' > "${WORK_DIR}/mock.wasm"
+"${ROOT_DIR}/scripts/package-wasm.sh" \
+  --version "v${TEST_VER}" \
+  --skip-build \
+  --wasm-input "${WORK_DIR}/mock.wasm" \
+  --out-dir "${WORK_DIR}/wasm-out"
+
+if [[ ! -f "${WORK_DIR}/wasm-out/AfterTalkEmbed-${TEST_VER}.wasm" ]] || [[ ! -f "${WORK_DIR}/wasm-out/AfterTalkEmbed-${TEST_VER}.wasm.sha256" ]]; then
+  echo "FAIL: WASM output or checksum missing." >&2
+  exit 1
+fi
+echo "  OK: WASM output and SHA-256 checksum verified."
+
+echo "==> All release packaging checks passed!"

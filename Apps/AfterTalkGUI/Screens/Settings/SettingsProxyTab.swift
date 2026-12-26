@@ -114,7 +114,7 @@ extension SettingsScreen {
                     Caption("Routes via web.archive.org (id_ raw archive)").alignTextToFramePadding()
                 } else {
                     Text("Enter YYYYMMDD (e.g. 19991231)")
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                         .alignTextToFramePadding()
                 }
             } else {
@@ -136,7 +136,7 @@ extension SettingsScreen {
             if !proxy.httpErrorMessage.isEmpty {
                 Text(proxy.httpErrorMessage)
                     .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
         }
 
@@ -230,9 +230,9 @@ extension SettingsScreen {
                         }
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Spacing()
@@ -289,7 +289,7 @@ extension SettingsScreen {
             if !proxy.tlsErrorMessage.isEmpty {
                 Text(proxy.tlsErrorMessage)
                     .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
         }
 

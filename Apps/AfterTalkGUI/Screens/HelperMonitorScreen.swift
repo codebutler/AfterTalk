@@ -88,7 +88,7 @@ struct HelperMonitorScreen: Screen {
                               childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
                             TextDisabled("No active network sessions in AfterTalk Helper.")
                         }
-                        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                     } else {
                         ListFontScope { [self] in
                             Table(
@@ -117,9 +117,9 @@ struct HelperMonitorScreen: Screen {
                                     Text(conn.id)
                                 }
                             }
-                            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                         }
                     }
                 } else {
@@ -140,7 +140,7 @@ struct HelperMonitorScreen: Screen {
                             }
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
                     Spacing()
                     BeginDisabled(monitor.logs.isEmpty) { [self] in

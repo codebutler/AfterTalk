@@ -54,7 +54,7 @@ struct MountedVolumesScreen: Screen {
                     TextDisabled("No AfterTalk volumes are currently mounted.")
                     TextDisabled(labels.mountedVolumesEmptyHint)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
                 ListFontScope { [self] in
                     Table(
@@ -123,9 +123,9 @@ struct MountedVolumesScreen: Screen {
                             rightAlignedCellText(totalStr, color: textCol)
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 
@@ -134,7 +134,7 @@ struct MountedVolumesScreen: Screen {
                 if !fskit.errorMessage.isEmpty {
                     Text(fskit.errorMessage)
                         .wrapped()
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                 } else {
                     Caption(fskit.statusMessage)
                 }

@@ -353,6 +353,7 @@ extension AppState {
         let useXPC = shouldUseHelper(forInterface: iface)
         let sls = AppleTalkAddress(network: printer.network, node: printer.node, socket: printer.socket)
         let printerName = printer.displayName
+        let printerType = ClassicPrinterType.from(nbpType: printer.type) ?? .laserWriter
         let fileName = fileURL.lastPathComponent
 
         printJobTask?.cancel()
@@ -361,10 +362,10 @@ extension AppState {
 
         printJobTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let psData: Data
+            let jobData: Data
             do {
-                psData = try await Task.detached(priority: .userInitiated) {
-                    try PrintOutputBackend.preparePostScript(from: fileURL)
+                jobData = try await Task.detached(priority: .userInitiated) {
+                    try PrintOutputBackend.prepareJob(from: fileURL, for: printerType)
                 }.value
             } catch {
                 self.isSendingPrintJob = false
@@ -388,7 +389,7 @@ extension AppState {
                 )
                 let client = PAPClient(io: io, localSocket: replySocket)
                 try await client.sendJob(
-                    psData,
+                    jobData,
                     to: sls,
                     statusHandler: { [weak self] status in
                         guard !status.isEmpty else { return }

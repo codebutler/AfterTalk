@@ -305,3 +305,25 @@ public enum LinuxFuseMountBaseDirectory {
         return filtered
     }
 }
+
+/// Pure-Swift command builder for launching Linux desktop URLs and FUSE mount
+/// directories through freedesktop `xdg-open(1)`.
+///
+/// Using an explicit `argv` array (rather than shell interpolation) ensures
+/// FUSE mount points containing spaces or Classic Mac punctuation (for example
+/// `/home/eric/AfterTalk/Macintosh HD-a1b2c3d4`) open cleanly in Omarchy's
+/// default file manager and standard freedesktop environments.
+public enum LinuxDesktopOpenCommand {
+    /// Executable invoked via `Process` to locate `xdg-open` on `PATH`.
+    public static let executablePath = "/usr/bin/env"
+
+    /// Builds the `argv` array passed to `/usr/bin/env` for opening `url`.
+    ///
+    /// Local `file://` URLs are passed as their unescaped POSIX path (`url.path`)
+    /// so file managers receive the real mount-point directory path; non-file
+    /// URLs (such as `https://`) are passed as `url.absoluteString`.
+    public static func arguments(for url: URL) -> [String] {
+        let target = url.isFileURL ? url.path : url.absoluteString
+        return ["xdg-open", target]
+    }
+}

@@ -277,7 +277,7 @@ extension SettingsScreen {
             Spacing()
             Text(arap.errorMessage)
                 .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
         }
     }
 }

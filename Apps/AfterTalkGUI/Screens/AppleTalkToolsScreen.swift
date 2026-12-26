@@ -214,7 +214,7 @@ struct AppleTalkToolsScreen: Screen {
         if !inspector.errorMessage.isEmpty {
             Text(inspector.errorMessage)
                 .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
         } else {
             let summaryText: String = {
                 if !inspector.statusMessage.isEmpty {
@@ -259,7 +259,7 @@ struct AppleTalkToolsScreen: Screen {
                         }
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             }
 
             SameLine(spacing: 8)
@@ -289,7 +289,7 @@ struct AppleTalkToolsScreen: Screen {
                             TextDisabled("No NBP entities match the selected zone, type, or text filter.")
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 } else {
                     ListFontScope { [self] in
                         Table(
@@ -379,9 +379,9 @@ struct AppleTalkToolsScreen: Screen {
                                 Text(entity.addressString).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                             }
                         }
-                        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                        .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                        .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                        .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                        .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                     }
                 }
             }
@@ -462,7 +462,7 @@ struct AppleTalkToolsScreen: Screen {
             if !inspector.pingError.isEmpty {
                 GenevaScope {
                     Text("\(targetPrefix)\(inspector.pingError)")
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                 }
             } else if let stats = inspector.pingStatistics {
                 Caption("\(targetPrefix)\(inspector.formatPingStatsSummary(stats))")
@@ -489,7 +489,7 @@ struct AppleTalkToolsScreen: Screen {
                                 Text(line)
                             } else {
                                 Text(line)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                             }
                         }
                         if inspector.isPinging {
@@ -498,7 +498,7 @@ struct AppleTalkToolsScreen: Screen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
@@ -548,7 +548,7 @@ struct AppleTalkToolsScreen: Screen {
                             : "AppleTalk Router is off. Open Network > AppleTalk Router to view active RTMP routing entries."
                     )
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
                 ListFontScope {
                     Table(
@@ -593,9 +593,9 @@ struct AppleTalkToolsScreen: Screen {
                             Text(r.zones.isEmpty ? "Querying..." : r.zones.joined(separator: ", "))
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 
@@ -614,7 +614,7 @@ struct AppleTalkToolsScreen: Screen {
                             : "ZIP zone-to-network mappings appear here when AppleTalk Router is running."
                     )
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
                 ListFontScope {
                     Table(
@@ -647,9 +647,9 @@ struct AppleTalkToolsScreen: Screen {
                             Text(z.portIDs.joined(separator: ", "))
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
         }
@@ -701,7 +701,7 @@ struct AppleTalkToolsScreen: Screen {
                     TextDisabled("Click MacIP Settings... above to start the gateway and inspect active IPv4-to-AppleTalk leases here.")
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
             let now = Date()
             GenevaScope {
@@ -761,9 +761,9 @@ struct AppleTalkToolsScreen: Screen {
                         Text(statusText)
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }
@@ -805,7 +805,7 @@ struct AppleTalkToolsScreen: Screen {
                 } else if !resolver.errorMessage.isEmpty {
                     Text(resolver.errorMessage)
                         .wrapped()
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                 }
             }
         }
@@ -823,7 +823,7 @@ struct AppleTalkToolsScreen: Screen {
                 }
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
         Spacing()
         BeginDisabled(resolver.resolvedAddress.isEmpty) { [self] in
@@ -904,7 +904,7 @@ struct AppleTalkToolsScreen: Screen {
         if !pingService.errorMessage.isEmpty {
             Text(pingService.errorMessage)
                 .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
         } else if !pingService.statusMessage.isEmpty {
             Caption(pingService.statusMessage)
         }
@@ -920,7 +920,7 @@ struct AppleTalkToolsScreen: Screen {
                     TextDisabled("Enter an AppleTalk address (65280.128) or NBP name (Mac7) and click Ping.")
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
             ListFontScope { [self] in
                 Table(
@@ -941,8 +941,8 @@ struct AppleTalkToolsScreen: Screen {
                         let reply = pingService.replies[i]
                         let isTimeout = !reply.succeeded
                         let rowColor = isTimeout
-                            ? ImVec4(0.75, 0.12, 0.12, 1.0)
-                            : ImVec4(0.0, 0.0, 0.0, 1.0)
+                            ? UI.platinumErrorTextColor
+                            : UI.platinumRowTextColor(selected: false)
 
                         TableNextRow()
 
@@ -975,9 +975,9 @@ struct AppleTalkToolsScreen: Screen {
                         let _ = { pingService.needsScrollToBottom = false }()
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
 
@@ -1069,7 +1069,7 @@ struct AppleTalkToolsScreen: Screen {
         if !monitor.errorMessage.isEmpty {
             Text(monitor.errorMessage)
                 .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
         }
 
         Spacing()
@@ -1093,7 +1093,7 @@ struct AppleTalkToolsScreen: Screen {
                         TextDisabled("No packets match the active protocol and text filters.")
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             } else {
                 ListFontScope { [self] in
                     Table(
@@ -1167,9 +1167,9 @@ struct AppleTalkToolsScreen: Screen {
                             let _ = { monitor.needsScrollToBottom = false }()
                         }
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
             }
 
@@ -1194,7 +1194,7 @@ struct AppleTalkToolsScreen: Screen {
                     TextDisabled("Select a packet above to inspect its decoded protocol fields.")
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
             SameLine(spacing: 6)
 
@@ -1214,7 +1214,7 @@ struct AppleTalkToolsScreen: Screen {
                     TextDisabled("Hex / ASCII payload dump appears here.")
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
 
         Spacing()

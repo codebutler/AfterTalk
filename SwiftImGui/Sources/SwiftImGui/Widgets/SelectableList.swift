@@ -113,7 +113,9 @@ public struct SelectableList: UIComponent {
                             winActive, false, false,
                             drawTop, false, false
                         )
-                        let textCol: ImU32 = winActive ? 0xFF000000 : 0xFF555555
+                        let textCol: ImU32 = winActive
+                            ? ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1.0)
+                            : ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)
                         let tx = floor(cursor.x)
                         let innerTop = drawTop ? (y1 + 2.0) : (y1 + 1.0)
                         let innerBot = y2 - 2.0
@@ -132,9 +134,17 @@ public struct SelectableList: UIComponent {
                 }
 
                 if _rowIsDivider?(i) == true {
-                    ImGui.Spacing()
-                    ImGui.Separator()
-                    ImGui.Spacing()
+                    let cursor = ImGui.GetCursorScreenPos()
+                    let availX = ImGui.GetContentRegionAvail().x
+                    if let dl = ImGui.GetWindowDrawList() {
+                        // Position the 2px etched Platinum separator symmetrically between
+                        // the visual baseline of the previous row and the top of the next row.
+                        let x1 = Int32(floor(cursor.x))
+                        let x2 = Int32(ceil(cursor.x + availX))
+                        let y = Int32(floor(cursor.y - 1.0))
+                        platinum_draw_separator(dl, x1, y, x2, y + 1, PlatinumIsWindowActive())
+                    }
+                    ImGui.Dummy(ImVec2(availX, 3.0))
                     ImGui.PopID()
                     continue
                 }
@@ -143,7 +153,8 @@ public struct SelectableList: UIComponent {
                 let disabled = _rowDisabled?(i) ?? false
 
                 if disabled {
-                    ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.5, 0.5, 0.5, 1))
+                    let disabledCol = ImGui.GetStyle().pointee.Colors.1  // ImGuiCol_TextDisabled
+                    ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Text.rawValue), disabledCol)
                 }
 
                 let selectableFlags = disabled
@@ -185,12 +196,9 @@ public struct SelectableList: UIComponent {
                 // Render custom content on the same line as the selectable
                 // Classic Mac OS 9 Platinum: lists have no hover state; inactive selection dims text.
                 ImGui.SameLine(0, 0)
-                let winActive = PlatinumIsWindowActive()
                 let pushedSelColor = !disabled && isSelected
                 if pushedSelColor {
-                    let selTextColor = winActive
-                        ? ImVec4(1.0, 1.0, 1.0, 1.0)
-                        : ImVec4(0.27, 0.27, 0.27, 1.0)
+                    let selTextColor = UI.platinumRowTextColor(selected: true)
                     ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Text.rawValue), selTextColor)
                 }
                 content(i)

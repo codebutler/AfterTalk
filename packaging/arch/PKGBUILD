@@ -1,0 +1,99 @@
+# Maintainer: Eric Butler <eric@codebutler.com>
+#
+# AfterTalk — Classic Mac OS AppleTalk, AFP, and PAP toolkit
+# Builds both the CLI (`aft`) and the Platinum GUI (`AfterTalkGUI`) from source.
+# Supports x86_64 and aarch64 (Apple Silicon Asahi/VMs, Raspberry Pi, etc.).
+#
+# Build requirement: Swift 6.2 or newer must be on PATH (e.g. `swift-bin` from AUR
+# or installed via `swiftly` / official Swift 6.2+ Linux toolchain).
+
+pkgname=aftertalk
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Classic Mac OS AppleTalk, AFP, and PAP toolkit with Platinum GUI and CLI"
+arch=('x86_64' 'aarch64')
+url="https://github.com/codebutler/AfterTalk"
+license=('MIT')
+depends=(
+  'sdl3'
+  'libgl'
+  'libpng'
+  'fuse3'
+)
+makedepends=(
+  'git'
+  'pkgconf'
+)
+optdepends=(
+  'ghostscript: Virtual LaserWriter PDF output'
+  'cups: forward print jobs to CUPS'
+  'xdg-utils: open FUSE-mounted AFP volumes in the default file manager'
+  'zenity: native file chooser dialogs in AfterTalkGUI'
+  'libnotify: desktop notifications for server messages and P2P requests'
+)
+provides=('aftertalk')
+conflicts=('aftertalk-bin' 'aftertalk-git')
+install=aftertalk.install
+options=('!debug' '!strip')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+_check_swift_version() {
+  if ! command -v swift >/dev/null 2>&1; then
+    echo "ERROR: Swift 6.2+ is required to build AfterTalk (install swift-bin from AUR or via swiftly)." >&2
+    return 1
+  fi
+
+  local version_line major minor
+  version_line="$(swift --version | head -n 1)"
+  if [[ "$version_line" =~ Swift[[:space:]]version[[:space:]]([0-9]+)\.([0-9]+) ]]; then
+    major="${BASH_REMATCH[1]}"
+    minor="${BASH_REMATCH[2]}"
+    if (( major < 6 || (major == 6 && minor < 2) )); then
+      echo "ERROR: Swift 6.2+ is required, found ${major}.${minor} (${version_line})." >&2
+      return 1
+    fi
+  else
+    echo "WARNING: Could not parse Swift version from '${version_line}'; continuing." >&2
+  fi
+}
+
+build() {
+  _check_swift_version
+  cd "${srcdir}/AfterTalk-${pkgver}"
+
+  export AFTERTALK_ENABLE_LINUX_GUI=1
+  swift build -c release --product aft
+  swift build -c release --product AfterTalkGUI
+}
+
+package() {
+  cd "${srcdir}/AfterTalk-${pkgver}"
+
+  local bin_dir
+  bin_dir="$(AFTERTALK_ENABLE_LINUX_GUI=1 swift build -c release --show-bin-path)"
+
+  install -Dm755 "${bin_dir}/aft" "${pkgdir}/usr/bin/aft"
+  install -Dm755 "${bin_dir}/AfterTalkGUI" "${pkgdir}/usr/bin/AfterTalkGUI"
+
+  if [[ -d "${bin_dir}/AfterTalk_AfterTalkGUI.resources" ]]; then
+    install -dm755 "${pkgdir}/usr/share/aftertalk"
+    cp -a "${bin_dir}/AfterTalk_AfterTalkGUI.resources" \
+      "${pkgdir}/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources"
+    find "${pkgdir}/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources" -type d -exec chmod 755 {} +
+    find "${pkgdir}/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources" -type f -exec chmod 644 {} +
+  fi
+
+  install -Dm644 packaging/arch/aftertalk.desktop \
+    "${pkgdir}/usr/share/applications/aftertalk.desktop"
+
+  local size
+  for size in 16 32 128 256 512; do
+    install -Dm644 "packaging/arch/icons/hicolor/${size}x${size}/apps/aftertalk.png" \
+      "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/aftertalk.png"
+  done
+
+  if [[ -f LICENSE ]]; then
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}

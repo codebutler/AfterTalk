@@ -54,7 +54,7 @@ struct IconLabel: Screen {
                 if isSelected {
                     textColor = winActive
                         ? IM_COL32(255, 255, 255, 255)
-                        : IM_COL32(0x44, 0x44, 0x44, 255)
+                        : UI.colorU32(UI.platinumInactiveSelectionTextColor)
                 } else {
                     textColor = UI.colorU32(ImGuiCol(ImGuiCol_Text.rawValue))
                 }

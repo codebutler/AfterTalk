@@ -10,7 +10,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, Dial-In, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, Dial-In, Appearance with **System / Light / Dark Platinum** modes and **System** + 21 Classic Platinum Variations) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
 - **Serverless P2P Trusted Peers (`Libraries/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
 - **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), **TashTalk** USB LocalTalk, **ARAP Dial-In**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
 - **ARAP Dial-In / Serial Server (`Libraries/ARAPServer`, `aft talk arap`)** - AppleTalk Remote Access Protocol (ARAP 1.0/2.0) server with MNP4 async framing (ITU-T V.42 Annex A `SYN DLE STX` / `DLE ETX` + CRC-16-IBM), mutual DES challenge-response & guest authentication, regex-free Hayes AT modem emulator/answerer, direct USB-to-serial (`/dev/cu.*`, `/dev/ttyUSB*`), and TCP dial-in (WiModem232 / emulator serial-over-TCP) routed directly into `AppleTalkRouter`
@@ -19,7 +19,8 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **Modern & Vintage Transports** - TCP/IP (DSI, port 548), native EtherTalk (BPF / `AF_PACKET`), zero-privilege LocalTalk over UDP (**LToUDP**, `239.192.76.84:1954`), native **TashTalk USB LocalTalk** (1 Mbps UART + RTS/CTS hardware flow control directly over USB serial with no `tashtalkd` required), and **AURP** (RFC 1504 over UDP port 387 for Apple Internet Router, `jrouter`, and GlobalTalk)
 - **AppleTalk Zones & Routing** - Full Phase 2 RTMP, ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` routed zone browsing across multi-zone AppleTalk internets
 - **AFP Client & Server** - Browse and share folders over EtherTalk/ASP, LToUDP/ASP, AFP-over-TCP (DSI, port 548), and P2P Trusted Peers simultaneously, with Bonjour (`_afpovertcp._tcp`) and SLPv1/SLPv2 (UDP 427, RFC 2165/2608 for Mac OS 8.5–9 Network Browser) discovery/advertisement, per-folder P2P access controls, and client-side `FPGetSrvrMsg` / ASP & DSI Attention server messages and shutdown warnings
-- **AppleTalk Printing (PAP / LaserWriter)** - Discover LaserWriters, query live status, print PostScript/PDF/text files, or run a Virtual PostScript LaserWriter spooler (PDF, PostScript, or CUPS forwarding) in both `aft print` and Settings → Printing
+- **AppleTalk Printing (PAP & RFC 1179 LPR)** - Discover and print to classic AppleTalk printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, and **Color StyleWriter / GrayShare**), or host multiple simultaneous virtual AppleTalk printers on distinct ATP/PAP sockets (with pure-Swift PNG & multi-page PDF rendering, 4-color CMYK ribbon & PCL3 color support, optional classic green-bar tractor-feed paper styling, raw spool capture, or CUPS forwarding) in both `aft print` and Settings → Printing
+- **Program Linking / PPC Toolbox (`Libraries/PPCToolbox`, `aft ppc`, `Program Linking`)** - Remote Apple Events over AppleTalk ADSP (`PPCToolBox` NBP discovery, `IPCListPorts`, `PPCStart` with Guest and Users & Groups DES authentication, `PPCWrite`/`PPCRead`/`PPCEnd`) and Mac OS 9 `eppc://` (TCP port 3031 with COBS-ZPE framing and PBKDF2-DES/HMAC-SHA1). Includes pure-Swift WASI-safe `AEDesc` / `'aevt'` binary wire codecs, live `GetAETE` (`'ascr'`/`'gdte'`) scripting dictionary inspection, built-in Finder/Required remote actions (`restart`, `shutdown`, `sleep`, `empty-trash`, `open`, `quit`), and a Platinum **Program Linking** window in `AfterTalkGUI`
 - **WebAssembly / WASI Embed & Browser P2P Client (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend static browser P2P client (`Embed/web/`) pairing `trystero/nostr` with WASM
 - **Classic Mac Archives & HFS Disk Images (`Libraries/ClassicMacArchives`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode on drag/upload, context-menu decode/extract/export actions, and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
@@ -44,9 +45,48 @@ When connected to an AFP server, login greetings, live server broadcast messages
 - **Swift 6.2+** (uses `swift-binary-parsing` which requires Swift 6.2)
 - **macOS 14+** for CLI tool and `AfterTalkGUI`
 - **macOS 26 (Tahoe)** for the FSKit extension app
-- **Linux** - Swift 6.2+ (Ubuntu 22.04+); root privileges (or `CAP_NET_RAW`) required for raw EtherTalk (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges); SDL3, OpenGL 3.3, and `libpng` for `AfterTalkGUI`
+- **Linux** - Swift 6.2+ (Ubuntu 22.04+, Arch Linux / Omarchy on `x86_64` & `aarch64`); root privileges or `setcap cap_net_raw,cap_net_admin=eip` required for raw EtherTalk (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges); SDL3, OpenGL 3.3, `libpng`, and `fuse3` for `AfterTalkGUI`
 
 ## Installation
+
+### Prebuilt Downloads (GitHub Releases)
+
+Tagged releases (`v*`) publish prebuilt, checksummed artifacts on the [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) page via [`.github/workflows/release.yml`](.github/workflows/release.yml):
+
+| Platform | Artifact | Notes |
+| --- | --- | --- |
+| **macOS** | `AfterTalk-<version>-macOS.dmg` | Developer ID signed, hardened runtime, Apple notarized & stapled (required for `AfterTalkFS.appex` FSKit extension). Includes `AfterTalk.app` (`AfterTalkFS.appex`, `AfterTalkHelper`, and bundled `aft` CLI at `AfterTalk.app/Contents/MacOS/aft`). |
+| **Debian / Ubuntu** (`amd64`, `arm64`) | `aftertalk_<version>_<amd64\|arm64>.deb` | Installs `aft`, `AfterTalkGUI`, resources, desktop entry, icons, `fuse3` & SDL3 dependencies, and grants rootless EtherTalk capabilities (`setcap cap_net_raw,cap_net_admin=eip`) in `postinst`. |
+| **Linux Tarball / Arch** (`x86_64`, `aarch64`) | `AfterTalk-<version>-linux-<arch>.tar.gz` | Prebuilt binaries, resources, desktop entry, and hicolor icons; consumed directly by `packaging/arch/PKGBUILD-bin` (`aftertalk-bin`). |
+| **WebAssembly** | `AfterTalkEmbed-<version>.wasm` | Optimized (`wasm-opt -Oz`) WASI station reactor module verified against all station proofs. |
+| **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum -c SHA256SUMS.txt --ignore-missing` (or `shasum -a 256 -c`). |
+
+**Local packaging & release signing secrets:**
+- Local packaging scripts: `scripts/package-macos.sh` (supports `--unsigned`, `--dry-run`, `--arch arm64|x86_64|universal`), `scripts/package-linux.sh` (`.tar.gz`, `.deb`, and optional `.AppImage` when `appimagetool` is installed), and `scripts/package-wasm.sh`.
+- Validate packaging scripts, `.deb` metadata, workflow YAML, and `PKGBUILD-bin` alignment with `./scripts/validate-release-packaging.sh`.
+- Automated macOS Developer ID signing and notarization in `.github/workflows/release.yml` uses the following GitHub Actions repository secrets (gracefully skipped on `workflow_dispatch` dry-runs when unset):
+  - `MACOS_CERT_P12` (base64-encoded Developer ID Application `.p12` certificate) and `MACOS_CERT_PASSWORD`
+  - `APPLE_NOTARY_KEY_P8` (App Store Connect API `.p8` key, raw PEM or base64), `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID`, and `APPLE_TEAM_ID` (default `ZJ9GEQ36AH`)
+
+### Arch Linux & Omarchy (`x86_64` / `aarch64`)
+
+Ready-to-build AUR packaging files live in [`packaging/arch/`](packaging/arch/) for both source builds (`PKGBUILD` / `aftertalk`) and prebuilt release tarballs (`PKGBUILD-bin` / `aftertalk-bin`) on `x86_64` and `aarch64` (Apple Silicon Asahi/VMs, Raspberry Pi, etc.):
+
+```bash
+# Build and install from source (requires Swift 6.2+, sdl3, libgl, libpng, fuse3)
+cd packaging/arch
+makepkg -si
+```
+
+The package installs `/usr/bin/aft`, `/usr/bin/AfterTalkGUI`, `/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources/`, hicolor PNG app icons (`16x16`–`512x512`), and `/usr/share/applications/aftertalk.desktop` (picked up automatically by Omarchy's Quickshell launcher and standard freedesktop desktops).
+
+**Rootless Native EtherTalk (`setcap`):** `packaging/arch/aftertalk.install` automatically grants Linux network capabilities on `post_install` and `post_upgrade` so native `AF_PACKET` EtherTalk works without `sudo`:
+
+```bash
+sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft /usr/bin/AfterTalkGUI
+```
+
+**Omarchy Desktop Polish:** FUSE-mounted AFP volumes open directly in Omarchy's default file manager via `xdg-open`, and selecting **System** under **Settings → Appearance → Platinum Variation** automatically reads `~/.config/omarchy/current/theme/` (`colors.toml`, `hyprland.conf`, `waybar.css`, or `alacritty.toml`) — or your desktop `accent-color` on other Linux desktops — and maps the active accent color to a Classic Mac OS 9 Platinum highlight ramp (in both Light and Dark Platinum modes).
 
 ### Building from Source
 
@@ -201,25 +241,59 @@ In `AfterTalkGUI`, configure the MacIP Gateway and monitor active client IP leas
 
 ### AppleTalk Printing (`aft print`)
 
-Discover LaserWriters, query live PAP status, print PostScript/PDF/text files, or host a Virtual PostScript LaserWriter spooler for Classic Macs (supports EtherTalk, `--ltoudp`, and `--aurp`):
+Discover classic AppleTalk printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, and **Color StyleWriter / GrayShare**), query live PAP status, print PostScript/PDF/images/text to real vintage printers, or host multiple virtual AppleTalk printers simultaneously (supports EtherTalk, `--ltoudp`, `--serial-device` TashTalk, `--aurp`, and RFC 1179 `--lpr`):
 
 ```bash
-# Discover LaserWriter printers and query live status
-aft print list --interface vmenet0
-aft print list --ltoudp
+# Discover all classic AppleTalk printers and query live PAP status (filter optionally with --type)
+aft print discover --interface vmenet0
+aft print list --ltoudp --type imagewriter,deskwriter
 
-# Query status of a specific printer by NBP name or net.node.socket
+# Query status of a specific printer by NBP name (or object:Type) or net.node.socket
 aft print status --interface vmenet0 "LaserWriter IIg"
+aft print status --ltoudp "ImageWriter II:ImageWriter"
 
-# Print a PostScript, PDF, or plain-text file over PAP
+# Print PostScript, PDF, plain text, or raster images to real vintage printers over PAP
 aft print send document.pdf --interface vmenet0 --printer "LaserWriter IIg"
+aft print send chart.png --ltoudp --printer "Studio ImageWriter" --color
+aft print send notes.txt --ltoudp --printer "HP DeskWriter" --type deskwriter
 
-# Run a Virtual PostScript LaserWriter (saves PDFs by default, or forwards to CUPS)
-aft print serve --interface vmenet0 --name "AfterTalk LaserWriter" --output-dir ~/Desktop/Prints
+# Run one or more virtual Classic AppleTalk printers simultaneously (PDF, PNG, Raw, or CUPS)
+aft print serve --interface vmenet0 --name "AfterTalk" \
+  --type laserwriter,imagewriter,lq,deskwriter,stylewriter --green-bar \
+  --output-dir ~/Desktop/Prints
+aft print serve --ltoudp --type imagewriter --output-format png --green-bar
 aft print serve --ltoudp --name "Virtual LaserWriter" --cups-printer My_Printer
 ```
 
-In `AfterTalkGUI`, LaserWriters appear in **Chooser → LaserWriter** with live status and file printing, and the **Virtual LaserWriter** spooler can be configured in **Settings → Printing**.
+> **Color StyleWriter / GrayShare scope:** Virtual `Color StyleWriter` / `StyleWriter` / `GrayShare` registers NBP, answers PAP `SendStatus`, renders plain-text and PCL3 streams (e.g. Color StyleWriter Pro) to PDF/PNG, and losslessly captures proprietary Apple PrinterShare/GrayShare QuickDraw spool streams as `.swraw` files.
+
+In `AfterTalkGUI`, discovered AppleTalk printers appear in **Chooser → LaserWriter** with live status and file printing, and simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option can be configured in **Settings → Printing**.
+
+### Program Linking / Remote Apple Events (`aft ppc`)
+
+Discover Classic Macs advertising Program Linking (`PPCToolBox`) over AppleTalk ADSP (EtherTalk, `--ltoudp`, `--serial-device`, or `--aurp`) or connect over Mac OS 9 `eppc://` (TCP port 3031), list linkable applications, send Apple Events, run remote Finder actions, and inspect live `'aete'` scripting dictionaries:
+
+```bash
+# Discover Classic Mac hosts advertising PPCToolBox via NBP
+aft ppc hosts --interface vmenet0
+aft ppc hosts --ltoudp
+
+# List running linkable applications on a host (NBP name, net.node.socket, or eppc://)
+aft ppc list --interface vmenet0 "Power Mac G4"
+aft ppc list eppc://192.168.1.50:3031
+
+# Fetch and decode an application's live scripting dictionary via GetAETE ('ascr'/'gdte')
+aft ppc dictionary --interface vmenet0 "Power Mac G4" Finder --user eric --password-stdin
+
+# Run built-in remote actions (restart, shutdown, sleep, empty-trash, quit, open)
+aft ppc action --interface vmenet0 "Power Mac G4" empty-trash --user eric --password-stdin
+aft ppc action --interface vmenet0 "Power Mac G4" quit --app SimpleText
+
+# Send any raw 4CC Apple Event with optional direct object ('----')
+aft ppc send --interface vmenet0 "Power Mac G4" SimpleText aevt oapp
+```
+
+In `AfterTalkGUI`, open **Network → Program Linking...** (or the Toolbar Utilities menu) to browse `PPCToolBox` hosts and linkable applications, authenticate with Guest or Users & Groups, trigger remote actions, and browse decoded `GetAETE` scripting dictionaries.
 
 ### AFP Client (`aft afp connect`)
 
@@ -349,7 +423,8 @@ When connected to an AFP server, the following commands are available:
 - **Serverless P2P (Trystero/Nostr)** - Mutual-consent encrypted peer-to-peer AppleTalk tunneling over UDP hole-punching / optional TURN relay, with automatic network-number collision remapping (`40000–64999`)
 - **AppleTalk Routing & Zones** - Built-in Phase 2 RTMP/ZIP router (Seed, Soft-Seed, Non-Seed), ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`
 - **MacIP (`IPGATEWAY`)** - IP-over-AppleTalk (DDP type 22) gateway with userspace TCP/UDP/ICMP NAT for MacTCP & Open Transport
-- **PAP (Printer Access Protocol)** - LaserWriter client (`OpenConn`, `SendData`, `SendStatus`, PostScript DSC) and Virtual LaserWriter server
+- **PAP (Printer Access Protocol) & Vintage Printers** - Full PAP client & simultaneous multi-printer virtual server (`LaserWriter` PostScript DSC 2.0, `ImageWriter` 8-pin 72/144 dpi + 4-color CMYK ribbon + green-bar paper, `LQ` 24-pin 216 dpi, `DeskWriter` HP PCL3 modes 0–3 + CMY/KCMY/RGB, `Color StyleWriter` / `GrayShare` capture, pure-Swift PNG & multi-page PDF output, and RFC 1179 LPR)
+- **Program Linking (PPC Toolbox & `eppc://`)** - Remote Apple Events over ADSP (`PPCToolBox`, `IPCListPorts`, `PPCStart`/`PPCWrite`/`PPCRead`/`PPCEnd`) and Mac OS 9 `eppc://` TCP port 3031, `AEDesc`/`'aevt'` binary codec, and `GetAETE` (`'aete'`) scripting dictionary decoder
 - **Packet Dissector** - Live inspection of AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, and ADSP packets in CLI and GUI
 
 ### File Operations
@@ -384,7 +459,7 @@ mount -F -t aft "aft://<username>@192.168.1.100:548/" /tmp/afpmount
 AfterTalk/
 ├── Apps/
 │   ├── AfterTalk/           # SwiftUI FSKit host app
-│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print, macip, router, p2p)
+│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print, ppc, macip, router, p2p)
 │   ├── AfterTalkFS/         # FSKit extension
 │   ├── AfterTalkGUI/        # Classic Mac OS 9 Platinum Finder/Chooser GUI
 │   └── AfterTalkHelper/     # XPC helper daemon
@@ -400,10 +475,13 @@ AfterTalk/
 │   ├── ARAPServer/          # ARAP 1.0/2.0 dial-in server (MNP4 async framing, DES auth, AT modem, RouterPort)
 │   ├── ClassicMacArchives/  # MacBinary I/II/III, BinHex 4.0, StuffIt Classic/5, & HFS/DC42/APM disk images
 │   ├── MacIPGateway/        # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
-│   ├── PAPProtocol/         # AppleTalk Printing (PAP client, virtual LaserWriter server, DSC)
+│   ├── PAPProtocol/         # AppleTalk PAP (LaserWriter, ImageWriter II/LQ, DeskWriter PCL3, StyleWriter) & LPR
+│   ├── PPCToolbox/          # Program Linking / PPC Toolbox client (ADSP & eppc://), AEDesc & 'aete' codecs
 │   ├── Shared/              # Common networking types
 │   └── Utilities/           # MacRoman, AppleDouble, resource fork, icon, snd, PICT & styl decoders
 ├── Embed/                   # WebAssembly (WASI) embeddable station & static browser P2P client (web/)
+├── packaging/arch/          # Arch Linux / Omarchy PKGBUILD, PKGBUILD-bin, .desktop, setcap install, hicolor icons
+├── scripts/                 # Release packaging (package-macos/linux/wasm.sh), validation, Wayland & screenshot scripts
 ├── SwiftImGui/              # Declarative Dear ImGui + Mac OS 9 Platinum CDEF/WDEF & native multi-window
 ├── Tests/                   # Unit, loopback, & live P2P protocol tests
 └── Documentation/           # Protocol specs & Platinum widget comparisons

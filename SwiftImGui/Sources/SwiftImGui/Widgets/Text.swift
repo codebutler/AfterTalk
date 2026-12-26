@@ -75,7 +75,8 @@ public struct Text: UIComponent {
                 ImGui.TextUnformatted(segment.content, nil)
                 ImGui.PopStyleColor()
             } else if dimInactive {
-                ImGui.PushStyleColor(Int32(ImGuiCol_Text.rawValue), ImVec4(0.47, 0.47, 0.47, 1.0))
+                let disabledColor = ImGui.GetStyle().pointee.Colors.1  // ImGuiCol_TextDisabled
+                ImGui.PushStyleColor(Int32(ImGuiCol_Text.rawValue), disabledColor)
                 ImGui.TextUnformatted(segment.content, nil)
                 ImGui.PopStyleColor()
             } else {

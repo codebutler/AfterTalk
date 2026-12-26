@@ -59,12 +59,24 @@ extern uint8_t platinum_scheme_c4[3]; // darkest
 }
 #endif
 
-// Get the current Platinum highlight/accent color (scheme c4).
+// Get the current Platinum highlight/accent color (mode-adapted for Light or Dark Platinum).
 // Wraps the mutable global for safe access from Swift concurrency.
 #ifdef __cplusplus
 extern "C"
 #endif
 void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b);
+
+// Enable or disable Dark Platinum mode at runtime across all ImGui contexts and CDEFs.
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumSetDarkMode(bool dark);
+
+// Returns true when Dark Platinum mode is active.
+#ifdef __cplusplus
+extern "C"
+#endif
+bool PlatinumIsDarkMode(void);
 
 // Mark the next ImGui::Button as a Mac OS 9 Platinum default button (CDEF 23 3px ring).
 #ifdef __cplusplus

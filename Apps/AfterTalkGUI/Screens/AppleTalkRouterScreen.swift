@@ -39,7 +39,7 @@ struct AppleTalkRouterScreen: Screen {
 
             if !router.errorMessage.isEmpty {
                 Text(router.errorMessage)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                 Spacing()
             }
 
@@ -193,9 +193,9 @@ struct AppleTalkRouterScreen: Screen {
                         Text(countersText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Spacing()
@@ -480,7 +480,7 @@ struct AppleTalkRouterScreen: Screen {
                   childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
                 TextDisabled(router.isRunning ? "No routes learned yet." : "Start the router to view live routing table entries.")
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
             ListFontScope {
                 Table(
@@ -521,16 +521,16 @@ struct AppleTalkRouterScreen: Screen {
                             Text(r.state.rawValue)
                         } else {
                             Text(r.state.rawValue)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.65, 0.30, 0.05, 1.0))
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumWarningTextColor)
                         }
 
                         TableNextColumn()
                         Text(r.zones.isEmpty ? "Querying..." : r.zones.joined(separator: ", "))
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }
@@ -544,7 +544,7 @@ struct AppleTalkRouterScreen: Screen {
                   childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
                 TextDisabled(router.isRunning ? "No zones learned yet." : "Start the router to view active AppleTalk zones.")
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
             ListFontScope {
                 Table(
@@ -577,9 +577,9 @@ struct AppleTalkRouterScreen: Screen {
                         Text(z.portIDs.joined(separator: ", "))
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }

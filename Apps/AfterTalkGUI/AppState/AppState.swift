@@ -19,6 +19,8 @@ import Shared
 @MainActor
 final class AppState {
     private static let schemeDefaultsKey = "AfterTalkGUI.PlatinumSchemeIndex"
+    private static let useSystemSchemeDefaultsKey = "AfterTalkGUI.UseSystemAccentScheme"
+    private static let appearanceModeDefaultsKey = "AfterTalkGUI.AppearanceMode"
     private static let networkAccessDefaultsKey = "AfterTalkGUI.NetworkAccessMode"
     private static let defaultInterfaceDefaultsKey = "AfterTalkGUI.DefaultInterface"
     private static let browseScopeDefaultsKey = "AfterTalkGUI.BrowseScope"
@@ -47,6 +49,7 @@ final class AppState {
     @State var showMountedVolumes: Bool = false
     @State var showAppleTalkTools: Bool = false
     @State var showAppleTalkRouter: Bool = false
+    @State var showProgramLinking: Bool = false
     @State var showHelperMonitor: Bool = false
     @State var showPeers: Bool = false
     @State var showRetroProxyLog: Bool = false
@@ -92,6 +95,7 @@ final class AppState {
     let pingService = AppleTalkPingService()
     let packetMonitor = AppleTalkPacketMonitorService()
     let routerService = AppleTalkRouterService()
+    let ppcService = PPCService()
     let p2pService = P2PService()
     let nbpBrowser = NBPBrowseService()
     let bonjourBrowser = BonjourAFPBrowser()
@@ -113,6 +117,14 @@ final class AppState {
     @State var selectedAURPPeerIndex: Int32 = -1
     @State var globalLocalNode: String = "1"
     @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
+    @State var useSystemAccentScheme: Bool = false
+    /// Cached Platinum scheme derived from the host OS accent color (Omarchy on Linux, NSColor.controlAccentColor on macOS).
+    var systemAccentScheme: PlatinumScheme = PlatinumScheme.fromSystemAccent(rgb: (0x00, 0x7A, 0xFF))
+    @State var omarchyThemeAccent: OmarchyThemeAccent? = nil
+    @State var appearanceMode: Int32 = AppearanceMode.system.rawValue
+    /// Optional CLI / env override for dark mode (e.g. `AFTERTALK_APPEARANCE=dark` or `--dark`).
+    var appearanceOverride: AppearanceMode?
+    private var appearanceObserverToken: AnyObject?
     @State var autoDecodeArchivesOnUpload: Bool = true
 
     // MARK: - Chooser State
@@ -198,6 +210,30 @@ final class AppState {
         if let stored = defaults.object(forKey: Self.schemeDefaultsKey) as? Int,
            stored >= 0, stored < platinumSchemes.count {
             currentSchemeIndex = stored
+        }
+        #if os(Linux)
+        omarchyThemeAccent = OmarchyThemeParser.loadCurrentLinuxAccent()
+        #endif
+        if defaults.object(forKey: Self.useSystemSchemeDefaultsKey) != nil {
+            useSystemAccentScheme = defaults.bool(forKey: Self.useSystemSchemeDefaultsKey)
+        } else if defaults.bool(forKey: OmarchyThemeParser.matchAccentUserDefaultsKey) {
+            // Migrate legacy Omarchy accent toggle into the unified System variation.
+            useSystemAccentScheme = true
+        }
+        if ProcessInfo.processInfo.environment["AFTERTALK_SCHEME"]?.lowercased() == "system" {
+            useSystemAccentScheme = true
+        }
+        systemAccentScheme = resolveSystemAccentScheme()
+        if let storedAppearance = defaults.object(forKey: Self.appearanceModeDefaultsKey) as? Int,
+           let mode = AppearanceMode(rawValue: Int32(storedAppearance)) {
+            appearanceMode = mode.rawValue
+        }
+        if let envAppearance = ProcessInfo.processInfo.environment["AFTERTALK_APPEARANCE"]?.lowercased() {
+            if envAppearance == "dark" {
+                appearanceOverride = .dark
+            } else if envAppearance == "light" {
+                appearanceOverride = .light
+            }
         }
         if let storedAccess = defaults.object(forKey: Self.networkAccessDefaultsKey) as? Int,
            let mode = NetworkAccessMode(rawValue: Int32(storedAccess)) {
@@ -366,18 +402,103 @@ final class AppState {
     }
 
 
-    // MARK: - Color Scheme Persistence
+    // MARK: - Color Scheme & Appearance Persistence
+
+    var currentAppearanceMode: AppearanceMode {
+        AppearanceMode(rawValue: appearanceMode) ?? .system
+    }
+
+    var effectiveAppearanceMode: AppearanceMode {
+        appearanceOverride ?? currentAppearanceMode
+    }
+
+    var activeScheme: PlatinumScheme {
+        if useSystemAccentScheme {
+            return systemAccentScheme
+        }
+        guard currentSchemeIndex >= 0, currentSchemeIndex < platinumSchemes.count else {
+            return platinumSchemes[0]
+        }
+        return platinumSchemes[currentSchemeIndex]
+    }
+
+    private func resolveSystemAccentScheme() -> PlatinumScheme {
+        if let accent = omarchyThemeAccent {
+            return PlatinumScheme(name: "System", ramp: accent.platinumRamp)
+        }
+        return PlatinumScheme.fromSystemAccent(rgb: PlatformBridge.systemAccentRGB())
+    }
 
     func selectScheme(_ index: Int) {
         guard index >= 0, index < platinumSchemes.count else { return }
+        useSystemAccentScheme = false
         currentSchemeIndex = index
         platinumSchemes[index].apply()
+        UserDefaults.standard.set(false, forKey: Self.useSystemSchemeDefaultsKey)
         UserDefaults.standard.set(index, forKey: Self.schemeDefaultsKey)
     }
 
+    func selectSystemAccentScheme() {
+        useSystemAccentScheme = true
+        systemAccentScheme = resolveSystemAccentScheme()
+        systemAccentScheme.apply()
+        UserDefaults.standard.set(true, forKey: Self.useSystemSchemeDefaultsKey)
+    }
+
+    func refreshOmarchyThemeAccent(applyIfMatched: Bool = true) {
+        #if os(Linux)
+        omarchyThemeAccent = OmarchyThemeParser.loadCurrentLinuxAccent()
+        #endif
+        systemAccentScheme = resolveSystemAccentScheme()
+        if applyIfMatched && useSystemAccentScheme {
+            systemAccentScheme.apply()
+        }
+    }
+
     func applyCurrentScheme() {
+        systemAccentScheme = resolveSystemAccentScheme()
+        if useSystemAccentScheme {
+            systemAccentScheme.apply()
+            return
+        }
         guard currentSchemeIndex >= 0, currentSchemeIndex < platinumSchemes.count else { return }
         platinumSchemes[currentSchemeIndex].apply()
+    }
+
+    func selectAppearanceMode(_ mode: AppearanceMode) {
+        appearanceOverride = nil
+        appearanceMode = mode.rawValue
+        UserDefaults.standard.set(Int(mode.rawValue), forKey: Self.appearanceModeDefaultsKey)
+        applyCurrentAppearance()
+    }
+
+    func applyCurrentAppearance() {
+        let effectiveMode = appearanceOverride ?? currentAppearanceMode
+        PlatformBridge.applyNativeAppearance(effectiveMode)
+        let isDark: Bool
+        switch effectiveMode {
+        case .system:
+            isDark = PlatformBridge.systemPrefersDarkMode()
+        case .light:
+            isDark = false
+        case .dark:
+            isDark = true
+        }
+        PlatinumSetDarkMode(isDark)
+    }
+
+    func startObservingSystemAppearance() {
+        guard appearanceObserverToken == nil else { return }
+        appearanceObserverToken = PlatformBridge.observeSystemAppearanceChanges { [weak self] in
+            guard let self else { return }
+            self.systemAccentScheme = self.resolveSystemAccentScheme()
+            if self.useSystemAccentScheme {
+                self.systemAccentScheme.apply()
+            }
+            if self.appearanceOverride == nil && self.currentAppearanceMode == .system {
+                self.applyCurrentAppearance()
+            }
+        }
     }
 
 }

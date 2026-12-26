@@ -1,0 +1,541 @@
+// VintagePrinterEncoder.swift
+// PAPProtocol
+//
+// Pure-Swift, WASI-safe client-side encoders converting modern plain text or
+// RGBA `RasterPage` images into authentic byte streams for physical vintage
+// AppleTalk printers:
+// - Apple ImageWriter II (8-pin 72/144 dpi `ESC G` / `ESC K` 4-color CMYK ribbon)
+// - Apple ImageWriter LQ (24-pin 216 dpi `ESC C` 3-byte columns / `ESC K` 4-color ribbon)
+// - HP DeskWriter PCL3 (`ESC E`, `ESC * t R`, `ESC * r U/S/A/C`, `ESC * b M/V/W`
+//   with Uncompressed, RLE, TIFF PackBits, and Delta Row compression).
+//
+// Specification references:
+// - Apple ImageWriter II Technical Reference Manual (Addison-Wesley, 1986):
+//   Ch. 3 (pitch `ESC n`/`N`/`E`/`p`/`P`), Ch. 4 (`ESC K 0..6` 4-color ribbon),
+//   Ch. 5 (`ESC T nn`, `ESC G nnnn`, LSB bit 0 = top pin, bare CR for overprint passes).
+// - Apple ImageWriter LQ Reference Manual (Addison-Wesley, 1988, ISBN 0-201-17751-X):
+//   Ch. 5 (`ESC C nnnn` 3-byte 24-pin vertical columns at 216 dpi, LSB bit 0 = top pin
+//   within each 8-pin group, `ESC T 16` = 16/144" = 24/216" exact band advance).
+// - HP PCL 5 Printer Language Technical Reference Manual (HP Part No. 5961-0509) &
+//   HP PCL 5 Color Technical Reference Manual, Ch. 4 & Ch. 15:
+//   Simple Color (`1 U`, `-3 U`, `-4 U`, `3 U`), Compression Methods 0/1/2/3,
+//   plane order (KCMY for `-4 U`, CMY for `-3 U`, RGB for `3 U`), `ESC * b <n> V` / `W`.
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+
+/// Pure-Swift encoders producing wire-ready print job streams for physical vintage
+/// AppleTalk printers (`ImageWriter`, `LQ`, `DeskWriter`, and `StyleWriter` text/PCL3).
+public enum VintagePrinterEncoder {
+
+    // MARK: - Apple ImageWriter II (8-Pin Dot Matrix)
+
+    /// Encode plain UTF-8/ASCII text as an Apple ImageWriter II print stream
+    /// (*Apple ImageWriter II Technical Reference Manual*, Ch. 3–4).
+    ///
+    /// Emits software reset (`ESC c`), pitch command, ribbon color (`ESC K <n>`),
+    /// 6 lpi (`ESC A`), CR+LF line endings, and a trailing Form Feed (`0x0C`).
+    public static func encodeTextForImageWriterII(
+        _ text: String,
+        pitch: ImageWriterPitch = .pica80,
+        color: ImageWriterRibbonColor = .black
+    ) -> Data {
+        var out = Data()
+        // ESC c (reset), pitch selector, ESC A (6 lpi), ESC K <color>
+        out.append(contentsOf: [0x1B, 0x63])
+        out.append(contentsOf: [0x1B, pitch.escapeCommandByte])
+        out.append(contentsOf: [0x1B, 0x41])
+        out.append(contentsOf: [0x1B, 0x4B, 0x30 + color.rawValue])
+
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        for scalar in normalized.unicodeScalars {
+            if scalar == "\n" {
+                out.append(contentsOf: [0x0D, 0x0A])
+            } else if scalar == "\t" {
+                out.append(0x09)
+            } else if scalar == "\u{0C}" {
+                out.append(0x0C)
+            } else if scalar.value >= 0x20 && scalar.value <= 0x7E {
+                out.append(UInt8(scalar.value))
+            } else {
+                out.append(0x3F) // '?'
+            }
+        }
+        out.append(0x0C) // FF
+        return out
+    }
+
+    /// Encode an RGBA ``RasterPage`` into an Apple ImageWriter II 8-pin graphics stream
+    /// (*Apple ImageWriter II Technical Reference Manual*, Ch. 4 & Ch. 5).
+    ///
+    /// - Parameters:
+    ///   - page: Source RGBA raster image (each pixel represents one ImageWriter column/row dot
+    ///     at the chosen `pitch`, typically `.extended72` for 72 dpi or `.proportionalPica144` for 144 dpi).
+    ///   - colorMode: When `true`, separates each 8-pin band into 4 subtractive ribbon passes
+    ///     (`ESC K 1` Yellow → `CR` → `ESC K 2` Magenta → `CR` → `ESC K 3` Cyan → `CR` → `ESC K 0` Black)
+    ///     before advancing paper with `LF`. When `false`, thresholds luminance into single-pass Black.
+    ///   - pitch: Horizontal graphics pitch (default `.extended72` = `ESC n`, 72 dpi).
+    public static func encodeImageForImageWriterII(
+        _ page: RasterPage,
+        colorMode: Bool = false,
+        pitch: ImageWriterPitch = .extended72
+    ) -> Data {
+        var out = Data()
+        // ESC c (reset), horizontal pitch, ESC T 16 (16/144" = 8/72" = exact 8-pin band height),
+        // ESC > (unidirectional graphics alignment for crisp vertical registration).
+        out.append(contentsOf: [0x1B, 0x63])
+        out.append(contentsOf: [0x1B, pitch.escapeCommandByte])
+        out.append(contentsOf: [0x1B, 0x3E])
+        out.append(contentsOf: Array("\u{1B}T16".utf8))
+
+        let width = page.width
+        let height = page.height
+        let passes: [ImageWriterRibbonColor] = colorMode ? [.yellow, .magenta, .cyan, .black] : [.black]
+
+        var bandY = 0
+        while bandY < height {
+            for pass in passes {
+                var columns = [UInt8](repeating: 0, count: width)
+                var lastNonZero = -1
+
+                for x in 0..<width {
+                    var colByte: UInt8 = 0
+                    for pin in 0..<8 {
+                        let y = bandY + pin
+                        guard y < height else { break }
+                        let px = page.pixel(x: x, y: y)
+                        if pixelFiresPin(px, forRibbon: pass, colorMode: colorMode) {
+                            // ImageWriter II Tech Ref Ch. 5: Bit 0 (LSB) = top pin, Bit 7 (MSB) = bottom pin.
+                            colByte |= UInt8(1 << pin)
+                        }
+                    }
+                    columns[x] = colByte
+                    if colByte != 0 {
+                        lastNonZero = x
+                    }
+                }
+
+                if lastNonZero >= 0 {
+                    let trimmedCount = lastNonZero + 1
+                    out.append(contentsOf: [0x1B, 0x4B, 0x30 + pass.rawValue]) // ESC K <color>
+                    // Emit ESC G nnnn in chunks <= 9999 columns
+                    var offset = 0
+                    while offset < trimmedCount {
+                        let chunkLen = min(9999, trimmedCount - offset)
+                        out.append(0x1B)
+                        out.append(0x47) // 'G'
+                        out.append(contentsOf: formatFourDigits(chunkLen))
+                        out.append(contentsOf: columns[offset..<(offset + chunkLen)])
+                        offset += chunkLen
+                    }
+                    // Bare CR returns head to left margin for next color pass on the same band.
+                    out.append(0x0D)
+                }
+            }
+            // Advance paper by exactly 8 pins (16/144" = 8/72")
+            out.append(0x0A)
+            bandY += 8
+        }
+
+        // Restore black ribbon and eject page
+        out.append(contentsOf: [0x1B, 0x4B, 0x30, 0x0C])
+        return out
+    }
+
+    // MARK: - Apple ImageWriter LQ (24-Pin 216 dpi Dot Matrix)
+
+    /// Encode plain text for an Apple ImageWriter LQ (*Apple ImageWriter LQ Reference Manual*).
+    public static func encodeTextForImageWriterLQ(
+        _ text: String,
+        pitch: ImageWriterPitch = .elite96,
+        color: ImageWriterRibbonColor = .black
+    ) -> Data {
+        var out = Data()
+        // ESC c (reset), ESC a 2 (Letter Quality mode), pitch, 6 lpi, ribbon color
+        out.append(contentsOf: [0x1B, 0x63])
+        out.append(contentsOf: [0x1B, 0x61, 0x32])
+        out.append(contentsOf: [0x1B, pitch.escapeCommandByte])
+        out.append(contentsOf: [0x1B, 0x41])
+        out.append(contentsOf: [0x1B, 0x4B, 0x30 + color.rawValue])
+
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        for scalar in normalized.unicodeScalars {
+            if scalar == "\n" {
+                out.append(contentsOf: [0x0D, 0x0A])
+            } else if scalar == "\t" {
+                out.append(0x09)
+            } else if scalar == "\u{0C}" {
+                out.append(0x0C)
+            } else if scalar.value >= 0x20 && scalar.value <= 0x7E {
+                out.append(UInt8(scalar.value))
+            } else {
+                out.append(0x3F)
+            }
+        }
+        out.append(0x0C)
+        return out
+    }
+
+    /// Encode an RGBA ``RasterPage`` into an Apple ImageWriter LQ 24-pin 216 dpi graphics stream
+    /// (*Apple ImageWriter LQ Reference Manual*, Ch. 5).
+    ///
+    /// Emits `ESC T 16` (`16/144" = 24/216"` exact 24-pin band height) and `ESC C nnnn`
+    /// followed by `nnnn * 3` bytes (Byte 0 = pins 0–7, Byte 1 = pins 8–15, Byte 2 = pins 16–23;
+    /// LSB bit 0 = top pin of each 8-pin group).
+    public static func encodeImageForImageWriterLQ(
+        _ page: RasterPage,
+        colorMode: Bool = false
+    ) -> Data {
+        var out = Data()
+        // ESC c (reset), ESC > (unidirectional), ESC T 16 (16/144" = 24/216" band height)
+        out.append(contentsOf: [0x1B, 0x63, 0x1B, 0x3E])
+        out.append(contentsOf: Array("\u{1B}T16".utf8))
+
+        let width = page.width
+        let height = page.height
+        let passes: [ImageWriterRibbonColor] = colorMode ? [.yellow, .magenta, .cyan, .black] : [.black]
+
+        var bandY = 0
+        while bandY < height {
+            for pass in passes {
+                var colBytes = [UInt8](repeating: 0, count: width * 3)
+                var lastNonZeroCol = -1
+
+                for x in 0..<width {
+                    var anyPin = false
+                    for group in 0..<3 {
+                        var sliceByte: UInt8 = 0
+                        for pin in 0..<8 {
+                            let y = bandY + group * 8 + pin
+                            guard y < height else { break }
+                            let px = page.pixel(x: x, y: y)
+                            if pixelFiresPin(px, forRibbon: pass, colorMode: colorMode) {
+                                // ImageWriter LQ: LSB bit 0 = top pin of each 8-pin vertical slice.
+                                sliceByte |= UInt8(1 << pin)
+                            }
+                        }
+                        colBytes[x * 3 + group] = sliceByte
+                        if sliceByte != 0 {
+                            anyPin = true
+                        }
+                    }
+                    if anyPin {
+                        lastNonZeroCol = x
+                    }
+                }
+
+                if lastNonZeroCol >= 0 {
+                    let trimmedCols = lastNonZeroCol + 1
+                    out.append(contentsOf: [0x1B, 0x4B, 0x30 + pass.rawValue]) // ESC K <color>
+                    var offsetCols = 0
+                    while offsetCols < trimmedCols {
+                        let chunkCols = min(9999, trimmedCols - offsetCols)
+                        out.append(0x1B)
+                        out.append(0x43) // 'C' (LQ 24-pin 3 bytes/column)
+                        out.append(contentsOf: formatFourDigits(chunkCols))
+                        let byteStart = offsetCols * 3
+                        let byteEnd = (offsetCols + chunkCols) * 3
+                        out.append(contentsOf: colBytes[byteStart..<byteEnd])
+                        offsetCols += chunkCols
+                    }
+                    out.append(0x0D) // CR for next ribbon color pass
+                }
+            }
+            out.append(0x0A) // LF advances 16/144" = 24/216"
+            bandY += 24
+        }
+
+        out.append(contentsOf: [0x1B, 0x4B, 0x30, 0x0C])
+        return out
+    }
+
+    // MARK: - HP DeskWriter PCL3
+
+    /// Encode plain text as an HP PCL3 / DeskWriter job (`ESC E`, CR+LF text, `FF`, `ESC E`).
+    public static func encodeTextForDeskWriter(_ text: String) -> Data {
+        var out = Data()
+        out.append(contentsOf: Array("\u{1B}E\u{1B}&l6D".utf8)) // Reset + 6 lpi
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        for scalar in normalized.unicodeScalars {
+            if scalar == "\n" {
+                out.append(contentsOf: [0x0D, 0x0A])
+            } else if scalar == "\t" {
+                out.append(0x09)
+            } else if scalar == "\u{0C}" {
+                out.append(0x0C)
+            } else if scalar.value >= 0x20 && scalar.value <= 0x7E {
+                out.append(UInt8(scalar.value))
+            } else {
+                out.append(0x3F)
+            }
+        }
+        out.append(0x0C) // FF
+        out.append(contentsOf: Array("\u{1B}E".utf8))
+        return out
+    }
+
+    /// Encode an RGBA ``RasterPage`` into an HP PCL3 / DeskWriter raster stream
+    /// (*HP PCL 5 Technical Reference Manual*, Ch. 15; *PCL 5 Color Tech Ref*, Ch. 4).
+    ///
+    /// Supports all four PCL3 compression modes (`.uncompressed`, `.rle`, `.tiffPackBits`,
+    /// `.deltaRow`) and all Simple Color modes (`.monochrome`, `.cmy`, `.kcmy`, `.rgb`).
+    public static func encodeImageForDeskWriter(
+        _ page: RasterPage,
+        colorMode: PCL3ColorMode = .monochrome,
+        compression: PCL3CompressionMode = .tiffPackBits,
+        dpi: Int? = nil
+    ) -> Data {
+        let effectiveDPI = dpi ?? page.dpiX
+        let width = page.width
+        let height = page.height
+        let rowByteCount = (width + 7) / 8
+
+        var out = Data()
+        // ESC E (Reset), ESC * t <dpi> R, ESC * r <width> S, ESC * r <U> U, ESC * r 0 A, ESC * b <M> M
+        out.append(contentsOf: Array("\u{1B}E".utf8))
+        out.append(contentsOf: Array("\u{1B}*t\(effectiveDPI)R".utf8))
+        out.append(contentsOf: Array("\u{1B}*r\(width)S".utf8))
+        out.append(contentsOf: Array("\u{1B}*r\(colorMode.rawValue)U".utf8))
+        out.append(contentsOf: Array("\u{1B}*r0A".utf8))
+        out.append(contentsOf: Array("\u{1B}*b\(compression.rawValue)M".utf8))
+
+        let planeCount = colorMode.planeCount
+        var seedRows = Array(repeating: [UInt8](repeating: 0, count: rowByteCount), count: planeCount)
+
+        for y in 0..<height {
+            // Build uncompressed bit-packed planes (MSB bit 7 = leftmost pixel)
+            var planes = Array(repeating: [UInt8](repeating: 0, count: rowByteCount), count: planeCount)
+            for x in 0..<width {
+                let px = page.pixel(x: x, y: y)
+                let byteIdx = x >> 3
+                let mask: UInt8 = 0x80 >> (x & 7)
+                switch colorMode {
+                case .monochrome:
+                    if pixelFiresPin(px, forRibbon: .black, colorMode: false) {
+                        planes[0][byteIdx] |= mask
+                    }
+                case .cmy:
+                    let (c, m, yInk, _) = separateCMYK(px, includeBlack: false)
+                    if c { planes[0][byteIdx] |= mask }
+                    if m { planes[1][byteIdx] |= mask }
+                    if yInk { planes[2][byteIdx] |= mask }
+                case .kcmy:
+                    // HP PCL 5 Color Tech Ref Ch. 4 (`-4 U`): Plane 0 = K, Plane 1 = C, Plane 2 = M, Plane 3 = Y
+                    let (c, m, yInk, k) = separateCMYK(px, includeBlack: true)
+                    if k { planes[0][byteIdx] |= mask }
+                    if c { planes[1][byteIdx] |= mask }
+                    if m { planes[2][byteIdx] |= mask }
+                    if yInk { planes[3][byteIdx] |= mask }
+                case .rgb:
+                    // HP PCL 5 Color Tech Ref Ch. 4 (`3 U`): Plane 0 = R, Plane 1 = G, Plane 2 = B
+                    if px.r >= 128 { planes[0][byteIdx] |= mask }
+                    if px.g >= 128 { planes[1][byteIdx] |= mask }
+                    if px.b >= 128 { planes[2][byteIdx] |= mask }
+                }
+            }
+
+            for planeIdx in 0..<planeCount {
+                let rawRow = planes[planeIdx]
+                let encoded: [UInt8]
+                switch compression {
+                case .uncompressed:
+                    encoded = rawRow
+                case .rle:
+                    encoded = compressPCL3RLE(rawRow)
+                case .tiffPackBits:
+                    encoded = compressPCL3TIFFPackBits(rawRow)
+                case .deltaRow:
+                    encoded = compressPCL3DeltaRow(rawRow, seedRow: seedRows[planeIdx])
+                }
+                seedRows[planeIdx] = rawRow
+
+                let op: String = (planeIdx == planeCount - 1) ? "W" : "V"
+                out.append(contentsOf: Array("\u{1B}*b\(encoded.count)\(op)".utf8))
+                out.append(contentsOf: encoded)
+            }
+        }
+
+        // End raster graphics (`ESC * r C`), eject page (`FF`), and reset (`ESC E`)
+        out.append(contentsOf: Array("\u{1B}*rC\u{0C}\u{1B}E".utf8))
+        return out
+    }
+
+    // MARK: - PCL3 Compression Encoders (HP PCL 5 Tech Ref Ch. 15)
+
+    /// Compress a raster plane row using HP PCL3 Compression Method 1 (RLE: `[repeatCount, value]`).
+    public static func compressPCL3RLE(_ row: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(row.count)
+        var i = 0
+        while i < row.count {
+            let value = row[i]
+            var run = 1
+            while i + run < row.count && row[i + run] == value && run < 256 {
+                run += 1
+            }
+            out.append(UInt8(run - 1))
+            out.append(value)
+            i += run
+        }
+        return out
+    }
+
+    /// Compress a raster plane row using HP PCL3 Compression Method 2 (TIFF Rev. 4.0 PackBits).
+    public static func compressPCL3TIFFPackBits(_ row: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(row.count)
+        var i = 0
+        while i < row.count {
+            // Check for a repeat run of length >= 2
+            var run = 1
+            while i + run < row.count && row[i + run] == row[i] && run < 128 {
+                run += 1
+            }
+            if run >= 2 {
+                // Control byte = 1 - run (signed -127..-1)
+                let ctrl = Int8(1 - run)
+                out.append(UInt8(bitPattern: ctrl))
+                out.append(row[i])
+                i += run
+            } else {
+                // Accumulate literal run up to 128 bytes until a repeat run of >= 3 starts
+                let litStart = i
+                var litLen = 0
+                while i < row.count && litLen < 128 {
+                    if i + 2 < row.count && row[i] == row[i + 1] && row[i] == row[i + 2] {
+                        break
+                    }
+                    i += 1
+                    litLen += 1
+                }
+                if litLen == 0 {
+                    litLen = 1
+                    i += 1
+                }
+                out.append(UInt8(litLen - 1))
+                out.append(contentsOf: row[litStart..<(litStart + litLen)])
+            }
+        }
+        return out
+    }
+
+    /// Compress a raster plane row using HP PCL3 Compression Method 3 (Delta Row Compression)
+    /// relative to `seedRow` (*HP PCL 5 Tech Ref*, Ch. 15).
+    ///
+    /// Properly emits `offset == 31` continuation bytes when unchanged spans exceed 30 bytes.
+    public static func compressPCL3DeltaRow(_ row: [UInt8], seedRow: [UInt8]) -> [UInt8] {
+        let len = max(row.count, seedRow.count)
+        var out: [UInt8] = []
+        var cursor = 0
+
+        func byteAt(_ arr: [UInt8], _ idx: Int) -> UInt8 {
+            idx < arr.count ? arr[idx] : 0
+        }
+
+        while cursor < len {
+            // Skip identical bytes between current row and seedRow
+            var offset = 0
+            while cursor + offset < len && byteAt(row, cursor + offset) == byteAt(seedRow, cursor + offset) {
+                offset += 1
+            }
+            cursor += offset
+            if cursor >= len {
+                break
+            }
+
+            // Collect 1..8 contiguous differing bytes
+            var replaceCount = 0
+            while cursor + replaceCount < len
+                && replaceCount < 8
+                && byteAt(row, cursor + replaceCount) != byteAt(seedRow, cursor + replaceCount) {
+                replaceCount += 1
+            }
+
+            // Encode command byte: bits 7..5 = (replaceCount - 1), bits 4..0 = min(offset, 31)
+            let countBits = UInt8((replaceCount - 1) << 5)
+            if offset < 31 {
+                out.append(countBits | UInt8(offset))
+            } else {
+                out.append(countBits | 31)
+                var rem = offset - 31
+                while rem >= 255 {
+                    out.append(255)
+                    rem -= 255
+                }
+                out.append(UInt8(rem))
+            }
+
+            for k in 0..<replaceCount {
+                out.append(byteAt(row, cursor + k))
+            }
+            cursor += replaceCount
+        }
+        return out
+    }
+
+    // MARK: - Color Separation & Formatting Helpers
+
+    /// Decide whether a pixel fires the dot-matrix pin for the given `ribbon` pass.
+    private static func pixelFiresPin(
+        _ px: RasterColor,
+        forRibbon ribbon: ImageWriterRibbonColor,
+        colorMode: Bool
+    ) -> Bool {
+        guard px.a >= 128 else { return false }
+        if !colorMode {
+            // Perceptual luma threshold (< 160 -> print black dot)
+            let luma = (Int(px.r) * 299 + Int(px.g) * 587 + Int(px.b) * 114) / 1000
+            return luma < 160
+        }
+        let (c, m, y, k) = separateCMYK(px, includeBlack: true)
+        switch ribbon {
+        case .black: return k
+        case .cyan: return c
+        case .magenta: return m
+        case .yellow: return y
+        case .orange: return y && m
+        case .green: return y && c
+        case .purple: return m && c
+        }
+    }
+
+    /// Simple thresholded RGB -> CMY / CMYK ink separation for vintage 1-bit-per-plane printers.
+    private static func separateCMYK(
+        _ px: RasterColor,
+        includeBlack: Bool
+    ) -> (c: Bool, m: Bool, y: Bool, k: Bool) {
+        let cVal = 255 - Int(px.r)
+        let mVal = 255 - Int(px.g)
+        let yVal = 255 - Int(px.b)
+
+        if includeBlack {
+            // Pure dark gray/black pixels print on the K plane rather than overprinting C+M+Y.
+            let minInk = min(cVal, min(mVal, yVal))
+            let maxInk = max(cVal, max(mVal, yVal))
+            if minInk >= 140 && (maxInk - minInk) < 60 {
+                return (false, false, false, true)
+            }
+        }
+        return (cVal >= 110, mVal >= 110, yVal >= 110, false)
+    }
+
+    /// Format an integer `0...9999` as exactly 4 ASCII decimal digits (`"0000"`..`"9999"`).
+    private static func formatFourDigits(_ value: Int) -> [UInt8] {
+        let clamped = max(0, min(9999, value))
+        return [
+            0x30 + UInt8((clamped / 1000) % 10),
+            0x30 + UInt8((clamped / 100) % 10),
+            0x30 + UInt8((clamped / 10) % 10),
+            0x30 + UInt8(clamped % 10),
+        ]
+    }
+}
