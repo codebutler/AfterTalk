@@ -47,6 +47,25 @@ When connected to an AFP server, login greetings, live server broadcast messages
 
 ## Installation
 
+### Prebuilt Downloads (GitHub Releases)
+
+Tagged releases (`v*`) publish prebuilt, checksummed artifacts on the [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) page via [`.github/workflows/release.yml`](.github/workflows/release.yml):
+
+| Platform | Artifact | Notes |
+| --- | --- | --- |
+| **macOS** | `AfterTalk-<version>-macOS.dmg` | Developer ID signed, hardened runtime, Apple notarized & stapled (required for `AfterTalkFS.appex` FSKit extension). Includes `AfterTalk.app` (`AfterTalkFS.appex`, `AfterTalkHelper`, and bundled `aft` CLI at `AfterTalk.app/Contents/MacOS/aft`). |
+| **Debian / Ubuntu** (`amd64`, `arm64`) | `aftertalk_<version>_<amd64\|arm64>.deb` | Installs `aft`, `AfterTalkGUI`, resources, desktop entry, icons, `fuse3` & SDL3 dependencies, and grants rootless EtherTalk capabilities (`setcap cap_net_raw,cap_net_admin=eip`) in `postinst`. |
+| **Linux Tarball / Arch** (`x86_64`, `aarch64`) | `AfterTalk-<version>-linux-<arch>.tar.gz` | Prebuilt binaries, resources, desktop entry, and hicolor icons; consumed directly by `packaging/arch/PKGBUILD-bin` (`aftertalk-bin`). |
+| **WebAssembly** | `AfterTalkEmbed-<version>.wasm` | Optimized (`wasm-opt -Oz`) WASI station reactor module verified against all station proofs. |
+| **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum -c SHA256SUMS.txt --ignore-missing` (or `shasum -a 256 -c`). |
+
+**Local packaging & release signing secrets:**
+- Local packaging scripts: `scripts/package-macos.sh` (supports `--unsigned`, `--dry-run`, `--arch arm64|x86_64|universal`), `scripts/package-linux.sh` (`.tar.gz`, `.deb`, and optional `.AppImage` when `appimagetool` is installed), and `scripts/package-wasm.sh`.
+- Validate packaging scripts, `.deb` metadata, workflow YAML, and `PKGBUILD-bin` alignment with `./scripts/validate-release-packaging.sh`.
+- Automated macOS Developer ID signing and notarization in `.github/workflows/release.yml` uses the following GitHub Actions repository secrets (gracefully skipped on `workflow_dispatch` dry-runs when unset):
+  - `MACOS_CERT_P12` (base64-encoded Developer ID Application `.p12` certificate) and `MACOS_CERT_PASSWORD`
+  - `APPLE_NOTARY_KEY_P8` (App Store Connect API `.p8` key, raw PEM or base64), `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID`, and `APPLE_TEAM_ID` (default `ZJ9GEQ36AH`)
+
 ### Arch Linux & Omarchy (`x86_64` / `aarch64`)
 
 Ready-to-build AUR packaging files live in [`packaging/arch/`](packaging/arch/) for both source builds (`PKGBUILD` / `aftertalk`) and prebuilt release tarballs (`PKGBUILD-bin` / `aftertalk-bin`) on `x86_64` and `aarch64` (Apple Silicon Asahi/VMs, Raspberry Pi, etc.):
@@ -413,6 +432,7 @@ AfterTalk/
 │   └── Utilities/           # MacRoman, AppleDouble, resource fork, icon, snd, PICT & styl decoders
 ├── Embed/                   # WebAssembly (WASI) embeddable station & static browser P2P client (web/)
 ├── packaging/arch/          # Arch Linux / Omarchy PKGBUILD, PKGBUILD-bin, .desktop, setcap install, hicolor icons
+├── scripts/                 # Release packaging (package-macos/linux/wasm.sh), validation, Wayland & screenshot scripts
 ├── SwiftImGui/              # Declarative Dear ImGui + Mac OS 9 Platinum CDEF/WDEF & native multi-window
 ├── Tests/                   # Unit, loopback, & live P2P protocol tests
 └── Documentation/           # Protocol specs & Platinum widget comparisons

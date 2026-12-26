@@ -29,14 +29,17 @@ conflicts=('aftertalk' 'aftertalk-git')
 install=aftertalk.install
 options=('!debug' '!strip')
 source=('aftertalk.desktop')
-source_x86_64=("${_pkgname}-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-linux-x86_64.tar.gz")
-source_aarch64=("${_pkgname}-${pkgver}-linux-aarch64.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-linux-aarch64.tar.gz")
+source_x86_64=("AfterTalk-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/AfterTalk-${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("AfterTalk-${pkgver}-linux-aarch64.tar.gz::${url}/releases/download/v${pkgver}/AfterTalk-${pkgver}-linux-aarch64.tar.gz")
 sha256sums=('SKIP')
 sha256sums_x86_64=('SKIP')
 sha256sums_aarch64=('SKIP')
 
 package() {
-  local root="${srcdir}/${_pkgname}-${pkgver}-linux-${CARCH}"
+  local root="${srcdir}/AfterTalk-${pkgver}-linux-${CARCH}"
+  if [[ ! -d "${root}" ]]; then
+    root="${srcdir}/${_pkgname}-${pkgver}-linux-${CARCH}"
+  fi
   if [[ ! -d "${root}" ]]; then
     root="${srcdir}"
   fi
