@@ -135,6 +135,16 @@ public enum ANAConstants {
     /// 3 × 16-byte AES blocks, `Remote Desktop` `FUN_00062de8` & `ARD Agent` `FUN_0001b568`).
     public static let encryptedInputEventSize: Int = 48
 
+    /// Fixed byte length of opcode `0x1F` Lock / Unlock Screen Curtain payload (`0x242` = `578` bytes;
+    /// fits within the `582`-byte DDP payload MTU). Verified from `Network Assistant Startup` v4.0.3
+    /// 68k `INIT 26` (`Handler_0x1f @ 0x23ac` and curtain display loop `@ 0x14c0..0x1518`):
+    /// - `+0x000`: `UInt8` `locked` (`0x00` = unlock, non-zero `0x01` = lock)
+    /// - `+0x001`: `UInt8` alignment padding (`0x00`, 68k/PPC 2-byte struct alignment)
+    /// - `+0x002..+0x101` (256 B): Pascal `Str255` primary/suffix curtain message (`D4 = payload[0x002]`, bytes at `+0x003`)
+    /// - `+0x102..+0x201` (256 B): Pascal `Str255` optional prefix curtain message (`D3 = payload[0x102]`, copied before `+0x002`)
+    /// - `+0x202..+0x241` (64 B): Pascal `Str63` optional PICT filename in Preferences folder (`0x00` = black text-only curtain)
+    public static let lockScreenPacketSize: Int = 578
+
     /// Fixed byte length of opcode `0x42` Open Application / Item request (`0x25A` = `602` bytes;
     /// `ARD Agent` `Handler_0x42 @ 0x00029298`).
     public static let openItemPacketSize: Int = 602
@@ -1123,20 +1133,28 @@ public struct ANAMessageRequest: Sendable, Equatable {
     }
 }
 
-/// Remote Screen Curtain lock/unlock request for opcode `0x1F` (`Handler_0x1f @ 0x00014fd4`,
+/// Remote Screen Curtain lock/unlock request for opcode `0x1F` (`ARD Agent` `Handler_0x1f @ 0x00014fd4`,
+/// Classic `Network Assistant Startup` v4.0.3 `INIT 26` `Handler_0x1f @ 0x23ac` & curtain loop `@ 0x14c0..0x1518`;
 /// requires `naprivs & 0x80000002`).
 ///
-/// Verified wire prefix: byte `0` is `0x00` to unlock, non-zero (`0x01`) to lock, followed
-/// by the MacRoman curtain message string.
+/// Exact 578-byte (`0x242`) big-endian wire layout verified directly from 68k `INIT 26`:
+/// - `+0x000`: `UInt8` `locked` (`0x00` = unlock, `0x01` = lock)
+/// - `+0x001`: `UInt8` alignment padding (`0x00`)
+/// - `+0x002..+0x101` (256 B): Pascal `Str255` main/suffix curtain text (copied after `+0x102`)
+/// - `+0x102..+0x201` (256 B): Pascal `Str255` prefix curtain text (copied first; used when message > 255 B)
+/// - `+0x202..+0x241` (64 B): Pascal `Str63` optional PICT filename in `Preferences` folder
 public struct ANAScreenLockRequest: Sendable, Equatable {
     /// `true` to engage Screen Curtain (byte `0 = 0x01`), `false` to release (byte `0 = 0x00`).
     public let locked: Bool
-    /// Curtain message displayed on the locked workstation screen.
+    /// Curtain message displayed on the locked workstation screen (up to 510 MacRoman bytes across both `Str255` slots).
     public let curtainMessage: String
+    /// Optional `PICT` filename in the workstation's `Preferences` folder (empty = solid black curtain with centered text).
+    public let pictureName: String
 
-    public init(locked: Bool, curtainMessage: String = "") {
+    public init(locked: Bool, curtainMessage: String = "", pictureName: String = "") {
         self.locked = locked
         self.curtainMessage = curtainMessage
+        self.pictureName = pictureName
     }
 }
 
@@ -2601,34 +2619,106 @@ public enum ANAWireCodec {
         return ANAMessageRequest(title: title, body: body)
     }
 
-    /// Encode opcode `0x1F` Lock / Unlock Curtain Screen (`Handler_0x1f @ 0x00014fd4`).
+    /// Encode opcode `0x1F` Lock / Unlock Curtain Screen (`0x242` = `578` bytes).
     ///
-    /// Verified prefix: byte `0` = `0x01` (lock) or `0x00` (unlock), followed by MacRoman
-    /// Pascal `Str255` curtain message.
+    /// Wire layout verified directly from Classic Mac OS `Network Assistant Startup` v4.0.3
+    /// (`INIT 26` `Handler_0x1f @ 0x23ac` and curtain display loop `@ 0x14c0..0x1518`):
+    /// - `+0x000`: `0x01` (lock) or `0x00` (unlock) (`tst.b (a0)` at `0x2424`)
+    /// - `+0x001`: `0x00` struct alignment padding byte (critical: omitting this byte shifts the
+    ///   curtain text left by 1 byte so the first character is misinterpreted as the `Str255` length
+    ///   byte at `+0x002` and truncated/corrupted with trailing receive-buffer garbage!)
+    /// - `+0x002..+0x101` (`256` B): Pascal `Str255` main/suffix text (`move.b (0x2,A0),D4b`, `lea (0x3,A0),A0`)
+    /// - `+0x102..+0x201` (`256` B): Pascal `Str255` prefix text (`move.b (0x102,A0),D3b`, `lea (0x103,A0),A0`)
+    /// - `+0x202..+0x241` (`64` B): Pascal `Str63` PICT filename (`pea (0x202,A0)`)
+    ///
+    /// Zero-filling the full 578-byte struct ensures `INIT 26` never reads stale bytes from
+    /// `+0x102` or `+0x202` in its reused DDP/UDP receive buffer.
     public static func encodeLockScreen(_ request: ANAScreenLockRequest) -> Data {
-        var out = Data()
-        out.append(request.locked ? 0x01 : 0x00)
-        let msgBytes = MacRomanCodec.encodeWithReplacement(request.curtainMessage).prefix(255)
-        out.append(UInt8(msgBytes.count))
-        out.append(contentsOf: msgBytes)
+        var out = Data(repeating: 0, count: ANAConstants.lockScreenPacketSize)
+        out[0] = request.locked ? 0x01 : 0x00
+        out[1] = 0x00 // 68k/PPC 2-byte alignment pad before Str255 at +0x002
+
+        guard request.locked else {
+            return out
+        }
+
+        // INIT 26 @ 0x14c6..0x14fc copies the prefix Str255 at +0x102 first (len D3), then appends
+        // the Str255 at +0x002 (len D4). For messages <= 255 bytes we place the entire message at
+        // +0x002 (leaving +0x102 empty); for 256..510 bytes we place the first 255 bytes at +0x102
+        // and the remainder at +0x002 so the concatenated curtain displays in exact order.
+        let encoded = Array(MacRomanCodec.encodeWithReplacement(request.curtainMessage).prefix(510))
+        if encoded.count <= 255 {
+            out[0x002] = UInt8(encoded.count)
+            for (idx, byte) in encoded.enumerated() {
+                out[0x003 + idx] = byte
+            }
+        } else {
+            let prefixSlice = encoded.prefix(255)
+            let suffixSlice = encoded.dropFirst(255)
+            out[0x102] = UInt8(prefixSlice.count)
+            for (idx, byte) in prefixSlice.enumerated() {
+                out[0x103 + idx] = byte
+            }
+            out[0x002] = UInt8(suffixSlice.count)
+            for (idx, byte) in suffixSlice.enumerated() {
+                out[0x003 + idx] = byte
+            }
+        }
+
+        // Optional Preferences-folder PICT filename (Str63 at +0x202..+0x241).
+        let pictBytes = Array(MacRomanCodec.encodeWithReplacement(request.pictureName).prefix(63))
+        if !pictBytes.isEmpty {
+            out[0x202] = UInt8(pictBytes.count)
+            for (idx, byte) in pictBytes.enumerated() {
+                out[0x203 + idx] = byte
+            }
+        }
         return out
     }
 
-    /// Decode opcode `0x1F` Lock / Unlock Curtain Screen payload.
+    /// Decode opcode `0x1F` Lock / Unlock Curtain Screen payload (`0x242` = `578` bytes).
+    ///
+    /// Reconstructs the display message in the exact concatenation order performed by Classic
+    /// `Network Assistant Startup` v4.0.3 (`INIT 26 @ 0x14c0..0x1518`): `Str255(+0x102) + Str255(+0x002)`,
+    /// plus optional `Str63(+0x202)` PICT filename.
     public static func decodeLockScreen(_ payload: Data) throws -> ANAScreenLockRequest {
         guard !payload.isEmpty else {
             throw ANAWireError.truncatedData(expected: 1, available: 0)
         }
         let b = payload.startIndex
         let locked = payload[b] != 0
-        var message = ""
-        if payload.count >= 2 {
-            let len = Int(payload[b + 1])
-            if 2 + len <= payload.count {
-                message = MacRomanCodec.decode(Data(payload[(b + 2)..<(b + 2 + len)])) ?? ""
+        guard locked else {
+            return ANAScreenLockRequest(locked: false, curtainMessage: "", pictureName: "")
+        }
+
+        // Read optional prefix Str255 at +0x102 (copied first by INIT 26 @ 0x14d8..0x14e6).
+        var prefixText = ""
+        if payload.count > 0x102 {
+            let pLen = Int(payload[b + 0x102])
+            if 0x103 + pLen <= payload.count && pLen > 0 {
+                prefixText = MacRomanCodec.decode(Data(payload[(b + 0x103)..<(b + 0x103 + pLen)])) ?? ""
             }
         }
-        return ANAScreenLockRequest(locked: locked, curtainMessage: message)
+
+        // Read primary/suffix Str255 at +0x002 (copied second by INIT 26 @ 0x14ec..0x14fa).
+        var mainText = ""
+        if payload.count > 0x002 {
+            let mLen = Int(payload[b + 0x002])
+            if 0x003 + mLen <= payload.count && mLen > 0 {
+                mainText = MacRomanCodec.decode(Data(payload[(b + 0x003)..<(b + 0x003 + mLen)])) ?? ""
+            }
+        }
+
+        // Read optional Str63 PICT filename at +0x202 (`INIT 26 @ 0x1506`).
+        var pictName = ""
+        if payload.count > 0x202 {
+            let picLen = Int(payload[b + 0x202])
+            if 0x203 + picLen <= payload.count && picLen > 0 {
+                pictName = MacRomanCodec.decode(Data(payload[(b + 0x203)..<(b + 0x203 + picLen)])) ?? ""
+            }
+        }
+
+        return ANAScreenLockRequest(locked: true, curtainMessage: prefixText + mainText, pictureName: pictName)
     }
 
     /// Encode opcode `0x3D` Power Control (`4` bytes: `+0..+1` zero, `+2..+3` `Int16` BE `ANAPowerAction`;

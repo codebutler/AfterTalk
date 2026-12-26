@@ -236,6 +236,40 @@ struct ANAWireAndFramebufferTests {
         #expect(ANACrypto.classicPasswordHash("AFTPASS1") == 0xF145_BF53)
         #expect(ANACrypto.classicPasswordHash("aftpass1") != ANACrypto.classicPasswordHash("AFTPASS1"))
 
+        // 0x1F Lock / Unlock Screen Curtain: exact 578-byte (0x242) struct verified against
+        // Classic `Network Assistant Startup` v4.0.3 `INIT 26` (`@ 0x14c0..0x1518` & `Handler_0x1f @ 0x23ac`):
+        // +0x000 locked flag, +0x001 alignment pad (0x00), +0x002 Str255 main text, +0x102 Str255 prefix, +0x202 Str63 PICT name.
+        let lockMsg = "Screen locked by Administrator."
+        let lockWire = ANAWireCodec.encodeLockScreen(ANAScreenLockRequest(locked: true, curtainMessage: lockMsg))
+        #expect(lockWire.count == ANAConstants.lockScreenPacketSize)
+        #expect(lockWire.count == 578)
+        #expect(lockWire.count <= ANAConstants.maxDDPPayloadSize)
+        #expect(lockWire[0] == 0x01)
+        #expect(lockWire[1] == 0x00) // alignment pad so 'S' is at +3, NOT +2!
+        #expect(lockWire[2] == UInt8(lockMsg.count))
+        #expect(lockWire[3] == UInt8(ascii: "S"))
+        #expect(lockWire[0x102] == 0x00)
+        #expect(lockWire[0x202] == 0x00)
+        #expect(try ANAWireCodec.decodeLockScreen(lockWire) == ANAScreenLockRequest(locked: true, curtainMessage: lockMsg))
+
+        // Long curtain message (>255 B) splits across +0x102 (first 255 B) and +0x002 (remainder) + optional PICT name at +0x202
+        let longMsg = String(repeating: "A", count: 255) + "TailMessage"
+        let longWire = ANAWireCodec.encodeLockScreen(
+            ANAScreenLockRequest(locked: true, curtainMessage: longMsg, pictureName: "Lock Screen Picture")
+        )
+        #expect(longWire.count == 578)
+        #expect(longWire[0x102] == 255)
+        #expect(longWire[0x002] == 11)
+        #expect(longWire[0x202] == 19)
+        let decodedLong = try ANAWireCodec.decodeLockScreen(longWire)
+        #expect(decodedLong == ANAScreenLockRequest(locked: true, curtainMessage: longMsg, pictureName: "Lock Screen Picture"))
+
+        // Unlock payload has byte 0 == 0x00 and zeroed body
+        let unlockWire = ANAWireCodec.encodeLockScreen(ANAScreenLockRequest(locked: false))
+        #expect(unlockWire.count == 578)
+        #expect(unlockWire[0] == 0x00)
+        #expect(try ANAWireCodec.decodeLockScreen(unlockWire) == ANAScreenLockRequest(locked: false))
+
         // 0x3D Power Control: 4 B, action at +2..+3
         for action in ANAPowerAction.allCases {
             let wire = ANAWireCodec.encodePowerControl(action)
