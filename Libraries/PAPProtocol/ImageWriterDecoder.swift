@@ -20,11 +20,13 @@
 //     `ESC A` (6 lpi), `ESC B` (8 lpi), `ESC T nn` (nn/144" line feed), `ESC f` / `ESC r`
 //     (forward/reverse line feed), `ESC <` / `ESC >` (bidirectional/unidirectional),
 //     `ESC L nnn` (left margin), `ESC F nnnn` (dot position), `ESC c` (reset).
-// - Apple ImageWriter LQ Reference Manual (Addison-Wesley, 1988, ISBN 0-201-17751-X):
+// - Apple ImageWriter LQ Reference Manual (Addison-Wesley, 1988, ISBN 0-201-17751-X) &
+//   `LQ AppleTalk ImageWriter` v7.0.1 (`PDEF 5` `FUN_00000416`, `FUN_0000058c`, `FUN_00001820`):
 //   - 27-pin printhead (24 active graphics pins at 216 x 216 dpi), NBP type `"LQ"`,
-//     `ESC C nnnn` 3-byte-per-column (24-pin) high-resolution graphics where Byte 0 = pins 1–8,
-//     Byte 1 = pins 9–16, Byte 2 = pins 17–24 (LSB bit 0 = top pin of each 8-pin slice),
-//     plus backward-compatible ImageWriter II commands and 4-color CMYK ribbon (`ESC K`).
+//     `ESC C nnnn` 3-byte-per-column (24-pin) literal graphics and `ESC U nnnn b0 b1 b2`
+//     (`0x55`) 24-pin repeated-column graphics (emitted when a 3-byte column repeats >= 5 times)
+//     where Byte 0 = pins 1–8, Byte 1 = pins 9–16, Byte 2 = pins 17–24 (LSB bit 0 = top pin of
+//     each 8-pin slice), plus backward-compatible ImageWriter II commands and 4-color CMYK ribbon (`ESC K`).
 
 #if os(WASI)
 import FoundationEssentials
@@ -212,7 +214,8 @@ public struct ImageWriterDecodeResult: Equatable, Sendable {
 /// (zero regular expressions), handling text rendering, line spacing (`ESC A`/`B`/`T nn`),
 /// forward/reverse paper motion (`ESC f`/`r`), bidirectional/unidirectional flags (`ESC <`/`>`),
 /// 4-color CMYK ribbon selection (`ESC K 0..6`), 8-pin bit-image graphics (`ESC G`, `ESC g`,
-/// `ESC S`, `ESC V`), and ImageWriter LQ 24-pin 216 dpi vertical column graphics (`ESC C`).
+/// `ESC S`, `ESC V`), and ImageWriter LQ 24-pin 216 dpi vertical column graphics (`ESC C` literal
+/// and `ESC U` repeated columns per `LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_00000416`).
 public struct ImageWriterDecoder: Sendable {
     /// Decoder configuration options.
     public let options: ImageWriterDecoderOptions
@@ -234,6 +237,9 @@ public struct ImageWriterDecoder: Sendable {
         case read8PinGraphics(remaining: Int)
         /// Consuming `remaining` raw bytes for ImageWriter LQ 24-pin graphics (`ESC C`, 3 bytes per column).
         case read24PinGraphics(remaining: Int, columnBytes: [UInt8])
+        /// Consuming the 3 vertical pin bytes (`b0 b1 b2`) for ImageWriter LQ 24-pin repeat (`ESC U nnnn b0 b1 b2`,
+        /// `LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_00000416`).
+        case read24PinRepeatFillU(count: Int, columnBytes: [UInt8])
         /// Consuming fixed number of ignored parameter bytes (e.g., `ESC Z`/`ESC D` 2-byte DIP bitmasks).
         case skipBytes(remaining: Int)
     }
@@ -248,6 +254,7 @@ public struct ImageWriterDecoder: Sendable {
         case graphicsS          // ESC S nnnn (nnnn bytes)
         case repeatV            // ESC V nnnn c (repeat c nnnn times)
         case lqGraphicsC        // ESC C nnnn (nnnn 3-byte 24-pin columns on LQ)
+        case lqRepeatU          // ESC U nnnn b0 b1 b2 (repeat 3-byte 24-pin column nnnn times on LQ)
     }
 
     private enum SingleParamCommand {
@@ -481,12 +488,16 @@ public struct ImageWriterDecoder: Sendable {
                 // 4-color CMYK ribbon selection (ImageWriter II Tech Ref Ch. 4)
                 case 0x4B: state = .readSingleParam(command: .ribbonColorK) // ESC K 0..6
 
-                // Bit-image graphics (ImageWriter II Ch. 5 & LQ Ch. 5)
+                // Bit-image graphics (ImageWriter II Ch. 5 & LQ Ch. 5 / PDEF 5 FUN_00000416)
                 case 0x47: state = .readDigits(command: .graphicsG, expected: 4, buffer: [])      // ESC G nnnn
                 case 0x67: state = .readDigits(command: .graphicsSmallG, expected: 3, buffer: []) // ESC g nnn
                 case 0x53: state = .readDigits(command: .graphicsS, expected: 4, buffer: [])      // ESC S nnnn
                 case 0x56: state = .readDigits(command: .repeatV, expected: 4, buffer: [])        // ESC V nnnn c
-                case 0x43: state = .readDigits(command: .lqGraphicsC, expected: 4, buffer: [])    // ESC C nnnn (LQ 24-pin)
+                case 0x43: state = .readDigits(command: .lqGraphicsC, expected: 4, buffer: [])    // ESC C nnnn (LQ 24-pin literal)
+                case 0x55: state = .readDigits(command: .lqRepeatU, expected: 4, buffer: [])      // ESC U nnnn b0 b1 b2 (LQ 24-pin repeat)
+
+                // Interactive device identification query (answered at PAP layer by PAPServer; ignored if in stream)
+                case 0x3F: break                                                                  // ESC ? (LQ ID query)
 
                 // Reset & DIP-switch parameter sequences
                 case 0x63: resetPrinterState()              // ESC c (software reset)
@@ -530,6 +541,10 @@ public struct ImageWriterDecoder: Sendable {
                         // ESC C nnnn: ImageWriter LQ 24-pin graphics — nnnn columns * 3 bytes/column
                         let totalBytes = count * 3
                         state = totalBytes > 0 ? .read24PinGraphics(remaining: totalBytes, columnBytes: []) : .normal
+                    case .lqRepeatU:
+                        // ESC U nnnn b0 b1 b2 (`LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_00000416`):
+                        // Always consume the 3 vertical pin bytes even if count == 0 to keep parser synchronized.
+                        state = .read24PinRepeatFillU(count: count, columnBytes: [])
                     }
                 }
 
@@ -572,6 +587,20 @@ public struct ImageWriterDecoder: Sendable {
                     state = .read24PinGraphics(remaining: remaining - 1, columnBytes: colBytes)
                 } else {
                     state = .normal
+                }
+
+            case .read24PinRepeatFillU(let count, var colBytes):
+                // `LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_00000416` (`0x0416..0x048e`):
+                // Bytes arrive top-to-bottom: b0 = pins 0..7, b1 = pins 8..15, b2 = pins 16..23.
+                colBytes.append(byte)
+                if colBytes.count == 3 {
+                    let (b0, b1, b2) = (colBytes[0], colBytes[1], colBytes[2])
+                    for _ in 0..<count {
+                        plot24PinColumn(b0: b0, b1: b1, b2: b2)
+                    }
+                    state = .normal
+                } else {
+                    state = .read24PinRepeatFillU(count: count, columnBytes: colBytes)
                 }
 
             case .skipBytes(let remaining):

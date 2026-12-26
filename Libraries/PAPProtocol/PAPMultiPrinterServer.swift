@@ -54,9 +54,15 @@ public struct PAPBoundPrinter: Sendable, Equatable {
 /// ``AppleTalkNode``, a single shared standalone ``AppleTalkDatagramIO``, or a
 /// per-socket ``AppleTalkDatagramIO`` factory (for macOS `XPCDDPDatagramIO`).
 ///
-/// Each configured virtual printer receives a distinct Session Listening Socket (SLS),
-/// independent NBP registration(s), and an isolated ``PAPServer`` arbitration state machine,
-/// while routing all received print jobs through a unified `onJobReceived` callback tagged
+/// Each configured virtual printer receives a distinct listening socket and independent
+/// NBP registration(s):
+/// - `.laserWriter`, `.imageWriterII`, `.imageWriterLQ`, and `.deskWriter` run over
+///   ``PAPServer`` (ATP/DDP type 3; *Inside AppleTalk* Ch. 10).
+/// - `.styleWriter` runs over ``GrayShareServer`` (ADSP/DDP type 7; `Printer Share` v1.1.3
+///   `CODE 12`/`13`), advertising authentic spaceless NBP types `"ColorStyleWriter2400"`,
+///   `"StyleWriter1200"`, and `"ColorStyleWriterPro"`.
+///
+/// All received print jobs are routed through the unified `onJobReceived` callback tagged
 /// with the receiving printer's ``ClassicPrinterType``.
 public actor PAPMultiPrinterServer {
     private enum Mode {
@@ -71,6 +77,7 @@ public actor PAPMultiPrinterServer {
     private let onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)?
 
     private var servers: [PAPServer] = []
+    private var grayShareServers: [GrayShareServer] = []
     private var boundPrinters: [PAPBoundPrinter] = []
 
     // Shared-IO multiplexing state
@@ -127,48 +134,93 @@ public actor PAPMultiPrinterServer {
     /// Bound printer endpoints once started.
     public var listeningPrinters: [PAPBoundPrinter] { boundPrinters }
 
-    /// Start all configured virtual AppleTalk printers and return their bound SLS addresses.
+    /// Start all configured virtual AppleTalk printers (PAP + ADSP GrayShare) and return their bound addresses.
     @discardableResult
     public func start() async throws -> [PAPBoundPrinter] {
         guard !isRunning else { return boundPrinters }
         guard !configurations.isEmpty else { return [] }
 
         var startedServers: [PAPServer] = []
+        var startedGrayShare: [GrayShareServer] = []
         var startedBounds: [PAPBoundPrinter] = []
+        let grayShareCallback: (@Sendable (GrayShareSpoolJob) async -> Void)?
+        if let cb = self.onJobReceived {
+            grayShareCallback = { spoolJob in
+                await cb(spoolJob.asReceivedPrintJob())
+            }
+        } else {
+            grayShareCallback = nil
+        }
 
         do {
             switch mode {
             case .node(let node):
                 for config in configurations {
-                    let srv = PAPServer(node: node, configuration: config, onJobReceived: onJobReceived)
-                    let addr = try await srv.start()
-                    startedServers.append(srv)
-                    startedBounds.append(PAPBoundPrinter(
-                        printerType: config.printerType,
-                        printerName: config.printerName,
-                        nbpType: config.nbpType,
-                        address: addr
-                    ))
+                    if config.printerType.transport == .adspGrayShare {
+                        let gsConfig = GrayShareServerConfiguration(from: config)
+                        let gs = GrayShareServer(
+                            node: node,
+                            configuration: gsConfig,
+                            onJobReceived: grayShareCallback
+                        )
+                        let addr = try await gs.start()
+                        startedGrayShare.append(gs)
+                        startedBounds.append(PAPBoundPrinter(
+                            printerType: config.printerType,
+                            printerName: config.printerName,
+                            nbpType: config.nbpType,
+                            address: addr
+                        ))
+                    } else {
+                        let srv = PAPServer(node: node, configuration: config, onJobReceived: onJobReceived)
+                        let addr = try await srv.start()
+                        startedServers.append(srv)
+                        startedBounds.append(PAPBoundPrinter(
+                            printerType: config.printerType,
+                            printerName: config.printerName,
+                            nbpType: config.nbpType,
+                            address: addr
+                        ))
+                    }
                 }
 
             case .perSocketFactory(let interface, let makeIO):
                 for config in configurations {
                     let io = makeIO(config.slsSocket)
-                    let srv = PAPServer(
-                        io: io,
-                        interface: interface,
-                        ownsIO: true,
-                        configuration: config,
-                        onJobReceived: onJobReceived
-                    )
-                    let addr = try await srv.start()
-                    startedServers.append(srv)
-                    startedBounds.append(PAPBoundPrinter(
-                        printerType: config.printerType,
-                        printerName: config.printerName,
-                        nbpType: config.nbpType,
-                        address: addr
-                    ))
+                    if config.printerType.transport == .adspGrayShare {
+                        let gsConfig = GrayShareServerConfiguration(from: config)
+                        let gs = GrayShareServer(
+                            io: io,
+                            interface: interface,
+                            ownsIO: true,
+                            configuration: gsConfig,
+                            onJobReceived: grayShareCallback
+                        )
+                        let addr = try await gs.start()
+                        startedGrayShare.append(gs)
+                        startedBounds.append(PAPBoundPrinter(
+                            printerType: config.printerType,
+                            printerName: config.printerName,
+                            nbpType: config.nbpType,
+                            address: addr
+                        ))
+                    } else {
+                        let srv = PAPServer(
+                            io: io,
+                            interface: interface,
+                            ownsIO: true,
+                            configuration: config,
+                            onJobReceived: onJobReceived
+                        )
+                        let addr = try await srv.start()
+                        startedServers.append(srv)
+                        startedBounds.append(PAPBoundPrinter(
+                            printerType: config.printerType,
+                            printerName: config.printerName,
+                            nbpType: config.nbpType,
+                            address: addr
+                        ))
+                    }
                 }
 
             case .sharedIO(let io, let interface, let preferredAddress, let ownsIO):
@@ -196,33 +248,52 @@ public actor PAPMultiPrinterServer {
                 self.sharedMux = mux
                 self.sharedNodeAddress = acquired
 
-                // Bind every printer's SLS socket in the shared multiplexer before starting the reader loop.
+                // Bind every printer's listening socket in the shared multiplexer before starting the reader loop.
                 for config in configurations {
-                    let slsAddr = AppleTalkAddress(
+                    let listenAddr = AppleTalkAddress(
                         network: acquired.network,
                         node: acquired.node,
                         socket: config.slsSocket
                     )
-                    let slsIO = mux.bindFixedSocket(config.slsSocket)
-                    let srv = PAPServer(
-                        multiplexedSLSIO: slsIO,
-                        slsAddress: slsAddr,
-                        sharedMux: mux,
-                        configuration: config,
-                        onJobReceived: onJobReceived
-                    )
-                    let boundAddr = try await srv.start()
-                    startedServers.append(srv)
-                    startedBounds.append(PAPBoundPrinter(
-                        printerType: config.printerType,
-                        printerName: config.printerName,
-                        nbpType: config.nbpType,
-                        address: boundAddr
-                    ))
+                    let socketIO = mux.bindFixedSocket(config.slsSocket)
+                    if config.printerType.transport == .adspGrayShare {
+                        let gsConfig = GrayShareServerConfiguration(from: config)
+                        let gs = GrayShareServer(
+                            multiplexedListenerIO: socketIO,
+                            listenerAddress: listenAddr,
+                            configuration: gsConfig,
+                            onJobReceived: grayShareCallback
+                        )
+                        let boundAddr = try await gs.start()
+                        startedGrayShare.append(gs)
+                        startedBounds.append(PAPBoundPrinter(
+                            printerType: config.printerType,
+                            printerName: config.printerName,
+                            nbpType: config.nbpType,
+                            address: boundAddr
+                        ))
+                    } else {
+                        let srv = PAPServer(
+                            multiplexedSLSIO: socketIO,
+                            slsAddress: listenAddr,
+                            sharedMux: mux,
+                            configuration: config,
+                            onJobReceived: onJobReceived
+                        )
+                        let boundAddr = try await srv.start()
+                        startedServers.append(srv)
+                        startedBounds.append(PAPBoundPrinter(
+                            printerType: config.printerType,
+                            printerName: config.printerName,
+                            nbpType: config.nbpType,
+                            address: boundAddr
+                        ))
+                    }
                 }
 
                 isRunning = true
                 self.servers = startedServers
+                self.grayShareServers = startedGrayShare
                 self.boundPrinters = startedBounds
 
                 readerTask = Task { [weak self] in
@@ -236,6 +307,9 @@ public actor PAPMultiPrinterServer {
             for srv in startedServers {
                 await srv.stop()
             }
+            for gs in startedGrayShare {
+                await gs.stop()
+            }
             sharedMux?.closeAll()
             sharedMux = nil
             if case .sharedIO(let io, _, _, let ownsIO) = mode, ownsIO {
@@ -245,6 +319,7 @@ public actor PAPMultiPrinterServer {
         }
 
         self.servers = startedServers
+        self.grayShareServers = startedGrayShare
         self.boundPrinters = startedBounds
         isRunning = true
         multiPAPLogger.info("PAPMultiPrinterServer started \(startedBounds.count) virtual printer(s)")
@@ -253,17 +328,22 @@ public actor PAPMultiPrinterServer {
 
     /// Stop all hosted virtual printers and release shared I/O resources.
     public func stop() async {
-        guard isRunning || !servers.isEmpty || sharedMux != nil else { return }
+        guard isRunning || !servers.isEmpty || !grayShareServers.isEmpty || sharedMux != nil else { return }
         isRunning = false
 
         readerTask?.cancel()
         readerTask = nil
 
         let currentServers = servers
+        let currentGrayShare = grayShareServers
         servers.removeAll()
+        grayShareServers.removeAll()
         boundPrinters.removeAll()
         for srv in currentServers {
             await srv.stop()
+        }
+        for gs in currentGrayShare {
+            await gs.stop()
         }
 
         sharedMux?.closeAll()
