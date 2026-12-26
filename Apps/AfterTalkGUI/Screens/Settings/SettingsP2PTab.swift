@@ -142,6 +142,7 @@ extension SettingsScreen {
             let visBinding = Binding<Int32>(
                 get: { p2p.visibilityIndex },
                 set: { idx in
+                    guard idx != p2p.visibilityIndex else { return }
                     let all = PeerVisibility.allCases
                     if idx >= 0 && Int(idx) < all.count {
                         p2p.setVisibility(all[Int(idx)])

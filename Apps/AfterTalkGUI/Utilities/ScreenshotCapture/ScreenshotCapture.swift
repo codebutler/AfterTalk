@@ -40,6 +40,13 @@ enum ScreenshotCapture {
             }
             return
         }
+        if ProcessInfo.processInfo.environment["AFTERTALK_IDLE_PURITY_CHECK"] == "1" {
+            appState.hasAutoStartedDiscovery = true
+            Task { @MainActor in
+                await runIdlePurityCheck(appState: appState)
+            }
+            return
+        }
         guard let dirPath = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"],
               !dirPath.isEmpty else {
             return

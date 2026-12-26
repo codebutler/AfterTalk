@@ -340,6 +340,7 @@ final class P2PService {
 
     func setVisibility(_ vis: PeerVisibility) {
         if let idx = PeerVisibility.allCases.firstIndex(of: vis) {
+            guard visibilityIndex != Int32(idx) || snapshot.visibility != vis else { return }
             visibilityIndex = Int32(idx)
         }
         persistPreferences()
