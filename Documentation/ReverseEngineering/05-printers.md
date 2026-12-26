@@ -1,0 +1,372 @@
+# Workstream 05 (`05-printers`): Classic Mac OS Printer Drivers, GrayShare & LPR Reverse Engineering Report
+
+**Campaign:** AfterTalk Classic Mac OS Reverse Engineering Campaign — Priority 1  
+**Scope:** Authentic Classic Mac OS Chooser printer drivers (`ImageWriter` / `AppleTalk ImageWriter` / `LQ AppleTalk ImageWriter`, `DeskWriter 3.1` / `5.0`, `StyleWriter 1200` / `Color StyleWriter 1500` / `2200` / `2500` / `Pro` + `Printer Share` / **GrayShare**, `LaserWriter 8` / `PrintingLib` / `Desktop Printer Utility`)  
+**Target Codebase Diff:** `Libraries/PAPProtocol/` (read-only audit)  
+**Vault Paths:**
+- Extracted binaries & resources: `~/AfterTalkRE/extracted/05-printers/`
+- Ghidra 11.3.2 projects: `~/AfterTalkRE/ghidra_projects/05-printers/`
+- Disassembly / C pseudocode / symbols: `~/AfterTalkRE/disassembly/05-printers/`
+
+---
+
+## Executive Summary of Critical Findings
+
+Reverse engineering the authentic 68k and PowerPC Classic Mac OS printer drivers uncovered **seven high-impact wire-protocol mismatches** (including one complete transport-layer misconception) against AfterTalk's current `Libraries/PAPProtocol/` implementation:
+
+1. **GrayShare / Color StyleWriter is NOT PAP and does NOT send raster bands (`MISMATCH — ARCHITECTURAL`)**:
+   - Authentic `Printer Share` v1.1.3 (`INIT/pbc2`) and `StyleWriter 1200` / `Color SW 1500` / `Color SW 2500` / `Color SW Pro` run over **ADSP (AppleTalk Data Stream Protocol)** — never PAP.
+   - Their real NBP entity types have **no spaces**: `"StyleWriter1200"`, `"ColorStyleWriter2400"` (used by 2200/2400/2500), and `"ColorStyleWriterPro"` — none of AfterTalk's `"Color StyleWriter"`, `"StyleWriter"`, or `"GrayShare"` match Chooser lookups.
+   - **Can we decode GrayShare raster bands directly to PNG/PDF? No — GrayShare does not transmit raster bands.** Over ADSP, the client uses a 12-opcode binary RPC protocol (`0x00..0x16`) to stream a **dual-fork QuickDraw `strm` spool file** (12 tagged stream types: `Indx`, `Shpe`, `Text`, `Rgn `, `Poly`, `BitM`, `PixM`, `Mask`, `CTab`, `PixP`, `Stte`, `Patt` plus Mac resources). Rasterization occurs exclusively on the host Mac.
+2. **ImageWriter II & LQ PAP Status is a Binary Bitmask, NOT `"status: idle"` (`MISMATCH — BREAKS REAL DRIVERS`)**:
+   - `AppleTalk ImageWriter` v7.0.1 and `LQ AppleTalk ImageWriter` v7.0.1 test individual bits in the PAP `Status` payload via `_BitTst` (`0xA85D`). Sending ASCII `"status: idle"` sets byte 0 to `'s'` (`0x73 = 0b0111_0011`), which asserts **Sheet Feeder + Out of Paper + Cover Open**, causing real Classic Mac drivers to immediately throw hardware-fault alerts and abort printing. Idle status must be binary `[0x80, 0x00]` (color ribbon) or `[0x00, 0x00]` (mono), and busy `[0x80, 0x80]`.
+3. **ImageWriter LQ Requires Interactive `ESC ?` -> `"LQ[C][E/Fn][P]\r"` Device ID Handshake (`MISSING — BREAKS LQ`)**:
+   - At job start and end, `LQ AppleTalk ImageWriter` posts an async `PAPRead` and sends `ESC ?` (`0x1B 0x3F`). If the printer does not reply with `"LQ...\r"`, the driver aborts with Alert `-8136` (*"The selected device is not responding as an ImageWriter LQ."*). AfterTalk's `PAPServer` currently only responds to PostScript DSC queries on `.laserWriter`.
+4. **ImageWriter LQ Uses `ESC U nnnn b0 b1 b2` for 24-Pin Repeat Runs (`MISSING`)**:
+   - When a 24-pin (3-byte) column repeats >= 5 times, `LQ AppleTalk ImageWriter` emits `ESC U nnnn b0 b1 b2`. `ImageWriterDecoder.swift` only handles `ESC V` (8-pin repeat) and `ESC C` (24-pin literal), causing `ESC U` payloads to corrupt output as text.
+5. **DeskWriter PAP Status Requires `\r` Terminator and No Space After `:` (`MISMATCH — BREAKS DESKWRITER`)**:
+   - `DW 3.1 (AppleTalk)` loops until `'\r'` (`0x0D`) without skipping spaces after `':'`. AfterTalk's `"status: idle"` (no `\r`, space after `:`) causes the driver to scan past the status buffer into uninitialized stack memory and fail to parse `'i'`/`'b'`. Must be `"status:idle\r"` and `"status:busy\r"`.
+6. **DeskWriter PCL3 Emits `ESC * b <n> X` Horizontal Raster X-Offset (`MISSING`)**:
+   - `DW 3.1` emits lowercase combined `<n> x` (`ESC * b <n> X`) within raster blocks; `PCL3Decoder.swift` omits `case (0x2A, 0x62, 0x58)`, misaligning indented bands.
+7. **LaserWriter 8.5.1 DSC Query Gaps (`MISMATCH / MISSING`)**:
+   - Dynamic PPD feature queries from `PSUtilsLib.pef` use **`*?`** prefix (`%%?BeginFeatureQuery: *?LanguageLevel`), whereas `PostScriptDSC.swift` only matches `*LanguageLevel`.
+   - `PrintingLib` `TEXT 1004` sends an empty-argument `%%?BeginQuery:\r(OK) = flush\r%%?EndQuery: IMASpooler\r` spooler probe (not `rUaSpooler`), and `STR# 1014` queries `*Resolution`, `*InstalledMemory`, `*Duplex`, and `ADOIsBinaryOK?`, all missing from `PostScriptDSC.swift`.
+   - **Good news on Classic Mac LPR (RFC 1179):** `PrintingLib 8.5.1` (`PCFSharedLib68K`/`PCFSharedLibPPC`) matches AfterTalk's `LPRProtocol.swift` & `LPRServer.swift` byte-for-byte (port 515, ephemeral source port, default queue `"lp"`, control-file-first handshake, 6-line control file `H/P/<fmt>dfA/UdfA/N/J` with default format `'o'`, and `0`-length streaming + final `0x00` ACK).
+
+---
+
+## 1. Exact Binaries Analyzed
+
+All disk images were read **strictly read-only** (pure Python HFS reader / `unar` + `hmount`/`hcopy` on temporary copies in the vault; zero writes to `/Volumes/mediaz/Retro Mac/`). Note: `ImageWriter 7.0.1.img`, `ImageWriter II-LQ AppleTalk.img`, and `StyleWriter II Install.img` on the media share are data-fork-only NDIF/ADC-compressed images missing their `bcem` resource forks; the exact uncompressed v7.0.1 ImageWriter/LQ drivers and Mac OS 8.0 StyleWriter/Printer Share/LaserWriter 8.5.1/PrintingLib/Desktop Printer Utility binaries were extracted from `HD00_512 Ultimate System 7.1.hda` and `MacOS8.0.img`. `Color_SW_2200.sit` (`Color SW 2200 2.1.2`, KenCode `kc\x00\x01` Tome) and `deskwriter-driver-50.hqx` (`GCcm/CMap` installer) were also unpacked and inspected; their driver architectures match the uncompressed `DW 3.1 (AppleTalk)` and `Color SW 2500` / `StyleWriter 1200` / `Printer Share` binaries analyzed in full below.
+
+### 1.1 Extracted Binaries & Provenance
+
+| Driver / Binary | Version | Type / Creator | Arch | Size (B) | SHA-256 (MacBinary `.bin` or PEF) | Source Media |
+|---|---|---|---|---:|---|---|
+| `AppleTalk ImageWriter` | 7.0.1 | `PRER` / `IWRX` | 68k | 51,712 | `a8cdc7ea125b3ca8afc98a80d79e2fadeedccf22128bc4d09b490ce513fe957b` | `HD00_512 Ultimate System 7.1.hda` |
+| `ImageWriter` | 7.0.1 | `PRES` / `IWRT` | 68k | 46,336 | `4edc36265f556944d41afcfa4486ed67c0df0cc391328a237b3d8f707ecc8cbf` | `HD00_512 Ultimate System 7.1.hda` |
+| `LQ AppleTalk ImageWriter` | 7.0.1 | `PRER` / `BWRX` | 68k | 74,368 | `9b5ac332e2f4828c8919106debb17aca80c702691bb4303cdc63b4d71f80d026` | `HD00_512 Ultimate System 7.1.hda` |
+| `LQ ImageWriter` | 7.0.1 | `PRES` / `BWRT` | 68k | 66,048 | `6704b54cd964bf82ccd49cc0bd78246d9bb6c415169b59f173536276d1871d13` | `HD00_512 Ultimate System 7.1.hda` |
+| `DW 3.1 (AppleTalk)` | 3.1 | `PRER` / `ZAM ` | 68k | 386,432 | `e033ad2f3adfe07b1caa17a89a60c9e06e236a9d3c04998448a3d3e0389a981f` | `deskwriter3.1.hqx` |
+| `DW Series 5.0 (AppleTalk)` | 5.0 | `GCcm` / `CMap` | 68k (packed) | 121,600 | `0e6fa963ca23522e67f69f5d85348bd1fc51f4b49b7f1130db4daff0f5b3506c` | `deskwriter-driver-50.hqx` |
+| `Printer Share` (GrayShare) | 1.1.3 | `INIT` / `pbc2` | 68k | 80,640 | `df053d88018ed9d5828ff777cb384a29d5a0b7dde29ee7d7ec3f2d45e2bbdba2` | `MacOS8.0.img` |
+| `StyleWriter 1200` | 2.1.1 | `PRER` / `dblo` | 68k/fat | 809,216 | `cde0a2b24ae852d75faec3f4b07ee3ea626a5afe42d915b842329896ba660486` | `MacOS8.0.img` |
+| `Color SW 1500` | 2.2.1 | `PRER` / `chle` | 68k/fat | 828,160 | `65d1e7d5de5be4a37f80da759110495add61807fefee2067a0973c03efd501f0` | `MacOS8.0.img` |
+| `Color SW 2500` | 2.2.1 | `PRER` / `auro` | 68k/fat | 828,544 | `2b8ee6dbc681c790b56606410217709f5ff28ccbaba62a49c9f36ab06f6d355a` | `MacOS8.0.img` |
+| `Color SW Pro` | 1.5.2 | `PRER` / `CRKt` | 68k | 410,624 | `ecad93dad06b3b48198355d14efd5a08bd268689618610613e363169aadd52b` | `MacOS8.0.img` |
+| `LaserWriter 8` | 8.5.1 | `PRER` / `vgrd` | PPC + 68k | 866,944 | `dc9052e8c915c3146b63980cdcee5ed8439b7c028221c887a3416e822bc75373` | `MacOS8.0.img` |
+| `PrintingLib` | 8.5.1 | `shlb` / `vgrd` | PPC + 68k | 1,120,256 | `bca2446e01333144edc03f109f1c05eb3be109ff3503ab71a5d859289e9db12e` | `MacOS8.0.img` |
+| `Desktop Printer Utility` | 1.0 | `APPL` / `dtpu` | PPC + 68k | 1,029,760 | `4ce4691dcf3cdfa23e4980bbea7fad0720b1b46da6eba2820389449fa668557c` | `MacOS8.0.img` |
+| `Desktop Printer Spooler` | 2.1 | `appe` / `dtps` | PPC + 68k | 44,544 | `63e4d0d690b07a486fedf0582d0e2beab023531be4c20d09443ee4d571080357` | `MacOS8.0.img` |
+
+### 1.2 Key Code Resources & PEF Fragments Decompiled (Ghidra 11.3.2 & `r2`)
+
+| Ghidra Project | Resource / PEF Fragment | Arch | Size (B) | SHA-256 (PEF) / Key Functions Analyzed |
+|---|---|---|---:|---|
+| `iw_lq` | `AppleTalk ImageWriter` `DRVR -8192`, `PDEF 0`, `PDEF 5`, `PDEF 10` | 68k | — | `DRVR` `0x035e` (init ESC), `FUN_000003dc` (512B PAP write); `PDEF 5` `FUN_0000137a` (bitmask status), `0x1288` (pitch), `0x12de`/`0x16b8` (`ESC K`), `0x159e..0x168a` (`ESC F/G/T/H`); `PDEF 10` `0x0026` (`PAPStatus`) |
+| `iw_lq` | `LQ AppleTalk ImageWriter` `DRVR -8192`, `PDEF 5`, `PDEF 10` | 68k | — | `PDEF 5` `FUN_00000416` (`ESC C` / `ESC U`), `FUN_0000058c` (24-pin bit packing), `0x1710..0x173e` (status bits), `0x1820` (`PAPRead` + `ESC ?`), `0x1dac` (open + query), `0x1ce6` (end verify `"LQ"`) |
+| `deskwriter` | `DW 3.1 (AppleTalk)` `PAP 0`, `PDEF 100`, `CODE 8157/8159/8166/8168/8170/8178/8188/8191` | 68k | — | `PAP 0` `0x09dc` (status copy); `PDEF 100` `FUN_00000b3c`, `FUN_00000d48`, `FUN_00000dfc` (status parser); `CODE 8170` `FUN_00000270` (`*b` `y/m/x/v/w`), `FUN_000005f2` (`*r B`); `CODE 8188` `0x0312` (`*r 1 U` / `*r -3 U`) |
+| `printer_share` | `Printer Share` `CODE 1` (Main), `6` (File), `7` (Chsr), `9` (Stream), `12` (adspRecipient), `13` (server), `17` (adspStream), `20` (port) | 68k | — | `CODE 13` `FUN_00000582`/`0074` (ADSP listener `dspCLInit`/`dspCLListen`/`ocAccept`); `CODE 12` `FUN_000000b2` (12-opcode dispatch `0x00..0x16`), `FUN_0000045a` (XOR auth), `FUN_000016e6` (data fork), `FUN_00000d86` (resource fork) |
+| `stylewriter_gs` | `StyleWriter 1200` / `Color SW 1500` / `Color SW 2500` `CODE` (`Chooser`, `RemotePrinter`, `EngineComm`) | 68k | — | `Chooser` `0x10f2`/`0x38cc` (`STR -9001` NBP lookup); `RemotePrinter` `FUN_00000cd4` (XOR cipher + `dspWrite`/`dspRead`); `strm 128` QuickDraw spool tags |
+| `lw8_lpr` | `PrintingLib/pef_6_PCFSharedLibPPC.pef` | PPC PEF | 131,792 | `a083c9f47de650b3c17062076dd58d1113bd05411ae8d252216b353917c10b15` — 392 funcs: `FUN_1000381c` (`STR# 1014` DSC queries), `FUN_10012e0c` (`PAPA` `'TAGS'`), `LPRConnData` default `'o'` (`0x6f` @ line 8418) |
+| `pcf68k` | `PrintingLib/pef_15_PCFSharedLib68K.pef` | 68k CFM | 99,968 | `e58d6c1da78347d4dcffb8b9bee01fb212bfc1281a78a3cb166a7d60a4f2479c` — Unstripped symbols: `allocLPRConnData`, `OpenLPRPrinter`, `send_LPRHandshake`, `send_LPRClosingData`, `CreateLPRCtrlFileData`, `CreateLPRCommandData`, `GetLPRPrinterStatus` |
+| `lw8_lpr` | `PrintingLib/pef_0_PSUtilsLib.pef` | PPC PEF | 40,816 | `63a8710904893d0013b57e7cc2d1e261b602d2c19559df936beb1c76ef69a794` — `0x10009329` (`%%?BeginFeatureQuery: *?^p\r`) |
+| `lw8_lpr` | `PrintingLib/pef_3_PPDLib.pef` | PPC PEF | 64,298 | `56939d49c11a5cee06e7e8d298981f6cc176144f66f240cf2e979f3db6ee9d94` — PAP `"status: "` & `"status: PrinterError: "` parsing |
+| `lw8_lpr` | `LaserWriter_8/pef_2_PrDraftLib.pef` | PPC PEF | 114,860 | `eafe2c0364c02a9f430d5b94e95a2612483a18b038be21a3fa2e4da95125ca30` — Draft/PostScript job orchestration |
+
+---
+
+## 2. ImageWriter II & LQ AppleTalk (`AppleTalk ImageWriter` v7.0.1 & `LQ AppleTalk ImageWriter` v7.0.1)
+
+### 2.1 NBP Entity Types
+- `AppleTalk ImageWriter` (`STR -4096`, `STR# -4092`, `PAPA -8192`): **`"ImageWriter"`**
+- `LQ AppleTalk ImageWriter` (`STR -4096`, `STR# -4092`, `PAPA -8192`): **`"LQ"`**
+- Chooser `STR# -4093` stores the escape query marker `ESC b` (`0x1B 0x62`).
+
+### 2.2 PAP `SendStatus` / `Status` & `OpenConnReply` Binary Bitmask (CRITICAL)
+Unlike PostScript LaserWriters, **AppleTalk ImageWriter II and LQ do NOT use ASCII `"status: idle"` strings.**
+
+- In `PDEF_IW_AT_10` (`PAPStatus` @ `0x0026`, `0x006e..0x0082`), the driver copies the raw PAP `Status` ATP TResp payload (`[4B unused 0x00000000][1B Pascal length][status bytes...]`) directly into `statusBuff` (`A4` in `PDEF_IW_AT_5`).
+- In `PDEF_IW_AT_5` (`FUN_0000137a`, `0x137a..0x150e`) and `PDEF_LQ_AT_5` (`0x1710..0x173e`), the driver tests individual bits relative to base `A4` using the classic Mac OS QuickDraw trap `_BitTst` (`0xA85D`), which uses **MSB-first bit numbering** (`bit N` = `byte[N / 8] & (0x80 >> (N % 8))`):
+
+| Offset from `A4` | Status Payload Byte | `_BitTst` Bit # | Bit Mask | Hardware Meaning | Driver Behavior When Set |
+|---:|---:|---:|---:|---|---|
+| `A4 + 0..3` | (4B ATP unused) | `0x00..0x1F` | — | PAP unused header (`0x00000000`) | Skipped |
+| `A4 + 4` | Pascal length | `0x20..0x27` | — | Length of status bytes (typically `2`) | Length prefix |
+| `A4 + 5` | **Byte 0** | **`0x28`** (40) | `0x80` | **Color ribbon installed** | Sets `colorRibbon` flag (`0xCF(A4)`) |
+| `A4 + 5` | **Byte 0** | **`0x29`** (41) | `0x40` | **Sheet feeder installed** | Sets `sheetFeeder` flag (`0xCE(A4)`) |
+| `A4 + 5` | **Byte 0** | **`0x2A`** (42) | `0x20` | **Out of paper** | **Aborts/halts with Alert `-8178` (`0xE00E`)** |
+| `A4 + 5` | **Byte 0** | **`0x2B`** (43) | `0x10` | **Cover open** | **Aborts/halts with Alert `-8177` (`0xE00F`)** |
+| `A4 + 5` | **Byte 0** | **`0x2C`** (44) | `0x08` | **Printer off-line / deselected** | **Aborts/halts with Alert `-8175` (`0xE011`)** |
+| `A4 + 5` | **Byte 0** | **`0x2D`** (45) | `0x04` | **Paper jam / sheet feeder empty** | **Aborts/halts with Alert `-8176` (`0xE010`)** |
+| `A4 + 6` | **Byte 1** | **`0x30`** (48) | `0x80` | **Printer busy / waiting** | Displays Dialog `-8171` (`0xE015`: *"Waiting for ImageWriter..."*) |
+
+- **Why AfterTalk's current `"status: idle"` breaks real Macs:** Byte 0 is ASCII `'s'` (`0x73 = 0b0111_0011`), which sets bits `0x29` (sheet feeder), `0x2A` (**Out of paper**), and `0x2B` (**Cover open**)! Real Classic Mac `AppleTalk ImageWriter` and `LQ AppleTalk ImageWriter` drivers immediately fail with fault alerts before sending a single page.
+- **Required PAP status payloads (raw bytes after the 1-byte Pascal length):**
+  - Idle (color ribbon): `Data([0x80, 0x00])` (or `Data([0x00, 0x00])` for monochrome)
+  - Busy (color ribbon): `Data([0x80, 0x80])`
+
+### 2.3 LQ AppleTalk ImageWriter Interactive `ESC ?` Device Identification Query (CRITICAL)
+Verified in `PDEF_LQ_AT_5`:
+1. **Job Start (`FUN_00001dac`, `0x1dac..0x1f20`):**
+   - Calls `0x15a0` (`OpenPAP` via `PAPA -8192`).
+   - Calls `FUN_00001820(buf=0xa8(a0), sendQueryFlag=1, timeout=1)` (`0x1820..0x18ba`):
+     - `0x18a2`: Posts an asynchronous **`PAPRead`** FIRST (into `0xa8(a0)`).
+     - `0x18ae..0x18b6`: Calls `EmitESC('?')` (`0x1cca` -> `0x1B 0x3F`) and flushes over PAP (`0x1c3c`, `EOF=0`).
+   - Parses the CR-terminated (`0x0D`) ASCII response in `0xa8(a0)` (`0x1e18..0x1eb6`):
+     - Bytes 0–1 **MUST be `'L'` (`0x4C`), `'Q'` (`0x51`)** — otherwise aborts with Alert `-8136` (`0xE038`: *"The selected device is not responding as an ImageWriter LQ."*).
+     - Optional capability letters before `'\r'` (`0x0D`):
+       - `'C'` (`0x43`): Color ribbon installed
+       - `'E'` (`0x45`) or `'F'` (`0x46`) followed by `'1'..'3'`: Cut-sheet feeder + bin count
+       - `'P'` (`0x50`): Push tractor installed
+   - **Recommended AfterTalk response to `ESC ?` on `.imageWriterLQ`:** `"LQC\r"` (color-capable LQ) or `"LQ\r"` (mono).
+2. **Job End (`FUN_00001ce6`, `0x1ce6..0x1da6`, called from `0x2180`):**
+   - Calls `0x1bf4` (flushes remaining print data with `EOF=1`).
+   - Calls `0x1820(buf=0xa8(a0), sendQueryFlag=1, timeout=0x1e)` (30 s timeout), sends `ESC ?` and verifies the `"LQ"` reply (`0x1d3a..0x1d5c`) before closing.
+
+### 2.4 ESC Init, Raster, Pitch, Color Ribbon & Bit Ordering
+- **PAP write framing (`DRVR_IW_AT_8192` `FUN_000003dc`):** Chunks writes to `0x200` (512 bytes) with `0x4B0` (1200 ticks = 20 s) timeout.
+- **Init sequence (`DRVR_IW_AT_8192` `@0x035e`):** `ESC c` (reset), `ESC T 24` (24/144" = 6 lpi), `ESC E` (elite), `ESC <` (bidirectional), `ESC "` (bold off), `FF` (`0x0C`).
+- **Pitch / horizontal graphics DPI (`PDEF_IW_AT_5` `0x1288`):** `ESC n` (72 dpi), `ESC N` (80 dpi), `ESC E` (96 dpi), `ESC q` (120 dpi), `ESC Q` (136 dpi), `ESC p` (144 dpi), `ESC P` (160 dpi).
+- **Color ribbon (`PDEF_IW_AT_5` `0x12de`, `0x16b8`):** `ESC K 1` (Yellow), `ESC K 2` (Magenta), `ESC K 3` (Cyan), `ESC K 0` (Black).
+- **Positioning & graphics (`PDEF_IW_AT_5` `0x159e..0x168a`):** `ESC F nnnn` (absolute dot X), `ESC G nnnn` (8-pin literal), `ESC V nnnn b` (8-pin repeat), `ESC T nn` (line spacing `nn/144"`), `ESC H nnnn` (form length), `ESC f` / `ESC r` (forward/reverse feed), `ESC <` / `ESC >`, `ESC !` / `ESC "`.
+- **8-pin & 24-pin bit ordering (`PDEF_LQ_AT_5` `FUN_0000058c`):** LSB (`bit 0`, `0x01`) = top pin, MSB (`bit 7`, `0x80`) = bottom pin. On LQ 24-pin, each vertical column is 3 bytes emitted top-to-bottom (byte 0 = pins 0–7, byte 1 = pins 8–15, byte 2 = pins 16–23).
+- **MISSING IN AFTERTALK — `ESC U nnnn b0 b1 b2` (LQ 24-Pin Repeat Command):**
+  - Verified in `PDEF_LQ_AT_5` `FUN_00000416` (`0x0416..0x048e`): when a 3-byte (24-pin) vertical column repeats `>= 5` times (`unaff_D5 >= 5`), the driver emits **`0x1B 0x55` (`ESC U`) + 4 ASCII decimal digits (`nnnn`) + 3 vertical pin bytes (`b0 b1 b2`)**. When `< 5`, it emits `0x1B 0x43` (`ESC C`) + 4 ASCII decimal digits + `3 * nnnn` literal bytes.
+  - `ImageWriterDecoder.swift:488-489` implements `0x56` (`ESC V`) and `0x43` (`ESC C`), but **omits `0x55` (`ESC U`)**.
+
+---
+
+## 3. DeskWriter 3.1 / 5.0 (`DW 3.1 (AppleTalk)` & `DW Series 5.0 (AppleTalk)`)
+
+### 3.1 NBP Type & PAP Status Format (CRITICAL)
+- **NBP type (`STR -4096`):** **`"DeskWriter"`**
+- **PAP `Status` / `OpenConnReply` string parsing (`PAP_DW31_0` `0x09dc`; `PDEF_DW31_100` `FUN_00000b3c`, `FUN_00000d48`, `FUN_00000dfc`):**
+  1. `PAP_DW31_0` copies the raw Pascal status string from the PAP TResp into `auStack_20c` **without appending a CR or NUL**.
+  2. `PDEF_DW31_100` `FUN_00000b3c` parses key/value pairs in a loop: **`while (*local_108 != '\r')`** (`0x0D`), splitting key names on `':'` and values on `';'` or `'\r'` via `FUN_00000dfc`.
+  3. **`FUN_00000dfc` does NOT skip leading whitespace after `':'`!**
+  4. `FUN_00000d48` compares the very first character immediately following `status:` against:
+     - `'i'` (`idle`): sets `isIdle` flag at offset `0x6E = 1` (note: if seen mid-job, triggers error `0xE057`).
+     - `'b'` (`busy`): clears `isIdle` (`0x6E = 0`).
+     - `'w'` (`waiting`): waiting state.
+     - `'P'` (`PrinterError:`): checks next token for `'j'` (paper jam) or 2nd char `'u'` (out of paper).
+- **Why AfterTalk's `"status: idle"` / `"status: busy"` fails:**
+  1. Missing trailing `'\r'` causes `FUN_00000b3c` to read past the end of the string into stack garbage until a random `0x0D` byte is hit.
+  2. The space after `':'` causes `FUN_00000d48` to read `' '` instead of `'i'` or `'b'`.
+- **Required PAP status strings for `.deskWriter`:**
+  - Idle: **`"status:idle\r"`**
+  - Busy: **`"status:busy\r"`**
+
+### 3.2 PCL3 Init, Compression Modes, Color Planes & Missing `ESC * b <n> X`
+Verified in `CODE_DW31_8157`, `8159`, `8166`, `8168`, `8170`, `8178`, `8188`, `8191`:
+- **Init & page setup:** `ESC E` (printer reset), `ESC * t 300 R` (300 dpi, from `RESL -8192 = 0x012C`), `ESC & l <n> A` (paper size), `ESC & l <n> H` (media source / eject), `ESC * p <n> X` (horizontal CAP in dots), `ESC * r 0 A` / `ESC * r 1 A` (start raster at margin / CAP), `ESC * r B` (end raster, `CODE_DW31_8170` `FUN_000005f2`).
+- **Color plane selection (`CODE_DW31_8188` `0x0312..0x034a`):**
+  - `ESC * r 1 U`: 1-plane monochrome (black).
+  - `ESC * r -3 U` (`-3` = `0xFD` signed): 3-plane CMY (`v` = Cyan, `v` = Magenta, `w` = Yellow + advance row).
+- **Compression modes:** Modes 0 (uncompressed), 1 (RLE), 2 (TIFF PackBits), and 3 (Delta Row) selected dynamically per scanline via `ESC * b <m> m` (or `<m> M`).
+- **Combined lowercase PCL3 raster stream (`CODE_DW31_8170` `FUN_00000270`, `0x0270..0x0380`):**
+  - Opens a combined `*b` sequence (`ESC * b ...`) and chains lowercase subcommands:
+    - `+<Y> y` (`ESC * b +<n> Y`: vertical Y-offset)
+    - `<m> m` (`ESC * b <m> M`: compression mode)
+    - **`<X> x` (`0x78` -> `ESC * b <n> X`: horizontal raster X-offset in dots/pixels!)**
+    - `<n> v <bytes>` (transfer raster plane) / `<n> w <bytes>` (transfer final plane/row)
+    - Terminates block with uppercase `<m> M` + `ESC * r B`.
+  - **MISSING IN AFTERTALK:** `PCL3Decoder.swift:412-439` implements `*b M`, `*b Y`, `*b V`, `*b W` (including lowercase combined continuation), but **has no handler for `case (0x2A, 0x62, 0x58)` (`ESC * b <n> X`)**, silently discarding horizontal X-offsets and left-aligning indented raster bands.
+- **DeskWriter-specific status/quality extensions (safely ignored by `PCL3Decoder`):** `ESC * r 1 Q` (print quality), `ESC * o 3 D` / `ESC * o 0 D` (depletion/shingling), `ESC * o 12i12n13i12N` + `ESC * o S` (status/config query), `ESC * r +3 K` / `+2 K` / `0 K`, `ESC & p 0 A`.
+
+---
+
+## 4. Color StyleWriter & StyleWriter II / `GrayShare` (`Printer Share` v1.1.3)
+
+This is the single biggest discovery of Workstream 05: **AfterTalk's current `.styleWriter` implementation (PAP transport, `"Color StyleWriter"`/`"StyleWriter"`/`"GrayShare"` NBP types, and assumption of PCL3/BubbleJet raster bands over PAP) does not match how authentic Classic Mac GrayShare / Color StyleWriter sharing works.**
+
+### 4.1 Transport Protocol is ADSP — NEVER PAP!
+- `Printer Share` v1.1.3 (`INIT/pbc2`) `STR# 128` explicitly states:
+  > *"Printer Share is unavailable because ADSP is not installed in your system software."*
+- `Printer Share` `CODE_13_server_Seg` (`FUN_00000582`, `FUN_0000089a`, `FUN_00000074`) opens an **ADSP Connection Listener** using AppleTalk Device Manager `PBControl` calls on `.MPP`/`.DSP`:
+  - `csCode = 0xFB` (`dspCLInit`): Initialize ADSP Connection Listener
+  - `csCode = 0xF9` (`dspCLListen`): Listen for incoming StyleWriter client connections
+  - `csCode = 0xF8` (`dspCLDeny`): Deny connection when busy/disabled
+  - `csCode = 0xFA` (`dspCLRemove`): Remove listener on shutdown
+  - `csCode = 0xFD` (`dspOpen`, `ocMode = 3` `ocAccept`): Accept client ADSP session
+- Client Chooser drivers (`StyleWriter 1200`, `Color SW 1500`, `Color SW 2500`, `Color SW Pro`) communicate exclusively via **ADSP** (`dspOpen` `ocRequest`, `dspWrite` `0xF5`, `dspRead` `0xF6`, `dspRemove` `0xFE`) in `CODE RemotePrinter` — they never send a single PAP packet.
+
+### 4.2 Exact NBP Entity Types (NO SPACES!)
+Verified from `StyleWriter 1200` / `Color SW 1500` / `Color SW 2500` `CODE_-8224_Chooser` (`0x10f2`, `0x38cc`, which loads `STR -9001` = `0xDCD7` as the NBP type) and `Color SW Pro` (`PSEL -8192`):
+
+| Classic Mac OS Driver | Version | Resource | Exact NBP Type String |
+|---|---|---|---|
+| `StyleWriter 1200` (and StyleWriter II GrayShare) | 2.1.1 | `STR -9001` | **`"StyleWriter1200"`** |
+| `Color SW 1500` | 2.2.1 | `STR -9001` | **`"StyleWriter1200"`** |
+| `Color SW 2500` (and 2200 / 2400 series) | 2.2.1 | `STR -9001` | **`"ColorStyleWriter2400"`** |
+| `Color SW Pro` | 1.5.2 | `PSEL -8192` | **`"ColorStyleWriterPro"`** |
+
+None of AfterTalk's current NBP types (`"Color StyleWriter"`, `"StyleWriter"`, `"GrayShare"` in `ClassicPrinterType.swift:59,71,88-90`) match any real Classic Mac Chooser driver!
+
+### 4.3 Complete GrayShare / PrinterShare ADSP Wire Protocol
+Decoded from `Printer Share` `CODE_12_adspRecipient_Seg` (`FUN_000000b2` dispatch table) and `StyleWriter 1200` / `Color SW 1500` `CODE_-8236_RemotePrinter`:
+
+#### Message Framing (Big-Endian over ADSP Stream)
+- **Client Request Header (10 bytes):**
+  ```
+  Offset  Size  Field
+  0x00    1     opcode      (even: 0x00, 0x02, ..., 0x16)
+  0x01    1     pad         (0x00)
+  0x02    4     txID        (uint32 BE transaction/correlation ID, echoed in reply)
+  0x06    4     payloadLen  (uint32 BE byte length of following payload)
+  0x0A    N     payload     (payloadLen bytes)
+  ```
+- **Server Reply Header (12 bytes):**
+  ```
+  Offset  Size  Field
+  0x00    1     opcode      (odd: request_opcode + 1 -> 0x01, 0x03, ..., 0x17)
+  0x01    1     pad         (0x00)
+  0x02    4     txID        (uint32 BE echoed from request)
+  0x06    4     payloadLen  (uint32 BE byte length of following payload)
+  0x0A    2     errorCode   (int16 BE Mac OS OSErr; 0 = noErr, 0x0702 = bad password)
+  0x0C    M     payload     (payloadLen bytes)
+  ```
+
+#### Complete 12-Opcode RPC Table (`CODE_PS_12_adspRecipient` `FUN_000000b2`)
+
+| Req | Rep | Server Function | Operation | Request Payload | Reply Payload |
+|---:|---:|---|---|---|---|
+| `0x00` | `0x01` | `FUN_000001ec` | **Open / Hello** | (empty / client info) | **8 B:** `[version: u16 = 0x0100][jobToken: u32][passwordRequired: u8][pad: u8]` |
+| `0x02` | `0x03` | `FUN_00000300` | **Close / Abort Session** | `jobToken (4B)` | (empty) |
+| `0x04` | `0x05` | `FUN_0000045a` | **Authenticate** | **70 B:** `jobToken (4B)` + `scrambledPassword (66B)` | (empty; `errorCode = 0x0702` if mismatch) |
+| `0x06` | `0x07` | `FUN_00000622` | **Query Printer Capability** | **8 B:** `jobToken (4B)` + `selector (u32)` | **4 B:** `value (u32)` |
+| `0x08` | `0x09` | `FUN_000007ae` | **Query Installed Fonts** | `jobToken (4B)` + Pascal font name list | Array of **4 B** entries: `(fontID: i16 or -1, index: u16)` checked via `_GetFNum`/`_GetFontName` |
+| `0x0A` | `0x0B` | `FUN_00001398` | **Get Status** | `jobToken (4B)` | **4 B:** `status (u32)` |
+| `0x0C` | `0x0D` | `FUN_00001508` | **Commit / Cancel Job** | **6 B:** `jobToken (4B)` + `cancelFlag (u16)` | (empty; `cancelFlag == 0` commits spool file to queue, non-zero deletes) |
+| `0x0E` | `0x0F` | `FUN_000016e6` (`192a`/`1b74`) | **Write Spool Data Fork** | `jobToken (4B)` + raw bytes streamed in `0x200`-byte ADSP chunks | (empty) |
+| `0x10` | `0x11` | `FUN_00000b16` | **Get Driver Resource** | `jobToken (4B)` + `resType (4B)` + `resID (i16)` | `byteCount (u32)` + raw resource bytes from host printer file (`_Get1Resource`) |
+| `0x12` | `0x13` | `FUN_00000f9a` | **Count / Check Resource** | `jobToken (4B)` + `resType (4B)` | Count / presence info |
+| `0x14` | `0x15` | `FUN_0000111a` | **Send Named Resource / Profile** | `jobToken (4B)` + two chunked handles (`0x200` B chunks, e.g., ColorSync / font data) | (empty) |
+| `0x16` | `0x17` | `FUN_00000d86` | **Add Resource to Spool File** | **16 B header:** `[jobToken: u32][resType: u32][resID: i16][useIDFlag: u16][byteCount: u32]` + raw resource bytes | (empty; written to spool resource fork via `_AddResource`) |
+
+- **Password XOR Cipher (`CODE_PS_12_adspRecipient` `FUN_0000045a` & `CODE_CSW1500_RemotePrinter` `FUN_00000cd4`):** Uses a deterministic PRNG-based XOR stream initialized with constants `0x7607` and `0xAB` over the 66-byte password block (when `passwordRequired == 0` in `0x01`, `0x04` is skipped).
+
+### 4.4 Definitive Answer: Can We Decode GrayShare Raster Bands Directly to PNG/PDF?
+**NO — GrayShare does NOT transmit raster bands over the network!**
+
+- Inspection of `StyleWriter 1200` / `Color SW 1500` / `Color SW 2500` / `Color SW Pro` (`strm 128` resource and code segments `RemoteCapture`, `IndexStreamerWrite`, `ShapesWrite`, `BitMapWrite`, `PixMapWrite`, `TextWrite`, `StatesWrite`) proves that the client captures **QuickDraw drawing calls** into a **dual-fork QuickDraw Spool File** and streams:
+  - **Data fork** (via opcode `0x0E`): Tagged QuickDraw stream records using 12 four-character stream type tags (`strm 128`):
+    - `Indx` (page/record index), `Shpe` (QuickDraw shapes), `Text` (text runs), `Rgn ` (regions), `Poly` (polygons), `BitM` (1-bit BitMaps), `PixM` (color PixMaps), `Mask` (clipping/transfer masks), `CTab` (ColorTables), `PixP` (PixPats), `Stte` (GrafPort/CGrafPort state), `Patt` (8×8 Patterns).
+  - **Resource fork** (via opcode `0x16`): Print record (`PREC`), ColorSync profiles, and font/spool metadata.
+- Rasterization to Canon BubbleJet / HP PCL3 ink bands happens **exclusively on the host Mac** (`EnginePrinting` / `BandColor` / `EngineDiffusion` segments) after the entire QuickDraw spool file is received and committed via opcode `0x0C`.
+- **Implementation Roadmap for Authentic GrayShare Support in AfterTalk:**
+  1. Register an **ADSP listener** (reusing AfterTalk's existing ADSP library) with NBP types `"StyleWriter1200"`, `"ColorStyleWriter2400"`, and `"ColorStyleWriterPro"`.
+  2. Implement the 12-opcode GrayShare ADSP RPC state machine (`0x00..0x17`) to accept the dual-fork spool file (and answer font/capability/driver-resource queries).
+  3. Capture the QuickDraw `strm` data fork + resource fork (and optionally implement a QuickDraw `strm` renderer for `BitM`/`PixM`/`Shpe`/`Text` -> PNG/PDF, or convert embedded `BitM`/`PixM` bands and vector primitives to PDF).
+
+---
+
+## 5. LaserWriter 8.5.1, `PrintingLib` 8.5.1 & `Desktop Printer Utility` 1.0
+
+### 5.1 NBP Types & PAP Status / EOF Flow
+- **NBP types:** `"LaserWriter"` (`LaserWriter_8` `STR -4096`), plus `"LaserWriter_CSCP"` referenced in `PCFSharedLibPPC`.
+- **PAP status strings (`PrintingLib` `STR# 1013` & `PPDLib.pef`):** Expects `"status: "` prefix (`"status: idle"`, `"status: busy; source: AppleTalk"`, `"status: processing"`, `"status: unknown"`) and `"status: PrinterError: <reason>"`. **Matches AfterTalk `ClassicPrinterType.laserWriter`.**
+- **PAP EOF / Query framing:** Each DSC query is sent as a self-contained PAP write ending with `EOF = 1` (`%%EOF`), followed by a `PAPRead` waiting for the printer's CR-terminated answer ending with `EOF = 1`.
+
+### 5.2 Complete DSC 2.0/3.0 Query Inventory
+1. **Standard 11-Query Auto-Setup Sequence (`PrintingLib` `STR# 1014`, sent sequentially by `PCFSharedLibPPC` `FUN_1000381c`):**
+   Every query starts with `%!PS-Adobe-3.0 Query\r` and ends with `%%EOF`:
+   1. `%%?BeginPrinterQuery` / `%%?EndPrinterQuery:NoPrinterQueryInfo` -> **MATCH** (`PostScriptDSC.swift:364`)
+   2. `%%?BeginFeatureQuery: *LanguageLevel` -> **MATCH** (`PostScriptDSC.swift:372`)
+   3. `%%?BeginFeatureQuery: *Resolution` -> **MISSING** (returns default/Unknown instead of e.g. `600dpi\r`)
+   4. `%%?BeginFeatureQuery: *InstalledMemory` -> **MISSING** (returns default/Unknown instead of e.g. `16Meg\r`)
+   5. `%%?BeginFeatureQuery: *FreeVM` -> **MATCH** (`PostScriptDSC.swift:378`)
+   6. `%%?BeginFeatureQuery: *ColorDevice` -> **MATCH** (`PostScriptDSC.swift:374`)
+   7. `%%?BeginFeatureQuery: *FaxSupport` -> default fallback OK (`False` / `None`)
+   8. `%%?BeginFeatureQuery: *OptionalCassette1` -> default fallback OK
+   9. `%%?BeginFeatureQuery: *OptionalEnvelopeFeeder` -> default fallback OK
+   10. `%%?BeginFeatureQuery: *Duplex` -> **MISSING** (returns default/Unknown instead of `None\r` or `True\r`/`False\r`)
+   11. `%%?BeginQuery: ADOIsBinaryOK?` / `%%?EndQuery: NoADOIsBinaryOKInfo` -> **MISSING** (`PostScriptDSC.swift:348-355` only handles `rUaSpooler`; should answer `True\r` or `False\r` for binary PostScript support!)
+2. **Dynamic PPD Feature Queries (`PSUtilsLib.pef` `@0x10009329`):**
+   - Template string is **`%%?BeginFeatureQuery: *?^p\r`** — note the **`*?`** prefix (e.g. `*?LanguageLevel`, `*?ColorDevice`, `*?TTRasterizer`, `*?FreeVM`, `*?Product`, `*?PSVersion`)!
+   - **MISMATCH:** `PostScriptDSC.swift:370-385` only matches `*LanguageLevel` (without `?`). Stripping an optional leading `?` after `*` fixes all dynamic PPD queries.
+3. **Spooler Detection Query (`PrintingLib` `TEXT 1004`):**
+   ```postscript
+   %!PS-Adobe-3.0 Query
+   %%?BeginQuery:
+   (OK) = flush
+   %%?EndQuery: IMASpooler
+   %%EOF
+   ```
+   - **MISMATCH:** Because `%%?BeginQuery:` has an **empty argument**, `PostScriptDSC.swift:348-355` falls through to `defaultLine("IMASpooler")` -> `"IMASpooler\r"` even when `profile.isSpooler == false`! When `args` is empty and `defaultResponse == "IMASpooler"`, a non-spooler virtual printer should answer `"OK\r"` (or `"IMASpooler\r"` if `profile.isSpooler == true`).
+4. **Font List Query (`PrintingLib` `TEXT 1005`):**
+   - `%%?BeginFontListQuery` / `%%?EndFontListQuery: unknown` -> expects one font name per CR-terminated line ending with `*\r`. **MATCH** (`PostScriptDSC.swift:388`).
+
+### 5.3 Classic Mac OS LPR (RFC 1179) (`PCFSharedLib68K.pef` & `PCFSharedLibPPC.pef`)
+Verified from unstripped 68k symbols (`allocLPRConnData`, `OpenLPRPrinter`, `send_LPRHandshake`, `send_LPRClosingData`, `CreateLPRCtrlFileData`, `CreateLPRCommandData`, `GetLPRPrinterStatus`) and PPC decompilation (`FUN_10012e0c`, `LPRConnData` initialization):
+
+1. **Desktop Printer `PAPA -8192` Extended Tags (`PCFSharedLibPPC` `FUN_10012e0c`):**
+   - Magic `'TAGS'` (`0x54414753`) at offset `0x68`, version `2` (`0x0002`) at offset `0x6C`, followed by tagged records:
+     - `'TCP '`: IP address or DNS hostname of LPR server
+     - `'Q   '`: LPR queue name
+     - `'TYPE'`: `'=LPR'` (selects LPR transport in `PrintingLib`)
+2. **TCP Connection (`allocLPRConnData` `0x42fc`):**
+   - Connects to remote TCP port **`515` (`0x0203`)** from an **ephemeral local port (`0`)** — Classic Mac OS LPR does NOT bind privileged RFC 1179 source ports 721–731. (**MATCH** `LPRServer.swift`)
+3. **Default Queue & Job Names (`PrintingLib` `STR# 1011` = `0x03F3`):**
+   - Index 3 (default queue): **`"lp"`** (**MATCH** `LPRProtocol.swift`)
+   - Index 4 (fallback document name): **`"postscriptJob.ps"`**
+4. **Exact Handshake & EOF Flow (`send_LPRHandshake` `0x4a3a..0x4b02`, `send_LPRClosingData` `0x49c2..0x4a18`):**
+   - Step 1: Send `0x02 <queue>\n` (Receive a printer job) -> read 1-byte `0x00` ACK.
+   - Step 2 (**Control file FIRST**): Send `0x02 <ctrlLen> cfA<nnn><hostname>\n` -> read `0x00` ACK -> send `<ctrlFileBytes>` + `0x00` -> read `0x00` ACK.
+   - Step 3 (**Data file SECOND**): Send `0x03 <dataLen> dfA<nnn><hostname>\n` -> read `0x00` ACK -> stream PostScript data.
+   - Step 4 (**Completion**):
+     - If fixed-length (`dataLen > 0`): send trailing `0x00` byte -> read `0x00` ACK.
+     - If streaming (`dataLen == 0`, Apple LaserWriter 8.5.1+ streaming mode): perform TCP half-close (FIN on write side) -> read final `0x00` ACK before closing.
+   - (**MATCH** `LPRProtocol.swift:636,715,746` & `LPRServer.swift:195,345`)
+5. **Exact 6-Line Control File Format (`CreateLPRCtrlFileData` `0x985a..0x9a10`, LF `0x0A` terminated):**
+   ```text
+   H<hostname>
+   P<username>
+   <fmt>dfA<nnn><hostname>
+   UdfA<nnn><hostname>
+   N<docName>
+   J<docName>
+   ```
+   - Job number `<nnn>` is 3-digit zero-padded `000..999` computed via `(jobID % 1000) + 1000` with leading `'1'` stripped (`PCFSharedLibPPC` line 9985).
+   - Default format specifier `<fmt>` initialized at `LPRConnData + 0x40` (`PCFSharedLibPPC` line 8418: `*(undefined1 *)(local_38[0] + 0x10) = 0x6f`) is **`'o'`** (RFC 1179 §7.24 — Print PostScript output file), configurable via `LPRParams` (e.g., `'l'` raw / `'f'` formatted).
+   - `<docName>` is truncated to at most **33 bytes (`0x21`)**.
+   - (**MATCH** `LPRControlFile.parse` in `LPRProtocol.swift:283-335`!)
+
+---
+
+## 6. Diff Table vs Current AfterTalk `Libraries/PAPProtocol/`
+
+| Area / Protocol Feature | Authentic Classic Mac OS Behavior (Verified from Binary) | Current AfterTalk Implementation (`Libraries/PAPProtocol/`) | Status |
+|---|---|---|---|
+| **ImageWriter II NBP Type** | `"ImageWriter"` (`AppleTalk ImageWriter` v7.0.1 `STR -4096`) | `"ImageWriter"` (`ClassicPrinterType.swift:58`) | **MATCH** |
+| **ImageWriter LQ NBP Type** | `"LQ"` (`LQ AppleTalk ImageWriter` v7.0.1 `STR -4096`) | `"LQ"` (`ClassicPrinterType.swift:59`) | **MATCH** |
+| **ImageWriter II / LQ PAP Status** | **Binary 2-byte bitmask** (`[0x80, 0x00]` idle color / `[0x00, 0x00]` idle mono; `[0x80, 0x80]` busy; `PDEF 5` `FUN_0000137a` `_BitTst` bits `0x28..0x2D`, `0x30`) | ASCII `"status: idle"` / `"status: busy"` (`ClassicPrinterType.swift:147-148,158-159`) — `'s'` (`0x73`) trips Out-of-Paper + Cover-Open alerts! | **MISMATCH — FIX REQUIRED** |
+| **ImageWriter LQ `ESC ?` Device ID Query** | Sends `ESC ?` (`0x1B 0x3F`) at job start & end (`PDEF 5` `0x1820`/`0x1dac`/`0x1ce6`); requires `"LQ[C][E/Fn][P]\r"` or aborts with Alert `-8136` | Only `.laserWriter` answers interactive queries (`ClassicPrinterType.swift:180`, `PAPServer.swift:943`); `.imageWriterLQ` never replies to `ESC ?` | **MISSING — FIX REQUIRED** |
+| **ImageWriter LQ `ESC U nnnn b0 b1 b2`** | Emits `ESC U` + 4 ASCII digits + 3 pin bytes for >=5 identical 24-pin columns (`PDEF 5` `FUN_00000416`) | `ImageWriterDecoder.swift:485-489` handles `ESC G/g/S/V/C` but has no `0x55` (`ESC U`) case | **MISSING — FIX REQUIRED** |
+| **ImageWriter Pitch / `ESC K` / 8-pin & 24-pin Bits** | `ESC n/N/E/q/Q/p/P`, `ESC K 0..3` (K/Y/M/C), `ESC F/G/T/H`, LSB=top pin, 3B/col top-down (`PDEF 5`) | Implemented identically (`ImageWriterDecoder.swift:455-510`) | **MATCH** |
+| **DeskWriter NBP Type** | `"DeskWriter"` (`DW 3.1` `STR -4096`) | `"DeskWriter"` (`ClassicPrinterType.swift:60`) | **MATCH** |
+| **DeskWriter PAP Status String** | **`"status:idle\r"` / `"status:busy\r"`** — CR-terminated, **no space** after `:` (`PDEF 100` `FUN_00000b3c`/`0d48`/`0dfc`) | `"status: idle"` / `"status: busy"` — missing `\r` & extra space (`ClassicPrinterType.swift:149,160`) | **MISMATCH — FIX REQUIRED** |
+| **DeskWriter PCL3 `ESC * b <n> X`** | Emits lowercase combined `<n> x` horizontal X-offset inside raster blocks (`CODE 8170` `FUN_00000270`) | `PCL3Decoder.swift:412-439` handles `*b M/Y/V/W` only; omits `(0x2A, 0x62, 0x58)` | **MISSING — FIX REQUIRED** |
+| **DeskWriter PCL3 Init, Modes 0–3, `-3 U` CMY** | `ESC E`, `*t 300 R`, `*r 1 U` / `*r -3 U`, modes 0–3, combined lowercase `v`/`w` (`CODE 8170`/`8188`) | Implemented (`PCL3Decoder.swift:385-445`) | **MATCH** |
+| **GrayShare / StyleWriter Transport** | **ADSP** Connection Listener (`Printer Share` v1.1.3 `CODE 13` `dspCLInit`/`dspCLListen`/`ocAccept`; drivers `CODE RemotePrinter`) | Served over **PAP** (`PAPServer.swift`, `ClassicPrinterType.swift:61`, `StyleWriterDecoder.swift:14`) | **MISMATCH — FIX REQUIRED** |
+| **GrayShare / StyleWriter NBP Types** | **`"StyleWriter1200"`**, **`"ColorStyleWriter2400"`**, **`"ColorStyleWriterPro"`** (no spaces; `STR -9001` / `PSEL -8192`) | `"Color StyleWriter"`, `"StyleWriter"`, `"GrayShare"` (`ClassicPrinterType.swift:61,71,88-90,227`) | **MISMATCH — FIX REQUIRED** |
+| **GrayShare Wire Protocol & Payload** | 12-opcode ADSP RPC (`0x00..0x17`, 10B req / 12B rep) streaming dual-fork **QuickDraw `strm` spool** (`Indx/Shpe/Text/BitM/PixM/...` + resources) | Expects raw PCL3/BubbleJet raster over PAP (`StyleWriterDecoder.swift:16-22,83-185`) | **MISMATCH — FIX REQUIRED** |
+| **LaserWriter 8 NBP & PAP Status** | `"LaserWriter"`, `"status: idle"` / `"status: busy; source: AppleTalk"` / `"status: PrinterError: ..."` (`PPDLib`, `STR# 1013`) | `"LaserWriter"`, `"status: idle"`, `"status: busy; source: AppleTalk"` (`ClassicPrinterType.swift:57,146,157`) | **MATCH** |
+| **LaserWriter 8 Dynamic PPD `*?` Queries** | `PSUtilsLib` `0x10009329` sends `%%?BeginFeatureQuery: *?^p\r` (with **`*?`**) | `PostScriptDSC.swift:370-385` only matches `*LanguageLevel` (no `?`) | **MISMATCH — FIX REQUIRED** |
+| **LaserWriter 8 `TEXT 1004` Spooler Probe** | Sends empty-arg `%%?BeginQuery:\r(OK) = flush\r%%?EndQuery: IMASpooler\r` | `PostScriptDSC.swift:348-355` only checks `rUaSpooler`, always returns `IMASpooler\r` for empty arg | **MISMATCH — FIX REQUIRED** |
+| **LaserWriter 8 `STR# 1014` Additional Queries** | Queries `*Resolution`, `*InstalledMemory`, `*Duplex`, and `ADOIsBinaryOK?` (`PCFSharedLibPPC` `FUN_1000381c`) | Not handled in `PostScriptDSC.swift:348-385` (fall through to default/Unknown) | **MISSING — FIX REQUIRED** |
+| **LaserWriter 8 Standard DSC Queries** | `BeginPrinterQuery`, `*LanguageLevel`, `*ColorDevice`, `*FreeVM`, `BeginFontListQuery` (`*\r` terminator) | Implemented accurately (`PostScriptDSC.swift:364-396`) | **MATCH** |
+| **Classic Mac LPR (RFC 1179) Wire Format** | Port 515, ephemeral src port, default queue `"lp"`, ctrl-first handshake, 6-line ctrl (`H/P/odfA/UdfA/N/J`), `0`-len streaming + FIN + `0x00` ACK (`PCFSharedLib68K`/`PPC`) | Fully matches (`LPRProtocol.swift:137-145,283-335,636,715,746`; `LPRServer.swift:195,345`) | **MATCH** |
+
+---
+
+## 7. Prioritized Fix Recommendations for AfterTalk (For Follow-Up Implementation PR)
+
+1. **P0 (Quick, High-Impact Fixes in `PAPProtocol`):**
+   - **`ClassicPrinterType.swift` & `PAPServer.swift`:** Change `.imageWriterII` / `.imageWriterLQ` PAP status payload from ASCII string to raw `Data` (`[0x80, 0x00]` idle / `[0x80, 0x80]` busy) and change `.deskWriter` status to `"status:idle\r"` / `"status:busy\r"`.
+   - **`PAPServer.swift`:** Respond with `"LQC\r"` (or `"LQ\r"`) whenever a `.imageWriterLQ` session receives `ESC ?` (`0x1B 0x3F`).
+   - **`ImageWriterDecoder.swift`:** Add `case 0x55` (`ESC U nnnn b0 b1 b2`) 24-pin column repeat decoder.
+   - **`PCL3Decoder.swift`:** Add `case (0x2A, 0x62, 0x58)` (`ESC * b <n> X`) horizontal raster X-offset handler.
+   - **`PostScriptDSC.swift`:** Normalize `*?<Feature>` -> `*<Feature>`, add `*Resolution`, `*InstalledMemory`, `*Duplex`, and `ADOIsBinaryOK?`, and handle empty-argument `%%?BeginQuery:` (`IMASpooler` default -> `"OK\r"` when `!profile.isSpooler`).
+2. **P1 (Architectural — GrayShare / Color StyleWriter Server):**
+   - Replace PAP registration for `.styleWriter` with an **ADSP Connection Listener** advertising `"StyleWriter1200"`, `"ColorStyleWriter2400"`, and `"ColorStyleWriterPro"`, implementing the 12-opcode GrayShare RPC protocol (`0x00..0x17`) documented in Section 4.3 and capturing/rendering the dual-fork QuickDraw `strm` spool file.
