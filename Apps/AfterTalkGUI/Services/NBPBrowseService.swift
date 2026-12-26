@@ -12,6 +12,7 @@
 import Foundation
 import AppleTalkCore
 import AFPProtocol
+import PAPProtocol
 import SwiftImGui
 
 @MainActor
@@ -563,11 +564,11 @@ final class NBPBrowseService {
             return a.interface < b.interface
         }
 
-        // 2b. LaserWriter rows: case-insensitive NBP type match + bridged dedupe preferring vmenet*
-        let rawPrinters = allRaw.filter { $0.type.caseInsensitiveCompare("LaserWriter") == .orderedSame }
+        // 2b. AppleTalk PAP printer rows (LaserWriter, ImageWriter II, LQ, DeskWriter, StyleWriter)
+        let rawPrinters = allRaw.filter { ClassicPrinterType.from(nbpType: $0.type) != nil }
         var bridgedPrinters: [String: DiscoveredServer] = [:]
         for printer in rawPrinters {
-            let bridgeKey = "\(printer.object.lowercased())@\(printer.network).\(printer.node).\(printer.socket)"
+            let bridgeKey = "\(printer.object.lowercased()):\(printer.type.lowercased())@\(printer.network).\(printer.node).\(printer.socket)"
             if let existing = bridgedPrinters[bridgeKey] {
                 if printer.interface.hasPrefix("vmenet") && !existing.interface.hasPrefix("vmenet") {
                     bridgedPrinters[bridgeKey] = printer

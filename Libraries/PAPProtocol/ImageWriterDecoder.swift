@@ -1,0 +1,622 @@
+// ImageWriterDecoder.swift
+// PAPProtocol
+//
+// Pure-Swift, WASI-safe state-machine decoder for Apple ImageWriter II (8-pin
+// 72/80/96/120/136/144/160 dpi dot-matrix graphics, text pitches, 4-color CMYK
+// ribbon) and Apple ImageWriter LQ (24-pin 216 dpi graphics, 4-color ribbon,
+// and backward-compatible ImageWriter II commands).
+//
+// Specification references:
+// - Apple ImageWriter II Technical Reference Manual (Addison-Wesley, 1986):
+//   - Chapter 3 (Character Sets & Pitch): `ESC n` (9 cpi / 72 dpi), `ESC N` (10 cpi / 80 dpi),
+//     `ESC E` (12 cpi / 96 dpi), `ESC q` (15 cpi / 120 dpi), `ESC Q` (17 cpi / 136 dpi),
+//     `ESC p` (Proportional Pica / 144 dpi), `ESC P` (Proportional Elite / 160 dpi),
+//     `SO` (0x0E) / `SI` (0x0F) double-width, `ESC !`/`ESC "` bold, `ESC X`/`ESC Y` underline.
+//   - Chapter 4 (Color Ribbon): `ESC K 0..6` (0=Black, 1=Yellow, 2=Magenta, 3=Cyan,
+//     4=Orange, 5=Green, 6=Purple).
+//   - Chapter 5 (Graphics & Paper Motion): `ESC G nnnn` (nnnn 8-pin columns),
+//     `ESC g nnn` (nnn*8 8-pin columns), `ESC S nnnn` (alternate graphics),
+//     `ESC V nnnn c` (repeat column byte c nnnn times), LSB bit 0 = top pin / MSB bit 7 = bottom pin,
+//     `ESC A` (6 lpi), `ESC B` (8 lpi), `ESC T nn` (nn/144" line feed), `ESC f` / `ESC r`
+//     (forward/reverse line feed), `ESC <` / `ESC >` (bidirectional/unidirectional),
+//     `ESC L nnn` (left margin), `ESC F nnnn` (dot position), `ESC c` (reset).
+// - Apple ImageWriter LQ Reference Manual (Addison-Wesley, 1988, ISBN 0-201-17751-X):
+//   - 27-pin printhead (24 active graphics pins at 216 x 216 dpi), NBP type `"LQ"`,
+//     `ESC C nnnn` 3-byte-per-column (24-pin) high-resolution graphics where Byte 0 = pins 1–8,
+//     Byte 1 = pins 9–16, Byte 2 = pins 17–24 (LSB bit 0 = top pin of each 8-pin slice),
+//     plus backward-compatible ImageWriter II commands and 4-color CMYK ribbon (`ESC K`).
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+
+// MARK: - ImageWriter Model, Pitch, Ribbon & Options
+
+/// Hardware model emulated by ``ImageWriterDecoder``.
+public enum ImageWriterModel: String, Sendable, Equatable, Codable {
+    /// Apple ImageWriter II (8-pin graphics rendered onto a 144×144 dpi canvas).
+    case imageWriterII
+    /// Apple ImageWriter LQ (24-pin 216 dpi graphics + ImageWriter II compatibility on a 216×216 dpi canvas).
+    case imageWriterLQ
+
+    /// Native canvas horizontal and vertical DPI used when rasterizing pages for this model.
+    public var canvasDPI: Int {
+        switch self {
+        case .imageWriterII: return 144
+        case .imageWriterLQ: return 216
+        }
+    }
+}
+
+/// ImageWriter II / LQ character pitch and paired horizontal graphics density
+/// (*Apple ImageWriter II Technical Reference Manual*, Ch. 3 & Ch. 5).
+///
+/// On the ImageWriter family, text pitch escape commands simultaneously select the
+/// horizontal dot pitch used by subsequent `ESC G` / `ESC g` / `ESC S` / `ESC V` commands.
+public enum ImageWriterPitch: Sendable, Equatable {
+    /// `ESC n`: Extended 9 cpi / 72 horizontal dpi.
+    case extended72
+    /// `ESC N`: Pica 10 cpi / 80 horizontal dpi (power-on default).
+    case pica80
+    /// `ESC E`: Elite 12 cpi / 96 horizontal dpi.
+    case elite96
+    /// `ESC q`: Semi-condensed 15 cpi / 120 horizontal dpi.
+    case semiCondensed120
+    /// `ESC Q`: Ultracondensed 17 cpi / 136 horizontal dpi.
+    case ultraCondensed136
+    /// `ESC p`: Proportional Pica / 144 horizontal dpi.
+    case proportionalPica144
+    /// `ESC P`: Proportional Elite / 160 horizontal dpi.
+    case proportionalElite160
+    /// ImageWriter LQ native 216 horizontal dpi high-density graphics mode.
+    case lq216
+
+    /// Horizontal graphics density in dots per inch.
+    public var graphicsDPI: Double {
+        switch self {
+        case .extended72: return 72.0
+        case .pica80: return 80.0
+        case .elite96: return 96.0
+        case .semiCondensed120: return 120.0
+        case .ultraCondensed136: return 136.0
+        case .proportionalPica144: return 144.0
+        case .proportionalElite160: return 160.0
+        case .lq216: return 216.0
+        }
+    }
+
+    /// Nominal text advance in characters per inch.
+    public var charactersPerInch: Double {
+        switch self {
+        case .extended72: return 9.0
+        case .pica80: return 10.0
+        case .elite96: return 12.0
+        case .semiCondensed120: return 15.0
+        case .ultraCondensed136: return 17.0
+        case .proportionalPica144: return 10.0
+        case .proportionalElite160: return 12.0
+        case .lq216: return 12.0
+        }
+    }
+
+    /// Escape sequence selector byte following `ESC` (0x1B) for this pitch.
+    public var escapeCommandByte: UInt8 {
+        switch self {
+        case .extended72: return 0x6E // 'n'
+        case .pica80: return 0x4E // 'N'
+        case .elite96: return 0x45 // 'E'
+        case .semiCondensed120: return 0x71 // 'q'
+        case .ultraCondensed136: return 0x51 // 'Q'
+        case .proportionalPica144: return 0x70 // 'p'
+        case .proportionalElite160: return 0x50 // 'P'
+        case .lq216: return 0x50 // 'P'
+        }
+    }
+}
+
+/// 4-color CMYK ribbon selection values for `ESC K n` (*Apple ImageWriter II Technical Reference Manual*, Ch. 4).
+public enum ImageWriterRibbonColor: UInt8, Sendable, Equatable, CaseIterable {
+    /// `ESC K 0`: Black ribbon band.
+    case black = 0
+    /// `ESC K 1`: Yellow ribbon band.
+    case yellow = 1
+    /// `ESC K 2`: Magenta ribbon band.
+    case magenta = 2
+    /// `ESC K 3`: Cyan ribbon band.
+    case cyan = 3
+    /// `ESC K 4`: Orange (two-pass Yellow + Magenta).
+    case orange = 4
+    /// `ESC K 5`: Green (two-pass Yellow + Cyan).
+    case green = 5
+    /// `ESC K 6`: Purple (two-pass Magenta + Cyan).
+    case purple = 6
+
+    /// Corresponding subtractive RGBA ink color for ``RasterPage/overprintDot(x:y:color:dotWidth:dotHeight:)``.
+    public var rasterColor: RasterColor {
+        switch self {
+        case .black: return .black
+        case .yellow: return .yellow
+        case .magenta: return .magenta
+        case .cyan: return .cyan
+        case .orange: return .orange
+        case .green: return .green
+        case .purple: return .purple
+        }
+    }
+}
+
+/// Configuration options for ``ImageWriterDecoder``.
+public struct ImageWriterDecoderOptions: Sendable, Equatable {
+    /// Hardware model to emulate (`.imageWriterII` or `.imageWriterLQ`).
+    public var model: ImageWriterModel
+    /// Render authentic continuous-form green-bar tractor-feed paper behind printed output.
+    public var greenBarPaper: Bool
+    /// Physical page width in inches (default 8.5" US Letter; set e.g. 13.6" for wide-carriage LQ).
+    public var pageWidthInches: Double
+    /// Physical page height in inches (default 11.0" US Letter).
+    public var pageHeightInches: Double
+    /// Left printable origin offset in inches (default 0.25", or 0.45" when `greenBarPaper` is enabled).
+    public var marginLeftInches: Double
+    /// Top printable origin offset in inches (default 0.25").
+    public var marginTopInches: Double
+
+    /// Create ImageWriter decoder options.
+    public init(
+        model: ImageWriterModel = .imageWriterII,
+        greenBarPaper: Bool = false,
+        pageWidthInches: Double = 8.5,
+        pageHeightInches: Double = 11.0,
+        marginLeftInches: Double? = nil,
+        marginTopInches: Double = 0.25
+    ) {
+        self.model = model
+        self.greenBarPaper = greenBarPaper
+        self.pageWidthInches = max(1.0, pageWidthInches)
+        self.pageHeightInches = max(1.0, pageHeightInches)
+        self.marginLeftInches = marginLeftInches ?? (greenBarPaper ? 0.48 : 0.25)
+        self.marginTopInches = max(0.0, marginTopInches)
+    }
+}
+
+/// Output produced by ``ImageWriterDecoder/decode(_:)``.
+public struct ImageWriterDecodeResult: Equatable, Sendable {
+    /// Rendered RGBA pages in document order.
+    public let pages: [RasterPage]
+    /// Extracted printable plain text encountered in the stream (useful for job titles/diagnostics).
+    public let extractedText: String
+    /// Total number of dot-matrix graphics columns decoded across all pages.
+    public let graphicsColumnsDecoded: Int
+    /// Whether any non-black ribbon color (`ESC K 1..6`) was used in the job.
+    public let usedColorRibbon: Bool
+
+    public init(
+        pages: [RasterPage],
+        extractedText: String,
+        graphicsColumnsDecoded: Int,
+        usedColorRibbon: Bool
+    ) {
+        self.pages = pages
+        self.extractedText = extractedText
+        self.graphicsColumnsDecoded = graphicsColumnsDecoded
+        self.usedColorRibbon = usedColorRibbon
+    }
+}
+
+// MARK: - ImageWriter II & LQ State-Machine Decoder
+
+/// Byte-oriented state-machine decoder for Apple ImageWriter II and ImageWriter LQ print streams.
+///
+/// Implements the ImageWriter escape command grammar directly as an explicit finite state machine
+/// (zero regular expressions), handling text rendering, line spacing (`ESC A`/`B`/`T nn`),
+/// forward/reverse paper motion (`ESC f`/`r`), bidirectional/unidirectional flags (`ESC <`/`>`),
+/// 4-color CMYK ribbon selection (`ESC K 0..6`), 8-pin bit-image graphics (`ESC G`, `ESC g`,
+/// `ESC S`, `ESC V`), and ImageWriter LQ 24-pin 216 dpi vertical column graphics (`ESC C`).
+public struct ImageWriterDecoder: Sendable {
+    /// Decoder configuration options.
+    public let options: ImageWriterDecoderOptions
+
+    /// Create a decoder for the given ImageWriter options.
+    public init(options: ImageWriterDecoderOptions = ImageWriterDecoderOptions()) {
+        self.options = options
+    }
+
+    /// Explicit parser state for the byte-by-byte ImageWriter ESC state machine.
+    private enum ParserState {
+        case normal
+        case escape
+        /// Accumulating fixed-length ASCII decimal digits (leading spaces normalized to `'0'`).
+        case readDigits(command: DigitCommand, expected: Int, buffer: [UInt8])
+        /// Reading single parameter byte (e.g., `ESC K <color>`, `ESC a <quality>`, `ESC V` fill byte).
+        case readSingleParam(command: SingleParamCommand)
+        /// Consuming `remaining` raw 8-pin graphics column bytes (ImageWriter II `ESC G`/`g`/`S`).
+        case read8PinGraphics(remaining: Int)
+        /// Consuming `remaining` raw bytes for ImageWriter LQ 24-pin graphics (`ESC C`, 3 bytes per column).
+        case read24PinGraphics(remaining: Int, columnBytes: [UInt8])
+        /// Consuming fixed number of ignored parameter bytes (e.g., `ESC Z`/`ESC D` 2-byte DIP bitmasks).
+        case skipBytes(remaining: Int)
+    }
+
+    private enum DigitCommand {
+        case lineSpacingT       // ESC T nn (nn/144")
+        case leftMarginL        // ESC L nnn (character columns)
+        case dotPositionF       // ESC F nnnn (absolute dot X)
+        case formLengthH        // ESC H nnnn (form length)
+        case graphicsG          // ESC G nnnn (nnnn bytes)
+        case graphicsSmallG     // ESC g nnn (nnn * 8 bytes)
+        case graphicsS          // ESC S nnnn (nnnn bytes)
+        case repeatV            // ESC V nnnn c (repeat c nnnn times)
+        case lqGraphicsC        // ESC C nnnn (nnnn 3-byte 24-pin columns on LQ)
+    }
+
+    private enum SingleParamCommand {
+        case ribbonColorK       // ESC K 0..6
+        case repeatFillByteV(count: Int)
+        case printQualityA      // ESC a 0..2 (Draft / NLQ / LQ)
+    }
+
+    /// Decode a complete ImageWriter II or ImageWriter LQ byte stream into rendered RGBA pages.
+    public func decode(_ data: Data) -> ImageWriterDecodeResult {
+        let dpi = options.model.canvasDPI
+        let pageWidth = max(16, Int((options.pageWidthInches * Double(dpi)).rounded()))
+        let pageHeight = max(16, Int((options.pageHeightInches * Double(dpi)).rounded()))
+        let baseLeftX = options.marginLeftInches * Double(dpi)
+        let baseTopY = options.marginTopInches * Double(dpi)
+
+        var pages: [RasterPage] = []
+        var currentPage = makeBlankPage(width: pageWidth, height: pageHeight, dpi: dpi)
+
+        // Printer mechanical & formatting state (ImageWriter II Tech Ref Ch. 3–5 defaults)
+        var pitch: ImageWriterPitch = .pica80
+        var ribbonColor: ImageWriterRibbonColor = .black
+        var lineSpacingInches: Double = 1.0 / 6.0 // Default 6 lpi (24/144")
+        var reverseFeed = false
+        var doubleWidth = false
+        var bold = false
+        var underline = false
+        var leftMarginCols = 0
+        var cursorX: Double = baseLeftX
+        var cursorY: Double = baseTopY
+
+        var extractedChars: [UInt8] = []
+        var graphicsColumns = 0
+        var usedColor = false
+        var state: ParserState = .normal
+
+        func effectiveLeftMarginX() -> Double {
+            baseLeftX + (Double(leftMarginCols) / pitch.charactersPerInch) * Double(dpi)
+        }
+
+        func commitPageAndAdvance() {
+            pages.append(currentPage)
+            currentPage = makeBlankPage(width: pageWidth, height: pageHeight, dpi: dpi)
+            cursorX = effectiveLeftMarginX()
+            cursorY = baseTopY
+        }
+
+        func performLineFeed() {
+            let deltaY = lineSpacingInches * Double(dpi)
+            if reverseFeed {
+                cursorY = max(0.0, cursorY - deltaY)
+            } else {
+                cursorY += deltaY
+                if cursorY >= Double(pageHeight) - baseTopY && currentPage.hasInk {
+                    commitPageAndAdvance()
+                }
+            }
+        }
+
+        func resetPrinterState() {
+            pitch = .pica80
+            ribbonColor = .black
+            lineSpacingInches = 1.0 / 6.0
+            reverseFeed = false
+            doubleWidth = false
+            bold = false
+            underline = false
+            leftMarginCols = 0
+            cursorX = baseLeftX
+        }
+
+        /// Plot one 8-pin vertical column byte (ImageWriter II / LQ compatibility mode).
+        ///
+        /// Per *Apple ImageWriter II Technical Reference Manual*, Ch. 5:
+        /// - Bit 0 (LSB, mask `0x01`) = top-most graphics pin (row 0)
+        /// - Bit 7 (MSB, mask `0x80`) = bottom-most graphics pin (row 7)
+        /// Vertical pin pitch is 72 dpi (`dpi / 72` canvas rows per pin).
+        func plot8PinColumn(_ byte: UInt8) {
+            let stepX = Double(dpi) / pitch.graphicsDPI
+            let dotW = max(1, Int(stepX.rounded(.up)))
+            let pinStepY = max(1, dpi / 72) // 2px on 144 dpi IW II canvas; 3px on 216 dpi LQ canvas
+            let xInt = Int(cursorX.rounded())
+            let yBase = Int(cursorY.rounded())
+
+            if byte != 0 {
+                let ink = ribbonColor.rasterColor
+                for pin in 0..<8 {
+                    if (byte & (1 << pin)) != 0 {
+                        currentPage.overprintDot(
+                            x: xInt,
+                            y: yBase + pin * pinStepY,
+                            color: ink,
+                            dotWidth: dotW,
+                            dotHeight: pinStepY
+                        )
+                    }
+                }
+            }
+            cursorX += stepX
+            graphicsColumns += 1
+        }
+
+        /// Plot one 24-pin vertical column (3 bytes) for ImageWriter LQ 216 dpi graphics (`ESC C`).
+        ///
+        /// Per *Apple ImageWriter LQ Reference Manual*, Ch. 5:
+        /// - Byte 0 = top 8 pins (pins 0–7), Byte 1 = middle 8 pins (pins 8–15), Byte 2 = bottom 8 pins (pins 16–23)
+        /// - Within each byte, Bit 0 (LSB) = top pin of that 8-pin group, Bit 7 (MSB) = bottom pin.
+        /// Vertical pin pitch is native 216 dpi (`dpi / 216` = 1 canvas row per pin on LQ).
+        func plot24PinColumn(b0: UInt8, b1: UInt8, b2: UInt8) {
+            // In LQ 24-pin mode, horizontal step is native 216 dpi (1 canvas px) when pitch is LQ/Proportional,
+            // or scaled by the active pitch density if explicitly selected.
+            let effectiveDPI: Double = (options.model == .imageWriterLQ && pitch == .pica80)
+                ? 216.0
+                : max(pitch.graphicsDPI, options.model == .imageWriterLQ ? 216.0 : pitch.graphicsDPI)
+            let stepX = Double(dpi) / effectiveDPI
+            let dotW = max(1, Int(stepX.rounded(.up)))
+            let pinStepY = max(1, dpi / 216) // 1px on 216 dpi LQ canvas
+            let xInt = Int(cursorX.rounded())
+            let yBase = Int(cursorY.rounded())
+            let ink = ribbonColor.rasterColor
+
+            let groupBytes: (UInt8, UInt8, UInt8) = (b0, b1, b2)
+            for (groupIdx, byte) in [(0, groupBytes.0), (1, groupBytes.1), (2, groupBytes.2)] {
+                guard byte != 0 else { continue }
+                let groupOffsetY = groupIdx * 8 * pinStepY
+                for pin in 0..<8 {
+                    if (byte & (1 << pin)) != 0 {
+                        currentPage.overprintDot(
+                            x: xInt,
+                            y: yBase + groupOffsetY + pin * pinStepY,
+                            color: ink,
+                            dotWidth: dotW,
+                            dotHeight: pinStepY
+                        )
+                    }
+                }
+            }
+            cursorX += stepX
+            graphicsColumns += 1
+        }
+
+        // Main byte-by-byte state machine loop
+        for byte in data {
+            switch state {
+            case .normal:
+                switch byte {
+                case 0x1B: // ESC
+                    state = .escape
+                case 0x0D: // CR - return printhead to left margin without advancing paper
+                    cursorX = effectiveLeftMarginX()
+                    extractedChars.append(0x0A)
+                case 0x0A: // LF - advance paper by current line spacing
+                    performLineFeed()
+                case 0x0C: // FF - eject current page
+                    commitPageAndAdvance()
+                    extractedChars.append(0x0A)
+                case 0x08: // BS - backspace one character cell
+                    let charAdvance = (Double(dpi) / pitch.charactersPerInch) * (doubleWidth ? 2.0 : 1.0)
+                    cursorX = max(effectiveLeftMarginX(), cursorX - charAdvance)
+                case 0x09: // HT - horizontal tab (every 8 character columns)
+                    let charAdvance = Double(dpi) / pitch.charactersPerInch
+                    let relCols = max(0, Int(((cursorX - effectiveLeftMarginX()) / charAdvance).rounded()))
+                    let nextTabCol = ((relCols / 8) + 1) * 8
+                    cursorX = effectiveLeftMarginX() + Double(nextTabCol) * charAdvance
+                case 0x0E: // SO - double-width headline characters on
+                    doubleWidth = true
+                case 0x0F: // SI - double-width characters off
+                    doubleWidth = false
+                case 0x00, 0x07, 0x11, 0x13, 0x18: // NUL, BEL, XON, XOFF, CAN
+                    break
+                default:
+                    if byte >= 0x20 {
+                        let charAdvance = (Double(dpi) / pitch.charactersPerInch) * (doubleWidth ? 2.0 : 1.0)
+                        // Wrap to next line if character would extend past right margin
+                        if cursorX + charAdvance > Double(pageWidth) - baseLeftX {
+                            cursorX = effectiveLeftMarginX()
+                            performLineFeed()
+                        }
+                        let scaleX = max(1, Int((charAdvance / 8.0).rounded()))
+                        let scaleY = max(1, dpi / 72) // 8x8 glyph -> ~1/9" tall (16px @ 144 dpi, 24px @ 216 dpi)
+                        currentPage.drawGlyph(
+                            byte: byte,
+                            originX: Int(cursorX.rounded()),
+                            originY: Int(cursorY.rounded()),
+                            scaleX: scaleX,
+                            scaleY: scaleY,
+                            color: ribbonColor.rasterColor,
+                            bold: bold,
+                            underline: underline
+                        )
+                        cursorX += charAdvance
+                        if byte <= 0x7E {
+                            extractedChars.append(byte)
+                        }
+                    }
+                }
+
+            case .escape:
+                state = .normal
+                switch byte {
+                // Character pitch & graphics horizontal DPI (ImageWriter II Tech Ref Ch. 3 & Ch. 5)
+                case 0x6E: pitch = .extended72              // ESC n (9 cpi / 72 dpi)
+                case 0x4E: pitch = .pica80                  // ESC N (10 cpi / 80 dpi)
+                case 0x45: pitch = .elite96                 // ESC E (12 cpi / 96 dpi)
+                case 0x71: pitch = .semiCondensed120        // ESC q (15 cpi / 120 dpi)
+                case 0x51: pitch = .ultraCondensed136       // ESC Q (17 cpi / 136 dpi)
+                case 0x70: pitch = .proportionalPica144     // ESC p (Proportional Pica / 144 dpi)
+                case 0x50: pitch = .proportionalElite160    // ESC P (Proportional Elite / 160 dpi)
+
+                // Line spacing & paper motion (ImageWriter II Tech Ref Ch. 5)
+                case 0x41: lineSpacingInches = 1.0 / 6.0    // ESC A (6 lpi = 24/144")
+                case 0x42: lineSpacingInches = 1.0 / 8.0    // ESC B (8 lpi = 18/144")
+                case 0x54: state = .readDigits(command: .lineSpacingT, expected: 2, buffer: []) // ESC T nn
+                case 0x66: reverseFeed = false              // ESC f (forward line feed)
+                case 0x72: reverseFeed = true               // ESC r (reverse line feed)
+                case 0x3C, 0x3E: break                      // ESC < / ESC > (bidirectional / unidirectional)
+
+                // Positioning & margins
+                case 0x4C: state = .readDigits(command: .leftMarginL, expected: 3, buffer: [])  // ESC L nnn
+                case 0x46: state = .readDigits(command: .dotPositionF, expected: 4, buffer: []) // ESC F nnnn
+                case 0x48: state = .readDigits(command: .formLengthH, expected: 4, buffer: [])  // ESC H nnnn
+
+                // Text attributes
+                case 0x21: bold = true                      // ESC ! (boldface on)
+                case 0x22: bold = false                     // ESC " (boldface off)
+                case 0x58: underline = true                 // ESC X (underline on)
+                case 0x59: underline = false                // ESC Y (underline off)
+                case 0x61: state = .readSingleParam(command: .printQualityA) // ESC a n (Draft/NLQ/LQ)
+                case 0x78, 0x79, 0x7A: break                // ESC x/y/z (superscript/subscript)
+
+                // 4-color CMYK ribbon selection (ImageWriter II Tech Ref Ch. 4)
+                case 0x4B: state = .readSingleParam(command: .ribbonColorK) // ESC K 0..6
+
+                // Bit-image graphics (ImageWriter II Ch. 5 & LQ Ch. 5)
+                case 0x47: state = .readDigits(command: .graphicsG, expected: 4, buffer: [])      // ESC G nnnn
+                case 0x67: state = .readDigits(command: .graphicsSmallG, expected: 3, buffer: []) // ESC g nnn
+                case 0x53: state = .readDigits(command: .graphicsS, expected: 4, buffer: [])      // ESC S nnnn
+                case 0x56: state = .readDigits(command: .repeatV, expected: 4, buffer: [])        // ESC V nnnn c
+                case 0x43: state = .readDigits(command: .lqGraphicsC, expected: 4, buffer: [])    // ESC C nnnn (LQ 24-pin)
+
+                // Reset & DIP-switch parameter sequences
+                case 0x63: resetPrinterState()              // ESC c (software reset)
+                case 0x5A, 0x44: state = .skipBytes(remaining: 2) // ESC Z / ESC D (2-byte feature flags)
+                default:
+                    break
+                }
+
+            case .readDigits(let cmd, let expected, var buf):
+                buf.append(byte)
+                if buf.count < expected {
+                    state = .readDigits(command: cmd, expected: expected, buffer: buf)
+                } else {
+                    let count = parseASCIIDecimal(buf)
+                    switch cmd {
+                    case .lineSpacingT:
+                        // ESC T nn: nn/144 inch vertical feed per line (ImageWriter II Tech Ref Ch. 5)
+                        lineSpacingInches = Double(count) / 144.0
+                        state = .normal
+                    case .leftMarginL:
+                        leftMarginCols = count
+                        cursorX = max(cursorX, effectiveLeftMarginX())
+                        state = .normal
+                    case .dotPositionF:
+                        // ESC F nnnn: absolute horizontal dot position from left margin at current pitch DPI
+                        let stepX = Double(dpi) / pitch.graphicsDPI
+                        cursorX = effectiveLeftMarginX() + Double(count) * stepX
+                        state = .normal
+                    case .formLengthH:
+                        // Form length acknowledged; canvas keeps configured paper height.
+                        state = .normal
+                    case .graphicsG, .graphicsS:
+                        state = count > 0 ? .read8PinGraphics(remaining: count) : .normal
+                    case .graphicsSmallG:
+                        // ESC g nnn: nnn groups of 8 bytes = nnn * 8 horizontal dot columns
+                        let totalBytes = count * 8
+                        state = totalBytes > 0 ? .read8PinGraphics(remaining: totalBytes) : .normal
+                    case .repeatV:
+                        state = .readSingleParam(command: .repeatFillByteV(count: count))
+                    case .lqGraphicsC:
+                        // ESC C nnnn: ImageWriter LQ 24-pin graphics — nnnn columns * 3 bytes/column
+                        let totalBytes = count * 3
+                        state = totalBytes > 0 ? .read24PinGraphics(remaining: totalBytes, columnBytes: []) : .normal
+                    }
+                }
+
+            case .readSingleParam(let cmd):
+                state = .normal
+                switch cmd {
+                case .ribbonColorK:
+                    // Accept ASCII '0'..'6' (0x30..0x36) or raw numeric 0..6
+                    let rawVal: UInt8 = (byte >= 0x30 && byte <= 0x36) ? (byte - 0x30) : byte
+                    if let parsedColor = ImageWriterRibbonColor(rawValue: rawVal) {
+                        ribbonColor = parsedColor
+                        if parsedColor != .black {
+                            usedColor = true
+                        }
+                    }
+                case .repeatFillByteV(let count):
+                    for _ in 0..<count {
+                        plot8PinColumn(byte)
+                    }
+                case .printQualityA:
+                    // ESC a 0 (Draft), ESC a 1 (NLQ/Correspondence), ESC a 2 (LQ)
+                    break
+                }
+
+            case .read8PinGraphics(let remaining):
+                plot8PinColumn(byte)
+                if remaining > 1 {
+                    state = .read8PinGraphics(remaining: remaining - 1)
+                } else {
+                    state = .normal
+                }
+
+            case .read24PinGraphics(let remaining, var colBytes):
+                colBytes.append(byte)
+                if colBytes.count == 3 {
+                    plot24PinColumn(b0: colBytes[0], b1: colBytes[1], b2: colBytes[2])
+                    colBytes.removeAll(keepingCapacity: true)
+                }
+                if remaining > 1 {
+                    state = .read24PinGraphics(remaining: remaining - 1, columnBytes: colBytes)
+                } else {
+                    state = .normal
+                }
+
+            case .skipBytes(let remaining):
+                if remaining > 1 {
+                    state = .skipBytes(remaining: remaining - 1)
+                } else {
+                    state = .normal
+                }
+            }
+        }
+
+        // Flush final page if it has ink, or if no pages were emitted yet for a non-empty stream.
+        if currentPage.hasInk || (pages.isEmpty && !data.isEmpty) {
+            pages.append(currentPage)
+        }
+
+        let text = String(decoding: extractedChars, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return ImageWriterDecodeResult(
+            pages: pages,
+            extractedText: text,
+            graphicsColumnsDecoded: graphicsColumns,
+            usedColorRibbon: usedColor
+        )
+    }
+
+    private func makeBlankPage(width: Int, height: Int, dpi: Int) -> RasterPage {
+        var page = RasterPage(width: width, height: height, dpiX: dpi, dpiY: dpi)
+        if options.greenBarPaper {
+            page.applyGreenBarPaperBackground()
+        }
+        return page
+    }
+
+    /// Parse ImageWriter fixed-width ASCII decimal digits where leading spaces (`0x20`)
+    /// are normalized to `'0'` (`0x30`) per *Apple ImageWriter II Technical Reference Manual*, Ch. 5.
+    private func parseASCIIDecimal(_ bytes: [UInt8]) -> Int {
+        var value = 0
+        for b in bytes {
+            if b >= 0x30 && b <= 0x39 {
+                value = value * 10 + Int(b - 0x30)
+            } else if b == 0x20 {
+                value *= 10
+            }
+        }
+        return value
+    }
+}

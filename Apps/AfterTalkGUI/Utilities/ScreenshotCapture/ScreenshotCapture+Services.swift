@@ -18,9 +18,142 @@ import AppleTalkCore
 import AppleTalkRouter
 import RetroProxy
 import ClassicMacArchives
+import PAPProtocol
 import Utilities
 
 extension ScreenshotCapture {
+    static func runClassicPrintersCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        await waitFrames(250)
+
+        let printing = appState.printSharingService
+        let savedName = printing.printerName
+        let savedIface = printing.selectedInterface
+        let savedDest = printing.destinationKind
+        let savedOutDir = printing.outputDirectory
+        let savedLW = printing.enableLaserWriter
+        let savedIW2 = printing.enableImageWriterII
+        let savedIWLQ = printing.enableImageWriterLQ
+        let savedDW = printing.enableDeskWriter
+        let savedSW = printing.enableStyleWriter
+        let savedGreenBar = printing.imageWriterGreenBar
+        let savedEnableLPR = printing.enableLPR
+        let savedLPRPort = printing.lprPort
+        let savedRunning = printing.isRunning
+        let savedBoundLPR = printing.boundLPRAddress
+        let savedSummary = printing.activePrinterSummary
+        let savedJobs = printing.receivedJobs
+        let savedIdx = printing.selectedJobIndex
+
+        // 1. Settings -> Printing (Off, multi-printer selection + green-bar toggle visible)
+        printing.printerName = "AfterTalk"
+        printing.selectedInterface = LToUDPConstants.interfaceString()
+        printing.destinationKind = PrintDestinationKind.savePDF.rawValue
+        printing.outputDirectory = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Downloads")
+            .appendingPathComponent("AfterTalk Prints")
+            .path
+        printing.enableLaserWriter = true
+        printing.enableImageWriterII = true
+        printing.enableImageWriterLQ = true
+        printing.enableDeskWriter = true
+        printing.enableStyleWriter = false
+        printing.imageWriterGreenBar = true
+        printing.enableLPR = false
+        printing.lprPort = "515"
+        printing.isRunning = false
+        printing.boundLPRAddress = ""
+        printing.activePrinterSummary = ""
+        printing.receivedJobs = []
+        printing.selectedJobIndex = -1
+        appState.selectedSettingsTab = 3
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("classic-printers-settings-off.png", in: outputDir, focusedOnly: true)
+
+        // 2. Settings -> Printing (Active multi-printer with mixed Recent Print Jobs)
+        printing.enableStyleWriter = true
+        printing.isRunning = true
+        printing.activePrinterSummary = "LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, Color StyleWriter"
+        printing.receivedJobs = [
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "MacWrite Banner",
+                fromAddress: "65280.42",
+                byteCount: 14_208,
+                receivedAt: Date().addingTimeInterval(-45),
+                format: "PDF",
+                detail: "Saved MacWrite Banner-20261225-201000.pdf",
+                outputPath: nil,
+                transport: .pap,
+                printerType: .imageWriterII
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Color Chart",
+                fromAddress: "65280.88",
+                byteCount: 48_640,
+                receivedAt: Date().addingTimeInterval(-180),
+                format: "PDF",
+                detail: "Saved Color Chart-20261225-200745.pdf",
+                outputPath: nil,
+                transport: .pap,
+                printerType: .deskWriter
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Newsletter Draft",
+                fromAddress: "65280.19",
+                byteCount: 31_744,
+                receivedAt: Date().addingTimeInterval(-360),
+                format: "PNG",
+                detail: "Saved Newsletter Draft-20261225-200412.png",
+                outputPath: nil,
+                transport: .pap,
+                printerType: .imageWriterLQ
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Quarterly Report",
+                fromAddress: "65280.142",
+                byteCount: 24_576,
+                receivedAt: Date().addingTimeInterval(-720),
+                format: "PDF",
+                detail: "Saved Quarterly Report-20261225-195800.pdf",
+                outputPath: nil,
+                transport: .pap,
+                printerType: .laserWriter
+            ),
+        ]
+        printing.selectedJobIndex = 0
+        await waitFrames(300)
+        await snap("classic-printers-settings-active.png", in: outputDir, focusedOnly: true)
+
+        printing.printerName = savedName
+        printing.selectedInterface = savedIface
+        printing.destinationKind = savedDest
+        printing.outputDirectory = savedOutDir
+        printing.enableLaserWriter = savedLW
+        printing.enableImageWriterII = savedIW2
+        printing.enableImageWriterLQ = savedIWLQ
+        printing.enableDeskWriter = savedDW
+        printing.enableStyleWriter = savedSW
+        printing.imageWriterGreenBar = savedGreenBar
+        printing.enableLPR = savedEnableLPR
+        printing.lprPort = savedLPRPort
+        printing.isRunning = savedRunning
+        printing.boundLPRAddress = savedBoundLPR
+        printing.activePrinterSummary = savedSummary
+        printing.receivedJobs = savedJobs
+        printing.selectedJobIndex = savedIdx
+        appState.showSettings = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
     static func runLPRPrintingCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showChooser = false
         appState.showToolbar = false

@@ -18,7 +18,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **Modern & Vintage Transports** - TCP/IP (DSI, port 548), native EtherTalk (BPF / `AF_PACKET`), zero-privilege LocalTalk over UDP (**LToUDP**, `239.192.76.84:1954`), native **TashTalk USB LocalTalk** (1 Mbps UART + RTS/CTS hardware flow control directly over USB serial with no `tashtalkd` required), and **AURP** (RFC 1504 over UDP port 387 for Apple Internet Router, `jrouter`, and GlobalTalk)
 - **AppleTalk Zones & Routing** - Full Phase 2 RTMP, ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` routed zone browsing across multi-zone AppleTalk internets
 - **AFP Client & Server** - Browse and share folders over EtherTalk/ASP, LToUDP/ASP, AFP-over-TCP (DSI, port 548), and P2P Trusted Peers simultaneously, with Bonjour (`_afpovertcp._tcp`) and SLPv1/SLPv2 (UDP 427, RFC 2165/2608 for Mac OS 8.5–9 Network Browser) discovery/advertisement, per-folder P2P access controls, and client-side `FPGetSrvrMsg` / ASP & DSI Attention server messages and shutdown warnings
-- **AppleTalk Printing (PAP / LaserWriter)** - Discover LaserWriters, query live status, print PostScript/PDF/text files, or run a Virtual PostScript LaserWriter spooler (PDF, PostScript, or CUPS forwarding) in both `aft print` and Settings → Printing
+- **AppleTalk Printing (PAP & RFC 1179 LPR)** - Discover and print to classic AppleTalk printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, and **Color StyleWriter / GrayShare**), or host multiple simultaneous virtual AppleTalk printers on distinct ATP/PAP sockets (with pure-Swift PNG & multi-page PDF rendering, 4-color CMYK ribbon & PCL3 color support, optional classic green-bar tractor-feed paper styling, raw spool capture, or CUPS forwarding) in both `aft print` and Settings → Printing
 - **WebAssembly / WASI Embed & Browser P2P Client (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend static browser P2P client (`Embed/web/`) pairing `trystero/nostr` with WASM
 - **Classic Mac Archives & HFS Disk Images (`Libraries/ClassicMacArchives`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode on drag/upload, context-menu decode/extract/export actions, and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
@@ -203,25 +203,33 @@ In `AfterTalkGUI`, configure the MacIP Gateway and monitor active client IP leas
 
 ### AppleTalk Printing (`aft print`)
 
-Discover LaserWriters, query live PAP status, print PostScript/PDF/text files, or host a Virtual PostScript LaserWriter spooler for Classic Macs (supports EtherTalk, `--ltoudp`, and `--aurp`):
+Discover classic AppleTalk printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, and **Color StyleWriter / GrayShare**), query live PAP status, print PostScript/PDF/images/text to real vintage printers, or host multiple virtual AppleTalk printers simultaneously (supports EtherTalk, `--ltoudp`, `--serial-device` TashTalk, `--aurp`, and RFC 1179 `--lpr`):
 
 ```bash
-# Discover LaserWriter printers and query live status
-aft print list --interface vmenet0
-aft print list --ltoudp
+# Discover all classic AppleTalk printers and query live PAP status (filter optionally with --type)
+aft print discover --interface vmenet0
+aft print list --ltoudp --type imagewriter,deskwriter
 
-# Query status of a specific printer by NBP name or net.node.socket
+# Query status of a specific printer by NBP name (or object:Type) or net.node.socket
 aft print status --interface vmenet0 "LaserWriter IIg"
+aft print status --ltoudp "ImageWriter II:ImageWriter"
 
-# Print a PostScript, PDF, or plain-text file over PAP
+# Print PostScript, PDF, plain text, or raster images to real vintage printers over PAP
 aft print send document.pdf --interface vmenet0 --printer "LaserWriter IIg"
+aft print send chart.png --ltoudp --printer "Studio ImageWriter" --color
+aft print send notes.txt --ltoudp --printer "HP DeskWriter" --type deskwriter
 
-# Run a Virtual PostScript LaserWriter (saves PDFs by default, or forwards to CUPS)
-aft print serve --interface vmenet0 --name "AfterTalk LaserWriter" --output-dir ~/Desktop/Prints
+# Run one or more virtual Classic AppleTalk printers simultaneously (PDF, PNG, Raw, or CUPS)
+aft print serve --interface vmenet0 --name "AfterTalk" \
+  --type laserwriter,imagewriter,lq,deskwriter,stylewriter --green-bar \
+  --output-dir ~/Desktop/Prints
+aft print serve --ltoudp --type imagewriter --output-format png --green-bar
 aft print serve --ltoudp --name "Virtual LaserWriter" --cups-printer My_Printer
 ```
 
-In `AfterTalkGUI`, LaserWriters appear in **Chooser → LaserWriter** with live status and file printing, and the **Virtual LaserWriter** spooler can be configured in **Settings → Printing**.
+> **Color StyleWriter / GrayShare scope:** Virtual `Color StyleWriter` / `StyleWriter` / `GrayShare` registers NBP, answers PAP `SendStatus`, renders plain-text and PCL3 streams (e.g. Color StyleWriter Pro) to PDF/PNG, and losslessly captures proprietary Apple PrinterShare/GrayShare QuickDraw spool streams as `.swraw` files.
+
+In `AfterTalkGUI`, discovered AppleTalk printers appear in **Chooser → LaserWriter** with live status and file printing, and simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option can be configured in **Settings → Printing**.
 
 ### AFP Client (`aft afp connect`)
 
@@ -350,7 +358,7 @@ When connected to an AFP server, the following commands are available:
 - **Serverless P2P (Trystero/Nostr)** - Mutual-consent encrypted peer-to-peer AppleTalk tunneling over UDP hole-punching / optional TURN relay, with automatic network-number collision remapping (`40000–64999`)
 - **AppleTalk Routing & Zones** - Built-in Phase 2 RTMP/ZIP router (Seed, Soft-Seed, Non-Seed), ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`
 - **MacIP (`IPGATEWAY`)** - IP-over-AppleTalk (DDP type 22) gateway with userspace TCP/UDP/ICMP NAT for MacTCP & Open Transport
-- **PAP (Printer Access Protocol)** - LaserWriter client (`OpenConn`, `SendData`, `SendStatus`, PostScript DSC) and Virtual LaserWriter server
+- **PAP (Printer Access Protocol) & Vintage Printers** - Full PAP client & simultaneous multi-printer virtual server (`LaserWriter` PostScript DSC 2.0, `ImageWriter` 8-pin 72/144 dpi + 4-color CMYK ribbon + green-bar paper, `LQ` 24-pin 216 dpi, `DeskWriter` HP PCL3 modes 0–3 + CMY/KCMY/RGB, `Color StyleWriter` / `GrayShare` capture, pure-Swift PNG & multi-page PDF output, and RFC 1179 LPR)
 - **Packet Dissector** - Live inspection of AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, and ADSP packets in CLI and GUI
 
 ### File Operations
@@ -400,7 +408,7 @@ AfterTalk/
 │   ├── AppleTalkRouter/     # Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, AURP, P2P)
 │   ├── ClassicMacArchives/  # MacBinary I/II/III, BinHex 4.0, StuffIt Classic/5, & HFS/DC42/APM disk images
 │   ├── MacIPGateway/        # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
-│   ├── PAPProtocol/         # AppleTalk Printing (PAP client, virtual LaserWriter server, DSC)
+│   ├── PAPProtocol/         # AppleTalk PAP (LaserWriter, ImageWriter II/LQ, DeskWriter PCL3, StyleWriter) & LPR
 │   ├── Shared/              # Common networking types
 │   └── Utilities/           # MacRoman, AppleDouble, resource fork, icon, snd, PICT & styl decoders
 ├── Embed/                   # WebAssembly (WASI) embeddable station & static browser P2P client (web/)

@@ -514,6 +514,9 @@ struct ChooserScreen: Screen {
                     SameLine(spacing: 6)
                     let key = printer.displayName.lowercased()
                     var label = printer.displayName
+                    if printer.type.caseInsensitiveCompare("LaserWriter") != .orderedSame {
+                        label += " (\(AppleTalkDeviceNode.friendlyTypeName(printer.type)))"
+                    }
                     if (countsByName[key] ?? 0) > 1 && !printer.interface.isEmpty {
                         label += " (\(NetworkInterfaceDisplay.shortLabel(for: printer.interface)))"
                     }
