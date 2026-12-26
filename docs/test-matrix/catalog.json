@@ -2972,19 +2972,23 @@
       "id": "FUT-001",
       "area": "wasm-packaging-planned",
       "title": "#94 AfterTalkMCP standalone & GUI-integrated MCP server",
-      "description": "Exposes AfterTalk discovery, AFP file browsing/transfers, printing, PPC Toolbox, and network inspection as Model Context Protocol (MCP) tools.",
-      "verification": "Tracked planned feature \u2014 awaiting implementation of AfterTalkMCP (#94).",
+      "description": "Exposes AfterTalk discovery, AFP file browsing/transfers, services, printing, PPC Toolbox, Classic Mac archive/media inspection, and live AfterTalkGUI bridge as Model Context Protocol (MCP) tools over stdio, Unix socket, and Streamable HTTP.",
+      "verification": "AfterTalkMCPTests pass, standalone `aft mcp --standalone` responds to JSON-RPC initialize/tools/list/tools/call, and `aft mcp --require-gui` attaches to live AfterTalkGUI over Unix domain socket.",
       "targets": [
         "host-macos",
         "host-linux"
       ],
-      "defaultStatus": "planned",
-      "command": "aft mcp serve",
-      "swiftTestFilters": [],
-      "automation": "planned",
+      "defaultStatus": "untested",
+      "command": "aft mcp",
+      "swiftTestFilters": [
+        "AfterTalkMCPTests",
+        "MCP"
+      ],
+      "automation": "automated",
       "topology": "shared",
       "refs": [
-        "#94"
+        "#94",
+        "#129"
       ]
     }
   ]

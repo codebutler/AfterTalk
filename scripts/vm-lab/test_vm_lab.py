@@ -61,9 +61,9 @@ class CatalogSchemaTests(unittest.TestCase):
         ):
             self.assertIn(expected_id, test_ids, f"Missing expected test case {expected_id}")
 
-        # Tracked planned item (#94 AfterTalkMCP)
+        # AfterTalkMCP (#94 / #129) is now implemented and tested
         fut = next(t for t in catalog["tests"] if t["id"] == "FUT-001")
-        self.assertEqual(fut["defaultStatus"], "planned")
+        self.assertEqual(fut["defaultStatus"], "untested")
         self.assertIn("#94", fut["refs"])
 
         # Phase 1 m68k targets (sys755, sys761, macos81) are represented broadly
@@ -88,12 +88,11 @@ class ResultsStoreTests(unittest.TestCase):
             self.assertEqual(doc["results"]["PKG-001"]["wasm"]["status"], "untested")
             self.assertEqual(doc["results"]["PKG-001"]["sys755"]["status"], "na")
             self.assertEqual(doc["results"]["PKG-001"]["sys761"]["status"], "na")
-            self.assertEqual(doc["results"]["FUT-001"]["host-macos"]["status"], "planned")
+            self.assertEqual(doc["results"]["FUT-001"]["host-macos"]["status"], "untested")
             self.assertEqual(doc["results"]["FUT-001"]["wasm"]["status"], "na")
             self.assertEqual(doc["summary"]["counts"]["pass"], 0)
             self.assertEqual(doc["summary"]["counts"]["fail"], 0)
             self.assertGreater(doc["summary"]["counts"]["untested"], 200)
-            self.assertGreater(doc["summary"]["counts"]["planned"], 0)
 
             save_results_and_history(self.catalog, doc, results_path, history_path, write_snapshot=True)
             self.assertTrue(results_path.is_file())
