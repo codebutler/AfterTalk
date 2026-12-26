@@ -19,7 +19,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **AppleTalk Zones & Routing** - Full Phase 2 RTMP, ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` routed zone browsing across multi-zone AppleTalk internets
 - **AFP Client & Server** - Browse and share folders over EtherTalk/ASP, LToUDP/ASP, AFP-over-TCP (DSI, port 548), and P2P Trusted Peers simultaneously, with Bonjour (`_afpovertcp._tcp`) and SLPv1/SLPv2 (UDP 427, RFC 2165/2608 for Mac OS 8.5–9 Network Browser) discovery/advertisement, per-folder P2P access controls, and client-side `FPGetSrvrMsg` / ASP & DSI Attention server messages and shutdown warnings
 - **AppleTalk Printing (PAP / LaserWriter)** - Discover LaserWriters, query live status, print PostScript/PDF/text files, or run a Virtual PostScript LaserWriter spooler (PDF, PostScript, or CUPS forwarding) in both `aft print` and Settings → Printing
-- **WebAssembly / WASI Embed & Browser P2P Client (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend static browser P2P client (`Embed/web/`) pairing `trystero/nostr` with WASM
+- **WebAssembly / WASI Embed, WebSocket Bridge & Classic Platinum Browser UI (`Embed/`, `Libraries/WebBridge`, `Web/`, `aft talk ws-bridge`)** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`), cross-platform SwiftNIO HTTP + RFC 6455 binary WebSocket relay bridging browser stations to a zero-privilege Virtual Ethernet Hub, LToUDP (`239.192.76.84:1954`), AURP (UDP 387), or an optional embedded `--serve` AFP share, plus a zero-build-step Classic Mac OS 9 Platinum browser UI (Chooser, Finder browser with drag-and-drop & MacBinary support, ResEdit-style Resource Inspector, and Local Two-Station Demo) and serverless P2P browser client (`Embed/web/`)
 - **Classic Mac Archives & HFS Disk Images (`Libraries/ClassicMacArchives`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode on drag/upload, context-menu decode/extract/export actions, and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Linux FUSE 3 (`Libraries/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and `AfterTalkGUI` (zero `libfuse3-dev` dependency) with automatic single-flight session reconnection, volume/fork recovery, and native Linux **Settings → FUSE Mounts** status and mount management
@@ -132,6 +132,27 @@ aft talk sniff --interface vmenet0 --filter nbp,asp,zip --hex
 aft talk sniff --ltoudp --count 50
 aft talk sniff --aurp router.example.com
 ```
+
+**Launch the Classic Platinum Browser UI & WebSocket Bridge** (`AfterTalkEmbed.wasm` over RFC 6455 binary WebSockets):
+```bash
+# Optional: build AfterTalkEmbed.wasm for live in-browser AppleTalk/AFP
+# (even without WASM built, the UI launches immediately in Local Two-Station Demo mode)
+Embed/build.sh
+
+# Start the HTTP + WebSocket bridge with an in-memory Virtual Ethernet Hub (zero privileges)
+aft talk ws-bridge --port 8080
+
+# Share a local folder directly to browser stations over AppleTalk/AFP
+aft talk ws-bridge --port 8080 --serve ~/Public --server-name "AfterTalk Web Share" --volume-name "Shared"
+
+# Bridge browser stations to LocalTalk over UDP (Mini vMac, Snow, TashRouter, 239.192.76.84:1954)
+aft talk ws-bridge --port 8080 --ltoudp
+
+# Bridge browser stations to an RFC 1504 AURP peer (Apple Internet Router, jrouter, GlobalTalk)
+aft talk ws-bridge --port 8080 --aurp router.example.com
+```
+
+Then open `http://127.0.0.1:8080` in any modern web browser to use the Classic Mac OS 8/9 Platinum **Chooser**, **Finder Browser** (upload/download with MacBinary `.bin` resource-fork preservation, create folder, rename, delete), and **ResEdit-style Resource Inspector** (`ICN#`, `icl8`, `STR `, `STR#`, `TEXT`, `vers`, `snd ` with Web Audio playback, `PICT`, and raw hex dump).
 
 ### Serverless P2P Trusted Peers (`aft p2p`)
 
@@ -402,8 +423,10 @@ AfterTalk/
 │   ├── MacIPGateway/        # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
 │   ├── PAPProtocol/         # AppleTalk Printing (PAP client, virtual LaserWriter server, DSC)
 │   ├── Shared/              # Common networking types
-│   └── Utilities/           # MacRoman, AppleDouble, resource fork, icon, snd, PICT & styl decoders
+│   ├── Utilities/           # MacRoman, AppleDouble, resource fork, icon, snd, PICT & styl decoders
+│   └── WebBridge/           # SwiftNIO HTTP + RFC 6455 WebSocket ↔ AppleTalk (Virtual Hub / LToUDP / AURP) bridge
 ├── Embed/                   # WebAssembly (WASI) embeddable station & static browser P2P client (web/)
+├── Web/                     # Zero-build-step Classic Mac OS 9 Platinum Browser UI for AfterTalkEmbed.wasm
 ├── packaging/arch/          # Arch Linux / Omarchy PKGBUILD, PKGBUILD-bin, .desktop, setcap install, hicolor icons
 ├── SwiftImGui/              # Declarative Dear ImGui + Mac OS 9 Platinum CDEF/WDEF & native multi-window
 ├── Tests/                   # Unit, loopback, & live P2P protocol tests

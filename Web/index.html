@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AfterTalk — Classic Mac OS 9 Platinum Web Client</title>
+  <link rel="stylesheet" href="platinum.css" />
+</head>
+<body>
+  <!-- Classic Mac OS 8/9 Global Menu Bar -->
+  <header id="menubar" class="menubar" role="menubar">
+    <div class="menubar-left">
+      <div class="menu-root" data-menu="apple">
+        <button class="menu-trigger apple-logo" type="button" aria-label="Apple Menu">
+          <svg width="13" height="15" viewBox="0 0 13 15" aria-hidden="true">
+            <path d="M8.5 1.2C7.8 2 6.8 2.4 6 2.3 5.9 1.4 6.4.5 7 0c.7-.5 1.6-.8 2.3-.8.1.9-.2 1.4-.8 2z" fill="#000" transform="translate(0,1.2)"/>
+            <path d="M10.4 7.7c0-1.5 1.2-2.2 1.3-2.3-.7-1-1.8-1.2-2.2-1.2-.9-.1-1.8.6-2.3.6-.5 0-1.2-.5-2-.5-1 0-2 .6-2.5 1.5-1.1 1.9-.3 4.7.8 6.2.5.7 1.1 1.6 2 1.5.8 0 1.1-.5 2-.5.9 0 1.2.5 2 .5.9 0 1.4-.7 1.9-1.5.6-.9.9-1.7.9-1.8 0-.1-1.9-.7-1.9-2.5z" fill="#000"/>
+          </svg>
+        </button>
+        <div class="menu-dropdown">
+          <button type="button" data-action="about">About AfterTalk Web…</button>
+          <hr />
+          <button type="button" data-action="open-chooser">Chooser</button>
+          <button type="button" data-action="open-inspector">Resource Inspector</button>
+        </div>
+      </div>
+
+      <div class="menu-root" data-menu="file">
+        <button class="menu-trigger" type="button">File</button>
+        <div class="menu-dropdown">
+          <button type="button" data-action="new-folder">New Folder…</button>
+          <button type="button" data-action="upload">Upload File…</button>
+          <button type="button" data-action="download">Download Selected</button>
+          <hr />
+          <button type="button" data-action="inspect-selected">Inspect Resources…</button>
+          <button type="button" data-action="rename-selected">Rename…</button>
+          <button type="button" data-action="delete-selected">Delete…</button>
+        </div>
+      </div>
+
+      <div class="menu-root" data-menu="network">
+        <button class="menu-trigger" type="button">Network</button>
+        <div class="menu-dropdown">
+          <button type="button" data-action="open-chooser">Open Chooser…</button>
+          <button type="button" data-action="refresh-servers">Refresh AppleTalk Servers</button>
+          <hr />
+          <button type="button" data-action="mode-ws">Connect via WebSocket Bridge</button>
+          <button type="button" data-action="mode-demo">Start Local Two-Station Demo</button>
+          <hr />
+          <button type="button" data-action="disconnect">Disconnect Volume</button>
+        </div>
+      </div>
+
+      <div class="menu-root" data-menu="window">
+        <button class="menu-trigger" type="button">Window</button>
+        <div class="menu-dropdown">
+          <button type="button" data-action="open-chooser">Chooser</button>
+          <button type="button" data-action="open-finder">Finder Browser</button>
+          <button type="button" data-action="open-inspector">Resource Inspector</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="menubar-right">
+      <span id="menubar-engine" class="menubar-status">Engine: Initializing…</span>
+      <span class="menubar-sep">|</span>
+      <span id="menubar-link" class="menubar-status">Link: Offline</span>
+      <span class="menubar-sep">|</span>
+      <span id="menubar-clock" class="menubar-clock">12:00 PM</span>
+    </div>
+  </header>
+
+  <!-- Classic Mac OS 8/9 Desktop Surface -->
+  <main id="desktop" class="desktop">
+    <!-- Desktop Icons (right side, authentic Classic Mac placement) -->
+    <aside class="desktop-icons" aria-label="Desktop Icons">
+      <button type="button" class="desktop-icon" id="desk-chooser-icon" data-action="open-chooser">
+        <span class="desk-glyph" data-icon="appleshare32"></span>
+        <span class="desk-label">Chooser</span>
+      </button>
+      <button type="button" class="desktop-icon" id="desk-volume-icon" data-action="open-finder" hidden>
+        <span class="desk-glyph" data-icon="volume32"></span>
+        <span class="desk-label" id="desk-volume-label">Macintosh HD</span>
+      </button>
+      <button type="button" class="desktop-icon" id="desk-inspector-icon" data-action="open-inspector">
+        <span class="desk-glyph" data-icon="resedit32"></span>
+        <span class="desk-label">ResEdit</span>
+      </button>
+    </aside>
+
+    <!-- WINDOW 1: CHOOSER -->
+    <section id="win-chooser" class="mac-window active" data-window="chooser" style="left: 20px; top: 24px; width: 470px;">
+      <div class="titlebar" data-drag-handle="win-chooser">
+        <button class="win-box close-box" type="button" title="Close" data-close="win-chooser" aria-label="Close Chooser"></button>
+        <div class="titlebar-stripes"></div>
+        <h2 class="titlebar-title">Chooser</h2>
+        <div class="titlebar-stripes"></div>
+        <button class="win-box shade-box" type="button" title="Collapse" data-shade="win-chooser" aria-label="Collapse Chooser"></button>
+      </div>
+
+      <div class="window-content chooser-layout">
+        <div class="chooser-columns">
+          <!-- Left column: Service type & transport mode -->
+          <div class="chooser-left">
+            <div class="bevel-well service-well" role="listbox" aria-label="Network Services">
+              <div class="service-item selected" tabindex="0">
+                <span class="svc-icon" data-icon="appleshare32"></span>
+                <span class="svc-name">AppleShare</span>
+              </div>
+            </div>
+
+            <fieldset class="platinum-group">
+              <legend>AppleTalk Link</legend>
+              <label class="radio-row">
+                <input type="radio" name="link-mode" value="ws" id="mode-radio-ws" />
+                <span>WebSocket Bridge</span>
+              </label>
+              <label class="radio-row">
+                <input type="radio" name="link-mode" value="demo" id="mode-radio-demo" checked />
+                <span>Local Two-Station Demo</span>
+              </label>
+              <div class="field-stack">
+                <label class="small-label" for="ws-url-input">Bridge URL:</label>
+                <input id="ws-url-input" class="platinum-input" type="text" value="" spellcheck="false" />
+              </div>
+              <div class="chooser-link-meta" id="bridge-status-text">Checking bridge…</div>
+            </fieldset>
+          </div>
+
+          <!-- Right column: Discovered AFPServer list -->
+          <div class="chooser-right">
+            <div class="section-caption">Select a file server:</div>
+            <div class="bevel-well server-list-well">
+              <table class="platinum-list" id="chooser-server-table">
+                <thead>
+                  <tr>
+                    <th>Server Name</th>
+                    <th class="col-addr">Address</th>
+                    <th class="col-zone">Zone</th>
+                  </tr>
+                </thead>
+                <tbody id="chooser-server-tbody">
+                  <tr><td colspan="3" class="empty-cell">Searching AppleTalk network…</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="chooser-actions">
+              <button type="button" class="mac-btn" id="btn-chooser-refresh">Refresh</button>
+              <div class="spacer"></div>
+              <button type="button" class="mac-btn mac-btn-default" id="btn-chooser-connect" disabled>OK</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="placard-bar chooser-footer">
+          <span id="chooser-status">AppleTalk Active — Select a server to connect via AFP.</span>
+          <span id="chooser-mac" class="mono-dim"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- WINDOW 2: PLATINUM FINDER BROWSER -->
+    <section id="win-finder" class="mac-window" data-window="finder" style="left: 440px; top: 48px; width: 700px; height: 470px;">
+      <div class="titlebar" data-drag-handle="win-finder">
+        <button class="win-box close-box" type="button" title="Close" data-close="win-finder" aria-label="Close Finder"></button>
+        <div class="titlebar-stripes"></div>
+        <h2 class="titlebar-title" id="finder-title">Macintosh HD</h2>
+        <div class="titlebar-stripes"></div>
+        <button class="win-box zoom-box" type="button" title="Zoom" data-zoom="win-finder" aria-label="Zoom Finder"></button>
+        <button class="win-box shade-box" type="button" title="Collapse" data-shade="win-finder" aria-label="Collapse Finder"></button>
+      </div>
+
+      <div class="window-content finder-layout" id="finder-dropzone">
+        <!-- Classic CDEF 21 Window Header Placard -->
+        <div class="placard-bar finder-placard">
+          <div class="finder-nav-controls">
+            <button type="button" class="mac-btn mac-btn-sm" id="btn-nav-up" title="Enclosing Folder" disabled>↑ Up</button>
+            <span id="finder-path-label" class="finder-path">Macintosh HD</span>
+          </div>
+          <div id="finder-capacity" class="finder-capacity">0 items</div>
+        </div>
+
+        <!-- Classic Platinum Button Strip -->
+        <div class="finder-toolbar">
+          <button type="button" class="mac-btn mac-btn-sm" id="btn-new-folder">New Folder…</button>
+          <button type="button" class="mac-btn mac-btn-sm" id="btn-upload">Upload…</button>
+          <input type="file" id="file-upload-input" multiple hidden />
+          <button type="button" class="mac-btn mac-btn-sm" id="btn-download" disabled>Download</button>
+          <button type="button" class="mac-btn mac-btn-sm" id="btn-inspect-rsrc" disabled>Inspect Resources…</button>
+          <button type="button" class="mac-btn mac-btn-sm" id="btn-rename" disabled>Rename…</button>
+          <button type="button" class="mac-btn mac-btn-sm" id="btn-delete" disabled>Delete</button>
+          <div class="spacer"></div>
+          <button type="button" class="mac-btn mac-btn-sm" id="btn-finder-refresh">Refresh</button>
+        </div>
+
+        <!-- Beveled White Multi-Column Geneva List View -->
+        <div class="bevel-well finder-list-well" id="finder-list-well">
+          <table class="platinum-list finder-table">
+            <thead>
+              <tr>
+                <th class="sortable" data-sort="name">Name</th>
+                <th class="sortable col-size" data-sort="size">Size</th>
+                <th class="sortable col-kind" data-sort="kind">Kind</th>
+                <th class="col-type">Type/Creator</th>
+                <th class="col-rsrc">Rsrc Fork</th>
+                <th class="sortable col-date" data-sort="modified">Date Modified</th>
+              </tr>
+            </thead>
+            <tbody id="finder-tbody">
+              <tr><td colspan="6" class="empty-cell">Connect to a server in the Chooser to browse files.</td></tr>
+            </tbody>
+          </table>
+          <div id="drop-overlay" class="drop-overlay" hidden>
+            <div class="drop-frame">Drop files here to upload to current folder (MacBinary .bin preserves resource forks)</div>
+          </div>
+        </div>
+
+        <!-- Bottom Status Placard -->
+        <div class="placard-bar finder-statusbar">
+          <span id="finder-status">Ready. Drag files onto this window to upload.</span>
+          <span id="finder-server-label" class="mono-dim">Not connected</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- WINDOW 3: RESOURCE INSPECTOR (RESEDIT STYLE) -->
+    <section id="win-inspector" class="mac-window" data-window="inspector" style="left: 160px; top: 210px; width: 830px; height: 440px;" hidden>
+      <div class="titlebar" data-drag-handle="win-inspector">
+        <button class="win-box close-box" type="button" title="Close" data-close="win-inspector" aria-label="Close Resource Inspector"></button>
+        <div class="titlebar-stripes"></div>
+        <h2 class="titlebar-title" id="inspector-title">Resource Inspector</h2>
+        <div class="titlebar-stripes"></div>
+        <button class="win-box shade-box" type="button" title="Collapse" data-shade="win-inspector" aria-label="Collapse Resource Inspector"></button>
+      </div>
+
+      <div class="window-content inspector-layout">
+        <div class="placard-bar inspector-meta">
+          <span id="inspector-file-meta">No file loaded — select a file with a resource fork in Finder and click Inspect Resources.</span>
+          <span id="inspector-count-meta" class="mono-dim">0 resources</span>
+        </div>
+
+        <div class="inspector-panes">
+          <!-- Pane 1: Resource Types -->
+          <div class="inspector-col inspector-types">
+            <div class="col-header">Types</div>
+            <div class="bevel-well inspector-well">
+              <table class="platinum-list">
+                <tbody id="inspector-type-tbody">
+                  <tr><td class="empty-cell">—</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Pane 2: Resource IDs -->
+          <div class="inspector-col inspector-ids">
+            <div class="col-header">ID / Name</div>
+            <div class="bevel-well inspector-well">
+              <table class="platinum-list">
+                <thead>
+                  <tr><th>ID</th><th>Name</th><th class="col-size">Bytes</th></tr>
+                </thead>
+                <tbody id="inspector-id-tbody">
+                  <tr><td colspan="3" class="empty-cell">—</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Pane 3: Resource Preview & Hex Dump -->
+          <div class="inspector-col inspector-preview">
+            <div class="col-header" id="inspector-preview-header">Preview</div>
+            <div class="bevel-well inspector-preview-well" id="inspector-preview-body">
+              <div class="empty-cell">Select a resource to inspect its decoded contents and raw bytes.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODAL OVERLAY: AUTHENTIC CLASSIC MAC DIALOGS -->
+    <div id="modal-backdrop" class="modal-backdrop" hidden>
+      <!-- AppleShare Login Dialog -->
+      <section id="dlg-login" class="mac-window mac-dialog active" hidden>
+        <div class="titlebar">
+          <div class="titlebar-stripes"></div>
+          <h2 class="titlebar-title" id="dlg-login-title">Connect to File Server</h2>
+          <div class="titlebar-stripes"></div>
+        </div>
+        <div class="window-content dialog-body">
+          <div class="dialog-lead">
+            <span class="dialog-icon" data-icon="appleshare32"></span>
+            <div>
+              <div class="dialog-heading" id="dlg-login-server">Macintosh Server</div>
+              <div class="dialog-sub" id="dlg-login-info">AFP 2.1 · Select a connection method:</div>
+            </div>
+          </div>
+
+          <div class="auth-radios">
+            <label class="radio-row">
+              <input type="radio" name="auth-method" value="guest" id="auth-guest" checked />
+              <span>Guest (No User Authent)</span>
+            </label>
+            <label class="radio-row">
+              <input type="radio" name="auth-method" value="user" id="auth-user" />
+              <span>Registered User</span>
+            </label>
+          </div>
+
+          <div class="form-grid" id="auth-credentials">
+            <label class="form-label" for="auth-username">Name:</label>
+            <input id="auth-username" class="platinum-input" type="text" value="MacUser" disabled />
+            <label class="form-label" for="auth-password">Password:</label>
+            <input id="auth-password" class="platinum-input" type="password" value="" disabled />
+            <label class="form-label" for="auth-uam">UAM:</label>
+            <select id="auth-uam" class="platinum-select" disabled>
+              <option value="2">Randnum Exchange</option>
+              <option value="3">2-Way Randnum exchange</option>
+              <option value="1">Cleartxt Passwrd</option>
+            </select>
+          </div>
+
+          <div id="dlg-login-error" class="dialog-error" hidden></div>
+
+          <div class="dialog-buttons">
+            <button type="button" class="mac-btn" id="btn-login-cancel">Cancel</button>
+            <button type="button" class="mac-btn mac-btn-default" id="btn-login-connect">Connect</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Select Volume Dialog -->
+      <section id="dlg-volume" class="mac-window mac-dialog active" hidden>
+        <div class="titlebar">
+          <div class="titlebar-stripes"></div>
+          <h2 class="titlebar-title">Select Items to Use</h2>
+          <div class="titlebar-stripes"></div>
+        </div>
+        <div class="window-content dialog-body">
+          <div class="dialog-lead">
+            <span class="dialog-icon" data-icon="volume32"></span>
+            <div>
+              <div class="dialog-heading" id="dlg-vol-server">File Server Volumes</div>
+              <div class="dialog-sub">Select a volume to mount in the Finder browser:</div>
+            </div>
+          </div>
+
+          <div class="bevel-well volume-list-well">
+            <table class="platinum-list">
+              <tbody id="dlg-vol-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="dialog-buttons">
+            <button type="button" class="mac-btn" id="btn-vol-cancel">Cancel</button>
+            <button type="button" class="mac-btn mac-btn-default" id="btn-vol-open" disabled>OK</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Generic Prompt / Alert Dialog (New Folder, Rename, Delete, About, Error) -->
+      <section id="dlg-alert" class="mac-window mac-dialog active" hidden>
+        <div class="titlebar">
+          <div class="titlebar-stripes"></div>
+          <h2 class="titlebar-title" id="dlg-alert-title">Alert</h2>
+          <div class="titlebar-stripes"></div>
+        </div>
+        <div class="window-content dialog-body">
+          <div class="dialog-lead">
+            <span class="dialog-icon" id="dlg-alert-icon" data-icon="note32"></span>
+            <div class="dialog-message-wrap">
+              <div class="dialog-heading" id="dlg-alert-heading"></div>
+              <div class="dialog-sub" id="dlg-alert-body"></div>
+              <input id="dlg-alert-input" class="platinum-input dialog-prompt-input" type="text" hidden />
+            </div>
+          </div>
+          <div class="dialog-buttons">
+            <button type="button" class="mac-btn" id="btn-alert-cancel">Cancel</button>
+            <button type="button" class="mac-btn mac-btn-default" id="btn-alert-ok">OK</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

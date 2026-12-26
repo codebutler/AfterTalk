@@ -137,6 +137,23 @@ var packageTargets: [Target] = [
         ],
         path: "Libraries/RetroProxy"
     ),
+
+    // WebSocket ↔ AppleTalk (Virtual Hub / LToUDP / AURP) Bridge & Static Web UI Server
+    .target(
+        name: "WebBridge",
+        dependencies: [
+            "AppleTalkCore",
+            "AFPProtocol",
+            "AFPServer",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOWebSocket", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/WebBridge"
+    ),
     // Utilities
     .target(
         name: "Utilities",
@@ -257,6 +274,7 @@ var packageTargets: [Target] = [
             "PAPProtocol",
             "TimeServer",
             "RetroProxy",
+            "WebBridge",
             "Utilities",
             "Shared",
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -370,6 +388,21 @@ var packageTargets: [Target] = [
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
         ],
         path: "Tests/RetroProxyTests"
+    ),
+    .testTarget(
+        name: "WebBridgeTests",
+        dependencies: [
+            "WebBridge",
+            "AppleTalkCore",
+            "AFPProtocol",
+            "AFPServer",
+            "Utilities",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOWebSocket", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Tests/WebBridgeTests"
     ),
 ]
 
@@ -516,6 +549,11 @@ let package = Package(
         .library(
             name: "RetroProxy",
             targets: ["RetroProxy"]
+        ),
+        // WebSocket ↔ AppleTalk Bridge & Static Web UI Server
+        .library(
+            name: "WebBridge",
+            targets: ["WebBridge"]
         ),
         // Classic Mac archive, encoding, and HFS disk image support
         .library(
