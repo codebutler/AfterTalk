@@ -1,0 +1,136 @@
+---
+import { Moon, Sun, ArrowUpRight } from 'lucide-astro';
+const { docs = false } = Astro.props;
+---
+
+<div class:list={['mast', { docs }]}>
+  <a class="home" href="/AfterTalk/">
+    <img width="32" height="36" src="/AfterTalk/mac.svg" alt="" />
+    <span>AfterTalk</span>
+  </a>
+  <slot />
+  <div class="links">
+    <a class="guide" href="/AfterTalk/docs/start/">
+      <span>Documentation</span>
+      <b>Docs</b>
+    </a>
+    <a href="/AfterTalk/test-matrix/">Test matrix</a>
+    <a href="https://github.com/codebutler/AfterTalk">
+      GitHub <ArrowUpRight size={16} />
+    </a>
+  </div>
+  <button aria-label="Toggle dark mode" title="Toggle dark mode" id="theme">
+    <Moon class="moon" size={19} />
+    <Sun class="sun" size={20} />
+  </button>
+</div>
+<script>
+  const theme = document.querySelector('#theme')!;
+  const root = document.documentElement;
+  theme.setAttribute('aria-pressed', String(root.dataset.theme === 'dark'));
+  theme.addEventListener('click', () => {
+    const mode = root.dataset.theme === 'light' ? 'dark' : 'light';
+    root.dataset.theme = mode;
+    localStorage.setItem('starlight-theme', mode);
+    theme.setAttribute('aria-pressed', String(mode === 'dark'));
+  });
+</script>
+<style>
+  .mast,
+  a,
+  button,
+  .links {
+    display: flex;
+    align-items: center;
+  }
+  .mast {
+    height: 100%;
+    gap: 28px;
+    color: var(--ink);
+    font:
+      520 14px Inter,
+      sans-serif;
+  }
+  a {
+    text-decoration: none;
+    color: inherit;
+    gap: 3px;
+  }
+  a:hover {
+    color: var(--blue);
+  }
+  .links {
+    gap: 30px;
+    margin-left: auto;
+  }
+  .home {
+    gap: 10px;
+  }
+  .home span {
+    font:
+      34px/1 Garamond,
+      serif;
+    letter-spacing: -0.045em;
+    transform: scaleX(0.82);
+    transform-origin: left;
+  }
+  button {
+    cursor: pointer;
+    color: inherit;
+    background: none;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    width: 36px;
+    height: 36px;
+    justify-content: center;
+    padding: 0;
+  }
+  button:hover {
+    background: var(--panel);
+  }
+  :global([data-theme='light'] .sun),
+  :global([data-theme='dark'] .moon) {
+    display: none;
+  }
+  .docs .guide,
+  .guide b {
+    display: none;
+  }
+  .guide {
+    gap: 0;
+  }
+  @media (max-width: 960px) {
+    .docs .links {
+      display: none;
+    }
+    .mast.docs {
+      gap: 14px;
+    }
+    .docs .home {
+      margin-right: auto;
+    }
+  }
+  @media (max-width: 720px) {
+    .mast {
+      gap: 14px;
+      font-size: 13px;
+    }
+    .guide span {
+      display: none;
+    }
+    .guide b {
+      display: inline;
+      font-weight: inherit;
+    }
+    .home span {
+      font-size: 29px;
+    }
+    .home img {
+      width: 27px;
+      height: auto;
+    }
+    .links a:not(.guide) {
+      display: none;
+    }
+  }
+</style>

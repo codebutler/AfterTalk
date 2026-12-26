@@ -17,7 +17,7 @@ extension ScreenshotCapture {
         appState.showChooser = false
         appState.showToolbar = false
         appState.selectScheme(10)
-        appState.selectAppearanceMode(.light)
+        appState.selectAppearanceMode(appState.appearanceOverride ?? .light)
         await waitFrames(250)
 
         // Seed a realistic mix of service statuses so all dot states and inline badges are visible:

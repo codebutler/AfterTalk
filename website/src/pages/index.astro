@@ -1,0 +1,192 @@
+---
+import ThemeProvider from '@astrojs/starlight/components/ThemeProvider.astro';
+import { ArrowRight, CodeXml } from 'lucide-astro';
+import Nav from '../components/Nav.astro';
+import Zoom from '../components/Zoom.astro';
+import '../common.css';
+import '../home.css';
+
+const repo = 'https://github.com/codebutler/AfterTalk';
+const artifacts = '/AfterTalk/test-matrix/artifacts/20261226-';
+const features = [
+  [
+    'printing',
+    'Vintage printing',
+    'Print from SimpleText to a PDF or a CUPS queue. Send jobs to a real LaserWriter or ImageWriter.',
+    'ppc-macos922-netboot/09-macos922-lw8-pap-print-dialog',
+    'The LaserWriter 8 print dialog in Mac OS 9.2.2',
+  ],
+  [
+    'remote',
+    'Remote control',
+    'Watch a Mac’s screen in color, send a message or control its mouse and keyboard with Apple Network Assistant.',
+    'wave5b/ana003-after-udp-ana4-fullscreen',
+    'A live Apple Network Assistant 4 screen capture',
+  ],
+  [
+    'web',
+    'Retro Proxy',
+    'Load HTTPS pages in Internet Explorer 4 and 5. Use MacIP to get online over AppleTalk.',
+    'ppc-macos922-netboot/13-macos922-ie5-hn-https',
+    'Internet Explorer 5 on Mac OS 9.2.2',
+  ],
+  [
+    'netboot',
+    'NetBoot 2.0',
+    'Start a PowerPC Mac from a Mac OS 9 image over Ethernet. Each Mac saves its changes separately.',
+    'socket-vmnet-netboot/05-netboot-macos9-desktop',
+    'Mac OS 9 after a network boot',
+  ],
+];
+const topics = [
+  ['routing', 'AppleTalk routing and zones'],
+  ['peers', 'Trusted peers'],
+  ['dial-in', 'Apple Remote Access'],
+  ['linking', 'Program Linking'],
+  ['time', 'TimeLord and SNTP'],
+  ['cli', 'Command line'],
+  ['mcp', 'MCP server'],
+  ['embed', 'WebAssembly'],
+];
+---
+
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AfterTalk — AppleTalk for macOS and Linux</title>
+    <meta
+      name="description"
+      content="Share files and printers, control a Classic Mac and boot Mac OS 9 over Ethernet from macOS or Linux."
+    />
+    <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />
+    <link rel="icon" href="/AfterTalk/mac.svg" />
+    <ThemeProvider />
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <Nav />
+      </div>
+    </header>
+    <main>
+      <div class="cover">
+        <section class="hero wrap">
+          <div class="copy">
+            <h1>AfterTalk</h1>
+            <p>
+              Share files and printers with Macs running System 7 through Mac OS 9. Browse AppleTalk
+              networks and control a Mac’s screen from macOS or Linux.
+            </p>
+            <div class="actions">
+              <a class="primary" href="/AfterTalk/docs/start/">
+                Get started <ArrowRight size={18} />
+              </a>
+              <a href={repo}>
+                <CodeXml size={18} /> Source code
+              </a>
+            </div>
+            <small>macOS · Linux · Raspberry Pi</small>
+          </div>
+          <div class="stack">
+            <div class="colors"></div>
+            {['finder', 'chooser'].map((name) => (
+              <div class={name}>
+                {['light', 'dark'].map((theme) => (
+                  <img
+                    src={`/AfterTalk/gui/${theme}/hero-${name}.png`}
+                    data-zoom
+                    alt={
+                      name === 'chooser'
+                        ? 'AfterTalk Chooser with the Quadra 800 selected'
+                        : 'Macintosh HD in AfterTalk’s icon view'
+                    }
+                  />
+                ))}
+              </div>
+            ))}
+            <svg
+              class="pointer"
+              viewBox="0 0 16 22"
+              shape-rendering="crispEdges"
+              aria-hidden="true"
+            >
+              <path
+                fill="white"
+                d="M0 0h2v2h2v2h2v2h2v2h2v2h2v2h2v2H9v2h1v2h1v2H9v1H6v-2H5v-2H4v-2H3v2H1v1H0z"
+              />
+              <path
+                fill="black"
+                d="M1 2h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1H8v3h1v2h1v1H8v1H7v-2H6v-2H5v-2H3v1H2v1H1z"
+              />
+            </svg>
+          </div>
+        </section>
+      </div>
+      <section class="sharing">
+        <div class="wrap split">
+          <div>
+            <svg class="folder" viewBox="0 0 38 29" shape-rendering="crispEdges" aria-hidden="true">
+              <path fill="#191c2e" d="M0 1h1V0h14v1h1v1h2v1h19v1h1v24h-1v1H1v-1H0z" />
+              <path fill="#788ed5" d="M1 1h13v2h2v1h21v24H1z" />
+              <path fill="#374563" d="M1 6h36v1H1z" />
+              <path fill="#e5f6ff" d="M1 7h35v20H1z" />
+              <path fill="#a7c9fa" d="M2 8h34v19H2z" />
+            </svg>
+            <h2>File sharing</h2>
+            <p>
+              Open a Classic Mac’s disks in AfterTalk, or share a folder from your computer with
+              AppleShare. Mount volumes in Finder with FSKit or on Linux with FUSE.
+            </p>
+            <p>
+              Copy applications with their resource forks and icons intact. Decode MacBinary and
+              BinHex files as you upload them.
+            </p>
+            <a href="/AfterTalk/docs/file-sharing/">
+              Set up file sharing <ArrowRight size={17} />
+            </a>
+          </div>
+          <figure>
+            <img
+              data-zoom
+              loading="lazy"
+              src={artifacts + 'm68k-rootless-l2/afps-mounted-sys761.png'}
+              alt="System 7.6.1 Finder with a volume served by AfterTalk"
+            />
+            <figcaption>System 7.6.1 · An AfterTalk volume open in Finder</figcaption>
+          </figure>
+        </div>
+      </section>
+      <div class="wrap gallery">
+        {features.map(([slug, title, text, file, alt]) => (
+          <section>
+            <img loading="lazy" data-zoom src={artifacts + file + '.png'} alt={alt} />
+            <h2>
+              <a href={`/AfterTalk/docs/${slug}/`}>
+                {title} <ArrowRight size={24} />
+              </a>
+            </h2>
+            <p>{text}</p>
+          </section>
+        ))}
+      </div>
+      <section class="wrap topics">
+        <h2>More guides</h2>
+        <div>
+          {topics.map(([slug, name]) => (
+            <a href={`/AfterTalk/docs/${slug}/`}>
+              {name} <ArrowRight size={16} />
+            </a>
+          ))}
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a href={repo}>AfterTalk on GitHub</a>
+      <a href="/AfterTalk/test-matrix/">Test matrix</a>
+      <a href="/AfterTalk/llms.txt">llms.txt</a>
+    </footer>
+    <Zoom />
+  </body>
+</html>

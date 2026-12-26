@@ -1,0 +1,21 @@
+{
+  "name": "aftertalk-website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build && node scripts/check.mjs",
+    "preview": "astro preview",
+    "predev": "node scripts/prepare.mjs",
+    "prebuild": "node scripts/prepare.mjs"
+  },
+  "dependencies": {
+    "@astrojs/markdown-remark": "^7.4.0",
+    "@astrojs/starlight": "^0.43.4",
+    "@fontsource-variable/inter": "^6.0.0",
+    "@fontsource/eb-garamond": "^6.0.0",
+    "astro": "^7.5.3",
+    "cheerio": "^1.2.0",
+    "lucide-astro": "^0.556.0"
+  }
+}

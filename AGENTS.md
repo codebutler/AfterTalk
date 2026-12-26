@@ -120,11 +120,18 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 3. **Upload & embed directly in GitHub**: **MUST** upload and embed the actual images/videos directly in the GitHub PR description using `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit <num> --attach '<path>#<alt text>'`) — do NOT leave text-only notes, unattached filenames, or local `/tmp/...` paths.
 4. **Purely non-UI, non-bug-fix PRs** (e.g., docs-only, CI config, internal refactors): must explicitly note `Screenshots / Media: N/A (no UI changes or visual bug fix)` in the PR description.
 
-### README & Documentation - ALWAYS Keep `README.md` Up to Date
-**IMPORTANT**: Every PR that adds or modifies user-facing features, CLI commands/flags, transports, protocols, GUI screens/dialogs, platforms, or library targets:
-1. **MUST** update `README.md` in the same PR (Overview / Key Capabilities, CLI examples, Supported Features, and Project Structure).
-2. **MUST** verify every CLI command and flag documented in `README.md` matches the actual `ArgumentParser` definitions in `Apps/AfterTalkCLI/`.
-3. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible surface change) do not need `README.md` edits.
+### README, website and documentation
+
+For every user-facing change (features, services, protocols, CLI flags, GUI, platforms or libraries), update the affected documentation in the same PR.
+
+1. Keep `README.md` a human introduction of about 120–200 lines with current install steps, screenshots and links. Put detailed command, protocol and project reference material in `Documentation/REFERENCE.md`. Verify CLI examples against ArgumentParser in `Apps/AfterTalkCLI/` and the built tool’s `--help`.
+2. Update the showcase in `website/src/pages/index.astro` and affected Markdown guides in `website/src/content/docs/docs/`. Register new guides in `website/astro.config.mjs`. Lead with file sharing. Write concrete steps, expected results and troubleshooting. Include the host and Classic Mac sides when applicable.
+3. Refresh affected AfterTalkGUI scenes with `./scripts/capture-website.sh` on macOS. Extend ScreenshotCapture and the scene list together. Publish matched Light and Dark Platinum PNGs in `website/public/gui/{light,dark}/`. Include both in the guide and verify the site toggle. Use a theme-aware `<picture>` in the README. Check demo data for private information.
+4. Use original Classic Mac OS evidence from `docs/test-matrix/artifacts/` unchanged in both themes. Linux desktop evidence must be native Wayland (Sway + grim, see below). Never use X11, XWayland or XFCE captures for the site or README.
+5. Run `cd website && npm ci && npm run build`. The build copies the live test matrix, generates `llms.txt` and `llms-full.txt` from the guides and reference, and checks local links and images. Verify changed material appears in the generated text. Never commit generated output, dependencies or the copied matrix.
+6. Preview with `npm run dev` at `http://localhost:4321/AfterTalk/`. Check production search using `npm run preview`. Capture and visually inspect affected pages in light and dark at 1440×900 and 390×844. Attach screenshots to the PR as required above.
+
+Internal changes with no user-visible effect do not require a README change.
 
 ### Classic Mac OS 8/9 Platinum Visual Design Rules (HIG)
 **IMPORTANT**: `AfterTalkGUI` must strictly follow period-authentic **Mac OS 8/9 Appearance Manager / Platinum HIG** — never modern web or Electron styling.
