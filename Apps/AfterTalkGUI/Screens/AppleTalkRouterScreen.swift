@@ -256,6 +256,12 @@ struct AppleTalkRouterScreen: Screen {
                             case .ltoUDP:
                                 p.interface = "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
                                 p.rangeEnd = p.rangeStart
+                                // Non-extended LocalTalk supports exactly 1 zone (Inside AppleTalk Ch. 8 p. 8-4).
+                                let firstZone = p.zones
+                                    .split(separator: ",")
+                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                    .first { !$0.isEmpty }
+                                p.zones = firstZone ?? RouterPortConfig.defaultZoneName
                             case .tashTalk:
                                 appState.refreshSerialDevices()
                                 if !p.interface.hasPrefix("/") {
@@ -263,6 +269,12 @@ struct AppleTalkRouterScreen: Screen {
                                         ?? appState.tashTalkDevicePath
                                 }
                                 p.rangeEnd = p.rangeStart
+                                // Non-extended LocalTalk supports exactly 1 zone (Inside AppleTalk Ch. 8 p. 8-4).
+                                let firstZone = p.zones
+                                    .split(separator: ",")
+                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                    .first { !$0.isEmpty }
+                                p.zones = firstZone ?? RouterPortConfig.defaultZoneName
                             case .aurp:
                                 if !p.interface.contains(".") || p.interface.hasPrefix("/") {
                                     p.interface = ""
@@ -455,11 +467,16 @@ struct AppleTalkRouterScreen: Screen {
                     }
 
                     SameLine(spacing: 16)
-                    Text("Zones:").alignTextToFramePadding()
+                    let isNonExtended = (draft.kind == .ltoUDP || draft.kind == .tashTalk)
+                    Text(isNonExtended ? "Zone:" : "Zones:").alignTextToFramePadding()
                     SameLine(spacing: 8)
                     let zonesW = max(120, innerWidth - labelColX - (draft.kind == .etherTalk ? 228 : 132))
                     SetNextItemWidth(zonesW)
-                    InputTextWithHint("##rport_zones", hint: "Engineering, QA", text: zonesBinding)
+                    InputTextWithHint(
+                        "##rport_zones",
+                        hint: isNonExtended ? RouterPortConfig.defaultZoneName : "\(RouterPortConfig.defaultZoneName), Media Lab",
+                        text: zonesBinding
+                    )
                 }
             }
         }

@@ -25,10 +25,10 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
         id: UUID = UUID(),
         kind: RouterPortKind = .etherTalk,
         interface: String = "",
-        seedMode: RouterSeedMode = .seed,
+        seedMode: RouterSeedMode = .softSeed,
         rangeStart: String = "100",
         rangeEnd: String = "105",
-        zones: String = "Engineering",
+        zones: String = RouterPortConfig.defaultZoneName,
         localPort: String = "387"
     ) {
         self.id = id
@@ -230,18 +230,18 @@ final class AppleTalkRouterService {
             RouterPortDraft(
                 kind: .etherTalk,
                 interface: iface,
-                seedMode: .seed,
+                seedMode: .softSeed,
                 rangeStart: "100",
                 rangeEnd: "105",
-                zones: "Engineering"
+                zones: RouterPortConfig.defaultZoneName
             ),
             RouterPortDraft(
                 kind: .ltoUDP,
                 interface: "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)",
-                seedMode: .seed,
+                seedMode: .softSeed,
                 rangeStart: "200",
                 rangeEnd: "200",
-                zones: "LocalTalk"
+                zones: RouterPortConfig.defaultZoneName
             ),
         ]
         selectedPortIndex = 0
@@ -267,13 +267,22 @@ final class AppleTalkRouterService {
 
     func addPort(defaultInterface: String) {
         let nextBase = nextAvailableNetworkBase()
+        let inheritedZone = ports
+            .compactMap { draft -> String? in
+                let first = draft.zones
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first { !$0.isEmpty }
+                return first
+            }
+            .first ?? RouterPortConfig.defaultZoneName
         let draft = RouterPortDraft(
             kind: .etherTalk,
             interface: defaultInterface,
-            seedMode: .seed,
+            seedMode: .softSeed,
             rangeStart: "\(nextBase)",
             rangeEnd: "\(nextBase + 5)",
-            zones: "Zone \(ports.count + 1)"
+            zones: inheritedZone
         )
         ports.append(draft)
         selectedPortIndex = Int32(ports.count - 1)
