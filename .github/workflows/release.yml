@@ -244,25 +244,19 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: aarch64
     runs-on: ${{ matrix.runner }}
+    container: swift:6.2.4-noble
     env:
       SDL3_VERSION: "3.2.8"
+      DEBIAN_FRONTEND: noninteractive
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Import Swift GPG keys
-        run: curl -fsSL https://swift.org/keys/all-keys.asc | gpg --import
-
-      - name: Setup Swift
-        uses: swift-actions/setup-swift@v3
-        with:
-          swift-version: "6.2.4"
-
       - name: Install Linux GUI, FUSE3 & packaging dependencies
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build pkg-config dpkg-dev \
+          apt-get update -qq
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl cmake ninja-build pkg-config dpkg-dev \
             libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
             libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
@@ -290,8 +284,8 @@ jobs:
             cp -a /tmp/sdl3-install/usr/local/. "$HOME/.local/sdl3/"
             rm -rf "/tmp/SDL3-${SDL3_VERSION}" /tmp/sdl3-build /tmp/sdl3-install
           fi
-          sudo cp -a "$HOME/.local/sdl3/." /usr/local/
-          sudo ldconfig
+          cp -a "$HOME/.local/sdl3/." /usr/local/
+          ldconfig
           pkg-config --modversion sdl3
 
       - name: Cache SwiftPM dependencies (Linux Release ${{ matrix.arch }})
