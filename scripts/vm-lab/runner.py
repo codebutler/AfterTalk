@@ -142,6 +142,8 @@ def plan_vm_launch(
 
         backing_fmt = detect_backing_format(base_disk)
         overlay_argv = build_overlay_argv(base_disk, overlay_disk, backing_format=backing_fmt)
+        # Throwaway `-b` CoW overlays start with an empty snapshot table, so `-loadvm`
+        # is never passed unless an overlay with that snapshot is explicitly present.
         qemu_argv = build_qemu_argv(
             profile,
             overlay_disk=overlay_disk,
@@ -155,6 +157,7 @@ def plan_vm_launch(
             declrom_path=declrom_path,
             shared_dir=shared_dir,
             cold_boot=cold_boot,
+            has_overlay_snapshot=False,
             headed=headed,
             enable_serial_pty=True,
             host_platform=host_platform,
@@ -322,6 +325,16 @@ def lab_up(
         pid_file = Path(plan["pidFile"])
         deadline = time.monotonic() + 12.0
         while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                log_tail = ""
+                try:
+                    log_tail = Path(plan["logFile"]).read_text(encoding="utf-8", errors="replace").strip()
+                except OSError:
+                    pass
+                raise RuntimeError(
+                    f"QEMU exited early for VM '{vm_id}' (rc={proc.returncode})"
+                    + (f": {log_tail}" if log_tail else "")
+                )
             if qmp_sock.exists():
                 _ensure_qmp_socket_accessible(qmp_sock, used_sudo=use_sudo)
                 try:

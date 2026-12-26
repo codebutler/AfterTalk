@@ -31,7 +31,7 @@ from results_store import (  # noqa: E402
     validate_results,
 )
 from runner import build_exec_argv, lab_run, lab_up  # noqa: E402
-from vm_profiles import PROFILES, init_vm_dir, parse_vm_list  # noqa: E402
+from vm_profiles import PROFILES, build_qemu_argv, init_vm_dir, parse_vm_list  # noqa: E402
 
 
 class CatalogSchemaTests(unittest.TestCase):
@@ -375,7 +375,8 @@ class VMLabDryRunTests(unittest.TestCase):
             runtime_dir = Path(tmp) / "runtime"
             init_vm_dir(vm_dir, macemu_dir=empty_macemu)
 
-            # Without ~/macemu, defaults to qcow2 base disk -> includes -loadvm ready unless --cold-boot
+            # Throwaway `-b` CoW overlays do not inherit backing-file internal snapshots,
+            # so `lab_up` never passes `-loadvm ready` on fresh overlays.
             plan_qcow2 = lab_up(
                 ["sys761", "macos81", "macos86", "macos922"],
                 vm_dir=vm_dir,
@@ -390,12 +391,37 @@ class VMLabDryRunTests(unittest.TestCase):
             self.assertIn("230.0.0.1:1234", netdevs_mac["sys761"])
             self.assertIn("230.0.0.2:1235", netdevs_mac["macos81"])
             self.assertFalse(plan_qcow2["plans"][0]["needsSudo"])
-            self.assertIn("-loadvm", plan_qcow2["plans"][0]["qemuArgv"])
+            self.assertNotIn("-loadvm", plan_qcow2["plans"][0]["qemuArgv"])
+
+            # Explicit overlay snapshot opt-in still emits `-loadvm ready` when not cold-booting
+            snap_argv = build_qemu_argv(
+                PROFILES["macos922"],
+                overlay_disk=runtime_dir / "macos922" / "overlay.qcow2",
+                qmp_socket=runtime_dir / "macos922" / "macos922.qmp",
+                pid_file=runtime_dir / "macos922" / "macos922.pid",
+                has_overlay_snapshot=True,
+                cold_boot=False,
+                host_platform="darwin",
+            )
+            self.assertIn("-loadvm", snap_argv)
+            self.assertEqual(snap_argv[snap_argv.index("-loadvm") + 1], "ready")
 
             p922 = next(p for p in plan_qcow2["plans"] if p["id"] == "macos922")
             self.assertEqual(p922["qemuArgv"][0], "qemu-system-ppc")
+            self.assertIn("-boot", p922["qemuArgv"])
+            self.assertEqual(p922["qemuArgv"][p922["qemuArgv"].index("-boot") + 1], "c")
+            self.assertIn("media=disk,index=0", " ".join(p922["qemuArgv"]))
+            self.assertNotIn("usb-tablet", " ".join(p922["qemuArgv"]))
             self.assertIn("sungem,netdev=net0,mac=08:00:07:12:34:92", p922["qemuArgv"])
             self.assertNotIn("-bios", p922["qemuArgv"])
+            self.assertEqual(PROFILES["macos922"].default_password, "afttest1")
+            self.assertEqual(PROFILES["macos86"].default_password, "afttest1")
+
+            # Adding a golden disk later refreshes manifest source from "missing" -> "vm_dir"
+            (vm_dir / "macos922" / "disk.qcow2").write_bytes(b"\x00" * 16)
+            _, refreshed = init_vm_dir(vm_dir, macemu_dir=empty_macemu)
+            self.assertTrue(refreshed["macos922"]["ready"])
+            self.assertEqual(refreshed["macos922"]["source"], "vm_dir")
 
             # Linux multi-zone tap interfaces
             plan_mz_linux = lab_up(
