@@ -376,6 +376,7 @@ public actor ARAPSession {
         guard phase == .active, !isStopped else { return }
         let packet = ARAPDataPacket.encode(datagram: datagram)
         txPackets &+= 1
+        sessionLogger.debug("ARAP session \(id) TX DDP \(datagram.source) -> \(datagram.destination) type=\(DDPHelper.protocolTypeName(datagram.protocolType))(\(datagram.protocolType)) len=\(datagram.payload.count)")
         await sendARAPPacket(packet)
         notifyUpdate()
     }
@@ -387,8 +388,12 @@ public actor ARAPSession {
         rxBytes &+= UInt64(chunk.count)
 
         if modem.state != .onlineData {
+            let rxPreview = Self.formatModemPreview(chunk)
+            sessionLogger.debug("ARAP session \(id) modem RX (\(chunk.count)B): \(rxPreview)")
             let modemStep = modem.feed(chunk)
             if !modemStep.bytesToSend.isEmpty {
+                let txPreview = Self.formatModemPreview(modemStep.bytesToSend)
+                sessionLogger.debug("ARAP session \(id) modem TX (\(modemStep.bytesToSend.count)B): \(txPreview)")
                 try? await sendRawBytes(modemStep.bytesToSend)
             }
             if modemStep.enteredDataMode {
@@ -551,10 +556,12 @@ public actor ARAPSession {
                 )
             }
             rxPackets &+= 1
+            sessionLogger.debug("ARAP session \(id) RX DDP \(datagram.source) -> \(datagram.destination) type=\(DDPHelper.protocolTypeName(datagram.protocolType))(\(datagram.protocolType)) len=\(datagram.payload.count)")
             notifyUpdate()
             await routerBridge?.forwardInboundDDP(datagram, fromSessionID: id)
         } catch {
-            sessionLogger.debug("ARAP session \(id) malformed ARAP data packet: \(error)")
+            let bodyHex = Self.formatHexPreview(packet.body.prefix(48))
+            sessionLogger.debug("ARAP session \(id) malformed ARAP data packet: \(error) flags=0x\(String(packet.flags, radix: 16)) len=\(packet.body.count) body=[\(bodyHex)]")
         }
     }
 
@@ -624,6 +631,7 @@ public actor ARAPSession {
         txInternalSeq = txInternalSeq &+ 1
         let packet = next.message.encodePacket(sequenceNumber: seq)
         inFlightInternal = (seq: seq, packet: packet, action: next.action, retries: 0)
+        sessionLogger.debug("ARAP session \(id) TX internal seq=\(seq) msg=\(next.message)")
         await sendARAPPacket(packet)
         startInternalRetransmitTimer(forSeq: seq)
     }
@@ -653,6 +661,7 @@ public actor ARAPSession {
             return false
         }
         inFlightInternal = inFlight
+        sessionLogger.debug("ARAP session \(id) retransmit internal seq=\(expectedSeq) retry=\(inFlight.retries)")
         await sendARAPPacket(inFlight.packet)
         return true
     }
@@ -1014,5 +1023,30 @@ public actor ARAPSession {
 
     private func notifyUpdate() {
         onUpdate?(snapshot())
+    }
+
+    /// Format raw AT modem bytes into a printable WASI-safe diagnostic string escaping CR/LF and non-ASCII bytes.
+    private static func formatModemPreview(_ data: Data) -> String {
+        var out = ""
+        out.reserveCapacity(data.count)
+        for byte in data {
+            switch byte {
+            case 0x0D: out += "\\r"
+            case 0x0A: out += "\\n"
+            case 0x20...0x7E: out.append(Character(UnicodeScalar(byte)))
+            default:
+                let hex = String(byte, radix: 16)
+                out += hex.count == 1 ? "\\x0\(hex)" : "\\x\(hex)"
+            }
+        }
+        return out
+    }
+
+    /// Format a byte slice as lowercase space-separated hex pairs without Foundation `String(format:)`.
+    private static func formatHexPreview<S: Sequence>(_ bytes: S) -> String where S.Element == UInt8 {
+        bytes.map { byte in
+            let hex = String(byte, radix: 16)
+            return hex.count == 1 ? "0\(hex)" : hex
+        }.joined(separator: " ")
     }
 }

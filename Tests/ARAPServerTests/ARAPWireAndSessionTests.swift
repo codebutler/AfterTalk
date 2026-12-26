@@ -1029,4 +1029,59 @@ struct ARAPWireAndSessionTests {
         #expect(stopped.isRunning == false)
     }
     #endif
+
+    @Test("ARAPDataPacket.decode accepts Classic Mac OpenTpt Remote Access zero-length Long DDP headers")
+    func classicMacZeroLengthLongDDPDataPacket() throws {
+        // Exact 53-byte body captured live over QEMU serial PTY from System 7.6.1
+        // (`OpenTpt Remote Access 68K`) Chooser -> AppleShare NBP BrRq:
+        // LLAP [00 00 02] + Long DDP header with length bits 0..1 == 0x0000 (because the
+        // outer AR2 2-byte BE length frames the exact DDP datagram length = body.count - 3).
+        let liveBody = Data([
+            0x00, 0x00, 0x02,                               // LLAP: dst=0, src=0, type=Long DDP
+            0x00, 0x00,                                     // DDP hopCount=0, length=0 (Classic Mac quirk!)
+            0x00, 0x00,                                     // DDP checksum=0
+            0x00, 0x00,                                     // destNet=0
+            0x01, 0xF4,                                     // srcNet=500
+            0xFF, 0x02,                                     // destNode=255, srcNode=2
+            0x02, 0xFD,                                     // destSocket=2 (NIS), srcSocket=253
+            0x02,                                           // protocolType=2 (NBP)
+            0x11, 0x7B,                                     // NBP BrRq (1), tupleCount=1, id=0x7B
+            0x01, 0xF4, 0x02, 0xFD, 0x00,                   // Requester: 500.2:253 enum=0
+            0x01, 0x3D,                                     // Object: "="
+            0x09, 0x41, 0x46, 0x50, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, // Type: "AFPServer"
+            0x11, 0x41, 0x66, 0x74, 0x65, 0x72, 0x54, 0x61, 0x6C, 0x6B,
+            0x20, 0x44, 0x69, 0x61, 0x6C, 0x2D, 0x49, 0x6E, // Zone: "AfterTalk Dial-In"
+        ])
+        let packet = ARAPPacket(flags: ARAPConstants.flagsDataPacket, body: liveBody)
+        let datagram = try ARAPDataPacket.decode(from: packet)
+
+        #expect(datagram.source == AppleTalkAddress(network: 500, node: 2, socket: 253))
+        #expect(datagram.destination == AppleTalkAddress(network: 0, node: 255, socket: 2))
+        #expect(datagram.protocolType == DDPConstants.protocolNBP)
+        #expect(datagram.hopCount == 0)
+        #expect(datagram.payload.count == 37)
+
+        let parsedNBP = try #require(NBPParser.parseSingleTupleRequest(datagram.payload))
+        #expect(parsedNBP.function == NBPConstants.brRq)
+        #expect(parsedNBP.id == 0x7B)
+        #expect(parsedNBP.tuple.object == "=")
+        #expect(parsedNBP.tuple.type == "AFPServer")
+        #expect(parsedNBP.tuple.zone == "AfterTalk Dial-In")
+
+        // Verify non-zero hopCount (bits 13..10) is preserved when length bits 9..0 are zero.
+        var hoppedBody = liveBody
+        hoppedBody[3] = 0x0C // hopCount = 3 (3 << 2 = 0x0C), length = 0
+        let hopped = try ARAPDataPacket.decode(from: ARAPPacket(flags: ARAPConstants.flagsDataPacket, body: hoppedBody))
+        #expect(hopped.hopCount == 3)
+        #expect(hopped.payload.count == 37)
+
+        // Verify ServerFwd rewrites this inbound NBP BrRq cleanly to the router address.
+        let routerAddr = AppleTalkAddress(network: 500, node: 1, socket: 0)
+        let rewritten = try #require(ARAPServerForwarder.filterAndRewriteInbound(
+            datagram,
+            routerAddress: routerAddr,
+            localZone: "AfterTalk Dial-In"
+        ))
+        #expect(rewritten.destination == AppleTalkAddress(network: 500, node: 1, socket: 2))
+    }
 }

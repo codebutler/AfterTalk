@@ -1,39 +1,39 @@
 {
   "schemaVersion": 1,
-  "runId": "20261226-m68k-zero-sudo",
-  "timestamp": "2026-12-26T12:05:16Z",
-  "gitSha": "23c98b4",
-  "gitBranch": "test/integration-m68k-matrix-run",
+  "runId": "20261226T130739Z-m68k-arap-live",
+  "timestamp": "2026-12-26T13:07:39Z",
+  "gitSha": "beb3aa7",
+  "gitBranch": "test/live-arap-and-serial-m68k",
   "host": {
     "os": "darwin",
     "arch": "arm64",
     "hostname": "local"
   },
-  "label": "Phase 1 m68k Zero-Sudo Integration Run (host-macos + sys755/sys761/macos81 + AfterTalkMCP)",
-  "notes": "Executed headless Phase 1 m68k QEMU VMs (System 7.5.5, System 7.6.1, Mac OS 8.1) with --user-net (zero sudo, isolated CoW overlays & throwaway 9p Shared folders), live AfterTalkGUI + AfterTalkMCP (standalone stdio, GUI-attached Unix socket, and Streamable HTTP), full swift test (2,669 tests), packaging validators, and Platinum GUI QA capture (41 audit + 4 MCP shots).",
+  "label": "Live zero-sudo ARAP 1.0/2.0 serial dial-in on System 7.6.1 (QEMU PTY + Hayes & Null Modem)",
+  "notes": "Verified ARP-001..005 live on sys761 over QEMU -serial pty; fixed POSIXSerialPort VMIN=1 PTY read bug and OpenTpt ARAP zero-length Long DDP header quirk.",
   "summary": {
     "totalTests": 106,
     "totalCells": 848,
     "applicableCells": 542,
     "counts": {
-      "pass": 88,
+      "pass": 90,
       "fail": 12,
-      "skip": 196,
+      "skip": 194,
       "untested": 246,
       "na": 306,
       "planned": 0
     },
-    "passRate": 16.24,
+    "passRate": 16.61,
     "byTarget": {
       "host-macos": {
-        "pass": 85,
+        "pass": 87,
         "fail": 6,
-        "skip": 10,
+        "skip": 8,
         "untested": 0,
         "na": 5,
         "planned": 0,
         "applicable": 101,
-        "passRate": 84.16
+        "passRate": 86.14
       },
       "host-linux": {
         "pass": 0,
@@ -7713,16 +7713,16 @@
       "host-macos": {
         "status": "pass",
         "durationMs": 53.0,
-        "command": "swift test --filter 'ATModemResponderTests'",
-        "stdout": "AT Modem Responder State Machine Tests: 22 passed, 0 failed, 0 skipped (53.0ms)",
+        "command": "swift test --filter ATModemResponderTests && live sys761 US Robotics Universal CCL",
+        "stdout": "ATModemResponderTests passed + live US Robotics Universal AT/AT&FE0.../ATDT5551212 -> CONNECT 28800 + @HANGUP ATH/AT&F -> OK",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "RX: AT\\r -> TX: OK | RX: AT&FE0&D2&H1...\\r -> TX: OK | RX: ATDT5551212\\r -> TX: CONNECT 28800",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-m68k-arap-live/02-sys761-hayes-dialing-28800.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Imported from swift test log (22 passed, 0 failed, 0 skipped)."
+        "updatedAt": "2026-12-26T13:07:39Z",
+        "notes": "Verified both in ATModemResponderTests and live against System 7.6.1 Remote Access Client using stock US Robotics Universal Hayes CCL script over QEMU -serial pty."
       },
       "host-linux": {
         "status": "untested",
@@ -7761,16 +7761,16 @@
       "host-macos": {
         "status": "pass",
         "durationMs": 2.0,
-        "command": "swift test --filter 'MNP4FramingTests'",
-        "stdout": "Apple AR2 / MNP4 Framing & Reliable Link Tests: 1 passed, 0 failed, 0 skipped (2.0ms)",
+        "command": "swift test --filter MNP4FramingTests && live sys761 AR2/MNP4 over QEMU PTY",
+        "stdout": "MNP4FramingTests passed + live AR2/MNP4 (k=8, N401=256) & 22B Remote Access startup greeting verified",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "SOH ESC STX (0x01 0x1B 0x02) LR -> LR -> LA (k=8, N401=256); 22B Greeting (0x0001/0x0002 0x02002008 Remote Access)",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-m68k-arap-live/05-sys761-null-modem-connected.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+        "updatedAt": "2026-12-26T13:07:39Z",
+        "notes": "Verified live against System 7.6.1 OpenTpt Remote Access 68K after fixing POSIXSerialPort VMIN=1/VTIME=0 PTY non-blocking read bug."
       },
       "host-linux": {
         "status": "untested",
@@ -7809,16 +7809,16 @@
       "host-macos": {
         "status": "pass",
         "durationMs": null,
-        "command": "swift test (full 2,669-test suite)",
-        "stdout": "",
+        "command": "swift test --filter ARAPWireAndSessionTests && live sys761 ARAP 2.0 DES & Chooser NBP",
+        "stdout": "ARAPWireAndSessionTests (23 tests passed, 0 failed) + live ARAP 2.0 DES (<<1) auth, SERVER_FEATURE_INFO (0x000D), ZONELISTINFO, and Chooser NBP BrRq -> LkUp",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "50 00 00 02 00 00 00 00 00 00 01 f4 ff 02 02 fd 02 11 7b ... (OpenTpt zero-length Long DDP NBP BrRq decoded & routed)",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-m68k-arap-live/04-sys761-chooser-two-zones-over-arap.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Covered by full `swift test` run (2,669 tests passed, 0 failed); live L2 EtherTalk requires socket_vmnet."
+        "updatedAt": "2026-12-26T13:07:39Z",
+        "notes": "Fixed real Classic Mac OpenTpt Remote Access wire quirk where Long DDP length bits 0..1 are left 0x0000 (framed by outer AR2 2B BE length); added regression unit test."
       },
       "host-linux": {
         "status": "untested",
@@ -7855,18 +7855,18 @@
     },
     "ARP-004": {
       "host-macos": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft talk arap --serial /dev/ttys009 --baud 9600 --no-flow-control --bridge-port ltoudp:200:LocalTalk",
-        "stdout": "",
+        "command": "aft --log-level debug talk arap --serial /dev/ttys007 --no-flow-control --baud 28800 --user testuser --password afttest1 --zone 'AfterTalk Dial-In' --bridge-port ltoudp:200:LocalTalk",
+        "stdout": "active as testuser at 500.2 (zone 'AfterTalk Dial-In'); Chooser displayed AfterTalk Dial-In + LocalTalk; routed NBP BrRq 500.2.253 -> 0.255.2 to LToUDP LkUp",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "AR2/MNP4 (k=8, N401=256) -> Greeting(ARAP 2.0) -> SRVRVERSION -> AUTH_CHALLENGE -> AUTH_RESULT(ok) -> SERVER_FEATURE_INFO -> STARTINFOFROMSERVER(500.2) -> ZONELISTINFO([AfterTalk Dial-In, LocalTalk]) -> TICKLE(20s)",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/09-sys761-remote-access.png",
+          "guest": "artifacts/20261226-m68k-arap-live/03-sys761-hayes-connected.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/14g-arap-activity.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "ARAP server started cleanly on QEMU PTY `/dev/ttys009` bridged to zero-sudo LToUDP router port `200.237`, but System 7.6.1 ZTerm on Modem Port saw no echo (q800 ESCC serial channel mapping + ARA 3.x Client install pending)."
+        "updatedAt": "2026-12-26T13:07:39Z",
+        "notes": "Live zero-sudo integration test passed against System 7.6.1 (sys761) over QEMU -chardev pty,id=serial0 with both Null Modem 9600 and US Robotics Universal Hayes AT CCL (28800 bps), staying connected 8m+ across 25 TICKLE intervals."
       },
       "host-linux": {
         "status": "untested",
@@ -7936,18 +7936,18 @@
     },
     "ARP-005": {
       "host-macos": {
-        "status": "skip",
+        "status": "pass",
         "durationMs": null,
-        "command": "ARAPActivityScreen + live AR2 LD disconnect",
-        "stdout": "",
+        "command": "sys761 Remote Access Disconnect -> AR2 LD (0xFF) + @HANGUP ATH/AT&F + zero-restart re-dial (500.2 -> 500.3)",
+        "stdout": "received AR2/MNP4 LD (reason 0xff); ATH -> OK; AT&F -> OK; re-dial active as testuser at 500.3",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "LD (reason=0xff userInitiated) -> session cleanup & serial re-arm -> ATH\\r/OK -> AT&F\\r/OK -> redial ATDT5551212 -> active at 500.3",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/30-sys761-zterm-arap-modem.png",
+          "guest": "artifacts/20261226-m68k-arap-live/03-sys761-hayes-connected.png",
           "gui": "artifacts/20261226-m68k-zero-sudo/qa/14g-arap-activity.png"
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "ARAPActivityScreen Platinum QA captured (`14g-arap-activity.png`); live AR2 LD disconnect pending guest ARA dial-in completion."
+        "updatedAt": "2026-12-26T13:07:39Z",
+        "notes": "Verified ARAPActivityScreen Platinum QA + live client-initiated AR2 LD (0xFF) teardown, Hayes @HANGUP handling, and clean zero-restart re-dial (500.2 -> 500.3)."
       },
       "host-linux": {
         "status": "untested",
