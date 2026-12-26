@@ -1424,8 +1424,8 @@ extension StandaloneMCPBackend {
         proc.standardError = pipe
         do {
             try proc.run()
-            proc.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
             return String(data: data, encoding: .utf8)
         } catch {
             return nil

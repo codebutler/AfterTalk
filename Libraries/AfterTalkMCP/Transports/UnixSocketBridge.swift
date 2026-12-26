@@ -5,11 +5,19 @@
 // and transparent stdio <-> UDS proxy so `aft mcp` attaches automatically to a
 // running AfterTalkGUI instance with zero port/BPF/P2P contention.
 //
+// Concurrency design:
+// All POSIX socket I/O (`accept`, `read`, `send`, `poll`) runs strictly off Swift's
+// cooperative thread pool via `DispatchSource.makeReadSource` with `O_NONBLOCK`
+// (kqueue on macOS, epoll on Linux) and dedicated non-cooperative `DispatchQueue`s,
+// so no Swift cooperative worker thread is ever blocked by a syscall — even on
+// low-core hosts (e.g. 3-core macOS CI runners).
+//
 // Authoritative specifications:
 // - Model Context Protocol (2025-11-25 / 2026-07-28), "Transports" (newline-delimited JSON-RPC 2.0)
-// - POSIX.1-2017 `socket(AF_UNIX, SOCK_STREAM)`, `bind`, `listen`, `accept`, `connect`
+// - POSIX.1-2017 `socket(AF_UNIX, SOCK_STREAM)`, `bind`, `listen`, `accept`, `connect`, `O_NONBLOCK`
 
 #if !os(WASI)
+import Dispatch
 import Foundation
 import Logging
 import MCP
@@ -39,15 +47,80 @@ public struct MCPBridgePreamble: Codable, Equatable, Sendable {
     }
 }
 
+/// Thread-safe one-shot file descriptor owner guaranteeing `shutdown` + `close`
+/// executes at most once and never races with an active `DispatchSource`.
+private final class OwnedSocketFD: @unchecked Sendable {
+    let fd: Int32
+    private let lock = NSLock()
+    private var closed = false
+
+    init(_ fd: Int32) {
+        self.fd = fd
+    }
+
+    func shutdownReadWrite() {
+        lock.withLock {
+            guard !closed, fd >= 0 else { return }
+            #if canImport(Darwin)
+            _ = Darwin.shutdown(fd, SHUT_RDWR)
+            #elseif canImport(Glibc)
+            _ = Glibc.shutdown(fd, Int32(SHUT_RDWR))
+            #endif
+        }
+    }
+
+    func closeOnce() {
+        let shouldClose = lock.withLock { () -> Bool in
+            guard !closed, fd >= 0 else { return false }
+            closed = true
+            return true
+        }
+        guard shouldClose else { return }
+        #if canImport(Darwin)
+        _ = Darwin.shutdown(fd, SHUT_RDWR)
+        _ = Darwin.close(fd)
+        #elseif canImport(Glibc)
+        _ = Glibc.shutdown(fd, Int32(SHUT_RDWR))
+        _ = Glibc.close(fd)
+        #endif
+    }
+}
+
+/// Thread-safe one-shot boolean latch for off-pool Dispatch completion synchronization.
+private final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var triggered = false
+
+    func triggerOnce() -> Bool {
+        lock.withLock {
+            if triggered { return false }
+            triggered = true
+            return true
+        }
+    }
+}
+
+/// Mutable newline-framing state confined strictly to a `UnixSocketTransport`'s serial I/O queue.
+private final class UnixSocketReaderState: @unchecked Sendable {
+    var buffer = Data()
+    var checkedPreamble = false
+    var finished = false
+}
+
 /// Official `MCP.Transport` conformance running newline-delimited JSON-RPC 2.0
-/// over an accepted POSIX `AF_UNIX` stream socket file descriptor.
+/// over an accepted or connected POSIX `AF_UNIX` stream socket file descriptor.
+///
+/// Uses non-blocking `O_NONBLOCK` reads driven by `DispatchSource.makeReadSource`
+/// and off-pool serial write dispatch so Swift's cooperative thread pool is never blocked.
 public actor UnixSocketTransport: Transport {
     public nonisolated let logger: Logger
 
-    private let fd: Int32
+    private let fdHandle: OwnedSocketFD
+    private let ioQueue: DispatchQueue
+    private let writeQueue: DispatchQueue
     private var isConnected = false
     private var isClosed = false
-    private var readTask: Task<Void, Never>?
+    private var readSource: DispatchSourceRead?
     private let messageStream: AsyncThrowingStream<Data, Swift.Error>
     private let messageContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
     /// Optional bridge preamble parsed from the first line if the peer is `aft mcp`.
@@ -59,7 +132,9 @@ public actor UnixSocketTransport: Transport {
         logger: Logger = Logger(label: "com.codebutler.aftertalk.mcp.uds"),
         onPreamble: (@Sendable (MCPBridgePreamble) -> Void)? = nil
     ) {
-        self.fd = fd
+        self.fdHandle = OwnedSocketFD(fd)
+        self.ioQueue = DispatchQueue(label: "com.codebutler.aftertalk.mcp.uds.read.\(fd)")
+        self.writeQueue = DispatchQueue(label: "com.codebutler.aftertalk.mcp.uds.write.\(fd)")
         self.logger = logger
         self.onPreamble = onPreamble
         var cont: AsyncThrowingStream<Data, Swift.Error>.Continuation!
@@ -72,43 +147,50 @@ public actor UnixSocketTransport: Transport {
         guard !isClosed else { throw MCPError.connectionClosed }
         isConnected = true
 
+        let socketFD = fdHandle.fd
         #if canImport(Darwin)
         var one: Int32 = 1
-        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = setsockopt(socketFD, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         #endif
+        Self.setNonBlocking(socketFD)
 
-        let socketFD = fd
         let continuation = messageContinuation
         let preambleHook = onPreamble
+        let handle = fdHandle
+        let state = UnixSocketReaderState()
+        let maxLineBytes = 16 * 1024 * 1024
 
-        readTask = Task.detached(priority: .userInitiated) { [weak self] in
-            var buffer = Data()
+        let source = DispatchSource.makeReadSource(fileDescriptor: socketFD, queue: ioQueue)
+        source.setEventHandler { [weak self] in
+            guard !state.finished else { return }
             var chunk = [UInt8](repeating: 0, count: 16384)
-            var checkedPreamble = false
-            let maxLineBytes = 16 * 1024 * 1024
 
-            while !Task.isCancelled {
+            while !state.finished {
                 let n = Self.posixRead(socketFD, &chunk, chunk.count)
                 if n > 0 {
-                    buffer.append(contentsOf: chunk[0..<n])
-                    if buffer.count > maxLineBytes {
+                    state.buffer.append(contentsOf: chunk[0..<n])
+                    if state.buffer.count > maxLineBytes {
+                        state.finished = true
                         continuation.finish(throwing: MCPError.internalError("Unix socket MCP message exceeded 16 MiB limit"))
+                        source.cancel()
                         return
                     }
-                    while let newlineIndex = buffer.firstIndex(of: 0x0A) {
-                        var line = buffer.subdata(in: buffer.startIndex..<newlineIndex)
-                        buffer.removeSubrange(buffer.startIndex...newlineIndex)
+                    while let newlineIndex = state.buffer.firstIndex(of: 0x0A) {
+                        var line = state.buffer.subdata(in: state.buffer.startIndex..<newlineIndex)
+                        state.buffer.removeSubrange(state.buffer.startIndex...newlineIndex)
                         if line.last == 0x0D {
                             line.removeLast()
                         }
                         guard !line.isEmpty else { continue }
 
                         // Intercept optional 1-line bridge preamble from `aft mcp` before passing JSON-RPC to Server.
-                        if !checkedPreamble {
-                            checkedPreamble = true
+                        if !state.checkedPreamble {
+                            state.checkedPreamble = true
                             if let decoded = try? JSONDecoder().decode(MCPBridgePreamble.self, from: line),
                                decoded.aftertalkBridge == 1 {
-                                await self?.storePreamble(decoded)
+                                Task { [weak self] in
+                                    await self?.storePreamble(decoded)
+                                }
                                 preambleHook?(decoded)
                                 continue
                             }
@@ -116,21 +198,35 @@ public actor UnixSocketTransport: Transport {
                         continuation.yield(line)
                     }
                 } else if n == 0 {
+                    state.finished = true
                     continuation.finish()
+                    source.cancel()
                     return
                 } else {
                     let err = errno
                     if err == EINTR { continue }
+                    if err == EAGAIN || err == EWOULDBLOCK {
+                        // All currently buffered kernel bytes drained; wait for next readability event.
+                        return
+                    }
+                    state.finished = true
                     if err == EBADF || err == ECONNRESET || err == EPIPE {
                         continuation.finish()
                     } else {
                         continuation.finish(throwing: MCPError.internalError("Unix socket read failed (errno \(err))"))
                     }
+                    source.cancel()
                     return
                 }
             }
-            continuation.finish()
         }
+        source.setCancelHandler {
+            state.finished = true
+            continuation.finish()
+            handle.closeOnce()
+        }
+        readSource = source
+        source.resume()
     }
 
     private func storePreamble(_ value: MCPBridgePreamble) {
@@ -141,23 +237,37 @@ public actor UnixSocketTransport: Transport {
         guard !isClosed else { return }
         isClosed = true
         isConnected = false
-        readTask?.cancel()
-        readTask = nil
-        #if canImport(Darwin)
-        _ = Darwin.shutdown(fd, SHUT_RDWR)
-        _ = Darwin.close(fd)
-        #elseif canImport(Glibc)
-        _ = Glibc.shutdown(fd, Int32(SHUT_RDWR))
-        _ = Glibc.close(fd)
-        #endif
         messageContinuation.finish()
+        if let source = readSource {
+            readSource = nil
+            // Cancel the DispatchSource; its cancel handler safely closes the FD once
+            // kqueue/epoll has deregistered it and any in-flight read handler has returned.
+            source.cancel()
+        } else {
+            fdHandle.closeOnce()
+        }
     }
 
     public func send(_ data: Data, options: TransportSendOptions) async throws {
         guard isConnected else { throw isClosed ? MCPError.connectionClosed : MCPError.notConnected }
         var framed = data
         framed.append(0x0A)
-        try Self.writeAll(fd: fd, data: framed)
+        let socketFD = fdHandle.fd
+        let payload = framed
+        let queue = writeQueue
+
+        // Perform POSIX send on a dedicated non-cooperative serial queue so a full socket buffer
+        // never blocks Swift's cooperative executor.
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Swift.Error>) in
+            queue.async {
+                do {
+                    try Self.writeAll(fd: socketFD, data: payload)
+                    cont.resume()
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
     }
 
     public func receive() async -> AsyncThrowingStream<Data, Swift.Error> {
@@ -165,6 +275,20 @@ public actor UnixSocketTransport: Transport {
     }
 
     // MARK: - POSIX I/O Helpers
+
+    nonisolated static func setNonBlocking(_ fd: Int32) {
+        #if canImport(Darwin)
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+        #elseif canImport(Glibc)
+        let flags = Glibc.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Glibc.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+        #endif
+    }
 
     private nonisolated static func posixRead(_ fd: Int32, _ buf: UnsafeMutablePointer<UInt8>, _ count: Int) -> Int {
         #if canImport(Darwin)
@@ -174,6 +298,8 @@ public actor UnixSocketTransport: Transport {
         #endif
     }
 
+    /// Writes all bytes in `data` to `fd`, waiting via `poll(POLLOUT)` on `EAGAIN`/`EWOULDBLOCK`
+    /// when `fd` is non-blocking. Must only be called off Swift's cooperative thread pool.
     nonisolated static func writeAll(fd: Int32, data: Data) throws {
         try data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
@@ -188,8 +314,27 @@ public actor UnixSocketTransport: Transport {
                 #endif
                 if n > 0 {
                     written += n
-                } else if n < 0 && errno == EINTR {
-                    continue
+                } else if n < 0 {
+                    let err = errno
+                    if err == EINTR {
+                        continue
+                    }
+                    if err == EAGAIN || err == EWOULDBLOCK {
+                        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                        #if canImport(Darwin)
+                        let ready = Darwin.poll(&pfd, 1, 5000)
+                        #elseif canImport(Glibc)
+                        let ready = Glibc.poll(&pfd, 1, 5000)
+                        #endif
+                        if ready > 0 {
+                            continue
+                        }
+                        if ready < 0 && errno == EINTR {
+                            continue
+                        }
+                        throw MCPError.connectionClosed
+                    }
+                    throw MCPError.connectionClosed
                 } else {
                     throw MCPError.connectionClosed
                 }
@@ -200,11 +345,17 @@ public actor UnixSocketTransport: Transport {
 
 /// Multi-client owner-only (`0600`) Unix domain socket listener hosted inside `AfterTalkGUI`
 /// (and testable standalone with temporary socket paths).
+///
+/// Uses a non-blocking `O_NONBLOCK` listening socket monitored by `DispatchSource.makeReadSource`
+/// on a dedicated serial `DispatchQueue` so `accept()` never consumes a Swift cooperative thread.
 public actor UnixSocketListener {
     private let socketPath: String
     private let logger = Logger(label: "com.codebutler.aftertalk.mcp.uds.listener")
-    private var listenFD: Int32 = -1
-    private var acceptTask: Task<Void, Never>?
+    private let acceptQueue = DispatchQueue(label: "com.codebutler.aftertalk.mcp.uds.accept")
+    private var acceptSource: DispatchSourceRead?
+    private var acceptSourceCancelled = false
+    private var listenHandle: OwnedSocketFD?
+    private var cancelContinuation: CheckedContinuation<Void, Never>?
     private var clientTasks: [UUID: (task: Task<Void, Never>, transport: UnixSocketTransport)] = [:]
     public private(set) var isListening = false
 
@@ -288,12 +439,18 @@ public actor UnixSocketListener {
             throw AfterTalkMCPError.operationFailed("Failed to listen on Unix socket \(socketPath) (errno \(err)).")
         }
 
-        listenFD = fd
-        isListening = true
+        UnixSocketTransport.setNonBlocking(fd)
+        let handle = OwnedSocketFD(fd)
+        self.listenHandle = handle
+        self.acceptSourceCancelled = false
+        self.isListening = true
         logger.info("AfterTalk MCP Unix socket listening at \(socketPath)")
 
-        acceptTask = Task.detached(priority: .utility) { [weak self] in
-            while !Task.isCancelled {
+        let sockName = URL(fileURLWithPath: socketPath).lastPathComponent
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: acceptQueue)
+        source.setEventHandler { [weak self] in
+            // Drain all queued pending connections in non-blocking mode.
+            while true {
                 var peerAddr = sockaddr_un()
                 var peerLen = socklen_t(MemoryLayout<sockaddr_un>.size)
                 let clientFD: Int32 = withUnsafeMutablePointer(to: &peerAddr) { ptr in
@@ -308,13 +465,33 @@ public actor UnixSocketListener {
                 if clientFD < 0 {
                     let err = errno
                     if err == EINTR { continue }
+                    if err == EAGAIN || err == EWOULDBLOCK { break }
+                    source.cancel()
                     break
                 }
                 let transport = UnixSocketTransport(fd: clientFD)
                 let connID = UUID()
-                let desc = "Unix socket (\(URL(fileURLWithPath: self?.socketPath ?? "").lastPathComponent))"
-                await self?.registerClientTask(id: connID, transport: transport, desc: desc, handler: onClient)
+                let desc = "Unix socket (\(sockName))"
+                Task { [weak self] in
+                    await self?.registerClientTask(id: connID, transport: transport, desc: desc, handler: onClient)
+                }
             }
+        }
+        source.setCancelHandler { [weak self] in
+            handle.closeOnce()
+            Task { [weak self] in
+                await self?.notifyAcceptSourceCancelled()
+            }
+        }
+        acceptSource = source
+        source.resume()
+    }
+
+    private func notifyAcceptSourceCancelled() {
+        acceptSourceCancelled = true
+        if let cont = cancelContinuation {
+            cancelContinuation = nil
+            cont.resume()
         }
     }
 
@@ -324,6 +501,10 @@ public actor UnixSocketListener {
         desc: String,
         handler: @escaping @Sendable (UnixSocketTransport, String) async -> Void
     ) {
+        guard isListening else {
+            Task { await transport.disconnect() }
+            return
+        }
         let task = Task { [weak self] in
             await handler(transport, desc)
             await self?.removeClientTask(id: id)
@@ -339,17 +520,19 @@ public actor UnixSocketListener {
     public func stop() async {
         guard isListening else { return }
         isListening = false
-        acceptTask?.cancel()
-        acceptTask = nil
-        if listenFD >= 0 {
-            #if canImport(Darwin)
-            _ = Darwin.shutdown(listenFD, SHUT_RDWR)
-            #elseif canImport(Glibc)
-            _ = Glibc.shutdown(listenFD, Int32(SHUT_RDWR))
-            #endif
-            Self.closeFD(listenFD)
-            listenFD = -1
+        if let source = acceptSource {
+            acceptSource = nil
+            if !acceptSourceCancelled {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    cancelContinuation = cont
+                    source.cancel()
+                }
+            }
+        } else {
+            listenHandle?.closeOnce()
         }
+        listenHandle = nil
+
         let active = Array(clientTasks.values)
         clientTasks.removeAll()
         for entry in active {
@@ -393,6 +576,9 @@ public enum UnixSocketStdioProxy {
     /// Connects to `socketPath`, sends the 1-line bridge preamble, and splices
     /// `stdin` ↔ `socket` ↔ `stdout` until either side closes.
     ///
+    /// Both blocking POSIX splice loops run on dedicated non-cooperative `DispatchQueue`s
+    /// so Swift's cooperative thread pool is never occupied by blocking `read()`/`write()` calls.
+    ///
     /// - Returns: `true` if the proxy connected and ran to completion, or `false` if no listener was running.
     public static func runIfAvailable(socketPath: String) async throws -> Bool {
         guard let fd = connectSocket(socketPath: socketPath) else {
@@ -415,11 +601,24 @@ public enum UnixSocketStdioProxy {
             try? UnixSocketTransport.writeAll(fd: fd, data: line)
         }
 
-        await withTaskGroup(of: Void.self) { group in
-            // stdin -> socket
-            group.addTask {
+        let handle = OwnedSocketFD(fd)
+        let inQueue = DispatchQueue(label: "com.codebutler.aftertalk.mcp.uds.proxy.in")
+        let outQueue = DispatchQueue(label: "com.codebutler.aftertalk.mcp.uds.proxy.out")
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let latch = OnceFlag()
+            let finishOnce: @Sendable () -> Void = {
+                if latch.triggerOnce() {
+                    // Shutdown the socket to immediately unblock the peer splice thread.
+                    handle.shutdownReadWrite()
+                    continuation.resume()
+                }
+            }
+
+            // stdin -> socket (off cooperative pool)
+            inQueue.async {
                 var buf = [UInt8](repeating: 0, count: 16384)
-                while !Task.isCancelled {
+                while true {
                     #if canImport(Darwin)
                     let n = Darwin.read(STDIN_FILENO, &buf, buf.count)
                     #elseif canImport(Glibc)
@@ -444,12 +643,13 @@ public enum UnixSocketStdioProxy {
                         break
                     }
                 }
+                finishOnce()
             }
 
-            // socket -> stdout
-            group.addTask {
+            // socket -> stdout (off cooperative pool)
+            outQueue.async {
                 var buf = [UInt8](repeating: 0, count: 16384)
-                while !Task.isCancelled {
+                while true {
                     #if canImport(Darwin)
                     let n = Darwin.read(fd, &buf, buf.count)
                     #elseif canImport(Glibc)
@@ -471,6 +671,7 @@ public enum UnixSocketStdioProxy {
                             } else if w < 0 && errno == EINTR {
                                 continue
                             } else {
+                                finishOnce()
                                 return
                             }
                         }
@@ -482,18 +683,16 @@ public enum UnixSocketStdioProxy {
                         break
                     }
                 }
+                finishOnce()
             }
+        }
 
-            // Wait for either direction to finish, then tear down.
-            await group.next()
-            #if canImport(Darwin)
-            _ = Darwin.shutdown(fd, SHUT_RDWR)
-            _ = Darwin.close(fd)
-            #elseif canImport(Glibc)
-            _ = Glibc.shutdown(fd, Int32(SHUT_RDWR))
-            _ = Glibc.close(fd)
-            #endif
-            group.cancelAll()
+        // Wait for socket->stdout reader to finish before closing the FD so close() never races read().
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            outQueue.async {
+                handle.closeOnce()
+                cont.resume()
+            }
         }
         return true
     }
