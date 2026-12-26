@@ -19,6 +19,18 @@ import Foundation
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+
+@_silgen_name("posix_openpt")
+private func posix_openpt(_ flags: Int32) -> Int32
+
+@_silgen_name("grantpt")
+private func grantpt(_ fd: Int32) -> Int32
+
+@_silgen_name("unlockpt")
+private func unlockpt(_ fd: Int32) -> Int32
+
+@_silgen_name("ptsname")
+private func ptsname(_ fd: Int32) -> UnsafeMutablePointer<CChar>?
 #endif
 
 @Suite("TashTalk USB LocalTalk Tests")
