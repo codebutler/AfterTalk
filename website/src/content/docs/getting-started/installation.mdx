@@ -4,7 +4,7 @@ description: Install AfterTalk on macOS, Debian/Ubuntu, Raspberry Pi, Arch Linux
 ---
 
 import { Tabs, TabItem, Aside, Steps } from '@astrojs/starlight/components';
-import Screenshot from '../../../components/Screenshot.astro';
+import ThemedScreenshot from '../../../components/ThemedScreenshot.astro';
 
 Prebuilt, checksummed release artifacts are published for every tagged release on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 
@@ -107,11 +107,12 @@ Prebuilt, checksummed release artifacts are published for every tagged release o
   </TabItem>
 </Tabs>
 
-<Screenshot
-  src="/media/aftertalk-linux.png"
-  alt="AfterTalkGUI running natively on Linux XFCE4 connected over EtherTalk to Mac OS 8.1"
-  label="AfterTalkGUI on Linux (SDL3 + OpenGL 3.3)"
-  caption="Native multi-window Platinum GUI on Linux (XFCE4, Wayland/Sway, Hyprland/Omarchy, and Raspberry Pi OS) connected over AF_PACKET EtherTalk to Mac OS 8.1."
+<ThemedScreenshot
+  light="/media/aftertalk-linux-wayland-light.png"
+  dark="/media/aftertalk-linux-wayland-dark.png"
+  alt="AfterTalkGUI running natively on Linux Wayland (Sway) with multi-window Platinum Finder, Chooser, and Get Info"
+  label="AfterTalkGUI · Linux Native Wayland"
+  caption="Native multi-window Platinum GUI on Linux Wayland (Sway / wlroots, Hyprland / Omarchy, and Raspberry Pi OS) with automatic floating dialogs and OpenGL ES 3.0 fallback."
 />
 
 ## Verifying Release Checksums

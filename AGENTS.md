@@ -129,8 +129,10 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 2. **Keep `README.md` concise and human-readable (~150–250 lines max)**:
    - **NEVER** dump walls of CLI flags, protocol tables, or low-level specs back into `README.md`.
    - Put exhaustive CLI/protocol/packaging/architecture reference details in `Documentation/REFERENCE.md` and `website/src/content/docs/reference/`, and only update `README.md` when top-level capabilities, installation steps, or showcase links change.
-3. **Keep screenshots up to date (AfterTalk + Classic Mac)**:
+3. **Keep screenshots up to date (AfterTalk Light/Dark + Classic Mac + Modern Wayland Linux)**:
    - When visual UI or Classic Mac workflows change, update the canonical screenshot in `docs/screenshots/` or `docs/test-matrix/artifacts/` and wire it into `website/scripts/prepare-assets.mjs` (never commit duplicate PNG binaries into `website/public/media/`, which is gitignored and generated at build time).
+   - **Light & Dark Platinum pairs for AfterTalkGUI**: Every `AfterTalkGUI` screenshot featured on the website or documentation pages **MUST** include both a **Light Platinum** and a **Dark Platinum** capture (`AFTERTALK_APPEARANCE=light` / `AFTERTALK_APPEARANCE=dark`) rendered with `<ThemedScreenshot>` or `<Screenshot darkSrc=...>` / `<SideBySide>` so screenshots switch seamlessly with the page theme. Real Classic Mac OS screenshots remain single authentic captures.
+   - **Modern Native Wayland only for Linux screenshots (NEVER X11)**: Every Linux GUI screenshot used in `README.md`, the website, documentation, or PRs **MUST** be captured on a **modern native Wayland desktop** (`SDL_VIDEODRIVER=wayland`, e.g. Sway / Hyprland / Omarchy via `./scripts/test-wayland-headless.sh`) — **never** X11, XFCE4/X11, or Xvfb.
 4. **Verify the docs site & LLM endpoints build cleanly**:
    - Whenever `website/` or referenced screenshots change, run `cd website && npm run build` and confirm zero broken assets/links and valid `website/dist/llms.txt`, `website/dist/llms-full.txt`, and `website/dist/test-matrix/index.html`.
 5. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible behavior change) do not need docs/README edits.

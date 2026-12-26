@@ -143,6 +143,40 @@ header.header {
   margin: 0 auto;
 }
 
+/* Instant zero-flash CSS Light/Dark Platinum screenshot switching */
+.at-figure-media img.at-img-dark,
+.at-pill-dark {
+  display: none;
+}
+
+.at-figure-media img.at-img-light,
+.at-pill-light {
+  display: block;
+}
+
+:root[data-theme='dark'] .at-figure-media img.at-img-light,
+:root[data-theme='dark'] .at-pill-light {
+  display: none;
+}
+
+:root[data-theme='dark'] .at-figure-media img.at-img-dark,
+:root[data-theme='dark'] .at-pill-dark {
+  display: block;
+}
+
+.at-theme-pill {
+  font-family: var(--sl-font-mono);
+  font-size: 0.68rem;
+  color: var(--sl-color-gray-3);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.at-side-by-side .at-theme-pill {
+  display: none;
+}
+
 .at-figure figcaption {
   padding: 0.65rem 0.85rem;
   border-top: 1px solid var(--at-border);

@@ -23,7 +23,7 @@ Every wire protocol is verified against Apple specifications, original Classic M
 | **Routing, P2P & Dial-In** | Built-in Phase 2 multi-zone **AppleTalk Router** (EtherTalk, TashTalk USB LocalTalk, LToUDP, GlobalTalk/AURP), encrypted **Serverless P2P Trusted Peers**, and **ARAP 1.0/2.0** serial/modem/WiModem232 dial-in | [Routing, P2P & Dial-In](https://codebutler.github.io/AfterTalk/guides/routing-and-bridging/) |
 | **NetBoot, Time & WebAssembly** | Diskless PowerPC **NetBoot 2.0** (safe ProxyDHCP BSDP + TFTP + AFP shadows), **TimeLord & SNTP** time servers, **WASI** station reactor + browser P2P client, and **MCP Server** (`aft mcp`) | [NetBoot & Time](https://codebutler.github.io/AfterTalk/guides/netboot-and-time/) |
 
-![AfterTalkGUI running natively on Linux (XFCE4, SDL3 + OpenGL 3.3) connected over EtherTalk to Mac OS 8.1](docs/screenshots/aftertalk-linux.png)
+![AfterTalkGUI running natively on Linux Wayland (Sway, SDL3 + OpenGL 3.3) with multi-window Platinum Finder, Chooser, and Get Info](docs/screenshots/aftertalk-linux.png)
 
 ## Install & Quick Start
 

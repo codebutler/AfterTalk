@@ -4,7 +4,7 @@ description: Walk through AfterTalkGUI's First-Time Setup Assistant, multi-windo
 ---
 
 import { Steps, Aside } from '@astrojs/starlight/components';
-import Screenshot from '../../../components/Screenshot.astro';
+import ThemedScreenshot from '../../../components/ThemedScreenshot.astro';
 import SideBySide from '../../../components/SideBySide.astro';
 
 `AfterTalkGUI` is a native, multi-window Classic Mac OS 9 Platinum desktop application built with Metal on macOS and SDL3 + OpenGL 3.3 / OpenGL ES 3.0 on Linux (with native Wayland `xdg_shell` toplevels and automatic floating hints on Sway, Hyprland, and Omarchy).
@@ -21,6 +21,14 @@ On your first launch — or anytime via **File → Setup Assistant…** (`swift 
   5. **Retro Web Proxy**: Enables the local HTTP/TLS 1.3 bridge on port `8080` and displays ready-to-copy proxy settings for your Classic Mac browser.
   6. **Serverless P2P & MCP Server**: Optionally enables Discoverable P2P Trusted Peers and the local MCP Server with one-click copyable JSON config for Claude Desktop, Cursor, or Claude Code.
 </Steps>
+
+<ThemedScreenshot
+  light="/media/gui-setup-assistant-light.png"
+  dark="/media/gui-setup-assistant-dark.png"
+  alt="AfterTalk Setup Assistant welcome window"
+  label="AfterTalk · Setup Assistant"
+  caption="The Mac OS 9–style First-Time Setup Assistant walks through AppleShare, five virtual printers, Retro Web Proxy, P2P, and MCP setup in Light or Dark Platinum."
+/>
 
 <Aside type="tip" title="Persistent Services & Customizable 1:1 Toolbar">
   Starting or stopping any background service in AfterTalk is automatically persisted — services left running restart on future launches, and every enabled service is pinned to the customizable 1:1 floating Platinum toolbar (also mirrored in the native section-header menu bar icon menu). Customize toolbar icons anytime via **View → Customize Toolbar…** or right-clicking the toolbar.
@@ -40,13 +48,15 @@ AfterTalk separates **configuration** from **live runtime activity** following a
 
 <SideBySide
   left={{
-    src: '/media/gui-chooser.png',
-    alt: 'AfterTalk Platinum Chooser window',
+    src: '/media/gui-chooser-light.png',
+    darkSrc: '/media/gui-chooser-dark.png',
+    alt: 'AfterTalk Platinum Chooser window with AppleTalk Zones',
     label: 'AfterTalk · Chooser',
     caption: 'Discover AppleShare servers, LaserWriters, and devices across AppleTalk Zones, Bonjour, and SLP.',
   }}
   right={{
-    src: '/media/gui-resource-browser.png',
+    src: '/media/gui-resource-browser-light.png',
+    darkSrc: '/media/gui-resource-browser-dark.png',
     alt: 'AfterTalk ResEdit-style Resource Browser',
     label: 'AfterTalk · Resource Browser',
     caption: 'Inspect Classic Mac resource forks — color icons, snd waveforms with audio playback, QuickDraw PICT, and styled text.',
@@ -59,11 +69,12 @@ AfterTalk separates **configuration** from **live runtime activity** following a
 
 Open **Settings → Application → Appearance** to switch between **System**, **Light**, and **Dark Platinum** modes and pick from **System** accent matching plus **21 authentic Mac OS 9 Platinum Variations** (Apple Default, Azul, Bondi, Copper, Crimson, Emerald, French Blue, Silver, and more).
 
-<Screenshot
-  src="/media/gui-mcp-activity-dark.png"
-  alt="AfterTalkGUI Dark Platinum mode showing MCP Activity monitor"
-  label="AfterTalk · Dark Platinum"
-  caption="Dark Platinum mode preserves authentic Mac OS 9 beveled chrome, list headers, and focus rings for low-light desks."
+<ThemedScreenshot
+  light="/media/gui-mcp-activity-light.png"
+  dark="/media/gui-mcp-activity-dark.png"
+  alt="AfterTalkGUI MCP Activity monitor in Light and Dark Platinum modes"
+  label="AfterTalk · Light & Dark Platinum"
+  caption="Toggle the documentation theme in the top bar to preview authentic Mac OS 9 Light Platinum and Dark Platinum chrome live."
 />
 
 ## Non-Intrusive Server Messages & Telemetry Privacy

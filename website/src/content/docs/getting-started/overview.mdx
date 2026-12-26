@@ -4,17 +4,18 @@ description: What AfterTalk is, which Classic Mac OS versions it supports, and h
 ---
 
 import { Card, CardGrid, Aside } from '@astrojs/starlight/components';
-import Screenshot from '../../../components/Screenshot.astro';
+import ThemedScreenshot from '../../../components/ThemedScreenshot.astro';
 
 **AfterTalk** is a pure-Swift networking suite that reconnects modern macOS, Linux, Raspberry Pi, and web browsers with vintage Macintosh computers running **System 7.5 through Mac OS 9.2.2**.
 
 Apple gradually removed AppleTalk, AFP 2.x, PAP printing, Apple Network Assistant, and Classic NetBoot from modern macOS. AfterTalk brings the entire ecosystem back — not as fragile scripts or partial wrappers, but as a single, binary-verified protocol stack with a period-authentic **Mac OS 9 Platinum GUI**, a scriptable **`aft` CLI**, native **macOS FSKit / Linux FUSE 3** mounts, an **MCP server** for AI agents, and a **WebAssembly (WASI)** embeddable station.
 
-<Screenshot
-  src="/media/aftertalk-action.png"
+<ThemedScreenshot
+  light="/media/aftertalk-action.png"
+  dark="/media/aftertalk-action-dark.png"
   alt="AfterTalk Platinum Finder, Chooser, Toolbar, and Get Info alongside Mac OS 8.1"
   label="AfterTalk + Classic Mac OS 8.1"
-  caption="AfterTalkGUI on macOS browsing the same Macintosh HD volume over EtherTalk alongside a live Mac OS 8.1 Quadra 800."
+  caption="AfterTalkGUI on macOS browsing the same Macintosh HD volume over EtherTalk alongside a live Mac OS 8.1 Quadra 800 (switches automatically between Light & Dark Platinum with the page theme)."
 />
 
 ## What You Can Do With AfterTalk

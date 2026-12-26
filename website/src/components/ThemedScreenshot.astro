@@ -1,0 +1,33 @@
+---
+export interface Props {
+  light: string;
+  dark: string;
+  alt: string;
+  caption?: string;
+  label?: string;
+  side?: 'aftertalk' | 'classic';
+}
+
+const { light, dark, alt, caption, label, side = 'aftertalk' } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const resolve = (p: string) => `${base}${p.startsWith('/') ? p : `/${p}`}`;
+const lightSrc = resolve(light);
+const darkSrc = resolve(dark);
+const sideLabel =
+  label ?? (side === 'classic' ? 'Classic Mac OS' : 'AfterTalk');
+---
+
+<figure class="at-figure">
+  <div class="at-figure-bar">
+    <span class="at-figure-tag" data-side={side}>{sideLabel}</span>
+    <span class="at-theme-pill" aria-hidden="true">
+      <span class="at-pill-light">Light Platinum</span>
+      <span class="at-pill-dark">Dark Platinum</span>
+    </span>
+  </div>
+  <div class="at-figure-media">
+    <img class="at-img-light" src={lightSrc} alt={alt} loading="lazy" decoding="async" />
+    <img class="at-img-dark" src={darkSrc} alt={alt} loading="lazy" decoding="async" />
+  </div>
+  {caption && <figcaption>{caption}</figcaption>}
+</figure>

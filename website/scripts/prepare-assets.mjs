@@ -28,24 +28,33 @@ const ASSET_MANIFEST = {
   'ico-tools.png': 'Apps/AfterTalkGUI/Resources/Icons/tools_32.png',
   'ico-devices.png': 'Apps/AfterTalkGUI/Resources/Icons/devices_16.png',
 
-  // Hero & cross-platform AfterTalkGUI captures
+  // Hero & cross-platform AfterTalkGUI captures (Light & Dark Platinum pairs; Linux is native Wayland only)
   'aftertalk-action.png': 'docs/screenshots/aftertalk-action.png',
-  'aftertalk-linux.png': 'docs/screenshots/aftertalk-linux.png',
-  'wayland-sway-multiwindow.png': 'docs/test-matrix/artifacts/20261226-linux-wasm/wayland-sway-multiwindow.png',
+  'aftertalk-action-dark.png': 'docs/screenshots/aftertalk-action-dark.png',
+  'aftertalk-linux-wayland-light.png': 'docs/screenshots/aftertalk-linux.png',
+  'aftertalk-linux-wayland-dark.png': 'docs/screenshots/aftertalk-linux-dark.png',
 
-  // AfterTalkGUI Platinum windows (Light & Dark)
-  'gui-chooser.png': 'docs/test-matrix/artifacts/20261226-m68k-zero-sudo/qa/01-chooser.png',
-  'gui-finder-icons.png': 'docs/test-matrix/artifacts/20261226-m68k-zero-sudo/qa/02-finder-icons.png',
-  'gui-resource-browser.png': 'docs/test-matrix/artifacts/20261226-m68k-zero-sudo/qa/05-resource-browser.png',
-  'gui-appleshare-activity.png': 'docs/test-matrix/artifacts/20261226-m68k-zero-sudo/qa/13b-file-sharing-activity.png',
-  'gui-printers.png': 'docs/test-matrix/artifacts/20261226-m68k-zero-sudo/qa/14a-printers.png',
-  'gui-retro-proxy-log.png': 'docs/test-matrix/artifacts/20261226-m68k-zero-sudo/qa/14e-proxy-log.png',
-  'gui-arap-activity.png': 'docs/test-matrix/artifacts/20261226-m68k-zero-sudo/qa/14g-arap-activity.png',
-  'gui-packet-monitor.png': 'docs/test-matrix/artifacts/20261226-m68k-zero-sudo/qa/17d-packet-monitor.png',
-  'gui-mcp-activity-dark.png': 'docs/test-matrix/artifacts/20261226-m68k-zero-sudo/qa/mcp-activity-dark.png',
+  // AfterTalkGUI Platinum windows (Light & Dark pairs)
+  'gui-setup-assistant-light.png': 'docs/screenshots/ui/setup-assistant-light.png',
+  'gui-setup-assistant-dark.png': 'docs/screenshots/ui/setup-assistant-dark.png',
+  'gui-chooser-light.png': 'docs/screenshots/ui/chooser-light.png',
+  'gui-chooser-dark.png': 'docs/screenshots/ui/chooser-dark.png',
+  'gui-finder-light.png': 'docs/screenshots/ui/finder-light.png',
+  'gui-finder-dark.png': 'docs/screenshots/ui/finder-dark.png',
+  'gui-resource-browser-light.png': 'docs/screenshots/ui/resource-browser-light.png',
+  'gui-resource-browser-dark.png': 'docs/screenshots/ui/resource-browser-dark.png',
+  'gui-appleshare-activity-light.png': 'docs/screenshots/ui/appleshare-activity-light.png',
+  'gui-appleshare-activity-dark.png': 'docs/screenshots/ui/appleshare-activity-dark.png',
+  'gui-printing-activity-light.png': 'docs/screenshots/ui/printing-activity-light.png',
+  'gui-printing-activity-dark.png': 'docs/screenshots/ui/printing-activity-dark.png',
+  'gui-proxy-activity-light.png': 'docs/screenshots/ui/proxy-activity-light.png',
+  'gui-proxy-activity-dark.png': 'docs/screenshots/ui/proxy-activity-dark.png',
+  'gui-arap-activity-light.png': 'docs/screenshots/ui/arap-activity-light.png',
+  'gui-arap-activity-dark.png': 'docs/screenshots/ui/arap-activity-dark.png',
+  'gui-packet-monitor-light.png': 'docs/screenshots/ui/packet-monitor-light.png',
+  'gui-packet-monitor-dark.png': 'docs/screenshots/ui/packet-monitor-dark.png',
   'gui-mcp-activity-light.png': 'docs/test-matrix/artifacts/20261226-m68k-zero-sudo/qa/mcp-activity-light.png',
-  'gui-live-finder-macos922.png': 'docs/test-matrix/artifacts/20261226-macos922-completion/gui004-live-finder-macos922.png',
-  'gui-live-chooser-macos922.png': 'docs/test-matrix/artifacts/20261226-macos922-completion/gui004-live-chooser-macos922.png',
+  'gui-mcp-activity-dark.png': 'docs/test-matrix/artifacts/20261226-m68k-zero-sudo/qa/mcp-activity-dark.png',
 
   // Classic Mac OS — File Sharing & Chooser (System 7.5.5, 7.6.1, Mac OS 8.1, Mac OS 9.2.2)
   'classic-macos922-chooser-afp.png': 'docs/test-matrix/artifacts/20261226-ppc-macos922-netboot/02-macos922-chooser-afpserver.png',

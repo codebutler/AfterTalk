@@ -4,7 +4,7 @@ description: Connect Claude Desktop, Cursor, and Claude Code to AfterTalk via th
 ---
 
 import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
-import Screenshot from '../../../components/Screenshot.astro';
+import ThemedScreenshot from '../../../components/ThemedScreenshot.astro';
 
 AfterTalk ships a full **Model Context Protocol (MCP)** server (`Libraries/AfterTalkMCP`, `aft mcp`) built on the official Swift MCP SDK. Connect **Claude Desktop**, **Cursor**, or **Claude Code** to inspect AppleTalk networks, transfer dual-fork Classic Mac files (with live progress notifications), decode resource forks/icons/archives, control all 10 managed background services, send Program Linking Apple Events, observe/control Classic Macs via ANA, and inspect or drive `AfterTalkGUI`.
 
@@ -28,8 +28,9 @@ Add `aft mcp` to your MCP client configuration (`claude_desktop_config.json`, `.
 - **Automatic GUI Bridge (Default)**: Running `aft mcp` automatically attaches to a running `AfterTalkGUI` instance over an owner-only Unix domain socket (`mcp.sock`). First-time clients prompt for **one-time approval** in **MCP Activity** so untrusted local processes cannot silently access your vintage Macs.
 - **Standalone Headless Mode**: If `AfterTalkGUI` is not running — or when you pass `--standalone` (for Raspberry Pi or headless servers) — `aft mcp` runs directly in-process with optional `--read-only`, `--profile core,services,remote`, `--default-interface`, or `--transport http --port 8748` (localhost Streamable HTTP `http://127.0.0.1:8748/mcp`).
 
-<Screenshot
-  src="/media/gui-mcp-activity-dark.png"
+<ThemedScreenshot
+  light="/media/gui-mcp-activity-light.png"
+  dark="/media/gui-mcp-activity-dark.png"
   alt="AfterTalkGUI MCP Activity monitor showing client approval requests and live tool call logs"
   label="AfterTalk · MCP Activity"
   caption="Approve or revoke connected MCP clients and audit every tool invocation in real time inside MCP Activity."

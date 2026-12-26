@@ -81,17 +81,19 @@ const gallery = [
     href: url('/guides/netboot-and-time/'),
   },
   {
-    tag: 'AfterTalkGUI · Native Linux (SDL3 + OpenGL)',
+    tag: 'AfterTalkGUI · Native Linux Wayland (Sway)',
     side: 'aftertalk',
-    img: url('/media/aftertalk-linux.png'),
+    img: url('/media/aftertalk-linux-wayland-light.png'),
+    darkImg: url('/media/aftertalk-linux-wayland-dark.png'),
     title: 'First-class Linux & Raspberry Pi Platinum desktop',
-    caption: 'Multi-window Wayland/X11 Platinum GUI with OpenGL ES 3.0 fallback on Pi 4/5, FUSE 3 mounts, and rootless EtherTalk.',
+    caption: 'Multi-window native Wayland (xdg_shell) Platinum GUI with OpenGL ES 3.0 fallback on Pi 4/5, FUSE 3 mounts, and rootless EtherTalk.',
     href: url('/getting-started/installation/'),
   },
   {
     tag: 'AfterTalkGUI · Network Inspector',
     side: 'aftertalk',
-    img: url('/media/gui-packet-monitor.png'),
+    img: url('/media/gui-packet-monitor-light.png'),
+    darkImg: url('/media/gui-packet-monitor-dark.png'),
     title: 'Live AppleTalk packet monitor & dissector',
     caption: 'Inspect AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, and AEP packets in real time alongside an InterPoll-style zone browser.',
     href: url('/getting-started/networking/'),
@@ -105,10 +107,11 @@ const gallery = [
     href: url('/guides/routing-and-bridging/'),
   },
   {
-    tag: 'AfterTalkGUI · Dark Platinum & MCP',
+    tag: 'AfterTalkGUI · MCP Activity & Approvals',
     side: 'aftertalk',
-    img: url('/media/gui-mcp-activity-dark.png'),
-    title: 'Dark Platinum mode & AI agent control via MCP',
+    img: url('/media/gui-mcp-activity-light.png'),
+    darkImg: url('/media/gui-mcp-activity-dark.png'),
+    title: 'Light & Dark Platinum + AI agent control via MCP',
     caption: 'Connect Claude Desktop, Cursor, or Claude Code to your vintage Mac lab with one-time client approval and live tool audit logs.',
     href: url('/reference/mcp/'),
   },
@@ -484,6 +487,19 @@ const gallery = [
         display: block;
         width: 100%;
         height: auto;
+      }
+
+      /* Instant CSS Light/Dark Platinum screenshot switching */
+      .themed-dark {
+        display: none !important;
+      }
+
+      :root[data-theme='dark'] .themed-light {
+        display: none !important;
+      }
+
+      :root[data-theme='dark'] .themed-dark {
+        display: block !important;
       }
 
       .window-caption {
@@ -980,8 +996,14 @@ const gallery = [
               <div class="platinum-stripes" aria-hidden="true"></div>
             </div>
             <img
+              class="themed-light"
               src={url('/media/aftertalk-action.png')}
-              alt="AfterTalk Platinum Finder, Chooser, Floating Toolbar, and Get Info browsing the same Macintosh HD volume shown in Mac OS 8.1"
+              alt="AfterTalk Light Platinum Finder, Chooser, Floating Toolbar, and Get Info browsing the same Macintosh HD volume shown in Mac OS 8.1"
+            />
+            <img
+              class="themed-dark"
+              src={url('/media/aftertalk-action-dark.png')}
+              alt="AfterTalk Dark Platinum Finder, Chooser, Floating Toolbar, and Get Info browsing the same Macintosh HD volume shown in Mac OS 8.1"
             />
             <div class="window-caption">
               Browsing a live Mac OS 8.1 Quadra 800 over EtherTalk with authentic resource forks, desktop icons, and
@@ -1060,7 +1082,14 @@ const gallery = [
                     <span>{item.tag}</span>
                   </div>
                   <div class="gallery-img-wrap">
-                    <img src={item.img} alt={item.title} loading="lazy" decoding="async" />
+                    {item.darkImg ? (
+                      <>
+                        <img class="themed-light" src={item.img} alt={item.title} loading="lazy" decoding="async" />
+                        <img class="themed-dark" src={item.darkImg} alt={item.title} loading="lazy" decoding="async" />
+                      </>
+                    ) : (
+                      <img src={item.img} alt={item.title} loading="lazy" decoding="async" />
+                    )}
                   </div>
                   <div class="gallery-body">
                     <h3>{item.title}</h3>
