@@ -145,7 +145,23 @@ public actor AppleTalkRouter {
                 await sendInitialDiscoveryProbes(on: portID)
                 let timeout = config.softSeedProbeTimeout
                 softSeedTasks[portID] = Task { [weak self] in
-                    try? await Task.sleep(for: timeout)
+                    let deadline = ContinuousClock.now + timeout
+                    // Re-probe periodically across the soft-seed window (AIR 3.0.1 `actChkNet`
+                    // retries GetNetInfo / Route Data Request before asserting fallback seed)
+                    // so a single delayed reply under heavy CPU load never causes false fallback.
+                    let retryInterval: Duration = timeout < .milliseconds(180)
+                        ? timeout
+                        : min(timeout / 3, .milliseconds(300))
+                    while !Task.isCancelled {
+                        let now = ContinuousClock.now
+                        if now >= deadline { break }
+                        let step = min(retryInterval, deadline - now)
+                        try? await Task.sleep(for: step)
+                        guard !Task.isCancelled, let self else { return }
+                        if ContinuousClock.now < deadline {
+                            await self.retrySoftSeedProbeIfNeeded(portID: portID)
+                        }
+                    }
                     guard !Task.isCancelled else { return }
                     await self?.completeSoftSeedFallbackIfNeeded(portID: portID)
                 }
@@ -435,6 +451,14 @@ public actor AppleTalkRouter {
         if !deletedRanges.isEmpty {
             await pushAURPDeletion(deletedRanges)
         }
+    }
+
+    private func retrySoftSeedProbeIfNeeded(portID: String) async {
+        guard isRunning, let active = activePorts[portID], !active.isSeeded,
+              active.port.config.seedMode == .softSeed else {
+            return
+        }
+        await sendInitialDiscoveryProbes(on: portID)
     }
 
     private func completeSoftSeedFallbackIfNeeded(portID: String) async {
@@ -767,15 +791,13 @@ public actor AppleTalkRouter {
             if !ingress.isSeeded && ingress.port.config.kind != .aurp {
                 softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
                 let learnedRange = rtmp.header.networkRange
+                // Commit `isSeeded = true` and `networkRange` synchronously BEFORE awaiting
+                // `port.updateAddress(...)` so neither a concurrent `GetNetInfoReply` nor a
+                // racing `completeSoftSeedFallbackIfNeeded` task can re-enter and seed the
+                // fallback conflict range during the AARP suspension point.
                 var updated = ingress
                 updated.networkRange = learnedRange
                 updated.isSeeded = true
-                if !learnedRange.contains(updated.address.network) {
-                    let newNet = learnedRange.start
-                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
-                    try? await updated.port.updateAddress(network: newNet, node: prefNode)
-                    updated.address = await updated.port.currentAddress()
-                }
                 activePorts[packet.portID] = updated
                 routingTable.addDirectlyConnected(
                     range: learnedRange,
@@ -783,6 +805,17 @@ public actor AppleTalkRouter {
                     isExtended: updated.port.isExtended
                 )
                 zit.ensureNetwork(learnedRange)
+                if !learnedRange.contains(updated.address.network) {
+                    let newNet = learnedRange.start
+                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
+                    try? await updated.port.updateAddress(network: newNet, node: prefNode)
+                    let newAddr = await updated.port.currentAddress()
+                    if var refreshed = activePorts[packet.portID] {
+                        refreshed.address = newAddr
+                        activePorts[packet.portID] = refreshed
+                        updated = refreshed
+                    }
+                }
                 routerLogger.info("Port '\(packet.portID)' learned cable range \(learnedRange.start)-\(learnedRange.end) from router \(rtmp.header.routerNet).\(rtmp.header.routerNode)")
                 await sendZIPQuery(for: [learnedRange.start], outPort: packet.portID, target: .broadcast)
                 if updated.port.isExtended {
@@ -923,14 +956,12 @@ public actor AppleTalkRouter {
             guard let reply = ZIPParser.parseGetNetInfoReply(ddp.payload) else { return }
             if !ingress.isSeeded && ingress.port.config.kind != .aurp {
                 softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
+                // Commit `isSeeded = true` and `networkRange` synchronously BEFORE awaiting
+                // `port.updateAddress(...)` to avoid actor-reentrancy races with RTMP Data or
+                // the soft-seed fallback timer.
                 var updated = ingress
                 updated.networkRange = reply.networkRange
                 updated.isSeeded = true
-                if !reply.networkRange.contains(updated.address.network) {
-                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
-                    try? await updated.port.updateAddress(network: reply.networkRange.start, node: prefNode)
-                    updated.address = await updated.port.currentAddress()
-                }
                 activePorts[packet.portID] = updated
                 routingTable.addDirectlyConnected(
                     range: reply.networkRange,
@@ -938,6 +969,26 @@ public actor AppleTalkRouter {
                     isExtended: updated.port.isExtended
                 )
                 zit.ensureNetwork(reply.networkRange)
+                // Populate learned zone info immediately before any `await` so snapshots see it atomically.
+                if let defZone = reply.effectiveZone {
+                    zit.setDefaultZone(defZone, for: reply.networkRange)
+                    if reply.onlyOneZone {
+                        zit.setCompleteZones(for: reply.networkRange, zones: [defZone], defaultZone: defZone)
+                    }
+                }
+                if !reply.networkRange.contains(updated.address.network) {
+                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
+                    try? await updated.port.updateAddress(network: reply.networkRange.start, node: prefNode)
+                    let newAddr = await updated.port.currentAddress()
+                    if var refreshed = activePorts[packet.portID] {
+                        refreshed.address = newAddr
+                        activePorts[packet.portID] = refreshed
+                    }
+                }
+                if reply.effectiveZone != nil && !reply.onlyOneZone {
+                    await sendZIPQuery(for: [reply.networkRange.start], outPort: packet.portID, target: .broadcast)
+                }
+                return
             }
             if let defZone = reply.effectiveZone {
                 zit.setDefaultZone(defZone, for: reply.networkRange)
