@@ -61,6 +61,17 @@ public enum MCPResourceRegistrar {
         }
 
         await server.addResource(Resource(
+            name: "transfers",
+            uri: "aftertalk://transfers",
+            title: "Active & Recent File Transfers",
+            description: "Live byte progress, throughput, and completion history for afp_transfer uploads and downloads.",
+            mimeType: "application/json"
+        )) { _ in
+            let json = MCPValueCodec.encodePrettyJSON(await backend.transfersSnapshot())
+            return ReadResource.Result(contents: [.text(json, uri: "aftertalk://transfers", mimeType: "application/json")])
+        }
+
+        await server.addResource(Resource(
             name: "services",
             uri: "aftertalk://services",
             title: "Managed AfterTalk Services",

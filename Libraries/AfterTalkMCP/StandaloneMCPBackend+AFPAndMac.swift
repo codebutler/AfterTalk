@@ -634,75 +634,166 @@ extension StandaloneMCPBackend {
         destination: FileTarget,
         preserveMetadata: Bool,
         createParents: Bool,
-        clearHasBeenInited: Bool
+        clearHasBeenInited: Bool,
+        progress: MCPProgressReporter? = nil
     ) async throws -> Value {
-        let classicFile = try await extractClassicMacFile(target: source)
-        var finderInfo = preserveMetadata ? classicFile.finderInfo : FinderInfo()
-        if clearHasBeenInited && finderInfo.fileType.stringValue == "APPL" {
-            // Clear kHasBeenInited (0x0100) so Classic Mac Finder auto-registers BNDL/icons.
-            finderInfo.finderFlags.remove(.hasBeenInited)
-        }
-        let finalFinderInfo = finderInfo
-
+        let directionLabel: String
         switch destination {
-        case .afp(let sid, let volume, let rawPath):
-            let managed = try await requireSession(sid, ensuringVolume: volume)
-            let volName = await managed.session.volumeName ?? volume ?? ""
-            let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
-            let finalPath = normPath == "/" ? classicFile.filename : normPath
-
-            return try await coordinator.withExclusiveAccess(for: sid) {
-                try await self.withRemoteParent(session: managed.session, slashPath: finalPath, createParents: createParents) { leaf in
-                    try? await managed.session.delete(leaf)
-                    try await managed.session.upload(
-                        classicFile.dataFork,
-                        resourceFork: preserveMetadata ? classicFile.resourceFork : Data(),
-                        finderInfo: preserveMetadata ? finalFinderInfo : nil,
-                        to: leaf
-                    )
-                }
-                return .object([
-                    "direction": .string("to_afp"),
-                    "session_id": .string(sid),
-                    "destination_path": .string(finalPath),
-                    "data_fork_bytes": .int(classicFile.dataFork.count),
-                    "resource_fork_bytes": .int(preserveMetadata ? classicFile.resourceFork.count : 0),
-                    "file_type": .string(finalFinderInfo.fileType.stringValue),
-                    "creator": .string(finalFinderInfo.creator.stringValue),
-                ])
-            }
-
-        case .local(let rawPath):
-            let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
-            let dstURL = URL(fileURLWithPath: expanded)
-            if createParents {
-                try FileManager.default.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            }
-            try classicFile.dataFork.write(to: dstURL, options: .atomic)
-            if preserveMetadata {
-                #if os(macOS)
-                if !classicFile.resourceFork.isEmpty {
-                    let rsrcPath = expanded + "/..namedfork/rsrc"
-                    try? classicFile.resourceFork.write(to: URL(fileURLWithPath: rsrcPath))
-                }
-                MetadataPreserver.setFinderInfo(finderInfo, at: expanded)
-                #elseif os(Linux)
-                if !classicFile.resourceFork.isEmpty || finderInfo.fileType.value != 0 {
-                    try? MetadataPreserver.writeResourceFork(classicFile.resourceFork, at: expanded, finderInfo: finderInfo)
-                }
-                #endif
-            }
-            return .object([
-                "direction": .string("to_local"),
-                "destination_path": .string(expanded),
-                "data_fork_bytes": .int(classicFile.dataFork.count),
-                "resource_fork_bytes": .int(preserveMetadata ? classicFile.resourceFork.count : 0),
-                "file_type": .string(finderInfo.fileType.stringValue),
-                "creator": .string(finderInfo.creator.stringValue),
-            ])
-
+        case .afp: directionLabel = "to_afp"
+        case .local: directionLabel = "to_local"
         case .diskImage, .archive:
             throw AfterTalkMCPError.invalidArgument("Destination must be 'afp' or 'local'. Use mac_encode_archive to write .bin/.hqx.")
+        }
+
+        let transferID = await transferTracker.begin(
+            direction: directionLabel,
+            source: describeFileTarget(source),
+            destination: describeFileTarget(destination),
+            totalBytes: 0,
+            phase: "extracting"
+        )
+
+        do {
+            if let progress {
+                await progress(0, nil, "Extracting source \(describeFileTarget(source))")
+            }
+
+            let downloadBridge: MCPAFPProgressBridge?
+            if case .afp = source {
+                downloadBridge = MCPAFPProgressBridge(
+                    transferID: transferID,
+                    phaseLabel: "downloading",
+                    tracker: transferTracker,
+                    reporter: progress
+                )
+            } else {
+                downloadBridge = nil
+            }
+
+            let classicFile = try await extractClassicMacFile(target: source, progressHandler: downloadBridge)
+            var finderInfo = preserveMetadata ? classicFile.finderInfo : FinderInfo()
+            if clearHasBeenInited && finderInfo.fileType.stringValue == "APPL" {
+                // Clear kHasBeenInited (0x0100) so Classic Mac Finder auto-registers BNDL/icons.
+                finderInfo.finderFlags.remove(.hasBeenInited)
+            }
+            let finalFinderInfo = finderInfo
+            let rsrcToWrite = preserveMetadata ? classicFile.resourceFork : Data()
+            let totalBytes = Int64(classicFile.dataFork.count + rsrcToWrite.count)
+
+            switch destination {
+            case .afp(let sid, let volume, let rawPath):
+                let managed = try await requireSession(sid, ensuringVolume: volume)
+                let volName = await managed.session.volumeName ?? volume ?? ""
+                let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
+                let finalPath = normPath == "/" ? classicFile.filename : normPath
+
+                await transferTracker.update(
+                    transferID: transferID,
+                    bytesTransferred: 0,
+                    totalBytes: totalBytes,
+                    phase: "uploading",
+                    forceNotify: true
+                )
+                if let progress {
+                    await progress(0, Double(totalBytes), "Uploading \(finalPath) (\(totalBytes) bytes)")
+                }
+
+                let uploadBridge = MCPAFPProgressBridge(
+                    transferID: transferID,
+                    phaseLabel: "uploading",
+                    tracker: transferTracker,
+                    reporter: progress
+                )
+
+                let payload: Value = try await coordinator.withExclusiveAccess(for: sid) {
+                    try await self.withRemoteParent(session: managed.session, slashPath: finalPath, createParents: createParents) { leaf in
+                        try? await managed.session.delete(leaf)
+                        try await managed.session.upload(
+                            classicFile.dataFork,
+                            resourceFork: rsrcToWrite,
+                            finderInfo: preserveMetadata ? finalFinderInfo : nil,
+                            to: leaf,
+                            progress: uploadBridge
+                        )
+                    }
+                    return .object([
+                        "transfer_id": .string(transferID),
+                        "direction": .string("to_afp"),
+                        "session_id": .string(sid),
+                        "destination_path": .string(finalPath),
+                        "data_fork_bytes": .int(classicFile.dataFork.count),
+                        "resource_fork_bytes": .int(rsrcToWrite.count),
+                        "file_type": .string(finalFinderInfo.fileType.stringValue),
+                        "creator": .string(finalFinderInfo.creator.stringValue),
+                    ])
+                }
+
+                await transferTracker.complete(transferID: transferID, finalBytes: totalBytes)
+                if let progress {
+                    await progress(Double(totalBytes), Double(totalBytes), "Completed upload of \(finalPath)")
+                }
+                return payload
+
+            case .local(let rawPath):
+                let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
+                let dstURL = URL(fileURLWithPath: expanded)
+                await transferTracker.update(
+                    transferID: transferID,
+                    bytesTransferred: 0,
+                    totalBytes: totalBytes,
+                    phase: "writing_local",
+                    forceNotify: true
+                )
+                if createParents {
+                    try FileManager.default.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                }
+                try classicFile.dataFork.write(to: dstURL, options: .atomic)
+                if preserveMetadata {
+                    #if os(macOS)
+                    if !classicFile.resourceFork.isEmpty {
+                        let rsrcPath = expanded + "/..namedfork/rsrc"
+                        try? classicFile.resourceFork.write(to: URL(fileURLWithPath: rsrcPath))
+                    }
+                    MetadataPreserver.setFinderInfo(finderInfo, at: expanded)
+                    #elseif os(Linux)
+                    if !classicFile.resourceFork.isEmpty || finderInfo.fileType.value != 0 {
+                        try? MetadataPreserver.writeResourceFork(classicFile.resourceFork, at: expanded, finderInfo: finderInfo)
+                    }
+                    #endif
+                }
+                await transferTracker.complete(transferID: transferID, finalBytes: totalBytes)
+                if let progress {
+                    await progress(Double(totalBytes), Double(totalBytes), "Completed transfer to \(expanded)")
+                }
+                return .object([
+                    "transfer_id": .string(transferID),
+                    "direction": .string("to_local"),
+                    "destination_path": .string(expanded),
+                    "data_fork_bytes": .int(classicFile.dataFork.count),
+                    "resource_fork_bytes": .int(rsrcToWrite.count),
+                    "file_type": .string(finderInfo.fileType.stringValue),
+                    "creator": .string(finderInfo.creator.stringValue),
+                ])
+
+            case .diskImage, .archive:
+                throw AfterTalkMCPError.invalidArgument("Destination must be 'afp' or 'local'. Use mac_encode_archive to write .bin/.hqx.")
+            }
+        } catch {
+            await transferTracker.fail(transferID: transferID, error: error.localizedDescription)
+            throw error
+        }
+    }
+
+    private func describeFileTarget(_ target: FileTarget) -> String {
+        switch target {
+        case .afp(let sid, let vol, let path):
+            return "afp://\(sid)/\(vol ?? "")/\(path)"
+        case .local(let path):
+            return path
+        case .diskImage(let src, let path):
+            return "\(describeFileTarget(src))::\(path)"
+        case .archive(let src, let path):
+            return "\(describeFileTarget(src))!\(path ?? "")"
         }
     }
 
@@ -1160,7 +1251,10 @@ extension StandaloneMCPBackend {
         }
     }
 
-    func extractClassicMacFile(target: FileTarget) async throws -> ClassicMacFile {
+    func extractClassicMacFile(
+        target: FileTarget,
+        progressHandler: (any ProgressHandler)? = nil
+    ) async throws -> ClassicMacFile {
         switch target {
         case .afp(let sid, let volume, let path):
             let managed = try await requireSession(sid, ensuringVolume: volume)
@@ -1168,7 +1262,7 @@ extension StandaloneMCPBackend {
             let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
             let dl = try await coordinator.withExclusiveAccess(for: sid) {
                 try await self.withRemoteParent(session: managed.session, slashPath: normPath) { leaf in
-                    try await managed.session.download(leaf)
+                    try await managed.session.download(leaf, progress: progressHandler)
                 }
             }
             let fi = dl.finderInfo ?? FinderInfo()

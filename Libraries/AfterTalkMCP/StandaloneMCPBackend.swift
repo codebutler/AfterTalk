@@ -18,6 +18,7 @@ import AFPFuse
 import AfterTalkClient
 import AppleTalkRouter
 import AppleTalkP2P
+import AppleNetworkAssistant
 import ClassicMacArchives
 import MacIPGateway
 import PAPProtocol
@@ -37,6 +38,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
     public nonisolated let configuration: MCPConfiguration
     public nonisolated let eventBus: MCPEventBus
     public nonisolated let coordinator: MachineCoordinator
+    let transferTracker: MCPTransferTracker
 
     let logger = Logger(label: "com.codebutler.aftertalk.mcp.backend")
 
@@ -58,6 +60,19 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
 
     var sessions: [String: ManagedAFPSession] = [:]
     var nextSessionNumber: Int = 1
+
+    // MARK: - ANA / ARD Persistent Session Pool
+
+    struct ManagedANASession {
+        let id: String
+        let session: ANASession
+        let target: String
+        let transportType: String
+        var lastUsed: Date
+    }
+
+    var anaSessions: [String: ManagedANASession] = [:]
+    var nextANASessionNumber: Int = 1
 
     // MARK: - Packet Monitor Ring Buffer (2,000 packets)
 
@@ -129,6 +144,11 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         self.configuration = configuration
         self.eventBus = eventBus
         self.coordinator = coordinator ?? MachineCoordinator(pacingMilliseconds: configuration.perMachinePacingMilliseconds)
+        self.transferTracker = MCPTransferTracker(eventBus: eventBus)
+    }
+
+    public func transfersSnapshot() async -> Value {
+        await transferTracker.snapshot()
     }
 
     // MARK: - Capabilities & Host Introspection
@@ -901,6 +921,9 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         for sid in sessionIDs {
             _ = try? await disconnectAFP(sessionID: sid)
         }
+
+        // Close all ANA / ARD remote sessions cleanly (`0x7D02`)
+        await closeAllANASessions()
     }
 }
 
