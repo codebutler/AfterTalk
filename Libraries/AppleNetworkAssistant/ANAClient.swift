@@ -128,10 +128,18 @@ internal final class ANADDPTransport: ANADatagramTransport, @unchecked Sendable 
         )
     }
 
+    /// Receive the next `NetCommander` datagram (`protocolType == 0xAF`) on `localSocket`.
+    ///
+    /// Note on non-parking `RawFrameDevice` transports (macOS `BPFDevice`, Linux `AFPacketDevice`):
+    /// `LocalAppleTalkService.readDDP()` returns `nil` whenever a single non-parking poll cycle
+    /// yields no matching frame (not EOF). Continuing after a brief 5 ms sleep matches
+    /// `MacIPGateway.runReadLoop` and `TimeLordServer.runReadLoop` and avoids spurious
+    /// `ANAClientError.sessionClosed` failures on live BPF EtherTalk interfaces (`vmenet*`, `en*`).
     func receive() async throws -> ANADatagram? {
-        while !isClosed {
+        while !isClosed && !Task.isCancelled {
             guard let raw = try await io.readDDP() else {
-                return nil
+                try await Task.sleep(for: .milliseconds(5))
+                continue
             }
             // Filter strictly to DDP protocol type 0xAF (175) destined for our socket from remote peer.
             guard raw.protocolType == ANAConstants.ddpProtocolType else { continue }
@@ -240,6 +248,91 @@ public final class ANAUDPSocket: @unchecked Sendable {
 
     deinit {
         closeSync()
+    }
+
+    /// Open an IPv4 UDP client socket suitable for Classic Mac ANA 3.6–4.0 / ARD 1.0–1.2
+    /// NetCommander exchanges (`Remote Desktop Startup` `PROC 600` `FUN_10004a6c @ 0x10004a6c`,
+    /// `Documentation/ReverseEngineering/01-ana-ard.md` §2.3).
+    ///
+    /// Classic Mac `PROC 600` (`FUN_10004a6c`) always transmits UDP replies back to static port
+    /// `3283` (`'UDP ' 128` = `0x0CD3`), ignoring the administrator's ephemeral UDP source port.
+    /// When talking to a non-loopback workstation on port `3283` and `explicitBindPort == 0`,
+    /// prefer binding local port `3283` (`SO_REUSEADDR`/`SO_REUSEPORT`), falling back to an
+    /// ephemeral port only if port `3283` is unavailable.
+    public static func openClientSocket(
+        remoteIPv4: UInt32,
+        remotePort: UInt16,
+        explicitBindPort: UInt16 = 0,
+        allowBroadcast: Bool = true
+    ) throws -> ANAUDPSocket {
+        let preferredPort = preferredClientBindPort(
+            remoteIPv4: remoteIPv4,
+            remotePort: remotePort,
+            explicitBindPort: explicitBindPort
+        )
+        if preferredPort != 0,
+           let staticSocket = try? ANAUDPSocket(bindPort: preferredPort, allowBroadcast: allowBroadcast) {
+            return staticSocket
+        }
+        return try ANAUDPSocket(bindPort: explicitBindPort, allowBroadcast: allowBroadcast)
+    }
+
+    /// Compute the local UDP bind port to attempt for a NetCommander client socket
+    /// (`PROC 600` `FUN_10004a6c @ 0x10004a6c`: Classic Mac replies always target static port `3283`).
+    public static func preferredClientBindPort(
+        remoteIPv4: UInt32,
+        remotePort: UInt16,
+        explicitBindPort: UInt16 = 0
+    ) -> UInt16 {
+        if explicitBindPort != 0 {
+            return explicitBindPort
+        }
+        let isLoopback = (remoteIPv4 >> 24) == 127
+        if !isLoopback && remotePort == ANAConstants.udpPort {
+            return ANAConstants.udpPort
+        }
+        return 0
+    }
+
+    /// Determine the local IPv4 interface address the OS routing table selects when sending UDP
+    /// packets to `remoteIPv4:port`, without transmitting any packets on the wire.
+    ///
+    /// Required by Classic Mac `PROC 501` (`0x23 sub=1` `observerAddress` at bytes `+0..+9`):
+    /// when a client binds `0.0.0.0:3283`, passing `0.0.0.0` as `observerAddress` causes
+    /// Mac OS 9.2.2 `Remote Desktop Startup` to suppress or misdirect `0x03` framebuffer packets.
+    public static func localIPv4ForRouting(to remoteIPv4: UInt32, port: UInt16) -> UInt32 {
+        #if canImport(Darwin)
+        let probeFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        #else
+        let probeFD = Glibc.socket(AF_INET, Int32(SOCK_DGRAM.rawValue), Int32(IPPROTO_UDP))
+        #endif
+        guard probeFD >= 0 else { return 0 }
+        defer { _ = DarwinOrGlibcClose(probeFD) }
+
+        var dst = sockaddr_in()
+        #if canImport(Darwin)
+        dst.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
+        dst.sin_family = sa_family_t(AF_INET)
+        dst.sin_port = port.bigEndian
+        dst.sin_addr.s_addr = remoteIPv4.bigEndian
+
+        let connRes = withUnsafePointer(to: &dst) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                connect(probeFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard connRes == 0 else { return 0 }
+
+        var local = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameRes = withUnsafeMutablePointer(to: &local) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                getsockname(probeFD, sa, &len)
+            }
+        }
+        guard nameRes == 0 else { return 0 }
+        return UInt32(bigEndian: local.sin_addr.s_addr)
     }
 
     /// Resolve an IPv4 dotted-quad or hostname string into a host-byte-order `UInt32`.
@@ -367,8 +460,18 @@ internal final class ANAUDPTransport: ANADatagramTransport, @unchecked Sendable 
     init(remoteHost: String, remotePort: UInt16 = ANAConstants.udpPort, bindPort: UInt16 = 0) throws {
         self.remoteIPv4 = try ANAUDPSocket.resolveIPv4(remoteHost)
         self.remotePort = remotePort
-        self.socket = try ANAUDPSocket(bindPort: bindPort, allowBroadcast: true)
-        self.localNetAddress = .ipv4(address: socket.boundIPv4, port: socket.boundPort)
+        // Classic Mac ANA 4.0 / ARD 1.0–1.2 (`PROC 600` `FUN_10004a6c`) always replies to static
+        // UDP port 3283 rather than the sender's ephemeral port, so bind 3283 for non-loopback targets.
+        self.socket = try ANAUDPSocket.openClientSocket(
+            remoteIPv4: remoteIPv4,
+            remotePort: remotePort,
+            explicitBindPort: bindPort,
+            allowBroadcast: true
+        )
+        let effectiveLocalIP: UInt32 = socket.boundIPv4 != 0
+            ? socket.boundIPv4
+            : ANAUDPSocket.localIPv4ForRouting(to: remoteIPv4, port: remotePort)
+        self.localNetAddress = .ipv4(address: effectiveLocalIP, port: socket.boundPort)
     }
 
     func send(_ datagram: ANADatagram) async throws {
@@ -509,10 +612,14 @@ public enum ANAClient {
         immediate: Bool = true,
         timeout: Duration = .seconds(2)
     ) async throws -> [(endpoint: ANAClientEndpoint, discovery: ANADiscoveryReply)] {
-        let sock = try ANAUDPSocket(bindPort: 0, allowBroadcast: true)
-        defer { sock.closeSync() }
-
         let targetIP = try ANAUDPSocket.resolveIPv4(targetHost)
+        // Classic Mac `PROC 600` (`FUN_10004a6c`) sends 0x06 discovery replies back to static UDP 3283.
+        let sock = try ANAUDPSocket.openClientSocket(
+            remoteIPv4: targetIP,
+            remotePort: port,
+            allowBroadcast: true
+        )
+        defer { sock.closeSync() }
         let probe = ANADatagram(
             handlerID: ANAOpcodes.discoveryProbe,
             payload: ANAWireCodec.encodeDiscoveryProbe(immediate: immediate)

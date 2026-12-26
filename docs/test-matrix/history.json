@@ -2,6 +2,23 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261226-macos922-completion",
+      "timestamp": "2026-12-26T18:41:13Z",
+      "gitSha": "8b22b32",
+      "gitBranch": "test/macos922-completion-sweep",
+      "label": "Wave 4B: Phase 2 PPC Mac OS 9.2.2 Completion Sweep (75/77 = 97.4% pass, 0 untested) + 6 Live Interop Fixes",
+      "resultsFile": "runs/20261226-macos922-completion.json",
+      "summary": {
+        "pass": 386,
+        "fail": 0,
+        "skip": 88,
+        "untested": 68,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 71.22
+      }
+    },
+    {
       "runId": "20261226T152126Z-socket-vmnet-netboot",
       "timestamp": "2026-12-26T15:21:26Z",
       "gitSha": "d2cbf5d",

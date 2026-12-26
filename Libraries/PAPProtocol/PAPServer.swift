@@ -941,6 +941,10 @@ public actor PAPServer {
 
         let task = Task { [weak self] in
             guard let self else { return }
+            // Give Classic Mac PAP drivers (e.g. `DW 3.1 (AppleTalk)` `PAP 0`) a brief moment
+            // to process `OpenConnReply` and arm their `Rw` socket before the server's initial
+            // `SendData(seq=1)` arrives, avoiding a 15-second ATP retransmit stall.
+            try? await Task.sleep(for: .milliseconds(50))
             await self.runJob(jobID: jobID, connection: conn, sourceAddress: workstationPeer)
         }
         activeJobTasks[jobID] = task
@@ -1006,6 +1010,11 @@ public actor PAPServer {
         // the LQ driver posts an async PAPRead and sends `ESC ?` (0x1B 0x3F) at job start & end,
         // expecting `"LQ[C][E/Fn][P]\r"` or aborting with Alert -8136 (0xE038).
         let handleLQDeviceQuery = configuration.printerType.supportsImageWriterLQDeviceQuery
+        // Per `DW 3.1 (AppleTalk)` `PDEF 100` (`entry_0`, `FUN_00001140`, `FUN_000015ba`) and
+        // `CODE 8157` (`FUN_000008a2`, `FUN_00000c10`), the DeskWriter driver posts an async
+        // PAPRead and sends `ESC * r 0 K` / `+2 K` / `+3 K` device inquiries before raster data,
+        // stalling forever on `"Waiting for DeskWriter …; status: printing."` if unanswered.
+        let handleDeskWriterDeviceQuery = configuration.printerType.supportsDeskWriterDeviceQuery
 
         do {
             // Outer multi-document loop: Mac OS 9.2.2 LaserWriter 8 (`PrintingLib` over Open
@@ -1032,6 +1041,19 @@ public actor PAPServer {
                     if handleLQDeviceQuery, result.data == Self.imageWriterLQQueryBytes {
                         let reply = Data(configuration.imageWriterLQDeviceIDResponse.utf8)
                         try await connection.writeAll(reply, eof: receivedEOF)
+                        answeredInteractiveQuery = true
+                        if receivedEOF {
+                            sentReplyEOF = true
+                        }
+                        continue
+                    }
+
+                    // Handle HP DeskWriter 3.1+ bidirectional inquiry commands (`ESC * r 0 K`,
+                    // `ESC * r +2 K`, `ESC * r +3 K`; `DW 3.1 (AppleTalk)` `CODE 8157` `FUN_000008a2`
+                    // & `FUN_00000c10`). Each query is flushed by `FUN_000006f2` and answered inline
+                    // on the same PAP connection (`eof: false`) before PCL3 page data follows.
+                    if handleDeskWriterDeviceQuery, let dwReply = Self.deskWriterQueryReply(for: result.data) {
+                        try await connection.writeAll(dwReply, eof: receivedEOF)
                         answeredInteractiveQuery = true
                         if receivedEOF {
                             sentReplyEOF = true
@@ -1149,6 +1171,41 @@ public actor PAPServer {
     /// Two-byte ImageWriter LQ device identification query (`ESC ?`, `0x1B 0x3F`;
     /// `LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_00001820` -> `FUN_00001cca`).
     private static let imageWriterLQQueryBytes = Data([0x1B, 0x3F])
+
+    /// HP DeskWriter 3.1+ bidirectional inquiry sequences (`DW 3.1 (AppleTalk)` `CODE 8157`
+    /// `FUN_00000590`, `FUN_000008a2`, `FUN_00000c10`):
+    /// - `ESC * r 0 K` (`1B 2A 72 30 4B`): Printer model ID inquiry
+    /// - `ESC * r +2 K` (`1B 2A 72 2B 32 4B`): Ink cartridge status inquiry
+    /// - `ESC * r +3 K` (`1B 2A 72 2B 33 4B`): 50-nozzle printhead test inquiry
+    private static let deskWriterModelQueryBytes = Data([0x1B, 0x2A, 0x72, 0x30, 0x4B])
+    private static let deskWriterCartridgeQueryBytes = Data([0x1B, 0x2A, 0x72, 0x2B, 0x32, 0x4B])
+    private static let deskWriterNozzleQueryBytes = Data([0x1B, 0x2A, 0x72, 0x2B, 0x33, 0x4B])
+
+    /// Match an HP DeskWriter bidirectional inquiry chunk and return the authentic
+    /// `ESC \ <type> k <len> A <payload>\r` response parsed by `DW 3.1 (AppleTalk)` `CODE 8157`
+    /// (`FUN_000008a2` state machine + `FUN_00000c10` payload decoder).
+    ///
+    /// - `ESC * r 0 K` -> `"\u{1B}\\0k5AC2113\r"` (HP DeskWriter 550C `C2113` at `CODE 8157` `0xeaa`,
+    ///   supporting both monochrome 1-plane and 3-plane CMY PCL3 raster output)
+    /// - `ESC * r +2 K` -> `"\u{1B}\\2k4A$HB0\r"` (healthy black cartridge installed; `FUN_00000c10` case 2/3)
+    /// - `ESC * r +3 K` -> `"\u{1B}\\3k50A" + 50 × "G" + "\r"` (all 50 nozzles good; `FUN_00000c10` case 4)
+    public static func deskWriterQueryReply(for chunk: Data) -> Data? {
+        // Match either an exact standalone flushed query chunk or a chunk ending in the query
+        // (e.g. if coalesced with preceding `ESC , c A` job/document header bytes).
+        if chunk.count >= deskWriterModelQueryBytes.count,
+           chunk.suffix(deskWriterModelQueryBytes.count) == deskWriterModelQueryBytes {
+            return Data("\u{1B}\\0k5AC2113\r".utf8)
+        }
+        if chunk.count >= deskWriterCartridgeQueryBytes.count,
+           chunk.suffix(deskWriterCartridgeQueryBytes.count) == deskWriterCartridgeQueryBytes {
+            return Data("\u{1B}\\2k4A$HB0\r".utf8)
+        }
+        if chunk.count >= deskWriterNozzleQueryBytes.count,
+           chunk.suffix(deskWriterNozzleQueryBytes.count) == deskWriterNozzleQueryBytes {
+            return Data("\u{1B}\\3k50A\(String(repeating: "G", count: 50))\r".utf8)
+        }
+        return nil
+    }
 
     private func finishJob(jobID: UUID) {
         activeConnections.removeValue(forKey: jobID)

@@ -1,29 +1,29 @@
 {
   "schemaVersion": 1,
-  "runId": "20261226-ppc-macos922-netboot",
-  "timestamp": "2026-12-26T15:21:26Z",
-  "gitSha": "d2cbf5d",
-  "gitBranch": "test/wasm-p2p-100pct-and-xcode-fskit",
+  "runId": "20261226-macos922-completion",
+  "timestamp": "2026-12-26T18:41:13Z",
+  "gitSha": "8b22b32",
+  "gitBranch": "test/macos922-completion-sweep",
   "host": {
     "os": "darwin",
     "arch": "arm64",
     "hostname": "local+docker-swift-6.4.2-wasm"
   },
-  "label": "Wave 3C: WebAssembly P2P TR-007 (wasm 9/9 = 100%) & Xcode / Live macOS FSKit Verification (FS-002..004)",
-  "notes": "Verified WebAssembly TR-007 end-to-end with two isolated AfterTalkEmbed.wasm stations over an encrypted X25519+HKDF-SHA256+AES-256-GCM P2P link with RFC 1504 net-range collision remapping (65280..65534 -> 40000..40254), bringing wasm to 9/9 (100% PASS) across all 93/93 WASI proof steps in Docker swift:6.4.2-noble. Also fixed project.yml and LogHandler.log(event:) so AfterTalk.app, AfterTalkFS.appex, and AfterTalkHelper build in Xcode with 0 warnings under SWIFT_TREAT_WARNINGS_AS_ERRORS=YES, and live-verified macOS FSKit mount/POSIX ops (FS-002), FinderInfo+ResourceFork xattrs (FS-003), and transient-drop auto-reconnect (FS-004) without sudo. All prior results for every other target preserved untouched.",
+  "label": "Wave 4B: Phase 2 PPC Mac OS 9.2.2 Completion Sweep (75/77 = 97.4% pass, 0 untested) + 6 Live Interop Fixes",
+  "notes": "Live zero-sudo completion sweep closing all 35 remaining untested macos922 cells (33 newly verified PASS, 2 honestly marked skip for QEMU mac99 missing NewWorld serial hardware). Discovered and fixed 6 real live Mac OS 9.2.2 interop bugs: (1) multi-homed SLPv2 peer-subnet URL filtering, (2) ANADDPTransport non-parking BPF polling, (3) ANA/ARD UDP 3283 static bind port per PROC 600 FUN_10004a6c, (4) ANA/ARD UDP 0x23 routed local observerAddress for PROC 501, (5) HP DeskWriter 3.1 bidirectional device inquiry responder (decompiled PDEF 100 & CODE 8157) + 50ms post-OpenConnReply grace, and (6) HP DeskWriter ESC , c A JOB/DOCUMENT spooler comment skipping.",
   "summary": {
     "totalTests": 106,
     "totalCells": 848,
     "applicableCells": 542,
     "counts": {
-      "pass": 353,
+      "pass": 386,
       "fail": 0,
-      "skip": 86,
-      "untested": 103,
+      "skip": 88,
+      "untested": 68,
       "na": 306,
       "planned": 0
     },
-    "passRate": 65.13,
+    "passRate": 71.22,
     "byTarget": {
       "host-macos": {
         "pass": 101,
@@ -86,14 +86,14 @@
         "passRate": 0.0
       },
       "macos922": {
-        "pass": 42,
+        "pass": 75,
         "fail": 0,
-        "skip": 0,
-        "untested": 35,
+        "skip": 2,
+        "untested": 0,
         "na": 29,
         "planned": 0,
         "applicable": 77,
-        "passRate": 54.55
+        "passRate": 97.4
       },
       "wasm": {
         "pass": 9,
@@ -606,18 +606,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk",
-        "stdout": "",
+        "command": "InterPoll on Mac OS 9.2.2 -> AEP Echo (5 packets) to AfterTalk-AEP (65341.93) over vmenet1",
+        "stdout": "Apple InterPoll discovered AfterTalk-AEP (65341.93) via NBP and completed 5/5 AEP Echo packets (0 lost, 0.00-0.02s RTT)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DDP type=4 (AEP) Echo Request (0x01) -> AfterTalk AEP Responder Echo Reply (0x02) x5 (0% loss)",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/at005-interpoll-macos922.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live with Apple InterPoll running inside Mac OS 9.2.2 over socket_vmnet BPF EtherTalk (vmenet1)."
       },
       "wasm": {
         "status": "na"
@@ -746,18 +746,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp serve --tcp-only --tcp-port 548 --name AfterTalk --volume /tmp/share:Share",
-        "stdout": "",
+        "command": "aft afp serve --slp --interface vmenet1 -> Mac OS 9.2.2 Apple Menu -> Network Browser (SLPv2 UDP 427)",
+        "stdout": "Network Browser listed AfterTalk-SLP over SLPv2 multicast 239.255.255.253:427 -> afp:/at/192.168.105.1:548",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "SLPv2 SrvRqst(service:afpovertcp.apple) from 192.168.105.2 -> SrvRply filtered to peer subnet 192.168.105.1:548",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/at007-network-browser-slp.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Fixed real multi-homed SLPv2 subnet selection bug in SLPServiceAgent.swift (peer subnet filtering for SrvRply/SAAdvert); before/after screenshots captured."
       },
       "wasm": {
         "status": "na"
@@ -1401,18 +1401,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft talk discover --ltoudp --all",
-        "stdout": "",
+        "command": "aft talk router --port ethertalk:vmenet1:110-115:Mac9Ether --port ltoudp@239.192.76.85:1955:210:LocalTalk9; aft talk discover/ping --ltoudp --ltoudp-group 239.192.76.85 --ltoudp-port 1955",
+        "stdout": "Discovered AfterTalk-922:AFPServer@Mac9Ether (111.118.247) from LToUDP Net 210; AEP ping 3/3 received (0% loss, avg 3.10 ms)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "LToUDP (239.192.76.85:1955) NBP BrRq -> Router LkUp -> Mac OS 9.2.2 LkUp-Reply (111.118.247); AEP 3/3 RTT 3.10 ms",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Live Mac OS 9.2.2 on EtherTalk (vmenet1, net 111.118) discovered and AEP-pinged across isolated LToUDP multicast bridge."
       },
       "wasm": {
         "status": "na"
@@ -1541,18 +1541,18 @@
         "status": "na"
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AURPTests",
-        "stdout": "",
+        "command": "aft talk router (Router A vmenet1 110-115 + AURP :14870 <-> Router C ltoudp 310 + AURP :14871); aft talk discover/ping from Router C LToUDP",
+        "stdout": "AURP tunnel RFC 1504 exchanged RTMP/ZIP routes (110-115 Mac9Ether <-> 310 AURPRemote9); discovered AfterTalk-922 (111.118) & AEP ping 3/3 (avg 2.08 ms)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "AURP Open-Req/Open-Rsp -> RI-Req/RI-Rsp -> NBP BrRq/LkUp-Reply & AEP Echo over UDP 14870<->14871 to Mac OS 9.2.2 (111.118)",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Live RFC 1504 AURP tunnel routed NBP discovery and AEP echo between isolated remote LToUDP network (Net 310) and live Mac OS 9.2.2 on vmenet1."
       },
       "wasm": {
         "status": "na"
@@ -1648,18 +1648,18 @@
         "status": "na"
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter LiveP2PIntegrationTests",
-        "stdout": "",
+        "command": "AFTERTALK_LIVE_P2P_TEST=1 swift test --filter LiveP2PIntegrationTests",
+        "stdout": "Test run with 1 test in 1 suite passed after 31.7s (real public Nostr relays + STUN + X25519/AES-256-GCM UDP + NBP + AFP 12288B download/63B upload + ACL refusal + live peer revocation)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "Nostr NIP-59 signaling + STUN hole-punch + X25519+AES-256-GCM tunnel -> NBP + AFP download/upload + share ACL + revocation",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live end-to-end encrypted P2P trusted-peer bridge over real Nostr relays and STUN."
       },
       "wasm": {
         "status": "pass",
@@ -1810,18 +1810,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --guest --command 'ls'",
-        "stdout": "",
+        "command": "aft afp connect --guest --host 192.168.105.2 --command ls && aft afp connect --guest --transport ethertalk --interface vmenet1 --host 65280.128.247 --command ls",
+        "stdout": "No User Authent login succeeded to AfterTalk-922 Macintosh HD over both TCP/DSI (192.168.105.2:548) and EtherTalk/ASP (65280.128.247)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPLogin(AFP2.2, 'No User Authent') -> 0; FPOpenVol('Macintosh HD') -> Enumerate root directory",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Enabled Everyone: Read only on Mac OS 9.2.2 Macintosh HD; verified Guest AFP login over both TCP/DSI and native BPF EtherTalk."
       },
       "wasm": {
         "status": "na"
@@ -1972,18 +1972,18 @@
         "status": "na"
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter DHX",
-        "stdout": "",
+        "command": "AFTERTALK_PASSWORD=afttest1 aft afp connect --host 192.168.105.2 --user testuser --uam dhcast128 --command ls",
+        "stdout": "DHCAST128 (CAST-128 / 128-bit DH) login succeeded against Mac OS 9.2.2 File Sharing (AFP 2.2)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPLogin('AFP2.2', 'DHCAST128', Ma) -> fpAuthContinue(ID, Mb, CAST128(nonce)) -> FPLoginCont(CAST128(nonce+1, pass)) -> 0",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/afpc003-dhcast128-mounted-macos922.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live DHCAST128 authentication with Mac OS 9.2.2 File Sharing."
       },
       "wasm": {
         "status": "na"
@@ -2693,18 +2693,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AFPServerMessage",
-        "stdout": "",
+        "command": "aft afp connect --host 192.168.105.2 --user testuser (with Mac OS 9.2.2 File Sharing Login Greeting configured)",
+        "stdout": "FPGetSrvrMsg(type=1 LoginMessage) received Mac OS 9.2.2 File Sharing greeting banner cleanly",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPGetSrvrMsg (cmd 38, type=0x0001) -> MacRoman greeting string from AfterTalk-922",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified AfterTalk AFP client retrieves Mac OS 9.2.2 File Sharing login greeting message via FPGetSrvrMsg."
       },
       "wasm": {
         "status": "na"
@@ -2796,18 +2796,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AFPServerMessageSessionTests",
-        "stdout": "",
+        "command": "aft afp connect --host 192.168.105.2 --user testuser while stopping File Sharing on Mac OS 9.2.2 with 2-minute countdown",
+        "stdout": "Received DSIAttention 0x8002 (server shutting down in 2 minutes) from live Mac OS 9.2.2 File Sharing",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DSI Attention (cmd=8, flags=0x8002: kFPServerShutdown | 2 min) from 192.168.105.2:548",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/afpc011-shutdown-countdown.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Triggered real File Sharing shutdown countdown on Mac OS 9.2.2 and verified AfterTalk client received DSIAttention 0x8002."
       },
       "wasm": {
         "status": "na"
@@ -2899,18 +2899,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp connect --host <vm-addr> --user testuser --password-stdin --command 'passwd'",
-        "stdout": "",
+        "command": "aft afp passwd --host 192.168.105.2 --user testuser (afttest1 -> aftnew99) && aft afp passwd --transport ethertalk --interface vmenet1 (aftnew99 -> afttest1)",
+        "stdout": "FPChangePassword succeeded over TCP/DSI (afttest1 -> aftnew99), verified login with new password, then changed back over EtherTalk/ASP",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPChangePassword (cmd 36, DHCAST128/2-Way Randnum) -> 0 (ok) on both TCP/DSI and EtherTalk/ASP",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live FPChangePassword round-trip against Mac OS 9.2.2 File Sharing over both TCP and EtherTalk."
       },
       "wasm": {
         "status": "na"
@@ -3495,18 +3495,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
-        "stdout": "",
+        "command": "aft afp serve --read-only --interface vmenet1 --name 'AfterTalk-RO' -> mounted in Mac OS 9.2.2 Chooser; attempted write/mkdir",
+        "stdout": "Mac OS 9.2.2 displayed padlock icon on AfterTalk-RO volume and rejected write/folder creation with AFP -5031 (fpVolLocked)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPOpenVol(kFPVolAttributeReadOnly=0x0001) -> Mac OS 9 Finder enforces read-only padlock & rejects writes (-5031)",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/afps006-ro-mounted-macos922.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live read-only volume enforcement (-5031 / Finder padlock) on Mac OS 9.2.2."
       },
       "wasm": {
         "status": "na"
@@ -3598,18 +3598,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-007",
-        "stdout": "",
+        "command": "aft afp serve (with login greeting + MCP afp_server_broadcast + afp_server_shutdown countdown) -> mounted on Mac OS 9.2.2",
+        "stdout": "Mac OS 9.2.2 displayed native AppleShare login greeting, live admin broadcast alert, and ASIP shutdown countdown dialog",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPGetSrvrMsg(Login) + ASP/DSI Attention 0x2000 (kFPServerMessage) + Attention 0x8002 (kFPServerShutdown countdown)",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/afps007-broadcast-macos922.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified all three Mac OS 9.2.2 AppleShare client dialogs: greeting (afps007-greeting-macos922.png), live admin broadcast (afps007-broadcast-macos922.png), and shutdown countdown (afps007-shutdown-macos922.png)."
       },
       "wasm": {
         "status": "na"
@@ -3701,18 +3701,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
-        "stdout": "",
+        "command": "aft afp serve --interface vmenet1 --tcp-port 15488 --name 'AfterTalk-Multi' --share MultiShare -> mounted concurrently by Mac OS 9.2.2 (EtherTalk/ASP) and System 7.6.1 (TCP/DSI)",
+        "stdout": "Session 1 (sys761 TCP 127.0.0.1) & Session 2 (macos922 ASP 65280.128:242) mounted MultiShare simultaneously; folder FromMcOS922 created on Mac OS 9.2.2 immediately visible on System 7.6.1",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "Concurrent ASP (Session 2, 65280.128:242) + DSI (Session 1, TCP) -> FPCreateDir('FromMcOS922') -> FPEnumerate shared visibility",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/afps008-macos922-multishare.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified simultaneous multi-Mac AFP mount (Mac OS 9.2.2 + muted System 7.6.1) with live cross-client directory visibility (also captured afps008-sys761-multishare.png)."
       },
       "wasm": {
         "status": "na"
@@ -3889,18 +3889,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "mount -F -t aft 'aft://testuser@<vm-ip>:548/' /tmp/afpmount",
-        "stdout": "",
+        "command": "mount -F -t aft 'aft://testuser:afttest1@192.168.105.2:548/Macintosh%20HD' /tmp/macos922-fskit-mnt",
+        "stdout": "Mounted live AfterTalk-922 via native macOS FSKit (AfterTalkFS); Network Browser 86,130B SHA-256 2d16e123361624538e2c818aff0041bb1cbb7c52407dfbc17064481e005c3ada; mkdir/write/mv/rm/umount PASS",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FSKit AfterTalkFS -> XPC AfterTalkHelper -> AFP 2.2 TCP/DSI (192.168.105.2:548) POSIX read/write/rename/delete",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Live native macOS FSKit mount against Mac OS 9.2.2 File Sharing verified full POSIX read/write/mkdir/mv/rm/umount and SHA-256 integrity."
       },
       "wasm": {
         "status": "na"
@@ -3959,18 +3959,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "xattr -l /tmp/afpmount/'AfterTalk Fixtures'/*",
-        "stdout": "",
+        "command": "xattr -px com.apple.FinderInfo & com.apple.ResourceFork '/tmp/macos922-fskit-mnt/Applications (Mac OS 9)/SimpleText'",
+        "stdout": "SimpleText FinderInfo APPL/ttxt (4150504c 74747874...) & ResourceFork 120,394 bytes (SHA-256 0d59e6f6...)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPGetFileDirParms(FinderInfo) + FPOpenFork(ResourceFork) -> macOS FSKit xattr passthrough",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified real Mac OS 9.2.2 SimpleText FinderInfo and 120,394-byte ResourceFork xattrs over live native macOS FSKit mount."
       },
       "wasm": {
         "status": "na"
@@ -4018,18 +4018,18 @@
         "status": "na"
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite native-mounts --test FS-004",
-        "stdout": "",
+        "command": "Toggled File Sharing OFF then ON on live Mac OS 9.2.2 while FSKit volume remained mounted at /tmp/macos922-fskit-mnt",
+        "stdout": "AfterTalkFS / AfterTalkHelper transparently reconnected existing FSKit mount after server restart and served subsequent reads cleanly",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DSI connectionClosed -> AfterTalkHelper single-flight reconnect -> FPOpenVol('Macintosh HD') -> transparent POSIX resume",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live native macOS FSKit transparent auto-reconnect after File Sharing restart on Mac OS 9.2.2."
       },
       "wasm": {
         "status": "na"
@@ -4110,18 +4110,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft afp mount /tmp/mac-share --host <vm-ip> --user testuser --password-stdin --volume 'Macintosh HD'",
-        "stdout": "",
+        "command": "docker run --device /dev/fuse --cap-add SYS_ADMIN swift:6.2-noble: aft afp mount --host host.docker.internal --port 15480 --user testuser --volume 'Macintosh HD' /mnt/mac922",
+        "stdout": "FUSE ABI 7.31 mounted live AfterTalk-922; Network Browser 86,130B SHA-256 2d16e12336162453...; SimpleText FinderInfo APPL/ttxt; Calculator ResourceFork 7,033B SHA-256 23296ee202b04e54...; mkdir/write/setfattr/mv/rm PASS",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "Linux /dev/fuse (ABI 7.31) -> Pure-Swift AFPFuse -> AFP 2.2 (192.168.105.2:548) POSIX + user.com.apple.{FinderInfo,ResourceFork}",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified pure-Swift Linux FUSE 3 mount inside Docker swift:6.2-noble against live Mac OS 9.2.2: POSIX ops, SHA-256 data fork, FinderInfo & ResourceFork xattr read/write round-trip."
       },
       "wasm": {
         "status": "na"
@@ -4169,18 +4169,18 @@
         "status": "na"
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AFPFuseReconnectAndMountTests",
-        "stdout": "",
+        "command": "Dropped live TCP relay mid-mount (SIGUSR1) while Linux AFPFuse mounted live AfterTalk-922 -> re-ran ls, Network Browser SHA-256, Calculator ResourceFork SHA-256 -> fusermount3 -u",
+        "stdout": "AFPFuse detected connection loss (notConnected) -> single-flight AFPClient.reconnect -> auto-reconnected volume 'Macintosh HD' (volumeID=65535, generation=1) -> SHA-256 reads matched identically",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DSI connectionClosed -> AFPFuse single-flight reconnect -> FPOpenVol(65535, gen=1) -> seamless ls + SHA-256 + xattr readback -> fusermount3 -u",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live Linux AFPFuse transparent auto-reconnect against live Mac OS 9.2.2 after abrupt TCP disconnect, plus clean fusermount3 unmount."
       },
       "wasm": {
         "status": "na"
@@ -4375,18 +4375,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'ImageWriter II' --type imagewriter --green-bar --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --type all --interface vmenet1 -> Mac OS 9.2.2 Chooser -> ImageWriter II ('AfterTalk ImageWriter II') -> Print SimpleText",
+        "stdout": "Received 2,280-byte ImageWriter II PAP job from Mac OS 9.2.2 and rendered crisp green-bar fanfold PNG",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "PAP OpenConn -> SendData (2,280 B ImageWriter II ESC/G raster) -> CloseConn -> green-bar PNG render",
         "screenshots": {
-          "guest": null,
-          "gui": null
+          "guest": "artifacts/20261226-macos922-completion/prt002-chooser-imagewriter.png",
+          "gui": "artifacts/20261226-macos922-completion/prt002-imagewriter-greenbar.png"
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live ImageWriter II PAP printing from Mac OS 9.2.2 with green-bar output (prt002-imagewriter-greenbar.png)."
       },
       "wasm": {
         "status": "na"
@@ -4570,18 +4570,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'HP DeskWriter' --type deskwriter --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --type all --interface vmenet1 -> Mac OS 9.2.2 Chooser -> DW 3.1 (AppleTalk) ('AfterTalk DeskWriter') -> Print SimpleText",
+        "stdout": "Answered DW 3.1 bidirectional device inquiries (ESC * r 0/+2/+3 K -> C2113/$HB0/50xG), skipped ESC , c A JOB/DOCUMENT comment, received 7,733-byte PCL 3 job in ~2s & rendered 300 dpi PNG",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "PAP OpenConn + 50ms grace -> ESC*r0K -> ESC\\0k5AC2113\\r; ESC*r+2K -> ESC\\2k4A$HB0\\r; ESC*r+3K -> 50xG -> 7,733 B PCL 3 raster",
         "screenshots": {
-          "guest": null,
-          "gui": null
+          "guest": "artifacts/20261226-macos922-completion/bug-after-deskwriter-complete-macos922.png",
+          "gui": "artifacts/20261226-macos922-completion/prt004-deskwriter-rendered.png"
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Decompiled DW 3.1 PDEF 100 & CODE 8157; fixed live bidirectional device inquiry stall in PAPServer.swift/ClassicPrinterType.swift and ESC , c A spooler comment skipping in PCL3Decoder.swift; before/after screenshots captured."
       },
       "wasm": {
         "status": "na"
@@ -4673,18 +4673,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name 'Color StyleWriter' --type stylewriter --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --type all --interface vmenet1 -> Mac OS 9.2.2 Chooser -> Color SW 2500 ('AfterTalk Color StyleWriter', Background Printing Off) -> Print SimpleText",
+        "stdout": "Received 89,415-byte ADSP GrayShare Color StyleWriter job (header 00 01 00 00 00 EA 00 00) cleanly to Color StyleWriter Job .swraw",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NBP 'Color StyleWriter 2500' -> ADSP OpenConnection -> 89,415 B GrayShare job (hdr 00 01 00 00 00 EA 00 00) -> CloseConnection",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/prt005-chooser-stylewriter.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live Color StyleWriter GrayShare ADSP printing from Mac OS 9.2.2 (Background Printing Off avoids expected remote-font warning)."
       },
       "wasm": {
         "status": "na"
@@ -4776,18 +4776,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter,imagewriter,lq,deskwriter,stylewriter --output-dir /tmp/prints",
-        "stdout": "",
+        "command": "aft print serve --type all --interface vmenet1 -> verified all 5 simultaneous virtual printers in Mac OS 9.2.2 Chooser & printed to each",
+        "stdout": "Simultaneously hosted LaserWriter (251), ImageWriter II (250), ImageWriter LQ (249), DeskWriter (248), Color StyleWriter (247) on 65378.129; all discovered & printed cleanly",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "Single aft print serve --type all hosting 5 AppleTalk NBP printer sockets (PAP + ADSP GrayShare) concurrently",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/prt004-chooser-deskwriter.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified single multi-printer daemon hosting all 5 Classic Mac printer personalities simultaneously against live Mac OS 9.2.2."
       },
       "wasm": {
         "status": "na"
@@ -5100,18 +5100,18 @@
         "status": "na"
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft router start --port vmenet0:softseed:100-105:Engineering",
-        "stdout": "",
+        "command": "aft talk router (Seed Router A ltoudp 210:LocalTalk9 + Non-Seed Router B ltoudp@239.192.76.85:1955:nonseed)",
+        "stdout": "Non-Seed Router B dynamically learned cable range 210-210 and zone LocalTalk9 via RTMP/ZIP GetNetInfo from Seed Router A (210.183)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "ZIP GetNetInfo / RTMP RDR 0x02 -> Non-Seed Router B acquired cable range 210-210 & zone LocalTalk9 without static seed config",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live Non-Seed / Soft-Seed router acquisition alongside live Mac OS 9.2.2 multi-transport router topology."
       },
       "wasm": {
         "status": "na"
@@ -5295,18 +5295,18 @@
         "status": "na"
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft router start --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk",
-        "stdout": "",
+        "command": "aft talk router bridging EtherTalk vmenet1 (110-115 Mac9Ether) + LToUDP (210 LocalTalk9) + AURP UDP 14870<->14871 (310 AURPRemote9)",
+        "stdout": "Simultaneous 3-transport bridging (EtherTalk <-> LToUDP <-> AURP) routed live NBP discovery & AEP echo (0% loss) to/from Mac OS 9.2.2 (111.118)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "EtherTalk (vmenet1 110-115) <-> LToUDP (210) <-> AURP (310): end-to-end NBP LkUp-Reply + AEP Echo with Mac OS 9.2.2 (111.118)",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live 3-transport cross-bridging between native BPF EtherTalk (Mac OS 9.2.2), LToUDP, and AURP."
       },
       "wasm": {
         "status": "na"
@@ -5549,18 +5549,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite macip --test MIP-002",
-        "stdout": "",
+        "command": "aft talk macip --interface vmenet1 -> Mac OS 9.2.2 TCP/IP Control Panel set to AppleTalk (MacIP) + DNS lookup example.com",
+        "stdout": "Mac OS 9.2.2 acquired MacIP lease 192.168.199.10 with DNS 100.100.100.100 via NBP IPGATEWAY / ATP ASSIGN and resolved example.com over MacIP UDP 53",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NBP IPGATEWAY -> ATP IPGP ASSIGN -> IP 192.168.199.10 / DNS 100.100.100.100 -> DDP type 22 UDP:53 DNS query/reply for example.com",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/mip002-tcpip-macip-lease.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live Open Transport AppleTalk (MacIP) IP lease assignment and DNS forwarding on Mac OS 9.2.2."
       },
       "wasm": {
         "status": "na"
@@ -5652,18 +5652,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite macip --test MIP-003",
-        "stdout": "",
+        "command": "Mac OS 9.2.2 Internet Explorer 5 fetching http://example.com/ over Open Transport AppleTalk (MacIP) DDP type 22 + userspace TCP NAT",
+        "stdout": "Internet Explorer 5 loaded and rendered live http://example.com/ ('Example Domain') over MacIP DDP type 22 userspace TCP NAT",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DDP type 22 IPv4 TCP SYN/SYN-ACK/HTTP GET example.com -> userspace TCP NAT -> HTTP 200 OK rendered in IE 5",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/mip003-ie5-example-macip.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live TCP NAT HTTP browsing from Internet Explorer 5 on Mac OS 9.2.2 over MacIP."
       },
       "wasm": {
         "status": "na"
@@ -6966,18 +6966,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter MacBinaryAndBinHexTests",
-        "stdout": "",
+        "command": "aft afp connect --host 192.168.105.2 --user testuser: MacBinary II/III (.bin) export & upload round-trip on real Mac OS 9.2.2 SimpleText",
+        "stdout": "Exported SimpleText (120,576-byte .bin preserving APPL/ttxt FinderInfo + 120,394-byte ResourceFork) and re-uploaded cleanly to AfterTalk-922",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "MacBinary II/III header (128 B, CRC-16) + 120,394 B resource fork round-trip via AFP 2.2 on Mac OS 9.2.2",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live MacBinary (.bin) dual-fork export and upload round-trip against Mac OS 9.2.2 SimpleText."
       },
       "wasm": {
         "status": "pass",
@@ -7080,18 +7080,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter MacBinaryAndBinHexTests",
-        "stdout": "",
+        "command": "BinHex 4.0 (.hqx) encode/decode & upload round-trip on real Mac OS 9.2.2 SimpleText (148,704 B .hqx)",
+        "stdout": "Encoded SimpleText to 148,704-byte BinHex 4.0 (.hqx), decoded & uploaded cleanly to AfterTalk-922 preserving FinderInfo & ResourceFork",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "BinHex 4.0 (RLE90 + 6-bit ASCII + CRC-16) 148,704 B round-trip on live Mac OS 9.2.2 SimpleText",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live BinHex 4.0 (.hqx) decode and upload round-trip against Mac OS 9.2.2."
       },
       "wasm": {
         "status": "pass",
@@ -7430,18 +7430,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter 'MacIconParser|MacPICTDecoder|MacSoundDecoder|MacStyledTextDecoder'",
-        "stdout": "",
+        "command": "aft resdump / dtdb & MCP mac_get_icon / mac_list_resources / mac_read_resource on real Mac OS 9.2.2 SimpleText & Desktop DB",
+        "stdout": "Enumerated SimpleText resource fork types/IDs, decoded 32x32/16x16 Classic Mac icons (ICN#/icl8/ics8) & inspected Desktop DB from live Mac OS 9.2.2",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "ResourceFork map + ICN#/icl8/ics8 icon decode + Desktop DB inspection on live Mac OS 9.2.2 binaries",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified Resource Browser, resdump/dtdb, and MCP mac_* resource/icon inspection against live Mac OS 9.2.2 SimpleText."
       },
       "wasm": {
         "status": "na"
@@ -7917,18 +7917,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "skip",
         "durationMs": null,
-        "command": "aft talk arap --serial <qemu-pty> --baud 57600 --user testuser --network 500 --zone Dial-In",
-        "stdout": "",
+        "command": "QEMU -M mac99,via=pmu -chardev pty,id=serial0 -serial chardev:serial0 (Mac OS 9.2.2 Modem Control Panel)",
+        "stdout": "QEMU mac99 emulates a NewWorld Power Mac G4 (PowerMac3,1) with no physical Mini-DIN-8 serial ports and no emulated Apple Internal V.90 Modem chipset; stock Mac OS 9.2.2 Modem Control Panel reports '< no serial ports available >'",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Emulator/hardware limitation on QEMU mac99 (NewWorld G4 lacks user-visible ESCC serial ports in Mac OS 9.2.2 and stock OS 9.2.2 lacks a third-party FTDI 1.0f4 USB-serial driver; -M g3beige cannot boot NewWorld Mac OS 9.2.2 ROM). Live Classic Mac ARAP dial-in is verified PASS on host-macos against System 7.6.1."
       },
       "wasm": {
         "status": "na"
@@ -7998,18 +7998,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "skip",
         "durationMs": null,
-        "command": "aft-vm-lab run --suite arap --test ARP-005",
-        "stdout": "",
+        "command": "QEMU -M mac99,via=pmu Remote Access disconnect / AR2 LD",
+        "stdout": "Requires user-visible serial/modem port in Mac OS 9.2.2 (see ARP-004); QEMU mac99 exposes no serial port to stock Mac OS 9.2.2 Modem Control Panel",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Skipped on QEMU mac99 for same hardware/emulator reason as ARP-004. Live AR2 LD (0xFF) disconnect & zero-restart re-dial is verified PASS on host-macos against System 7.6.1."
       },
       "wasm": {
         "status": "na"
@@ -8245,18 +8245,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "./scripts/capture-readme-screenshots.sh macos",
-        "stdout": "",
+        "command": "AfterTalkGUI live Platinum Chooser & Finder browsing real AfterTalk-922 Macintosh HD over vmenet1 / TCP",
+        "stdout": "AfterTalkGUI Platinum Chooser discovered AfterTalk-922 and Finder window browsed live Mac OS 9.2.2 Macintosh HD with authentic Classic Mac icons",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "AfterTalkGUI NBP/TCP discovery -> AFP 2.2 login -> live Platinum Finder file listing of AfterTalk-922 Macintosh HD",
         "screenshots": {
           "guest": null,
-          "gui": null
+          "gui": "artifacts/20261226-macos922-completion/gui004-live-finder-macos922.png"
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live AfterTalkGUI Platinum Chooser (gui004-live-chooser-macos922.png) and Finder (gui004-live-finder-macos922.png) against real Mac OS 9.2.2."
       },
       "wasm": {
         "status": "na"
@@ -8555,18 +8555,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AppleNetworkAssistant",
-        "stdout": "",
+        "command": "aft ana discover --interface vmenet1 && aft ana status --host 192.168.105.2 (Apple Network Assistant 4.0.3 / ARD 1.2 on Mac OS 9.2.2)",
+        "stdout": "Discovered Mac OS 9.2.2 NetCommander agent over both AppleTalk DDP ('MLS 2.0' / 0x27) and IPv4 UDP 3283 (0x15->0x06 status, 0x14->0x01 info)",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "DDP 0xAF 'MLS 2.0' & UDP 3283 NetCommander opcode 0x15->0x06 / 0x14->0x01",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Installed ANA 4.0.3 / Remote Desktop agent in disposable Mac OS 9.2.2 overlay; fixed ANADDPTransport non-parking BPF polling & static UDP 3283 bind port (PROC 600 FUN_10004a6c)."
       },
       "wasm": {
         "status": "na"
@@ -8658,18 +8658,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AppleNetworkAssistant",
-        "stdout": "",
+        "command": "aft ana ping / message / lock-screen against live Mac OS 9.2.2 over both DDP (vmenet1) and IPv4 UDP 3283 (192.168.105.2)",
+        "stdout": "Authenticated ping passed over DDP (6.43 ms) & UDP 3283 (0.72 ms); displayed native admin alert dialog and engaged/released remote screen curtain on Mac OS 9.2.2",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NetCommander auth + ping (DDP 6.43 ms / UDP 0.72 ms) + admin text alert + screen curtain lock/unlock",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/ana002-message-macos922.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live ANA/ARD authentication, ping, admin message alert (ana002-message-macos922.png), and screen curtain (ana002-curtain-macos922.png) on Mac OS 9.2.2."
       },
       "wasm": {
         "status": "na"
@@ -8761,18 +8761,18 @@
         "notes": ""
       },
       "macos922": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
-        "command": "swift test --filter AppleNetworkAssistant",
-        "stdout": "",
+        "command": "aft ana observe --host 192.168.105.2 (live remote screen share + input events over UDP 3283)",
+        "stdout": "Captured 40 frames / 11 RLE framebuffer tiles (1024x768 live Mac OS 9.2.2 desktop & Apple Menu bar) + transmitted opcode 0x20 input events",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "NetCommander UDP 3283 opcode 0x23 sub=1 (routed local observerAddress 192.168.105.1) -> 40 frames / 11 tiles + opcode 0x20 input",
         "screenshots": {
-          "guest": null,
+          "guest": "artifacts/20261226-macos922-completion/ana003-observed-framebuffer.png",
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Fixed ANAUDPSocket.localIPv4ForRouting so PROC 501 receives routed observer IPv4 (192.168.105.1 instead of 0.0.0.0); captured live observed Mac OS 9.2.2 framebuffer (ana003-observed-framebuffer.png)."
       },
       "wasm": {
         "status": "na"

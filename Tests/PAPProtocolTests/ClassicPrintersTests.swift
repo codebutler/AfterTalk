@@ -1154,4 +1154,33 @@ struct ClassicPrintersTests {
         await serverIO.close()
         await clientIO.close()
     }
+
+    @Test("DeskWriter 3.1 bidirectional inquiry replies and ESC , c A job header suppression")
+    func testDeskWriter31DeviceQueriesAndJobHeaderComment() {
+        #expect(ClassicPrinterType.deskWriter.supportsDeskWriterDeviceQuery)
+        #expect(!ClassicPrinterType.laserWriter.supportsDeskWriterDeviceQuery)
+
+        // Authentic DW 3.1 CODE 8157 inquiry sequences -> ESC \ <type> k <len> A <payload>\r
+        let modelReply = PAPServer.deskWriterQueryReply(for: Data([0x1B, 0x2A, 0x72, 0x30, 0x4B]))
+        #expect(modelReply == Data("\u{1B}\\0k5AC2113\r".utf8))
+
+        let cartReply = PAPServer.deskWriterQueryReply(for: Data([0x1B, 0x2A, 0x72, 0x2B, 0x32, 0x4B]))
+        #expect(cartReply == Data("\u{1B}\\2k4A$HB0\r".utf8))
+
+        let nozzleReply = PAPServer.deskWriterQueryReply(for: Data([0x1B, 0x2A, 0x72, 0x2B, 0x33, 0x4B]))
+        #expect(nozzleReply == Data("\u{1B}\\3k50A\(String(repeating: "G", count: 50))\r".utf8))
+
+        // Regular PCL3 raster data must not trigger a device query reply.
+        #expect(PAPServer.deskWriterQueryReply(for: Data("\u{1B}*b0m2w\u{FF}\u{00}".utf8)) == nil)
+
+        // PCL3Decoder must swallow `ESC , c A JOB ...\r` and `ESC , c A DOCUMENT ...\r` comments
+        // before `ESC E` so they never create a spurious page 1 before actual raster content.
+        var pcl = Data("\u{1B},cA JOB testuser\r\u{1B},cA DOCUMENT untitled\r\u{1B}E\u{1B}*t300R\u{1B}*r0A".utf8)
+        pcl.append(contentsOf: [0x1B, 0x2A, 0x62, 0x30, 0x4D, 0x1B, 0x2A, 0x62, 0x32, 0x57, 0xFF, 0xFF])
+        pcl.append(contentsOf: "\u{1B}*rB\u{1B}&l0H".utf8)
+        let decoded = PCL3Decoder().decode(pcl)
+        #expect(decoded.pages.count == 1)
+        #expect(decoded.extractedText.isEmpty)
+        #expect(decoded.rasterRowsDecoded == 1)
+    }
 }

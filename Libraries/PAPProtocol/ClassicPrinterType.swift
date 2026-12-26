@@ -357,6 +357,20 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         self == .imageWriterLQ
     }
 
+    /// Whether this printer type responds to HP DeskWriter 3.1+ bidirectional inquiry commands
+    /// (`ESC * r 0 K` model ID, `ESC * r +2 K` cartridge status, `ESC * r +3 K` nozzle status)
+    /// with `ESC \ <type> k <len> A <payload>\r` replies over PAP.
+    ///
+    /// Verified from `DW 3.1 (AppleTalk)` (`PRER/ZAM `, SHA-256 `e033ad2f...`):
+    /// - `PDEF 100` (`entry_0`, `FUN_000010e0`, `FUN_00001140`, `FUN_000015ba`) posts an async
+    ///   `PAPRead` (`SendData` to `Rs`) and loops displaying `"Waiting for DeskWriter …; status: printing."`
+    ///   until the printer answers `CODE 8157` (`FUN_00000590`, `FUN_000008a2`, `FUN_00000c10`).
+    /// - `CODE 8157` (`0xeaa..0xeb9`) recognizes model IDs `"C2113"` (550C), `"2278"`, and `"2279"`,
+    ///   cartridge status `"$HB0"` / `"$EC0"`, and 50-nozzle `"G"` test strings.
+    public var supportsDeskWriterDeviceQuery: Bool {
+        self == .deskWriter
+    }
+
     /// Parse a CLI token (case-insensitive) into a ``ClassicPrinterType``.
     ///
     /// Accepts canonical names, authentic spaceless NBP types, and backwards-compatible shorthands:

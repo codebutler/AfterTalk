@@ -159,6 +159,9 @@ public struct PCL3Decoder: Sendable {
             isFinalPlane: Bool,
             continueGroup: (paramChar: UInt8, groupChar: UInt8)?
         )
+        /// Skipping CR/LF-terminated DeskWriter AppleTalk spooler control comments (`ESC , c A JOB ...\r`,
+        /// `ESC , c A DOCUMENT ...\r`; `DW 3.1 (AppleTalk)` `PDEF 100` `entry_0 @ 0x00000000`).
+        case skipLineComment
     }
 
     /// Decode a complete HP PCL3 / DeskWriter byte stream into rendered RGBA pages.
@@ -508,6 +511,12 @@ public struct PCL3Decoder: Sendable {
                 }
                 return nextDefault
 
+            case (0x2C, 0x63, 0x41): // , c A (HP DeskWriter AppleTalk spooler JOB/DOCUMENT/RENAME comment)
+                // Verified in `DW 3.1 (AppleTalk)` `PDEF 100` `entry_0 @ 0x00000000`:
+                // driver prefixes every AppleTalk PAP job with `ESC , c A  JOB <user>\r` and
+                // `ESC , c A  DOCUMENT <title>\r`; swallow until CR/LF so metadata never renders as page 1 ink.
+                return .skipLineComment
+
             default:
                 return nextDefault
             }
@@ -627,6 +636,11 @@ public struct PCL3Decoder: Sendable {
                     } else {
                         state = .normal
                     }
+                }
+
+            case .skipLineComment:
+                if byte == 0x0D || byte == 0x0A {
+                    state = .normal
                 }
             }
         }

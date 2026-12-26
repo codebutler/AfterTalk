@@ -202,16 +202,64 @@ public enum SLPAgentError: Error, LocalizedError, Sendable {
     }
 }
 
+/// An active IPv4 address and subnet mask pair belonging to a local network interface,
+/// used by `SLPServiceAgent` to select peer-reachable URLs on multi-homed hosts
+/// (RFC 2608 §6.1 & Mac OS 9.2.2 `SLPPlugin 1.1.5` / `NSL UI Library 1.1.3` `MakeURLListNameFromURL`,
+/// `Documentation/ReverseEngineering/07-netboot-slp.md` §3).
+public struct SLPIPv4Subnet: Sendable, Equatable, Hashable {
+    /// Dotted-quad IPv4 address of the local interface (e.g. `"192.168.105.1"`).
+    public let address: String
+    /// Host-byte-order IPv4 address.
+    public let addressValue: UInt32
+    /// Host-byte-order IPv4 subnet mask (e.g. `0xFFFF_FF00` for `/24`).
+    public let netmask: UInt32
+
+    public init?(address: String, netmask: String) {
+        guard let addrVal = SLPNetworkInterfaceHelper.parseIPv4HostOrder(address),
+              let maskVal = SLPNetworkInterfaceHelper.parseIPv4HostOrder(netmask) else {
+            return nil
+        }
+        self.address = address
+        self.addressValue = addrVal
+        self.netmask = maskVal
+    }
+
+    public init(address: String, addressValue: UInt32, netmask: UInt32) {
+        self.address = address
+        self.addressValue = addressValue
+        self.netmask = netmask
+    }
+
+    /// True if `peerAddress` (host byte order) lies on this interface's directly connected subnet.
+    public func contains(peerAddress: UInt32) -> Bool {
+        guard netmask != 0 else { return false }
+        return (peerAddress & netmask) == (addressValue & netmask)
+    }
+}
+
 /// Active non-loopback IPv4 interface enumeration and address formatting helpers for
 /// SLP multicast group membership (RFC 2165 §3.6.2, RFC 2608 §6.1) and PRList matching (RFC 2608 §6.3).
 public enum SLPNetworkInterfaceHelper {
-    /// Return all active, non-loopback, non-link-local (`169.254.x.x`) IPv4 addresses on this host.
-    public static func localIPv4Addresses() -> [String] {
+    /// Parse a dotted-quad IPv4 address into host byte order without relying on POSIX `inet_pton`
+    /// so subnet filtering can be tested identically on all platforms.
+    public static func parseIPv4HostOrder(_ ip: String) -> UInt32? {
+        let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var result: UInt32 = 0
+        for part in parts {
+            guard !part.isEmpty, part.count <= 3, let octet = UInt8(part) else { return nil }
+            result = (result << 8) | UInt32(octet)
+        }
+        return result
+    }
+
+    /// Return all active, non-loopback, non-link-local (`169.254.x.x`) IPv4 interface address/netmask pairs.
+    public static func localIPv4Subnets() -> [SLPIPv4Subnet] {
         var addrs: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&addrs) == 0, let first = addrs else { return [] }
         defer { freeifaddrs(addrs) }
 
-        var results: [String] = []
+        var results: [SLPIPv4Subnet] = []
         var seen = Set<String>()
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let current = ptr {
@@ -223,14 +271,32 @@ public enum SLPNetworkInterfaceHelper {
             }
             var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
             var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-            if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
-                let ip = decodeCStringBuffer(buf)
-                if !ip.hasPrefix("169.254.") && seen.insert(ip).inserted {
-                    results.append(ip)
-                }
+            guard inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else {
+                continue
             }
+            let ip = decodeCStringBuffer(buf)
+            guard !ip.hasPrefix("169.254."), seen.insert(ip).inserted else { continue }
+
+            let maskVal: UInt32
+            if let nm = current.pointee.ifa_netmask, nm.pointee.sa_family == sa_family_t(AF_INET) {
+                let nmSin = nm.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                maskVal = UInt32(bigEndian: nmSin.sin_addr.s_addr)
+            } else {
+                // Fallback to /24 if the OS does not provide a netmask sockaddr.
+                maskVal = 0xFFFF_FF00
+            }
+            results.append(SLPIPv4Subnet(
+                address: ip,
+                addressValue: UInt32(bigEndian: sin.sin_addr.s_addr),
+                netmask: maskVal
+            ))
         }
         return results
+    }
+
+    /// Return all active, non-loopback, non-link-local (`169.254.x.x`) IPv4 addresses on this host.
+    public static func localIPv4Addresses() -> [String] {
+        localIPv4Subnets().map(\.address)
     }
 
     /// Return `in_addr` values for every active, multicast-capable IPv4 interface.
@@ -830,6 +896,56 @@ public actor SLPServiceAgent {
         return Set(SLPNetworkInterfaceHelper.localIPv4Addresses())
     }
 
+    /// Filter and deterministically order service registrations for a specific querying peer on a
+    /// multi-homed host.
+    ///
+    /// Verified live against Mac OS 9.2.2 `Network Browser 2.0` (`SLPPlugin 1.1.5` + `NSL UI Library 1.1.3`,
+    /// `Documentation/ReverseEngineering/07-netboot-slp.md` §3): when a multi-homed AfterTalk host
+    /// registers the same AFP server across every local IPv4 interface (Wi-Fi, VPN/utun, VM bridge),
+    /// returning URLs from unreachable subnets in arbitrary dictionary order causes Mac OS 9 Network Browser
+    /// to deduplicate by `NAME=` and retain an unreachable interface IP, failing with
+    /// `"The server '<name>' cannot be found."` upon double-click.
+    ///
+    /// When `peerHost` belongs to one or more local interface subnets (`(peer & mask) == (local & mask)`),
+    /// registrations whose URL host belongs to a *different* local interface are excluded so only
+    /// peer-subnet local registrations (plus any non-local third-party registrations) are returned,
+    /// and `preferredLocalAddresses` is narrowed to the peer's subnet so `SAAdvert` also advertises a
+    /// reachable SA URL (RFC 2608 §8.6).
+    public static func selectRegistrationsForPeer(
+        peerHost: String,
+        registrations: [SLPServiceRegistration],
+        localSubnets: [SLPIPv4Subnet],
+        fallbackLocalAddresses: Set<String>
+    ) -> (registrations: [SLPServiceRegistration], localAddresses: Set<String>) {
+        let sorted = registrations.sorted { $0.id < $1.id }
+        guard let peerVal = SLPNetworkInterfaceHelper.parseIPv4HostOrder(peerHost) else {
+            return (sorted, fallbackLocalAddresses)
+        }
+        let matchingSubnets = localSubnets.filter { $0.contains(peerAddress: peerVal) }
+        guard !matchingSubnets.isEmpty else {
+            return (sorted, fallbackLocalAddresses)
+        }
+        let matchingIPs = Set(matchingSubnets.map { $0.address.lowercased() })
+        let allLocalIPs = Set(localSubnets.map { $0.address.lowercased() }).union(
+            fallbackLocalAddresses.map { $0.lowercased() }
+        )
+
+        // Exclude registrations bound to *other* local interfaces while keeping registrations on the
+        // peer's directly connected subnet (and any explicitly registered non-local hosts).
+        let filtered = sorted.filter { reg in
+            guard let host = SLPServiceURL.parse(reg.url)?.host?.lowercased(), !host.isEmpty else {
+                return true
+            }
+            if matchingIPs.contains(host) {
+                return true
+            }
+            return !allLocalIPs.contains(host)
+        }
+        // Only apply filtering if at least one registration remains (prevents silencing explicit single-IP overrides).
+        let effectiveRegs = filtered.isEmpty ? sorted : filtered
+        return (effectiveRegs, matchingIPs)
+    }
+
     /// Decode an incoming UDP datagram, evaluate it via `SLPServiceResponder`, and unicast any reply.
     private func handleSocketPacket(_ received: SLPServiceAgentSocket.ReceivedPacket, socket: SLPServiceAgentSocket) {
         guard isRunning else { return }
@@ -837,11 +953,16 @@ public actor SLPServiceAgent {
             slpSALogger.debug("Ignoring malformed SLP packet (\(received.data.count) bytes) from \(received.peerHost):\(received.peerPort)")
             return
         }
-        let regs = Array(registrations.values)
+        let selection = Self.selectRegistrationsForPeer(
+            peerHost: received.peerHost,
+            registrations: Array(registrations.values),
+            localSubnets: SLPNetworkInterfaceHelper.localIPv4Subnets(),
+            fallbackLocalAddresses: effectiveLocalAddresses()
+        )
         guard let reply = SLPServiceResponder.handleRequest(
             packet,
-            registrations: regs,
-            localAddresses: effectiveLocalAddresses(),
+            registrations: selection.registrations,
+            localAddresses: selection.localAddresses,
             receivedViaMulticast: received.receivedViaMulticast
         ) else {
             return
