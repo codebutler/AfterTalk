@@ -1,0 +1,767 @@
+// PCL3Decoder.swift
+// PAPProtocol
+//
+// Pure-Swift, WASI-safe state-machine decoder for HP PCL3 / HP DeskWriter print
+// streams received over AppleTalk PAP (NBP type `"DeskWriter"`).
+//
+// Specification references:
+// - HP PCL 5 Printer Language Technical Reference Manual (HP Part No. 5961-0509) &
+//   HP DeskJet / DeskWriter PCL 3 Developer's Guide:
+//   - Chapter 2 (Escape Sequence Grammar): two-character sequences (`ESC E`, `ESC =`,
+//     `ESC 9`) and parameterized combined sequences (`ESC <param> <group> [<val><lower>]* <val><upper>`).
+//   - Chapter 4 (Job Control & Page Setup): `ESC E` (reset), `ESC & l <n> A` (page size:
+//     2=Letter, 3=Legal, 26=A4), `ESC & l <n> O` (orientation), `ESC & l <n> D` (lpi),
+//     `ESC & l 0 H` / `FF` (0x0C) page eject.
+//   - Chapter 6 (Cursor Positioning): `ESC * p <n> X/Y` (dots), `ESC & a <n> H/V` (decipoints).
+//   - Chapter 15 (Raster Graphics & Compression):
+//     - `ESC * t <dpi> R` (75, 100, 150, 300, 600 dpi raster resolution)
+//     - `ESC * r <width> S` (source raster width), `ESC * r <0|1> A` (start raster at margin / CAP)
+//     - `ESC * r B` / `ESC * r C` (end raster graphics)
+//     - `ESC * b <m> M` (compression: 0=Unencoded, 1=RLE, 2=TIFF PackBits, 3=Delta Row)
+//     - `ESC * b <n> V` (transfer plane), `ESC * b <n> W` (transfer final plane & advance row)
+//     - `ESC * b <n> Y` (vertical Y offset in raster rows, zeros seed rows)
+//   - HP PCL 5 Color Technical Reference Manual, Chapter 4 (Simple Color):
+//     - `ESC * r 1 U` (1-plane monochrome Black)
+//     - `ESC * r 3 U` (3-plane Device RGB: R, G, B)
+//     - `ESC * r -3 U` (3-plane Device CMY: C, M, Y)
+//     - `ESC * r -4 U` (4-plane Device KCMY: K, C, M, Y — Black plane first).
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+
+// MARK: - PCL3 Enums, Options & Decode Result
+
+/// HP PCL3 raster compression methods selected via `ESC * b <m> M`
+/// (*HP PCL 5 Printer Language Technical Reference Manual*, Ch. 15).
+public enum PCL3CompressionMode: Int, Sendable, Equatable, CaseIterable {
+    /// Mode 0 (`ESC * b 0 M`): Unencoded raw raster bytes (MSB = leftmost pixel).
+    case uncompressed = 0
+    /// Mode 1 (`ESC * b 1 M`): Run-Length Encoding (`[repeatCount, byte]` pairs, `count + 1` copies).
+    case rle = 1
+    /// Mode 2 (`ESC * b 2 M`): TIFF Rev. 4.0 PackBits (`0..127` literal run, `-127..-1` repeat run, `-128` no-op).
+    case tiffPackBits = 2
+    /// Mode 3 (`ESC * b 3 M`): Delta Row compression relative to per-plane seed row.
+    case deltaRow = 3
+}
+
+/// HP PCL3 Simple Color plane configuration selected via `ESC * r <n> U`
+/// (*HP PCL 5 Color Technical Reference Manual*, Ch. 4).
+public enum PCL3ColorMode: Int, Sendable, Equatable {
+    /// `ESC * r 1 U`: 1-plane monochrome (Black ink).
+    case monochrome = 1
+    /// `ESC * r 3 U`: 3-plane Device RGB (Plane 0 = Red, Plane 1 = Green, Plane 2 = Blue).
+    case rgb = 3
+    /// `ESC * r -3 U`: 3-plane Device CMY (Plane 0 = Cyan, Plane 1 = Magenta, Plane 2 = Yellow).
+    case cmy = -3
+    /// `ESC * r -4 U`: 4-plane Device KCMY (Plane 0 = Black, Plane 1 = Cyan, Plane 2 = Magenta, Plane 3 = Yellow).
+    case kcmy = -4
+
+    /// Number of raster planes transmitted per scanline row.
+    public var planeCount: Int {
+        switch self {
+        case .monochrome: return 1
+        case .rgb, .cmy: return 3
+        case .kcmy: return 4
+        }
+    }
+}
+
+/// Configuration options for ``PCL3Decoder``.
+public struct PCL3DecoderOptions: Sendable, Equatable {
+    /// Default raster DPI if the print stream omits `ESC * t <dpi> R` (DeskWriter default: 300 dpi).
+    public var defaultDPI: Int
+    /// Default physical page width in inches (8.5" US Letter).
+    public var pageWidthInches: Double
+    /// Default physical page height in inches (11.0" US Letter).
+    public var pageHeightInches: Double
+    /// Left logical margin in inches for text and `ESC * r 0 A` raster graphics (default 0.25").
+    public var marginLeftInches: Double
+    /// Top logical margin in inches (default 0.25").
+    public var marginTopInches: Double
+
+    /// Create PCL3 decoder options.
+    public init(
+        defaultDPI: Int = 300,
+        pageWidthInches: Double = 8.5,
+        pageHeightInches: Double = 11.0,
+        marginLeftInches: Double = 0.25,
+        marginTopInches: Double = 0.25
+    ) {
+        self.defaultDPI = max(75, defaultDPI)
+        self.pageWidthInches = max(1.0, pageWidthInches)
+        self.pageHeightInches = max(1.0, pageHeightInches)
+        self.marginLeftInches = max(0.0, marginLeftInches)
+        self.marginTopInches = max(0.0, marginTopInches)
+    }
+}
+
+/// Output produced by ``PCL3Decoder/decode(_:)``.
+public struct PCL3DecodeResult: Equatable, Sendable {
+    /// Rendered RGBA pages in document order.
+    public let pages: [RasterPage]
+    /// Extracted plain text printed outside raster mode.
+    public let extractedText: String
+    /// Total raster rows decoded across all pages.
+    public let rasterRowsDecoded: Int
+    /// Last active raster resolution in DPI.
+    public let resolutionDPI: Int
+    /// Last active color mode (`1 U`, `3 U`, `-3 U`, or `-4 U`).
+    public let colorMode: PCL3ColorMode
+
+    public init(
+        pages: [RasterPage],
+        extractedText: String,
+        rasterRowsDecoded: Int,
+        resolutionDPI: Int,
+        colorMode: PCL3ColorMode
+    ) {
+        self.pages = pages
+        self.extractedText = extractedText
+        self.rasterRowsDecoded = rasterRowsDecoded
+        self.resolutionDPI = resolutionDPI
+        self.colorMode = colorMode
+    }
+}
+
+// MARK: - HP PCL3 / DeskWriter State-Machine Decoder
+
+/// Byte-oriented state-machine decoder for HP PCL3 / DeskWriter print jobs.
+///
+/// Supports two-character and combined parameterized PCL escape sequences (no regexes),
+/// all four PCL3 raster compression methods (`0` Unencoded, `1` RLE, `2` TIFF PackBits,
+/// `3` Delta Row with `offset == 31` continuation bytes), Simple Color planes (`1 U`, `3 U`,
+/// `-3 U` CMY, `-4 U` KCMY), cursor positioning, page geometry, and plain-text rendering.
+public struct PCL3Decoder: Sendable {
+    /// Decoder options.
+    public let options: PCL3DecoderOptions
+
+    /// Create a PCL3 decoder with the given options.
+    public init(options: PCL3DecoderOptions = PCL3DecoderOptions()) {
+        self.options = options
+    }
+
+    private enum ParserState {
+        case normal
+        case escape
+        /// Saw `ESC <paramChar>` (0x21..0x2F), awaiting `<groupChar>` (0x60..0x7E).
+        case paramGroup(paramChar: UInt8)
+        /// Inside `ESC <paramChar> <groupChar>`, accumulating optional sign + digits + terminator.
+        case paramValue(paramChar: UInt8, groupChar: UInt8, valueBytes: [UInt8])
+        /// Reading `remaining` binary raster bytes following `ESC * b <n> V` or `ESC * b <n> W`.
+        case rasterPayload(
+            remaining: Int,
+            buffer: [UInt8],
+            isFinalPlane: Bool,
+            continueGroup: (paramChar: UInt8, groupChar: UInt8)?
+        )
+    }
+
+    /// Decode a complete HP PCL3 / DeskWriter byte stream into rendered RGBA pages.
+    public func decode(_ data: Data) -> PCL3DecodeResult {
+        var pageWidthInches = options.pageWidthInches
+        var pageHeightInches = options.pageHeightInches
+        var landscape = false
+        var dpi = options.defaultDPI
+
+        func makePage() -> RasterPage {
+            let effW = landscape ? pageHeightInches : pageWidthInches
+            let effH = landscape ? pageWidthInches : pageHeightInches
+            return RasterPage(
+                width: max(16, Int((effW * Double(dpi)).rounded())),
+                height: max(16, Int((effH * Double(dpi)).rounded())),
+                dpiX: dpi,
+                dpiY: dpi
+            )
+        }
+
+        var pages: [RasterPage] = []
+        var currentPage = makePage()
+
+        // PCL3 Graphics & Cursor State
+        var colorMode: PCL3ColorMode = .monochrome
+        var compressionMode: PCL3CompressionMode = .uncompressed
+        var inRasterMode = false
+        var rasterWidthPixels: Int? = nil
+        var rasterLeftX = Int((options.marginLeftInches * Double(dpi)).rounded())
+        var cursorX = Int((options.marginLeftInches * Double(dpi)).rounded())
+        var cursorY = Int((options.marginTopInches * Double(dpi)).rounded())
+        var linesPerInch: Double = 6.0
+
+        // Per-plane state for multi-plane color rows (`ESC * b <n> V` ... `ESC * b <n> W`)
+        var currentPlaneIndex = 0
+        var planeBuffers: [[UInt8]] = Array(repeating: [], count: 4)
+        var seedRows: [[UInt8]] = Array(repeating: [], count: 4)
+
+        var extractedChars: [UInt8] = []
+        var rasterRowsDecoded = 0
+        var state: ParserState = .normal
+
+        func resetSeedRows() {
+            seedRows = Array(repeating: [], count: 4)
+        }
+
+        func resetPlaneBuffers() {
+            currentPlaneIndex = 0
+            planeBuffers = Array(repeating: [], count: 4)
+        }
+
+        func commitPage() {
+            pages.append(currentPage)
+            currentPage = makePage()
+            cursorX = Int((options.marginLeftInches * Double(dpi)).rounded())
+            cursorY = Int((options.marginTopInches * Double(dpi)).rounded())
+            rasterLeftX = cursorX
+            resetSeedRows()
+            resetPlaneBuffers()
+        }
+
+        func reconfigureBlankPageIfEmpty() {
+            if !currentPage.hasInk {
+                currentPage = makePage()
+                cursorX = Int((options.marginLeftInches * Double(dpi)).rounded())
+                cursorY = Int((options.marginTopInches * Double(dpi)).rounded())
+                rasterLeftX = cursorX
+            }
+        }
+
+        func resetPrinter() {
+            if currentPage.hasInk {
+                commitPage()
+            }
+            colorMode = .monochrome
+            compressionMode = .uncompressed
+            inRasterMode = false
+            rasterWidthPixels = nil
+            linesPerInch = 6.0
+            landscape = false
+            resetSeedRows()
+            resetPlaneBuffers()
+            reconfigureBlankPageIfEmpty()
+        }
+
+        /// Composite accumulated color plane byte arrays onto `currentPage` at `(rasterLeftX, cursorY)`
+        /// and advance `cursorY` by 1 raster row.
+        func flushRasterRow() {
+            let maxBytesInPlanes = planeBuffers.prefix(colorMode.planeCount).map(\.count).max() ?? 0
+            let pixelWidth = rasterWidthPixels ?? (maxBytesInPlanes * 8)
+            let y = cursorY
+
+            if y >= 0 && y < currentPage.height && pixelWidth > 0 {
+                switch colorMode {
+                case .monochrome:
+                    let kPlane = planeBuffers[0]
+                    for px in 0..<pixelWidth {
+                        let byteIdx = px >> 3
+                        guard byteIdx < kPlane.count else { break }
+                        // PCL raster bit order: MSB (bit 7) = leftmost pixel in each byte.
+                        if (kPlane[byteIdx] & (0x80 >> (px & 7))) != 0 {
+                            currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .black)
+                        }
+                    }
+
+                case .cmy:
+                    // HP PCL 5 Color Tech Ref Ch. 4 (`-3 U`): Plane 0 = C, Plane 1 = M, Plane 2 = Y
+                    let cPlane = planeBuffers[0]
+                    let mPlane = planeBuffers[1]
+                    let yPlane = planeBuffers[2]
+                    for px in 0..<pixelWidth {
+                        let byteIdx = px >> 3
+                        let mask: UInt8 = 0x80 >> (px & 7)
+                        let hasC = byteIdx < cPlane.count && (cPlane[byteIdx] & mask) != 0
+                        let hasM = byteIdx < mPlane.count && (mPlane[byteIdx] & mask) != 0
+                        let hasY = byteIdx < yPlane.count && (yPlane[byteIdx] & mask) != 0
+                        if hasC { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .cyan) }
+                        if hasM { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .magenta) }
+                        if hasY { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .yellow) }
+                    }
+
+                case .kcmy:
+                    // HP PCL 5 Color Tech Ref Ch. 4 (`-4 U`): Plane 0 = K, Plane 1 = C, Plane 2 = M, Plane 3 = Y
+                    let kPlane = planeBuffers[0]
+                    let cPlane = planeBuffers[1]
+                    let mPlane = planeBuffers[2]
+                    let yPlane = planeBuffers[3]
+                    for px in 0..<pixelWidth {
+                        let byteIdx = px >> 3
+                        let mask: UInt8 = 0x80 >> (px & 7)
+                        let hasK = byteIdx < kPlane.count && (kPlane[byteIdx] & mask) != 0
+                        let hasC = byteIdx < cPlane.count && (cPlane[byteIdx] & mask) != 0
+                        let hasM = byteIdx < mPlane.count && (mPlane[byteIdx] & mask) != 0
+                        let hasY = byteIdx < yPlane.count && (yPlane[byteIdx] & mask) != 0
+                        if hasK { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .black) }
+                        if hasC { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .cyan) }
+                        if hasM { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .magenta) }
+                        if hasY { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .yellow) }
+                    }
+
+                case .rgb:
+                    // HP PCL 5 Color Tech Ref Ch. 4 (`3 U`): Plane 0 = R, Plane 1 = G, Plane 2 = B
+                    let rPlane = planeBuffers[0]
+                    let gPlane = planeBuffers[1]
+                    let bPlane = planeBuffers[2]
+                    for px in 0..<pixelWidth {
+                        let byteIdx = px >> 3
+                        let mask: UInt8 = 0x80 >> (px & 7)
+                        let rOn = byteIdx < rPlane.count && (rPlane[byteIdx] & mask) != 0
+                        let gOn = byteIdx < gPlane.count && (gPlane[byteIdx] & mask) != 0
+                        let bOn = byteIdx < bPlane.count && (bPlane[byteIdx] & mask) != 0
+                        let col = RasterColor(r: rOn ? 255 : 0, g: gOn ? 255 : 0, b: bOn ? 255 : 0)
+                        // Only mark ink when pixel is non-white (or still write direct RGB color)
+                        currentPage.setPixel(x: rasterLeftX + px, y: y, color: col, markInk: col != .white)
+                    }
+                }
+            }
+
+            cursorY += 1
+            rasterRowsDecoded += 1
+            resetPlaneBuffers()
+        }
+
+        /// Decompress one incoming raster plane payload according to `compressionMode`,
+        /// store it in `planeBuffers[planeIdx]` and `seedRows[planeIdx]`, and flush if `isFinalPlane`.
+        func ingestRasterPlane(_ rawPayload: [UInt8], isFinalPlane: Bool) {
+            if !inRasterMode {
+                // Tolerate drivers that omit `ESC * r A` before sending `ESC * b W`
+                inRasterMode = true
+                rasterLeftX = Int((options.marginLeftInches * Double(dpi)).rounded())
+            }
+            let planeIdx = min(currentPlaneIndex, max(0, colorMode.planeCount - 1))
+            let decoded: [UInt8]
+            switch compressionMode {
+            case .uncompressed:
+                decoded = rawPayload
+            case .rle:
+                decoded = Self.decompressRLE(rawPayload)
+            case .tiffPackBits:
+                decoded = Self.decompressTIFFPackBits(rawPayload)
+            case .deltaRow:
+                decoded = Self.decompressDeltaRow(rawPayload, seedRow: seedRows[planeIdx])
+            }
+            planeBuffers[planeIdx] = decoded
+            seedRows[planeIdx] = decoded
+
+            if isFinalPlane || currentPlaneIndex + 1 >= colorMode.planeCount {
+                flushRasterRow()
+            } else {
+                currentPlaneIndex += 1
+            }
+        }
+
+        /// Execute one parameterized PCL subcommand and return the next parser state.
+        func executeParameterized(
+            paramChar: UInt8,
+            groupChar: UInt8,
+            rawValueBytes: [UInt8],
+            terminator: UInt8
+        ) -> ParserState {
+            let isCombined = (terminator >= 0x60 && terminator <= 0x7E)
+            let cmd = isCombined ? (terminator - 0x20) : terminator // uppercase command byte
+            let nextDefault: ParserState = isCombined
+                ? .paramValue(paramChar: paramChar, groupChar: groupChar, valueBytes: [])
+                : .normal
+
+            let parsedVal = parsePCLNumber(rawValueBytes)
+            let intVal = Int(parsedVal.value.rounded())
+
+            switch (paramChar, groupChar, cmd) {
+            // --- Raster Resolution: ESC * t <dpi> R ---
+            case (0x2A, 0x74, 0x52): // * t R
+                if intVal >= 50 && intVal <= 1200 {
+                    dpi = intVal
+                    reconfigureBlankPageIfEmpty()
+                }
+                return nextDefault
+
+            // --- Raster Graphics Setup: ESC * r ... ---
+            case (0x2A, 0x72, 0x53): // * r <width> S (Source Raster Width)
+                rasterWidthPixels = intVal > 0 ? intVal : nil
+                return nextDefault
+
+            case (0x2A, 0x72, 0x55): // * r <n> U (Simple Color: 1, 3, -3, -4)
+                if let parsedColor = PCL3ColorMode(rawValue: intVal) {
+                    colorMode = parsedColor
+                    resetSeedRows()
+                    resetPlaneBuffers()
+                }
+                return nextDefault
+
+            case (0x2A, 0x72, 0x41): // * r <0|1> A (Start Raster Graphics)
+                inRasterMode = true
+                // 0 = left logical page margin; 1 = Current Active Position (CAP)
+                rasterLeftX = (intVal == 1) ? cursorX : Int((options.marginLeftInches * Double(dpi)).rounded())
+                resetSeedRows()
+                resetPlaneBuffers()
+                return nextDefault
+
+            case (0x2A, 0x72, 0x42): // * r B (End Raster Graphics)
+                inRasterMode = false
+                resetPlaneBuffers()
+                return nextDefault
+
+            case (0x2A, 0x72, 0x43): // * r C (End Raster Graphics + reset compression to 0)
+                inRasterMode = false
+                compressionMode = .uncompressed
+                resetSeedRows()
+                resetPlaneBuffers()
+                return nextDefault
+
+            // --- Raster Data & Compression: ESC * b ... ---
+            case (0x2A, 0x62, 0x4D): // * b <m> M (Set Compression Method 0..3)
+                if let mode = PCL3CompressionMode(rawValue: intVal) {
+                    compressionMode = mode
+                }
+                return nextDefault
+
+            case (0x2A, 0x62, 0x59): // * b <n> Y (Vertical Y Offset in raster rows)
+                if intVal > 0 {
+                    cursorY += intVal
+                }
+                // HP PCL 5 Tech Ref Ch. 15: Y-offset clears seed rows to all zeros.
+                resetSeedRows()
+                return nextDefault
+
+            case (0x2A, 0x62, 0x56), (0x2A, 0x62, 0x57): // * b <n> V (plane) / * b <n> W (final plane/row)
+                let isFinal = (cmd == 0x57)
+                let byteCount = max(0, intVal)
+                if byteCount == 0 {
+                    ingestRasterPlane([], isFinalPlane: isFinal)
+                    return nextDefault
+                }
+                return .rasterPayload(
+                    remaining: byteCount,
+                    buffer: [],
+                    isFinalPlane: isFinal,
+                    continueGroup: isCombined ? (paramChar, groupChar) : nil
+                )
+
+            // --- Cursor Positioning: ESC * p <n> X / Y (dots at current DPI) ---
+            case (0x2A, 0x70, 0x58): // * p X
+                cursorX = parsedVal.isRelative ? max(0, cursorX + intVal) : max(0, intVal)
+                return nextDefault
+
+            case (0x2A, 0x70, 0x59): // * p Y
+                cursorY = parsedVal.isRelative ? max(0, cursorY + intVal) : max(0, intVal)
+                return nextDefault
+
+            // --- Cursor Positioning in Decipoints (1/720"): ESC & a <n> H / V ---
+            case (0x26, 0x61, 0x48): // & a H
+                let dots = Int((parsedVal.value * Double(dpi) / 720.0).rounded())
+                cursorX = parsedVal.isRelative ? max(0, cursorX + dots) : max(0, dots)
+                return nextDefault
+
+            case (0x26, 0x61, 0x56): // & a V
+                let dots = Int((parsedVal.value * Double(dpi) / 720.0).rounded())
+                cursorY = parsedVal.isRelative ? max(0, cursorY + dots) : max(0, dots)
+                return nextDefault
+
+            // --- Page Setup: ESC & l ... ---
+            case (0x26, 0x6C, 0x41): // & l <n> A (Page Size)
+                switch intVal {
+                case 2: // US Letter (8.5 x 11")
+                    pageWidthInches = 8.5; pageHeightInches = 11.0
+                case 3: // US Legal (8.5 x 14")
+                    pageWidthInches = 8.5; pageHeightInches = 14.0
+                case 26: // ISO A4 (8.27 x 11.69")
+                    pageWidthInches = 8.27; pageHeightInches = 11.69
+                default:
+                    break
+                }
+                reconfigureBlankPageIfEmpty()
+                return nextDefault
+
+            case (0x26, 0x6C, 0x4F): // & l <n> O (Orientation: 0=Portrait, 1=Landscape)
+                landscape = (intVal == 1 || intVal == 3)
+                reconfigureBlankPageIfEmpty()
+                return nextDefault
+
+            case (0x26, 0x6C, 0x44): // & l <n> D (Lines per inch)
+                if intVal > 0 && intVal <= 48 {
+                    linesPerInch = Double(intVal)
+                }
+                return nextDefault
+
+            case (0x26, 0x6C, 0x48): // & l 0 H (Eject page)
+                if intVal == 0 && currentPage.hasInk {
+                    commitPage()
+                }
+                return nextDefault
+
+            default:
+                return nextDefault
+            }
+        }
+
+        // Main byte-by-byte PCL3 state machine
+        for byte in data {
+            switch state {
+            case .normal:
+                switch byte {
+                case 0x1B: // ESC
+                    state = .escape
+                case 0x0D: // CR
+                    cursorX = Int((options.marginLeftInches * Double(dpi)).rounded())
+                    extractedChars.append(0x0A)
+                case 0x0A: // LF
+                    cursorY += max(1, Int((Double(dpi) / linesPerInch).rounded()))
+                    if cursorY >= currentPage.height - Int((options.marginTopInches * Double(dpi)).rounded())
+                        && currentPage.hasInk {
+                        commitPage()
+                    }
+                case 0x0C: // FF (Form Feed / page eject)
+                    if currentPage.hasInk || !pages.isEmpty {
+                        commitPage()
+                    }
+                    extractedChars.append(0x0A)
+                case 0x09: // HT (8-column tab)
+                    let charAdvance = max(8, dpi / 10)
+                    let leftX = Int((options.marginLeftInches * Double(dpi)).rounded())
+                    let col = max(0, (cursorX - leftX) / charAdvance)
+                    cursorX = leftX + ((col / 8) + 1) * 8 * charAdvance
+                case 0x00, 0x07, 0x08:
+                    break
+                default:
+                    if byte >= 0x20 && !inRasterMode {
+                        let charAdvance = max(8, dpi / 10) // 10 cpi Courier fallback
+                        let leftX = Int((options.marginLeftInches * Double(dpi)).rounded())
+                        if cursorX + charAdvance > currentPage.width - leftX {
+                            cursorX = leftX
+                            cursorY += max(1, Int((Double(dpi) / linesPerInch).rounded()))
+                        }
+                        let scaleX = max(1, charAdvance / 8)
+                        let scaleY = max(1, dpi / 72)
+                        currentPage.drawGlyph(
+                            byte: byte,
+                            originX: cursorX,
+                            originY: cursorY,
+                            scaleX: scaleX,
+                            scaleY: scaleY,
+                            color: .black
+                        )
+                        cursorX += charAdvance
+                        if byte <= 0x7E {
+                            extractedChars.append(byte)
+                        }
+                    }
+                }
+
+            case .escape:
+                if byte >= 0x21 && byte <= 0x2F {
+                    // Parameterized sequence introducer ('*', '&', '(', ')', etc.)
+                    state = .paramGroup(paramChar: byte)
+                } else {
+                    // Two-character escape sequence (HP PCL 5 Tech Ref Ch. 2)
+                    state = .normal
+                    switch byte {
+                    case 0x45: // ESC E (Printer Reset)
+                        resetPrinter()
+                    case 0x3D: // ESC = (Half-Line Feed)
+                        cursorY += max(1, Int((Double(dpi) / (linesPerInch * 2.0)).rounded()))
+                    default:
+                        break
+                    }
+                }
+
+            case .paramGroup(let paramChar):
+                if byte >= 0x60 && byte <= 0x7E {
+                    state = .paramValue(paramChar: paramChar, groupChar: byte, valueBytes: [])
+                } else if byte >= 0x40 && byte <= 0x5E {
+                    // Two-byte parameterized command with no group char (e.g. `ESC ( 0U` symbol set)
+                    state = .normal
+                } else {
+                    state = .normal
+                }
+
+            case .paramValue(let paramChar, let groupChar, var valueBytes):
+                let isNumericChar = (byte >= 0x30 && byte <= 0x39)
+                    || byte == 0x2B || byte == 0x2D || byte == 0x2E // '+', '-', '.'
+                if isNumericChar {
+                    valueBytes.append(byte)
+                    state = .paramValue(paramChar: paramChar, groupChar: groupChar, valueBytes: valueBytes)
+                } else if (byte >= 0x40 && byte <= 0x5E) || (byte >= 0x60 && byte <= 0x7E) {
+                    state = executeParameterized(
+                        paramChar: paramChar,
+                        groupChar: groupChar,
+                        rawValueBytes: valueBytes,
+                        terminator: byte
+                    )
+                } else {
+                    // Unexpected byte aborts malformed escape cleanly
+                    state = .normal
+                }
+
+            case .rasterPayload(let remaining, var buffer, let isFinalPlane, let continueGroup):
+                buffer.append(byte)
+                if remaining > 1 {
+                    state = .rasterPayload(
+                        remaining: remaining - 1,
+                        buffer: buffer,
+                        isFinalPlane: isFinalPlane,
+                        continueGroup: continueGroup
+                    )
+                } else {
+                    ingestRasterPlane(buffer, isFinalPlane: isFinalPlane)
+                    if let cg = continueGroup {
+                        state = .paramValue(paramChar: cg.paramChar, groupChar: cg.groupChar, valueBytes: [])
+                    } else {
+                        state = .normal
+                    }
+                }
+            }
+        }
+
+        if currentPage.hasInk || (pages.isEmpty && !data.isEmpty) {
+            pages.append(currentPage)
+        }
+
+        let text = String(decoding: extractedChars, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return PCL3DecodeResult(
+            pages: pages,
+            extractedText: text,
+            rasterRowsDecoded: rasterRowsDecoded,
+            resolutionDPI: dpi,
+            colorMode: colorMode
+        )
+    }
+
+    // MARK: - PCL3 Compression Decoders (HP PCL 5 Tech Ref Ch. 15)
+
+    /// Decompress HP PCL3 Compression Method 1 (Run-Length Encoding, `ESC * b 1 M`).
+    ///
+    /// Wire format: consecutive `(repeatCount, value)` byte pairs where `value` is emitted
+    /// `Int(repeatCount) + 1` times (1..256 copies per pair).
+    public static func decompressRLE(_ input: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(input.count * 2)
+        var i = 0
+        while i + 1 < input.count {
+            let count = Int(input[i]) + 1
+            let value = input[i + 1]
+            out.append(contentsOf: repeatElement(value, count: count))
+            i += 2
+        }
+        return out
+    }
+
+    /// Decompress HP PCL3 Compression Method 2 (TIFF Rev. 4.0 PackBits, `ESC * b 2 M`).
+    ///
+    /// Wire format: signed control byte `n`:
+    /// - `0...127`: copy the next `n + 1` literal bytes verbatim.
+    /// - `-127...-1`: repeat the next single byte `1 - n` times (2..128 copies).
+    /// - `-128` (`0x80`): no-op.
+    public static func decompressTIFFPackBits(_ input: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(input.count * 2)
+        var i = 0
+        while i < input.count {
+            let control = Int8(bitPattern: input[i])
+            i += 1
+            if control >= 0 {
+                let literalCount = Int(control) + 1
+                let end = min(input.count, i + literalCount)
+                out.append(contentsOf: input[i..<end])
+                i = end
+            } else if control != -128 {
+                let repeatCount = 1 - Int(control)
+                if i < input.count {
+                    let value = input[i]
+                    i += 1
+                    out.append(contentsOf: repeatElement(value, count: repeatCount))
+                }
+            }
+        }
+        return out
+    }
+
+    /// Decompress HP PCL3 Compression Method 3 (Delta Row Compression, `ESC * b 3 M`).
+    ///
+    /// Applies delta commands against `seedRow` (*HP PCL 5 Tech Ref*, Ch. 15):
+    /// - Empty payload returns `seedRow` unchanged.
+    /// - Each command byte encodes:
+    ///   - Bits 7–5: `replaceCount = ((cmd >> 5) & 0x07) + 1` (1..8 replacement bytes).
+    ///   - Bits 4–0: `offset = cmd & 0x1F` (0..31 bytes to skip from current cursor).
+    ///   - If `offset == 31`, read subsequent continuation bytes and add each to `offset`,
+    ///     continuing while the continuation byte equals `255`.
+    /// - Writes the `replaceCount` replacement bytes starting at `cursor + offset`, extending
+    ///   with `0x00` if past the current length of `seedRow`.
+    public static func decompressDeltaRow(_ input: [UInt8], seedRow: [UInt8]) -> [UInt8] {
+        if input.isEmpty {
+            return seedRow
+        }
+        var row = seedRow
+        var cursor = 0
+        var i = 0
+
+        while i < input.count {
+            let cmd = input[i]
+            i += 1
+            let replaceCount = Int((cmd >> 5) & 0x07) + 1
+            var offset = Int(cmd & 0x1F)
+
+            // Offset == 31 signals extended continuation offset bytes (sum until byte < 255).
+            if offset == 31 {
+                while i < input.count {
+                    let ext = Int(input[i])
+                    i += 1
+                    offset += ext
+                    if ext < 255 {
+                        break
+                    }
+                }
+            }
+
+            cursor += offset
+            let neededLength = cursor + replaceCount
+            if row.count < neededLength {
+                row.append(contentsOf: repeatElement(0, count: neededLength - row.count))
+            }
+            for k in 0..<replaceCount {
+                guard i < input.count else { break }
+                row[cursor + k] = input[i]
+                i += 1
+            }
+            cursor += replaceCount
+        }
+        return row
+    }
+
+    // MARK: - PCL Numeric Parameter Parser
+
+    private func parsePCLNumber(_ bytes: [UInt8]) -> (value: Double, isRelative: Bool) {
+        guard !bytes.isEmpty else { return (0.0, false) }
+        var isRelative = false
+        var sign = 1.0
+        var idx = 0
+        if bytes[0] == 0x2B { // '+'
+            isRelative = true
+            idx = 1
+        } else if bytes[0] == 0x2D { // '-'
+            isRelative = true
+            sign = -1.0
+            idx = 1
+        }
+        var intPart = 0.0
+        var fracPart = 0.0
+        var fracDiv = 1.0
+        var inFrac = false
+        while idx < bytes.count {
+            let b = bytes[idx]
+            idx += 1
+            if b == 0x2E { // '.'
+                inFrac = true
+            } else if b >= 0x30 && b <= 0x39 {
+                let d = Double(b - 0x30)
+                if inFrac {
+                    fracDiv *= 10.0
+                    fracPart += d / fracDiv
+                } else {
+                    intPart = intPart * 10.0 + d
+                }
+            }
+        }
+        return (sign * (intPart + fracPart), isRelative)
+    }
+}

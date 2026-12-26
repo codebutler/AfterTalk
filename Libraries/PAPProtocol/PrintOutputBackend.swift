@@ -16,6 +16,10 @@
 import FoundationEssentials
 #else
 import Foundation
+#if canImport(ImageIO) && canImport(CoreGraphics)
+import ImageIO
+import CoreGraphics
+#endif
 #endif
 
 // MARK: - Output Configuration & Result
@@ -23,13 +27,28 @@ import Foundation
 /// Host-side destination for print jobs received via PAP (*Inside AppleTalk*, Ch. 10)
 /// or RFC 1179 LPR (`LPRServer`).
 public enum PrintOutputMode: Equatable, Sendable {
-    /// Save PostScript and convert to PDF if a host converter (`pstopdf` / `gs` / `cupsfilter`)
-    /// is available; cleanly falls back to keeping `.ps` when no converter is installed.
+    /// Save as PDF (for PostScript via host converter `pstopdf`/`gs`/`cupsfilter`, falling back to `.ps`;
+    /// for ImageWriter II/LQ, DeskWriter PCL3, and decodable StyleWriter jobs via pure-Swift PDF 1.4 writer).
     case savePDF(directory: URL)
-    /// Save raw PostScript `.ps` file directly into `directory`.
+    /// Save rendered pages as pure-Swift PNG files (falls back to `.ps` for PostScript when no PNG rasterizer is available).
+    case savePNG(directory: URL)
+    /// Save raw PostScript `.ps` (or raw printer stream for non-PostScript printers) directly into `directory`.
     case savePostScript(directory: URL)
+    /// Save raw printer spool bytes directly into `directory` using the printer's native extension (`.ps`, `.iw2`, `.iwlq`, `.pcl`, `.swraw`).
+    case saveRaw(directory: URL)
     /// Spool job to a local CUPS printer queue via `lp -d <name>`.
     case cupsPrinter(name: String)
+}
+
+/// Optional rendering settings applied when decoding non-PostScript classic printer jobs.
+public struct PrintProcessingOptions: Equatable, Sendable {
+    /// Render classic continuous-form green-bar tractor-feed paper behind ImageWriter II / LQ output.
+    public var greenBarPaper: Bool
+
+    /// Create print processing options.
+    public init(greenBarPaper: Bool = false) {
+        self.greenBarPaper = greenBarPaper
+    }
 }
 
 /// Summary of a completed host-side print output operation.
@@ -102,36 +121,64 @@ public struct SystemPrintOutputBackend: PrintJobOutputBackend {
     }
 }
 
-/// Stateless host-side print job output pipeline and client-side PostScript preparation utilities.
+/// Stateless host-side print job output pipeline and client-side job preparation utilities.
 public enum PrintOutputBackend {
-    /// Handle a received AppleTalk PAP print job (*Inside AppleTalk*, Ch. 10) according to `mode`.
-    public static func process(job: PAPReceivedJob, mode: PrintOutputMode) throws -> PrintOutputResult {
-        try process(data: job.data, title: job.metadata.title, receivedAt: job.receivedAt, mode: mode)
+    /// Handle a received AppleTalk PAP print job (*Inside AppleTalk*, Ch. 10) according to `mode`
+    /// and the receiving virtual printer's ``ClassicPrinterType``.
+    public static func process(
+        job: PAPReceivedJob,
+        mode: PrintOutputMode,
+        options: PrintProcessingOptions = PrintProcessingOptions()
+    ) throws -> PrintOutputResult {
+        try process(
+            data: job.data,
+            title: job.metadata.title,
+            receivedAt: job.receivedAt,
+            mode: mode,
+            printerType: job.printerType,
+            options: options
+        )
     }
 
     /// Handle a received RFC 1179 LPR print job according to `mode`.
     public static func process(job: LPRReceivedJob, mode: PrintOutputMode) throws -> PrintOutputResult {
-        try process(data: job.data, title: job.title, receivedAt: job.receivedAt, mode: mode)
+        try process(data: job.data, title: job.title, receivedAt: job.receivedAt, mode: mode, printerType: .laserWriter)
     }
 
-    /// Handle raw received PostScript/print data according to `mode`.
+    /// Handle raw received print data according to `mode`, `printerType`, and `options`.
     ///
-    /// Writes atomically using a timestamped, filesystem-sanitized base filename (deduplicated
-    /// with `-2`, `-3`, ... suffixes on collision). In `.savePDF` mode, tries `pstopdf`, `gs`,
-    /// and `cupsfilter` in order, retaining the `.ps` file if no converter succeeds.
+    /// - For `.laserWriter`: runs the PostScript DSC/PDF/CUPS pipeline.
+    /// - For `.imageWriterII` / `.imageWriterLQ`: decodes via ``ImageWriterDecoder`` into RGBA
+    ///   pages and writes pure-Swift PDF 1.4, pure-Swift PNG, raw `.iw2`/`.iwlq`, or CUPS PDF.
+    /// - For `.deskWriter`: decodes via ``PCL3Decoder`` into RGBA pages and writes pure-Swift PDF/PNG/raw/CUPS.
+    /// - For `.styleWriter`: analyzes/decodes via ``StyleWriterDecoder``; renders decodable text/PCL3
+    ///   to PDF/PNG/CUPS and preserves proprietary GrayShare/ColorShare binary streams losslessly as `.swraw`.
     public static func process(
         data: Data,
         title: String?,
         receivedAt: Date = Date(),
-        mode: PrintOutputMode
+        mode: PrintOutputMode,
+        printerType: ClassicPrinterType = .laserWriter,
+        options: PrintProcessingOptions = PrintProcessingOptions()
     ) throws -> PrintOutputResult {
         #if os(WASI)
         throw PrintBackendError.unsupportedOnPlatform
         #else
+        if printerType != .laserWriter {
+            return try processClassicRasterJob(
+                data: data,
+                title: title,
+                receivedAt: receivedAt,
+                mode: mode,
+                printerType: printerType,
+                options: options
+            )
+        }
+
         let baseName = makeSafeBaseName(title: title, date: receivedAt)
 
         switch mode {
-        case .savePostScript(let directory):
+        case .savePostScript(let directory), .saveRaw(let directory):
             try ensureDirectory(directory)
             let psURL = uniqueFileURL(in: directory, baseName: baseName, ext: "ps")
             do {
@@ -144,6 +191,31 @@ public enum PrintOutputBackend {
                 format: "PostScript",
                 detail: "Saved \(psURL.lastPathComponent)"
             )
+
+        case .savePNG(let directory):
+            try ensureDirectory(directory)
+            let psURL = uniqueFileURL(in: directory, baseName: baseName, ext: "ps")
+            let pngURL = uniqueFileURL(in: directory, baseName: baseName, ext: "png")
+            do {
+                try data.write(to: psURL, options: .atomic)
+            } catch {
+                throw PrintBackendError.writeFailed(error.localizedDescription)
+            }
+            if convertPostScriptToPNG(inputPS: psURL, outputPNG: pngURL) {
+                try? FileManager.default.removeItem(at: psURL)
+                return PrintOutputResult(
+                    outputURL: pngURL,
+                    format: "PNG",
+                    detail: "Saved \(pngURL.lastPathComponent)"
+                )
+            } else {
+                try? FileManager.default.removeItem(at: pngURL)
+                return PrintOutputResult(
+                    outputURL: psURL,
+                    format: "PostScript",
+                    detail: "Saved \(psURL.lastPathComponent) (PNG converter unavailable)"
+                )
+            }
 
         case .savePDF(let directory):
             try ensureDirectory(directory)
@@ -173,33 +245,204 @@ public enum PrintOutputBackend {
             }
 
         case .cupsPrinter(let printerName):
-            let tempDir = FileManager.default.temporaryDirectory
-            let tempPS = uniqueFileURL(in: tempDir, baseName: baseName, ext: "ps")
-            do {
-                try data.write(to: tempPS, options: .atomic)
-            } catch {
-                throw PrintBackendError.writeFailed(error.localizedDescription)
-            }
-            defer { try? FileManager.default.removeItem(at: tempPS) }
-
-            let effectiveTitle = title ?? baseName
-            let (status, stdout, stderr) = runTool(
-                executable: "lp",
-                arguments: ["-d", printerName, "-t", effectiveTitle, tempPS.path]
-            )
-            guard status == 0 else {
-                let errMsg = stderr.isEmpty ? stdout : stderr
-                throw PrintBackendError.cupsSpoolFailed(errMsg.isEmpty ? "lp exited with status \(status)" : errMsg)
-            }
-            let summary = trimWhitespaceAndNewlines(stdout)
-            return PrintOutputResult(
-                outputURL: nil,
-                format: "CUPS",
-                detail: summary.isEmpty ? "Sent to \(printerName)" : summary
+            return try spoolToCUPS(
+                data: data,
+                ext: "ps",
+                baseName: baseName,
+                title: title,
+                printerName: printerName
             )
         }
         #endif
     }
+
+    #if !os(WASI)
+    /// Process non-PostScript classic AppleTalk printer streams (ImageWriter II, ImageWriter LQ,
+    /// HP DeskWriter PCL3, and Color StyleWriter / GrayShare) into pure-Swift PDF, PNG, Raw, or CUPS.
+    private static func processClassicRasterJob(
+        data: Data,
+        title: String?,
+        receivedAt: Date,
+        mode: PrintOutputMode,
+        printerType: ClassicPrinterType,
+        options: PrintProcessingOptions
+    ) throws -> PrintOutputResult {
+        let effectiveTitle = (title?.isEmpty == false) ? title! : "\(printerType.displayName) Job"
+        let baseName = makeSafeBaseName(title: effectiveTitle, date: receivedAt)
+        let rawExt = printerType.rawFileExtension
+
+        // Raw output saves original wire bytes directly with no decoding.
+        if case .saveRaw(let directory) = mode {
+            return try writeRawSpool(data: data, directory: directory, baseName: baseName, ext: rawExt, formatLabel: "Raw (\(rawExt.uppercased()))")
+        }
+        if case .savePostScript(let directory) = mode {
+            return try writeRawSpool(data: data, directory: directory, baseName: baseName, ext: rawExt, formatLabel: "Raw (\(rawExt.uppercased()))")
+        }
+
+        // Decode into pure-Swift RGBA pages
+        let decodedPages: [RasterPage]
+        let diagnosticNote: String?
+        switch printerType {
+        case .imageWriterII:
+            let res = ImageWriterDecoder(
+                options: ImageWriterDecoderOptions(model: .imageWriterII, greenBarPaper: options.greenBarPaper)
+            ).decode(data)
+            decodedPages = res.pages
+            diagnosticNote = nil
+        case .imageWriterLQ:
+            let res = ImageWriterDecoder(
+                options: ImageWriterDecoderOptions(model: .imageWriterLQ, greenBarPaper: options.greenBarPaper)
+            ).decode(data)
+            decodedPages = res.pages
+            diagnosticNote = nil
+        case .deskWriter:
+            let res = PCL3Decoder().decode(data)
+            decodedPages = res.pages
+            diagnosticNote = nil
+        case .styleWriter:
+            let res = StyleWriterDecoder().decode(data)
+            decodedPages = res.pages
+            diagnosticNote = res.summary
+        case .laserWriter:
+            decodedPages = []
+            diagnosticNote = nil
+        }
+
+        // If the stream is an opaque proprietary binary spool (e.g., ColorShare QuickDraw bands),
+        // preserve it losslessly as raw spool bytes.
+        if decodedPages.isEmpty {
+            switch mode {
+            case .savePDF(let directory), .savePNG(let directory), .savePostScript(let directory), .saveRaw(let directory):
+                var res = try writeRawSpool(
+                    data: data,
+                    directory: directory,
+                    baseName: baseName,
+                    ext: rawExt,
+                    formatLabel: "Raw"
+                )
+                if let note = diagnosticNote, let url = res.outputURL {
+                    res = PrintOutputResult(outputURL: url, format: "Raw", detail: "Saved \(url.lastPathComponent) (\(note))")
+                }
+                return res
+            case .cupsPrinter(let printerName):
+                return try spoolToCUPS(
+                    data: data,
+                    ext: rawExt,
+                    baseName: baseName,
+                    title: effectiveTitle,
+                    printerName: printerName
+                )
+            }
+        }
+
+        switch mode {
+        case .savePDF(let directory):
+            try ensureDirectory(directory)
+            let pdfURL = uniqueFileURL(in: directory, baseName: baseName, ext: "pdf")
+            let pdfData = RasterPageEncoder.encodePDF(decodedPages, title: effectiveTitle)
+            do {
+                try pdfData.write(to: pdfURL, options: .atomic)
+            } catch {
+                throw PrintBackendError.writeFailed(error.localizedDescription)
+            }
+            let pageSuffix = decodedPages.count > 1 ? " (\(decodedPages.count) pages)" : ""
+            return PrintOutputResult(
+                outputURL: pdfURL,
+                format: "PDF",
+                detail: "Saved \(pdfURL.lastPathComponent)\(pageSuffix)"
+            )
+
+        case .savePNG(let directory):
+            try ensureDirectory(directory)
+            var firstURL: URL?
+            for (idx, page) in decodedPages.enumerated() {
+                let stem = decodedPages.count == 1 ? baseName : "\(baseName)-p\(idx + 1)"
+                let pngURL = uniqueFileURL(in: directory, baseName: stem, ext: "png")
+                let pngData = RasterPageEncoder.encodePNG(page)
+                do {
+                    try pngData.write(to: pngURL, options: .atomic)
+                } catch {
+                    throw PrintBackendError.writeFailed(error.localizedDescription)
+                }
+                if firstURL == nil {
+                    firstURL = pngURL
+                }
+            }
+            let summary = decodedPages.count == 1
+                ? "Saved \(firstURL?.lastPathComponent ?? "\(baseName).png")"
+                : "Saved \(decodedPages.count) PNG pages (\(firstURL?.lastPathComponent ?? baseName)...)"
+            return PrintOutputResult(outputURL: firstURL, format: "PNG", detail: summary)
+
+        case .cupsPrinter(let printerName):
+            let pdfData = RasterPageEncoder.encodePDF(decodedPages, title: effectiveTitle)
+            return try spoolToCUPS(
+                data: pdfData,
+                ext: "pdf",
+                baseName: baseName,
+                title: effectiveTitle,
+                printerName: printerName
+            )
+
+        case .savePostScript, .saveRaw:
+            // Handled above
+            fatalError("unreachable")
+        }
+    }
+
+    private static func writeRawSpool(
+        data: Data,
+        directory: URL,
+        baseName: String,
+        ext: String,
+        formatLabel: String
+    ) throws -> PrintOutputResult {
+        try ensureDirectory(directory)
+        let url = uniqueFileURL(in: directory, baseName: baseName, ext: ext)
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            throw PrintBackendError.writeFailed(error.localizedDescription)
+        }
+        return PrintOutputResult(
+            outputURL: url,
+            format: formatLabel,
+            detail: "Saved \(url.lastPathComponent)"
+        )
+    }
+
+    private static func spoolToCUPS(
+        data: Data,
+        ext: String,
+        baseName: String,
+        title: String?,
+        printerName: String
+    ) throws -> PrintOutputResult {
+        let tempDir = FileManager.default.temporaryDirectory
+        let tempFile = uniqueFileURL(in: tempDir, baseName: baseName, ext: ext)
+        do {
+            try data.write(to: tempFile, options: .atomic)
+        } catch {
+            throw PrintBackendError.writeFailed(error.localizedDescription)
+        }
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let effectiveTitle = title ?? baseName
+        let (status, stdout, stderr) = runTool(
+            executable: "lp",
+            arguments: ["-d", printerName, "-t", effectiveTitle, tempFile.path]
+        )
+        guard status == 0 else {
+            let errMsg = stderr.isEmpty ? stdout : stderr
+            throw PrintBackendError.cupsSpoolFailed(errMsg.isEmpty ? "lp exited with status \(status)" : errMsg)
+        }
+        let summary = trimWhitespaceAndNewlines(stdout)
+        return PrintOutputResult(
+            outputURL: nil,
+            format: "CUPS",
+            detail: summary.isEmpty ? "Sent to \(printerName)" : summary
+        )
+    }
+    #endif
 
     /// Discover locally configured CUPS printer queue names via `lpstat -a`, sorted case-insensitively.
     public static func listCUPSPrinters() -> [String] {
@@ -221,7 +464,74 @@ public enum PrintOutputBackend {
         #endif
     }
 
-    // MARK: - Client Input Preparation (.ps / .pdf / .txt -> PostScript)
+    // MARK: - Client Input Preparation (.ps / .pdf / .txt / images -> Printer Stream)
+
+    /// Prepare a local file for transmission to any classic AppleTalk printer over PAP:
+    /// - `.laserWriter`: delegates to ``preparePostScript(from:)``.
+    /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`, `.styleWriter`:
+    ///   - Raw printer escape streams (`.iw2`, `.iwlq`, `.pcl`, `.prn`, `.raw`, or leading `ESC`) pass through verbatim.
+    ///   - Raster images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.ppm`, `.tif`, `.tiff`, `.gif`) are decoded to RGBA
+    ///     and encoded with ``VintagePrinterEncoder``.
+    ///   - Plain text files are encoded with ``VintagePrinterEncoder`` for the target printer.
+    public static func prepareJob(
+        from fileURL: URL,
+        for printerType: ClassicPrinterType,
+        colorMode: Bool = false
+    ) throws -> Data {
+        if printerType == .laserWriter {
+            return try preparePostScript(from: fileURL)
+        }
+        #if os(WASI)
+        throw PrintBackendError.unsupportedOnPlatform
+        #else
+        let rawData: Data
+        do {
+            rawData = try Data(contentsOf: fileURL)
+        } catch {
+            throw PrintBackendError.inputReadFailed(error.localizedDescription)
+        }
+
+        let ext = fileURL.pathExtension.lowercased()
+        let rawExts: Set<String> = ["iw2", "iwlq", "pcl", "prn", "raw", "swraw"]
+        if rawExts.contains(ext) || rawData.first == 0x1B {
+            return rawData
+        }
+
+        let imageExts: Set<String> = ["png", "jpg", "jpeg", "bmp", "ppm", "tif", "tiff", "gif"]
+        if imageExts.contains(ext) || rawData.starts(with: Data(RasterPageEncoder.pngSignature)) {
+            if let page = loadRasterImage(from: rawData, maxWidth: printerType == .imageWriterLQ ? 1440 : 576) {
+                switch printerType {
+                case .imageWriterII:
+                    return VintagePrinterEncoder.encodeImageForImageWriterII(page, colorMode: colorMode, pitch: .extended72)
+                case .imageWriterLQ:
+                    return VintagePrinterEncoder.encodeImageForImageWriterLQ(page, colorMode: colorMode)
+                case .deskWriter, .styleWriter:
+                    return VintagePrinterEncoder.encodeImageForDeskWriter(
+                        page,
+                        colorMode: colorMode ? .cmy : .monochrome,
+                        compression: .tiffPackBits,
+                        dpi: 150
+                    )
+                case .laserWriter:
+                    break
+                }
+            }
+        }
+
+        let text = String(data: rawData, encoding: .utf8)
+            ?? String(decoding: rawData, as: UTF8.self)
+        switch printerType {
+        case .imageWriterII:
+            return VintagePrinterEncoder.encodeTextForImageWriterII(text)
+        case .imageWriterLQ:
+            return VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
+        case .deskWriter, .styleWriter:
+            return VintagePrinterEncoder.encodeTextForDeskWriter(text)
+        case .laserWriter:
+            return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
+        }
+        #endif
+    }
 
     /// Prepare a local file for transmission to a PostScript LaserWriter over PAP or LPR:
     /// - `.ps` / `.eps` (or `%!` / `\x04%!` PostScript magic) -> passed through verbatim
@@ -464,6 +774,113 @@ public enum PrintOutputBackend {
         }
 
         return false
+    }
+
+    /// Rasterize a PostScript file to a PNG image via Ghostscript (`gs -sDEVICE=png16m`) if installed.
+    private static func convertPostScriptToPNG(inputPS: URL, outputPNG: URL) -> Bool {
+        if findExecutable("gs") != nil {
+            let (status, _, _) = runTool(
+                executable: "gs",
+                arguments: [
+                    "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
+                    "-r144",
+                    "-sDEVICE=png16m",
+                    "-sOutputFile=\(outputPNG.path)",
+                    inputPS.path,
+                ]
+            )
+            if status == 0, FileManager.default.fileExists(atPath: outputPNG.path) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Decode a local raster image file (PNG/JPEG/BMP/TIFF via ImageIO on macOS, or PPM P6 cross-platform)
+    /// into a ``RasterPage`` scaled to fit `maxWidth`.
+    private static func loadRasterImage(from data: Data, maxWidth: Int) -> RasterPage? {
+        // Cross-platform PPM P6 ("P6\nW H\n255\n<RGB>") decoder (works on both macOS and Linux)
+        if data.count > 10 && data[data.startIndex] == 0x50 && data[data.startIndex + 1] == 0x36 {
+            if let ppm = decodeBinaryPPM(data) {
+                return ppm
+            }
+        }
+        #if canImport(ImageIO) && canImport(CoreGraphics)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return nil
+        }
+        let srcW = cgImage.width
+        let srcH = cgImage.height
+        guard srcW > 0, srcH > 0 else { return nil }
+        let targetW = min(maxWidth, srcW)
+        let targetH = max(1, Int((Double(srcH) * Double(targetW) / Double(srcW)).rounded()))
+        var page = RasterPage(width: targetW, height: targetH, dpiX: 72, dpiY: 72)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let ok = page.rgba.withUnsafeMutableBytes { buf -> Bool in
+            guard let base = buf.baseAddress,
+                  let ctx = CGContext(
+                    data: base,
+                    width: targetW,
+                    height: targetH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: targetW * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                  ) else { return false }
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: targetW, height: targetH))
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+            return true
+        }
+        return ok ? page : nil
+        #else
+        return nil
+        #endif
+    }
+
+    /// Minimal binary PPM (`P6`) parser for cross-platform Linux image-to-printer encoding without ImageIO.
+    private static func decodeBinaryPPM(_ data: Data) -> RasterPage? {
+        let bytes = Array(data)
+        var idx = 2 // past "P6"
+        func nextToken() -> String? {
+            while idx < bytes.count {
+                let b = bytes[idx]
+                if b == 0x23 { // '#' comment to EOL
+                    while idx < bytes.count && bytes[idx] != 0x0A { idx += 1 }
+                } else if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                    idx += 1
+                } else {
+                    break
+                }
+            }
+            guard idx < bytes.count else { return nil }
+            let start = idx
+            while idx < bytes.count {
+                let b = bytes[idx]
+                if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x23 { break }
+                idx += 1
+            }
+            return String(decoding: bytes[start..<idx], as: UTF8.self)
+        }
+        guard let wStr = nextToken(), let hStr = nextToken(), let maxStr = nextToken(),
+              let w = Int(wStr), let h = Int(hStr), let maxVal = Int(maxStr),
+              w > 0, h > 0, maxVal == 255 else {
+            return nil
+        }
+        if idx < bytes.count && (bytes[idx] == 0x0A || bytes[idx] == 0x20 || bytes[idx] == 0x0D || bytes[idx] == 0x09) {
+            idx += 1
+        }
+        guard idx + w * h * 3 <= bytes.count else { return nil }
+        var page = RasterPage(width: w, height: h, dpiX: 72, dpiY: 72)
+        for y in 0..<h {
+            for x in 0..<w {
+                let p = idx + (y * w + x) * 3
+                page.setPixel(x: x, y: y, color: RasterColor(r: bytes[p], g: bytes[p + 1], b: bytes[p + 2]))
+            }
+        }
+        return page
     }
 
     /// Convert a PDF file to PostScript Level 2 using Ghostscript (`gs -sDEVICE=ps2write`)

@@ -19,7 +19,9 @@ private let papServerLogger = Logger(label: "com.codebutler.aftertalk.pap.server
 
 public struct PAPServerConfiguration: Sendable, Equatable {
     public var printerName: String
+    public var printerType: ClassicPrinterType
     public var nbpType: String
+    public var additionalNBPTypes: [String]
     public var zone: String
     public var flowQuantum: UInt8
     public var maxConcurrentJobs: Int
@@ -30,27 +32,40 @@ public struct PAPServerConfiguration: Sendable, Equatable {
     public var printerProfile: PostScriptPrinterProfile
 
     public init(
-        printerName: String = "AfterTalk LaserWriter",
-        nbpType: String = PAPConstants.nbpType,
+        printerName: String? = nil,
+        printerType: ClassicPrinterType = .laserWriter,
+        nbpType: String? = nil,
+        additionalNBPTypes: [String]? = nil,
         zone: String = "*",
         flowQuantum: UInt8 = PAPConstants.defaultFlowQuantum,
         maxConcurrentJobs: Int = 1,
-        idleStatus: String = "status: idle",
-        busyStatus: String = "status: busy; source: AppleTalk",
-        slsSocket: UInt8 = PAPConstants.defaultSLSSocket,
+        idleStatus: String? = nil,
+        busyStatus: String? = nil,
+        slsSocket: UInt8? = nil,
         timing: PAPTiming = .standard,
         printerProfile: PostScriptPrinterProfile = .laserWriter16_600PS
     ) {
-        self.printerName = printerName
-        self.nbpType = nbpType
+        self.printerType = printerType
+        self.printerName = printerName ?? printerType.defaultPrinterName
+        self.nbpType = nbpType ?? printerType.nbpType
+        self.additionalNBPTypes = additionalNBPTypes ?? printerType.aliasNBPTypes
         self.zone = zone
         self.flowQuantum = PAPATPControl.clampFlowQuantum(flowQuantum)
         self.maxConcurrentJobs = max(1, maxConcurrentJobs)
-        self.idleStatus = idleStatus
-        self.busyStatus = busyStatus
-        self.slsSocket = slsSocket
+        self.idleStatus = idleStatus ?? printerType.defaultIdleStatus
+        self.busyStatus = busyStatus ?? printerType.defaultBusyStatus
+        self.slsSocket = slsSocket ?? printerType.defaultSLSSocket
         self.timing = timing
         self.printerProfile = printerProfile
+    }
+
+    /// All NBP entity types advertised by this virtual printer (canonical `nbpType` + any aliases).
+    public var allAdvertisedNBPTypes: [String] {
+        var result = [nbpType]
+        for alias in additionalNBPTypes where !result.contains(where: { $0.caseInsensitiveCompare(alias) == .orderedSame }) {
+            result.append(alias)
+        }
+        return result
     }
 }
 
@@ -60,19 +75,25 @@ public struct PAPReceivedJob: Sendable, Equatable {
     public let metadata: PostScriptMetadata
     public let sourceAddress: AppleTalkAddress
     public let receivedAt: Date
+    public let printerType: ClassicPrinterType
+    public let printerName: String
 
     public init(
         id: UUID = UUID(),
         data: Data,
         metadata: PostScriptMetadata,
         sourceAddress: AppleTalkAddress,
-        receivedAt: Date = Date()
+        receivedAt: Date = Date(),
+        printerType: ClassicPrinterType = .laserWriter,
+        printerName: String = ""
     ) {
         self.id = id
         self.data = data
         self.metadata = metadata
         self.sourceAddress = sourceAddress
         self.receivedAt = receivedAt
+        self.printerType = printerType
+        self.printerName = printerName
     }
 }
 
@@ -220,24 +241,43 @@ public struct PAPArbitrationStateMachine: Sendable {
 
 // MARK: - Standalone Socket Multiplexer (for AppleTalkDatagramIO mode)
 
-private final class PAPSocketMux: @unchecked Sendable {
+internal final class PAPSocketMux: @unchecked Sendable {
     private let io: AppleTalkDatagramIO
     private let lock = PAPServerLock()
     private var queues: [UInt8: AsyncStream<AppleTalkDatagram>.Continuation] = [:]
+    private var reservedSockets: Set<UInt8> = []
     private var nextDynamic: UInt8 = 128
 
     init(io: AppleTalkDatagramIO) {
         self.io = io
     }
 
+    func bindFixedSocket(_ socket: UInt8) -> PAPMuxedSocketIO {
+        lock.withLock {
+            reservedSockets.insert(socket)
+            let (stream, cont) = AsyncStream.makeStream(of: AppleTalkDatagram.self)
+            queues[socket] = cont
+            return PAPMuxedSocketIO(
+                parentIO: io,
+                socketNumber: socket,
+                stream: stream,
+                onClose: { [weak self] in self?.release(socket) }
+            )
+        }
+    }
+
     func openDynamicSocket(excluding reserved: UInt8) -> (socket: UInt8, io: PAPMuxedSocketIO)? {
+        openDynamicSocket(excludingSet: [reserved])
+    }
+
+    func openDynamicSocket(excludingSet extraReserved: Set<UInt8>) -> (socket: UInt8, io: PAPMuxedSocketIO)? {
         lock.withLock {
             let range = 128...254
             let count = range.count
             for step in 0..<count {
                 let offset = (Int(nextDynamic) - 128 + step) % count
                 let candidate = UInt8(128 + offset)
-                if candidate != reserved && queues[candidate] == nil {
+                if !extraReserved.contains(candidate) && !reservedSockets.contains(candidate) && queues[candidate] == nil {
                     nextDynamic = UInt8(128 + ((offset + 1) % count))
                     let (stream, cont) = AsyncStream.makeStream(of: AppleTalkDatagram.self)
                     queues[candidate] = cont
@@ -265,7 +305,8 @@ private final class PAPSocketMux: @unchecked Sendable {
 
     func release(_ socket: UInt8) {
         let cont: AsyncStream<AppleTalkDatagram>.Continuation? = lock.withLock {
-            queues.removeValue(forKey: socket)
+            reservedSockets.remove(socket)
+            return queues.removeValue(forKey: socket)
         }
         cont?.finish()
     }
@@ -274,6 +315,7 @@ private final class PAPSocketMux: @unchecked Sendable {
         let all: [AsyncStream<AppleTalkDatagram>.Continuation] = lock.withLock {
             let values = Array(queues.values)
             queues.removeAll()
+            reservedSockets.removeAll()
             return values
         }
         for cont in all {
@@ -282,7 +324,7 @@ private final class PAPSocketMux: @unchecked Sendable {
     }
 }
 
-private final class PAPMuxedSocketIO: AppleTalkDatagramIO, AppleTalkDirectReplying, @unchecked Sendable {
+internal final class PAPMuxedSocketIO: AppleTalkDatagramIO, AppleTalkDirectReplying, @unchecked Sendable {
     private let parentIO: AppleTalkDatagramIO
     let socketNumber: UInt8
     private var iterator: AsyncStream<AppleTalkDatagram>.AsyncIterator
@@ -391,6 +433,8 @@ public actor PAPServer {
     private enum Mode {
         case node(AppleTalkNode)
         case standalone(io: AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
+        /// Multiplexed under a `PAPMultiPrinterServer` sharing one `AppleTalkDatagramIO` and `PAPSocketMux`.
+        case multiplexed(slsIO: AppleTalkDatagramIO, slsAddress: AppleTalkAddress, sharedMux: PAPSocketMux)
     }
 
     public let configuration: PAPServerConfiguration
@@ -441,6 +485,22 @@ public actor PAPServer {
         self.arbitration = PAPArbitrationStateMachine(maxConcurrentJobs: configuration.maxConcurrentJobs)
     }
 
+    /// Internal initializer used by ``PAPMultiPrinterServer`` when multiplexing multiple virtual
+    /// printers over one shared standalone `AppleTalkDatagramIO` and ``PAPSocketMux``.
+    internal init(
+        multiplexedSLSIO: AppleTalkDatagramIO,
+        slsAddress: AppleTalkAddress,
+        sharedMux: PAPSocketMux,
+        configuration: PAPServerConfiguration,
+        onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)?
+    ) {
+        self.mode = .multiplexed(slsIO: multiplexedSLSIO, slsAddress: slsAddress, sharedMux: sharedMux)
+        self.configuration = configuration
+        self.queryResponder = PostScriptQueryResponder(profile: configuration.printerProfile)
+        self.onJobReceived = onJobReceived
+        self.arbitration = PAPArbitrationStateMachine(maxConcurrentJobs: configuration.maxConcurrentJobs)
+    }
+
     /// The bound SLS address (`net.node.socket`), once started.
     public var listeningAddress: AppleTalkAddress? { slsAddress }
 
@@ -475,11 +535,14 @@ public actor PAPServer {
         case .node(let node):
             let socket = try await node.openSocket()
             let fittedName = NBPNameMatcher.fitted(configuration.printerName)
-            try socket.registerNBPName(
-                object: fittedName,
-                type: configuration.nbpType,
-                zone: configuration.zone
-            )
+            // Inside AppleTalk Ch. 10 p. 10-20 (`PAPRegName`): register canonical NBP type and any aliases.
+            for nbpType in configuration.allAdvertisedNBPTypes {
+                try socket.registerNBPName(
+                    object: fittedName,
+                    type: nbpType,
+                    zone: configuration.zone
+                )
+            }
             self.slsIO = socket
             self.slsAddress = socket.address
 
@@ -509,6 +572,10 @@ public actor PAPServer {
                 socket: configuration.slsSocket
             )
             self.standaloneMux = PAPSocketMux(io: io)
+
+        case .multiplexed(let muxedSLSIO, let boundAddr, _):
+            self.slsIO = muxedSLSIO
+            self.slsAddress = boundAddr
         }
 
         isRunning = true
@@ -557,7 +624,7 @@ public actor PAPServer {
         standaloneMux = nil
 
         switch mode {
-        case .node:
+        case .node, .multiplexed:
             await slsIO?.close()
         case .standalone(_, _, _, let ownsIO):
             if ownsIO {
@@ -676,20 +743,25 @@ public actor PAPServer {
                 localZone: learnedLocalZone
             )
         }
+        let matchingTypes = configuration.allAdvertisedNBPTypes.filter {
+            AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: $0)
+        }
         guard AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: name),
-              AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: configuration.nbpType),
+              !matchingTypes.isEmpty,
               zoneMatches else {
             return
         }
-        let tuple = NBPTuple(
-            network: slsAddress.network,
-            node: slsAddress.node,
-            socket: slsAddress.socket,
-            object: name,
-            type: configuration.nbpType,
-            zone: "*"
-        )
-        let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: [tuple])
+        let tuples = matchingTypes.map { matchedType in
+            NBPTuple(
+                network: slsAddress.network,
+                node: slsAddress.node,
+                socket: slsAddress.socket,
+                object: name,
+                type: matchedType,
+                zone: "*"
+            )
+        }
+        let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: tuples)
         let requester: AppleTalkAddress
         if req.node != 0 || req.socket != 0 {
             requester = AppleTalkAddress(network: req.network, node: req.node, socket: req.socket)
@@ -774,6 +846,8 @@ public actor PAPServer {
             } else {
                 allocated = nil
             }
+        case .multiplexed(_, let slsAddr, let sharedMux):
+            allocated = sharedMux.openDynamicSocket(excluding: slsAddr.socket)
         }
 
         guard let (rsSocket, connIO) = allocated else {
@@ -865,6 +939,8 @@ public actor PAPServer {
         var accumulated = Data()
         var receivedEOF = false
         var answeredInteractiveQuery = false
+        // Per Inside AppleTalk Ch. 14 p. 14-12, PostScript DSC 2.0 queries apply only to LaserWriter.
+        let handleDSCQueries = configuration.printerType.supportsPostScriptDSCQueries
 
         do {
             while !Task.isCancelled && !receivedEOF {
@@ -875,7 +951,8 @@ public actor PAPServer {
                 receivedEOF = result.eof
 
                 // Handle interactive pre-job query (e.g. rUaSpooler) sent without PAP EOF
-                if !receivedEOF,
+                if handleDSCQueries,
+                   !receivedEOF,
                    !accumulated.isEmpty,
                    !startsWithQueryHeader(accumulated),
                    queryResponder.hasCompleteQueryBlock(accumulated),
@@ -889,7 +966,7 @@ public actor PAPServer {
                 }
             }
 
-            if !accumulated.isEmpty && queryResponder.isQueryDocument(accumulated) {
+            if handleDSCQueries && !accumulated.isEmpty && queryResponder.isQueryDocument(accumulated) {
                 let reply = queryResponder.respond(to: accumulated)
                 try await connection.writeAll(reply, eof: true)
                 await connection.waitForPeerClose(timeout: .milliseconds(500))
@@ -898,13 +975,15 @@ public actor PAPServer {
                 try? await connection.write(Data(), eof: true)
                 await connection.waitForPeerClose(timeout: .milliseconds(500))
 
-                let metadata = PostScriptMetadata.parse(accumulated)
+                let metadata = handleDSCQueries ? PostScriptMetadata.parse(accumulated) : PostScriptMetadata()
                 let job = PAPReceivedJob(
                     id: jobID,
                     data: accumulated,
                     metadata: metadata,
                     sourceAddress: sourceAddress,
-                    receivedAt: Date()
+                    receivedAt: Date(),
+                    printerType: configuration.printerType,
+                    printerName: configuration.printerName
                 )
                 if let handler = onJobReceived {
                     await handler(job)
@@ -916,14 +995,16 @@ public actor PAPServer {
             }
         } catch PAPError.connectionClosed {
             // Peer closed after completing transfer (or aborted)
-            if !accumulated.isEmpty && !queryResponder.isQueryDocument(accumulated) && receivedEOF {
-                let metadata = PostScriptMetadata.parse(accumulated)
+            if !accumulated.isEmpty && (!handleDSCQueries || !queryResponder.isQueryDocument(accumulated)) && receivedEOF {
+                let metadata = handleDSCQueries ? PostScriptMetadata.parse(accumulated) : PostScriptMetadata()
                 let job = PAPReceivedJob(
                     id: jobID,
                     data: accumulated,
                     metadata: metadata,
                     sourceAddress: sourceAddress,
-                    receivedAt: Date()
+                    receivedAt: Date(),
+                    printerType: configuration.printerType,
+                    printerName: configuration.printerName
                 )
                 if let handler = onJobReceived {
                     await handler(job)

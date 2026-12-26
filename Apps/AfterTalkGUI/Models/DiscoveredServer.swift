@@ -141,7 +141,11 @@ struct AppleTalkDeviceNode: Identifiable, Equatable {
         case "AFPServer": return "File Server"
         case "Workstation": return "Workstation"
         case "LaserWriter": return "LaserWriter"
-        case "ImageWriter": return "ImageWriter"
+        case "ImageWriter": return "ImageWriter II"
+        case "LQ": return "ImageWriter LQ"
+        case "DeskWriter": return "HP DeskWriter"
+        case "Color StyleWriter", "Color StyleWriter Pro", "StyleWriter", "GrayShare":
+            return "Color StyleWriter"
         case "PPCToolBox": return "Program Linking"
         case "TimeLord": return "Time Server"
         case "Timbuktu": return "Timbuktu"

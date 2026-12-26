@@ -1,7 +1,9 @@
 // SettingsPrintingTab.swift
 // AfterTalkGUI
 //
-// Settings Tab 3: Printing (Virtual LaserWriter PAP/LPR printer sharing).
+// Settings Tab 3: Printing (Multi-Printer Classic AppleTalk PAP + RFC 1179 LPR sharing).
+// Supports hosting LaserWriter, ImageWriter II, ImageWriter LQ, HP DeskWriter, and
+// Color StyleWriter (GrayShare) simultaneously on distinct ATP/PAP sockets.
 
 import Foundation
 import RetroProxy
@@ -11,37 +13,41 @@ import CImGui
 import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
+import PAPProtocol
 
 extension SettingsScreen {
-    // MARK: - Tab 3: Printing (Virtual LaserWriter)
+    // MARK: - Tab 3: Printing (Virtual Classic AppleTalk Printers)
 
     @UIBuilder func renderPrintingTab() -> Void {
         let boxInnerWidth: Float = tabInnerWidth - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Printer Name:", "Share on:", "Destination:", "Output Folder:", "CUPS Printer:"],
+            labels: ["Base Name:", "Share on:", "Destination:", "Output Folder:", "CUPS Printer:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(120, boxInnerWidth - labelColX)
 
-        // Header with LaserWriter icon, status, and Start/Stop button
+        // Header with classic LaserWriter icon, status, and Start/Stop button
         Image(textureID: SystemIconTextures.shared.laserWriter32, size: ImVec2(32, 32))
         SameLine(spacing: 12)
         Group {
             if printing.isRunning {
-                Text("Virtual LaserWriter is on.")
-                let displayName = printing.printerName.trimmingCharacters(in: .whitespacesAndNewlines)
-                let namePart = displayName.isEmpty ? "AfterTalk LaserWriter" : "\"\(displayName)\""
-                Caption("Advertising \(namePart) · \(PlatinumForm.plural(printing.receivedJobs.count, "print job")).")
+                let activeCount = printing.enabledPrinterTypes.count
+                Text(activeCount > 1 ? "Virtual AppleTalk Printers are on." : "Virtual AppleTalk Printer is on.")
+                let summary = printing.activePrinterSummary.isEmpty
+                    ? printing.enabledPrinterTypes.map(\.displayName).joined(separator: ", ")
+                    : printing.activePrinterSummary
+                let prefix = summary.isEmpty ? "LPR" : summary
+                Caption("Advertising \(prefix) · \(PlatinumForm.plural(printing.receivedJobs.count, "print job")).")
             } else if printing.isStarting {
-                Text("Starting Virtual LaserWriter...")
-                Caption("Registering LaserWriter on AppleTalk...")
+                Text("Starting Virtual Printers...")
+                Caption("Registering AppleTalk printers via NBP...")
             } else {
-                Text("Virtual LaserWriter is off.")
-                if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual LaserWriter is off." {
+                Text("Virtual AppleTalk Printers are off.")
+                if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual printers are off." {
                     Caption(printing.statusMessage)
                 } else {
-                    Caption("Accepts PostScript print jobs from Classic Macs over PAP or LPR.")
+                    Caption("Accepts Classic Mac print jobs over PAP (PostScript, ImageWriter, PCL3) or LPR.")
                 }
             }
         }
@@ -69,7 +75,8 @@ extension SettingsScreen {
                 printing.stop()
             }
         } else {
-            let canStart = (!printInterfaces.isEmpty || printing.enableLPR) && printing.currentOutputMode != nil
+            let hasAnyPrinter = !printing.enabledPrinterTypes.isEmpty || printing.enableLPR
+            let canStart = hasAnyPrinter && (!printInterfaces.isEmpty || printing.enableLPR) && printing.currentOutputMode != nil
             BeginDisabled(!canStart) { [self] in
                 Button("Start", size: ImVec2(startBtnW, 0)) { [self] in
                     printing.start(
@@ -90,13 +97,13 @@ extension SettingsScreen {
             }
         )
 
-        PlatinumGroupBox("Printer Identity", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Virtual Printers", width: tabInnerWidth) { [self] in
             BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
                 let nameBinding = Binding<String>(
                     get: { printing.printerName },
                     set: { printing.printerName = $0; printing.persistConfig() }
                 )
-                Text("Printer Name:").alignTextToFramePadding()
+                Text("Base Name:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(fieldWidth)
                 InputText("##pap_printer_name", text: nameBinding)
@@ -111,6 +118,34 @@ extension SettingsScreen {
                 )
 
                 Spacing()
+
+                // 2-column Platinum checkbox grid for simultaneous virtual AppleTalk printer types
+                let col2X: Float = boxInnerWidth * 0.50
+
+                let lwBinding = Binding<Bool>(
+                    get: { printing.enableLaserWriter },
+                    set: { printing.enableLaserWriter = $0; printing.persistConfig() }
+                )
+                let iw2Binding = Binding<Bool>(
+                    get: { printing.enableImageWriterII },
+                    set: { printing.enableImageWriterII = $0; printing.persistConfig() }
+                )
+                let iwlqBinding = Binding<Bool>(
+                    get: { printing.enableImageWriterLQ },
+                    set: { printing.enableImageWriterLQ = $0; printing.persistConfig() }
+                )
+                let dwBinding = Binding<Bool>(
+                    get: { printing.enableDeskWriter },
+                    set: { printing.enableDeskWriter = $0; printing.persistConfig() }
+                )
+                let swBinding = Binding<Bool>(
+                    get: { printing.enableStyleWriter },
+                    set: { printing.enableStyleWriter = $0; printing.persistConfig() }
+                )
+                let greenBarBinding = Binding<Bool>(
+                    get: { printing.imageWriterGreenBar },
+                    set: { printing.imageWriterGreenBar = $0; printing.persistConfig() }
+                )
                 let lprBinding = Binding<Bool>(
                     get: { printing.enableLPR },
                     set: { printing.enableLPR = $0; printing.persistConfig() }
@@ -119,20 +154,37 @@ extension SettingsScreen {
                     get: { printing.lprPort },
                     set: { printing.lprPort = String($0.filter(\.isNumber).prefix(5)); printing.persistConfig() }
                 )
-                Checkbox("Enable LPR (TCP/IP)", value: lprBinding)
+
+                Checkbox("LaserWriter (PostScript)", value: lwBinding)
+                SameLine(offsetFromStartX: col2X)
+                Checkbox("ImageWriter II (8-pin)", value: iw2Binding)
+
+                Checkbox("ImageWriter LQ (24-pin)", value: iwlqBinding)
+                SameLine(offsetFromStartX: col2X)
+                Checkbox("HP DeskWriter (PCL3)", value: dwBinding)
+
+                Checkbox("Color StyleWriter (GrayShare)", value: swBinding)
+                SameLine(offsetFromStartX: col2X)
+                Checkbox("LPR (TCP/IP)", value: lprBinding)
                 if printing.enableLPR {
-                    SameLine(spacing: 14)
+                    SameLine(spacing: 8)
                     Text("Port:").alignTextToFramePadding()
-                    SameLine(spacing: 6)
-                    SetNextItemWidth(64)
+                    SameLine(spacing: 4)
+                    SetNextItemWidth(54)
                     InputText("##pap_lpr_port", text: lprPortBinding)
                 }
+
+                if printing.hasImageWriterEnabled {
+                    Spacing()
+                    Checkbox("Use classic green-bar tractor-feed paper for ImageWriter output", value: greenBarBinding)
+                }
             }
+
             if printing.isRunning && !printing.boundLPRAddress.isEmpty {
                 Caption("LPR active at \(printing.boundLPRAddress) (Mac OS 8.1–9 Desktop Printer Utility)")
             } else if printing.enableLPR {
                 if let port = printing.parsedLPRPort, port < 1024 {
-                    Caption("Port \(port) requires elevated privileges; use e.g. 1515 without root.", wrapped: true)
+                    Caption("LPR port \(port) requires elevated privileges; use e.g. 1515 without root.", wrapped: true)
                 } else {
                     Caption("Accepts RFC 1179 LPR jobs from Mac OS 8.1–9 Desktop Printer Utility.", wrapped: true)
                 }
@@ -235,14 +287,15 @@ extension SettingsScreen {
                             let job = printing.receivedJobs[i]
                             Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(16, 16))
                             SameLine(spacing: 6)
+                            let printerLabel = job.printerType.displayName
                             if job.transport == .lpr {
                                 let source = job.userHost ?? job.fromAddress
                                 let queueName = (job.queue?.isEmpty == false) ? job.queue! : "lp"
-                                Text("\(job.title)  —  \(job.format) · LPR (\(source), \(queueName))")
-                                    .tooltip("Transport: LPR · Queue: \(queueName) · From: \(source)\n\(job.detail)")
+                                Text("\(job.title)  —  \(printerLabel) · \(job.format) · LPR (\(source), \(queueName))")
+                                    .tooltip("Printer: \(printerLabel) · Transport: LPR · Queue: \(queueName) · From: \(source)\n\(job.detail)")
                             } else {
-                                Text("\(job.title)  —  \(job.format) · PAP (\(job.fromAddress))")
-                                    .tooltip("Transport: PAP · From: \(job.fromAddress)\n\(job.detail)")
+                                Text("\(job.title)  —  \(printerLabel) · \(job.format) · PAP (\(job.fromAddress))")
+                                    .tooltip("Printer: \(printerLabel) · Transport: PAP · From: \(job.fromAddress)\n\(job.detail)")
                             }
                         }
                         .onDoubleClick { [self] i in
@@ -279,9 +332,10 @@ extension SettingsScreen {
 
         Spacing()
         ClassicSoftwareLinks(
-            prefix: "Classic Mac driver:",
+            prefix: "Classic Mac drivers:",
             links: [
                 ExternalLinkItem(label: "LaserWriter 8", url: "https://macintoshgarden.org/apps/laserwriter-driverssofts"),
+                ExternalLinkItem(label: "ImageWriter", url: "https://macintoshgarden.org/apps/appletalk-imagewriter-701"),
             ]
         )
 

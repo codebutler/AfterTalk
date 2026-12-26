@@ -75,6 +75,8 @@ enum ScreenshotCapture {
                 await runPacketMonitorCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_PING_CAPTURE"] == "1" {
                 await runPingCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_CLASSIC_PRINTERS_CAPTURE"] == "1" {
+                await runClassicPrintersCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_LPR_CAPTURE"] == "1" {
                 await runLPRPrintingCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_PAP_CAPTURE"] == "1" {

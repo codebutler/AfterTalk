@@ -1,11 +1,10 @@
 // PrintSharingService.swift
 // AfterTalkGUI
 //
-// In-app Virtual LaserWriter (PAP + optional RFC 1179 LPR spooler) service.
-// Advertises "<printerName>:LaserWriter@*" over AppleTalk, optionally listens on
-// TCP port 515 (configurable) for RFC 1179 LPR jobs from Mac OS 8.1-9 Desktop Printer
-// Utility, answers PostScript DSC 2.0 queries, and routes received jobs to PDF files,
-// raw .ps files, or a local CUPS printer.
+// In-app Virtual Classic AppleTalk Printers (PAP: LaserWriter, ImageWriter II,
+// ImageWriter LQ, HP DeskWriter, Color StyleWriter/GrayShare + optional RFC 1179 LPR)
+// service. Hosts one or more virtual printers simultaneously on distinct ATP/PAP
+// sockets and routes received jobs through `PrintOutputBackend` (PDF, PNG, Raw/PS, or CUPS).
 
 import Foundation
 import AppleTalkCore
@@ -28,6 +27,7 @@ struct ReceivedPrintJobRecord: Identifiable, Equatable {
     let detail: String
     let outputPath: String?
     let transport: PrintJobTransport
+    let printerType: ClassicPrinterType
     let userHost: String?
     let queue: String?
 
@@ -41,6 +41,7 @@ struct ReceivedPrintJobRecord: Identifiable, Equatable {
         detail: String,
         outputPath: String?,
         transport: PrintJobTransport = .pap,
+        printerType: ClassicPrinterType = .laserWriter,
         userHost: String? = nil,
         queue: String? = nil
     ) {
@@ -53,6 +54,7 @@ struct ReceivedPrintJobRecord: Identifiable, Equatable {
         self.detail = detail
         self.outputPath = outputPath
         self.transport = transport
+        self.printerType = printerType
         self.userHost = userHost
         self.queue = queue
     }
@@ -60,13 +62,15 @@ struct ReceivedPrintJobRecord: Identifiable, Equatable {
 
 enum PrintDestinationKind: Int32, CaseIterable {
     case savePDF = 0
-    case savePostScript = 1
-    case cupsPrinter = 2
+    case savePNG = 1
+    case savePostScript = 2
+    case cupsPrinter = 3
 
     var label: String {
         switch self {
         case .savePDF: return "Save as PDF"
-        case .savePostScript: return "Save as PostScript"
+        case .savePNG: return "Save as PNG"
+        case .savePostScript: return "Save as Raw / PostScript"
         case .cupsPrinter: return "Forward to CUPS Printer"
         }
     }
@@ -80,14 +84,26 @@ private struct PersistedPrintSharingConfig: Codable {
     var cupsPrinterName: String
     var enableLPR: Bool?
     var lprPort: String?
+    var enableLaserWriter: Bool?
+    var enableImageWriterII: Bool?
+    var enableImageWriterLQ: Bool?
+    var enableDeskWriter: Bool?
+    var enableStyleWriter: Bool?
+    var imageWriterGreenBar: Bool?
 }
 
 @MainActor
 final class PrintSharingService {
     private static let defaultsKey = "AfterTalkGUI.PrintSharingConfig.v1"
 
-    @State var printerName: String = "AfterTalk LaserWriter"
+    @State var printerName: String = "AfterTalk"
     @State var selectedInterface: String = ""
+    @State var enableLaserWriter: Bool = true
+    @State var enableImageWriterII: Bool = false
+    @State var enableImageWriterLQ: Bool = false
+    @State var enableDeskWriter: Bool = false
+    @State var enableStyleWriter: Bool = false
+    @State var imageWriterGreenBar: Bool = false
     @State var enableLPR: Bool = false
     @State var lprPort: String = "\(LPRConstants.defaultPort)"
     @State var destinationKind: Int32 = PrintDestinationKind.savePDF.rawValue
@@ -97,16 +113,17 @@ final class PrintSharingService {
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
-    @State var statusMessage: String = "Virtual LaserWriter is off."
+    @State var statusMessage: String = "Virtual printers are off."
     @State var errorMessage: String = ""
     @State var boundInterface: String = ""
     @State var boundAddress: String = ""
     @State var boundLPRAddress: String = ""
+    @State var activePrinterSummary: String = ""
 
     @State var receivedJobs: [ReceivedPrintJobRecord] = []
     @State var selectedJobIndex: Int32 = -1
 
-    private var server: PAPServer?
+    private var multiServer: PAPMultiPrinterServer?
     private var lprServer: LPRServer?
     private var serverTask: Task<Void, Never>?
     var peerNameResolver: (@Sendable (AppleTalkAddress) async -> String?)?
@@ -123,6 +140,20 @@ final class PrintSharingService {
         }
     }
 
+    var enabledPrinterTypes: [ClassicPrinterType] {
+        var types: [ClassicPrinterType] = []
+        if enableLaserWriter { types.append(.laserWriter) }
+        if enableImageWriterII { types.append(.imageWriterII) }
+        if enableImageWriterLQ { types.append(.imageWriterLQ) }
+        if enableDeskWriter { types.append(.deskWriter) }
+        if enableStyleWriter { types.append(.styleWriter) }
+        return types
+    }
+
+    var hasImageWriterEnabled: Bool {
+        enableImageWriterII || enableImageWriterLQ
+    }
+
     func persistConfig() {
         let cfg = PersistedPrintSharingConfig(
             printerName: printerName,
@@ -131,7 +162,13 @@ final class PrintSharingService {
             outputDirectory: outputDirectory,
             cupsPrinterName: cupsPrinterName,
             enableLPR: enableLPR,
-            lprPort: lprPort
+            lprPort: lprPort,
+            enableLaserWriter: enableLaserWriter,
+            enableImageWriterII: enableImageWriterII,
+            enableImageWriterLQ: enableImageWriterLQ,
+            enableDeskWriter: enableDeskWriter,
+            enableStyleWriter: enableStyleWriter,
+            imageWriterGreenBar: imageWriterGreenBar
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -145,11 +182,22 @@ final class PrintSharingService {
         }
         printerName = cfg.printerName
         selectedInterface = cfg.selectedInterface
-        destinationKind = cfg.destinationKind
+        // Clamp legacy destination indices gracefully
+        if PrintDestinationKind(rawValue: cfg.destinationKind) != nil {
+            destinationKind = cfg.destinationKind
+        } else {
+            destinationKind = PrintDestinationKind.savePDF.rawValue
+        }
         outputDirectory = cfg.outputDirectory
         cupsPrinterName = cfg.cupsPrinterName
         enableLPR = cfg.enableLPR ?? false
         lprPort = cfg.lprPort ?? "\(LPRConstants.defaultPort)"
+        enableLaserWriter = cfg.enableLaserWriter ?? true
+        enableImageWriterII = cfg.enableImageWriterII ?? false
+        enableImageWriterLQ = cfg.enableImageWriterLQ ?? false
+        enableDeskWriter = cfg.enableDeskWriter ?? false
+        enableStyleWriter = cfg.enableStyleWriter ?? false
+        imageWriterGreenBar = cfg.imageWriterGreenBar ?? false
     }
 
     func refreshCUPSPrinters() {
@@ -172,10 +220,14 @@ final class PrintSharingService {
             let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !path.isEmpty else { return nil }
             return .savePDF(directory: URL(fileURLWithPath: path))
+        case .savePNG:
+            let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty else { return nil }
+            return .savePNG(directory: URL(fileURLWithPath: path))
         case .savePostScript:
             let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !path.isEmpty else { return nil }
-            return .savePostScript(directory: URL(fileURLWithPath: path))
+            return .saveRaw(directory: URL(fileURLWithPath: path))
         case .cupsPrinter:
             let name = cupsPrinterName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return nil }
@@ -196,14 +248,20 @@ final class PrintSharingService {
         guard let outputMode = currentOutputMode else {
             let kind = PrintDestinationKind(rawValue: destinationKind) ?? .savePDF
             if kind == .cupsPrinter {
-                errorMessage = "Select a local CUPS printer before starting Virtual LaserWriter."
+                errorMessage = "Select a local CUPS printer before starting virtual printers."
             } else {
-                errorMessage = "Choose an output folder before starting Virtual LaserWriter."
+                errorMessage = "Choose an output folder before starting virtual printers."
             }
             return
         }
 
+        let selectedTypes = enabledPrinterTypes
         let lprEnabled = enableLPR
+        guard !selectedTypes.isEmpty || lprEnabled else {
+            errorMessage = "Enable at least one virtual AppleTalk printer type or LPR."
+            return
+        }
+
         let effectiveLPRPort: UInt16
         if lprEnabled {
             guard let port = parsedLPRPort else {
@@ -218,10 +276,10 @@ final class PrintSharingService {
         let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
         let interfaceName: String
         let useAppleTalk: Bool
-        if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
+        if !selectedTypes.isEmpty && !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
             interfaceName = selectedInterface
             useAppleTalk = true
-        } else if let first = validInterfaces.first {
+        } else if !selectedTypes.isEmpty, let first = validInterfaces.first {
             interfaceName = first
             selectedInterface = first
             useAppleTalk = true
@@ -234,16 +292,33 @@ final class PrintSharingService {
         }
 
         let cleanName = printerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveName = cleanName.isEmpty ? "AfterTalk LaserWriter" : cleanName
+        let effectiveBaseName = cleanName.isEmpty ? "AfterTalk" : cleanName
+        let processingOptions = PrintProcessingOptions(greenBarPaper: imageWriterGreenBar)
         persistConfig()
 
-        let papConfig = PAPServerConfiguration(printerName: effectiveName)
+        let papConfigs: [PAPServerConfiguration] = selectedTypes.map { pType in
+            let derivedName: String
+            if selectedTypes.count == 1 && cleanName.lowercased().contains(pType.displayName.lowercased()) {
+                derivedName = cleanName
+            } else {
+                derivedName = pType.derivedPrinterName(fromBaseName: effectiveBaseName)
+            }
+            return PAPServerConfiguration(printerName: derivedName, printerType: pType)
+        }
+
         let ifaceLabel = useAppleTalk ? NetworkInterfaceDisplay.shortLabel(for: interfaceName) : "LPR (TCP/IP)"
         isStarting = true
-        statusMessage = "Starting \"\(effectiveName)\" on \(ifaceLabel)..."
+        statusMessage = "Starting virtual printer(s) on \(ifaceLabel)..."
 
-        let papIO: AppleTalkDatagramIO?
-        if useAppleTalk {
+        // Prepare shared IO or XPC per-socket factory
+        enum PAPTransportSetup {
+            case none
+            case sharedIO(AppleTalkDatagramIO)
+            case xpcFactory
+        }
+
+        let papSetup: PAPTransportSetup
+        if useAppleTalk && !papConfigs.isEmpty {
             let lowerIface = interfaceName.lowercased()
             if TashTalkConstants.isTashTalkInterface(interfaceName) {
                 guard let devPath = TashTalkConstants.parseSpec(interfaceName) else {
@@ -251,49 +326,48 @@ final class PrintSharingService {
                     errorMessage = "Invalid TashTalk serial device: \(interfaceName)"
                     return
                 }
-                papIO = TashTalkService(devicePath: devPath, isServerNode: true)
+                papSetup = .sharedIO(TashTalkService(devicePath: devPath, isServerNode: true))
             } else if lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
                 let spec = LToUDPConstants.parseSpec(interfaceName)
-                papIO = LToUDPService(
+                papSetup = .sharedIO(LToUDPService(
                     group: spec?.group ?? LToUDPConstants.defaultMulticastGroup,
                     port: spec?.port ?? LToUDPConstants.defaultPort,
                     isServerNode: true
-                )
+                ))
             } else if lowerIface.hasPrefix(AURPConstants.interfacePrefix) {
                 guard let spec = AURPConstants.parseSpec(interfaceName) else {
                     isStarting = false
                     errorMessage = "Invalid AURP peer address: \(interfaceName)"
                     return
                 }
-                papIO = AURPTunnelService(
+                papSetup = .sharedIO(AURPTunnelService(
                     peerHost: spec.peerHost,
                     peerPort: spec.peerPort,
                     localPort: spec.localPort
-                )
+                ))
             } else {
                 #if os(macOS)
-                papIO = useXPC
-                    ? XPCDDPDatagramIO(socket: papConfig.slsSocket)
-                    : LocalAppleTalkService()
+                papSetup = useXPC ? .xpcFactory : .sharedIO(LocalAppleTalkService())
                 #else
-                papIO = LocalAppleTalkService()
+                papSetup = .sharedIO(LocalAppleTalkService())
                 #endif
             }
         } else {
-            papIO = nil
+            papSetup = .none
         }
 
         serverTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let resolver = self.peerNameResolver
 
-            var activePAP: PAPServer?
+            var activePAP: PAPMultiPrinterServer?
             var activeLPR: LPRServer?
 
             do {
                 if lprEnabled {
+                    let lprName = ClassicPrinterType.laserWriter.derivedPrinterName(fromBaseName: effectiveBaseName)
                     let lprConfig = LPRServerConfiguration(
-                        printerName: effectiveName,
+                        printerName: lprName,
                         port: effectiveLPRPort
                     )
                     let lpr = LPRServer(
@@ -312,6 +386,7 @@ final class PrintSharingService {
                                     detail: result.detail,
                                     outputPath: result.outputURL?.path,
                                     transport: .lpr,
+                                    printerType: .laserWriter,
                                     userHost: job.userHostDisplay,
                                     queue: job.effectiveQueue
                                 )
@@ -326,6 +401,7 @@ final class PrintSharingService {
                                     detail: "\(error)",
                                     outputPath: nil,
                                     transport: .lpr,
+                                    printerType: .laserWriter,
                                     userHost: job.userHostDisplay,
                                     queue: job.effectiveQueue
                                 )
@@ -342,63 +418,92 @@ final class PrintSharingService {
                     self.boundLPRAddress = "\(hostIP):\(boundPort)"
                 }
 
-                if let io = papIO {
-                    let pap = PAPServer(
+                let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
+                    let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
+                    let peerName = await resolver?(job.sourceAddress)
+                    let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                    let record: ReceivedPrintJobRecord
+                    do {
+                        let result = try PrintOutputBackend.process(
+                            job: job,
+                            mode: outputMode,
+                            options: processingOptions
+                        )
+                        record = ReceivedPrintJobRecord(
+                            id: job.id,
+                            title: title,
+                            fromAddress: from,
+                            byteCount: job.data.count,
+                            receivedAt: job.receivedAt,
+                            format: result.format,
+                            detail: result.detail,
+                            outputPath: result.outputURL?.path,
+                            transport: .pap,
+                            printerType: job.printerType
+                        )
+                    } catch {
+                        record = ReceivedPrintJobRecord(
+                            id: job.id,
+                            title: title,
+                            fromAddress: from,
+                            byteCount: job.data.count,
+                            receivedAt: job.receivedAt,
+                            format: "Error",
+                            detail: "\(error)",
+                            outputPath: nil,
+                            transport: .pap,
+                            printerType: job.printerType
+                        )
+                    }
+                    await MainActor.run { [weak self] in
+                        self?.recordReceivedJob(record)
+                    }
+                }
+
+                let multi: PAPMultiPrinterServer?
+                switch papSetup {
+                case .none:
+                    multi = nil
+                case .sharedIO(let io):
+                    multi = PAPMultiPrinterServer(
                         io: io,
                         interface: interfaceName,
                         ownsIO: true,
-                        configuration: papConfig,
-                        onJobReceived: { [weak self] job in
-                            let title = job.metadata.title ?? "Untitled"
-                            let peerName = await resolver?(job.sourceAddress)
-                            let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                            let record: ReceivedPrintJobRecord
-                            do {
-                                let result = try PrintOutputBackend.process(job: job, mode: outputMode)
-                                record = ReceivedPrintJobRecord(
-                                    id: job.id,
-                                    title: title,
-                                    fromAddress: from,
-                                    byteCount: job.data.count,
-                                    receivedAt: job.receivedAt,
-                                    format: result.format,
-                                    detail: result.detail,
-                                    outputPath: result.outputURL?.path,
-                                    transport: .pap
-                                )
-                            } catch {
-                                record = ReceivedPrintJobRecord(
-                                    id: job.id,
-                                    title: title,
-                                    fromAddress: from,
-                                    byteCount: job.data.count,
-                                    receivedAt: job.receivedAt,
-                                    format: "Error",
-                                    detail: "\(error)",
-                                    outputPath: nil,
-                                    transport: .pap
-                                )
-                            }
-                            await MainActor.run { [weak self] in
-                                self?.recordReceivedJob(record)
-                            }
-                        }
+                        configurations: papConfigs,
+                        onJobReceived: jobCallback
                     )
-                    self.server = pap
-                    let sls = try await pap.start()
-                    activePAP = pap
+                case .xpcFactory:
+                    #if os(macOS)
+                    multi = PAPMultiPrinterServer(
+                        interface: interfaceName,
+                        configurations: papConfigs,
+                        makeIO: { socket in XPCDDPDatagramIO(socket: socket) },
+                        onJobReceived: jobCallback
+                    )
+                    #else
+                    multi = nil
+                    #endif
+                }
+
+                if let multi {
+                    self.multiServer = multi
+                    let boundList = try await multi.start()
+                    activePAP = multi
                     self.boundInterface = interfaceName
-                    self.boundAddress = "\(sls.network).\(sls.node).\(sls.socket)"
+                    if let first = boundList.first {
+                        self.boundAddress = "\(first.address.network).\(first.address.node)"
+                    }
+                    self.activePrinterSummary = boundList.map(\.printerType.displayName).joined(separator: ", ")
                 }
 
                 self.isStarting = false
                 self.isRunning = true
-                if !self.boundAddress.isEmpty && !self.boundLPRAddress.isEmpty {
-                    self.statusMessage = "Sharing \"\(effectiveName)\" on \(ifaceLabel) (\(self.boundAddress)) & LPR (\(self.boundLPRAddress))"
+                if !self.activePrinterSummary.isEmpty && !self.boundLPRAddress.isEmpty {
+                    self.statusMessage = "Sharing \(self.activePrinterSummary) on \(ifaceLabel) & LPR (\(self.boundLPRAddress))"
                 } else if !self.boundLPRAddress.isEmpty {
-                    self.statusMessage = "Sharing \"\(effectiveName)\" on LPR (\(self.boundLPRAddress))"
+                    self.statusMessage = "Sharing LPR on \(self.boundLPRAddress)"
                 } else {
-                    self.statusMessage = "Sharing \"\(effectiveName)\" on \(ifaceLabel) (\(self.boundAddress))"
+                    self.statusMessage = "Sharing \(self.activePrinterSummary) on \(ifaceLabel) (\(self.boundAddress))"
                 }
 
                 while !Task.isCancelled && self.isRunning {
@@ -415,16 +520,17 @@ final class PrintSharingService {
             await activeLPR?.stop()
             await activePAP?.stop()
             self.lprServer = nil
-            self.server = nil
+            self.multiServer = nil
             self.isStarting = false
             self.isRunning = false
             self.boundInterface = ""
             self.boundAddress = ""
             self.boundLPRAddress = ""
+            self.activePrinterSummary = ""
             if self.errorMessage.isEmpty {
-                self.statusMessage = "Virtual LaserWriter is off."
+                self.statusMessage = "Virtual printers are off."
             } else {
-                self.statusMessage = "Virtual LaserWriter stopped."
+                self.statusMessage = "Virtual printers stopped."
             }
         }
     }
@@ -440,22 +546,23 @@ final class PrintSharingService {
     }
 
     func stop() {
-        guard isRunning || isStarting || server != nil || lprServer != nil else {
-            statusMessage = "Virtual LaserWriter is off."
+        guard isRunning || isStarting || multiServer != nil || lprServer != nil else {
+            statusMessage = "Virtual printers are off."
             return
         }
-        statusMessage = "Stopping Virtual LaserWriter..."
+        statusMessage = "Stopping virtual printers..."
         isRunning = false
         isStarting = false
         serverTask?.cancel()
         serverTask = nil
-        let activePAP = server
+        let activePAP = multiServer
         let activeLPR = lprServer
-        server = nil
+        multiServer = nil
         lprServer = nil
         boundInterface = ""
         boundAddress = ""
         boundLPRAddress = ""
+        activePrinterSummary = ""
         if activePAP != nil || activeLPR != nil {
             Task {
                 await activeLPR?.stop()
