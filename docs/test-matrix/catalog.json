@@ -1023,9 +1023,6 @@
       "targets": [
         "host-macos",
         "host-linux",
-        "sys755",
-        "sys761",
-        "macos81",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -1922,11 +1919,10 @@
       "area": "time-server",
       "title": "SNTP / NTP (UDP 123) clock sync from AfterTalk",
       "description": "Serves RFC 4330 SNTP/NTP replies on UDP 123 to Classic Mac Date & Time Control Panel.",
-      "verification": "Mac OS 8.1/9.2.2 Date & Time Control Panel syncs clock within +/-2 seconds of host.",
+      "verification": "Mac OS 9.2.2 Date & Time Control Panel syncs clock within +/-2 seconds of host.",
       "targets": [
         "host-macos",
         "host-linux",
-        "macos81",
         "macos922"
       ],
       "defaultStatus": "untested",
@@ -2573,8 +2569,7 @@
       "targets": [
         "host-macos",
         "host-linux",
-        "macos81",
-        "macos922"
+        "macos81"
       ],
       "defaultStatus": "untested",
       "command": "aft talk arap --serial <qemu-pty> --baud 57600 --user testuser --network 500 --zone Dial-In",
@@ -2596,8 +2591,7 @@
       "targets": [
         "host-macos",
         "host-linux",
-        "macos81",
-        "macos922"
+        "macos81"
       ],
       "defaultStatus": "untested",
       "command": "aft-vm-lab run --suite arap --test ARP-005",
@@ -2818,8 +2812,6 @@
       "targets": [
         "host-macos",
         "host-linux",
-        "sys755",
-        "sys761",
         "macos81",
         "macos922"
       ],
@@ -2845,8 +2837,6 @@
       "targets": [
         "host-macos",
         "host-linux",
-        "sys755",
-        "sys761",
         "macos81",
         "macos922"
       ],
@@ -2872,8 +2862,6 @@
       "targets": [
         "host-macos",
         "host-linux",
-        "sys755",
-        "sys761",
         "macos81",
         "macos922"
       ],

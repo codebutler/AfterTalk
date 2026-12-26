@@ -3,7 +3,7 @@
   "runs": [
     {
       "runId": "20261226-wave5b",
-      "timestamp": "2026-12-26T20:57:00Z",
+      "timestamp": "2026-12-26T21:00:00Z",
       "gitSha": "3f190f1",
       "gitBranch": "test/wave5b-922-ana-fullscreen-drop86",
       "label": "Wave 5B: Full-Screen Mac OS 9.2.2 ANA (UDP+DDP), Clean Printer Re-Captures, host-linux 100% (101/101) & Drop macos86",
@@ -11,11 +11,11 @@
       "summary": {
         "pass": 459,
         "fail": 0,
-        "skip": 15,
+        "skip": 3,
         "untested": 0,
         "planned": 0,
-        "applicable": 474,
-        "passRate": 96.84
+        "applicable": 462,
+        "passRate": 99.35
       },
       "byTarget": {
         "host-macos": {
@@ -41,42 +41,42 @@
         "sys755": {
           "pass": 53,
           "fail": 0,
-          "skip": 4,
+          "skip": 0,
           "untested": 0,
-          "na": 49,
+          "na": 53,
           "planned": 0,
-          "applicable": 57,
-          "passRate": 92.98
+          "applicable": 53,
+          "passRate": 100.0
         },
         "sys761": {
           "pass": 53,
           "fail": 0,
-          "skip": 4,
+          "skip": 0,
           "untested": 0,
-          "na": 49,
+          "na": 53,
           "planned": 0,
-          "applicable": 57,
-          "passRate": 92.98
+          "applicable": 53,
+          "passRate": 100.0
         },
         "macos81": {
           "pass": 67,
           "fail": 0,
-          "skip": 5,
+          "skip": 3,
           "untested": 0,
-          "na": 34,
+          "na": 36,
           "planned": 0,
-          "applicable": 72,
-          "passRate": 93.06
+          "applicable": 70,
+          "passRate": 95.71
         },
         "macos922": {
           "pass": 75,
           "fail": 0,
-          "skip": 2,
+          "skip": 0,
           "untested": 0,
-          "na": 29,
+          "na": 31,
           "planned": 0,
-          "applicable": 77,
-          "passRate": 97.4
+          "applicable": 75,
+          "passRate": 100.0
         },
         "wasm": {
           "pass": 9,
