@@ -8,14 +8,88 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Fast path-filter job so PRs only boot runners for affected targets while
+  # emitting `conclusion: skipped` (satisfying GitHub Rulesets in 0s) for
+  # unaffected required checks. Pushes to `main` and `workflow_dispatch`
+  # always run every job.
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      swift_core: ${{ steps.filter.outputs.swift_core }}
+      macos_xcode: ${{ steps.filter.outputs.macos_xcode }}
+      wayland_gui: ${{ steps.filter.outputs.wayland_gui }}
+      wasm: ${{ steps.filter.outputs.wasm }}
+    steps:
+      - name: Filter changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            swift_core:
+              - 'Package.swift'
+              - 'Package.resolved'
+              - 'Libraries/**'
+              - 'Apps/**'
+              - 'Tests/**'
+              - 'SwiftImGui/**'
+              - 'Embed/AfterTalkEmbed/**'
+              - 'Embed/AfterTalkEmbedKit/**'
+              - '.github/workflows/swift.yml'
+              - '.github/scripts/**'
+              - '.github/problem-matchers/**'
+            macos_xcode:
+              - 'project.yml'
+              - 'Package.swift'
+              - 'Package.resolved'
+              - 'Apps/AfterTalk/**'
+              - 'Apps/AfterTalkGUI/**'
+              - 'Apps/AfterTalkFS/**'
+              - 'Apps/AfterTalkHelper/**'
+              - 'SwiftImGui/**'
+              - 'Libraries/**'
+              - '.github/workflows/swift.yml'
+              - '.github/problem-matchers/**'
+            wayland_gui:
+              - 'Package.swift'
+              - 'Package.resolved'
+              - 'Apps/AfterTalkGUI/**'
+              - 'SwiftImGui/**'
+              - 'Tests/SwiftImGuiTests/**'
+              - 'Libraries/**'
+              - 'scripts/test-wayland-headless.sh'
+              - '.github/workflows/swift.yml'
+              - '.github/scripts/**'
+              - '.github/problem-matchers/**'
+            wasm:
+              - 'Package.swift'
+              - 'Package.resolved'
+              - 'Embed/**'
+              - 'Libraries/Shared/**'
+              - 'Libraries/Utilities/**'
+              - 'Libraries/AppleTalkCore/**'
+              - 'Libraries/AFPProtocol/**'
+              - 'Libraries/AFPServer/**'
+              - 'Libraries/AFPSession/**'
+              - '.github/workflows/swift.yml'
+              - '.github/scripts/**'
+
   build-macos:
     name: Build & Test (macOS)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.swift_core == 'true'
     runs-on: macos-26
     timeout-minutes: 25
     steps:
@@ -35,14 +109,22 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ github.repository }}-spm-
 
+      - name: Test CI annotator
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
       - name: Build
-        run: swift build
+        run: |
+          echo "::add-matcher::.github/problem-matchers/swift-compiler.json"
+          trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
+          swift build
 
       - name: Run tests
-        run: swift test
+        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (macOS)" -- swift test --parallel --num-workers 3
 
   build-macos-xcode:
     name: Build Xcode App & FSKit (macOS)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.macos_xcode == 'true'
     runs-on: macos-26
     timeout-minutes: 25
     steps:
@@ -76,6 +158,8 @@ jobs:
       - name: Build AfterTalk.app, AfterTalkFS, and AfterTalkHelper
         run: |
           set -o pipefail
+          echo "::add-matcher::.github/problem-matchers/swift-compiler.json"
+          trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
           xcodebuild \
             -project AfterTalk.xcodeproj \
             -scheme AfterTalk \
@@ -93,6 +177,8 @@ jobs:
 
   build-linux:
     name: Build & Test (Linux)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.swift_core == 'true'
     runs-on: ubuntu-24.04
     container: swift:6.2.4-noble
     timeout-minutes: 25
@@ -100,8 +186,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check Swift version
-        run: swift --version
+      - name: Check Swift and Python versions
+        run: |
+          swift --version
+          if ! command -v python3 >/dev/null 2>&1; then
+            apt-get update -qq && apt-get install -y --no-install-recommends python3
+          fi
+          python3 --version
 
       - name: Cache SwiftPM dependencies
         uses: actions/cache@v4
@@ -112,13 +203,18 @@ jobs:
             ${{ runner.os }}-swift624-${{ github.repository }}-spm-
 
       - name: Build
-        run: swift build
+        run: |
+          echo "::add-matcher::.github/problem-matchers/swift-compiler.json"
+          trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
+          swift build
 
       - name: Run tests
-        run: swift test
+        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (Linux)" -- swift test
 
   build-linux-gui-wayland:
     name: Linux GUI & Headless Wayland (Sway)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.wayland_gui == 'true'
     runs-on: ubuntu-24.04
     container: swift:6.2.4-noble
     timeout-minutes: 25
@@ -177,11 +273,15 @@ jobs:
 
       - name: Build AfterTalkGUI & run SwiftImGuiTests
         run: |
-          swift build --product AfterTalkGUI
-          swift test --filter SwiftImGuiTests
+          (
+            echo "::add-matcher::.github/problem-matchers/swift-compiler.json"
+            trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
+            swift build --product AfterTalkGUI
+          )
+          python3 .github/scripts/annotate-swift-test.py --title "SwiftImGuiTests (Linux)" -- swift test --filter SwiftImGuiTests
 
       - name: Run headless Wayland (Sway) multi-window verification
-        run: ./scripts/test-wayland-headless.sh --skip-build --out /tmp/wayland-sway-multiwindow.png
+        run: python3 .github/scripts/annotate-swift-test.py --title "Headless Wayland (Sway)" -- ./scripts/test-wayland-headless.sh --skip-build --out /tmp/wayland-sway-multiwindow.png
 
       - name: Upload live Wayland screenshot
         if: always()
@@ -193,6 +293,8 @@ jobs:
 
   build-wasm:
     name: WebAssembly embed (build + two-station proof)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.wasm == 'true'
     runs-on: ubuntu-24.04
     # Pinned: Reactor.swift uses Swift 6.4.2's experimental custom-executor
     # interface. Move toolchain and SDK together, deliberately.
@@ -215,7 +317,7 @@ jobs:
 
       - name: Install wasm-opt
         run: |
-          apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
+          apt-get update && apt-get install -y --no-install-recommends curl ca-certificates python3
           curl -fsSL -o binaryen.tar.gz \
             https://github.com/WebAssembly/binaryen/releases/download/version_132/binaryen-version_132-x86_64-linux.tar.gz
           echo "195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572  binaryen.tar.gz" | sha256sum -c -
@@ -223,7 +325,7 @@ jobs:
           echo "$PWD/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
       - name: Build, shrink and run the proof
-        run: Embed/build.sh
+        run: python3 .github/scripts/annotate-swift-test.py --title "WebAssembly Embed (build + proofs)" -- Embed/build.sh
 
       - name: Upload the module
         uses: actions/upload-artifact@v4
