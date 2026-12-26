@@ -7,6 +7,11 @@
 // - Document Structuring Conventions (pp. 14-18 to 14-33): header, body, trailer & resource comments
 // - Query Comments (pp. 14-34 to 14-40): paired `%%?Begin...` / `%%?End...: <default>` blocks
 // - Sample Print Streams (pp. 14-41 to 14-43): standard, query, and exitserver jobs
+// - Classic Mac OS LaserWriter 8.5.1 / `PrintingLib` 8.5.1 binary verification:
+//   - `PSUtilsLib.pef` `@0x10009329`: dynamic PPD feature queries use `*?` prefix (`%%?BeginFeatureQuery: *?^p\r`).
+//   - `PrintingLib` `TEXT 1004`: empty-argument spooler probe (`%%?BeginQuery:\r(OK) = flush\r%%?EndQuery: IMASpooler\r`).
+//   - `PrintingLib` `STR# 1014` (`PCFSharedLibPPC.pef` `FUN_1000381c`): 11-query auto-setup sequence including
+//     `*Resolution`, `*InstalledMemory`, `*Duplex`, and `ADOIsBinaryOK?`.
 
 #if os(WASI)
 import FoundationEssentials
@@ -161,7 +166,8 @@ public struct PostScriptMetadata: Equatable, Sendable {
 
 // MARK: - Printer Profile
 
-/// Capabilities advertised by the virtual LaserWriter in response to DSC 2.0 queries.
+/// Capabilities advertised by the virtual LaserWriter in response to DSC 2.0/3.0 queries
+/// (*Inside AppleTalk* Ch. 14 pp. 14-34–14-40; `PrintingLib` 8.5.1 `STR# 1014` & `TEXT 1004`).
 public struct PostScriptPrinterProfile: Equatable, Sendable {
     public var product: String
     public var version: String
@@ -170,6 +176,14 @@ public struct PostScriptPrinterProfile: Equatable, Sendable {
     public var colorDevice: Bool
     public var ttRasterizer: String
     public var freeVM: Int
+    /// Advertised PPD resolution (`*Resolution` / `*?Resolution`, `PrintingLib` `STR# 1014` query #3).
+    public var resolution: String
+    /// Advertised PPD installed memory (`*InstalledMemory` / `*?InstalledMemory`, `STR# 1014` query #4).
+    public var installedMemory: String
+    /// Advertised PPD duplex capability (`*Duplex` / `*?Duplex`, `STR# 1014` query #10: `"None"`, `"True"`, `"False"`).
+    public var duplex: String
+    /// Whether binary PostScript transfer is supported (`ADOIsBinaryOK?`, `STR# 1014` query #11).
+    public var supportsBinaryPostScript: Bool
     public var isSpooler: Bool
     public var fonts: [String]
 
@@ -181,6 +195,10 @@ public struct PostScriptPrinterProfile: Equatable, Sendable {
         colorDevice: Bool = true,
         ttRasterizer: String = "Type42",
         freeVM: Int = 8_388_608,
+        resolution: String = "600dpi",
+        installedMemory: String = "16Meg",
+        duplex: String = "None",
+        supportsBinaryPostScript: Bool = true,
         isSpooler: Bool = false,
         fonts: [String] = PostScriptPrinterProfile.laserWriter35Fonts
     ) {
@@ -191,6 +209,10 @@ public struct PostScriptPrinterProfile: Equatable, Sendable {
         self.colorDevice = colorDevice
         self.ttRasterizer = ttRasterizer
         self.freeVM = freeVM
+        self.resolution = resolution
+        self.installedMemory = installedMemory
+        self.duplex = duplex
+        self.supportsBinaryPostScript = supportsBinaryPostScript
         self.isSpooler = isSpooler
         self.fonts = fonts
     }
@@ -342,14 +364,25 @@ public struct PostScriptQueryResponder: Sendable {
         return Data(output.utf8)
     }
 
-    /// Answer a single DSC 2.0 query block per *Inside AppleTalk, 2nd Ed.*, Ch. 14 (pp. 14-35–14-40).
+    /// Answer a single DSC 2.0/3.0 query block per *Inside AppleTalk, 2nd Ed.*, Ch. 14 (pp. 14-35–14-40)
+    /// and LaserWriter 8.5.1 `PrintingLib` (`PSUtilsLib.pef` `@0x10009329`, `TEXT 1004`, `STR# 1014`).
     private func answerQuery(keyword: String, args: String, defaultResponse: String) -> String {
         switch keyword {
         case "%%?BeginQuery":
-            // Ch. 14 p. 14-39: Global Query (e.g. `rUaSpooler` used by LaserWriter 8).
+            // Ch. 14 p. 14-39: Global Query (`rUaSpooler`, `ADOIsBinaryOK?`, and empty-arg `TEXT 1004` probe).
             let queryName = firstToken(in: args)
             if queryName == "rUaSpooler" {
                 return "\(profile.isSpooler ? "true" : "false")\r"
+            }
+            if queryName == "ADOIsBinaryOK?" {
+                // `PrintingLib` `STR# 1014` query #11 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
+                return "\(profile.supportsBinaryPostScript ? "True" : "False")\r"
+            }
+            if queryName.isEmpty && defaultResponse == "IMASpooler" {
+                // `PrintingLib` `TEXT 1004`: sends empty-arg `%%?BeginQuery:\r(OK) = flush\r%%?EndQuery: IMASpooler\r`.
+                // A direct PostScript printer executes `(OK) = flush` -> `"OK\r"`, whereas a spooler
+                // returns the `%%?EndQuery` default `"IMASpooler\r"`.
+                return profile.isSpooler ? "IMASpooler\r" : "OK\r"
             }
             return defaultLine(defaultResponse)
 
@@ -367,7 +400,15 @@ public struct PostScriptQueryResponder: Sendable {
 
         case "%%?BeginFeatureQuery":
             // Ch. 14 p. 14-37: Feature Query returns the PPD feature value or `<default>`.
-            let feature = firstToken(in: args)
+            // `PSUtilsLib.pef` `@0x10009329` emits dynamic PPD queries with a `*?` prefix
+            // (`%%?BeginFeatureQuery: *?^p\r`), so strip the optional `?` immediately after `*`.
+            let rawFeature = firstToken(in: args)
+            let feature: String
+            if rawFeature.hasPrefix("*?") {
+                feature = "*" + rawFeature.dropFirst(2)
+            } else {
+                feature = rawFeature
+            }
             switch feature {
             case "*LanguageLevel":
                 return "\(profile.languageLevel)\r"
@@ -377,6 +418,15 @@ public struct PostScriptQueryResponder: Sendable {
                 return "\(profile.ttRasterizer)\r"
             case "*FreeVM", "*VMOption":
                 return "\(profile.freeVM)\r"
+            case "*Resolution":
+                // `PrintingLib` `STR# 1014` query #3 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
+                return "\(profile.resolution)\r"
+            case "*InstalledMemory":
+                // `PrintingLib` `STR# 1014` query #4 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
+                return "\(profile.installedMemory)\r"
+            case "*Duplex":
+                // `PrintingLib` `STR# 1014` query #10 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
+                return "\(profile.duplex)\r"
             case "*Product":
                 return "(\(profile.product))\r"
             case "*PSVersion":

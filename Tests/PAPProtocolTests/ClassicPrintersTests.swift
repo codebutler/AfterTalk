@@ -73,16 +73,35 @@ struct ClassicPrintersTests {
 
     // MARK: - 1. ClassicPrinterType & NBP Mappings
 
-    @Test("ClassicPrinterType NBP types, CLI tokens, DSC query gating, and distinct SLS sockets")
+    @Test("ClassicPrinterType NBP types, binary/CR PAP status, CLI tokens, DSC/LQ query gating, and distinct sockets")
     func testClassicPrinterTypeMappings() {
         #expect(ClassicPrinterType.laserWriter.nbpType == "LaserWriter")
         #expect(ClassicPrinterType.imageWriterII.nbpType == "ImageWriter")
         #expect(ClassicPrinterType.imageWriterLQ.nbpType == "LQ")
         #expect(ClassicPrinterType.deskWriter.nbpType == "DeskWriter")
-        #expect(ClassicPrinterType.styleWriter.nbpType == "Color StyleWriter")
-        #expect(ClassicPrinterType.styleWriter.aliasNBPTypes.contains("StyleWriter"))
-        #expect(ClassicPrinterType.styleWriter.aliasNBPTypes.contains("GrayShare"))
+        // Authentic Classic Mac OS spaceless GrayShare NBP types (`STR -9001` / `PSEL -8192`)
+        #expect(ClassicPrinterType.styleWriter.nbpType == "ColorStyleWriter2400")
+        #expect(ClassicPrinterType.styleWriter.aliasNBPTypes == ["StyleWriter1200", "ColorStyleWriterPro"])
+        #expect(ClassicPrinterType.styleWriter.transport == .adspGrayShare)
+        #expect(ClassicPrinterType.laserWriter.transport == .pap)
 
+        // Authentic binary PAP status for ImageWriter II/LQ (`PDEF 5` `FUN_0000137a` `_BitTst`)
+        #expect(ClassicPrinterType.imageWriterII.usesBinaryPAPStatus == true)
+        #expect(ClassicPrinterType.imageWriterLQ.usesBinaryPAPStatus == true)
+        #expect(ClassicPrinterType.imageWriterII.defaultIdleStatusBytes == Data([0x80, 0x00]))
+        #expect(ClassicPrinterType.imageWriterII.defaultBusyStatusBytes == Data([0x80, 0x80]))
+        #expect(ClassicPrinterType.imageWriterLQ.defaultIdleStatusBytes == Data([0x80, 0x00]))
+        #expect(ClassicPrinterType.imageWriterLQ.defaultBusyStatusBytes == Data([0x80, 0x80]))
+        #expect(ImageWriterStatusBitmask.idleMonochrome == Data([0x00, 0x00]))
+        #expect(ImageWriterStatusBitmask.encode(colorRibbon: false, sheetFeeder: true, busy: true) == Data([0x40, 0x80]))
+
+        // Authentic DeskWriter PAP status (`PDEF 100` `FUN_00000b3c`/`0d48`/`0dfc`): CR-terminated, no space after ':'
+        #expect(ClassicPrinterType.deskWriter.defaultIdleStatus == "status:idle\r")
+        #expect(ClassicPrinterType.deskWriter.defaultBusyStatus == "status:busy\r")
+        #expect(ClassicPrinterType.deskWriter.defaultIdleStatusBytes == Data("status:idle\r".utf8))
+        #expect(ClassicPrinterType.deskWriter.defaultBusyStatusBytes == Data("status:busy\r".utf8))
+
+        // CLI tokens (including authentic spaceless names AND backwards-compatible aliases)
         #expect(ClassicPrinterType.from(cliToken: "laserwriter") == .laserWriter)
         #expect(ClassicPrinterType.from(cliToken: "imagewriter") == .imageWriterII)
         #expect(ClassicPrinterType.from(cliToken: "iw2") == .imageWriterII)
@@ -90,24 +109,35 @@ struct ClassicPrintersTests {
         #expect(ClassicPrinterType.from(cliToken: "deskwriter") == .deskWriter)
         #expect(ClassicPrinterType.from(cliToken: "pcl3") == .deskWriter)
         #expect(ClassicPrinterType.from(cliToken: "stylewriter") == .styleWriter)
+        #expect(ClassicPrinterType.from(cliToken: "stylewriter1200") == .styleWriter)
+        #expect(ClassicPrinterType.from(cliToken: "colorstylewriter2400") == .styleWriter)
+        #expect(ClassicPrinterType.from(cliToken: "colorstylewriterpro") == .styleWriter)
         #expect(ClassicPrinterType.from(cliToken: "grayshare") == .styleWriter)
         #expect(ClassicPrinterType.from(cliToken: "unknown") == nil)
 
+        // NBP discovery matching (authentic spaceless + legacy spaced)
         #expect(ClassicPrinterType.from(nbpType: "LaserWriter") == .laserWriter)
         #expect(ClassicPrinterType.from(nbpType: "imagewriter") == .imageWriterII)
         #expect(ClassicPrinterType.from(nbpType: "LQ") == .imageWriterLQ)
         #expect(ClassicPrinterType.from(nbpType: "DeskWriter") == .deskWriter)
+        #expect(ClassicPrinterType.from(nbpType: "StyleWriter1200") == .styleWriter)
+        #expect(ClassicPrinterType.from(nbpType: "ColorStyleWriter2400") == .styleWriter)
+        #expect(ClassicPrinterType.from(nbpType: "ColorStyleWriterPro") == .styleWriter)
         #expect(ClassicPrinterType.from(nbpType: "Color StyleWriter") == .styleWriter)
         #expect(ClassicPrinterType.from(nbpType: "GrayShare") == .styleWriter)
 
-        // Only LaserWriter handles PostScript DSC 2.0 interactive queries (Inside AppleTalk Ch. 14 p. 14-12)
+        // Query gating: DSC only on LaserWriter; ESC ? device ID only on ImageWriter LQ
         #expect(ClassicPrinterType.laserWriter.supportsPostScriptDSCQueries == true)
         #expect(ClassicPrinterType.imageWriterII.supportsPostScriptDSCQueries == false)
         #expect(ClassicPrinterType.imageWriterLQ.supportsPostScriptDSCQueries == false)
         #expect(ClassicPrinterType.deskWriter.supportsPostScriptDSCQueries == false)
         #expect(ClassicPrinterType.styleWriter.supportsPostScriptDSCQueries == false)
 
-        // Every printer type has a unique default SLS socket
+        #expect(ClassicPrinterType.imageWriterLQ.supportsImageWriterLQDeviceQuery == true)
+        #expect(ClassicPrinterType.imageWriterII.supportsImageWriterLQDeviceQuery == false)
+        #expect(ClassicPrinterType.laserWriter.supportsImageWriterLQDeviceQuery == false)
+
+        // Every printer type has a unique default listening socket
         let sockets = Set(ClassicPrinterType.allCases.map(\.defaultSLSSocket))
         #expect(sockets.count == ClassicPrinterType.allCases.count)
 
@@ -282,14 +312,21 @@ struct ClassicPrintersTests {
 
     // MARK: - 4. Apple ImageWriter LQ 24-Pin 216 dpi Decoder Test
 
-    @Test("ImageWriter LQ decodes 24-pin 216 dpi ESC C 3-byte columns and 4-color ribbon")
+    @Test("ImageWriter LQ decodes 24-pin 216 dpi ESC C literal and ESC U repeated 3-byte columns (`PDEF 5` `FUN_00000416`)")
     func testImageWriterLQ24PinDecoder() {
         var stream = Data()
-        // ESC c, ESC K 2 (Magenta), ESC C 0002 -> 2 columns * 3 bytes = 6 bytes
+        // ESC c, ESC K 2 (Magenta), ESC C 0002 -> 2 literal columns * 3 bytes = 6 bytes
         // Col 0: top pin 0 (b0=0x01), middle pin 8 (b1=0x01), bottom pin 23 (b2=0x80)
         // Col 1: all zeros
         stream.append(contentsOf: Array("\u{1B}c\u{1B}K2\u{1B}C0002".utf8))
         stream.append(contentsOf: [0x01, 0x01, 0x80, 0x00, 0x00, 0x00])
+        // ESC K 3 (Cyan), ESC U 0006 b0 b1 b2 -> repeat 24-pin column [0x02, 0x80, 0x01] 6 times (cols 2..7)
+        stream.append(contentsOf: Array("\u{1B}K3\u{1B}U0006".utf8))
+        stream.append(contentsOf: [0x02, 0x80, 0x01])
+        // ESC U 0000 b0 b1 b2 must still consume its 3 pin bytes cleanly so following text isn't corrupted!
+        stream.append(contentsOf: Array("\u{1B}U0000".utf8))
+        stream.append(contentsOf: [0xFF, 0xFF, 0xFF])
+        stream.append(contentsOf: Array("\r\nOK".utf8))
 
         let opts = ImageWriterDecoderOptions(
             model: .imageWriterLQ,
@@ -302,7 +339,8 @@ struct ClassicPrintersTests {
         let result = ImageWriterDecoder(options: opts).decode(stream)
         #expect(result.pages.count == 1)
         #expect(result.usedColorRibbon == true)
-        #expect(result.graphicsColumnsDecoded == 2)
+        #expect(result.graphicsColumnsDecoded == 8) // 2 from ESC C + 6 from ESC U
+        #expect(result.extractedText.contains("OK"))
 
         let page = result.pages[0]
         #expect(page.dpiX == 216)
@@ -312,6 +350,15 @@ struct ClassicPrintersTests {
         #expect(page.pixel(x: 0, y: 8) == .magenta)   // pin 8 (top of byte 1)
         #expect(page.pixel(x: 0, y: 23) == .magenta)  // pin 23 (bottom of byte 2)
         #expect(page.pixel(x: 1, y: 0) == .white)     // col 1 blank
+
+        // Verify all 6 repeated columns from ESC U 0006 [0x02, 0x80, 0x01] at cols 2..7
+        for col in 2...7 {
+            #expect(page.pixel(x: col, y: 0) == .white)   // pin 0 unset
+            #expect(page.pixel(x: col, y: 1) == .cyan)    // pin 1 (0x02)
+            #expect(page.pixel(x: col, y: 15) == .cyan)   // pin 15 (0x80 in byte 1)
+            #expect(page.pixel(x: col, y: 16) == .cyan)   // pin 16 (0x01 in byte 2)
+        }
+        #expect(page.pixel(x: 8, y: 1) == .white) // col 8 untouched by ESC U 0000
     }
 
     // MARK: - 5. HP DeskWriter PCL3 Decoder Tests
@@ -420,11 +467,65 @@ struct ClassicPrintersTests {
         #expect(rgbRes.pages[0].pixel(x: 2, y: 0) == RasterColor(r: 0, g: 0, b: 255))
     }
 
-    // MARK: - 6. StyleWriter / GrayShare Decoder Tests
+    @Test("PCL3 DeskWriter handles ESC * b <n> X and combined lowercase <n> x horizontal X-offset (`CODE 8170` `FUN_00000270`)")
+    func testPCL3HorizontalRasterXOffset() {
+        let opts = PCL3DecoderOptions(defaultDPI: 100, pageWidthInches: 1.0, pageHeightInches: 1.0, marginLeftInches: 0.0, marginTopInches: 0.0)
 
-    @Test("StyleWriterDecoder handles plain text, PCL3, and proprietary GrayShare binary spools")
+        var pcl = Data()
+        pcl.append(contentsOf: Array("\u{1B}E\u{1B}*t100R\u{1B}*r1U\u{1B}*r0A".utf8))
+        // Combined lowercase `*b` sequence exactly as emitted by `DW 3.1 (AppleTalk)` `CODE 8170` `FUN_00000270`:
+        // - Row 0: compression 0, X-offset 16 dots, 1 byte [0x80] -> pixel at (16, 0)
+        // - Row 1: X-offset reset to 0 dots (`0x`), 1 byte [0x80] -> pixel at (0, 1)
+        pcl.append(contentsOf: Array("\u{1B}*b0m16x1w".utf8))
+        pcl.append(0x80)
+        pcl.append(contentsOf: Array("0x1W".utf8))
+        pcl.append(0x80)
+        // Standalone uppercase `ESC * b 24 X` -> Row 2 at x = 24
+        pcl.append(contentsOf: Array("\u{1B}*b24X\u{1B}*b1W".utf8))
+        pcl.append(0x80)
+        // Relative `+4 X` -> Row 3 at x = 28
+        pcl.append(contentsOf: Array("\u{1B}*b+4X\u{1B}*b1W".utf8))
+        pcl.append(0x80)
+        pcl.append(contentsOf: Array("\u{1B}*rB".utf8))
+
+        let res = PCL3Decoder(options: opts).decode(pcl)
+        #expect(res.pages.count == 1)
+        #expect(res.rasterRowsDecoded == 4)
+        let page = res.pages[0]
+
+        // Row 0: indented to x = 16 (x = 0 must be white!)
+        #expect(page.pixel(x: 0, y: 0) == .white)
+        #expect(page.pixel(x: 16, y: 0) == .black)
+        // Row 1: reset back to x = 0 via `0x`
+        #expect(page.pixel(x: 0, y: 1) == .black)
+        #expect(page.pixel(x: 16, y: 1) == .white)
+        // Row 2: standalone `24X`
+        #expect(page.pixel(x: 24, y: 2) == .black)
+        #expect(page.pixel(x: 0, y: 2) == .white)
+        // Row 3: relative `+4X` -> 28
+        #expect(page.pixel(x: 28, y: 3) == .black)
+    }
+
+    // MARK: - 6. StyleWriter / GrayShare Decoder & 12-Opcode ADSP RPC Tests
+
+    @Test("StyleWriterDecoder classifies QuickDraw strm spools, plain text, PCL3, and opaque binary spools")
     func testStyleWriterDecoder() {
         let decoder = StyleWriterDecoder()
+
+        // Authentic GrayShare QuickDraw `strm 128` spool data fork
+        var qdStream = Data([0x00, 0x01, 0x00, 0x00])
+        qdStream.append(contentsOf: Array("Indx".utf8))
+        qdStream.append(contentsOf: [0x00, 0x00, 0x00, 0x10])
+        qdStream.append(contentsOf: Array("Stte".utf8))
+        qdStream.append(contentsOf: Array("BitM".utf8))
+        qdStream.append(contentsOf: Array("Text".utf8))
+        let qdRes = decoder.decode(qdStream)
+        #expect(qdRes.detectedFormat == .quickDrawStream)
+        #expect(qdRes.pages.isEmpty)
+        #expect(qdRes.summary.contains("Indx"))
+        #expect(qdRes.summary.contains("Stte"))
+        #expect(qdRes.summary.contains("BitM"))
+        #expect(qdRes.summary.contains("Text"))
 
         // Plain text
         let textRes = decoder.decode(Data("Hello from Color StyleWriter 2400!".utf8))
@@ -438,12 +539,178 @@ struct ClassicPrintersTests {
         #expect(pclRes.detectedFormat == .pcl3Raster)
         #expect(pclRes.pages.count == 1)
 
-        // Opaque proprietary GrayShare QuickDraw binary stream
+        // Opaque proprietary binary stream without strm 128 tags
         let binarySpool = Data([0x00, 0x11, 0x02, 0xFF, 0x0C, 0x00, 0xFE, 0xED, 0x00, 0x01, 0x02, 0x03])
         let rawRes = decoder.decode(binarySpool)
         #expect(rawRes.detectedFormat == .proprietarySpool)
         #expect(rawRes.pages.isEmpty)
         #expect(rawRes.summary.contains("00 11 02 FF"))
+    }
+
+    @Test("GraySharePasswordCipher & GrayShareSessionHandler implement all 12 ADSP RPC opcodes (`0x00..0x17`)")
+    func testGrayShareAll12OpcodesAndCipher() throws {
+        // 1. Verify authentic Lehmer LCG XOR password cipher (`modulus = 0x7607`, `multiplier = 0x00AB`)
+        let seed: UInt32 = 0x1234_5678
+        let plain = encodePascalStr32("secretPW")
+        let scrambled = GraySharePasswordCipher.transform(plain, seed: seed)
+        #expect(scrambled != plain)
+        #expect(GraySharePasswordCipher.transform(scrambled, seed: seed) == plain)
+
+        // 2. Drive all 12 RPC opcodes deterministically through GrayShareSessionHandler
+        let driverRes = GrayShareSpoolResource(type: "PREC", id: 128, data: Data([0xDE, 0xAD, 0xBE, 0xEF]))
+        let config = GrayShareServerConfiguration(
+            printerName: "Lab StyleWriter",
+            password: "secretPW",
+            capabilities: [0x0000_0001: 0x0000_00FF],
+            statusWord: 0x0000_0000,
+            driverResources: [driverRes],
+            installedFonts: ["chicago": 0, "geneva": 3]
+        )
+        var handler = GrayShareSessionHandler(
+            configuration: config,
+            sourceAddress: AppleTalkAddress(network: 100, node: 42, socket: 150),
+            initialJobToken: 0xABCD_0001
+        )
+
+        func sendRPC(_ opcode: GrayShareOpcode, txID: UInt32, payload: Data) throws -> (GrayShareReplyHeader, Data, GrayShareSessionHandler.DispatchResult) {
+            var req = GrayShareRequestHeader(opcode: opcode, txID: txID, payloadLength: UInt32(payload.count)).encode()
+            req.append(payload)
+            let rawRes = handler.handleMessage(req)
+            let res = try #require(rawRes)
+            let hdr = try #require(GrayShareReplyHeader.decode(res.replyFrame))
+            let body = Data(res.replyFrame.dropFirst(GrayShareConstants.replyHeaderSize))
+            return (hdr, body, res)
+        }
+
+        // Opcode 0x00 -> 0x01: Open / Hello
+        let (openHdr, openBody, _) = try sendRPC(.openRequest, txID: 1, payload: Data())
+        #expect(openHdr.opcode == GrayShareOpcode.openReply.rawValue)
+        #expect(openHdr.txID == 1)
+        #expect(openHdr.errorCode == 0)
+        #expect(openBody.count == 8)
+        #expect(openBody[0] == 0x01 && openBody[1] == 0x00) // version 0x0100
+        let token = (UInt32(openBody[2]) << 24) | (UInt32(openBody[3]) << 16) | (UInt32(openBody[4]) << 8) | UInt32(openBody[5])
+        #expect(token == 0xABCD_0001)
+        #expect(openBody[6] == 1) // passwordRequired == 1
+
+        // Unauthenticated query must fail with 0x0702
+        var capPayload = Data()
+        capPayload.append(contentsOf: [0xAB, 0xCD, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01])
+        let (unauthHdr, _, _) = try sendRPC(.queryCapabilityRequest, txID: 2, payload: capPayload)
+        #expect(unauthHdr.errorCode == GrayShareErrorCode.badPassword)
+
+        // Opcode 0x04 -> 0x05: Authenticate (wrong password -> 0x0702, then right password -> 0)
+        func authPayload(user: String, pass: String) -> Data {
+            var p = Data([0xAB, 0xCD, 0x00, 0x01])
+            p.append(encodePascalStr32(user))
+            p.append(GraySharePasswordCipher.transform(encodePascalStr32(pass), seed: token))
+            return p
+        }
+        let (badAuthHdr, _, _) = try sendRPC(.authenticateRequest, txID: 3, payload: authPayload(user: "Alice", pass: "wrong"))
+        #expect(badAuthHdr.opcode == GrayShareOpcode.authenticateReply.rawValue)
+        #expect(badAuthHdr.errorCode == GrayShareErrorCode.badPassword)
+
+        let (okAuthHdr, _, _) = try sendRPC(.authenticateRequest, txID: 4, payload: authPayload(user: "Alice", pass: "SECRETPW"))
+        #expect(okAuthHdr.errorCode == 0)
+
+        // Opcode 0x06 -> 0x07: Query Capability
+        let (capHdr, capBody, _) = try sendRPC(.queryCapabilityRequest, txID: 5, payload: capPayload)
+        #expect(capHdr.opcode == GrayShareOpcode.queryCapabilityReply.rawValue)
+        #expect(capHdr.errorCode == 0)
+        #expect(capBody == Data([0x00, 0x00, 0x00, 0xFF]))
+
+        // Opcode 0x08 -> 0x09: Query Installed Fonts ("Geneva" installed ID 3, "Helvetica" missing -1)
+        var fontPayload = Data([0xAB, 0xCD, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00])
+        // Entry 0: hint=0x0001, len=6, "Geneva" (+ 1 pad byte for even alignment -> 10B)
+        fontPayload.append(contentsOf: [0x00, 0x01, 6])
+        fontPayload.append(contentsOf: Array("Geneva".utf8))
+        fontPayload.append(0x00)
+        // Entry 1: hint=0x0002, len=9, "Helvetica" (12B)
+        fontPayload.append(contentsOf: [0x00, 0x02, 9])
+        fontPayload.append(contentsOf: Array("Helvetica".utf8))
+        let (fontHdr, fontBody, _) = try sendRPC(.queryFontsRequest, txID: 6, payload: fontPayload)
+        #expect(fontHdr.opcode == GrayShareOpcode.queryFontsReply.rawValue)
+        #expect(fontHdr.errorCode == 0)
+        #expect(fontBody == Data([0x00, 0x03, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xF9]))
+
+        // Opcode 0x0A -> 0x0B: Get Status
+        let (stHdr, stBody, _) = try sendRPC(.getStatusRequest, txID: 7, payload: Data([0xAB, 0xCD, 0x00, 0x01]))
+        #expect(stHdr.opcode == GrayShareOpcode.getStatusReply.rawValue)
+        #expect(stHdr.errorCode == 0)
+        #expect(stBody == Data([0x00, 0x00, 0x00, 0x00]))
+
+        // Opcode 0x10 -> 0x11: Get Driver Resource (hit + miss -192)
+        var getResPayload = Data([0xAB, 0xCD, 0x00, 0x01])
+        getResPayload.append(contentsOf: Array("PREC".utf8))
+        getResPayload.append(contentsOf: [0x00, 0x80]) // ID 128
+        let (resHitHdr, resHitBody, _) = try sendRPC(.getDriverResourceRequest, txID: 8, payload: getResPayload)
+        #expect(resHitHdr.opcode == GrayShareOpcode.getDriverResourceReply.rawValue)
+        #expect(resHitHdr.errorCode == 0)
+        #expect(resHitBody == Data([0x00, 0x00, 0x00, 0x04, 0xDE, 0xAD, 0xBE, 0xEF]))
+
+        var missResPayload = Data([0xAB, 0xCD, 0x00, 0x01])
+        missResPayload.append(contentsOf: Array("PREC".utf8))
+        missResPayload.append(contentsOf: [0x00, 0x81]) // ID 129
+        let (resMissHdr, _, _) = try sendRPC(.getDriverResourceRequest, txID: 9, payload: missResPayload)
+        #expect(resMissHdr.errorCode == GrayShareErrorCode.resourceNotFound)
+
+        // Opcode 0x12 -> 0x13: Count Resource
+        var cntPayload = Data([0xAB, 0xCD, 0x00, 0x01])
+        cntPayload.append(contentsOf: Array("PREC".utf8))
+        let (cntHdr, cntBody, _) = try sendRPC(.countResourceRequest, txID: 10, payload: cntPayload)
+        #expect(cntHdr.opcode == GrayShareOpcode.countResourceReply.rawValue)
+        #expect(cntBody == Data([0x00, 0x00, 0x00, 0x01]))
+
+        // Opcode 0x14 -> 0x15: Send Named Resource / Profile (two chunked handles)
+        var namedPayload = Data([0xAB, 0xCD, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02])
+        namedPayload.append(contentsOf: [0xAA, 0xBB, 0xCC, 0x11, 0x22])
+        let (namedHdr, _, _) = try sendRPC(.sendNamedResourceRequest, txID: 11, payload: namedPayload)
+        #expect(namedHdr.opcode == GrayShareOpcode.sendNamedResourceReply.rawValue)
+        #expect(namedHdr.errorCode == 0)
+
+        // Opcode 0x0E -> 0x0F: Write Spool Data Fork (two chunks with 10B sub-header)
+        let chunk1 = Data("Indx\u{00}\u{00}\u{00}\u{04}Stte".utf8)
+        let chunk2 = Data("BitM\u{00}\u{01}\u{02}\u{03}Text".utf8)
+        for (idx, chunk) in [chunk1, chunk2].enumerated() {
+            var df = Data([0xAB, 0xCD, 0x00, 0x01, 0x00, 0x00])
+            let len = UInt32(chunk.count)
+            df.append(contentsOf: [UInt8(len >> 24), UInt8((len >> 16) & 0xFF), UInt8((len >> 8) & 0xFF), UInt8(len & 0xFF)])
+            df.append(chunk)
+            let (dfHdr, _, _) = try sendRPC(.writeDataForkRequest, txID: UInt32(12 + idx), payload: df)
+            #expect(dfHdr.opcode == GrayShareOpcode.writeDataForkReply.rawValue)
+            #expect(dfHdr.errorCode == 0)
+        }
+
+        // Opcode 0x16 -> 0x17: Add Spool Resource to resource fork
+        var addRes = Data([0xAB, 0xCD, 0x00, 0x01])
+        addRes.append(contentsOf: Array("PREC".utf8))
+        addRes.append(contentsOf: [0x00, 0x00, 0x00, 0x01]) // id=0, useIDFlag=1
+        addRes.append(contentsOf: [0x00, 0x00, 0x00, 0x04, 0xCA, 0xFE, 0xBA, 0xBE])
+        let (addHdr, _, _) = try sendRPC(.addSpoolResourceRequest, txID: 14, payload: addRes)
+        #expect(addHdr.opcode == GrayShareOpcode.addSpoolResourceReply.rawValue)
+        #expect(addHdr.errorCode == 0)
+
+        // Opcode 0x0C -> 0x0D: Commit Job (`cancelFlag == 0`)
+        let (commitHdr, _, commitRes) = try sendRPC(.commitJobRequest, txID: 15, payload: Data([0xAB, 0xCD, 0x00, 0x01, 0x00, 0x00]))
+        #expect(commitHdr.opcode == GrayShareOpcode.commitJobReply.rawValue)
+        #expect(commitHdr.errorCode == 0)
+        let job = try #require(commitRes.committedJob)
+        #expect(job.username == "Alice")
+        #expect(job.dataFork == chunk1 + chunk2)
+        #expect(job.resources.count == 1)
+        #expect(job.resources[0].type == "PREC")
+        #expect(job.resources[0].data == Data([0xCA, 0xFE, 0xBA, 0xBE]))
+        #expect(job.namedResources.count == 1)
+        #expect(job.namedResources[0].primaryData == Data([0xAA, 0xBB, 0xCC]))
+        #expect(job.namedResources[0].secondaryData == Data([0x11, 0x22]))
+
+        // Opcode 0x00 -> 0x01 then 0x02 -> 0x03: Open new session & Close
+        let (_, open2Body, _) = try sendRPC(.openRequest, txID: 16, payload: Data())
+        let token2Bytes = Data(open2Body[2..<6])
+        let (closeHdr, _, closeRes) = try sendRPC(.closeRequest, txID: 17, payload: token2Bytes)
+        #expect(closeHdr.opcode == GrayShareOpcode.closeReply.rawValue)
+        #expect(closeHdr.errorCode == 0)
+        #expect(closeRes.shouldClose == true)
     }
 
     // MARK: - 7. VintagePrinterEncoder -> Decoder Round-Trip Tests
@@ -606,25 +873,77 @@ struct ClassicPrintersTests {
 
         let client = PAPClient(node: clientNode, timing: fastTiming)
 
-        // Verify live PAP SendStatus and send a real protocol-authentic print job to each virtual printer!
+        // Verify authentic protocol behavior for EVERY classic printer family:
+        // - LaserWriter: ASCII `"status: idle"` + PostScript print job over PAP
+        // - ImageWriter II: 2-byte binary bitmask `[0x80, 0x00]` + IW2 job over PAP
+        // - ImageWriter LQ: 2-byte binary bitmask `[0x80, 0x00]` + interactive `ESC ?` -> `"LQC\r"` handshake + LQ job over PAP
+        // - DeskWriter: CR-terminated `"status:idle\r"` (no space) + PCL3 job over PAP
+        // - Color StyleWriter: authentic ADSP GrayShare 12-opcode RPC streaming QuickDraw `strm` spool!
         for bound in boundPrinters {
-            let status = try await client.getStatus(at: bound.address)
-            #expect(status == "status: idle")
-
-            let payload: Data
             switch bound.printerType {
             case .laserWriter:
-                payload = Data("%!PS-Adobe-2.0\n%%Title: (LW Job)\nshowpage\n%%EOF\n".utf8)
+                let status = try await client.getStatus(at: bound.address)
+                #expect(status == "status: idle")
+                let payload = Data("%!PS-Adobe-2.0\n%%Title: (LW Job)\nshowpage\n%%EOF\n".utf8)
+                try await client.sendJob(payload, to: bound.address)
+
             case .imageWriterII:
-                payload = VintagePrinterEncoder.encodeTextForImageWriterII("Hello IW2")
+                let rawStatus = try await client.getRawStatus(at: bound.address)
+                #expect(rawStatus == ImageWriterStatusBitmask.idleColor) // [0x80, 0x00], never ASCII 's' (0x73)!
+                let payload = VintagePrinterEncoder.encodeTextForImageWriterII("Hello IW2")
+                try await client.sendJob(payload, to: bound.address)
+
             case .imageWriterLQ:
-                payload = VintagePrinterEncoder.encodeTextForImageWriterLQ("Hello LQ")
+                let rawStatus = try await client.getRawStatus(at: bound.address)
+                #expect(rawStatus == ImageWriterStatusBitmask.idleColor)
+                // Simulate authentic `LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` flow:
+                // open -> `ESC ?` (`eof: false`) -> read `"LQC\r"` -> send print data (`eof: false`)
+                // -> end-of-job `ESC ?` (`eof: false`) -> read `"LQC\r"` -> PAPClose (no PAP EOF!).
+                _ = try await client.openConnection(to: bound.address)
+                try await client.write(Data([0x1B, 0x3F]), eof: false)
+                let startID = try await client.read()
+                #expect(String(decoding: startID.data, as: UTF8.self) == "LQC\r")
+                try await client.write(VintagePrinterEncoder.encodeTextForImageWriterLQ("Hello LQ"), eof: false)
+                try await client.write(Data([0x1B, 0x3F]), eof: false)
+                let endID = try await client.read()
+                #expect(String(decoding: endID.data, as: UTF8.self) == "LQC\r")
+                await client.close()
+
+                // Also verify standalone `PAPClient.sendQuery(ESC ?)` on `.imageWriterLQ` returns `"LQC\r"`
+                let idReply = try await client.sendQuery(Data([0x1B, 0x3F]), to: bound.address)
+                #expect(String(decoding: idReply, as: UTF8.self) == "LQC\r")
+
             case .deskWriter:
-                payload = VintagePrinterEncoder.encodeTextForDeskWriter("Hello DeskWriter")
+                let status = try await client.getStatus(at: bound.address)
+                #expect(status == "status:idle\r")
+                let payload = VintagePrinterEncoder.encodeTextForDeskWriter("Hello DeskWriter")
+                try await client.sendJob(payload, to: bound.address)
+
             case .styleWriter:
-                payload = Data("Hello StyleWriter".utf8)
+                // Authentic GrayShare ADSP 12-opcode RPC over ADSPConnection!
+                let gsClient = try await GrayShareClient.connect(to: bound.address, using: clientNode)
+                let openReply = try await gsClient.open()
+                #expect(openReply.version == GrayShareConstants.protocolVersion)
+                #expect(openReply.passwordRequired == false)
+                let statusWord = try await gsClient.getStatus(jobToken: openReply.jobToken)
+                #expect(statusWord == 0)
+
+                var qdSpool = Data([0x00, 0x01, 0x00, 0x00])
+                qdSpool.append(contentsOf: Array("Indx".utf8))
+                qdSpool.append(contentsOf: Array("Stte".utf8))
+                qdSpool.append(contentsOf: Array("Text".utf8))
+                qdSpool.append(contentsOf: Array("Hello GrayShare ADSP".utf8))
+
+                try await gsClient.writeDataFork(jobToken: openReply.jobToken, data: qdSpool)
+                try await gsClient.addSpoolResource(
+                    jobToken: openReply.jobToken,
+                    type: "PREC",
+                    id: 0,
+                    data: Data([0x00, 0x01, 0x02, 0x03])
+                )
+                try await gsClient.commitJob(jobToken: openReply.jobToken, cancel: false)
+                await gsClient.close()
             }
-            try await client.sendJob(payload, to: bound.address)
         }
 
         // Wait briefly for asynchronous job delivery callbacks
@@ -638,15 +957,25 @@ struct ClassicPrintersTests {
         let receivedTypes = Set(received.map(\.printerType))
         #expect(receivedTypes == Set(ClassicPrinterType.allCases))
 
-        // Verify ImageWriter II job decodes cleanly without PostScript DSC interference
+        // Verify ImageWriter II & LQ jobs decode cleanly without PostScript DSC interference
         let iwJob = try #require(received.first(where: { $0.printerType == .imageWriterII }))
         let iwDecoded = ImageWriterDecoder(options: .init(model: .imageWriterII)).decode(iwJob.data)
         #expect(iwDecoded.extractedText.contains("Hello IW2"))
+
+        let lqJob = try #require(received.first(where: { $0.printerType == .imageWriterLQ }))
+        let lqDecoded = ImageWriterDecoder(options: .init(model: .imageWriterLQ)).decode(lqJob.data)
+        #expect(lqDecoded.extractedText.contains("Hello LQ"))
 
         // Verify DeskWriter PCL3 job decodes cleanly
         let dwJob = try #require(received.first(where: { $0.printerType == .deskWriter }))
         let dwDecoded = PCL3Decoder().decode(dwJob.data)
         #expect(dwDecoded.extractedText.contains("Hello DeskWriter"))
+
+        // Verify StyleWriter ADSP GrayShare QuickDraw `strm` spool is classified cleanly
+        let swJob = try #require(received.first(where: { $0.printerType == .styleWriter }))
+        let swDecoded = StyleWriterDecoder().decode(swJob.data)
+        #expect(swDecoded.detectedFormat == .quickDrawStream)
+        #expect(swDecoded.summary.contains("Indx"))
 
         await multiServer.stop()
     }

@@ -266,7 +266,7 @@ aft print serve --ltoudp --type imagewriter --output-format png --green-bar
 aft print serve --ltoudp --name "Virtual LaserWriter" --cups-printer My_Printer
 ```
 
-> **Color StyleWriter / GrayShare scope:** Virtual `Color StyleWriter` / `StyleWriter` / `GrayShare` registers NBP, answers PAP `SendStatus`, renders plain-text and PCL3 streams (e.g. Color StyleWriter Pro) to PDF/PNG, and losslessly captures proprietary Apple PrinterShare/GrayShare QuickDraw spool streams as `.swraw` files.
+> **Color StyleWriter / GrayShare scope:** Virtual Color StyleWriter / GrayShare runs over **ADSP** (`Printer Share` v1.1.3 12-opcode RPC `0x00..0x17`), advertises authentic spaceless NBP types (`ColorStyleWriter2400`, `StyleWriter1200`, `ColorStyleWriterPro`), receives dual-fork QuickDraw `strm` spool files (`Indx`/`Shpe`/`Text`/`BitM`/`PixM`/etc. + resources) preserved losslessly as `.swraw`, and renders diagnostic plain-text or PCL3 streams to PDF/PNG.
 
 In `AfterTalkGUI`, discovered AppleTalk printers appear in **Chooser → LaserWriter** with live status and file printing, simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option are configured in **Settings → Printing**, and live virtual printer status & recent print jobs are monitored in the dedicated **Printers** window (accessible from the floating toolbar or **Settings → Printing → Show Printers…**).
 

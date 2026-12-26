@@ -257,19 +257,35 @@ public struct PAPOpenConnRequest: Equatable, Sendable {
     }
 }
 
+/// Parsed PAP `OpenConnReply` (Function 2, ATP TResp) payload per
+/// *Inside AppleTalk, 2nd Ed.*, Ch. 10 (p. 10-8, Fig. 10-4).
+///
+/// Preserves both the MacRoman-decoded ``status`` string (used by LaserWriter and DeskWriter)
+/// and the exact raw status payload bytes ``rawStatus`` (required for ImageWriter II/LQ 2-byte
+/// binary hardware bitmasks tested via `_BitTst` in `PDEF 5` `FUN_0000137a`).
 public struct PAPOpenConnReply: Equatable, Sendable {
     public let connID: UInt8
     public let serverSocket: UInt8
     public let flowQuantum: UInt8
     public let result: PAPResultCode
     public let status: String
+    /// Exact raw bytes carried inside the Pascal-length-prefixed status field.
+    public let rawStatus: Data
 
-    public init(connID: UInt8, serverSocket: UInt8, flowQuantum: UInt8, result: PAPResultCode, status: String) {
+    public init(
+        connID: UInt8,
+        serverSocket: UInt8,
+        flowQuantum: UInt8,
+        result: PAPResultCode,
+        status: String,
+        rawStatus: Data? = nil
+    ) {
         self.connID = connID
         self.serverSocket = serverSocket
         self.flowQuantum = flowQuantum
         self.result = result
         self.status = status
+        self.rawStatus = rawStatus ?? Data(AppleTalkNameCodec.encode(status, maxBytes: PAPConstants.maxStatusStringLength))
     }
 }
 
@@ -301,33 +317,59 @@ public struct PAPDataPacket: Equatable, Sendable {
     }
 }
 
+/// Parsed PAP `Status` (Function 9, connectionless ATP TResp) reply per
+/// *Inside AppleTalk, 2nd Ed.*, Ch. 10 (p. 10-12).
+///
+/// Preserves both the MacRoman-decoded ``status`` string (LaserWriter, DeskWriter) and the
+/// exact raw ``rawStatus`` bytes (ImageWriter II/LQ binary bitmask `[0x80, 0x00]` / `[0x80, 0x80]`).
 public struct PAPStatusReply: Equatable, Sendable {
     public let status: String
+    /// Exact raw bytes carried inside the Pascal-length-prefixed status field.
+    public let rawStatus: Data
 
-    public init(status: String) {
+    public init(status: String, rawStatus: Data? = nil) {
         self.status = status
+        self.rawStatus = rawStatus ?? Data(AppleTalkNameCodec.encode(status, maxBytes: PAPConstants.maxStatusStringLength))
     }
 }
 
 // MARK: - PAP Wire Builders & Parsers
 
 public enum PAPWire {
-    // MARK: Status String (Pascal + MacRoman)
+    // MARK: Status Field (Pascal Length + MacRoman or Binary Bitmask)
 
+    /// Encode a MacRoman PAP status string as `[length: UInt8][bytes...]`
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 10 p. 10-12).
     public static func encodePascalStatus(_ status: String) -> Data {
-        let bytes = AppleTalkNameCodec.encode(status, maxBytes: PAPConstants.maxStatusStringLength)
-        var data = Data(capacity: 1 + bytes.count)
-        data.append(UInt8(bytes.count))
-        data.append(contentsOf: bytes)
+        let bytes = Data(AppleTalkNameCodec.encode(status, maxBytes: PAPConstants.maxStatusStringLength))
+        return encodePascalStatusBytes(bytes)
+    }
+
+    /// Encode raw PAP status bytes (such as ImageWriter II/LQ 2-byte binary bitmasks from
+    /// `PDEF 5` `FUN_0000137a`) as `[length: UInt8][rawBytes...]`, clamped to 255 bytes.
+    public static func encodePascalStatusBytes(_ bytes: Data) -> Data {
+        let bounded = bytes.count > PAPConstants.maxStatusStringLength
+            ? bytes.prefix(PAPConstants.maxStatusStringLength)
+            : bytes[...]
+        var data = Data(capacity: 1 + bounded.count)
+        data.append(UInt8(bounded.count))
+        data.append(contentsOf: bounded)
         return data
     }
 
-    public static func decodePascalStatus(_ data: Data) -> String? {
+    /// Decode the raw bytes from a 1-byte Pascal-length-prefixed PAP status field.
+    public static func decodePascalStatusBytes(_ data: Data) -> Data? {
         guard !data.isEmpty else { return nil }
         let s = data.startIndex
         let len = Int(data[s])
         guard 1 + len <= data.count else { return nil }
-        return AppleTalkNameCodec.decode(data[(s + 1)..<(s + 1 + len)])
+        return Data(data[(s + 1)..<(s + 1 + len)])
+    }
+
+    /// Decode a MacRoman string from a 1-byte Pascal-length-prefixed PAP status field.
+    public static func decodePascalStatus(_ data: Data) -> String? {
+        guard let raw = decodePascalStatusBytes(data) else { return nil }
+        return AppleTalkNameCodec.decode(raw)
     }
 
     // MARK: OpenConn / OpenConnReply
@@ -375,7 +417,7 @@ public enum PAPWire {
         )
     }
 
-    /// Build `OpenConnReply` (Function 2, TResp).
+    /// Build `OpenConnReply` (Function 2, TResp) carrying a MacRoman status string.
     /// U = [ConnID, 0x02, 0, 0], Data = [Rs (1B), FlowQuantum (1B), Result (uint16 BE), PascalStatus].
     public static func buildOpenConnReply(
         transactionID: UInt16,
@@ -385,8 +427,29 @@ public enum PAPWire {
         result: PAPResultCode,
         status: String
     ) -> Data {
+        buildOpenConnReply(
+            transactionID: transactionID,
+            connID: connID,
+            serverSocket: serverSocket,
+            flowQuantum: flowQuantum,
+            result: result,
+            statusBytes: Data(AppleTalkNameCodec.encode(status, maxBytes: PAPConstants.maxStatusStringLength))
+        )
+    }
+
+    /// Build `OpenConnReply` (Function 2, TResp) carrying raw status bytes (used for
+    /// ImageWriter II/LQ 2-byte binary status bitmasks per `PDEF 5` `FUN_0000137a` as well as
+    /// ASCII/MacRoman status strings).
+    public static func buildOpenConnReply(
+        transactionID: UInt16,
+        connID: UInt8,
+        serverSocket: UInt8,
+        flowQuantum: UInt8 = PAPConstants.defaultFlowQuantum,
+        result: PAPResultCode,
+        statusBytes: Data
+    ) -> Data {
         let q = PAPATPControl.clampFlowQuantum(flowQuantum)
-        let statusData = encodePascalStatus(status)
+        let statusData = encodePascalStatusBytes(statusBytes)
         var payload = Data(capacity: 4 + statusData.count)
         payload.append(serverSocket)
         payload.append(q)
@@ -416,15 +479,17 @@ public enum PAPWire {
             return nil
         }
         let statusSlice = Data(header.payload[(s + 4)..<header.payload.endIndex])
-        guard let status = decodePascalStatus(statusSlice) else {
+        guard let rawStatus = decodePascalStatusBytes(statusSlice) else {
             return nil
         }
+        let status = AppleTalkNameCodec.decode(rawStatus)
         return PAPOpenConnReply(
             connID: header.connID,
             serverSocket: rs,
             flowQuantum: PAPATPControl.clampFlowQuantum(q),
             result: result,
-            status: status
+            status: status,
+            rawStatus: rawStatus
         )
     }
 
@@ -579,10 +644,20 @@ public enum PAPWire {
         ).encode()
     }
 
-    /// Build `Status` (Function 9, connectionless TResp from SLS).
+    /// Build `Status` (Function 9, connectionless TResp from SLS) carrying a MacRoman status string.
     /// U = [0x00, 0x09, 0, 0], Data = [0, 0, 0, 0, PascalStatus].
     public static func buildStatus(transactionID: UInt16, status: String) -> Data {
-        let statusData = encodePascalStatus(status)
+        buildStatus(
+            transactionID: transactionID,
+            statusBytes: Data(AppleTalkNameCodec.encode(status, maxBytes: PAPConstants.maxStatusStringLength))
+        )
+    }
+
+    /// Build `Status` (Function 9, connectionless TResp from SLS) carrying raw status bytes
+    /// (required for ImageWriter II/LQ 2-byte binary bitmasks per `PDEF 5` `FUN_0000137a`).
+    /// U = [0x00, 0x09, 0, 0], Data = [0, 0, 0, 0, len, statusBytes...].
+    public static func buildStatus(transactionID: UInt16, statusBytes: Data) -> Data {
+        let statusData = encodePascalStatusBytes(statusBytes)
         var payload = Data(capacity: 4 + statusData.count)
         payload.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
         payload.append(statusData)
@@ -604,10 +679,10 @@ public enum PAPWire {
         }
         let s = header.payload.startIndex
         let statusSlice = Data(header.payload[(s + 4)..<header.payload.endIndex])
-        guard let status = decodePascalStatus(statusSlice) else {
+        guard let rawStatus = decodePascalStatusBytes(statusSlice) else {
             return nil
         }
-        return PAPStatusReply(status: status)
+        return PAPStatusReply(status: AppleTalkNameCodec.decode(rawStatus), rawStatus: rawStatus)
     }
 
     // MARK: ATP Release (TRel)

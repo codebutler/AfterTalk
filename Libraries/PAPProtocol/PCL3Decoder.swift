@@ -18,6 +18,8 @@
 //     - `ESC * r <width> S` (source raster width), `ESC * r <0|1> A` (start raster at margin / CAP)
 //     - `ESC * r B` / `ESC * r C` (end raster graphics)
 //     - `ESC * b <m> M` (compression: 0=Unencoded, 1=RLE, 2=TIFF PackBits, 3=Delta Row)
+//     - `ESC * b <n> X` / combined `<n> x` (horizontal raster X-offset in dots from raster left margin;
+//       verified in `DW 3.1 (AppleTalk)` `CODE 8170` `FUN_00000270` `0x0270..0x0380`)
 //     - `ESC * b <n> V` (transfer plane), `ESC * b <n> W` (transfer final plane & advance row)
 //     - `ESC * b <n> Y` (vertical Y offset in raster rows, zeros seed rows)
 //   - HP PCL 5 Color Technical Reference Manual, Chapter 4 (Simple Color):
@@ -186,6 +188,9 @@ public struct PCL3Decoder: Sendable {
         var inRasterMode = false
         var rasterWidthPixels: Int? = nil
         var rasterLeftX = Int((options.marginLeftInches * Double(dpi)).rounded())
+        /// Horizontal raster X-offset in dots set via `ESC * b <n> X` (or combined lowercase `<n> x`;
+        /// `DW 3.1 (AppleTalk)` `CODE 8170` `FUN_00000270`). Applied relative to `rasterLeftX`.
+        var rasterXOffset = 0
         var cursorX = Int((options.marginLeftInches * Double(dpi)).rounded())
         var cursorY = Int((options.marginTopInches * Double(dpi)).rounded())
         var linesPerInch: Double = 6.0
@@ -214,6 +219,7 @@ public struct PCL3Decoder: Sendable {
             cursorX = Int((options.marginLeftInches * Double(dpi)).rounded())
             cursorY = Int((options.marginTopInches * Double(dpi)).rounded())
             rasterLeftX = cursorX
+            rasterXOffset = 0
             resetSeedRows()
             resetPlaneBuffers()
         }
@@ -224,6 +230,7 @@ public struct PCL3Decoder: Sendable {
                 cursorX = Int((options.marginLeftInches * Double(dpi)).rounded())
                 cursorY = Int((options.marginTopInches * Double(dpi)).rounded())
                 rasterLeftX = cursorX
+                rasterXOffset = 0
             }
         }
 
@@ -235,6 +242,7 @@ public struct PCL3Decoder: Sendable {
             compressionMode = .uncompressed
             inRasterMode = false
             rasterWidthPixels = nil
+            rasterXOffset = 0
             linesPerInch = 6.0
             landscape = false
             resetSeedRows()
@@ -242,11 +250,12 @@ public struct PCL3Decoder: Sendable {
             reconfigureBlankPageIfEmpty()
         }
 
-        /// Composite accumulated color plane byte arrays onto `currentPage` at `(rasterLeftX, cursorY)`
-        /// and advance `cursorY` by 1 raster row.
+        /// Composite accumulated color plane byte arrays onto `currentPage` at
+        /// `(rasterLeftX + rasterXOffset, cursorY)` and advance `cursorY` by 1 raster row.
         func flushRasterRow() {
             let maxBytesInPlanes = planeBuffers.prefix(colorMode.planeCount).map(\.count).max() ?? 0
             let pixelWidth = rasterWidthPixels ?? (maxBytesInPlanes * 8)
+            let xOrigin = rasterLeftX + rasterXOffset
             let y = cursorY
 
             if y >= 0 && y < currentPage.height && pixelWidth > 0 {
@@ -258,7 +267,7 @@ public struct PCL3Decoder: Sendable {
                         guard byteIdx < kPlane.count else { break }
                         // PCL raster bit order: MSB (bit 7) = leftmost pixel in each byte.
                         if (kPlane[byteIdx] & (0x80 >> (px & 7))) != 0 {
-                            currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .black)
+                            currentPage.overprintDot(x: xOrigin + px, y: y, color: .black)
                         }
                     }
 
@@ -273,9 +282,9 @@ public struct PCL3Decoder: Sendable {
                         let hasC = byteIdx < cPlane.count && (cPlane[byteIdx] & mask) != 0
                         let hasM = byteIdx < mPlane.count && (mPlane[byteIdx] & mask) != 0
                         let hasY = byteIdx < yPlane.count && (yPlane[byteIdx] & mask) != 0
-                        if hasC { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .cyan) }
-                        if hasM { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .magenta) }
-                        if hasY { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .yellow) }
+                        if hasC { currentPage.overprintDot(x: xOrigin + px, y: y, color: .cyan) }
+                        if hasM { currentPage.overprintDot(x: xOrigin + px, y: y, color: .magenta) }
+                        if hasY { currentPage.overprintDot(x: xOrigin + px, y: y, color: .yellow) }
                     }
 
                 case .kcmy:
@@ -291,10 +300,10 @@ public struct PCL3Decoder: Sendable {
                         let hasC = byteIdx < cPlane.count && (cPlane[byteIdx] & mask) != 0
                         let hasM = byteIdx < mPlane.count && (mPlane[byteIdx] & mask) != 0
                         let hasY = byteIdx < yPlane.count && (yPlane[byteIdx] & mask) != 0
-                        if hasK { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .black) }
-                        if hasC { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .cyan) }
-                        if hasM { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .magenta) }
-                        if hasY { currentPage.overprintDot(x: rasterLeftX + px, y: y, color: .yellow) }
+                        if hasK { currentPage.overprintDot(x: xOrigin + px, y: y, color: .black) }
+                        if hasC { currentPage.overprintDot(x: xOrigin + px, y: y, color: .cyan) }
+                        if hasM { currentPage.overprintDot(x: xOrigin + px, y: y, color: .magenta) }
+                        if hasY { currentPage.overprintDot(x: xOrigin + px, y: y, color: .yellow) }
                     }
 
                 case .rgb:
@@ -310,7 +319,7 @@ public struct PCL3Decoder: Sendable {
                         let bOn = byteIdx < bPlane.count && (bPlane[byteIdx] & mask) != 0
                         let col = RasterColor(r: rOn ? 255 : 0, g: gOn ? 255 : 0, b: bOn ? 255 : 0)
                         // Only mark ink when pixel is non-white (or still write direct RGB color)
-                        currentPage.setPixel(x: rasterLeftX + px, y: y, color: col, markInk: col != .white)
+                        currentPage.setPixel(x: xOrigin + px, y: y, color: col, markInk: col != .white)
                     }
                 }
             }
@@ -392,18 +401,21 @@ public struct PCL3Decoder: Sendable {
                 inRasterMode = true
                 // 0 = left logical page margin; 1 = Current Active Position (CAP)
                 rasterLeftX = (intVal == 1) ? cursorX : Int((options.marginLeftInches * Double(dpi)).rounded())
+                rasterXOffset = 0
                 resetSeedRows()
                 resetPlaneBuffers()
                 return nextDefault
 
             case (0x2A, 0x72, 0x42): // * r B (End Raster Graphics)
                 inRasterMode = false
+                rasterXOffset = 0
                 resetPlaneBuffers()
                 return nextDefault
 
             case (0x2A, 0x72, 0x43): // * r C (End Raster Graphics + reset compression to 0)
                 inRasterMode = false
                 compressionMode = .uncompressed
+                rasterXOffset = 0
                 resetSeedRows()
                 resetPlaneBuffers()
                 return nextDefault
@@ -413,6 +425,13 @@ public struct PCL3Decoder: Sendable {
                 if let mode = PCL3CompressionMode(rawValue: intVal) {
                     compressionMode = mode
                 }
+                return nextDefault
+
+            case (0x2A, 0x62, 0x58): // * b <n> X / combined `<n> x` (Horizontal Raster X-Offset in dots)
+                // Verified in `DW 3.1 (AppleTalk)` `CODE 8170` `FUN_00000270` (`0x0270..0x0380`):
+                // emits `<n> x` (0x78) inside combined `*b` raster blocks to indent bands horizontally
+                // and `0 x` when returning to the raster left margin.
+                rasterXOffset = parsedVal.isRelative ? max(0, rasterXOffset + intVal) : max(0, intVal)
                 return nextDefault
 
             case (0x2A, 0x62, 0x59): // * b <n> Y (Vertical Y Offset in raster rows)
