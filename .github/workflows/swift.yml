@@ -41,6 +41,54 @@ jobs:
       - name: Run tests
         run: swift test
 
+  build-macos-xcode:
+    name: Build Xcode App & FSKit (macOS)
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ensure XcodeGen is installed
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          xcodegen --version
+          swift --version
+          xcodebuild -version
+
+      - name: Cache Xcode SwiftPM packages
+        uses: actions/cache@v4
+        with:
+          path: DerivedData/SourcePackages
+          key: ${{ runner.os }}-${{ github.repository }}-xcode-spm-${{ hashFiles('project.yml', 'Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ github.repository }}-xcode-spm-
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+          # Guard against silently dropping warnings-as-errors in project.yml
+          grep -q "SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;" AfterTalk.xcodeproj/project.pbxproj
+          ! grep -q "SWIFT_TREAT_WARNINGS_AS_ERRORS = NO;" AfterTalk.xcodeproj/project.pbxproj
+
+      - name: Build AfterTalk.app, AfterTalkFS, and AfterTalkHelper
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project AfterTalk.xcodeproj \
+            -scheme AfterTalk \
+            -configuration Debug \
+            -derivedDataPath DerivedData \
+            -quiet \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+          test -x DerivedData/Build/Products/Debug/AfterTalk.app/Contents/MacOS/AfterTalk
+          test -x DerivedData/Build/Products/Debug/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex/Contents/MacOS/AfterTalkFS
+          test -x DerivedData/Build/Products/Debug/AfterTalk.app/Contents/MacOS/AfterTalkHelper
+
   build-linux:
     name: Build & Test (Linux)
     runs-on: ubuntu-24.04
