@@ -72,7 +72,6 @@ final class AppState {
     @State var showNetBootActivity: Bool = false
     @State var showARAPActivity: Bool = false
     @State var showMCPActivity: Bool = false
-    @State var showNetworkAssistant: Bool = false
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
     @State var showServerAddressModal: Bool = false
@@ -288,9 +287,8 @@ final class AppState {
         if let storedNode = defaults.string(forKey: Self.localNodeDefaultsKey), !storedNode.isEmpty {
             globalLocalNode = storedNode
         }
-        if defaults.object(forKey: Self.browsingActiveDefaultsKey) != nil {
-            appleTalkBrowsingMode = defaults.bool(forKey: Self.browsingActiveDefaultsKey) ? 1 : 0
-        }
+        // AppleTalk browsing is always active by default now that Chooser no longer exposes an Inactive toggle.
+        appleTalkBrowsingMode = 1
         if defaults.object(forKey: Self.enableLToUDPDefaultsKey) != nil {
             enableLToUDP = defaults.bool(forKey: Self.enableLToUDPDefaultsKey)
         }

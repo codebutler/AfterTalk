@@ -60,7 +60,6 @@ extension AppState {
             case .netBootActivity: return "netboot_activity"
             case .arapActivity: return "arap_activity"
             case .mcpActivity: return "mcp_activity"
-            case .networkAssistant: return "network_assistant"
             case .anaRemoteScreen(let win): return "ana_remote:\(win.id.uuidString)"
             case .setupWizard: return "setup_wizard"
             case nil: return "none"
@@ -114,17 +113,24 @@ extension AppState {
                 "netboot_activity": .bool(showNetBootActivity),
                 "arap_activity": .bool(showARAPActivity),
                 "mcp_activity": .bool(showMCPActivity),
-                "network_assistant": .bool(showNetworkAssistant),
+                "ana_remote_windows": .int(anaService.remoteWindows.filter(\.isOpen).count),
                 "browsers": .array(browserValues),
                 "disk_images": .array(diskImageValues),
             ]),
             "chooser": .object([
-                "service": .string(selectedChooserService == .appleShare ? "AppleShare" : "LaserWriter"),
-                "is_discovering": .bool(isDiscovering),
+                "service": .string({
+                    switch selectedChooserService {
+                    case .appleShare: return "AppleShare"
+                    case .laserWriter: return "LaserWriter"
+                    case .networkAssistant: return "Network Assistant"
+                    }
+                }()),
+                "is_discovering": .bool(isDiscovering || anaService.isDiscovering),
                 "nbp_servers": .int(discoveredServers.count),
                 "bonjour_servers": .int(bonjourServers.count),
                 "slp_servers": .int(slpServers.count),
                 "printers": .int(discoveredPrinters.count),
+                "network_assistant_machines": .int(anaService.machines.count),
                 "saved_servers": .array(savedServerStore.servers.map { .string($0.name) }),
                 "discovery_error": .string(discoveryError),
             ]),
@@ -244,7 +250,7 @@ extension AppState {
                 case "retro_proxy_log", "proxy_activity": showRetroProxyLog = false
                 case "netboot_activity": showNetBootActivity = false
                 case "arap_activity": showARAPActivity = false
-                case "network_assistant", "ana": showNetworkAssistant = false
+                case "network_assistant", "ana": showChooser = false
                 default: closeCurrentWindow()
                 }
             } else {
@@ -255,6 +261,9 @@ extension AppState {
         case "chooser.refresh":
             startDiscovery()
             startBonjourDiscovery()
+            if selectedChooserService == .networkAssistant {
+                refreshNetworkAssistantClients()
+            }
             return .object(["action": .string("chooser.refresh"), "ok": .bool(true)])
 
         case "chooser.connect_saved":
