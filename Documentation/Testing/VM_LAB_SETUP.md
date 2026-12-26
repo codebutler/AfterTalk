@@ -45,7 +45,7 @@ Initialize the manifest (auto-discovers `~/macemu/macos755`, `~/macemu/macos761`
   - **Rootless L2 Hub (`--rootless-l2`):** Uses QEMU `-netdev dgram` + pure-Python `l2_hub.py` over localhost UDP (`aft --interface udp://127.0.0.1:<port>`), requiring zero `sudo`, zero `/dev/bpf`, and zero `vmnet` on both macOS and Linux (supports `--topology multi-zone` and `--pcap`).
   - Default (`--topology shared` on macOS): `-nic vmnet-shared,model=dp83932,mac=08:00:07:12:34:XX`. Because `vmnet-shared` requires root on macOS, `aft-vm-lab up` refreshes `sudo -v` once, launches QEMU under `sudo`, and adjusts QMP socket ownership (`chown`/`chmod 0660`) so subsequent non-root `status`, `screenshot`, `input`, and `down` commands communicate cleanly without `EACCES`.
   - Unprivileged user-mode (`--user-net`, optional repeatable `--guestfwd`): `-nic user,...` or `-netdev user,id=net0,guestfwd=...` — requires zero `sudo` (useful for quick boot/UI checks or forwarding privileged guest ports such as TCP `548` to unprivileged host ports).
-  - Multi-zone router tests (`--topology multi-zone`): places Zone A (`sys755`, `sys761`, `macos86`) and Zone B (`macos81`, `macos922`) on isolated L2 multicast/tap segments so `aft router` can bridge them across separate zones.
+  - Multi-zone router tests (`--topology multi-zone`): places Zone A (`sys755`, `sys761`) and Zone B (`macos81`, `macos922`) on isolated L2 multicast/tap segments so `aft router` can bridge them across separate zones.
 - **Virtual Serial PTY (ARAP):** `-chardev pty,id=serial0 -serial chardev:serial0` allocates a host PTY (reported by `aft-vm-lab status` via QMP `query-chardev`) for `aft talk arap --serial <pty>`.
 - **Display Mode:** Defaults to headless VNC (`-display none -vnc 127.0.0.1:<display>`); pass `--headed` on macOS for native `-display cocoa,swap-opt-cmd=on` + CoreAudio matching `boot.sh`.
 
@@ -56,7 +56,7 @@ Initialize the manifest (auto-discovers `~/macemu/macos755`, `~/macemu/macos761`
 Boot a golden image directly (e.g., via `~/macemu/macos81/boot.sh`) once to configure:
 
 1. **Identity & Networking:**
-   - Computer Name: `AfterTalk-755` (`sys755`), `AfterTalk-761` (`sys761`), `AfterTalk-81` (`macos81`), `AfterTalk-86` (`macos86`), `AfterTalk-922` (`macos922`).
+   - Computer Name: `AfterTalk-755` (`sys755`), `AfterTalk-761` (`sys761`), `AfterTalk-81` (`macos81`), `AfterTalk-922` (`macos922`).
    - **AppleTalk** Control Panel -> Connect via **Ethernet**.
    - **TCP/IP** Control Panel -> Connect via **Ethernet** (DHCP) for DSI/TCP tests (plus a saved **MacIP** configuration for `MIP-*` tests).
 2. **Accounts & Services:**
@@ -79,12 +79,11 @@ Boot a golden image directly (e.g., via `~/macemu/macos81/boot.sh`) once to conf
 
 ---
 
-## 4. Phase 2: Preparing `macos86` and `macos922` (`qemu-system-ppc -M mac99`)
+## 4. Phase 2: Preparing `macos922` (`qemu-system-ppc -M mac99`)
 
-PowerPC guests use QEMU's built-in OpenBIOS (no external ROM or PRAM required):
+PowerPC guests use QEMU's built-in OpenBIOS (no external ROM or PRAM required). *(Note: Mac OS 8.0–8.6 is unsupported on upstream `qemu-system-ppc` OpenBIOS and is excluded from the lab.)*
 
 ```bash
-qemu-img create -f qcow2 ~/AfterTalkTestVMs/macos86/disk.qcow2  4G
 qemu-img create -f qcow2 ~/AfterTalkTestVMs/macos922/disk.qcow2 4G
 
 qemu-system-ppc \

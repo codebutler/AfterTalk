@@ -2,6 +2,95 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261226-wave5b",
+      "timestamp": "2026-12-26T21:00:00Z",
+      "gitSha": "3f190f1",
+      "gitBranch": "test/wave5b-922-ana-fullscreen-drop86",
+      "label": "Wave 5B: Full-Screen Mac OS 9.2.2 ANA (UDP+DDP), Clean Printer Re-Captures, host-linux 100% (101/101) & Drop macos86",
+      "resultsFile": "runs/20261226-wave5b.json",
+      "summary": {
+        "pass": 459,
+        "fail": 0,
+        "skip": 3,
+        "untested": 0,
+        "planned": 0,
+        "applicable": 462,
+        "passRate": 99.35
+      },
+      "byTarget": {
+        "host-macos": {
+          "pass": 101,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 5,
+          "planned": 0,
+          "applicable": 101,
+          "passRate": 100.0
+        },
+        "host-linux": {
+          "pass": 101,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 5,
+          "planned": 0,
+          "applicable": 101,
+          "passRate": 100.0
+        },
+        "sys755": {
+          "pass": 53,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 53,
+          "planned": 0,
+          "applicable": 53,
+          "passRate": 100.0
+        },
+        "sys761": {
+          "pass": 53,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 53,
+          "planned": 0,
+          "applicable": 53,
+          "passRate": 100.0
+        },
+        "macos81": {
+          "pass": 67,
+          "fail": 0,
+          "skip": 3,
+          "untested": 0,
+          "na": 36,
+          "planned": 0,
+          "applicable": 70,
+          "passRate": 95.71
+        },
+        "macos922": {
+          "pass": 75,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 31,
+          "planned": 0,
+          "applicable": 75,
+          "passRate": 100.0
+        },
+        "wasm": {
+          "pass": 9,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 97,
+          "planned": 0,
+          "applicable": 9,
+          "passRate": 100.0
+        }
+      }
+    },
+    {
       "runId": "20261226-m68k-wave5a",
       "timestamp": "2026-12-26T20:09:35Z",
       "gitSha": "5e8a673",

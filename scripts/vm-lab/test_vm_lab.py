@@ -48,7 +48,7 @@ class CatalogSchemaTests(unittest.TestCase):
         target_ids = [t["id"] for t in catalog["targets"]]
         self.assertEqual(
             target_ids,
-            ["host-macos", "host-linux", "sys755", "sys761", "macos81", "macos86", "macos922", "wasm"],
+            ["host-macos", "host-linux", "sys755", "sys761", "macos81", "macos922", "wasm"],
         )
 
         # All 16 subsystems numbered 1..16
@@ -283,13 +283,12 @@ class VMLabDryRunTests(unittest.TestCase):
     def test_vm_profile_presets_and_apple_oui_macs(self) -> None:
         self.assertEqual(parse_vm_list("phase1"), ["sys755", "sys761", "macos81"])
         self.assertEqual(parse_vm_list("macos755,macos761"), ["sys755", "sys761"])
-        self.assertEqual(parse_vm_list("phase2"), ["macos86", "macos922"])
-        self.assertEqual(parse_vm_list("all"), ["sys755", "sys761", "macos81", "macos86", "macos922"])
+        self.assertEqual(parse_vm_list("phase2"), ["macos922"])
+        self.assertEqual(parse_vm_list("all"), ["sys755", "sys761", "macos81", "macos922"])
 
         self.assertEqual(PROFILES["sys755"].mac, "08:00:07:12:34:75")
         self.assertEqual(PROFILES["sys761"].mac, "08:00:07:12:34:76")
         self.assertEqual(PROFILES["macos81"].mac, "08:00:07:12:34:81")
-        self.assertEqual(PROFILES["macos86"].mac, "08:00:07:12:34:86")
         self.assertEqual(PROFILES["macos922"].mac, "08:00:07:12:34:92")
 
         # Classic Mac OS Users & Groups / Sharing Setup enforces an 8-character password limit.
@@ -399,7 +398,7 @@ class VMLabDryRunTests(unittest.TestCase):
             # Throwaway `-b` CoW overlays do not inherit backing-file internal snapshots,
             # so `lab_up` never passes `-loadvm ready` on fresh overlays.
             plan_qcow2 = lab_up(
-                ["sys761", "macos81", "macos86", "macos922"],
+                ["sys761", "macos81", "macos922"],
                 vm_dir=vm_dir,
                 macemu_dir=empty_macemu,
                 runtime_dir=runtime_dir,
@@ -438,7 +437,6 @@ class VMLabDryRunTests(unittest.TestCase):
             self.assertIn("sungem,netdev=net0,mac=08:00:07:12:34:92", p922["qemuArgv"])
             self.assertNotIn("-bios", p922["qemuArgv"])
             self.assertEqual(PROFILES["macos922"].default_password, "afttest1")
-            self.assertEqual(PROFILES["macos86"].default_password, "afttest1")
 
             # Adding a golden disk later refreshes manifest source from "missing" -> "vm_dir"
             (vm_dir / "macos922" / "disk.qcow2").write_bytes(b"\x00" * 16)

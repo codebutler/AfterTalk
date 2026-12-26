@@ -1395,11 +1395,17 @@ public struct ANAScreenShareControl: Sendable, Equatable {
 
     /// Convenience factory for `0x23 sub = 1` (Start Observe or Control).
     ///
-    /// Byte semantics verified in `Remote Desktop` `FUN_0001ae30` and `ARD Agent` `FUN_0000c61c`:
-    /// - `+23` (`useTileProtocol` / set-bounds flag): must be `1` so the agent initializes capture bounds (`iVar4 + 0x24 = 1`).
-    /// - `+24` (`fastNetwork`): `1` for Ethernet/UDP.
-    /// - `+25` (`compressionFlag`): `1` for compressed/tile stream, `0` for raw Classic `sub=2/3` scanlines (`PROC_500.bin`).
-    /// - `+26` (`hideLocalCursor` / tile protocol): `1` for ARD 1.2 32×32 tile mode, `0` for Classic ANA 3.x/4.0.
+    /// Byte semantics verified in `Remote Desktop` `FUN_0001ae30`, `ARD Agent` `FUN_0000c61c`,
+    /// and Classic `Remote Desktop Startup` `PROC_501.bin` `FUN_100054a8`:
+    /// - `+22` (`scaleToThumbnail`): `0` = full-resolution capture (`PROC_501.bin` `FUN_10004fbc`
+    ///   32×32 tiles), `1` = scaled multi-observe thumbnail (`sub=2/3` RLE scanlines).
+    /// - `+23` (`useTileProtocol` / `initBoundsFlag`): must be `1` so the agent copies `+28..+35`
+    ///   capture bounds and `+22` (`scaleToThumbnail`) into the capture context (`iVar4 + 0x24 = 1`).
+    /// - `+24` (`fastNetwork`): `1` for Ethernet/UDP (`useTileProtocol`), `0` for slower/DDP links.
+    /// - `+25` (`compressionFlag` / `monochrome1BitFlag`): **must be `0` for color** — `PROC_501.bin`
+    ///   `FUN_100054a8` reads `+25` (`*(char *)(in_r7 + 0xaf20)`) as a 1-bit B&W Floyd-Steinberg
+    ///   dither override (`FUN_10008398`, `{0x0000, 0xFFFF}`)!
+    /// - `+26` (`hideLocalCursor`): hide the workstation's local cursor while in Control mode.
     public static func start(
         sessionID: UInt16 = 0x0032,
         controlMode: ANAScreenControlMode = .observe,
@@ -1423,9 +1429,9 @@ public struct ANAScreenShareControl: Sendable, Equatable {
             controlMode: controlMode,
             scaleToThumbnail: scaleToThumbnail,
             useTileProtocol: true,
-            fastNetwork: true,
-            compressionFlag: useTileProtocol,
-            hideLocalCursor: useTileProtocol,
+            fastNetwork: useTileProtocol,
+            compressionFlag: false,
+            hideLocalCursor: controlMode != .observe,
             bounds: aligned,
             colorDepth: useTileProtocol ? 16 : 0,
             isColor: true,
@@ -1466,13 +1472,24 @@ public struct ANAScreenShareControl: Sendable, Equatable {
 /// Authentic opcode `0x03` Screen Sharing Data Packet (`Handler_0x03 @ 0x00020b20`,
 /// `PROC_501.bin @ 0x10002004`, `Remote Desktop @ 0x00003244`).
 public enum ANAScreenPacket: Sendable, Equatable {
-    /// Modern 32×32 adaptive-palette RGB555 tile packet (`sub = 0x0D` or `0x0E`, `28` B header + tile stream).
+    /// Modern 32×32 adaptive-palette RGB555 tile packet (`sub = 0x0D` initial / `0x0E` retransmit,
+    /// `28` B header + up to `1400` B tile stream; `PROC_501.bin` `FUN_10005df4` & `FUN_10007164`).
+    ///
+    /// Cross-packet tile splitting header fields (`FUN_10007164 @ 0x10007164`):
+    /// - `+0x16..+0x17`: `tileDataLength` (`tileData.count`, `<= 1400`).
+    /// - `+0x18..+0x19`: `splitContinueBytes` — number of leading bytes in `tileData` completing a
+    ///   split tile that started in the preceding in-order packet (`0` if starting on a tile boundary).
+    /// - `+0x1A..+0x1B`: `splitTailOffset` — `0` if `tileData` ends on a tile boundary, `> 0` for the
+    ///   byte offset in `tileData` where a split tile begins, or `-1` (`0xFFFF`) when the entire
+    ///   `1400`-byte `tileData` is the first fragment of a single oversized (`> 1400` B) tile.
     case tileStream(
         subType: UInt16,
         sessionID: UInt16,
         packetSeq: UInt32,
         cursor: ANAQuickDrawPoint,
-        tileData: Data
+        tileData: Data,
+        splitContinueBytes: UInt16 = 0,
+        splitTailOffset: Int16 = 0
     )
     /// Classic ANA 3.x/4.0 scanline rectangle update (`sub = 2` or `3`, `34` B header + pixel bytes).
     case legacyRect(
@@ -3000,15 +3017,18 @@ public enum ANAWireCodec {
     /// `PROC_501.bin @ 0x10002004`).
     public static func encodeScreenPacket(_ packet: ANAScreenPacket) -> Data {
         switch packet {
-        case .tileStream(let subType, let sessionID, let seq, let cursor, let tileData):
-            // 28-byte header (`0x1C`) + tile stream records.
+        case .tileStream(let subType, let sessionID, let seq, let cursor, let tileData, let splitContinueBytes, let splitTailOffset):
+            // 28-byte header (`0x1C`) + tile stream records (`PROC_501.bin` `FUN_10007164 @ 0x10007164`):
+            // `+0x16` = tileDataLength, `+0x18` = splitContinueBytes, `+0x1A` = splitTailOffset.
             var out = Data(repeating: 0, count: 28)
             writeBE16(&out, at: 0, subType)
             writeBE16(&out, at: 2, sessionID)
             writeBE32(&out, at: 8, seq)
             writeBE16(&out, at: 18, UInt16(bitPattern: cursor.v))
             writeBE16(&out, at: 20, UInt16(bitPattern: cursor.h))
-            writeBE16(&out, at: 26, UInt16(clamping: tileData.count))
+            writeBE16(&out, at: 22, UInt16(clamping: tileData.count))
+            writeBE16(&out, at: 24, splitContinueBytes)
+            writeBE16(&out, at: 26, UInt16(bitPattern: splitTailOffset))
             out.append(tileData)
             return out
 
@@ -3129,13 +3149,30 @@ public enum ANAWireCodec {
             let seq = readBE32(payload, at: 8)
             let curV = Int16(bitPattern: readBE16(payload, at: 18))
             let curH = Int16(bitPattern: readBE16(payload, at: 20))
-            let tileBytes = Data(payload[(b + 28)...])
+            // Cross-packet tile-splitting header (`PROC_501.bin` `FUN_10007164 @ 0x10007164`):
+            // `+0x16..+0x17` = tileDataLength, `+0x18..+0x19` = splitContinueBytes,
+            // `+0x1A..+0x1B` = splitTailOffset (`0` = none, `>0` = offset, `-1` = entire payload).
+            let tileDataLength = Int(readBE16(payload, at: 22))
+            let splitContinueBytes = readBE16(payload, at: 24)
+            let splitTailOffset = Int16(bitPattern: readBE16(payload, at: 26))
+            let avail = payload.count - 28
+            let effectiveLen: Int
+            if tileDataLength > 0 {
+                effectiveLen = min(tileDataLength, avail)
+            } else if splitContinueBytes == 0 && splitTailOffset == 0 {
+                effectiveLen = avail
+            } else {
+                effectiveLen = 0
+            }
+            let tileBytes = Data(payload[(b + 28)..<(b + 28 + effectiveLen)])
             return .tileStream(
                 subType: sub,
                 sessionID: sessionID,
                 packetSeq: seq,
                 cursor: ANAQuickDrawPoint(v: curV, h: curH),
-                tileData: tileBytes
+                tileData: tileBytes,
+                splitContinueBytes: splitContinueBytes,
+                splitTailOffset: splitTailOffset
             )
 
         case 2, 3:
