@@ -266,27 +266,29 @@ struct ATPCompletionTests {
         let dispatcher = await startedDispatcher(io)
         defer { Task { await dispatcher.stop() } }
         let atp = ATPClient(dispatcher: dispatcher, sourceSocket: 130)
-        let policy = ATPRetryPolicy(maxRetries: 0, baseTimeout: 1.5, finalAttemptTimeout: 1.5, strategy: .constant)
-
-        // Deliver 3 packets spaced 650 ms apart (total 1.95 s > 1.5 s baseTimeout, with 850 ms
-        // scheduler headroom per hop under heavy parallel CI load).
+        // Use a 3.0 s per-hop timeout with 4 packets spaced 900 ms apart (total 3.6 s > 3.0 s),
+        // giving 2.1 s of scheduler headroom per hop under heavy parallel CI load.
         // With maxRetries == 0, this succeeds ONLY if each partial TResp resets the retry timer!
+        let policy = ATPRetryPolicy(maxRetries: 0, baseTimeout: 3.0, finalAttemptTimeout: 3.0, strategy: .constant)
+
         let feeder = Task {
             while io.sent.filter(\.isRequest).isEmpty {
                 try? await Task.sleep(for: .milliseconds(10))
             }
             let tid = io.sent.first(where: \.isRequest)!.transactionID
-            try? await Task.sleep(for: .milliseconds(650))
+            try? await Task.sleep(for: .milliseconds(900))
             io.deliver(tresp(tid, seq: 0, [0x10]), from: sss)
-            try? await Task.sleep(for: .milliseconds(650))
+            try? await Task.sleep(for: .milliseconds(900))
             io.deliver(tresp(tid, seq: 1, [0x20]), from: sss)
-            try? await Task.sleep(for: .milliseconds(650))
-            io.deliver(tresp(tid, seq: 2, eom: true, [0x30]), from: sss)
+            try? await Task.sleep(for: .milliseconds(900))
+            io.deliver(tresp(tid, seq: 2, [0x30]), from: sss)
+            try? await Task.sleep(for: .milliseconds(900))
+            io.deliver(tresp(tid, seq: 3, eom: true, [0x40]), from: sss)
         }
         defer { feeder.cancel() }
 
         let response = try await atp.sendRequest(destination: sss, userBytes: 0, payload: Data(), retryPolicy: policy)
-        #expect(response.payload == Data([0x10, 0x20, 0x30]))
+        #expect(response.payload == Data([0x10, 0x20, 0x30, 0x40]))
         #expect(io.sent.filter(\.isRequest).count == 1)
     }
 

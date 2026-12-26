@@ -519,12 +519,21 @@ public enum ANAClient {
         )
         let wire = try ANAWireCodec.encodeDatagram(probe, maxPayloadSize: ANAConstants.maxUDPPayloadSize)
         try sock.send(wire, toIPv4: targetIP, port: port)
+        var lastProbeSent = ContinuousClock.now
 
         var resultsByKey: [String: (ANAClientEndpoint, ANADiscoveryReply)] = [:]
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while ContinuousClock.now < deadline && !Task.isCancelled {
             let received = try await sock.receiveOnceAsync(maxBytes: 2048)
-            guard let (raw, srcIP, srcPort) = received else { continue }
+            guard let (raw, srcIP, srcPort) = received else {
+                // Re-send the UDP discovery probe every 400 ms while waiting for an initial reply
+                // so transient packet loss or listener startup jitter never stalls discovery.
+                if resultsByKey.isEmpty, ContinuousClock.now - lastProbeSent >= .milliseconds(400) {
+                    try? sock.send(wire, toIPv4: targetIP, port: port)
+                    lastProbeSent = ContinuousClock.now
+                }
+                continue
+            }
             guard let dgram = try? ANAWireCodec.decodeDatagram(raw) else { continue }
 
             let replyPayload: Data?
