@@ -213,6 +213,10 @@ public actor ASPServer: AFPServerTransport {
 
     // NBP registration
     private var registeredNames: [(object: String, type: String, zone: String)] = []
+    /// Local AppleTalk zone learned from ZIP `GetNetInfo` during routed address acquisition
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 8 p. 8-14), used to match router-forwarded NBP `LkUp`
+    /// requests naming our local zone (e.g. `"ZoneB"`) when entities are registered with `"*"`.
+    private let learnedLocalZone: String?
 
     // Session stream and continuation (created together to avoid race)
     private let sessionStream: AsyncStream<any AFPServerSession>
@@ -255,18 +259,37 @@ public actor ASPServer: AFPServerTransport {
 
         let effectiveNetwork: UInt16
         let effectiveNode: UInt8
+        let discoveredZone: String?
         if let selfAddr = io as? any AppleTalkSelfAddressingIO,
            let acquired = await selfAddr.acquiredLocalAddress() {
             effectiveNetwork = acquired.network
             effectiveNode = acquired.node
+            discoveredZone = nil
+        } else if localNode == 0 {
+            // Auto-acquire a collision-free local AppleTalk address via ZIP GetNetInfo + AARP
+            // probing (Inside AppleTalk, 2nd Ed., Ch. 2 pp. 2-12–2-16 & Ch. 8 p. 8-14).
+            // This avoids squatting on 65280.1 (which collides with real Classic Macs on the
+            // startup range) and adopts the router's seeded network range on multi-zone networks.
+            let (acquired, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                interface: interface,
+                io: io,
+                replySocket: 0x20,
+                fetchZoneList: false,
+                probeTimeout: .milliseconds(350)
+            )
+            effectiveNetwork = acquired.network
+            effectiveNode = acquired.node
+            discoveredZone = discovery.myZone
         } else {
             try await io.setLocalAddress(network: network, node: localNode)
             effectiveNetwork = network
             effectiveNode = localNode
+            discoveredZone = nil
         }
 
         let socket = (io as? any AppleTalkBoundSocketIO)?.boundAddress.socket ?? 250
         self.slsSocket = socket
+        self.learnedLocalZone = discoveredZone
         self.localAddress = AppleTalkAddress(network: effectiveNetwork, node: effectiveNode, socket: socket)
 
         logger.info("ASPServer initialized on \(effectiveNetwork).\(effectiveNode):\(socket)")
@@ -1014,7 +1037,9 @@ public actor ASPServer: AFPServerTransport {
         logger.debug("NBP lookup: object='\(requestTuple.object)' type='\(requestTuple.type)' zone='\(requestTuple.zone)' from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
         let localZone: String?
-        if let localService = io as? LocalAppleTalkService {
+        if let learnedLocalZone, !learnedLocalZone.isEmpty {
+            localZone = learnedLocalZone
+        } else if let localService = io as? LocalAppleTalkService {
             localZone = await localService.activeRouter?.defaultZone
         } else {
             localZone = nil

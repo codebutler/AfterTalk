@@ -432,8 +432,67 @@ public struct GrayShareServerConfiguration: Sendable, Equatable {
     public var driverResources: [GrayShareSpoolResource]
     /// Optional installed host font table (lowercase Mac font name -> Mac font ID) for opcode `0x08`.
     public var installedFonts: [String: Int16]
+    /// Enabled Mac OS `ScriptCode` values answered for opcode `0x08` (`Printer Share` `CODE 12`
+    /// `FUN_000007ae @ 0x9c0`: `GetScriptVariable(scriptCode, smScriptEnabled)`). Defaults to
+    /// `[0]` (`smRoman`); returning `0xFFF9` for `smRoman` causes Classic drivers to abort with
+    /// *"The international script system used in this document is not available"*.
+    public var installedScripts: Set<UInt16>
     /// Underlying ADSP configuration applied to the ``ADSPListener``.
     public var adspConfiguration: ADSPConfiguration
+
+    /// Default host driver resources advertised for opcode `0x10` (`Get Driver Resource`).
+    ///
+    /// Classic Mac OS `Color SW 2400` / `2500` / `1500` / `StyleWriter 1200` Chooser drivers
+    /// immediately issue `0x10 ('vers', 1)` after `0x00` Open/Hello to check host driver version
+    /// compatibility (*Inside Macintosh: Macintosh Toolbox Essentials*, Ch. 7 p. 7-69; verified
+    /// live against System 7.5.5 `Color SW 2400`). Returning `resNotFound (-192)` aborts Chooser
+    /// setup, so we synthesize a valid standard Mac OS `'vers'` ID 1 resource (`2.2.1` final US).
+    public static let defaultDriverResources: [GrayShareSpoolResource] = {
+        var vers1 = Data([
+            0x02,       // majorRev BCD (2)
+            0x21,       // minorAndBugRev BCD (2.1 -> 2.2.1)
+            0x80,       // stage (final = 0x80)
+            0x00,       // nonRelRev (0)
+            0x00, 0x00, // regionCode (verUS = 0)
+        ])
+        let shortVer = "2.2.1"
+        vers1.append(UInt8(shortVer.utf8.count))
+        vers1.append(contentsOf: shortVer.utf8)
+        let longVer = "2.2.1, AfterTalk GrayShare"
+        vers1.append(UInt8(longVer.utf8.count))
+        vers1.append(contentsOf: longVer.utf8)
+
+        // Authentic Color StyleWriter 2400/2500 `'ENGC' ID 1` engine capabilities descriptor
+        // (54 bytes, verified against Mac OS 8.0/8.1 `Color SW 2500` v2.2.1): requested via
+        // GrayShare opcode `0x10` during print spooling; advertises 180x180 and 360x360 dpi
+        // color BubbleJet output modes (`0x00B4` = 180 dpi, `0x0168` = 360 dpi).
+        let engc1 = Data([
+            0x00, 0x01, 0x00, 0x01, 0x00, 0x64, 0x00, 0x01,
+            0x00, 0x01, 0x01, 0x90, 0x3A, 0x00, 0x00, 0x01,
+            0x00, 0x18, 0x00, 0x18, 0x00, 0x0F, 0x00, 0x21,
+            0x03, 0xCD, 0x00, 0x00, 0x00, 0x05, 0x0D, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x03, 0x00, 0xB4, 0x00, 0xB4, 0x01, 0x68,
+            0x01, 0x68, 0x01, 0x68, 0x01, 0x68,
+        ])
+        return [
+            GrayShareSpoolResource(rawType: 0x7665_7273, id: 1, data: vers1), // 'vers' ID 1
+            GrayShareSpoolResource(rawType: 0x7665_7273, id: 2, data: vers1), // 'vers' ID 2
+            GrayShareSpoolResource(rawType: 0x454E_4743, id: 1, data: engc1), // 'ENGC' ID 1
+        ]
+    }()
+
+    /// Default Classic Mac OS `Gestalt` capability values answered for GrayShare opcode `0x06`
+    /// (`Printer Share` v1.1.3 `CODE 12` `FUN_00000622` -> `_Gestalt`).
+    ///
+    /// Classic Color StyleWriter drivers (`Color SW 2400/2500`) query `'qd  '` (`gestaltQuickdrawVersion`)
+    /// before spooling color documents and abort with *"does not have Color QuickDraw"* if it returns `0`
+    /// (`gestaltOriginalQD`). Advertising `gestalt32BitQD13` (`0x0230`) enables full Color QuickDraw spooling.
+    public static let defaultCapabilities: [UInt32: UInt32] = [
+        0x7164_2020: 0x0000_0230, // 'qd  ' (gestaltQuickdrawVersion = gestalt32BitQD13)
+        0x7164_7277: 0x0000_000F, // 'qdrw' (gestaltQuickdrawFeatures: color + deep GWorlds + direct PixMaps)
+        0x7379_7376: 0x0000_0810, // 'sysv' (gestaltSystemVersion = Mac OS 8.1)
+    ]
 
     public init(
         printerName: String = ClassicPrinterType.styleWriter.defaultPrinterName,
@@ -442,10 +501,11 @@ public struct GrayShareServerConfiguration: Sendable, Equatable {
         zone: String = "*",
         listenerSocket: UInt8 = ClassicPrinterType.styleWriter.defaultSLSSocket,
         password: String? = nil,
-        capabilities: [UInt32: UInt32] = [:],
+        capabilities: [UInt32: UInt32] = GrayShareServerConfiguration.defaultCapabilities,
         statusWord: UInt32 = 0,
-        driverResources: [GrayShareSpoolResource] = [],
+        driverResources: [GrayShareSpoolResource] = GrayShareServerConfiguration.defaultDriverResources,
         installedFonts: [String: Int16] = [:],
+        installedScripts: Set<UInt16> = [0],
         adspConfiguration: ADSPConfiguration = .standard
     ) {
         self.printerName = printerName
@@ -458,6 +518,7 @@ public struct GrayShareServerConfiguration: Sendable, Equatable {
         self.statusWord = statusWord
         self.driverResources = driverResources
         self.installedFonts = installedFonts
+        self.installedScripts = installedScripts
         self.adspConfiguration = adspConfiguration
     }
 
@@ -513,6 +574,8 @@ public struct GrayShareSessionHandler: Sendable {
     public let sourceAddress: AppleTalkAddress
 
     private var activeJobToken: UInt32?
+    /// Non-zero spool-job handle issued by opcode `0x0A` (`Printer Share` `CODE 12` `FUN_00001398 @ 0x14b6`).
+    private var activeSpoolToken: UInt32?
     private var isAuthenticated: Bool = false
     private var username: String?
     private var dataFork = Data()
@@ -713,35 +776,48 @@ public struct GrayShareSessionHandler: Sendable {
         var replyBody = Data(capacity: fontCount * 4)
 
         for _ in 0..<fontCount {
-            var hint: UInt16 = 0xFFF9
+            var replyScript: UInt16 = 0xFFF9
             var resolvedFontID: Int16 = -1
 
             if cursor + 3 <= payload.endIndex {
-                let entryHint = readBE16(payload, at: cursor)
+                let entryScript = readBE16(payload, at: cursor)
                 let nameLen = Int(payload[cursor + 2])
                 let nameStart = cursor + 3
                 let nameEnd = min(payload.endIndex, nameStart + nameLen)
                 let fontName = AppleTalkNameCodec.decode(payload[nameStart..<nameEnd]).lowercased()
-                // Advance cursor past 2B hint + 1B len + nameLen (aligning to even byte count if 1B pad present).
+                // Advance cursor past 2B scriptCode + 1B len + nameLen (padded to even byte boundary,
+                // verified against live Mac OS 8.1 Color SW 2500 wire capture & `FUN_000007ae @ 0x9b8`).
                 let consumed = 3 + nameLen
                 cursor = min(payload.endIndex, cursor + consumed + (consumed & 1))
 
-                if let knownID = configuration.installedFonts[fontName] {
-                    resolvedFontID = knownID
-                    hint = entryHint
+                // `Printer Share` `CODE 12` `FUN_000007ae @ 0x9c0..0xa20`:
+                // Check `GetScriptVariable(entryScript, smScriptEnabled)`. If the script is NOT
+                // installed on the host, return `(fontID = -1, script = 0xFFF9)`. If the script IS
+                // installed (e.g. `smRoman = 0`), echo `entryScript` and return `fontID` (or `-1`
+                // if the font itself is not host-resident so the client embeds it in the spool).
+                if configuration.installedScripts.contains(entryScript) {
+                    replyScript = entryScript
+                    if let knownID = configuration.installedFonts[fontName] {
+                        resolvedFontID = knownID
+                    }
                 }
             }
 
             appendBE16(UInt16(bitPattern: resolvedFontID), to: &replyBody)
-            appendBE16(hint, to: &replyBody)
+            appendBE16(replyScript, to: &replyBody)
         }
 
         return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.noError, payload: replyBody)
     }
 
-    /// `0x0A` -> `0x0B` Get Status (`FUN_00001398`).
-    /// Request (4B): `[jobToken: u32]`. Reply (4B): `[status: u32]`.
-    private func handleGetStatus(txID: UInt32, payload: Data, replyOpcode: GrayShareOpcode) -> DispatchResult {
+    /// `0x0A` -> `0x0B` Begin / Create Spool Job (`Printer Share` `CODE 12` `FUN_00001398 @ 0x14b6`).
+    ///
+    /// Request (4B): `[sessionToken: u32]`.
+    /// Reply (4B): `[spoolJobToken: u32]` (non-zero handle passed by the client into subsequent
+    /// `0x0E` Write Data Fork, `0x16` Add Spool Resource, `0x14` Send Named Resource, and `0x0C`
+    /// Commit/Cancel Job requests; verified in `FUN_00001398 @ 0x14b6`, `FUN_00001508`, `FUN_000016e6`
+    /// and live against Mac OS 8.1 `Color SW 2500`).
+    private mutating func handleGetStatus(txID: UInt32, payload: Data, replyOpcode: GrayShareOpcode) -> DispatchResult {
         guard payload.count >= 4 else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.invalidJobToken, payload: zero4())
         }
@@ -752,23 +828,35 @@ public struct GrayShareSessionHandler: Sendable {
         guard isAuthenticated else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.badPassword, payload: zero4())
         }
+        let spoolToken: UInt32
+        if configuration.statusWord != 0 {
+            spoolToken = configuration.statusWord
+        } else {
+            let candidate = token ^ 0x0080_0000
+            spoolToken = candidate == 0 ? 1 : candidate
+        }
+        activeSpoolToken = spoolToken
         var body = Data(capacity: 4)
-        appendBE32(configuration.statusWord, to: &body)
+        appendBE32(spoolToken, to: &body)
         return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.noError, payload: body)
     }
 
-    /// `0x0C` -> `0x0D` Commit / Cancel Job (`FUN_00001508`).
-    /// Request (6B): `[jobToken: u32][cancelFlag: u16]`. `cancelFlag == 0` commits spool job; non-zero cancels.
+    /// `0x0C` -> `0x0D` Commit / Cancel Job (`Printer Share` `CODE 12` `FUN_00001508`).
+    ///
+    /// Request (6B): `[spoolJobToken: u32][cancelFlag: u8][pad: u8]`.
+    /// Verified in `FUN_00001508 @ 0x160e`: `cancelFlag` is a single `char` byte at offset `+4`
+    /// (`local_4a == 0` commits; non-zero cancels), while byte `+5` is an uninitialized 68k struct
+    /// alignment pad byte (observed live as `0x98` on Mac OS 8.1 `Color SW 2500`).
     private mutating func handleCommitJob(txID: UInt32, payload: Data, replyOpcode: GrayShareOpcode) -> DispatchResult {
-        guard payload.count >= 6 else {
+        guard payload.count >= 5 else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.invalidSpoolJob)
         }
         let s = payload.startIndex
         let token = readBE32(payload, at: s)
-        guard isValidToken(token) else {
+        guard isValidSpoolToken(token) else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.invalidSpoolJob)
         }
-        let cancelFlag = readBE16(payload, at: s + 4)
+        let cancelFlag = payload[s + 4]
 
         var committed: GrayShareSpoolJob?
         if cancelFlag == 0 {
@@ -783,7 +871,7 @@ public struct GrayShareSessionHandler: Sendable {
                 printerName: configuration.printerName
             )
         }
-        resetJobState()
+        resetSpoolBuffers()
 
         return DispatchResult(
             replyFrame: GrayShareReplyHeader(opcode: replyOpcode, txID: txID, payloadLength: 0, errorCode: 0).encode(),
@@ -795,15 +883,15 @@ public struct GrayShareSessionHandler: Sendable {
     /// `0x0E` -> `0x0F` Write Spool Data Fork (`FUN_000016e6` / `192a` / `1b74`).
     ///
     /// Authentic `Printer Share` v1.1.3 wire layout (`FUN_000016e6` `0x8b2(..., 10, 0)`):
-    /// `[jobToken: u32][modeFlag: u8][pad: u8][byteCount: u32][data: byteCount bytes]`.
-    /// Also accepts compact `[jobToken: u32][rawBytes...]` if `byteCount` header is absent.
+    /// `[spoolJobToken: u32][modeFlag: u8][pad: u8][byteCount: u32][data: byteCount bytes]`.
+    /// Also accepts compact `[spoolJobToken: u32][rawBytes...]` if `byteCount` header is absent.
     private mutating func handleWriteDataFork(txID: UInt32, payload: Data, replyOpcode: GrayShareOpcode) -> DispatchResult {
         guard payload.count >= 4 else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.invalidSpoolJob)
         }
         let s = payload.startIndex
         let token = readBE32(payload, at: s)
-        guard isValidToken(token) else {
+        guard isValidSpoolToken(token) else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.invalidSpoolJob)
         }
 
@@ -877,7 +965,7 @@ public struct GrayShareSessionHandler: Sendable {
         }
         let s = payload.startIndex
         let token = readBE32(payload, at: s)
-        guard isValidToken(token) else {
+        guard isValidSpoolToken(token) else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.invalidJobToken)
         }
         guard isAuthenticated else {
@@ -906,7 +994,7 @@ public struct GrayShareSessionHandler: Sendable {
         }
         let s = payload.startIndex
         let token = readBE32(payload, at: s)
-        guard isValidToken(token) else {
+        guard isValidSpoolToken(token) else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.invalidSpoolJob)
         }
         guard isAuthenticated else {
@@ -949,11 +1037,24 @@ public struct GrayShareSessionHandler: Sendable {
         token != 0 && token == activeJobToken
     }
 
-    private mutating func resetJobState() {
-        activeJobToken = nil
+    private func isValidSpoolToken(_ token: UInt32) -> Bool {
+        guard token != 0 else { return false }
+        if let activeSpoolToken, token == activeSpoolToken {
+            return true
+        }
+        return token == activeJobToken
+    }
+
+    private mutating func resetSpoolBuffers() {
+        activeSpoolToken = nil
         dataFork.removeAll(keepingCapacity: false)
         spoolResources.removeAll(keepingCapacity: false)
         namedResources.removeAll(keepingCapacity: false)
+    }
+
+    private mutating func resetJobState() {
+        activeJobToken = nil
+        resetSpoolBuffers()
         username = nil
     }
 
@@ -1224,6 +1325,9 @@ public actor GrayShareServer {
                 }
                 if result.shouldClose {
                     try? await connection.flush()
+                    // Allow the Classic Mac GrayShare client to process `0x03` Close Reply and
+                    // initiate ADSP teardown cleanly before sending server-side Close Advice.
+                    try? await Task.sleep(for: .milliseconds(150))
                     break
                 }
             }

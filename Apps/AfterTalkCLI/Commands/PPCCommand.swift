@@ -453,15 +453,16 @@ private func sendEvent(
     mode: RuntimeMode,
     authOptions: PPCAuthOptions
 ) async throws -> PPCToolbox.AppleEvent? {
-    let targetPort = PPCPortRec(name: appName, kind: .string("="))
-
     if host.lowercased().hasPrefix("eppc://") {
         let parsed = try EPPCURL.parse(host)
         let effectiveApp = parsed.applicationName ?? appName
         let auth = try authOptions.resolveAuth(fallbackUser: parsed.username, fallbackPassword: parsed.password)
         let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
         defer { Task { await client.close() } }
-        try await client.startSession(targetPort: PPCPortRec(name: effectiveApp, kind: .string("=")), auth: auth)
+        // Resolve the concrete PPCPortRec via IPCListPorts before PPCStart ('SREQ');
+        // Classic Mac PPCToolbox rejects wildcard '=' in 'SREQ' with destPortErr (-906).
+        let targetPort = await client.resolveTargetPort(named: effectiveApp)
+        try await client.startSession(targetPort: targetPort, auth: auth)
         return try await client.sendAppleEvent(event, expectReply: expectReply)
     }
 
@@ -471,6 +472,14 @@ private func sendEvent(
     defer { Task { await io.close() } }
 
     let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
+    // Resolve the concrete PPCPortRec via IPCListPorts before opening the PPCStart session
+    // (System 7.6.1/8.1 lpch 31 & Mac OS 9.2.2 nlib -20987 require exact port match in 'SREQ').
+    let targetPort = await PPCClient.resolveTargetPort(
+        named: appName,
+        on: targetAddr,
+        over: io,
+        localSocket: 0x9A
+    )
     let session = try await PPCClient.connect(
         to: targetAddr,
         port: targetPort,

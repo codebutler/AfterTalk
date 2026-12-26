@@ -228,6 +228,66 @@ struct AEDescCodecTests {
         #expect(try AEDescCodec.decodePPCAppleEventPayload(emptyHLE) == decoded)
     }
 
+    @Test func classicPPCWireAppleEventInjectsReplyTimeoutAndPostingOptions() throws {
+        // Verified in System 7.6.1/8.1 PACK 8 FUN_00004440 @ 0x4618..0x4686 and
+        // Mac OS 9.2.2 PACK 8 AevtMgr FUN_000047fe @ 0x4a9a..0x4b30:
+        // Classic AEProcessAppleEvent ONLY returns 'aevt'/'ansr' when 'timo' or 'repq'
+        // is present in the Classic wire 'aevt' attribute section.
+        let event = AppleEvent(
+            eventClass: AEConstants.classRequired,
+            eventID: AEConstants.eventOpenApplication,
+            returnID: 0x0123
+        )
+
+        let reqWire = try AEDescCodec.encodeClassicPPCAppleEvent(
+            event,
+            expectReply: true,
+            timeoutTicks: 3600,
+            postingOptions: PPCConstants.postingReceiverIDIsTargetID
+        )
+        let (reqHdr, reqDecoded) = try AEDescCodec.decodeClassicPPCAppleEvent(reqWire)
+        #expect(reqHdr.postingOptions == PPCConstants.postingReceiverIDIsTargetID)
+        #expect(reqDecoded.attribute(for: AEConstants.keyInteractLevelAttr) == .enumerated(AEConstants.enumNeverInteract))
+        #expect(reqDecoded.attribute(for: AEConstants.keyTimeoutAttr) == .int32(3600))
+
+        // Reply packets omit 'timo'/'inte' and use postingReceiverIDIsSessionID (0x6000)
+        let replyWire = try AEDescCodec.encodeClassicPPCAppleEvent(
+            AppleEvent.reply(to: event),
+            expectReply: false,
+            postingOptions: PPCConstants.postingReceiverIDIsSessionID
+        )
+        let (repHdr, repDecoded) = try AEDescCodec.decodeClassicPPCAppleEvent(replyWire)
+        #expect(repHdr.postingOptions == PPCConstants.postingReceiverIDIsSessionID)
+        #expect(repDecoded.attribute(for: AEConstants.keyTimeoutAttr) == nil)
+        #expect(repDecoded.attribute(for: AEConstants.keyReplyRequestedAttr) == nil)
+    }
+
+    @Test func ppcClientMatchPortResolvesExactPortToAvoidWildcardRejection() {
+        let finder = PortInfoRec(
+            authRequired: true,
+            port: PPCPortRec(name: "Finder", kind: .creatorAndType(creator: "MACS", type: "ep01"))
+        )
+        let simpleText = PortInfoRec(
+            authRequired: false,
+            port: PPCPortRec(name: "SimpleText", kind: .creatorAndType(creator: "ttxt", type: "ep01"))
+        )
+        let ports = [finder, simpleText]
+
+        // Exact & case-insensitive match returns concrete creator/type instead of wildcard '='
+        #expect(PPCClient.matchPort(named: "finder", from: ports) == finder.port)
+        #expect(PPCClient.matchPort(named: "SimpleText", from: ports) == simpleText.port)
+        // Finder fallback still yields MACS/ep01 even on empty port list
+        #expect(
+            PPCClient.matchPort(named: "Finder", from: [])
+                == PPCPortRec(name: "Finder", kind: .creatorAndType(creator: "MACS", type: "ep01"))
+        )
+        // Unknown port falls back cleanly to wildcard string '='
+        #expect(
+            PPCClient.matchPort(named: "NoSuchApp", from: ports)
+                == PPCPortRec(name: "NoSuchApp", kind: .string("="))
+        )
+    }
+
     @Test func malformedInputsThrowCleanErrors() {
         #expect(throws: AEDescCodecError.self) {
             _ = try AEDescCodec.decodeFlattened(Data([0x01, 0x02]))

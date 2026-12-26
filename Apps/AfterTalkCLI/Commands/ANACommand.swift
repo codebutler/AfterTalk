@@ -545,7 +545,7 @@ struct ANACommand: AsyncParsableCommand {
         @OptionGroup var parent: ANACommand
         @OptionGroup var transport: TransportOptions
         @OptionGroup var auth: AuthOptions
-        @Option(name: [.short, .long], help: "Curtain message") var message: String = "Screen locked by Administrator."
+        @Option(name: .long, help: "Curtain message") var message: String = "Screen locked by Administrator."
         @Argument var host: String
 
         func run() async throws {

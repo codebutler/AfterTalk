@@ -346,6 +346,7 @@ public struct PostScriptQueryResponder: Sendable {
         var output = ""
         var currentKeyword: String?
         var currentArgs: String = ""
+        var currentBodyLines: [String] = []
 
         for rawLine in lines {
             let trimmed = trimDSCWhitespace(rawLine)
@@ -353,11 +354,20 @@ public struct PostScriptQueryResponder: Sendable {
                 let (keyword, args) = parseDirective(trimmed)
                 currentKeyword = keyword
                 currentArgs = args
+                currentBodyLines.removeAll(keepingCapacity: true)
             } else if trimmed.hasPrefix("%%?End"), let keyword = currentKeyword {
                 let (_, defaultVal) = parseDirective(trimmed)
-                output += answerQuery(keyword: keyword, args: currentArgs, defaultResponse: defaultVal)
+                output += answerQuery(
+                    keyword: keyword,
+                    args: currentArgs,
+                    body: currentBodyLines.joined(separator: "\n"),
+                    defaultResponse: defaultVal
+                )
                 currentKeyword = nil
                 currentArgs = ""
+                currentBodyLines.removeAll(keepingCapacity: true)
+            } else if currentKeyword != nil {
+                currentBodyLines.append(trimmed)
             }
         }
 
@@ -365,18 +375,28 @@ public struct PostScriptQueryResponder: Sendable {
     }
 
     /// Answer a single DSC 2.0/3.0 query block per *Inside AppleTalk, 2nd Ed.*, Ch. 14 (pp. 14-35–14-40)
-    /// and LaserWriter 8.5.1 `PrintingLib` (`PSUtilsLib.pef` `@0x10009329`, `TEXT 1004`, `STR# 1014`).
-    private func answerQuery(keyword: String, args: String, defaultResponse: String) -> String {
+    /// and LaserWriter 8.3–8.5.1 `PrintingLib` (`PSUtilsLib.pef` `@0x10009329`, `TEXT 1004`, `STR# 1014`).
+    private func answerQuery(keyword: String, args: String, body: String, defaultResponse: String) -> String {
         switch keyword {
         case "%%?BeginQuery":
-            // Ch. 14 p. 14-39: Global Query (`rUaSpooler`, `ADOIsBinaryOK?`, and empty-arg `TEXT 1004` probe).
+            // Ch. 14 p. 14-39: Global Query (`rUaSpooler`, `ADOSpooler`, `ADOIsBinaryOK?`, `ADORamSize`,
+            // and empty-arg `TEXT 1004` probe).
             let queryName = firstToken(in: args)
             if queryName == "rUaSpooler" {
                 return "\(profile.isSpooler ? "true" : "false")\r"
             }
+            if queryName == "ADOSpooler" {
+                // LaserWriter 8.3+ pre-print & auto-setup spooler query (`0 ==` / `%%?EndQuery: spooler`):
+                // direct PostScript printers execute `0 ==` -> `"0\r"`, whereas spoolers return `"spooler\r"`.
+                return profile.isSpooler ? "spooler\r" : "0\r"
+            }
             if queryName == "ADOIsBinaryOK?" {
                 // `PrintingLib` `STR# 1014` query #11 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
                 return "\(profile.supportsBinaryPostScript ? "True" : "False")\r"
+            }
+            if queryName == "ADORamSize" {
+                // LaserWriter 8.3+ Auto Setup RAM query (`statusdict/ramsize` fallback).
+                return "\(profile.freeVM)\r"
             }
             if queryName.isEmpty && defaultResponse == "IMASpooler" {
                 // `PrintingLib` `TEXT 1004`: sends empty-arg `%%?BeginQuery:\r(OK) = flush\r%%?EndQuery: IMASpooler\r`.
@@ -445,7 +465,10 @@ public struct PostScriptQueryResponder: Sendable {
             return reply
 
         case "%%?BeginFontQuery":
-            // Ch. 14 p. 14-38: Font Query returns `1\r` (present) or `0\r` (absent) per font, then `*\r`.
+            // Ch. 14 p. 14-38 (DSC 2.0): returns `1\r` (present) or `0\r` (absent) per font, then `*\r`.
+            // DSC 3.0 / Classic LaserWriter 8.3+ pre-print query embeds PostScript printing
+            // `(/)print dup str cvs print (:)print ... (Yes)/(No) =` expecting `/<Font>:Yes\r`
+            // or `/<Font>:No\r` followed by `*\r` (verified live on System 7.5.5 LaserWriter 8.3.4).
             let requested = args.split(whereSeparator: { $0 == " " || $0 == "\t" }).map { token -> String in
                 let s = String(token)
                 return s.hasPrefix("/") ? String(s.dropFirst()) : s
@@ -453,9 +476,14 @@ public struct PostScriptQueryResponder: Sendable {
             if requested.isEmpty {
                 return "*\r"
             }
+            let usesNamedYesNoFormat = body.contains("(Yes)") && body.contains("(No)")
             var reply = ""
             for font in requested {
-                reply += fontSet.contains(font) ? "1\r" : "0\r"
+                if usesNamedYesNoFormat {
+                    reply += fontSet.contains(font) ? "/\(font):Yes\r" : "/\(font):No\r"
+                } else {
+                    reply += fontSet.contains(font) ? "1\r" : "0\r"
+                }
             }
             reply += "*\r"
             return reply
