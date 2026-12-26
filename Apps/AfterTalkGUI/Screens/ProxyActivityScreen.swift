@@ -166,7 +166,7 @@ struct ProxyActivityScreen: Screen {
                     if proxy.logEntries.isEmpty {
                         return "No proxy or TLS bridge activity yet."
                     } else if entries.count == proxy.logEntries.count {
-                        return "Showing \(PlatinumForm.plural(entries.count, "recent event")) (ring buffer)."
+                        return "Showing \(PlatinumForm.plural(entries.count, "recent event"))."
                     } else {
                         return "Showing \(entries.count) of \(PlatinumForm.plural(proxy.logEntries.count, "recent event")) (filtered)."
                     }
