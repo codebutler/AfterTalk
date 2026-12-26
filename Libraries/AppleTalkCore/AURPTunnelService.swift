@@ -412,6 +412,10 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     private var link: (any AURPWireLink)?
     private let handshakeTimeout: Duration
     private let tickleInterval: Duration
+    private let lastHeardTimeout: Duration
+    private let riReqMaxRetries: Int
+    private let riReqRetryInterval: Duration
+    private let maxPacketSize: Int
     private var autoRespondToAEP: Bool
 
     private var localDI: AURPDomainIdentifier = .null
@@ -433,10 +437,16 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     // Sender connection state (us -> peer)
     private var senderConnID: UInt16?
     private var nextSendSeq: UInt16 = 1
+    /// Networks included in the most recent `RI-Rsp` / `RI-Upd` sent on `senderConnID`
+    /// so `RI-Ack (SZI)` pushes zones for the acknowledged routes (`AIR 3.0.1` `CODE:3` `0x48aa`).
+    private var lastSentRouteNetworks: [UInt16] = []
 
     // Learned remote routing & zone tables
     private var remoteRoutes: [UInt16: AURPRouteTuple] = [:] // keyed by rangeStart
     private var zonesByNetwork: [UInt16: [String]] = [:]
+    /// Total expected zone count per network when receiving multi-packet `ZI-Rsp` subcode 2
+    /// (`AIR 3.0.1` `CODE:1` `RTMPOSTEXTZONEFUNC` `0x6f72`).
+    private var expectedExtendedZoneCount: [UInt16: Int] = [:]
     private var extraDomainZones: [String] = [] // learned via GDZL-Rsp
 
     // Lifecycle & async coordination
@@ -454,6 +464,11 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     private var readWaiter: CheckedContinuation<AppleTalkDatagram?, Never>?
     private var readWaiterGen: UInt64 = 0
 
+    /// Initialize an RFC 1504 / `AIR 3.0.1` AURP tunnel service.
+    ///
+    /// Default timers and buffer limits match `Apple Internet Router 3.0.1` `'UCns':0`
+    /// (`InitTunnel` `CODE:3:0x3666`): `tickleInterval = 30 s`, `lastHeardTimeout = 90 s`,
+    /// `riReqMaxRetries = 3`, `riReqRetryInterval = 2 s`, `maxPacketSize = 1024 B`.
     public init(
         peerHost: String,
         peerPort: UInt16 = AURPConstants.defaultPort,
@@ -464,6 +479,10 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         exportedZones: [UInt16: [String]]? = nil,
         handshakeTimeout: Duration = .seconds(3),
         tickleInterval: Duration = .seconds(30),
+        lastHeardTimeout: Duration = .seconds(AURPConstants.defaultLastHeardTimeoutSeconds),
+        riReqMaxRetries: Int = AURPConstants.defaultMaxRetries,
+        riReqRetryInterval: Duration = .seconds(AURPConstants.defaultRetryIntervalSeconds),
+        maxPacketSize: Int = AURPConstants.maxPacketSize,
         autoRespondToAEP: Bool = true,
         link: (any AURPWireLink)? = nil
     ) {
@@ -477,8 +496,17 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         self.exportedZones = exportedZones ?? [localNetwork: ["AfterTalk"]]
         self.handshakeTimeout = handshakeTimeout
         self.tickleInterval = tickleInterval
+        self.lastHeardTimeout = lastHeardTimeout
+        self.riReqMaxRetries = max(1, riReqMaxRetries)
+        self.riReqRetryInterval = riReqRetryInterval
+        self.maxPacketSize = max(48, maxPacketSize)
         self.autoRespondToAEP = autoRespondToAEP
         self.customLink = link
+    }
+
+    /// Update exported zones dynamically (e.g., before pushing a `ZC` zone-change `RI-Upd`).
+    public func setExportedZones(_ zones: [UInt16: [String]]) {
+        self.exportedZones = zones
     }
 
     /// Enable or disable the built-in AEP Echoer responder on DDP socket 4.
@@ -573,6 +601,8 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         self.expectedRecvSeq = 1
         self.receiverOpen = false
         self.initialRoutesComplete = false
+        self.lastHeardFromPeer = .now
+        self.expectedExtendedZoneCount.removeAll()
 
         self.rxTask = Task { [weak self] in
             for await raw in stream {
@@ -616,23 +646,44 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     public func close() async {
         let wasOpen = isOpen
         let wasReceiverOpen = receiverOpen
-        let connID = receiverConnID
+        let recvConn = receiverConnID
+        let sendConn = senderConnID
+        let sendSeq = nextSendSeq
         let activeLink = link
 
-        if wasOpen && wasReceiverOpen, let activeLink {
-            let rd = AURPPacket.routing(
-                destinationDI: peerDI,
-                sourceDI: localDI,
-                connectionID: connID,
-                sequenceNumber: 0,
-                flags: [],
-                command: .routerDown(errorCode: AURPErrorCode.normalClose.rawValue)
-            ).encode()
-            try? await activeLink.send(rd)
+        // AIR 3.0.1 CODE:3 (0x3b74): send Router-Down (errorCode = -1 normalClose) on active
+        // sender connection (with nextSendSeq) AND on active receiver connection (with seq = 0).
+        if wasOpen, let activeLink {
+            if let sendConn {
+                nextSendSeq = AURPHeader.nextSequence(nextSendSeq)
+                let senderRD = AURPPacket.routing(
+                    destinationDI: peerDI,
+                    sourceDI: localDI,
+                    connectionID: sendConn,
+                    sequenceNumber: sendSeq,
+                    flags: [],
+                    command: .routerDown(errorCode: AURPErrorCode.normalClose.rawValue)
+                ).encode()
+                try? await activeLink.send(senderRD)
+            }
+            if wasReceiverOpen {
+                let receiverRD = AURPPacket.routing(
+                    destinationDI: peerDI,
+                    sourceDI: localDI,
+                    connectionID: recvConn,
+                    sequenceNumber: 0,
+                    flags: [],
+                    command: .routerDown(errorCode: AURPErrorCode.normalClose.rawValue)
+                ).encode()
+                try? await activeLink.send(receiverRD)
+            }
         }
 
         isOpen = false
         receiverOpen = false
+        senderConnID = nil
+        lastSentRouteNetworks.removeAll()
+        expectedExtendedZoneCount.removeAll()
 
         if let ow = openWaiter {
             openWaiter = nil
@@ -782,6 +833,17 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         guard isOpen, let connID = senderConnID else { return }
         let seq = nextSendSeq
         nextSendSeq = AURPHeader.nextSequence(nextSendSeq)
+        let affectedNets = events.compactMap { ev -> UInt16? in
+            switch ev.eventCode {
+            case .netAdded, .netDistChange, .netZoneChange:
+                return ev.route?.rangeStart
+            case .null, .netDeleted, .netRouteChange:
+                return nil
+            }
+        }
+        if !affectedNets.isEmpty {
+            lastSentRouteNetworks = affectedNets
+        }
         let upd = AURPPacket.routing(
             destinationDI: peerDI,
             sourceDI: localDI,
@@ -836,7 +898,8 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             }
         }
 
-        // Step 2: RI-Req -> RI-Rsp* (+ RI-Ack with SZI)
+        // Step 2: RI-Req -> RI-Rsp* (+ RI-Ack with SZI) with AIR 3.0.1 UCns:0 retries
+        // (default 3 attempts spaced by 2 s, bounded by handshakeTimeout).
         let riReq = AURPPacket.routing(
             destinationDI: peerDI,
             sourceDI: localDI,
@@ -845,12 +908,19 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             flags: .allSUI,
             command: .riReq
         ).encode()
-        try await sendWire(riReq)
 
-        await waitForInitialRoutes(timeout: minDuration(handshakeTimeout, .milliseconds(1200)))
+        let riDeadline = ContinuousClock.now + handshakeTimeout
+        for _ in 0..<max(1, riReqMaxRetries) {
+            if initialRoutesComplete || !isOpen { break }
+            let remaining = riDeadline - ContinuousClock.now
+            guard remaining > .zero else { break }
+            try await sendWire(riReq)
+            let stepWait = minDuration(riReqRetryInterval, remaining)
+            await waitForInitialRoutes(timeout: stepWait)
+        }
 
-        // Step 3: Request any missing zone info via ZI-Req AND query GDZL-Req
-        let missingZoneNets = remoteRoutes.keys.filter { zonesByNetwork[$0]?.isEmpty ?? true }.sorted()
+        // Step 3: Request any missing or incomplete zone info via ZI-Req AND query GDZL-Req
+        let missingZoneNets = remoteRoutes.keys.filter { !isZoneInfoComplete(for: $0) }.sorted()
         if !missingZoneNets.isEmpty {
             let ziReq = AURPPacket.routing(
                 destinationDI: peerDI,
@@ -905,9 +975,23 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         }
     }
 
+    /// Check whether zone information for `network` is complete, accounting for multi-packet
+    /// `ZI-Rsp` subcode 2 (`expectedExtendedZoneCount`; `AIR 3.0.1` `CODE:1` `RTMPOSTEXTZONEFUNC` `0x6f72`).
+    private func isZoneInfoComplete(for network: UInt16) -> Bool {
+        let count = zonesByNetwork[network]?.count ?? 0
+        guard count > 0 else { return false }
+        if let expected = expectedExtendedZoneCount[network] {
+            return count >= expected
+        }
+        return true
+    }
+
+    private func allLearnedRouteZonesComplete() -> Bool {
+        !remoteRoutes.isEmpty && remoteRoutes.keys.allSatisfy { isZoneInfoComplete(for: $0) }
+    }
+
     private func waitForZones(timeout: Duration) async {
-        let allKnown = !remoteRoutes.isEmpty && remoteRoutes.keys.allSatisfy { !(zonesByNetwork[$0]?.isEmpty ?? true) }
-        if allKnown && !extraDomainZones.isEmpty { return }
+        if allLearnedRouteZonesComplete() && !extraDomainZones.isEmpty { return }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             self.zonesWaiter = cont
             Task { [weak self] in
@@ -924,19 +1008,45 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         }
     }
 
+    /// Periodic `Tickle` keepalive & `LastHeard` dead-peer detector per `AIR 3.0.1` `'UCns':0`
+    /// (`+0x06 = 90 s` `LastHeard` timeout, `+0x0a = 30 s` `Tickle` interval).
     private func startTickleLoop() {
         tickleTask?.cancel()
         let interval = tickleInterval
+        let deadTimeout = lastHeardTimeout
+        let sleepStep = minDuration(interval, deadTimeout)
         tickleTask = Task { [weak self] in
+            var lastTickleSent = ContinuousClock.now
             while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
-                guard let self else { break }
-                let active = await self.isOpen
-                let connected = await self.receiverOpen
-                guard active && connected else { break }
-                try? await self.sendTickleNow()
+                try? await Task.sleep(for: sleepStep)
+                guard !Task.isCancelled, let self else { break }
+                let (active, connected, timedOut) = await self.checkPeerLiveness(timeout: deadTimeout)
+                guard active && connected && !timedOut else { break }
+                if ContinuousClock.now - lastTickleSent >= interval {
+                    lastTickleSent = ContinuousClock.now
+                    try? await self.sendTickleNow()
+                }
             }
         }
+    }
+
+    /// Verify `lastHeardFromPeer` against `LastHeard` timeout (`AIR 3.0.1` `'UCns':0` `+0x06 = 90 s`);
+    /// tears down the receiver connection and clears stale routes/zones if the peer fell silent.
+    private func checkPeerLiveness(timeout: Duration) -> (active: Bool, connected: Bool, timedOut: Bool) {
+        guard isOpen && receiverOpen else {
+            return (isOpen, receiverOpen, false)
+        }
+        let silent = ContinuousClock.now - lastHeardFromPeer
+        if silent >= timeout {
+            aurpLogger.warning("AURP peer \(peerHost):\(peerPort) timed out after \(silent) (LastHeard >= \(timeout)); closing receiver state")
+            receiverOpen = false
+            remoteRoutes.removeAll()
+            zonesByNetwork.removeAll()
+            expectedExtendedZoneCount.removeAll()
+            extraDomainZones.removeAll()
+            return (isOpen, false, true)
+        }
+        return (true, true, false)
     }
 
     // MARK: - Incoming Packet Dispatch
@@ -960,7 +1070,11 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         let hopCount = (ddpBytes[base] >> 2) & 0x0F
         guard hopCount < 15 else { return }
 
-        guard let parsed = DDPHelper.parse(ddpBytes, lapType: 2) else { return }
+        // Inside AppleTalk Ch. 4 p. 4-17 & OTLib$ddp (CD20:20, FUN_10003f24): enforce Long DDP
+        // (lapType: 2) and drop any datagram whose non-zero ROL16 checksum fails verification.
+        guard let parsed = DDPHelper.parse(ddpBytes, lapType: 2),
+              DDPHelper.verifyChecksum(parsed) else { return }
+        lastHeardFromPeer = .now
         let datagram = AppleTalkDatagram(
             sourceNet: parsed.source.network,
             sourceNode: parsed.source.node,
@@ -988,7 +1102,8 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         switch command {
         // --- Receiver-side responses from peer ---
         case .openRsp(let rateOrErr, _):
-            guard header.connectionID == receiverConnID else { return }
+            // AIR 3.0.1 CODE:3 (0x5052): Open-Rsp requires connID == receiverConnID and seq == 0.
+            guard header.connectionID == receiverConnID, header.sequenceNumber == 0 else { return }
             lastHeardFromPeer = .now
             if rateOrErr >= 0 {
                 receiverOpen = true
@@ -1009,10 +1124,12 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             lastHeardFromPeer = .now
             if header.sequenceNumber == expectedRecvSeq {
                 for r in routes {
+                    // AIR 3.0.1 CODE:1 RTMPOSTNETFUNC (0x6004..0x60ba): filter unreachable hop >= 15.
+                    guard r.distance <= AURPConstants.maxValidHopCount else { continue }
                     remoteRoutes[r.rangeStart] = r
                 }
                 expectedRecvSeq = AURPHeader.nextSequence(expectedRecvSeq)
-                // Acknowledge with SZI flag so peer immediately pushes zone info
+                // Acknowledge with SZI flag so peer immediately pushes zone info (CODE:3 0x4b6a).
                 let ack = AURPPacket.routing(
                     destinationDI: peerDI,
                     sourceDI: localDI,
@@ -1043,59 +1160,104 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             guard header.connectionID == receiverConnID else { return }
             lastHeardFromPeer = .now
             if header.sequenceNumber == expectedRecvSeq {
-                var addedAny = false
+                var zoneChangedNets: [UInt16] = []
                 for ev in events {
                     switch ev.eventCode {
                     case .null:
                         break
                     case .netAdded:
                         if let r = ev.route {
-                            remoteRoutes[r.rangeStart] = r
-                            addedAny = true
+                            // AIR 3.0.1 CODE:1 RTMPOSTUPDATEFUNC (0x6270): reject hop >= 15.
+                            if r.distance <= AURPConstants.maxValidHopCount {
+                                remoteRoutes[r.rangeStart] = r
+                            } else {
+                                remoteRoutes.removeValue(forKey: r.rangeStart)
+                                zonesByNetwork.removeValue(forKey: r.rangeStart)
+                                expectedExtendedZoneCount.removeValue(forKey: r.rangeStart)
+                            }
                         }
                     case .netDeleted, .netRouteChange:
+                        // AIR 3.0.1 CODE:1 (0x628c): ND and NRC share identical route-delete handler.
                         if let r = ev.route {
                             remoteRoutes.removeValue(forKey: r.rangeStart)
                             zonesByNetwork.removeValue(forKey: r.rangeStart)
+                            expectedExtendedZoneCount.removeValue(forKey: r.rangeStart)
                         }
                     case .netDistChange:
                         if let r = ev.route {
-                            if r.distance >= 15 {
+                            if r.distance > AURPConstants.maxValidHopCount {
                                 remoteRoutes.removeValue(forKey: r.rangeStart)
                                 zonesByNetwork.removeValue(forKey: r.rangeStart)
+                                expectedExtendedZoneCount.removeValue(forKey: r.rangeStart)
                             } else {
                                 remoteRoutes[r.rangeStart] = r
                             }
                         }
                     case .netZoneChange:
-                        break
+                        // AIR 3.0.1 CODE:1 (0x6252) & CODE:3 (0x46c6): ZC does not mutate RTMP;
+                        // purge stale cached zones for this network so SZI / ZI-Rsp refreshes them.
+                        if let r = ev.route {
+                            zonesByNetwork.removeValue(forKey: r.rangeStart)
+                            expectedExtendedZoneCount.removeValue(forKey: r.rangeStart)
+                            zoneChangedNets.append(r.rangeStart)
+                        }
                     }
                 }
                 expectedRecvSeq = AURPHeader.nextSequence(expectedRecvSeq)
+                // AIR 3.0.1 CODE:3 (0x46c6, bset #14, d2): always set SZI (0x4000) on RI-Ack for RI-Upd.
                 let ack = AURPPacket.routing(
                     destinationDI: peerDI,
                     sourceDI: localDI,
                     connectionID: receiverConnID,
                     sequenceNumber: header.sequenceNumber,
-                    flags: addedAny ? .sendZoneInfo : [],
+                    flags: .sendZoneInfo,
                     command: .riAck
                 )
                 try? await sendWire(ack.encode())
+                if !zoneChangedNets.isEmpty {
+                    // Purge stale cached domain-wide GDZL list so renamed/removed zones do not linger,
+                    // then refresh both per-network zones (ZI-Req) and domain zone list (GDZL-Req).
+                    extraDomainZones.removeAll()
+                    let ziReq = AURPPacket.routing(
+                        destinationDI: peerDI,
+                        sourceDI: localDI,
+                        connectionID: receiverConnID,
+                        sequenceNumber: 0,
+                        flags: [],
+                        command: .ziReq(networks: zoneChangedNets)
+                    )
+                    try? await sendWire(ziReq.encode())
+                    let gdzlReq = AURPPacket.routing(
+                        destinationDI: peerDI,
+                        sourceDI: localDI,
+                        connectionID: receiverConnID,
+                        sequenceNumber: 0,
+                        flags: [],
+                        command: .gdzlReq(startIndex: 1)
+                    )
+                    try? await sendWire(gdzlReq.encode())
+                }
             } else if header.sequenceNumber == AURPHeader.prevSequence(expectedRecvSeq) {
                 let ack = AURPPacket.routing(
                     destinationDI: peerDI,
                     sourceDI: localDI,
                     connectionID: receiverConnID,
                     sequenceNumber: header.sequenceNumber,
-                    flags: [],
+                    flags: .sendZoneInfo,
                     command: .riAck
                 )
                 try? await sendWire(ack.encode())
             }
 
-        case .ziRsp(_, _, let tuples):
-            guard header.connectionID == receiverConnID else { return }
+        case .ziRsp(let isExtended, let declaredCount, let tuples):
+            guard header.connectionID == receiverConnID, header.sequenceNumber == 0 else { return }
             lastHeardFromPeer = .now
+            // AIR 3.0.1 CODE:1 RTMPOSTEXTZONEFUNC (0x6f72): subcode 2 (isExtended) carries the
+            // TOTAL zone count for that network across multiple ZI-Rsp packets; track remaining
+            // count before declaring zone discovery complete.
+            if isExtended, let net = tuples.first?.network, declaredCount > 0 {
+                expectedExtendedZoneCount[net] = max(expectedExtendedZoneCount[net] ?? 0, Int(declaredCount))
+            }
             for t in tuples {
                 var list = zonesByNetwork[t.network] ?? []
                 if !list.contains(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, t.zoneName) }) {
@@ -1103,14 +1265,15 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
                     zonesByNetwork[t.network] = list
                 }
             }
-            if !remoteRoutes.isEmpty && remoteRoutes.keys.allSatisfy({ !(zonesByNetwork[$0]?.isEmpty ?? true) }) {
+            if allLearnedRouteZonesComplete() {
                 finishZonesWait()
             }
 
         case .gznRsp(let zoneName, let totalCount, let routes):
-            guard header.connectionID == receiverConnID, totalCount > 0 else { return }
+            guard header.connectionID == receiverConnID, header.sequenceNumber == 0, totalCount > 0 else { return }
             lastHeardFromPeer = .now
             for r in routes {
+                guard r.distance <= AURPConstants.maxValidHopCount else { continue }
                 remoteRoutes[r.rangeStart] = r
                 var list = zonesByNetwork[r.rangeStart] ?? []
                 if !list.contains(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, zoneName) }) {
@@ -1120,7 +1283,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             }
 
         case .gdzlRsp(let startIndex, let zones):
-            guard header.connectionID == receiverConnID else { return }
+            guard header.connectionID == receiverConnID, header.sequenceNumber == 0 else { return }
             lastHeardFromPeer = .now
             if startIndex >= 0 {
                 for z in zones where !z.isEmpty {
@@ -1143,115 +1306,144 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             }
 
         case .tickleAck:
-            guard header.connectionID == receiverConnID else { return }
+            guard header.connectionID == receiverConnID, header.sequenceNumber == 0 else { return }
             lastHeardFromPeer = .now
             tickleAckCount += 1
 
         case .routerDown:
-            if header.connectionID == receiverConnID {
-                if header.sequenceNumber != 0 {
-                    let ack = AURPPacket.routing(
-                        destinationDI: peerDI,
-                        sourceDI: localDI,
-                        connectionID: header.connectionID,
-                        sequenceNumber: header.sequenceNumber,
-                        flags: [],
-                        command: .riAck
-                    )
-                    try? await sendWire(ack.encode())
-                }
+            // AIR 3.0.1 CODE:3 (0x5118..0x51a0):
+            // - seq != 0 matches receiverConnID -> reply RI-Ack(connID, seq), tear down receiver.
+            // - seq == 0 matches senderConnID -> reply RI-Ack(connID, seq=0), tear down sender!
+            if header.sequenceNumber != 0, header.connectionID == receiverConnID {
+                let ack = AURPPacket.routing(
+                    destinationDI: peerDI,
+                    sourceDI: localDI,
+                    connectionID: header.connectionID,
+                    sequenceNumber: header.sequenceNumber,
+                    flags: [],
+                    command: .riAck
+                )
+                try? await sendWire(ack.encode())
                 receiverOpen = false
                 remoteRoutes.removeAll()
                 zonesByNetwork.removeAll()
+                expectedExtendedZoneCount.removeAll()
                 extraDomainZones.removeAll()
-            } else if header.connectionID == senderConnID {
+            } else if header.sequenceNumber == 0, header.connectionID == senderConnID {
+                let ack = AURPPacket.routing(
+                    destinationDI: peerDI,
+                    sourceDI: localDI,
+                    connectionID: header.connectionID,
+                    sequenceNumber: 0,
+                    flags: [],
+                    command: .riAck
+                )
+                try? await sendWire(ack.encode())
                 senderConnID = nil
+                lastSentRouteNetworks.removeAll()
+            } else if header.sequenceNumber == 0, header.connectionID == receiverConnID {
+                receiverOpen = false
+                remoteRoutes.removeAll()
+                zonesByNetwork.removeAll()
+                expectedExtendedZoneCount.removeAll()
+                extraDomainZones.removeAll()
             }
 
         // --- Sender-side requests from remote peer (reciprocal peering) ---
         case .openReq(let version, _):
-            let rateOrErr: Int16 = (version == AURPConstants.aurpVersion) ? 3 : AURPErrorCode.invalidVersion.rawValue
-            if rateOrErr >= 0 {
-                senderConnID = header.connectionID
-                nextSendSeq = 1
+            // AIR 3.0.1 CODE:3 (0x4ed0..0x4fb8): reject connID == 0 (0x4ee0) and seq != 0 (0x4ee8).
+            guard header.connectionID != 0, header.sequenceNumber == 0 else { return }
+            if version != AURPConstants.aurpVersion {
+                let rsp = AURPPacket.routing(
+                    destinationDI: peerDI,
+                    sourceDI: localDI,
+                    connectionID: header.connectionID,
+                    sequenceNumber: 0,
+                    flags: [],
+                    command: .openRsp(updateRateOrError: AURPErrorCode.invalidVersion.rawValue, options: [])
+                )
+                try? await sendWire(rsp.encode())
+                return
             }
+            // AIR 3.0.1 CODE:3 (0x4f26 -> 0x4fba): if senderConnID is already open with a different
+            // connID, transmit a Null RI-Upd on the existing senderConnID instead of overwriting it.
+            if let existing = senderConnID, existing != header.connectionID {
+                let seq = nextSendSeq
+                nextSendSeq = AURPHeader.nextSequence(nextSendSeq)
+                let nullUpd = AURPPacket.routing(
+                    destinationDI: peerDI,
+                    sourceDI: localDI,
+                    connectionID: existing,
+                    sequenceNumber: seq,
+                    flags: [],
+                    command: .riUpd(events: [.nullEvent])
+                )
+                try? await sendWire(nullUpd.encode())
+                return
+            }
+            senderConnID = header.connectionID
+            nextSendSeq = 1
             let rsp = AURPPacket.routing(
                 destinationDI: peerDI,
                 sourceDI: localDI,
                 connectionID: header.connectionID,
                 sequenceNumber: 0,
                 flags: [],
-                command: .openRsp(updateRateOrError: rateOrErr, options: [])
+                command: .openRsp(updateRateOrError: 3, options: [])
             )
             try? await sendWire(rsp.encode())
 
         case .riReq:
-            guard header.connectionID == senderConnID else { return }
-            let seq = nextSendSeq
-            nextSendSeq = AURPHeader.nextSequence(nextSendSeq)
-            let rsp = AURPPacket.routing(
-                destinationDI: peerDI,
-                sourceDI: localDI,
-                connectionID: header.connectionID,
-                sequenceNumber: seq,
-                flags: .last,
-                command: .riRsp(routes: exportedRoutes)
-            )
-            try? await sendWire(rsp.encode())
+            guard header.connectionID == senderConnID, header.sequenceNumber == 0 else { return }
+            await sendPaginatedRouteInfo(connectionID: header.connectionID)
 
         case .riAck:
             guard header.connectionID == senderConnID else { return }
             if header.flags.contains(.sendZoneInfo) {
-                let tuples = exportedRoutes.flatMap { route in
-                    (exportedZones[route.rangeStart] ?? []).map {
-                        AURPZoneTuple(network: route.rangeStart, zoneName: $0)
-                    }
-                }
-                if !tuples.isEmpty {
-                    let ziRsp = AURPPacket.routing(
-                        destinationDI: peerDI,
-                        sourceDI: localDI,
-                        connectionID: header.connectionID,
-                        sequenceNumber: 0,
-                        flags: [],
-                        command: .ziRsp(isExtended: false, declaredCount: UInt16(tuples.count), tuples: tuples)
-                    )
-                    try? await sendWire(ziRsp.encode())
-                }
+                let nets = lastSentRouteNetworks.isEmpty ? exportedRoutes.map(\.rangeStart) : lastSentRouteNetworks
+                await sendPaginatedZoneInfo(for: nets, connectionID: header.connectionID)
             }
 
         case .ziReq(let networks):
+            guard header.sequenceNumber == 0 else { return }
+            if let senderConnID, header.connectionID != senderConnID { return }
             let targetNets = networks.isEmpty ? exportedRoutes.map(\.rangeStart) : networks
-            let tuples = targetNets.flatMap { net in
-                (exportedZones[net] ?? []).map { AURPZoneTuple(network: net, zoneName: $0) }
-            }
-            let ziRsp = AURPPacket.routing(
-                destinationDI: peerDI,
-                sourceDI: localDI,
-                connectionID: header.connectionID,
-                sequenceNumber: 0,
-                flags: [],
-                command: .ziRsp(isExtended: false, declaredCount: UInt16(tuples.count), tuples: tuples)
-            )
-            try? await sendWire(ziRsp.encode())
+            await sendPaginatedZoneInfo(for: targetNets, connectionID: header.connectionID)
 
         case .gznReq(let zoneName):
+            // AIR 3.0.1 CODE:3 (0x5288) & CODE:1 RTMGETZONENETSFUNC (0x7296): reject empty zone / seq != 0.
+            guard header.sequenceNumber == 0, !zoneName.isEmpty else { return }
+            if let senderConnID, header.connectionID != senderConnID { return }
             let matching = exportedRoutes.filter { route in
                 (exportedZones[route.rangeStart] ?? []).contains {
                     AppleTalkNameCodec.equalsCaseInsensitive($0, zoneName)
                 }
             }
+            // Truncate cleanly at packet MTU per AIR 3.0.1 CODE:1 (0x737c..0x73a0).
+            let zoneLen = AppleTalkNameCodec.encode(zoneName).count
+            let headerOverhead = 2 + 1 + zoneLen + 2 // subcode[2] + zoneLen[1] + zoneName + count[2]
+            let budget = max(0, maxCommandBodyBytes() - headerOverhead)
+            var fitted: [AURPRouteTuple] = []
+            var used = 0
+            for route in matching {
+                let sz = route.isExtended ? 6 : 3
+                if used + sz > budget { break }
+                fitted.append(route)
+                used += sz
+            }
             let rsp = AURPPacket.routing(
                 destinationDI: peerDI,
                 sourceDI: localDI,
                 connectionID: header.connectionID,
                 sequenceNumber: 0,
                 flags: [],
-                command: .gznRsp(zoneName: zoneName, totalTupleCount: Int16(matching.count), routes: matching)
+                command: .gznRsp(zoneName: zoneName, totalTupleCount: Int16(fitted.count), routes: fitted)
             )
             try? await sendWire(rsp.encode())
 
         case .gdzlReq(let startIndex):
+            guard header.sequenceNumber == 0 else { return }
+            if let senderConnID, header.connectionID != senderConnID { return }
             var seen = Set<String>()
             var allExported: [String] = []
             for list in exportedZones.values {
@@ -1260,19 +1452,37 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
                 }
             }
             allExported.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            // AIR 3.0.1 CODE:1 BuildDomainZoneList (0x7518) & CODE:3 (0x5368..0x5370):
+            // 1-based startIndex, paginated within MTU, Last flag (0x8000) only on final chunk.
             let idx = max(0, Int(startIndex) - 1)
-            let slice = idx < allExported.count ? Array(allExported[idx...]) : []
+            let budget = max(0, maxCommandBodyBytes() - 4) // subcode[2] + startIndex[2]
+            var chunk: [String] = []
+            var used = 0
+            var cursor = idx
+            while cursor < allExported.count {
+                let z = allExported[cursor]
+                let entrySize = 1 + AppleTalkNameCodec.encode(z).count
+                if !chunk.isEmpty && used + entrySize > budget {
+                    break
+                }
+                chunk.append(z)
+                used += entrySize
+                cursor += 1
+            }
+            let isLast = cursor >= allExported.count
             let rsp = AURPPacket.routing(
                 destinationDI: peerDI,
                 sourceDI: localDI,
                 connectionID: header.connectionID,
                 sequenceNumber: 0,
-                flags: .last,
-                command: .gdzlRsp(startIndex: Int16(clamping: startIndex), zones: slice)
+                flags: isLast ? .last : [],
+                command: .gdzlRsp(startIndex: Int16(clamping: startIndex), zones: chunk)
             )
             try? await sendWire(rsp.encode())
 
         case .tickle:
+            guard header.sequenceNumber == 0 else { return }
+            if let senderConnID, header.connectionID != senderConnID { return }
             let ack = AURPPacket.routing(
                 destinationDI: peerDI,
                 sourceDI: localDI,
@@ -1282,6 +1492,160 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
                 command: .tickleAck
             )
             try? await sendWire(ack.encode())
+        }
+    }
+
+    // MARK: - Sender MTU Pagination Helpers (`AIR 3.0.1` `UCns:0` `+0x12 = 1024`)
+
+    /// Maximum AURP command body size fitting inside `maxPacketSize` after Domain Header + 8-byte AURP header.
+    private func maxCommandBodyBytes() -> Int {
+        let domainHdrSize = peerDI.encode().count + localDI.encode().count + 6
+        return max(16, maxPacketSize - domainHdrSize - AURPHeader.size)
+    }
+
+    /// Paginate `exportedRoutes` into MTU-bounded `RI-Rsp` packets, setting `Last` (`0x8000`)
+    /// only on the final packet (`AIR 3.0.1` `CODE:3` `0x4a86` & `CODE:1` `RTMGETNETFUNC` `0x5d32`).
+    private func sendPaginatedRouteInfo(connectionID: UInt16) async {
+        let budget = maxCommandBodyBytes()
+        lastSentRouteNetworks = exportedRoutes.map(\.rangeStart)
+
+        if exportedRoutes.isEmpty {
+            let seq = nextSendSeq
+            nextSendSeq = AURPHeader.nextSequence(nextSendSeq)
+            let rsp = AURPPacket.routing(
+                destinationDI: peerDI,
+                sourceDI: localDI,
+                connectionID: connectionID,
+                sequenceNumber: seq,
+                flags: .last,
+                command: .riRsp(routes: [])
+            )
+            try? await sendWire(rsp.encode())
+            return
+        }
+
+        var chunks: [[AURPRouteTuple]] = []
+        var current: [AURPRouteTuple] = []
+        var used = 0
+        for route in exportedRoutes {
+            let sz = route.isExtended ? 6 : 3
+            if !current.isEmpty && used + sz > budget {
+                chunks.append(current)
+                current = []
+                used = 0
+            }
+            current.append(route)
+            used += sz
+        }
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+
+        for (index, chunk) in chunks.enumerated() {
+            let seq = nextSendSeq
+            nextSendSeq = AURPHeader.nextSequence(nextSendSeq)
+            let isLast = (index == chunks.count - 1)
+            let rsp = AURPPacket.routing(
+                destinationDI: peerDI,
+                sourceDI: localDI,
+                connectionID: connectionID,
+                sequenceNumber: seq,
+                flags: isLast ? .last : [],
+                command: .riRsp(routes: chunk)
+            )
+            try? await sendWire(rsp.encode())
+        }
+    }
+
+    /// Paginate zone tuples for `networks` within `maxPacketSize` per `AIR 3.0.1` `CODE:1`
+    /// `RTMGETZONEFUNC` (`0x641a`):
+    /// - Networks whose full zone list fits in one packet are packed into subcode `1`
+    ///   (`isExtended: false`) `ZI-Rsp` packets where `declaredCount` = tuples in that packet.
+    /// - Any single network whose zone list exceeds one packet is emitted as multiple subcode `2`
+    ///   (`isExtended: true`) `ZI-Rsp` packets where `declaredCount` = total zones for that network.
+    private func sendPaginatedZoneInfo(for networks: [UInt16], connectionID: UInt16) async {
+        let tupleBudget = max(12, maxCommandBodyBytes() - 4) // subcode[2] + count[2]
+        var packetsToSend: [AURPPacket] = []
+        var normalBatch: [AURPZoneTuple] = []
+        var normalUsed = 0
+
+        func enqueueNormalBatch() {
+            guard !normalBatch.isEmpty else { return }
+            packetsToSend.append(AURPPacket.routing(
+                destinationDI: peerDI,
+                sourceDI: localDI,
+                connectionID: connectionID,
+                sequenceNumber: 0,
+                flags: [],
+                command: .ziRsp(
+                    isExtended: false,
+                    declaredCount: UInt16(normalBatch.count),
+                    tuples: normalBatch
+                )
+            ))
+            normalBatch.removeAll(keepingCapacity: true)
+            normalUsed = 0
+        }
+
+        for net in networks {
+            let zones = exportedZones[net] ?? []
+            guard !zones.isEmpty else { continue }
+            let netTuples = zones.map { AURPZoneTuple(network: net, zoneName: $0) }
+            let netTotalBytes = netTuples.reduce(0) { $0 + 3 + AppleTalkNameCodec.encode($1.zoneName).count }
+
+            if netTotalBytes > tupleBudget {
+                // Single network's zone list spans multiple packets -> emit subcode 2 (isExtended: true)
+                // carrying total zone count in declaredCount on every packet (CODE:1 0x641a / 0x6f72).
+                enqueueNormalBatch()
+                var extChunk: [AURPZoneTuple] = []
+                var extUsed = 0
+                for tuple in netTuples {
+                    let sz = 3 + AppleTalkNameCodec.encode(tuple.zoneName).count
+                    if !extChunk.isEmpty && extUsed + sz > tupleBudget {
+                        packetsToSend.append(AURPPacket.routing(
+                            destinationDI: peerDI,
+                            sourceDI: localDI,
+                            connectionID: connectionID,
+                            sequenceNumber: 0,
+                            flags: [],
+                            command: .ziRsp(
+                                isExtended: true,
+                                declaredCount: UInt16(netTuples.count),
+                                tuples: extChunk
+                            )
+                        ))
+                        extChunk.removeAll(keepingCapacity: true)
+                        extUsed = 0
+                    }
+                    extChunk.append(tuple)
+                    extUsed += sz
+                }
+                if !extChunk.isEmpty {
+                    packetsToSend.append(AURPPacket.routing(
+                        destinationDI: peerDI,
+                        sourceDI: localDI,
+                        connectionID: connectionID,
+                        sequenceNumber: 0,
+                        flags: [],
+                        command: .ziRsp(
+                            isExtended: true,
+                            declaredCount: UInt16(netTuples.count),
+                            tuples: extChunk
+                        )
+                    ))
+                }
+            } else {
+                if !normalBatch.isEmpty && normalUsed + netTotalBytes > tupleBudget {
+                    enqueueNormalBatch()
+                }
+                normalBatch.append(contentsOf: netTuples)
+                normalUsed += netTotalBytes
+            }
+        }
+        enqueueNormalBatch()
+
+        for packet in packetsToSend {
+            try? await sendWire(packet.encode())
         }
     }
 

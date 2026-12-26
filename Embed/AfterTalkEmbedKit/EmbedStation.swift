@@ -308,7 +308,20 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             }
             output.u16(UInt16(clamping: await core.sendServerMessage(message)))
         case .clientConnect:
-            try await connect(to: try Self.address(&input), into: &output)
+            let address = try Self.address(&input)
+            // Optional trailing u32 tickle interval ms, u32 session timeout ms (mirroring serverStart)
+            // so callers connecting to servers with shortened ASP maintenance timers can match them.
+            let timing: ASPSessionTiming
+            if input.remaining >= 8 {
+                let tickle = max(250, try input.u32()), timeout = try input.u32()
+                timing = ASPSessionTiming(
+                    tickleInterval: .milliseconds(Int64(tickle)),
+                    maintenanceTimeout: .milliseconds(Int64(max(timeout, 2 * tickle)))
+                )
+            } else {
+                timing = options.sessionTiming
+            }
+            try await connect(to: address, timing: timing, into: &output)
         case .clientSessions:
             listSessions(into: &output)
         case .clientServerInfo:
@@ -604,7 +617,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         }
     }
 
-    private func connect(to server: AppleTalkAddress, into output: inout RecordWriter) async throws {
+    private func connect(to server: AppleTalkAddress, timing: ASPSessionTiming, into output: inout RecordWriter) async throws {
         let session: ClientSession = try lock.withLock {
             guard !closed else { throw EmbedFailure(status: .badState, message: "the station closed") }
             guard sessions.count < options.maxSessions else {
@@ -619,7 +632,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         }
         do {
             let socket = try await node.openSocket()
-            let transport = AppleTalkTransport(serverSLS: server, socket: socket, timing: options.sessionTiming)
+            let transport = AppleTalkTransport(serverSLS: server, socket: socket, timing: timing)
             session.attach(transport: transport, socket: socket)
             let handle = session.handle
             await transport.onSessionLoss { [weak self] loss in self?.sessionLost(handle, loss) }

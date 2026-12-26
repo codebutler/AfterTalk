@@ -36,6 +36,39 @@ struct ATPPacketBuilderTests {
         #expect(control == 0x40)  // 0x40 (TReq) only
     }
 
+    @Test("Request control byte encodes and decodes TRel timeout indicator bits 2..0 (.ATP 0x854..0x86a)")
+    func requestControlTRelTimeoutIndicator() {
+        let expected: [(ATPReleaseTimeout, UInt8, Int, String)] = [
+            (.seconds30, 0x60, 30, "30s"),
+            (.minutes1, 0x61, 60, "1m"),
+            (.minutes2, 0x62, 120, "2m"),
+            (.minutes4, 0x63, 240, "4m"),
+            (.minutes8, 0x64, 480, "8m"),
+        ]
+        for (timeout, expectedByte, expectedSeconds, expectedLabel) in expected {
+            let ctrl = ATPPacketBuilder.requestControlByte(exactlyOnce: true, tRelTimeout: timeout)
+            #expect(ctrl == expectedByte)
+            #expect(ATPPacketBuilder.releaseTimeout(from: ctrl) == timeout)
+            #expect(timeout.seconds == expectedSeconds)
+            #expect(timeout.label == expectedLabel)
+
+            let pkt = ATPPacketBuilder.requestPacket(
+                transactionID: 0x1001,
+                userBytes: 0,
+                payload: Data(),
+                exactlyOnce: true,
+                bitmap: ATPPacketBuilder.bitmapSingle,
+                tRelTimeout: timeout
+            )
+            #expect(pkt[0] == expectedByte)
+        }
+        // Reserved bits 5..7 decode to nil
+        #expect(ATPPacketBuilder.releaseTimeout(from: 0x65) == nil)
+        #expect(ATPPacketBuilder.releaseTimeout(from: 0x67) == nil)
+        // bitmapNone is 0x00 (used by ASP Tickle)
+        #expect(ATPPacketBuilder.bitmapNone == 0x00)
+    }
+
     @Test("Response control byte with EOM")
     func responseControlWithEOM() {
         let control = ATPPacketBuilder.responseControlByte(endOfMessage: true)

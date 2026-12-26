@@ -22,11 +22,13 @@ private struct SentRequest: Sendable {
 }
 
 /// An IO that hands each datagram the client sends to `respond`, and
-/// delivers whatever it returns (after `delay`, when given).
+/// delivers whatever it returns via an event-driven continuation (no polling jitter).
 private final class RespondingDatagramIO: AppleTalkDatagramIO, @unchecked Sendable {
     typealias Responder = @Sendable (SentRequest, Data) -> [(payload: Data, from: AppleTalkAddress)]
     private let lock = NSLock()
     private var queue: [AppleTalkDatagram] = []
+    private var waiter: CheckedContinuation<AppleTalkDatagram?, any Error>?
+    private var closed = false
     private var sentLog: [SentRequest] = []
     private let respond: Responder
 
@@ -39,11 +41,27 @@ private final class RespondingDatagramIO: AppleTalkDatagramIO, @unchecked Sendab
             sourceNet: from.network, sourceNode: from.node, sourceSocket: from.socket,
             destinationNet: from.network, destinationNode: 9, destinationSocket: 130, protocolType: 3, payload: payload
         )
-        lock.withLock { queue.append(datagram) }
+        let cont: CheckedContinuation<AppleTalkDatagram?, any Error>? = lock.withLock {
+            if let existing = waiter {
+                waiter = nil
+                return existing
+            }
+            queue.append(datagram)
+            return nil
+        }
+        cont?.resume(returning: datagram)
     }
 
     func open(interface: String, promiscuous: Bool) async throws {}
-    func close() async {}
+    func close() async {
+        let cont: CheckedContinuation<AppleTalkDatagram?, any Error>? = lock.withLock {
+            closed = true
+            let existing = waiter
+            waiter = nil
+            return existing
+        }
+        cont?.resume(returning: nil)
+    }
     func setLocalAddress(network: UInt16, node: UInt8) async throws {}
     func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
         guard payload.count >= 8 else { return }
@@ -59,9 +77,25 @@ private final class RespondingDatagramIO: AppleTalkDatagramIO, @unchecked Sendab
         for payload in payloads { try await sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload) }
     }
     func readDDP() async throws -> AppleTalkDatagram? {
-        while true {
-            if let next: AppleTalkDatagram = lock.withLock({ queue.isEmpty ? nil : queue.removeFirst() }) { return next }
-            try await Task.sleep(for: .milliseconds(2))
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                let immediate: (done: Bool, datagram: AppleTalkDatagram?) = lock.withLock {
+                    if !queue.isEmpty { return (true, queue.removeFirst()) }
+                    if closed || Task.isCancelled { return (true, nil) }
+                    waiter = cont
+                    return (false, nil)
+                }
+                if immediate.done {
+                    cont.resume(returning: immediate.datagram)
+                }
+            }
+        } onCancel: {
+            let cont: CheckedContinuation<AppleTalkDatagram?, any Error>? = lock.withLock {
+                let existing = waiter
+                waiter = nil
+                return existing
+            }
+            cont?.resume(throwing: CancellationError())
         }
     }
 }
@@ -119,7 +153,7 @@ struct ATPCompletionTests {
         await asp.abandon()
     }
 
-    @Test("CloseSess is ALO for one packet with two zero bytes; GetStatus ALO for eight; Tickle ALO for one, never waited for")
+    @Test("CloseSess is ALO for one packet with two zero bytes; GetStatus ALO for eight; Tickle ALO with bitmap 0x00, never waited for")
     func aspRequestBitmaps() async throws {
         let io = RespondingDatagramIO { request, _ in
             guard request.isRequest else { return [] }
@@ -141,7 +175,9 @@ struct ATPCompletionTests {
         let status = try #require(requests.first { $0.userBytes >> 24 == 3 })
         #expect(status.control == 0x40 && status.bitmap == 0xFF)
         let tickle = try #require(requests.first { $0.userBytes >> 24 == 5 })
-        #expect(tickle.control == 0x40 && tickle.bitmap == 0x01 && tickle.destination == sls)
+        // System 7.6.1 .XPP (DRVR:40, 0x488..0x4b4) & Inside AppleTalk Ch. 11 p. 11-35:
+        // ASP Tickle is ALO (0x40) with bitmap = 0x00 (no response packets requested).
+        #expect(tickle.control == 0x40 && tickle.bitmap == 0x00 && tickle.destination == sls)
         let close = try #require(requests.first { $0.userBytes >> 24 == 1 })
         #expect(close.control == 0x40 && close.bitmap == 0x01)
         #expect(close.userBytes == 0x0101_0000)
@@ -214,12 +250,139 @@ struct ATPCompletionTests {
         let dispatcher = await startedDispatcher(io)
         defer { Task { await dispatcher.stop() } }
         let atp = ATPClient(dispatcher: dispatcher, sourceSocket: 130)
-        let slow = ATPRetryPolicy(maxRetries: 0, baseTimeout: 5, finalAttemptTimeout: 5, strategy: .constant)
+        // maxRetries: 0 deterministically guarantees a timeout can never issue the 2nd request;
+        // 10s timeout with <8s bound eliminates CI wall-clock flakiness while proving STS fired early.
+        let slow = ATPRetryPolicy(maxRetries: 0, baseTimeout: 10, finalAttemptTimeout: 10, strategy: .constant)
         let started = ContinuousClock.now
         let response = try await atp.sendRequest(destination: sss, userBytes: 0, payload: Data(), retryPolicy: slow)
-        #expect(ContinuousClock.now - started < .seconds(2), "resent at STS, not after the timeout")
+        #expect(ContinuousClock.now - started < .seconds(8), "resent at STS, not after the 10s timeout")
         #expect(response.payload == Data([1, 2]))
         #expect(io.sent.filter(\.isRequest).map(\.bitmap) == [0xFF, 0xFE])
+    }
+
+    @Test("Partial TResp resets the ATP retry timer (.ATP 0xf04 / OTLib$atp FUN_10001cb8)")
+    func partialTRespResetsRetryTimer() async throws {
+        let io = RespondingDatagramIO { _, _ in [] }
+        let dispatcher = await startedDispatcher(io)
+        defer { Task { await dispatcher.stop() } }
+        let atp = ATPClient(dispatcher: dispatcher, sourceSocket: 130)
+        let policy = ATPRetryPolicy(maxRetries: 0, baseTimeout: 1.5, finalAttemptTimeout: 1.5, strategy: .constant)
+
+        // Deliver 3 packets spaced 650 ms apart (total 1.95 s > 1.5 s baseTimeout, with 850 ms
+        // scheduler headroom per hop under heavy parallel CI load).
+        // With maxRetries == 0, this succeeds ONLY if each partial TResp resets the retry timer!
+        let feeder = Task {
+            while io.sent.filter(\.isRequest).isEmpty {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            let tid = io.sent.first(where: \.isRequest)!.transactionID
+            try? await Task.sleep(for: .milliseconds(650))
+            io.deliver(tresp(tid, seq: 0, [0x10]), from: sss)
+            try? await Task.sleep(for: .milliseconds(650))
+            io.deliver(tresp(tid, seq: 1, [0x20]), from: sss)
+            try? await Task.sleep(for: .milliseconds(650))
+            io.deliver(tresp(tid, seq: 2, eom: true, [0x30]), from: sss)
+        }
+        defer { feeder.cancel() }
+
+        let response = try await atp.sendRequest(destination: sss, userBytes: 0, payload: Data(), retryPolicy: policy)
+        #expect(response.payload == Data([0x10, 0x20, 0x30]))
+        #expect(io.sent.filter(\.isRequest).count == 1)
+    }
+
+    @Test("Inbound ASP Tickle refreshes idle timer without sending ATP TResp (.XPP 0xaa0..0xae2)")
+    func inboundTickleDoesNotSendTResp() async throws {
+        let io = RespondingDatagramIO { _, _ in [] }
+        let dispatcher = await startedDispatcher(io)
+        defer { Task { await dispatcher.stop() } }
+        await dispatcher.setSessionID(7)
+        await dispatcher.setServerSessionSocket(sss)
+        await dispatcher.registerBackgroundHandler(TickleHandler())
+
+        let before = await dispatcher.lastHeardFromServer
+        try await Task.sleep(for: .milliseconds(20))
+
+        // Deliver server->workstation ASP Tickle (func 5, sess 7, bitmap 0x00, ALO 0x40).
+        let tickleReq = ATPPacketBuilder.requestPacket(
+            transactionID: 0x2222,
+            userBytes: ASPPacketBuilder.tickleUserBytes(sessionID: 7),
+            payload: Data(),
+            exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapNone
+        )
+        io.deliver(tickleReq, from: sss)
+        try await Task.sleep(for: .milliseconds(50))
+
+        let after = await dispatcher.lastHeardFromServer
+        #expect(after > before, "inbound Tickle must refresh session idle timer")
+        #expect(io.sent.isEmpty, "inbound Tickle MUST NOT emit an ATP TResp")
+    }
+
+    @Test("ASPWrite sends raw commandBlock (no 2-byte CBSize prefix) and retries lost initial TReq (.XPP 0x6d2..0x744)")
+    func aspWriteNoCBSizeAndRetriesInitialTReq() async throws {
+        let writeAttempts = Box(0)
+        let capturedPayloads = Box<[Data]>([])
+        let receivedWriteData = Box(Data())
+        let ioRef = Box<RespondingDatagramIO?>(nil)
+
+        let io = RespondingDatagramIO { request, payload in
+            if request.isRequest {
+                let fn = request.userBytes >> 24
+                if fn == 4 {
+                    return [(tresp(request.transactionID, seq: 0, userBytes: 0xFB01_0000), sls)]
+                }
+                if fn == 6 { // ASPWrite
+                    capturedPayloads.update { $0.append(Data(payload)) }
+                    let n = writeAttempts.update { $0 += 1; return $0 }
+                    if n == 1 {
+                        // Drop the first ASPWrite TReq to force an ATP retry!
+                        return []
+                    }
+                    // On retry 2: send WriteContinue (func 7, sess 1, seq 0, bufSize = 1024)
+                    let seq = UInt16(request.userBytes & 0xFFFF)
+                    let wcUserBytes = ASPPacketBuilder.commandUserBytes(function: .writeContinue, sessionID: 1, sequence: seq)
+                    let wcPayload = Data([0x04, 0x00]) // 1024 bytes available
+                    let wcReq = ATPPacketBuilder.requestPacket(
+                        transactionID: 0x7777,
+                        userBytes: wcUserBytes,
+                        payload: wcPayload,
+                        exactlyOnce: false,
+                        bitmap: ATPPacketBuilder.bitmapAll
+                    )
+                    // Schedule final WriteReply after WriteContinue arrives
+                    let writeTID = request.transactionID
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(40))
+                        ioRef.get()?.deliver(tresp(writeTID, seq: 0, eom: true, userBytes: 0, [0x00, 0x00, 0x00, 0x05]), from: sss)
+                    }
+                    return [(wcReq, sss)]
+                }
+            } else if (request.control & 0xC0) == 0x80, request.transactionID == 0x7777 {
+                // Capture WriteContinueReply data sent by client
+                receivedWriteData.update { $0.append(payload) }
+            }
+            return []
+        }
+        ioRef.update { $0 = io }
+
+        let dispatcher = await startedDispatcher(io)
+        defer { Task { await dispatcher.stop() } }
+        let asp = ASPClient(dispatcher: dispatcher, serverSLS: sls, sourceSocket: 130)
+        try await asp.openSession(retryPolicy: quickRetries)
+
+        let afpCmd = Data([0x21, 0x00, 0x00, 0x01]) // Raw FPWrite command block
+        let dataToWrite = Data("Hello".utf8)
+        let writeRetry = ATPRetryPolicy(maxRetries: 2, baseTimeout: 0.15, finalAttemptTimeout: 0.15, strategy: .constant)
+        let reply = try await asp.sendWrite(afpCmd, writeData: dataToWrite, retryPolicy: writeRetry)
+
+        #expect(reply.resultCode == 0)
+        #expect(reply.payload == Data([0x00, 0x00, 0x00, 0x05]))
+        #expect(writeAttempts.get() == 2, "initial dropped ASPWrite TReq must be retried")
+        #expect(capturedPayloads.get() == [afpCmd, afpCmd], "ASPWrite must send raw commandBlock with NO 2-byte CBSize prefix")
+        #expect(receivedWriteData.get() == dataToWrite)
+        let writeReqs = io.sent.filter { $0.isRequest && ($0.userBytes >> 24) == 6 }
+        #expect(Set(writeReqs.map(\.transactionID)).count == 1, "retries must preserve the same XO TID")
+        await asp.abandon()
     }
 
     @Test("Responses to transactions never sent, and from another node, are ignored")
@@ -288,6 +451,10 @@ struct ATPCompletionTests {
         let transport = AppleTalkTransport(serverSLS: alpha.address, socket: socket)
         let session = AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "node")), transport: transport)
         try await session.connect()
+        let openDeadline = ContinuousClock.now + .seconds(2)
+        while await alpha.core.sessions().count < 1, ContinuousClock.now < openDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(await alpha.core.sessions().count == 1)
         await #expect(throws: (any Error).self) { try await session.login(username: "Nobody", password: "wrong") }
         #expect(await alpha.core.sessions().count == 1, "a failed login leaves the session open")

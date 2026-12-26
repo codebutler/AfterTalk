@@ -54,10 +54,21 @@ public struct AEPHandler: BackgroundPacketHandler {
 
 // MARK: - Tickle Handler
 
-/// Handles ASP Tickle requests (function 5)
+/// Handles inbound ASP `SPTickle` requests (function `5`) per *Inside AppleTalk, Second Edition*,
+/// Chapter 11 ("Session Maintenance", pp. 11-34–11-35, Fig. 11-14) and verified against Classic
+/// Mac OS System 7.6.1 `.XPP` (`DRVR:40`, `0xaa0..0xae2`).
+///
+/// Receiving a valid `SPTickle` from the open session's server session socket (SSS) refreshes the
+/// local 120-second session maintenance timer (`0x1c20` = 7,200 VBL ticks in `.XPP` `0xaca`) and
+/// **MUST NOT** send an ATP `TResp`. Classic Mac OS AppleShare servers transmit Tickles via a
+/// single infinite-retry ATP `NSendRequest` (`bitmap = 0x00`, `retryCount = 0xFFFF`, `30 s`);
+/// transmitting an ATP `TResp` terminates the server's tickle loop.
 public struct TickleHandler: BackgroundPacketHandler {
     public init() {}
 
+    /// Validate an inbound ASP `SPTickle` request, refresh the session idle timer, and consume it
+    /// without transmitting an ATP `TResp` (*Inside AppleTalk, 2nd Ed.* Ch. 11 p. 11-35; System 7.6.1
+    /// `.XPP` `DRVR:40` `0xaa0..0xae2`).
     public func handle(_ packet: IncomingPacket, using dispatcher: AppleTalkPacketDispatcher) async -> PacketHandlerResult {
         guard let atpHeader = packet.atpHeader,
               ATPPacketBuilder.functionType(from: atpHeader.control) == .request else {
@@ -69,49 +80,22 @@ public struct TickleHandler: BackgroundPacketHandler {
             return .ignored
         }
 
-        // Use ASPPacketBuilder for session ID extraction (no code duplication)
+        // Extract session ID from ATP user byte 1 (Inside AppleTalk Ch. 11 Fig. 11-14).
         let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
         let currentSession = await dispatcher.sessionID
-        let serverNode = await dispatcher.serverNode
-        let sourceSocket = dispatcher.sourceSocket
 
-        // Only respond to tickles for our session, from its server session
-        // socket: anyone else's is consumed and ignored.
+        // Only accept tickles for our open session from its server session socket (SSS);
+        // any other tickle is silently consumed and ignored.
         guard currentSession != 0, reqSessionID == currentSession,
               await dispatcher.isFromServerSessionSocket(packet.datagram) else {
             logger.trace("-> Ignoring Tickle (not our session's server, ours=\(currentSession))")
             return .consumed
         }
 
-        let datagram = packet.datagram
-        let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : serverNode
-
-        logger.trace("-> Responding to Tickle for session \(reqSessionID)")
-
-        let destination = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: destNode,
-            socket: datagram.sourceSocket
-        )
-
-        // FIX: Echo back the userBytes (this was the bug - ASPClient was zeroing it)
-        let response = buildATPResponse(
-            transactionID: atpHeader.transactionID,
-            userBytes: atpHeader.userBytes,
-            payload: Data(),
-            endOfMessage: true
-        )
-
-        do {
-            try await dispatcher.sendDDP(
-                destination: destination,
-                sourceSocket: sourceSocket,
-                protocolType: ATPConstants.protocolType,
-                payload: response
-            )
-        } catch {
-            logger.warning("Tickle: Failed to send response: \(error)")
-        }
+        // System 7.6.1 .XPP (DRVR:40, 0xaa0..0xae2): reset the 120 s (0x1c20 VBL ticks)
+        // session maintenance timer and do NOT emit an ATP TResp.
+        await dispatcher.refreshLastHeardFromServer()
+        logger.trace("-> Received Tickle for session \(reqSessionID); refreshed session idle timer (no TResp)")
 
         return .consumed
     }

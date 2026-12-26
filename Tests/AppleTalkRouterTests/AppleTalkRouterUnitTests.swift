@@ -388,4 +388,50 @@ struct AppleTalkRouterUnitTests {
         #expect(active.zones == [zipEntry])
         #expect(active.stats.totalForwarded == 42)
     }
+
+    @Test("Non-seed / soft-seed initial discovery probe sends AIR 3.0.1 RTMP RDR 0x02 (actChkNet 0x10da)")
+    func nonSeedInitialProbeSendsRDR0x02() async throws {
+        // Verify RTMPBuilder helper directly
+        #expect(RTMPBuilder.routeDataRequestPacket(splitHorizon: true) == Data([0x02]))
+        #expect(RTMPBuilder.routeDataRequestPacket(splitHorizon: false) == Data([0x03]))
+
+        // Start a non-seed EtherTalk port and inspect the RTMP Request packet it transmits at startup.
+        let lock = NSLock()
+        nonisolated(unsafe) var sentDDPs: [DDPDatagram] = []
+        let dev = QueuedFrameDevice { frame in
+            guard let parsed = EtherTalkFramer.parse(frame), parsed.isAppleTalk,
+                  let ddp = DDPHelper.parse(parsed.payload, lapType: 2) else { return }
+            lock.withLock { sentDDPs.append(ddp) }
+        }
+        defer { dev.close() }
+
+        let cfg = RouterPortConfig(
+            id: "nonSeed",
+            kind: .etherTalk,
+            interface: "nonSeed",
+            seedMode: .nonSeed
+        )
+        let port = EtherTalkRouterPort(
+            config: cfg,
+            device: dev,
+            mac: [0x02, 0xA1, 0x00, 0x00, 0x00, 0x01],
+            probeCount: 1,
+            probeInterval: .milliseconds(2)
+        )
+        let router = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [cfg]),
+            ports: [port]
+        )
+        try await router.start()
+        try await Task.sleep(for: .milliseconds(40))
+        await router.stop()
+
+        let rtmpReqs = lock.withLock { sentDDPs }.filter {
+            $0.protocolType == RTMPConstants.requestProtocolType
+                && $0.destination.socket == RTMPConstants.socket
+        }
+        #expect(!rtmpReqs.isEmpty, "non-seed port must broadcast an initial RTMP discovery probe")
+        #expect(rtmpReqs.first?.payload == Data([RTMPConstants.routeDataRequestSplitHorizon]),
+                "AIR 3.0.1 CODE 2 actChkNet (0x10da) sends RDR 0x02 rather than bare RTMP Request 0x01")
+    }
 }

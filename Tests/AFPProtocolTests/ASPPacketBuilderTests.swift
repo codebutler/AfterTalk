@@ -61,23 +61,22 @@ struct ASPPacketBuilderTests {
 
     // MARK: - Write Payload Tests
 
-    @Test("Write payload has size prefix")
-    func writePayloadSizePrefix() {
-        let commandBlock = Data([0x01, 0x02, 0x03, 0x04])
+    @Test("Write payload transmits raw commandBlock with NO 2-byte CBSize prefix (.XPP 0x6d2..0x744)")
+    func writePayloadRawCommandBlock() {
+        let commandBlock = Data([0x21, 0x00, 0x01, 0x02])
         let payload = ASPPacketBuilder.writePayload(commandBlock: commandBlock)
 
-        #expect(payload.count == 2 + 4)  // 2-byte size + command
-        #expect(payload[0] == 0x00)  // Size high byte
-        #expect(payload[1] == 0x04)  // Size low byte
+        #expect(payload.count == 4)
+        #expect(payload == commandBlock)
     }
 
-    @Test("Write payload with large command")
+    @Test("Write payload preserves large command block verbatim")
     func writePayloadLargeCommand() {
-        let commandBlock = Data(repeating: 0xAB, count: 0x1234)
+        let commandBlock = Data(repeating: 0xAB, count: 578)
         let payload = ASPPacketBuilder.writePayload(commandBlock: commandBlock)
 
-        #expect(payload[0] == 0x12)  // Size high byte
-        #expect(payload[1] == 0x34)  // Size low byte
+        #expect(payload.count == 578)
+        #expect(payload == commandBlock)
     }
 
     // MARK: - Inline Payload Tests

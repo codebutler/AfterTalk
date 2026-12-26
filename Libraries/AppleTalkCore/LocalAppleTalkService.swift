@@ -98,6 +98,22 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     /// suspension (see `paceBurst()`).
     private var unsuspendedReads = 0
 
+    /// Default AARP Request retry count per `EtherTalk Phase 2` `atlk:10` (`0x5d8..0x632`)
+    /// and *Inside AppleTalk, 2nd Ed.* Ch. 2 (pp. 2-10–2-11): `10` requests.
+    public static let defaultAARPRequestCount = 10
+    /// Default AARP Request retry interval per `EtherTalk Phase 2` `atlk:10` (`0x5d8..0x632`):
+    /// `6` Mac ticks = `100 ms` (`1.0 s` total across 10 attempts).
+    public static let defaultAARPRequestInterval: Duration = .milliseconds(100)
+
+    private var aarpRequestCount: Int = defaultAARPRequestCount
+    private var aarpRequestInterval: Duration = defaultAARPRequestInterval
+
+    /// Configure AARP Request retry count and interval (primarily for fast deterministic tests).
+    public func setAARPRequestTiming(count: Int, interval: Duration) {
+        self.aarpRequestCount = max(1, count)
+        self.aarpRequestInterval = interval
+    }
+
     public init(autoRespondToAEP: Bool = true) {
         injected = false
         self.autoRespondToAEP = autoRespondToAEP
@@ -296,12 +312,23 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     // MARK: - Frame intake
 
     /// Queue DDP datagrams for `readDDP()` and handle AARP.
+    ///
+    /// Per *Inside AppleTalk, Second Edition*, Chapter 4 (pp. 4-15–4-17) and verified in
+    /// Open Transport 1.1.2 `OTLib$ddp` (`CD20:20`, `FUN_10003f24`, `FUN_10005380`), EtherTalk
+    /// Phase 2 carries Long DDP headers exclusively (`lapType: 2`) and any datagram carrying a
+    /// non-zero DDP checksum that fails ROL16 verification is silently discarded.
     private func ingest(_ frames: [Data]) {
         for frame in frames {
             logger.trace("received frame (\(frame.count) bytes)")
             guard let parsed = EtherTalkFramer.parse(frame) else { continue }
             if parsed.isAppleTalk {
-                guard let ddp = DDPHelper.parse(parsed.payload) else { continue }
+                // EtherTalk Phase 2 forbids Short DDP headers (lapType: 2 enforces 13-byte Long DDP)
+                // and requires verifying any non-zero DDP checksum (OTLib$ddp FUN_10003f24 / FUN_10005380).
+                guard let ddp = DDPHelper.parse(parsed.payload, lapType: 2),
+                      DDPHelper.verifyChecksum(ddp) else {
+                    logger.trace("DDP: dropped malformed or bad-checksum EtherTalk frame (\(parsed.payload.count) bytes)")
+                    continue
+                }
                 let linkSrc: [UInt8]? = frame.count >= 12 ? Array(frame[frame.startIndex + 6..<frame.startIndex + 12]) : nil
                 observePassiveRTMP(ddp)
                 glean(ddp, frame: frame)
@@ -456,8 +483,14 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             destMac = MacAddress(bytes: macBytes)
         } else {
             let nextHop = nextHopAddress(for: reply.destination)
-            let key = AppleTalkAddress(network: nextHop.network, node: nextHop.node, socket: 0)
-            destMac = aarpCache.mac(for: key) ?? EtherTalkConstants.broadcastMac
+            if nextHop.node == 0xFF {
+                destMac = EtherTalkConstants.broadcastMac
+            } else {
+                let key = AppleTalkAddress(network: nextHop.network, node: nextHop.node, socket: 0)
+                // Never broadcast unicast packets when MAC is unresolved (EtherTalk2 atlk:10 0x632).
+                guard let cachedMac = aarpCache.mac(for: key) else { return }
+                destMac = cachedMac
+            }
         }
         let frame = EtherTalkFramer.buildAppleTalkFrame(destination: destMac, source: sourceMac, payload: ddp)
         logger.trace("AEP: Echo Reply (\(reply.payload.count)B) -> \(reply.destination.network).\(reply.destination.node):\(reply.destination.socket)")
@@ -689,6 +722,16 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         try device.writeFrame(frame)
     }
 
+    /// Resolve the destination Ethernet MAC for `address` via best-router cache, AMT, or AARP.
+    ///
+    /// Per *Inside AppleTalk, Second Edition*, Chapter 2 (pp. 2-10–2-11) and verified in
+    /// `EtherTalk Phase 2` (`atlk:10`, `0x5d8..0x632`):
+    /// - Broadcast destinations (`node == 0xFF`) use the AppleTalk broadcast MAC `09-00-07-FF-FF-FF`.
+    /// - Unknown unicast destinations issue up to `aarpRequestCount` (default `10`) AARP Requests
+    ///   spaced by `aarpRequestInterval` (default `100 ms`). If all go unanswered, this method
+    ///   throws ``AppleTalkIOError/addressUnresolved(_:)`` (Classic Mac OS error `-95`) so the
+    ///   unicast DDP packet is dropped rather than broadcast to `09-00-07-FF-FF-FF`.
+    /// - Suspect/stale existing AMT entries are verified briefly (250 ms) and retained on silence.
     private func resolveMac(for address: AppleTalkAddress, sourceMac: MacAddress, device: any RawFrameDevice) async throws -> MacAddress {
         let target = nextHopAddress(for: address)
         let now = ContinuousClock.now
@@ -710,8 +753,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         if aarpCache.isTrusted(cacheKey, now: now) {
             return aarpCache.mac(for: cacheKey)!
         }
-        // Unknown: ask, and wait up to a second. Suspect or stale: verify
-        // briefly, and keep using the mapping if nobody answers.
+        // Suspect or stale: verify briefly, and keep using the mapping if nobody answers.
         let existing = aarpCache.entry(for: cacheKey)
         if let existing, let failed = existing.failedVerification, now - failed < AARPCache.verifyBackoff {
             return existing.mac
@@ -725,15 +767,31 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             try? await Task.sleep(for: Self.verificationWindow)
             self.closeWindow(cacheKey)
         }
-        let wait: Duration = existing == nil ? .seconds(1) : .milliseconds(250)
-        if let mac = try await awaitAARP(for: cacheKey, until: now + wait) {
-            return mac
-        }
         if let existing {
+            if let mac = try await awaitAARP(for: cacheKey, until: now + .milliseconds(250)) {
+                return mac
+            }
             aarpCache.verificationFailed(cacheKey)
             return existing.mac
         }
-        return EtherTalkConstants.broadcastMac
+
+        // Unknown unicast address: EtherTalk Phase 2 atlk:10 (0x5d8..0x632) transmits up to
+        // 10 AARP Requests spaced by 6 ticks (100 ms); the first was sent by `beginCollecting`.
+        let maxAttempts = max(1, aarpRequestCount)
+        for attempt in 0..<maxAttempts {
+            if attempt > 0 {
+                try sendAARPRequest(for: target, sourceMac: sourceMac, device: device, fallbackNetwork: 0, fallbackNode: 0)
+            }
+            let stepDeadline = ContinuousClock.now + aarpRequestInterval
+            if let mac = try await awaitAARP(for: cacheKey, until: stepDeadline) {
+                return mac
+            }
+        }
+
+        // EtherTalk Phase 2 atlk:10 (0x632): return error -95 and drop the unicast packet;
+        // never fall back to broadcasting unicast DDP traffic to 09-00-07-FF-FF-FF.
+        logger.debug("AARP: unresolved unicast destination \(cacheKey.network).\(cacheKey.node) after \(maxAttempts) requests; dropping packet (error -95)")
+        throw AppleTalkIOError.addressUnresolved(cacheKey)
     }
 
     private func handleAARP(

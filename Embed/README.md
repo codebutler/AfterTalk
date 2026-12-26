@@ -227,7 +227,7 @@ Requests (the response has the same op):
 | 0x11 | serverStop | optional: u32 grace seconds, str message, u32 reply timeout ms (default 10000, at most 600000) | — |
 | 0x12 | serverSessions | — | u16 n, n × session entry |
 | 0x13 | serverMessage | str message ("" clears, sends nothing) | u16 sessions that acknowledged |
-| 0x20 | clientConnect | u16 net, u8 node, u8 socket | u32 handle, str name, str machine, u8 n + n str versions, u8 n + n str UAMs |
+| 0x20 | clientConnect | u16 net, u8 node, u8 socket, optional: u32 tickle interval ms, u32 session timeout ms | u32 handle, str name, str machine, u8 n + n str versions, u8 n + n str UAMs |
 | 0x21 | clientLoginGuest | u32 handle | — |
 | 0x22 | clientVolumes | u32 handle | u16 n, n × (u8 flags (bit 0 password), str name) |
 | 0x23 | clientOpenVolume | u32 handle, str name | — |

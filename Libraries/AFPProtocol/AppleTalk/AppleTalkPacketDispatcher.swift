@@ -61,6 +61,7 @@ public actor AppleTalkPacketDispatcher {
     private var transactions: [UInt16: PendingTransaction] = [:]
     private var responseWaiters: [UInt16: CheckedContinuation<ATPWaitResult, Never>] = [:]
     private var waiterTokens: [UInt16: UInt64] = [:]
+    private var waiterTimeouts: [UInt16: Double] = [:]
     private var nextWaiterToken: UInt64 = 0
     private var timeoutTasks: [UInt16: Task<Void, Never>] = [:]
 
@@ -87,6 +88,13 @@ public actor AppleTalkPacketDispatcher {
     /// When a datagram last arrived from the server's node (ASP session
     /// maintenance: any packet on the session restarts the timer).
     public private(set) var lastHeardFromServer = ContinuousClock.now
+
+    /// Refresh the ASP session maintenance idle timer (called when a valid inbound
+    /// server `SPTickle` arrives; *Inside AppleTalk, 2nd Ed.* Ch. 11 p. 11-35;
+    /// System 7.6.1 `.XPP` `DRVR:40` `0xaa0..0xae2`).
+    public func refreshLastHeardFromServer() {
+        lastHeardFromServer = .now
+    }
     /// Called once when the server closes our session (CloseSess to the WSS).
     private var peerCloseHandler: (@Sendable () -> Void)?
 
@@ -324,33 +332,18 @@ public actor AppleTalkPacketDispatcher {
             return .resendRequested
         }
         return await withCheckedContinuation { continuation in
-            nextWaiterToken &+= 1
-            let token = nextWaiterToken
             responseWaiters[transactionID] = continuation
-            waiterTokens[transactionID] = token
-            // Set up timeout task (stored so we can cancel it when response arrives)
-            let timeoutTask = Task { [weak self] in
-                do {
-                    try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled else { return }
-                await self?.timeoutResponse(transactionID: transactionID, token: token)
-            }
-            timeoutTasks[transactionID] = timeoutTask
+            armTimeout(for: transactionID, timeoutSeconds: timeoutSeconds)
         }
     }
 
     /// Wait once for the response to a transaction begun with
-    /// `beginTransaction`; the transaction ends either way.
+    /// `beginTransaction`; the transaction ends either way. Each expected
+    /// partial `TResp` resets the active timeout per Classic `.ATP` (`DRVR:10`,
+    /// `0xf04`) and `OTLib$atp` (`CD25:25`, `FUN_10001cb8`).
     public func waitForResponse(transactionID: UInt16, timeoutSeconds: Double) async -> ATPResponse? {
-        let deadline = ContinuousClock.now + .nanoseconds(Int64(timeoutSeconds * 1_000_000_000))
         while true {
-            let left = deadline - ContinuousClock.now
-            guard left > .zero else { break }
-            let seconds = Double(left.components.seconds) + Double(left.components.attoseconds) / 1e18
-            switch await waitForTransaction(transactionID, timeoutSeconds: seconds) {
+            switch await waitForTransaction(transactionID, timeoutSeconds: timeoutSeconds) {
             case .response(let response): return response
             case .resendRequested: continue  // nothing here can resend; keep waiting
             case .timedOut: break
@@ -406,9 +399,35 @@ public actor AppleTalkPacketDispatcher {
         abandoned = abandoned.filter { $0.value.until > now }
     }
 
+    /// Arm (or restart) the active retry timer for `transactionID`.
+    ///
+    /// Called both when a waiter begins and whenever an expected partial `TResp` arrives
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 9 p. 9-23; Classic `.ATP` `DRVR:10` `0xf04`;
+    /// Open Transport 1.1.2 `OTLib$atp` `CD25:25` `FUN_10001cb8`).
+    private func armTimeout(for transactionID: UInt16, timeoutSeconds: Double) {
+        if let existing = timeoutTasks.removeValue(forKey: transactionID) {
+            existing.cancel()
+        }
+        nextWaiterToken &+= 1
+        let token = nextWaiterToken
+        waiterTokens[transactionID] = token
+        waiterTimeouts[transactionID] = timeoutSeconds
+        let clampedNanos = UInt64(max(0.0, timeoutSeconds) * 1_000_000_000)
+        timeoutTasks[transactionID] = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: clampedNanos)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.timeoutResponse(transactionID: transactionID, token: token)
+        }
+    }
+
     private func timeoutResponse(transactionID: UInt16, token: UInt64) {
         guard waiterTokens[transactionID] == token else { return }
         waiterTokens.removeValue(forKey: transactionID)
+        waiterTimeouts.removeValue(forKey: transactionID)
         timeoutTasks.removeValue(forKey: transactionID)
         if let cont = responseWaiters.removeValue(forKey: transactionID) {
             cont.resume(returning: .timedOut)
@@ -417,6 +436,7 @@ public actor AppleTalkPacketDispatcher {
 
     private func cancelTimeout(for transactionID: UInt16) {
         waiterTokens.removeValue(forKey: transactionID)
+        waiterTimeouts.removeValue(forKey: transactionID)
         if let task = timeoutTasks.removeValue(forKey: transactionID) {
             task.cancel()
         }
@@ -577,6 +597,11 @@ public actor AppleTalkPacketDispatcher {
             logger.trace("  -> seq \(seq) not expected (bitmap 0x\(transaction.assembler.missingBitmap.hex(2))): ignored")
         case .pending:
             logger.trace("  -> stored seq \(seq), still wanted 0x\(transaction.assembler.missingBitmap.hex(2))")
+            // Classic .ATP (DRVR:10, 0xf04) & OTLib$atp (CD25:25, FUN_10001cb8):
+            // reset the request retry timer when an expected partial TResp arrives.
+            if !hasSTS, responseWaiters[tid] != nil, let activeTimeout = waiterTimeouts[tid] {
+                armTimeout(for: tid, timeoutSeconds: activeTimeout)
+            }
         case .complete:
             let response = Self.response(transaction, header: header, datagram: datagram)
             logger.trace("  -> complete: \(transaction.assembler.packetCount) packets, \(response.payload.count) bytes")

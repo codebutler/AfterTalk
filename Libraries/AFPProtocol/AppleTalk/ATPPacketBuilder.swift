@@ -43,6 +43,15 @@ public enum ATPPacketBuilder {
     /// Send-Transmission-Status flag bit (in a TResp: send the TReq again now)
     public static let sendTransmissionStatusBit: UInt8 = 0x08
 
+    /// Mask for extracting the 3-bit `TRel` timeout indicator (bits `2..0`) in a `TReq`
+    /// control byte (*Inside AppleTalk, 2nd Ed.* Ch. 9 Fig. 9-7 pp. 9-14–9-16; Classic `.ATP`
+    /// `DRVR:10` `0x854..0x86a`; Open Transport 1.1.2 `OTLib$atp` `CD25:25` `FUN_10001568`/`2188`).
+    public static let tRelTimeoutMask: UInt8 = 0x07
+
+    /// Bitmap requesting zero response packets (used by ASP `SPTickle` per System 7.6.1
+    /// `.XPP` `DRVR:40` `0x488..0x4b4` and *Inside AppleTalk, 2nd Ed.* Ch. 11 p. 11-35).
+    public static let bitmapNone: UInt8 = 0x00
+
     /// Bitmap to request only packet 0
     public static let bitmapSingle: UInt8 = 0x01
 
@@ -51,12 +60,22 @@ public enum ATPPacketBuilder {
 
     // MARK: - Control Byte Construction
 
-    /// Build a TReq control byte
-    /// - Parameter exactlyOnce: Whether to use XO (exactly-once) semantics
-    /// - Returns: Control byte for transaction request
-    /// - Note: Do NOT set EOM bit on TReq - EOM is for TResp only
-    public static func requestControlByte(exactlyOnce: Bool) -> UInt8 {
-        return requestControl | (exactlyOnce ? exactlyOnceBit : 0)
+    /// Build a `TReq` control byte (*Inside AppleTalk, 2nd Ed.* Ch. 9 Fig. 9-7 pp. 9-14–9-16;
+    /// Classic `.ATP` `DRVR:10` `0x854..0x86a`; `OTLib$atp` `CD25:25` `FUN_10001568`).
+    ///
+    /// - Parameters:
+    ///   - exactlyOnce: Whether to set the `XO` (`0x20`) bit for exactly-once semantics.
+    ///   - tRelTimeout: Responder `TRel` release-timer indicator encoded in bits `2..0`
+    ///     (`0 = 30s`, `1 = 1m`, `2 = 2m`, `3 = 4m`, `4 = 8m`; default `.seconds30` = `0`).
+    /// - Returns: Control byte for transaction request (`EOM` is never set on `TReq`).
+    public static func requestControlByte(
+        exactlyOnce: Bool,
+        tRelTimeout: ATPReleaseTimeout = .seconds30
+    ) -> UInt8 {
+        // Bits 7..6 = 01 (TReq), Bit 5 = XO, Bits 2..0 = TRel timeout indicator (0..4).
+        return requestControl
+            | (exactlyOnce ? exactlyOnceBit : 0)
+            | (tRelTimeout.rawValue & tRelTimeoutMask)
     }
 
     /// Build a TResp control byte
@@ -91,23 +110,26 @@ public enum ATPPacketBuilder {
 
     // MARK: - Complete Packets
 
-    /// Build a transaction request (TReq) packet
+    /// Build a transaction request (`TReq`) packet (*Inside AppleTalk, 2nd Ed.* Ch. 9
+    /// Fig. 9-7 pp. 9-14–9-16; Classic `.ATP` `DRVR:10` `0x854..0x86a`; `OTLib$atp` `FUN_10001568`).
     /// - Parameters:
     ///   - transactionID: Transaction identifier
     ///   - userBytes: 4 bytes of user data
     ///   - payload: Request payload
     ///   - exactlyOnce: Whether to use XO semantics
     ///   - bitmap: Response bitmap (default: request all packets)
-    /// - Returns: Complete TReq packet
+    ///   - tRelTimeout: Responder `TRel` timeout indicator encoded in control bits `2..0` (default `.seconds30`)
+    /// - Returns: Complete `TReq` packet
     public static func requestPacket(
         transactionID: UInt16,
         userBytes: UInt32,
         payload: Data,
         exactlyOnce: Bool = true,
-        bitmap: UInt8 = bitmapAll
+        bitmap: UInt8 = bitmapAll,
+        tRelTimeout: ATPReleaseTimeout = .seconds30
     ) -> Data {
         let headerData = header(
-            control: requestControlByte(exactlyOnce: exactlyOnce),
+            control: requestControlByte(exactlyOnce: exactlyOnce, tRelTimeout: tRelTimeout),
             bitmapOrSeq: bitmap,
             transactionID: transactionID,
             userBytes: userBytes
@@ -205,6 +227,54 @@ extension ATPPacketBuilder {
     /// Check if control byte has end-of-message flag
     public static func isEndOfMessage(_ control: UInt8) -> Bool {
         return (control & endOfMessageBit) != 0
+    }
+
+    /// Decode the 3-bit `TRel` release-timer indicator (bits `2..0`) from a `TReq` control byte
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 9 pp. 9-15–9-16; Classic `.ATP` `DRVR:10` `0x854..0x86a`;
+    /// `OTLib$atp` `CD25:25` `FUN_10002188`).
+    ///
+    /// Returns `nil` for reserved raw indicator values `5...7`.
+    public static func releaseTimeout(from control: UInt8) -> ATPReleaseTimeout? {
+        ATPReleaseTimeout(rawValue: control & tRelTimeoutMask)
+    }
+}
+
+/// ATP `TRel` release-timer indicator encoded in bits `2..0` of an XO `TReq` control byte
+/// (*Inside AppleTalk, Second Edition*, Ch. 9 Fig. 9-7 & pp. 9-15–9-16; verified in Classic
+/// Mac OS System 7.6.1 `.ATP` `DRVR:10` `0x854..0x86a` and Open Transport 1.1.2 `OTLib$atp`
+/// `CD25:25` `FUN_10001568` / `FUN_10002188`).
+public enum ATPReleaseTimeout: UInt8, Sendable, Equatable, CaseIterable {
+    /// Default 30-second responder `TRel` timer (`0b000`).
+    case seconds30 = 0
+    /// 1-minute (60 s) responder `TRel` timer (`0b001`).
+    case minutes1 = 1
+    /// 2-minute (120 s) responder `TRel` timer (`0b010`).
+    case minutes2 = 2
+    /// 4-minute (240 s) responder `TRel` timer (`0b011`).
+    case minutes4 = 3
+    /// 8-minute (480 s) responder `TRel` timer (`0b100`).
+    case minutes8 = 4
+
+    /// Duration of this release timer in seconds.
+    public var seconds: Int {
+        switch self {
+        case .seconds30: 30
+        case .minutes1: 60
+        case .minutes2: 120
+        case .minutes4: 240
+        case .minutes8: 480
+        }
+    }
+
+    /// Short human-readable label for logging and packet dissection.
+    public var label: String {
+        switch self {
+        case .seconds30: "30s"
+        case .minutes1: "1m"
+        case .minutes2: "2m"
+        case .minutes4: "4m"
+        case .minutes8: "8m"
+        }
     }
 }
 

@@ -86,7 +86,9 @@ struct ADSPStateMachineTests {
 
     @Test func dataTransferAndOutOfOrderReassemblyAcross32BitWraparound() throws {
         // Start server's expected receive sequence right below 2^32 wraparound.
-        var (client, server) = try openPair(serverRecvSeq: 0xFFFFFFF0)
+        var clientConfig = ADSPConfiguration.standard
+        clientConfig.initialCongestionWindowPackets = 4
+        var (client, server) = try openPair(clientConfig: clientConfig, serverRecvSeq: 0xFFFFFFF0)
         #expect(client.sendSeq == 0xFFFFFFF0)
         #expect(server.recvSeq == 0xFFFFFFF0)
 
@@ -411,6 +413,7 @@ struct ADSPStateMachineTests {
     @Test func multiSegmentDropRetransmitAndRetransmitAdvice() throws {
         var config = ADSPConfiguration.standard
         config.retransmitAdviceThreshold = 2
+        config.initialCongestionWindowPackets = 4
         var (client, server) = try openPair(clientConfig: config, serverConfig: config)
 
         // 1500 bytes splits into 3 segments: 572 + 572 + 356 (+ EOM).
@@ -445,7 +448,9 @@ struct ADSPStateMachineTests {
     // MARK: - Forward Reset
 
     @Test func forwardResetDiscardsQueuesAndValidatesRange() throws {
-        var (client, server) = try openPair()
+        var clientConfig = ADSPConfiguration.standard
+        clientConfig.initialCongestionWindowPackets = 4
+        var (client, server) = try openPair(clientConfig: clientConfig)
 
         // Client sends two segments; server receives segment 1 (unread) and segment 2 is dropped.
         let segs = sentPackets(from: client.enqueueSend(Data(repeating: 0x11, count: 600))).map(\.packet)
@@ -626,5 +631,84 @@ struct ADSPStateMachineTests {
         #expect(c2Done.contains(.attentionAcknowledged))
         #expect(client.attnSendSeq == 2)
         #expect(server.consumeReceivedAttention() == m2)
+    }
+
+    @Test("State machine drops inbound Attention & AttentionAck with non-zero PktAttnRecvWdw (.DSP FUN_0000185a)")
+    func stateMachineDropsNonZeroAttentionRecvWindow() throws {
+        var (client, server) = try openPair()
+        let msg = ADSPAttentionMessage(code: 0x0042, data: Data("ping".utf8))
+        let badAttn = ADSPPacket(
+            header: ADSPHeader(
+                sourceConnID: client.localConnID,
+                firstByteSeq: 0,
+                nextRecvSeq: 0,
+                recvWindow: 128, // illegal non-zero PktAttnRecvWdw
+                descriptor: .attentionData
+            ),
+            body: .attention(msg)
+        )
+        let actions = server.receive(packet: badAttn, from: clientAddr)
+        #expect(actions.isEmpty)
+        #expect(server.attnRecvSeq == 0)
+        #expect(!server.hasReadableAttention)
+
+        // Also verify AttentionAck with non-zero recvWindow does NOT acknowledge in-flight attention.
+        _ = try client.sendAttention(msg)
+        let badAck = ADSPPacket(
+            header: ADSPHeader(
+                sourceConnID: server.localConnID,
+                firstByteSeq: 0,
+                nextRecvSeq: 1,
+                recvWindow: 1,
+                descriptor: .attentionAck
+            ),
+            body: .attentionAck
+        )
+        let ackActions = client.receive(packet: badAck, from: serverAddr)
+        #expect(ackActions.isEmpty)
+        #expect(client.inFlightAttention == msg)
+        #expect(client.attnSendSeq == 0)
+    }
+
+    @Test("Jacobson SRTT/RTTVAR, RTO backoff, and adaptive cwnd match .DSP FUN_000019a4 & OTLib$adsp FUN_10002b8c")
+    func jacobsonRTTAndAdaptiveCongestionWindow() throws {
+        // Verify authentic .DSP default initial retransmit interval (5.0 s) and cwnd (1..50).
+        #expect(ADSPConfiguration.standard.retransmitInterval == .seconds(5))
+        #expect(ADSPConfiguration.standard.initialCongestionWindowPackets == 1)
+        #expect(ADSPConfiguration.standard.maxCongestionWindowPackets == 50)
+
+        var (client, server) = try openPair()
+        #expect(client.currentRetransmitInterval == .seconds(5))
+        #expect(client.congestionWindowPackets == 1)
+
+        // Enqueue 3 full segments (1500 B); with initial cwnd == 1, only 1 packet goes out first!
+        let payload = Data(repeating: 0x5A, count: 1500)
+        let burst1 = sentPackets(from: client.enqueueSend(payload, eom: true)).map(\.packet)
+        #expect(burst1.count == 1)
+        #expect(burst1[0].header.descriptor.isAckRequest)
+
+        // Deliver packet 1 to server and return ACK -> cwnd grows 1 -> 2 and remaining 2 packets flush!
+        let srvAck1 = try #require(sentPackets(from: server.receive(packet: burst1[0], from: clientAddr)).first?.packet)
+        let burst2 = sentPackets(from: client.receive(packet: srvAck1, from: serverAddr)).map(\.packet)
+        #expect(client.congestionWindowPackets == 2)
+        #expect(burst2.count == 2)
+
+        // Record unambiguous RTT samples: first 400 ms -> SRTT=400ms, RTTVAR=200ms, RTO = 400 + 2*200 = 800ms
+        client.recordRTTSample(.milliseconds(400))
+        #expect(client.smoothedRTT == .milliseconds(400))
+        #expect(client.rttVariance == .milliseconds(200))
+        #expect(client.currentRetransmitInterval == .milliseconds(800))
+
+        // Second sample 400 ms reduces variance: rttvar = 200 + (0 - 200)/4 = 150ms -> RTO = 400 + 300 = 700ms
+        client.recordRTTSample(.milliseconds(400))
+        #expect(client.smoothedRTT == .milliseconds(400))
+        #expect(client.rttVariance == .milliseconds(150))
+        #expect(client.currentRetransmitInterval == .milliseconds(700))
+
+        // Retransmit timeout halves cwnd (2 -> 1) and doubles RTO (700ms -> 1400ms)!
+        let rtmt = sentPackets(from: client.onRetransmitTimerExpired()).map(\.packet)
+        #expect(rtmt.count == 1)
+        #expect(client.congestionWindowPackets == 1)
+        #expect(client.currentRetransmitInterval == .milliseconds(1400))
     }
 }

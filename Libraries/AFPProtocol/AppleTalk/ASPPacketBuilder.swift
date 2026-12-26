@@ -93,15 +93,19 @@ public enum ASPPacketBuilder {
 
     // MARK: - Write Payload
 
-    /// Build ASP Write payload with command block size prefix
-    /// - Parameter commandBlock: The AFP command data
-    /// - Returns: Payload with 2-byte size prefix
+    /// Build the ATP `TReq` payload for an ASP `SPWrite` (function 6) request.
+    ///
+    /// Per *Inside AppleTalk, Second Edition*, Chapter 11 ("ASP Packets", Fig. 11-12, pp. 11-32–11-34)
+    /// and verified in Classic Mac OS System 7.6.1 `.XPP` (`DRVR:40`, `0x6d2..0x744`), `ASPWrite`
+    /// transmits the raw `commandBlock` directly (`reqLength = cbSize`, `reqPointer = cbPtr`) with
+    /// **no** 2-byte `CBSize` length prefix on the wire.
+    ///
+    /// - Parameter commandBlock: Raw AFP command block bytes (up to `aspMaxCmdSize = 578` bytes).
+    /// - Returns: The raw `commandBlock` bytes for the `SPWrite` ATP `TReq` payload.
     public static func writePayload(commandBlock: Data) -> Data {
-        var payload = Data()
-        payload.append(UInt8((commandBlock.count >> 8) & 0xFF))
-        payload.append(UInt8(commandBlock.count & 0xFF))
-        payload.append(commandBlock)
-        return payload
+        // System 7.6.1 .XPP (DRVR:40, 0x6d2..0x744): reqLength = cbSize, reqPointer = cbPtr;
+        // no 2-byte big-endian CBSize prefix is prepended on the wire.
+        return commandBlock
     }
 
     /// Build inline payload combining command block and write data
