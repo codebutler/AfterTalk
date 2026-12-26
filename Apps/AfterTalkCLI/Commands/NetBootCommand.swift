@@ -104,11 +104,11 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Server name advertised in BOOTP sname and AFP (default: 'AfterTalk NetBoot')")
         var name: String = "AfterTalk NetBoot"
 
-        @Option(name: .long, help: "Optional AFP username for NetBoot volumes (default: Guest / No User Authent)")
-        var afpUser: String = ""
+        @Option(name: .long, help: "AFP username for NetBoot volumes (default: 'netboot'; required by Classic Mac OS 9 .LANDisk Cleartxt Passwrd)")
+        var afpUser: String = BOOTPConstants.defaultNetBootAFPUsername
 
-        @Option(name: .long, help: "Optional AFP password paired with --afp-user")
-        var afpPassword: String = ""
+        @Option(name: .long, help: "AFP password paired with --afp-user (max 8 chars for Classic Mac OS 9; default: 'netboot')")
+        var afpPassword: String = BOOTPConstants.defaultNetBootAFPPassword
 
         @Flag(name: .long, help: "Enable filtered Classic NetBoot 1.0 BOOTP (macnc) for 1999 B&W G3 / early iMac G3 (disabled by default; requires --netboot1-range and/or --reservation)")
         var enableNetboot1: Bool = false

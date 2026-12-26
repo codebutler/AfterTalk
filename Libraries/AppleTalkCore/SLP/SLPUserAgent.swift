@@ -276,7 +276,7 @@ public struct SLPUserAgent: Sendable {
             let isMcast = (unicastHost == nil)
             let dest = unicastHost ?? (version == .v1 ? v1MulticastGroup : v2MulticastGroup)
             // RFC 2165 §7: empty scope in SLPv1 SrvTypeRqst returns all types for the requested NA.
-            let reqScopes = (version == .v1 && scopes == [SLPConstants.defaultScope]) ? [] : scopes
+            let reqScopes = Self.wireScopes(for: version, scopes: scopes)
             let pkt = SLPPacket(
                 version: version,
                 xid: baseXID,
@@ -351,6 +351,22 @@ public struct SLPUserAgent: Sendable {
         let xid: UInt16
     }
 
+    /// Normalize requested scope list for wire encoding according to SLP protocol version.
+    ///
+    /// - SLPv2 (RFC 2608 §6.4.1 / Mac OS 9.2.2 `SLPPlugin 1.1.5` `SetUpAndStartLookupThreads @ 0x1001d598`):
+    ///   Requires explicit `"DEFAULT"` scope on `SrvRqst` / `SrvTypeRqst`.
+    /// - SLPv1 (RFC 2165 §5, §7 / Mac OS 8.5–8.6 SLPv1):
+    ///   Uses an empty scope string (`""`, producing `<srvtype>//<predicate>/`) for unscoped default queries;
+    ///   the `"DEFAULT"` scope name was introduced in SLPv2 (RFC 2608 Appendix A).
+    internal static func wireScopes(for version: SLPVersion, scopes: [String]) -> [String] {
+        if version == .v1,
+           scopes.count == 1,
+           scopes[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == SLPConstants.defaultScope.lowercased() {
+            return []
+        }
+        return scopes
+    }
+
     private func makeConvergenceQueries(
         serviceTypes: [String],
         versions: [SLPVersion]
@@ -410,6 +426,9 @@ public struct SLPUserAgent: Sendable {
                 // isolated PRList and reuses its stable XID across retransmissions so a reply for one
                 // service type never suppresses retries for another service type on the same SA.
                 let prList = attempt == 0 ? [] : state.responderHosts(forXID: q.xid)
+                // RFC 2165 §5: SLPv1 unscoped default SrvRqst MUST send empty scope `[]` (`<type>//<pred>/`),
+                // NOT `"DEFAULT"` (which was introduced in SLPv2 RFC 2608 / `SLPPlugin 1.1.5`).
+                let reqScopes = Self.wireScopes(for: q.version, scopes: scopes)
                 let pkt = SLPPacket(
                     version: q.version,
                     xid: q.xid,
@@ -417,7 +436,7 @@ public struct SLPUserAgent: Sendable {
                     body: .srvRqst(SLPSrvRqst(
                         prList: prList,
                         serviceType: q.serviceType,
-                        scopes: scopes,
+                        scopes: reqScopes,
                         predicate: predicate
                     ))
                 )
@@ -474,6 +493,9 @@ public struct SLPUserAgent: Sendable {
             for q in queries {
                 // RFC 2608 §6.3 / RFC 2165 §21.2: maintain dedicated PRList + stable XID per query.
                 let prList = attempt == 0 ? [] : state.responderHosts(forXID: q.xid)
+                // RFC 2165 §5: SLPv1 unscoped default SrvRqst MUST send empty scope `[]` (`<type>//<pred>/`),
+                // NOT `"DEFAULT"` (which was introduced in SLPv2 RFC 2608 / `SLPPlugin 1.1.5`).
+                let reqScopes = Self.wireScopes(for: q.version, scopes: scopes)
                 let pkt = SLPPacket(
                     version: q.version,
                     xid: q.xid,
@@ -481,7 +503,7 @@ public struct SLPUserAgent: Sendable {
                     body: .srvRqst(SLPSrvRqst(
                         prList: prList,
                         serviceType: q.serviceType,
-                        scopes: scopes,
+                        scopes: reqScopes,
                         predicate: predicate
                     ))
                 )
