@@ -333,6 +333,10 @@ Verified from `PrintingLib` v8.5.1 (`vers 2 = "Mac OS 8.1"`, SHA-256 `bca2446e01
    - `<docName>` is truncated to at most **33 bytes (`0x21`)**.
    - (**MATCH** `LPRControlFile.parse` in `LPRProtocol.swift`!)
 
+   - **Mac OS 9.2.2 LaserWriter 8.7 Multi-Query Single-Connection PAP Quirk (Live PCAP Verified):**
+     - During Chooser Auto Setup, Mac OS 9.2.2 LaserWriter 8.7 (`PrintingLib` over Open Transport PAP) treats PAP `EOF=1` as a per-query TSDU boundary and sends **multiple sequential EOF-delimited DSC queries over a single PAP connection**: Query #1 is the PSSP UAM probe `%%?BeginQuery: RBIUAMListQuery` (`(*)= flush` → `"*\r"`), immediately followed (~0.12 ms after `TRel`) by `SendData(seq=2)` awaiting subsequent PPD Auto Setup queries on the **same** connection.
+     - Per *Inside AppleTalk, 2nd Ed.* Ch. 10 pp. 10-10–10-11, PAP is pull-driven and connection teardown is client-driven: after sending the `EOF=1` reply to a DSC query, `PAPServer` MUST loop back to `connection.read()` (`SendData(seq=N+1)`) rather than calling `waitForPeerClose` and unilaterally sending `CloseConn` (which leaves Chooser 7.6.2 hung on `"Status: starting job"`).
+
 ---
 
 ## 6. Diff Table vs Current AfterTalk `Libraries/PAPProtocol/`
