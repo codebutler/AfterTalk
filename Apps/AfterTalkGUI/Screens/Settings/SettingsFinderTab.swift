@@ -74,17 +74,11 @@ extension SettingsScreen {
 
         Spacing()
 
-        PlatinumGroupBox("Classic Mac Archives", width: tabInnerWidth) { [self] in
-            let autoDecodeBinding = Binding<Bool>(
-                get: { appState.autoDecodeArchivesOnUpload },
-                set: { appState.setAutoDecodeArchivesOnUpload($0) }
-            )
-            Checkbox("Auto-decode MacBinary (.bin) and BinHex (.hqx) on upload", value: autoDecodeBinding)
-            Caption(
-                "Writes data fork, resource fork, and Classic Mac Type/Creator metadata directly to the AFP server.",
-                wrapped: true
-            )
-        }
+        renderMountedVolumesSection(boxInnerWidth: boxInnerWidth)
+
+        Spacing()
+
+        renderClassicMacArchivesSection()
     }
 
     // MARK: - Tab 1 (Linux): FUSE Mounts
@@ -162,117 +156,29 @@ extension SettingsScreen {
 
         Spacing()
 
-        PlatinumGroupBox("Active FUSE Mounts", width: tabInnerWidth) { [self] in
-            if fskit.mountedVolumes.isEmpty {
-                Child("##fuse_active_mounts_empty", size: ImVec2(boxInnerWidth, 92),
-                      childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
-                    TextDisabled("No active fuse.aftertalk volumes mounted.")
-                    TextDisabled("Connect to a server in Chooser and select File Manager (FUSE) to mount.")
-                }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-            } else {
-                ListFontScope { [self] in
-                    Table(
-                        "##fuse_active_mounts_table",
-                        columns: 3,
-                        flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(boxInnerWidth, 110)
-                    ) { [self] in
-                        TableSetupColumn("Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                        TableSetupColumn("Mount Point", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.54)
-                        TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 72)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
-
-                        ForEachIndex(0..<fskit.mountedVolumes.count) { [self] i in
-                            let vol = fskit.mountedVolumes[i]
-                            let isSelected = (fskit.selectedMountID == vol.id)
-                            let textCol = UI.platinumRowTextColor(selected: isSelected)
-
-                            TableNextRow()
-                            if isSelected {
-                                TableSetBgColor(
-                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                    color: UI.platinumRowHighlightU32()
-                                )
-                            }
-
-                            TableNextColumn()
-                            Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
-                            SameLine(spacing: 5)
-                            let selFlags = ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue
-                            )
-                            let selBinding = Binding<Bool>(
-                                get: { isSelected },
-                                set: { if $0 { fskit.selectedMountID = vol.id } }
-                            )
-                            Selectable("\(vol.name)##fuse_mnt_\(i)", selected: selBinding, flags: selFlags)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                .onDoubleClicked { [self] in
-                                    fskit.revealInFinder(vol)
-                                }
-                                .contextMenu { [self] in
-                                    let _ = { fskit.selectedMountID = vol.id }()
-                                    MenuItem("Open in File Manager") {
-                                        fskit.revealInFinder(vol)
-                                    }
-                                    Separator()
-                                    MenuItem("Unmount") {
-                                        fskit.unmountVolume(vol)
-                                    }
-                                }
-
-                            TableNextColumn()
-                            Text(vol.mountPoint.path)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                .tooltip(vol.sourceURL)
-
-                            TableNextColumn()
-                            Text(vol.isReadOnly ? "Read-Only" : "Read/Write")
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        }
-                    }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
-                }
-            }
-
-            Spacing()
-
-            let selected = fskit.selectedMountEntry
-            BeginDisabled(selected == nil) { [self] in
-                Button("Open", size: ImVec2(76, 0)) {
-                    if let entry = selected { fskit.revealInFinder(entry) }
-                }
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(selected == nil) { [self] in
-                Button("Unmount", size: ImVec2(84, 0)) {
-                    if let entry = selected { fskit.unmountVolume(entry) }
-                }
-            }
-            let listRefreshW: Float = 76
-            SameLine(offsetFromStartX: boxInnerWidth - listRefreshW)
-            Button("Refresh##fuse_mounts_refresh", size: ImVec2(listRefreshW, 0)) { [self] in
-                fskit.refreshMountedVolumes()
-            }
-
-            if !fskit.errorMessage.isEmpty {
-                Spacing()
-                Text(fskit.errorMessage)
-                    .wrapped()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-            } else if !fskit.statusMessage.isEmpty {
-                Spacing()
-                Caption(fskit.statusMessage, wrapped: true)
-            }
-        }
+        renderMountedVolumesSection(boxInnerWidth: boxInnerWidth)
 
         Spacing()
 
+        renderClassicMacArchivesSection()
+    }
+
+    // MARK: - Shared Sections
+
+    @UIBuilder private func renderMountedVolumesSection(boxInnerWidth: Float) -> Void {
+        PlatinumGroupBox("Mounted Volumes", width: tabInnerWidth) { [self] in
+            let countText = "\(PlatinumForm.plural(fskit.mountedVolumes.count, "volume")) mounted."
+            let buttonLabel = "Show Mounted Volumes..."
+            let buttonW = max(172, ceil(UI.calcTextSize(buttonLabel).x + 24))
+            Text(countText).alignTextToFramePadding()
+            SameLine(offsetFromStartX: boxInnerWidth - buttonW)
+            Button(buttonLabel, size: ImVec2(buttonW, 0)) { [self] in
+                appState.openMountedVolumesWindow()
+            }
+        }
+    }
+
+    @UIBuilder private func renderClassicMacArchivesSection() -> Void {
         PlatinumGroupBox("Classic Mac Archives", width: tabInnerWidth) { [self] in
             let autoDecodeBinding = Binding<Bool>(
                 get: { appState.autoDecodeArchivesOnUpload },
