@@ -2,7 +2,10 @@
 // AfterTalkGUI
 //
 // Program Linking / PPC Toolbox service driving `ProgramLinkingScreen`:
-// - Discovers `PPCToolBox` hosts over EtherTalk / LToUDP / AURP or connects via Mac OS 9 `eppc://`
+// - Discovers `PPCToolBox` hosts across all AppleTalk interfaces configured in Settings -> Network
+//   (EtherTalk, LocalTalk over UDP, TashTalk, AURP) or connects via Mac OS 9 `eppc://`
+// - Records each discovered host's originating interface so subsequent operations connect over
+//   the exact interface that host was discovered on
 // - Lists running linkable applications (`IPCListPorts`)
 // - Sends built-in remote actions (Restart, Shut Down, Sleep, Empty Trash, Open App, Quit App)
 //   and custom 4CC Apple Events with Guest or Users & Groups authentication
@@ -18,19 +21,40 @@ import Shared
 
 /// Transport mode selectable in the Program Linking window.
 enum PPCTransportMode: Int32, CaseIterable {
-    case etherTalk = 0
-    case ltoUDP = 1
-    case aurp = 2
-    case eppcTCP = 3
+    case appleTalk = 0
+    case eppcTCP = 1
 
     var label: String {
         switch self {
-        case .etherTalk: return "EtherTalk"
-        case .ltoUDP: return "LToUDP"
-        case .aurp: return "AURP"
-        case .eppcTCP: return "TCP (eppc://)"
+        case .appleTalk: return "AppleTalk (ADSP)"
+        case .eppcTCP: return "TCP/IP (eppc://)"
         }
     }
+}
+
+/// Resolved AppleTalk interface target from Settings -> Network with its Helper routing flag.
+struct PPCInterfaceTarget: Equatable, Hashable, Sendable {
+    let interface: String
+    let useXPC: Bool
+}
+
+/// A discovered `PPCToolBox` host paired with the Settings interface on which it responded.
+struct PPCHostEntry: Identifiable, Equatable, Hashable, Sendable {
+    let host: PPCHost
+    let interface: String
+
+    var id: String { "\(interface)|\(host.id)" }
+    var name: String { host.name }
+    var zone: String { host.zone }
+    var address: AppleTalkAddress { host.address }
+    var addressString: String { host.addressString }
+}
+
+/// Aggregated result of scanning one or more Settings AppleTalk interfaces for `PPCToolBox` hosts.
+struct PPCDiscoveryResult: Sendable {
+    let hosts: [PPCHostEntry]
+    let succeededCount: Int
+    let errors: [String]
 }
 
 /// Flattened row in the Platinum Scripting Dictionary (`GetAETE`) multi-column Geneva table.
@@ -57,18 +81,14 @@ struct PPCEventLogEntry: Identifiable, Equatable {
 final class PPCService {
     // MARK: - Transport & Discovery State
 
-    @State var transportMode: Int32 = PPCTransportMode.etherTalk.rawValue
-    @State var selectedInterface: String = ""
+    @State var transportMode: Int32 = PPCTransportMode.appleTalk.rawValue
     @State var zone: String = "*"
-    @State var ltoUDPGroup: String = LToUDPConstants.defaultMulticastGroup
-    @State var ltoUDPPort: String = "\(LToUDPConstants.defaultPort)"
-    @State var aurpPeer: String = ""
     @State var eppcHost: String = ""
     @State var eppcPort: String = "\(PPCConstants.defaultEPPCPort)"
 
     // MARK: - Hosts & Linkable Applications
 
-    @State var hosts: [PPCHost] = []
+    @State var hosts: [PPCHostEntry] = []
     @State var selectedHostIndex: Int32 = -1
     @State var ports: [PortInfoRec] = []
     @State var selectedPortIndex: Int32 = -1
@@ -104,10 +124,10 @@ final class PPCService {
     private var activeTask: Task<Void, Never>?
 
     var activeTransportMode: PPCTransportMode {
-        PPCTransportMode(rawValue: transportMode) ?? .etherTalk
+        PPCTransportMode(rawValue: transportMode) ?? .appleTalk
     }
 
-    var selectedHost: PPCHost? {
+    var selectedHost: PPCHostEntry? {
         let idx = Int(selectedHostIndex)
         guard idx >= 0, idx < hosts.count else { return nil }
         return hosts[idx]
@@ -264,73 +284,146 @@ final class PPCService {
         isFetchingDictionary = false
     }
 
-    func scanHosts(interface: String, availableInterfaces: [String], useXPC: Bool) {
+    /// Deduplicate discovered `PPCToolBox` hosts across multiple Settings interfaces.
+    ///
+    /// Mirrors `NBPBrowseService`: if the same host (`name` + `net.node.socket`) is heard
+    /// across two bridged interfaces, keep one entry and prefer direct `vmenet*` interfaces
+    /// (which require no Helper daemon) over physical interfaces, then named zones over `"*"`.
+    static func deduplicateHosts(_ entries: [PPCHostEntry]) -> [PPCHostEntry] {
+        var byHostKey: [String: PPCHostEntry] = [:]
+        for entry in entries {
+            let key = "\(entry.name.lowercased())@\(entry.address.network).\(entry.address.node).\(entry.address.socket)"
+            if let existing = byHostKey[key] {
+                let entryIsVM = entry.interface.hasPrefix("vmenet")
+                let existingIsVM = existing.interface.hasPrefix("vmenet")
+                let preferNew = (entryIsVM && !existingIsVM)
+                    || (entryIsVM == existingIsVM && existing.zone == "*" && entry.zone != "*")
+                if preferNew {
+                    byHostKey[key] = entry
+                }
+            } else {
+                byHostKey[key] = entry
+            }
+        }
+        return byHostKey.values.sorted { a, b in
+            let cmp = a.name.localizedCaseInsensitiveCompare(b.name)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            if a.addressString != b.addressString { return a.addressString < b.addressString }
+            return a.interface < b.interface
+        }
+    }
+
+    /// Concurrently scan all configured Settings AppleTalk interfaces for `PPCToolBox` hosts,
+    /// recording each discovered host's originating interface for subsequent sessions.
+    static func discoverHosts(
+        targets: [PPCInterfaceTarget],
+        zone: String,
+        timeout: Duration = .seconds(2.5)
+    ) async -> PPCDiscoveryResult {
+        let zoneCopy = zone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "*" : zone
+        return await withTaskGroup(of: (entries: [PPCHostEntry], error: String?).self) { group in
+            for (index, target) in targets.enumerated() {
+                let replySocket = UInt8(0x93 &+ UInt8(index % 16))
+                group.addTask {
+                    do {
+                        let (io, localAddr) = try await Self.openIO(
+                            interface: target.interface,
+                            useXPC: target.useXPC,
+                            replySocket: replySocket
+                        )
+                        defer { Task { await io.close() } }
+
+                        let found = try await PPCClient.discoverHosts(
+                            io: io,
+                            localAddress: localAddr,
+                            replySocket: localAddr.socket,
+                            zone: zoneCopy,
+                            timeout: timeout
+                        )
+                        let entries = found.map { PPCHostEntry(host: $0, interface: target.interface) }
+                        return (entries, nil)
+                    } catch is CancellationError {
+                        return ([], nil)
+                    } catch {
+                        return ([], error.localizedDescription)
+                    }
+                }
+            }
+
+            var rawEntries: [PPCHostEntry] = []
+            var succeededCount = 0
+            var errors: [String] = []
+            for await result in group {
+                if let err = result.error {
+                    errors.append(err)
+                } else {
+                    succeededCount += 1
+                    rawEntries.append(contentsOf: result.entries)
+                }
+            }
+            return PPCDiscoveryResult(
+                hosts: Self.deduplicateHosts(rawEntries),
+                succeededCount: succeededCount,
+                errors: errors
+            )
+        }
+    }
+
+    func scanHosts(targets: [PPCInterfaceTarget]) {
         errorMessage = ""
         if activeTransportMode == .eppcTCP {
             let trimmedHost = eppcHost.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedHost.isEmpty else {
-                errorMessage = "Enter a Mac OS 9 host or IP address for TCP (eppc://)."
+                errorMessage = "Enter a Mac OS 9 host or IP address for TCP/IP (eppc://)."
                 return
             }
-            listPorts(interface: interface, availableInterfaces: availableInterfaces, useXPC: useXPC)
+            listPorts { _ in false }
+            return
+        }
+
+        guard !targets.isEmpty else {
+            errorMessage = "No AppleTalk interfaces are enabled in Settings."
+            statusMessage = "Enable one or more interfaces in Settings -> Network."
             return
         }
 
         activeTask?.cancel()
         isScanningHosts = true
-        statusMessage = "Scanning for Program Linking (PPCToolBox) hosts..."
+        statusMessage = targets.count == 1
+            ? "Scanning for Program Linking (PPCToolBox) hosts..."
+            : "Scanning \(PlatinumForm.plural(targets.count, "Settings interface")) for Program Linking hosts..."
 
         let zoneCopy = zone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "*" : zone
-        let mode = activeTransportMode
-        let group = ltoUDPGroup
-        let ltoPort = UInt16(ltoUDPPort) ?? LToUDPConstants.defaultPort
-        let aurpSpec = aurpPeer
+        let helperByInterface = Dictionary(uniqueKeysWithValues: targets.map { ($0.interface, $0.useXPC) })
 
         activeTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.isScanningHosts = false }
-            do {
-                let replySocket: UInt8 = 0x93
-                let (io, localAddr) = try await self.openIO(
-                    mode: mode,
-                    interface: interface,
-                    availableInterfaces: availableInterfaces,
-                    useXPC: useXPC,
-                    ltoGroup: group,
-                    ltoPort: ltoPort,
-                    aurpSpec: aurpSpec,
-                    replySocket: replySocket
-                )
-                defer { Task { await io.close() } }
 
-                let discovered = try await PPCClient.discoverHosts(
-                    io: io,
-                    localAddress: localAddr,
-                    replySocket: replySocket,
-                    zone: zoneCopy,
-                    timeout: .seconds(2.5)
-                )
-                self.hosts = discovered
-                if discovered.isEmpty {
-                    self.selectedHostIndex = -1
-                    self.ports = []
-                    self.selectedPortIndex = -1
-                    self.statusMessage = "No Program Linking hosts found in zone '\(zoneCopy)'."
-                } else {
-                    self.selectedHostIndex = 0
-                    self.statusMessage = "Found \(PlatinumForm.plural(discovered.count, "host")) advertising PPCToolBox."
-                    self.listPorts(interface: interface, availableInterfaces: availableInterfaces, useXPC: useXPC)
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                self.errorMessage = error.localizedDescription
+            let result = await Self.discoverHosts(targets: targets, zone: zoneCopy)
+            guard !Task.isCancelled else { return }
+
+            if result.hosts.isEmpty && result.succeededCount == 0, let firstError = result.errors.first {
+                self.errorMessage = firstError
                 self.statusMessage = "Host scan failed."
+                return
+            }
+
+            self.hosts = result.hosts
+            if result.hosts.isEmpty {
+                self.selectedHostIndex = -1
+                self.ports = []
+                self.selectedPortIndex = -1
+                self.statusMessage = "No Program Linking hosts found in zone '\(zoneCopy)'."
+            } else {
+                self.selectedHostIndex = 0
+                self.statusMessage = "Found \(PlatinumForm.plural(result.hosts.count, "host")) advertising PPCToolBox."
+                self.listPorts { helperByInterface[$0] ?? false }
             }
         }
     }
 
-    func listPorts(interface: String, availableInterfaces: [String], useXPC: Bool) {
+    func listPorts(useHelper: (String) -> Bool) {
         errorMessage = ""
         activeTask?.cancel()
         isListingPorts = true
@@ -339,15 +432,14 @@ final class PPCService {
         let targetHost = selectedHost
         let eppcHostVal = eppcHost.trimmingCharacters(in: .whitespacesAndNewlines)
         let eppcPortVal = UInt16(eppcPort) ?? PPCConstants.defaultEPPCPort
-        let group = ltoUDPGroup
-        let ltoPort = UInt16(ltoUDPPort) ?? LToUDPConstants.defaultPort
-        let aurpSpec = aurpPeer
 
         if mode != .eppcTCP && targetHost == nil {
             isListingPorts = false
             errorMessage = "Select a Program Linking host first."
             return
         }
+
+        let targetUseXPC = targetHost.map { useHelper($0.interface) } ?? false
 
         statusMessage = mode == .eppcTCP
             ? "Listing applications on eppc://\(eppcHostVal):\(eppcPortVal)..."
@@ -363,19 +455,19 @@ final class PPCService {
                     defer { Task { await client.close() } }
                     listed = try await client.listPorts()
                 } else {
+                    guard let targetHost else { throw PPCError.protocolError("No host selected") }
                     let replySocket: UInt8 = 0x94
-                    let (io, _) = try await self.openIO(
-                        mode: mode,
-                        interface: interface,
-                        availableInterfaces: availableInterfaces,
-                        useXPC: useXPC,
-                        ltoGroup: group,
-                        ltoPort: ltoPort,
-                        aurpSpec: aurpSpec,
+                    let (io, localAddr) = try await Self.openIO(
+                        interface: targetHost.interface,
+                        useXPC: targetUseXPC,
                         replySocket: replySocket
                     )
                     defer { Task { await io.close() } }
-                    listed = try await PPCClient.listPorts(on: targetHost!.address, over: io, localSocket: replySocket)
+                    listed = try await PPCClient.listPorts(
+                        on: targetHost.address,
+                        over: io,
+                        localSocket: localAddr.socket
+                    )
                 }
 
                 self.ports = listed
@@ -397,9 +489,7 @@ final class PPCService {
 
     func runAction(
         _ action: PPCRemoteAction,
-        interface: String,
-        availableInterfaces: [String],
-        useXPC: Bool
+        useHelper: (String) -> Bool
     ) {
         let targetPort: PPCPortRec
         if action.targetsFinder {
@@ -419,13 +509,11 @@ final class PPCService {
             action.makeAppleEvent(),
             to: targetPort,
             label: action.rawValue,
-            interface: interface,
-            availableInterfaces: availableInterfaces,
-            useXPC: useXPC
+            useHelper: useHelper
         )
     }
 
-    func sendCustomEvent(interface: String, availableInterfaces: [String], useXPC: Bool) {
+    func sendCustomEvent(useHelper: (String) -> Bool) {
         guard let cls = AEFourCC(macRoman: customEventClass) else {
             errorMessage = "Event Class must be exactly 4 MacRoman characters."
             return
@@ -447,13 +535,11 @@ final class PPCService {
             ev,
             to: targetPort,
             label: "\(cls.quotedDescription)/\(eid.quotedDescription)",
-            interface: interface,
-            availableInterfaces: availableInterfaces,
-            useXPC: useXPC
+            useHelper: useHelper
         )
     }
 
-    func fetchDictionary(interface: String, availableInterfaces: [String], useXPC: Bool) {
+    func fetchDictionary(useHelper: (String) -> Bool) {
         guard let targetPort = selectedPort?.port else {
             errorMessage = "Select a linkable application first."
             return
@@ -465,12 +551,10 @@ final class PPCService {
 
         let mode = activeTransportMode
         let host = selectedHost
+        let hostUseXPC = host.map { useHelper($0.interface) } ?? false
         let eppcHostVal = eppcHost.trimmingCharacters(in: .whitespacesAndNewlines)
         let eppcPortVal = UInt16(eppcPort) ?? PPCConstants.defaultEPPCPort
         let auth = currentAuth
-        let group = ltoUDPGroup
-        let ltoPort = UInt16(ltoUDPPort) ?? LToUDPConstants.defaultPort
-        let aurpSpec = aurpPeer
 
         activeTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -493,14 +577,9 @@ final class PPCService {
                 } else {
                     guard let host else { throw PPCError.protocolError("No host selected") }
                     let replySocket: UInt8 = 0x95
-                    let (io, _) = try await self.openIO(
-                        mode: mode,
-                        interface: interface,
-                        availableInterfaces: availableInterfaces,
-                        useXPC: useXPC,
-                        ltoGroup: group,
-                        ltoPort: ltoPort,
-                        aurpSpec: aurpSpec,
+                    let (io, localAddr) = try await Self.openIO(
+                        interface: host.interface,
+                        useXPC: hostUseXPC,
                         replySocket: replySocket
                     )
                     defer { Task { await io.close() } }
@@ -509,7 +588,7 @@ final class PPCService {
                         port: targetPort,
                         auth: auth,
                         over: io,
-                        localSocket: replySocket
+                        localSocket: localAddr.socket
                     )
                     defer { Task { await session.end() } }
                     dicts = try await session.fetchDictionary()
@@ -535,9 +614,7 @@ final class PPCService {
         _ event: PPCToolbox.AppleEvent,
         to targetPort: PPCPortRec,
         label: String,
-        interface: String,
-        availableInterfaces: [String],
-        useXPC: Bool
+        useHelper: (String) -> Bool
     ) {
         errorMessage = ""
         activeTask?.cancel()
@@ -546,12 +623,10 @@ final class PPCService {
 
         let mode = activeTransportMode
         let host = selectedHost
+        let hostUseXPC = host.map { useHelper($0.interface) } ?? false
         let eppcHostVal = eppcHost.trimmingCharacters(in: .whitespacesAndNewlines)
         let eppcPortVal = UInt16(eppcPort) ?? PPCConstants.defaultEPPCPort
         let auth = currentAuth
-        let group = ltoUDPGroup
-        let ltoPort = UInt16(ltoUDPPort) ?? LToUDPConstants.defaultPort
-        let aurpSpec = aurpPeer
 
         activeTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -569,14 +644,9 @@ final class PPCService {
                     guard let host else { throw PPCError.protocolError("Select a Program Linking host first.") }
                     targetLabel = "\(targetPort.name) @ \(host.name)"
                     let replySocket: UInt8 = 0x96
-                    let (io, _) = try await self.openIO(
-                        mode: mode,
-                        interface: interface,
-                        availableInterfaces: availableInterfaces,
-                        useXPC: useXPC,
-                        ltoGroup: group,
-                        ltoPort: ltoPort,
-                        aurpSpec: aurpSpec,
+                    let (io, localAddr) = try await Self.openIO(
+                        interface: host.interface,
+                        useXPC: hostUseXPC,
                         replySocket: replySocket
                     )
                     defer { Task { await io.close() } }
@@ -585,7 +655,7 @@ final class PPCService {
                         port: targetPort,
                         auth: auth,
                         over: io,
-                        localSocket: replySocket
+                        localSocket: localAddr.socket
                     )
                     defer { Task { await session.end() } }
                     reply = try await session.sendAppleEvent(event, expectReply: true, throwOnReplyError: false)
@@ -626,33 +696,16 @@ final class PPCService {
         }
     }
 
-    private func openIO(
-        mode: PPCTransportMode,
+    private static func openIO(
         interface: String,
-        availableInterfaces: [String],
         useXPC: Bool,
-        ltoGroup: String,
-        ltoPort: UInt16,
-        aurpSpec: String,
         replySocket: UInt8
     ) async throws -> (any AppleTalkDatagramIO, AppleTalkAddress) {
-        let transport: NetworkTransport
-        switch mode {
-        case .ltoUDP:
-            transport = .ltoUDP(group: ltoGroup, port: ltoPort)
-        case .aurp:
-            guard let parsed = AURPConstants.parseSpec(aurpSpec) else {
-                throw PPCError.protocolError("Enter an AURP peer host[:port].")
-            }
-            transport = .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: AURPConstants.defaultPort)
-        case .etherTalk, .eppcTCP:
-            let valid = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
-            let chosen = (!interface.isEmpty && valid.contains(interface)) ? interface : (valid.first ?? "")
-            guard !chosen.isEmpty else {
-                throw PPCError.protocolError("No active Ethernet interface is available.")
-            }
-            transport = .etherTalk(interface: chosen)
+        let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "(none)" else {
+            throw PPCError.protocolError("No active AppleTalk interface is configured in Settings.")
         }
+        let transport = try AppleTalkDatagramOpener.resolveTransport(interface: trimmed)
 
         let runtimeMode: RuntimeMode
         #if os(macOS)
@@ -671,7 +724,8 @@ final class PPCService {
         let localAddr: AppleTalkAddress
         if let selfAddr = io as? any AppleTalkSelfAddressingIO,
            let acquired = await selfAddr.acquiredLocalAddress() {
-            localAddr = AppleTalkAddress(network: acquired.network, node: acquired.node, socket: replySocket)
+            let effectiveSocket = acquired.socket != 0 ? acquired.socket : replySocket
+            localAddr = AppleTalkAddress(network: acquired.network, node: acquired.node, socket: effectiveSocket)
         } else {
             let net: UInt16 = 65280
             let node = UInt8.random(in: 1...253)
