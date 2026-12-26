@@ -39,7 +39,7 @@ final class P2PService {
     @State var displayName: String = P2PNodeConfig.defaultLocalHostName
     @State var zoneName: String = "AfterTalk"
     @State var note: String = ""
-    @State var visibilityIndex: Int32 = 0 // 0 = Unlisted, 1 = Discoverable, 2 = Public
+    @State var visibilityIndex: Int32 = 1 // 0 = Unlisted, 1 = Discoverable, 2 = Public
     @State var privacyPolicyIndex: Int32 = 0
     @State var relaysText: String = TrysteroTopics.defaultRelays.joined(separator: "\n")
     @State var turnHost: String = ""
@@ -231,9 +231,11 @@ final class P2PService {
         }
     }
 
-    func stop() {
-        isEnabled = false
-        persistPreferences()
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            isEnabled = false
+            persistPreferences()
+        }
         notificationTask?.cancel()
         notificationTask = nil
         guard let mgr = manager else { return }

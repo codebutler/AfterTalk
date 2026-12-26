@@ -16,6 +16,8 @@ private struct PersistedRetroProxyConfig: Codable {
     var transcodeModernImages: Bool
     var waybackDate: String
     var tlsRules: [TLSBridgeForwardRule]
+    var autoStartHTTP: Bool?
+    var autoStartTLS: Bool?
 }
 
 @MainActor
@@ -29,6 +31,8 @@ final class RetroProxyService {
     @State var upgradeHTTPToHTTPS: Bool = true
     @State var transcodeModernImages: Bool = true
     @State var waybackDate: String = "19991231"
+    @State var autoStartHTTP: Bool = false
+    @State var autoStartTLS: Bool = false
 
     // HTTP Proxy runtime state
     @State var isHTTPRunning: Bool = false
@@ -116,7 +120,9 @@ final class RetroProxyService {
             upgradeHTTPToHTTPS: upgradeHTTPToHTTPS,
             transcodeModernImages: transcodeModernImages,
             waybackDate: waybackDate,
-            tlsRules: tlsRules
+            tlsRules: tlsRules,
+            autoStartHTTP: autoStartHTTP,
+            autoStartTLS: autoStartTLS
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -144,6 +150,8 @@ final class RetroProxyService {
         if !cfg.tlsRules.isEmpty {
             tlsRules = cfg.tlsRules
         }
+        autoStartHTTP = cfg.autoStartHTTP ?? false
+        autoStartTLS = cfg.autoStartTLS ?? false
     }
 
     private func makeHTTPConfiguration(port: UInt16) -> RetroHTTPProxyConfiguration {
@@ -178,6 +186,9 @@ final class RetroProxyService {
             return
         }
 
+        if !allowEphemeralPort {
+            autoStartHTTP = true
+        }
         persistConfig()
         let cfg = makeHTTPConfiguration(port: port)
         httpRunToken &+= 1
@@ -240,7 +251,11 @@ final class RetroProxyService {
         }
     }
 
-    func stopHTTPProxy() {
+    func stopHTTPProxy(persistStop: Bool = true) {
+        if persistStop {
+            autoStartHTTP = false
+            persistConfig()
+        }
         guard isHTTPRunning || isHTTPStarting || httpServer != nil || httpTask != nil else {
             httpStatusMessage = "HTTP Proxy is off."
             return
@@ -281,6 +296,7 @@ final class RetroProxyService {
             return
         }
 
+        autoStartTLS = true
         persistConfig()
         tlsRunToken &+= 1
         let myToken = tlsRunToken
@@ -341,7 +357,11 @@ final class RetroProxyService {
         }
     }
 
-    func stopTLSBridge() {
+    func stopTLSBridge(persistStop: Bool = true) {
+        if persistStop {
+            autoStartTLS = false
+            persistConfig()
+        }
         guard isTLSRunning || isTLSStarting || tlsServer != nil || tlsTask != nil else {
             tlsStatusMessage = "TLS Bridge is off."
             return
@@ -371,9 +391,18 @@ final class RetroProxyService {
         tlsActiveSessions = 0
     }
 
-    func stopAll() {
-        stopHTTPProxy()
-        stopTLSBridge()
+    func stopAll(persistStop: Bool = true) {
+        stopHTTPProxy(persistStop: persistStop)
+        stopTLSBridge(persistStop: persistStop)
+    }
+
+    func startIfAutoStartEnabled() {
+        if autoStartHTTP && !isHTTPRunning && !isHTTPStarting {
+            startHTTPProxy()
+        }
+        if autoStartTLS && !isTLSRunning && !isTLSStarting && enabledTLSRuleCount > 0 {
+            startTLSBridge()
+        }
     }
 
     func stopAllAndWait() async {

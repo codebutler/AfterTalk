@@ -60,6 +60,7 @@ extension AppState {
             case .mcpActivity: return "mcp_activity"
             case .networkAssistant: return "network_assistant"
             case .anaRemoteScreen(let win): return "ana_remote:\(win.id.uuidString)"
+            case .setupWizard: return "setup_wizard"
             case nil: return "none"
             }
         }()
@@ -95,6 +96,7 @@ extension AppState {
             "windows": .object([
                 "toolbar": .bool(showToolbar),
                 "chooser": .bool(showChooser),
+                "setup_wizard": .bool(showSetupWizard),
                 "settings": .bool(showSettings),
                 "settings_tab": .int(Int(selectedSettingsTab)),
                 "appleshare_activity": .bool(showAppleShareActivity),
@@ -176,6 +178,7 @@ extension AppState {
         switch name.lowercased() {
         case "toolbar": openToolbarWindow()
         case "chooser": openChooserWindow()
+        case "setup_wizard", "setup_assistant": openSetupWizard()
         case "settings": openSettingsWindow()
         case "appleshare_activity": openAppleShareActivityWindow()
         case "printers": openPrintersWindow()
@@ -215,6 +218,7 @@ extension AppState {
             if let target = params["window"]?.stringValue?.lowercased() {
                 switch target {
                 case "chooser": showChooser = false
+                case "setup_wizard", "setup_assistant": setupWizard.skip(appState: self)
                 case "settings": showSettings = false
                 case "mcp_activity": showMCPActivity = false
                 case "appleshare_activity": showAppleShareActivity = false

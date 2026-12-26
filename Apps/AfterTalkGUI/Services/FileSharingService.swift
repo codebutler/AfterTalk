@@ -48,6 +48,7 @@ private struct PersistedFileSharingConfig: Codable {
     var tcpPort: String?
     var enableBonjour: Bool?
     var enableSLP: Bool?
+    var autoStart: Bool?
 }
 
 @MainActor
@@ -62,6 +63,7 @@ final class FileSharingService {
     @State var tcpPort: String = "548"
     @State var enableBonjour: Bool = true
     @State var enableSLP: Bool = true
+    @State var autoStart: Bool = false
     @State var allowGuest: Bool = true
     @State var readOnly: Bool = false
     @State var authUsername: String = ""
@@ -113,7 +115,8 @@ final class FileSharingService {
             enableTCP: enableTCP,
             tcpPort: tcpPort,
             enableBonjour: enableBonjour,
-            enableSLP: enableSLP
+            enableSLP: enableSLP,
+            autoStart: autoStart
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -137,6 +140,7 @@ final class FileSharingService {
         tcpPort = cfg.tcpPort ?? "548"
         enableBonjour = cfg.enableBonjour ?? true
         enableSLP = cfg.enableSLP ?? true
+        autoStart = cfg.autoStart ?? false
         selectedVolumeIndex = volumes.isEmpty ? -1 : 0
     }
 
@@ -239,6 +243,9 @@ final class FileSharingService {
             ? InMemoryAFPUserStore(users: users)
             : nil
 
+        if !allowEphemeralPort {
+            autoStart = true
+        }
         persistConfig()
 
         var config = AFPServerConfig(
@@ -378,7 +385,11 @@ final class FileSharingService {
         await core.disconnectPeer(peerID: peerID)
     }
 
-    func stop() {
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
         guard let core = serverCore else {
             serverTask?.cancel()
             serverTask = nil
