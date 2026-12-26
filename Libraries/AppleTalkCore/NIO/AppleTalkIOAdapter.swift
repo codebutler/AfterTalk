@@ -64,7 +64,11 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
         // Get our MAC address; close rawDevice on failure so FD isn't leaked
         let sourceMac: [UInt8]
         do {
-            sourceMac = try PlatformFactory.macAddress(for: spec.sendInterface)
+            if let deviceMac = rawDevice.hardwareAddressBytes {
+                sourceMac = deviceMac
+            } else {
+                sourceMac = try PlatformFactory.macAddress(for: spec.sendInterface)
+            }
         } catch {
             rawDevice.close()
             throw error

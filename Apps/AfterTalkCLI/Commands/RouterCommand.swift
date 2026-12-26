@@ -35,7 +35,7 @@ struct RouterCommand: AsyncParsableCommand {
 
         @Option(
             name: [.short, .long],
-            help: "Port spec: <iface>:<start-end>:<zone[,zone2]> | <iface>:nonseed | ltoudp:<net>:<zone> | tashtalk@<serial-dev>:<net>:<zone>"
+            help: "Port spec: <iface>:<start-end>:<zone[,zone2]> | udp://<host>:<port>:<start-end>:<zone> | <iface>:nonseed | ltoudp:<net>:<zone> | tashtalk@<serial-dev>:<net>:<zone>"
         )
         var port: [String] = []
 

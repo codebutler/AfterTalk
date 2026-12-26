@@ -422,11 +422,14 @@ def needs_sudo_for_network(
     *,
     topology: str = "shared",
     user_net: bool = False,
+    rootless_l2: bool = False,
     host_platform: Optional[str] = None,
 ) -> bool:
     """Return True when vmnet-shared on macOS requires root privileges."""
+    if user_net or rootless_l2 or topology == "rootless-l2":
+        return False
     plat = (host_platform or sys.platform).lower()
-    return plat.startswith("darwin") and topology == "shared" and not user_net
+    return plat.startswith("darwin") and topology == "shared"
 
 
 def build_netdev_args(
@@ -434,14 +437,46 @@ def build_netdev_args(
     topology: str,
     *,
     user_net: bool = False,
+    rootless_l2: bool = False,
+    l2_local_port: Optional[int] = None,
+    l2_hub_port: Optional[int] = None,
+    l2_host: str = "127.0.0.1",
     host_platform: Optional[str] = None,
 ) -> List[str]:
-    """Build QEMU networking arguments matching ~/macemu/*/boot.sh and multi-zone topologies."""
-    if topology not in ("shared", "multi-zone"):
-        raise ValueError(f"Unsupported topology '{topology}'. Expected 'shared' or 'multi-zone'.")
+    """Build QEMU networking arguments matching ~/macemu/*/boot.sh, multi-zone, and rootless L2."""
+    if topology not in ("shared", "multi-zone", "rootless-l2"):
+        raise ValueError(
+            f"Unsupported topology '{topology}'. Expected 'shared', 'multi-zone', or 'rootless-l2'."
+        )
 
     if user_net:
         return ["-nic", f"user,model={profile.nic},mac={profile.mac}"]
+
+    if rootless_l2 or topology == "rootless-l2":
+        if l2_local_port is None or l2_hub_port is None:
+            raise ValueError("Rootless L2 networking requires both l2_local_port and l2_hub_port.")
+        # QEMU 9/10/11+ built-in `-netdev dgram` sends raw 14-byte-header Ethernet L2 frames
+        # over unprivileged localhost UDP (zero framing overhead, zero sudo, zero /dev/bpf).
+        netdev = (
+            f"dgram,id=net0,"
+            f"local.type=inet,local.host={l2_host},local.port={l2_local_port},"
+            f"remote.type=inet,remote.host={l2_host},remote.port={l2_hub_port}"
+        )
+        # Onboard q800 SONIC (`dp83932`) attaches via `-net nic,...,netdev=net0`, whereas
+        # PCI NICs (`sungem` on `mac99`) attach via `-device <nic>,netdev=net0,mac=...`.
+        if profile.nic == "dp83932":
+            return [
+                "-netdev",
+                netdev,
+                "-net",
+                f"nic,model={profile.nic},macaddr={profile.mac},netdev=net0",
+            ]
+        return [
+            "-netdev",
+            netdev,
+            "-device",
+            f"{profile.nic},netdev=net0,mac={profile.mac}",
+        ]
 
     plat = (host_platform or sys.platform).lower()
     is_darwin = plat.startswith("darwin")
@@ -483,6 +518,10 @@ def build_qemu_argv(
     base_disk: Optional[Path] = None,
     topology: str = "shared",
     user_net: bool = False,
+    rootless_l2: bool = False,
+    l2_local_port: Optional[int] = None,
+    l2_hub_port: Optional[int] = None,
+    l2_host: str = "127.0.0.1",
     rom_path: Optional[Path] = None,
     pram_copy: Optional[Path] = None,
     declrom_path: Optional[Path] = None,
@@ -575,7 +614,18 @@ def build_qemu_argv(
                 f"file={extra_iso},format=raw,media=cdrom,readonly=on",
             ])
 
-    argv.extend(build_netdev_args(profile, topology=topology, user_net=user_net, host_platform=host_platform))
+    argv.extend(
+        build_netdev_args(
+            profile,
+            topology=topology,
+            user_net=user_net,
+            rootless_l2=rootless_l2,
+            l2_local_port=l2_local_port,
+            l2_hub_port=l2_hub_port,
+            l2_host=l2_host,
+            host_platform=host_platform,
+        )
+    )
 
     # Display: headed cocoa (matching boot.sh) or headless VNC
     if headed and is_darwin:
@@ -585,7 +635,7 @@ def build_qemu_argv(
             "-display",
             "none",
             "-vnc",
-            f"127.0.0.1:{profile.vnc_display}",
+            f"127.0.0.1:{profile.vnc_display},to=99",
         ])
 
     # QMP control socket + PID file

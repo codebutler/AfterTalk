@@ -121,6 +121,8 @@ struct AFPCommand: AsyncParsableCommand {
                 transportMode = "tashtalk"
             } else if ltoudp {
                 transportMode = "ltoudp"
+            } else if transport == nil && (interface.map { UDPEthernetSpec.isUDPEthernetInterface($0) } ?? false) {
+                transportMode = "ethertalk"
             } else {
                 transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
             }
@@ -533,6 +535,8 @@ struct AFPCommand: AsyncParsableCommand {
                 transportMode = "tashtalk"
             } else if ltoudp {
                 transportMode = "ltoudp"
+            } else if transport == nil && (interface.map { UDPEthernetSpec.isUDPEthernetInterface($0) } ?? false) {
+                transportMode = "ethertalk"
             } else {
                 transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
             }

@@ -144,7 +144,11 @@ public actor EtherTalkRouterPort: RouterPort {
                 interface: config.interface,
                 promiscuous: true
             )
-            mac = try MacAddress(bytes: PlatformFactory.macAddress(for: config.interface))
+            if let deviceMac = dev.hardwareAddressBytes {
+                mac = MacAddress(bytes: deviceMac)
+            } else {
+                mac = try MacAddress(bytes: PlatformFactory.macAddress(for: config.interface))
+            }
             #endif
         }
 
