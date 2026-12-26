@@ -130,9 +130,9 @@ public struct AFPServerInfo: Sendable {
             //   slot 3: utf8ServerNameOffset   (if UTF8Name set)
             // Bound reads by the earliest variable section offset so pre-2.2 servers never
             // have machineType/versions bytes misinterpreted as optional offsets.)
-            let earliestSection = [machineTypeOffset, afpVersionsOffset, uamOffset, volumeIconOffset]
+            let earliestSection: Int = [machineTypeOffset, afpVersionsOffset, uamOffset, volumeIconOffset]
                 .filter { $0 > 0 }
-                .map(Int.init)
+                .map { Int($0) }
                 .min() ?? data.count
 
             let optionalSlotCount: Int
