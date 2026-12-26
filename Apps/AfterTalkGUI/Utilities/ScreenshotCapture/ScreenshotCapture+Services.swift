@@ -22,6 +22,185 @@ import PAPProtocol
 import Utilities
 
 extension ScreenshotCapture {
+    static func runPrintersConsistencyCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        await waitFrames(250)
+
+        let printing = appState.printSharingService
+        let savedName = printing.printerName
+        let savedIface = printing.selectedInterface
+        let savedDest = printing.destinationKind
+        let savedOutDir = printing.outputDirectory
+        let savedLW = printing.enableLaserWriter
+        let savedIW2 = printing.enableImageWriterII
+        let savedIWLQ = printing.enableImageWriterLQ
+        let savedDW = printing.enableDeskWriter
+        let savedSW = printing.enableStyleWriter
+        let savedGreenBar = printing.imageWriterGreenBar
+        let savedEnableLPR = printing.enableLPR
+        let savedLPRPort = printing.lprPort
+        let savedRunning = printing.isRunning
+        let savedBoundIface = printing.boundInterface
+        let savedBoundAddr = printing.boundAddress
+        let savedBoundLPR = printing.boundLPRAddress
+        let savedSummary = printing.activePrinterSummary
+        let savedJobs = printing.receivedJobs
+        let savedIdx = printing.selectedJobIndex
+
+        let savedMacIPName = appState.macIPGatewayService.gatewayName
+        let savedMacIPIface = appState.macIPGatewayService.selectedInterface
+        let savedMacIPSubnet = appState.macIPGatewayService.subnetCIDR
+        let savedMacIPDNS = appState.macIPGatewayService.dnsServer
+
+        let outDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Downloads")
+            .appendingPathComponent("AfterTalk Prints")
+            .path
+
+        printing.printerName = "AfterTalk"
+        printing.selectedInterface = LToUDPConstants.interfaceString()
+        printing.destinationKind = PrintDestinationKind.savePDF.rawValue
+        printing.outputDirectory = outDir
+        printing.enableLaserWriter = true
+        printing.enableImageWriterII = true
+        printing.enableImageWriterLQ = true
+        printing.enableDeskWriter = true
+        printing.enableStyleWriter = false
+        printing.imageWriterGreenBar = true
+        printing.enableLPR = true
+        printing.lprPort = "1515"
+        printing.isRunning = true
+        printing.boundInterface = LToUDPConstants.interfaceString()
+        printing.boundAddress = "65280.1"
+        printing.boundLPRAddress = "192.168.1.42:1515"
+        printing.activePrinterSummary = "LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter"
+        printing.receivedJobs = [
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Quarterly Report",
+                fromAddress: "192.168.1.88",
+                byteCount: 24_576,
+                receivedAt: Date().addingTimeInterval(-35),
+                format: "PDF",
+                detail: "Saved Quarterly Report.pdf",
+                outputPath: "\(outDir)/Quarterly Report.pdf",
+                transport: .lpr,
+                printerType: .laserWriter,
+                userHost: "eric@mac9",
+                queue: "laserwriter"
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "MacWrite Banner",
+                fromAddress: "65280.42",
+                byteCount: 14_208,
+                receivedAt: Date().addingTimeInterval(-140),
+                format: "PDF",
+                detail: "Saved MacWrite Banner.pdf",
+                outputPath: "\(outDir)/MacWrite Banner.pdf",
+                transport: .pap,
+                printerType: .imageWriterII
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Color Chart",
+                fromAddress: "65280.88",
+                byteCount: 48_640,
+                receivedAt: Date().addingTimeInterval(-320),
+                format: "PDF",
+                detail: "Saved Color Chart.pdf",
+                outputPath: "\(outDir)/Color Chart.pdf",
+                transport: .pap,
+                printerType: .deskWriter
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Newsletter Draft",
+                fromAddress: "65280.19",
+                byteCount: 31_744,
+                receivedAt: Date().addingTimeInterval(-610),
+                format: "PNG",
+                detail: "Saved Newsletter Draft.png",
+                outputPath: "\(outDir)/Newsletter Draft.png",
+                transport: .pap,
+                printerType: .imageWriterLQ
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "SimpleText Notes",
+                fromAddress: "65280.142",
+                byteCount: 8_192,
+                receivedAt: Date().addingTimeInterval(-940),
+                format: "PDF",
+                detail: "Saved SimpleText Notes.pdf",
+                outputPath: "\(outDir)/SimpleText Notes.pdf",
+                transport: .pap,
+                printerType: .laserWriter
+            ),
+        ]
+        printing.selectedJobIndex = 0
+
+        // 1. Floating Toolbar showing the new Printers icon button
+        appState.showToolbar = true
+        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+        await waitFrames(350)
+        await snap("01-toolbar-printers.png", in: outputDir, focusedOnly: true)
+        appState.showToolbar = false
+
+        // 2. Dedicated Printers window populated with sample print jobs
+        appState.showPrinters = true
+        SetWindowFocus.now(AfterTalkWindowID.printers)
+        await waitFrames(350)
+        await snap("02-printers-window.png", in: outputDir, focusedOnly: true)
+        appState.showPrinters = false
+
+        // 3. Cleaned-up Settings -> Printing (with Show Printers... button)
+        appState.selectedSettingsTab = 3
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("03-settings-printing.png", in: outputDir, focusedOnly: true)
+
+        // 4. Cleaned-up Settings -> MacIP (with Show MacIP Leases... button)
+        appState.macIPGatewayService.seedDemo(interface: LToUDPConstants.interfaceString())
+        appState.selectedSettingsTab = 4
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("04-settings-macip.png", in: outputDir, focusedOnly: true)
+
+        // Restore persisted state
+        appState.showSettings = false
+        appState.macIPGatewayService.clearDemo()
+        appState.macIPGatewayService.gatewayName = savedMacIPName
+        appState.macIPGatewayService.selectedInterface = savedMacIPIface
+        appState.macIPGatewayService.subnetCIDR = savedMacIPSubnet
+        appState.macIPGatewayService.dnsServer = savedMacIPDNS
+
+        printing.printerName = savedName
+        printing.selectedInterface = savedIface
+        printing.destinationKind = savedDest
+        printing.outputDirectory = savedOutDir
+        printing.enableLaserWriter = savedLW
+        printing.enableImageWriterII = savedIW2
+        printing.enableImageWriterLQ = savedIWLQ
+        printing.enableDeskWriter = savedDW
+        printing.enableStyleWriter = savedSW
+        printing.imageWriterGreenBar = savedGreenBar
+        printing.enableLPR = savedEnableLPR
+        printing.lprPort = savedLPRPort
+        printing.isRunning = savedRunning
+        printing.boundInterface = savedBoundIface
+        printing.boundAddress = savedBoundAddr
+        printing.boundLPRAddress = savedBoundLPR
+        printing.activePrinterSummary = savedSummary
+        printing.receivedJobs = savedJobs
+        printing.selectedJobIndex = savedIdx
+        await waitFrames(150)
+        Application.quit()
+    }
+
     static func runClassicPrintersCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showChooser = false
         appState.showToolbar = false

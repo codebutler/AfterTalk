@@ -48,6 +48,9 @@ struct AfterTalkScene: Scene {
         if state.showAppleShareActivity {
             AppleShareActivityScreen(appState: state).render()
         }
+        if state.showPrinters {
+            PrintersScreen(appState: state).render()
+        }
         if state.showAppleTalkTools {
             AppleTalkToolsScreen(appState: state).render()
             if !state.showAppleTalkTools {
@@ -609,6 +612,9 @@ MainActor.assumeIsolated {
             NativeMenuItem("AppleShare Activity...") {
                 appState.openAppleShareActivityWindow()
             }
+            NativeMenuItem("Printers...") {
+                appState.openPrintersWindow()
+            }
             NativeMenuItem("Printing Settings...") {
                 appState.openPrintingSettingsWindow()
             }
@@ -701,6 +707,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+                    }
+                }
+                if appState.showPrinters {
+                    NativeMenuItem("Printers", isChecked: {
+                        if case .printers = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.printers)
                     }
                 }
                 if appState.showMountedVolumes {

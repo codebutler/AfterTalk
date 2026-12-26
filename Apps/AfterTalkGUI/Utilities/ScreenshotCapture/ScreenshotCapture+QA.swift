@@ -499,6 +499,23 @@ extension ScreenshotCapture {
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
             await snap("14-printing-settings.png", in: outputDir, focusedOnly: true)
+            appState.showSettings = false
+
+            // 14a. Dedicated Printers monitor window
+            appState.printSharingService.isRunning = true
+            appState.printSharingService.boundInterface = LToUDPConstants.interfaceString()
+            appState.printSharingService.boundAddress = "65280.1"
+            appState.printSharingService.boundLPRAddress = "192.168.1.42:515"
+            appState.showPrinters = true
+            SetWindowFocus.now(AfterTalkWindowID.printers)
+            await waitFrames(300)
+            await snap("14a-printers.png", in: outputDir, focusedOnly: true)
+            appState.showPrinters = false
+            appState.printSharingService.isRunning = false
+            appState.printSharingService.boundInterface = ""
+            appState.printSharingService.boundAddress = ""
+            appState.printSharingService.boundLPRAddress = ""
+
             appState.printSharingService.selectedInterface = savedPrintIface
             appState.printSharingService.enableLPR = savedEnableLPR
             appState.printSharingService.lprPort = savedLPRPort

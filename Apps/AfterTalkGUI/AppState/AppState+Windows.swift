@@ -147,6 +147,9 @@ extension AppState {
         case .appleShareActivity:
             showAppleShareActivity = false
             _focusedWindow = nil
+        case .printers:
+            showPrinters = false
+            _focusedWindow = nil
         case .mountedVolumes:
             showMountedVolumes = false
             _focusedWindow = nil
@@ -189,7 +192,7 @@ extension AppState {
     }
 
     var hasAnyUtilityWindowOpen: Bool {
-        showWidgetGallery || showSettings || showAppleShareActivity
+        showWidgetGallery || showSettings || showAppleShareActivity || showPrinters
             || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter || showProgramLinking || showHelperMonitor || showRetroProxyLog
     }
 
@@ -264,6 +267,18 @@ extension AppState {
     func openAppleShareActivityWindow() {
         showAppleShareActivity = true
         SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+    }
+
+    func openPrintersWindow() {
+        if availableInterfaces.isEmpty {
+            refreshInterfaces()
+        }
+        showPrinters = true
+        SetWindowFocus.now(AfterTalkWindowID.printers)
+    }
+
+    func openMacIPLeasesWindow() {
+        openAppleTalkToolsWindow(tab: 2)
     }
 
     func openMountedVolumesWindow() {

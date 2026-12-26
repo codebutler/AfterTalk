@@ -140,53 +140,25 @@ extension SettingsScreen {
         Spacing()
 
         PlatinumGroupBox("Active Leases", width: tabInnerWidth) { [self] in
-            ListFontScope { [self] in
-                Table(
-                    "##macip_active_leases",
-                    columns: 3,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, 128)
-                ) { [self] in
-                    TableSetupColumn("Client IP", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.32)
-                    TableSetupColumn("AppleTalk", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                    TableSetupColumn("Status / Traffic", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
-
-                    let leases = macip.leases
-                    ForEachIndex(0..<leases.count) { i in
-                        let lease = leases[i]
-                        TableNextRow()
-
-                        TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.finder16, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        Text(lease.ipAddress.description)
-
-                        TableNextColumn()
-                        Text(lease.appleTalkAddressString)
-
-                        TableNextColumn()
-                        let totalBytes = Int64(min(lease.bytesRx &+ lease.bytesTx, UInt64(Int64.max)))
-                        let trafficText = totalBytes > 0
-                            ? "\(lease.kind.displayLabel) · \(Formatters.formatSize(totalBytes))"
-                            : lease.kind.displayLabel
-                        Text(trafficText)
-                    }
+            let leaseSummary: String = {
+                if macip.leases.isEmpty {
+                    return "No active client leases."
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+                return "\(PlatinumForm.plural(macip.leases.count, "active client lease"))."
+            }()
+            let buttonLabel = "Show MacIP Leases..."
+            let buttonW = max(164, ceil(UI.calcTextSize(buttonLabel).x + 24))
+            Text(leaseSummary).alignTextToFramePadding()
+            SameLine(offsetFromStartX: boxInnerWidth - buttonW)
+            Button(buttonLabel, size: ImVec2(buttonW, 0)) { [self] in
+                appState.openMacIPLeasesWindow()
             }
 
-            Spacing()
             if macip.isRunning {
                 let totalBytes = Int64(min(macip.totalBytesRx &+ macip.totalBytesTx, UInt64(Int64.max)))
                 Caption(
                     "Active NAT: \(macip.activeTCPConnections) TCP, \(macip.activeUDPFlows) UDP · Traffic: \(Formatters.formatSize(totalBytes))"
                 )
-            } else {
-                Caption("No active leases. Start the gateway to assign addresses to Classic Macs.")
             }
         }
 
