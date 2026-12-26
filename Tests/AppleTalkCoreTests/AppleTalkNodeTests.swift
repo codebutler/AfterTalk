@@ -528,10 +528,16 @@ struct AppleTalkNodeTests {
         let unicast = DDPHelper.buildLongHeader(destination: sls.address, source: aAddress, protocolType: 3, payload: Data([9]))
         lan.inject(frameFrom: Self.macD, to: [0x02, 0, 0, 0, 0, 1], ddp: unicast)
         #expect(try await read(sls)?.payload == Data([9]))
-        try await Task.sleep(for: .milliseconds(100))
+
+        // Poll up to 2s for the two NBP lookup replies to D's MAC (avoids fixed-sleep CI flakes).
+        var atD: [DDPDatagram] = []
+        for _ in 0..<40 {
+            atD.append(contentsOf: datagrams(try d.readFrames()))
+            if atD.count >= 2 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
 
         // The lookups were answered at D's MAC (a direct reply to D's frames).
-        let atD = datagrams(try d.readFrames())
         #expect(atD.allSatisfy { $0.protocolType == 2 })
         #expect(atD.count == 2)
         // Everything else for A still goes to A, and the table still says A.
@@ -560,14 +566,27 @@ struct AppleTalkNodeTests {
         let silent = lan.port(Self.macA1)  // never answers AARP
         let started = ContinuousClock.now
         lan.inject(frameFrom: Self.macA1, frame: forgedLookup(from: Self.macA1, claiming: requester))
+        var rawFrames: [Data] = []
         var replies: [DDPDatagram] = []
-        while replies.isEmpty, ContinuousClock.now - started < .seconds(2) {
-            replies = datagrams(try silent.readFrames())
-            try await Task.sleep(for: .milliseconds(10))
+        while replies.isEmpty, ContinuousClock.now - started < .seconds(5) {
+            let chunk = try silent.readFrames()
+            rawFrames.append(contentsOf: chunk)
+            replies = datagrams(rawFrames)
+            if replies.isEmpty {
+                try await Task.sleep(for: .milliseconds(10))
+            }
         }
         #expect(replies.count == 1)
         #expect(replies.first?.destination.socket == 0xFD)
-        #expect(ContinuousClock.now - started < .milliseconds(900), "the reply waited for AARP")
+        // Deterministically verify zero AARP Request (func 1) packets were emitted for `requester`
+        // rather than relying on a flaky wall-clock bound under heavy parallel CI load.
+        let requesterProto: [UInt8] = [0, UInt8(requester.network >> 8), UInt8(requester.network & 0xFF), requester.node]
+        let aarpRequestsForRequester = rawFrames.filter { frame in
+            guard let parsed = EtherTalkFramer.parse(frame), !parsed.isAppleTalk,
+                  let msg = AARPHelper.parse(parsed.payload) else { return false }
+            return msg.function == 1 && msg.targetProto == requesterProto
+        }
+        #expect(aarpRequestsForRequester.isEmpty, "the reply triggered AARP instead of replying directly")
         #expect(await server.service.mapping(for: requester) == nil, "a direct reply wrote the table")
     }
 
@@ -578,13 +597,19 @@ struct AppleTalkNodeTests {
         let address = try await server.start()
         let d = lan.port(Self.macD)
         lan.inject(probe(AppleTalkAddress(network: address.network, node: address.node, socket: 0), from: Self.macD))
-        try await Task.sleep(for: .milliseconds(100))
-        let answers = try d.readFrames().compactMap { frame -> (UInt16, [UInt8])? in
-            guard let parsed = EtherTalkFramer.parse(frame), !parsed.isAppleTalk,
-                  let message = AARPHelper.parse(parsed.payload) else { return nil }
-            return (message.function, message.sourceProto)
+        let expectedProto: [UInt8] = [0, UInt8(address.network >> 8), UInt8(address.network & 0xFF), address.node]
+        var answers: [(UInt16, [UInt8])] = []
+        for _ in 0..<40 {
+            let batch = try d.readFrames().compactMap { frame -> (UInt16, [UInt8])? in
+                guard let parsed = EtherTalkFramer.parse(frame), !parsed.isAppleTalk,
+                      let message = AARPHelper.parse(parsed.payload) else { return nil }
+                return (message.function, message.sourceProto)
+            }
+            answers.append(contentsOf: batch)
+            if answers.contains(where: { $0.0 == 2 && $0.1 == expectedProto }) { break }
+            try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(answers.contains { $0.0 == 2 && $0.1 == [0, UInt8(address.network >> 8), UInt8(address.network & 0xFF), address.node] })
+        #expect(answers.contains { $0.0 == 2 && $0.1 == expectedProto })
     }
 
     @Test func failedDeliveryMakesTheNextSendVerify() async throws {

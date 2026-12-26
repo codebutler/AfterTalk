@@ -538,7 +538,12 @@ public actor AFPSessionHandler {
 
             // Build the reply first: a volume whose parameters cannot be
             // read is not opened.
-            let response = await buildVolumeParamsResponse(volume: volume, bitmap: bitmap, allowed: [.accessDenied])
+            let response = await buildVolumeParamsResponse(
+                volume: volume,
+                bitmap: bitmap,
+                allowed: [.accessDenied],
+                isOpenVol: true
+            )
             if response.errorCode == 0 { openVolumes[volume.volumeID] = volume }
             return response
         } catch {
@@ -575,21 +580,55 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap, allowed: [])
+        return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap, allowed: [], isOpenVol: false)
     }
 
-    /// FPOpenVol's and FPGetVolParms's reply. When the volume cannot report
-    /// its parameters the call fails, never with sizes of zero: with the
-    /// volume's result code when the call's spec lists it (`allowed`;
-    /// FPOpenVol: AccessDenied, Inside AppleTalk 13-121), otherwise MiscErr
-    /// (13-46: any call may return it for an error with no AFP equivalent;
-    /// FPGetVolParms lists only ParamErr and BitmapErr, both about the
-    /// request).
-    private func buildVolumeParamsResponse(volume: AFPServerVolume, bitmap: UInt16, allowed: Set<AFPServerResultCode>) async -> AFPServerResponse {
+    /// Encode the reply block for `FPOpenVol` (`0x18`) and `FPGetVolParms` (`0x11`).
+    ///
+    /// Wire layout and bitmap rules verified against:
+    /// - *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-102–13-103 (`FPGetVolParms`), pp. 13-121–13-122 (`FPOpenVol`)
+    /// - *AFP Version 2.1* p. 8 (Volume Attributes bits 1..4)
+    /// - `ASIP 6.2.0` (`AddVolParam__10AFPRequest @ 10078050`):
+    ///   - Rejects `bitmap == 0` or reserved bits `0xF000` with `kFPBitmapErr (-5004)`.
+    ///   - Rejects AFP 2.2-only bits (`0x0E00`: `ExtBytesFree`, `ExtBytesTotal`, `BlockSize`)
+    ///     on sessions `< AFP2.2` with `kFPBitmapErr (-5004)`.
+    ///   - Packs fixed fields in strict LSB-to-MSB bit order (`0x0001..0x0800`), reserving a
+    ///     2-byte placeholder at bit 8 (`0x0100` `kFPVolNameBit`) and patching it AFTER bits
+    ///     `0x0200`/`0x0400`/`0x0800` with the offset measured from byte 2 (start of parameters,
+    ///     immediately after the echoed 2-byte bitmap).
+    /// - `AppleShare Client 3.7.4` (`FSMT 1801 @ 0x0444..0x059c`, `EXFS -15072 @ 0x45f6..0x4758`)
+    ///   and `3.8.8` (`FSMT 1801 @ 0x0526..0x06fa`):
+    ///   - Opens with `FPOpenVol(bitmap = 0x01FF)` and immediately follows up on `AFP2.2` with
+    ///     `FPGetVolParms(bitmap = 0x0600)` (64-bit `ExtBytesFree` + `ExtBytesTotal`) and, on
+    ///     3.8.8+, `FPGetVolParms(bitmap = 0x0800)` (`BlockSize`).
+    ///
+    /// When the volume backend fails to report its parameters, the call fails (never fabricating
+    /// zero sizes): with the backend's AFP result code when listed in `allowed` (`FPOpenVol`:
+    /// `AccessDenied`, p. 13-121), otherwise `MiscErr` (p. 13-46).
+    private func buildVolumeParamsResponse(
+        volume: AFPServerVolume,
+        bitmap: UInt16,
+        allowed: Set<AFPServerResultCode>,
+        isOpenVol: Bool
+    ) async -> AFPServerResponse {
+        // Bitmap validation per Inside AppleTalk pp. 13-102, 13-121 & ASIP 6.2.0 @ 10078050:
+        // - Null bitmap or unsupported high bits (bits 12..15) -> kFPBitmapErr (-5004)
+        // - FPOpenVol MUST request Volume ID (bit 5, 0x0020)
+        // - Bits 9..11 (0x0E00: ExtBytesFree, ExtBytesTotal, BlockSize) require AFP 2.2+
+        if bitmap == 0 || (bitmap & 0xF000) != 0 {
+            return r(.bitmapErr)
+        }
+        if isOpenVol && (bitmap & 0x0020) == 0 {
+            return r(.bitmapErr)
+        }
+        if !isAFP22 && (bitmap & 0x0E00) != 0 {
+            return r(.bitmapErr)
+        }
+
         var response = Data()
 
-        // Return the bitmap
-        response.append(contentsOf: UInt16(bitmap).bigEndianBytes)
+        // Echo input bitmap (bytes 0..1; all variable-length offsets are relative to byte 2)
+        response.append(contentsOf: bitmap.bigEndianBytes)
         logger.debug("OpenVol/GetVolParms: bitmap=0x\(bitmap.hex(4))")
 
         // Get volume info
@@ -604,47 +643,64 @@ public actor AFPSessionHandler {
             return r(.miscErr)
         }
 
-        // Return parameters in bitmap order
+        // Pack parameters in strict bitmap order (bits 0..11; Inside AppleTalk p. 13-47, ASIP 6.2.0 @ 10078050)
         let access = config.access(for: volume.volumeID)
-        if bitmap & 0x0001 != 0 {  // Attributes: bit 0 ReadOnly, bit 1 HasVolumePassword
+        if bitmap & 0x0001 != 0 {  // Bit 0: Attributes (2B) — bit 0 ReadOnly, bit 1 HasVolumePassword
             var attributes = info.attributes & ~0x0003
             if isReadOnly(volume) || info.attributes & 0x0001 != 0 { attributes |= 0x0001 }
             if access.password != nil { attributes |= 0x0002 }
             response.append(contentsOf: attributes.bigEndianBytes)
         }
-        if bitmap & 0x0002 != 0 {  // Signature
-            response.append(contentsOf: UInt16(2).bigEndianBytes)  // Fixed Directory ID (HFS)
+        if bitmap & 0x0002 != 0 {  // Bit 1: Signature (2B) — 0x0002 Fixed Directory ID (Macintosh HFS)
+            response.append(contentsOf: UInt16(2).bigEndianBytes)
         }
-        if bitmap & 0x0004 != 0 {  // Creation date
+        if bitmap & 0x0004 != 0 {  // Bit 2: Creation date (4B AFP timestamp)
             response.append(contentsOf: info.creationDate.bigEndianBytes)
         }
-        if bitmap & 0x0008 != 0 {  // Modification date
+        if bitmap & 0x0008 != 0 {  // Bit 3: Modification date (4B AFP timestamp)
             response.append(contentsOf: info.modificationDate.bigEndianBytes)
         }
-        if bitmap & 0x0010 != 0 {  // Backup date
-            response.append(contentsOf: UInt32(0x80000000).bigEndianBytes)  // Never
+        if bitmap & 0x0010 != 0 {  // Bit 4: Backup date (4B; 0x80000000 = never backed up)
+            response.append(contentsOf: UInt32(0x80000000).bigEndianBytes)
         }
-        if bitmap & 0x0020 != 0 {  // Volume ID
+        if bitmap & 0x0020 != 0 {  // Bit 5: Volume ID (2B)
             response.append(contentsOf: volume.volumeID.bigEndianBytes)
         }
         let sizes = Self.volumeSizes(free: info.freeBytes, total: info.totalBytes)
-        if bitmap & 0x0040 != 0 {  // Bytes free
+        if bitmap & 0x0040 != 0 {  // Bit 6: Bytes free (4B, clamped to Int32.max for Classic Mac safety)
             response.append(contentsOf: sizes.free.bigEndianBytes)
         }
-        if bitmap & 0x0080 != 0 {  // Bytes total
+        if bitmap & 0x0080 != 0 {  // Bit 7: Bytes total (4B, clamped to Int32.max for Classic Mac safety)
             response.append(contentsOf: sizes.total.bigEndianBytes)
         }
-        if bitmap & 0x0100 != 0 {  // Name
-            // Name is at variable offset - store offset to where name will be
-            let nameOffset = UInt16(response.count - 2 + 2)  // Relative to bitmap
-            response.append(contentsOf: nameOffset.bigEndianBytes)
+
+        // Bit 8 (0x0100): Volume Name offset (2B placeholder patched after bits 9..11 so
+        // combined bitmaps like 0x0920 or 0x0FFF point past ExtBytesFree/ExtBytesTotal/BlockSize).
+        let nameOffsetPos: Int?
+        if bitmap & 0x0100 != 0 {
+            nameOffsetPos = response.count
+            response.append(contentsOf: UInt16(0).bigEndianBytes)
+        } else {
+            nameOffsetPos = nil
         }
-        if bitmap & 0x0800 != 0 {  // Block size
+
+        let extFree = info.freeBytes
+        let extTotal = max(info.totalBytes, info.freeBytes)
+        if bitmap & 0x0200 != 0 {  // Bit 9: Extended Bytes Free (8B BE UInt64, AFP 2.2+)
+            response.append(contentsOf: extFree.bigEndianBytes)
+        }
+        if bitmap & 0x0400 != 0 {  // Bit 10: Extended Bytes Total (8B BE UInt64, AFP 2.2+)
+            response.append(contentsOf: extTotal.bigEndianBytes)
+        }
+        if bitmap & 0x0800 != 0 {  // Bit 11: Block size (4B BE UInt32, AFP 2.2+)
             response.append(contentsOf: info.blockSize.bigEndianBytes)
         }
 
-        // Append name at the end if requested
-        if bitmap & 0x0100 != 0 {
+        // Patch Volume Name offset (relative to byte 2, after the 2-byte bitmap) and append Pascal string.
+        if let offsetPos = nameOffsetPos {
+            let nameOffset = UInt16(response.count - 2)
+            response[offsetPos] = UInt8((nameOffset >> 8) & 0xFF)
+            response[offsetPos + 1] = UInt8(nameOffset & 0xFF)
             let nameBytes = MacRomanCodec.encode(volume.name) ?? Data()
             response.append(UInt8(min(nameBytes.count, 27)))
             response.append(nameBytes.prefix(27))

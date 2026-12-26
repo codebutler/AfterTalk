@@ -572,20 +572,28 @@ public actor ASPServer: AFPServerTransport {
 
     // MARK: - Request Handlers
 
+    /// Handle an `ASPGetStatus` (function 3) request by returning the `FPGetSrvrInfo` payload.
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.* Ch. 11 p. 11-26 and Ch. 13 p. 13-96, `ASPGetStatus` may
+    /// span up to 8 ATP response packets (`kATPMaxPayloadSize = 578` bytes each) when the
+    /// status block includes a 256-byte `ICN#` volume icon, multiple UAMs, and AFP 2.2 metadata.
     private func handleGetStatusRequest(header: ATPHeader, from datagram: AppleTalkDatagram) async {
         logger.debug("GetStatus request from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
-        // Build response with server info
-        let response = buildATPResponse(
+        // Split across ATP response packets (<= 578B each) and honor the caller's ATP bitmap
+        // so partial retransmissions only resend requested sequence numbers.
+        let allPackets = Self.responsePackets(
             transactionID: header.transactionID,
-            userBytes: 0,  // No error
-            payload: serverInfoPayload,
-            sequence: 0,
-            endOfMessage: true
+            errorCode: 0,
+            payload: serverInfoPayload
         )
+        let wanted = header.bitmapOrSeq
+        let packets = wanted == 0
+            ? allPackets
+            : allPackets.enumerated().filter { wanted & (1 << UInt8(min($0.offset, 7))) != 0 }.map(\.element)
 
         do {
-            try await reply(to: datagram, packets: [response])
+            try await reply(to: datagram, packets: packets.isEmpty ? allPackets : packets)
         } catch {
             logger.error("Failed to send GetStatus response: \(error)")
         }

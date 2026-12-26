@@ -888,7 +888,6 @@ struct AfterTalkMCPTests {
         fork.append(map)
         return fork
     }
-
     /// Builds a valid Classic Mac Resource Fork mimicking System 7.5.5 `SimpleText`:
     /// `BNDL` + `FREF('APPL')` + `ics#`/`ics4`/`ics8` at ID 128 (no `-16455` and no 32×32 `ICN#`).
     private static func makeSmallOnlyAppResourceFork() -> Data {
@@ -968,6 +967,43 @@ struct AfterTalkMCPTests {
         fork.append(resData)
         fork.append(map)
         return fork
+    }
+
+    @Test("MCP service_start(afp_server) with auth_user enables supports_change_password")
+    func mcpAFPServerWithAuthUserEnablesChangePassword() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-mcp-afps-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let backend = StandaloneMCPBackend(
+            configuration: MCPConfiguration(mode: .standalone, enabledProfiles: MCPProfile.defaultStandalone),
+            eventBus: MCPEventBus()
+        )
+        defer { Task { await backend.shutdown() } }
+
+        let started = try await backend.startService(
+            kind: "afp_server",
+            config: [
+                "server_name": .string("MCP AFP"),
+                "enable_appletalk": .bool(false),
+                "enable_tcp": .bool(true),
+                "tcp_port": .int(0),
+                "allow_guest": .bool(true),
+                "auth_user": .string("testuser"),
+                "auth_pass": .string("aft12345"),
+                "volumes": .array([
+                    .object([
+                        "local_path": .string(dir.path),
+                        "name": .string("Share"),
+                    ])
+                ]),
+            ],
+            serviceID: nil
+        )
+        let serviceID = try #require(started.objectValue?["service_id"]?.stringValue)
+        #expect(started.objectValue?["config"]?.objectValue?["supports_change_password"]?.boolValue == true)
+        _ = try await backend.stopService(serviceID: serviceID, graceSeconds: nil)
     }
 }
 

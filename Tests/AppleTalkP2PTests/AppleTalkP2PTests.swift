@@ -303,6 +303,18 @@ struct NetworkNumberRemapperTests {
         let mappedOut = remapper.rewriteEgress(outbound)
         #expect(mappedOut.destination.network == 102)
         #expect(mappedOut.source.network == 300)
+
+        // Symmetrical collision: when both LANs occupy 100..105, ingress must rewrite
+        // remote source 102 -> aliasStart + 2 while preserving local destination 100!
+        let symmetricIn = DDPDatagram(
+            source: AppleTalkAddress(network: 102, node: 42, socket: 250),
+            destination: AppleTalkAddress(network: 100, node: 7, socket: 128),
+            protocolType: DDPConstants.protocolATP,
+            payload: Data([0x80, 0x00, 0x00, 0x01, 0, 0, 0, 0])
+        )
+        let mappedSymIn = remapper.rewriteIngress(symmetricIn)
+        #expect(mappedSymIn.source.network == aliasStart + 2)
+        #expect(mappedSymIn.destination.network == 100)
     }
 }
 
@@ -451,9 +463,21 @@ struct P2PRouterIntegrationTests {
         ]))
         try await linkA.sendControl(routesA)
         try await linkB.sendControl(routesB)
-        try await Task.sleep(for: .milliseconds(100))
 
-        let snap = await router.snapshot()
+        // Wait for both asynchronous P2P control route advertisements to reach the router
+        // (avoids fixed-sleep races under heavy parallel Swift Testing load on Linux/CI).
+        let routeDeadline = ContinuousClock.now + .seconds(2)
+        var snap = await router.snapshot()
+        while ContinuousClock.now < routeDeadline {
+            if snap.ports.count == 3,
+               snap.routes.contains(where: { $0.networkRange.start == 200 }),
+               snap.routes.contains(where: { $0.networkRange.start == 300 }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+            snap = await router.snapshot()
+        }
+
         #expect(snap.ports.count == 3)
         #expect(snap.routes.contains { $0.networkRange.start == 200 })
         #expect(snap.routes.contains { $0.networkRange.start == 300 })

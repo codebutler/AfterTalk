@@ -297,7 +297,7 @@ extension StandaloneMCPBackend {
             let authPass: String = cfg["auth_pass"]?.stringValue
                 ?? cfg["auth_pass_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
                 ?? ""
-            let allowChangePassword = cfg["allow_change_password"]?.boolValue ?? false
+            let allowChangePassword = cfg["allow_change_password"]?.boolValue ?? true
 
             var users: [AFPServerUser] = []
             if let user = authUser {
@@ -355,6 +355,7 @@ extension StandaloneMCPBackend {
                 "allow_guest": .bool(allowGuest),
                 "auth_user": authUser.map { .string($0) } ?? .null,
                 "allow_change_password": .bool(userStore != nil),
+                "supports_change_password": .bool(afpCfg.supportsPasswordChange),
                 "volumes": .array(volumes.map { .string($0.name) }),
             ])
             services[sid] = ManagedServiceEntry(id: sid, kind: "afp_server", startedAt: Date(), handle: .afpServer(server: server, task: task, configSummary: summary))
