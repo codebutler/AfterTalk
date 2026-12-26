@@ -429,15 +429,23 @@ public struct PostScriptQueryResponder: Sendable {
             } else {
                 feature = rawFeature
             }
+            let wantsQuotes = body.contains("(\")print") || body.contains("(\"\\()print")
+            let quote: (String) -> String = { wantsQuotes ? "\"\($0)\"" : $0 }
             switch feature {
             case "*LanguageLevel":
-                return "\(profile.languageLevel)\r"
+                return "\(quote("\(profile.languageLevel)"))\r"
             case "*ColorDevice":
+                if body.contains("(True)") {
+                    return "\(profile.colorDevice ? "True" : "False")\r"
+                }
                 return "\(profile.colorDevice ? "true" : "false")\r"
+            case "*Separations":
+                // `PrintingLib` `PS_-8127`: `%%?BeginFeatureQuery: *?Separations` prints `(True)` or `(False)`.
+                return "False\r"
             case "*TTRasterizer":
                 return "\(profile.ttRasterizer)\r"
             case "*FreeVM", "*VMOption":
-                return "\(profile.freeVM)\r"
+                return "\(quote("\(profile.freeVM)"))\r"
             case "*Resolution":
                 // `PrintingLib` `STR# 1014` query #3 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
                 return "\(profile.resolution)\r"
@@ -448,18 +456,20 @@ public struct PostScriptQueryResponder: Sendable {
                 // `PrintingLib` `STR# 1014` query #10 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
                 return "\(profile.duplex)\r"
             case "*Product":
-                return "(\(profile.product))\r"
+                return "\(quote("(\(profile.product))"))\r"
             case "*PSVersion":
-                return "(\(profile.version)) \(profile.revision)\r"
+                return "\(quote("(\(profile.version)) \(profile.revision)"))\r"
             default:
                 return defaultLine(defaultResponse)
             }
 
         case "%%?BeginFontListQuery":
             // Ch. 14 p. 14-38: Font List Query returns one font name per line, terminated by `*\r`.
+            // `PrintingLib` `PS_-8130` uses `{cvn ==}` which emits `/FontName\r` per font.
+            let prefix = body.contains("cvn ==") ? "/" : ""
             var reply = ""
             for font in profile.fonts {
-                reply += "\(font)\r"
+                reply += "\(prefix)\(font)\r"
             }
             reply += "*\r"
             return reply

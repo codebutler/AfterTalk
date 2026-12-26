@@ -760,11 +760,16 @@ public actor PAPServer {
         switch function {
         case .sendStatus:
             guard header.userByte0 == 0 else { return }
+            papServerLogger.debug("PAPServer '\(configuration.printerName)' RX SendStatus from \(requester) tid=\(header.transactionID) replyStatusLen=\(currentStatusBytes.count)")
             let reply = PAPWire.buildStatus(transactionID: header.transactionID, statusBytes: currentStatusBytes)
             await sendSLSPacket(reply, to: requester, replyingTo: datagram.linkSource)
 
         case .openConn:
-            guard let openReq = PAPWire.parseOpenConn(header) else { return }
+            guard let openReq = PAPWire.parseOpenConn(header) else {
+                papServerLogger.debug("PAPServer '\(configuration.printerName)' RX invalid OpenConn from \(requester) payload=\(header.payload.count)B")
+                return
+            }
+            papServerLogger.debug("PAPServer '\(configuration.printerName)' RX OpenConn from \(requester) connID=\(openReq.connID) rw=\(openReq.workstationSocket) q=\(openReq.flowQuantum) wait=\(openReq.waitTime)")
             let candidate = PAPArbitrationCandidate(
                 requester: requester,
                 transactionID: header.transactionID,
@@ -951,14 +956,28 @@ public actor PAPServer {
         serverSocket: UInt8,
         result: PAPResultCode
     ) async {
+        // Per `DW 3.1 (AppleTalk)` `PDEF 100` `FUN_00000b3c` / `FUN_00000d48`, the DeskWriter
+        // driver parses the status string returned inside `OpenConnReply(NoError)` and stalls
+        // with "Waiting for DeskWriter ...; status: printing." if it sees `"status:busy\r"`.
+        // When accepting a connection (`result == .noError`), report idle status unless a
+        // custom status override is active; report busy status on `.printerBusy` rejections.
+        let statusBytes: Data
+        if let customStatusBytes, !customStatusBytes.isEmpty {
+            statusBytes = customStatusBytes
+        } else if let customStatus, !customStatus.isEmpty {
+            statusBytes = Data(AppleTalkNameCodec.encode(customStatus, maxBytes: PAPConstants.maxStatusStringLength))
+        } else {
+            statusBytes = (result == .noError) ? configuration.idleStatusBytes : configuration.busyStatusBytes
+        }
         let reply = PAPWire.buildOpenConnReply(
             transactionID: candidate.transactionID,
             connID: candidate.request.connID,
             serverSocket: serverSocket,
             flowQuantum: configuration.flowQuantum,
             result: result,
-            statusBytes: currentStatusBytes
+            statusBytes: statusBytes
         )
+        papServerLogger.debug("PAPServer '\(configuration.printerName)' TX OpenConnReply to \(candidate.requester) rs=\(serverSocket) res=\(result) status='\(String(decoding: statusBytes, as: UTF8.self))'")
         await sendSLSPacket(reply, to: candidate.requester, replyingTo: candidate.linkSource)
     }
 
@@ -1006,6 +1025,10 @@ public actor PAPServer {
         // the LQ driver posts an async PAPRead and sends `ESC ?` (0x1B 0x3F) at job start & end,
         // expecting `"LQ[C][E/Fn][P]\r"` or aborting with Alert -8136 (0xE038).
         let handleLQDeviceQuery = configuration.printerType.supportsImageWriterLQDeviceQuery
+        // Per `DW 3.1 (AppleTalk)` `CODE 8157` (`FUN_00000590`, `FUN_000008a2`, `FUN_00000c10`),
+        // the DeskWriter driver posts an async PAPRead (`PDEF 100` `FUN_00001140`) and sends
+        // `ESC * r 0 K` / `ESC * r + 2 K` / `ESC * r + 3 K` queries expecting `ESC \ <id> k <len> K <payload> \r`.
+        let handleDeskWriterQuery = configuration.printerType.supportsDeskWriterDeviceQuery
 
         do {
             while !Task.isCancelled && !receivedEOF {
@@ -1026,6 +1049,22 @@ public actor PAPServer {
                     continue
                 }
 
+                // Handle HP DeskWriter 3.1 bidirectional PCL3 queries (`CODE 8157` `FUN_000008a2`/`0c10`).
+                if handleDeskWriterQuery, !result.data.isEmpty {
+                    let replies = Self.deskWriterQueryReplies(for: result.data)
+                    if !replies.isEmpty {
+                        for reply in replies {
+                            papServerLogger.debug("PAPServer '\(configuration.printerName)' TX DeskWriter query reply (\(reply.count)B)")
+                            try await connection.writeAll(reply, eof: false)
+                        }
+                        answeredInteractiveQuery = true
+                        // Do not accumulate standalone query chunks as raster print data.
+                        if Self.isPureDeskWriterQueryChunk(result.data) {
+                            continue
+                        }
+                    }
+                }
+
                 if !result.data.isEmpty {
                     accumulated.append(result.data)
                 }
@@ -1043,6 +1082,7 @@ public actor PAPServer {
                     if startsWithQueryHeader(accumulated) {
                         if endsWithPostScriptEOF(accumulated) {
                             let reply = queryResponder.respond(to: accumulated)
+                            papServerLogger.debug("PAPServer '\(configuration.printerName)' DSC inline query (\(accumulated.count)B) -> reply (\(reply.count)B)")
                             if !reply.isEmpty {
                                 try await connection.writeAll(reply, eof: true)
                                 sentReplyEOF = true
@@ -1052,6 +1092,7 @@ public actor PAPServer {
                         }
                     } else if queryResponder.hasCompleteQueryBlock(accumulated) {
                         let reply = queryResponder.respond(to: accumulated)
+                        papServerLogger.debug("PAPServer '\(configuration.printerName)' DSC pre-job query (\(accumulated.count)B) -> reply (\(reply.count)B)")
                         if !reply.isEmpty {
                             try await connection.writeAll(reply, eof: false)
                         }
@@ -1063,9 +1104,11 @@ public actor PAPServer {
 
             if handleDSCQueries && !accumulated.isEmpty && queryResponder.isQueryDocument(accumulated) {
                 let reply = queryResponder.respond(to: accumulated)
+                papServerLogger.debug("PAPServer '\(configuration.printerName)' DSC EOF query (\(accumulated.count)B) -> reply (\(reply.count)B)")
                 try await connection.writeAll(reply, eof: true)
                 await connection.waitForPeerClose(timeout: .milliseconds(500))
             } else if !accumulated.isEmpty {
+                papServerLogger.debug("PAPServer '\(configuration.printerName)' received print job (\(accumulated.count)B)")
                 // Standard print job: signal EOF back to workstation so it closes cleanly
                 if !sentReplyEOF {
                     try? await connection.write(Data(), eof: true)
@@ -1128,6 +1171,62 @@ public actor PAPServer {
     /// Two-byte ImageWriter LQ device identification query (`ESC ?`, `0x1B 0x3F`;
     /// `LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` `FUN_00001820` -> `FUN_00001cca`).
     private static let imageWriterLQQueryBytes = Data([0x1B, 0x3F])
+
+    /// HP DeskWriter 3.1 bidirectional PCL3 query sequences (`DW 3.1 (AppleTalk)` `CODE 8157`
+    /// `FUN_00000590`, `FUN_000008a2`, `FUN_00000c10`):
+    /// - `ESC * r 0 K` (`\x1B*r0K`): Printer Model ID -> `ESC \ 0 k 5 K C2113 \r` (HP DeskWriter C).
+    /// - `ESC * r + 2 K` (`\x1B*r+2K`): Pen/Cartridge status -> `ESC \ 2 k 4 K $HB0 \r` (Black pen installed & ready).
+    /// - `ESC * r + 3 K` (`\x1B*r+3K`): 50-nozzle status -> `ESC \ 3 k 50 K <50x'G'> \r` (all 50 nozzles good).
+    private static let deskWriterModelQuery = Data([0x1B, 0x2A, 0x72, 0x30, 0x4B]) // ESC * r 0 K
+    private static let deskWriterPenQuery = Data([0x1B, 0x2A, 0x72, 0x2B, 0x32, 0x4B]) // ESC * r + 2 K
+    private static let deskWriterNozzleQuery = Data([0x1B, 0x2A, 0x72, 0x2B, 0x33, 0x4B]) // ESC * r + 3 K
+
+    /// Wire-format replies parsed by `DW 3.1 (AppleTalk)` `CODE 8157` `FUN_000008a2` + `FUN_00000c10`.
+    internal static let deskWriterModelReply = Data("\u{1B}\\0k5KC2113\r".utf8)
+    internal static let deskWriterPenReply = Data("\u{1B}\\2k4K$HB0\r".utf8)
+    internal static let deskWriterNozzleReply = Data(("\u{1B}\\3k50K" + String(repeating: "G", count: 50) + "\r").utf8)
+
+    /// Scans a received DeskWriter PAP chunk in order for `ESC * r 0 K`, `ESC * r + 2 K`,
+    /// and `ESC * r + 3 K` bidirectional queries and returns the corresponding CR-terminated
+    /// `ESC \ <id> k <len> K <payload> \r` replies (`DW 3.1 (AppleTalk)` `CODE 8157`).
+    internal static func deskWriterQueryReplies(for chunk: Data) -> [Data] {
+        // Avoid false positives inside large PCL3 raster payloads: DeskWriter bidirectional
+        // queries are always short control chunks flushed immediately (`FUN_000006f2`).
+        guard chunk.count <= 256 else { return [] }
+        let bytes = Array(chunk)
+        let queries: [(pattern: [UInt8], reply: Data)] = [
+            (Array(deskWriterModelQuery), deskWriterModelReply),
+            (Array(deskWriterPenQuery), deskWriterPenReply),
+            (Array(deskWriterNozzleQuery), deskWriterNozzleReply),
+        ]
+        var replies: [Data] = []
+        var i = 0
+        while i < bytes.count {
+            var matched = false
+            if bytes[i] == 0x1B {
+                for (pattern, reply) in queries {
+                    if i + pattern.count <= bytes.count && bytes[i..<(i + pattern.count)].elementsEqual(pattern) {
+                        replies.append(reply)
+                        i += pattern.count
+                        matched = true
+                        break
+                    }
+                }
+            }
+            if !matched {
+                i += 1
+            }
+        }
+        return replies
+    }
+
+    /// Returns `true` when `chunk` consists solely of DeskWriter query/control bytes
+    /// (`ESC * r ... K`, `ESC & p 0 A`, or whitespace) with no raster page data.
+    internal static func isPureDeskWriterQueryChunk(_ chunk: Data) -> Bool {
+        chunk == deskWriterModelQuery
+            || chunk == deskWriterPenQuery
+            || chunk == deskWriterNozzleQuery
+    }
 
     private func finishJob(jobID: UUID) {
         activeConnections.removeValue(forKey: jobID)

@@ -309,6 +309,10 @@ aft ana message --interface vmenet0 --password-stdin "Lab PowerMac G3" "Save you
 aft ana lock --interface vmenet0 --password-stdin --message "Eyes on the front of the room." "Lab PowerMac G3"
 aft ana unlock --interface vmenet0 --password-stdin "Lab PowerMac G3"
 
+# Observe or control a live screen (0x23/0x03/0x05/0x20) and capture a PNG framebuffer
+aft ana observe --interface vmenet0 --password-stdin --out screen.png "Lab PowerMac G3"
+aft ana observe --interface vmenet0 --password-stdin --control --click 16,10 --out after.png "Lab PowerMac G3"
+
 # Open applications (0x42), Empty Trash (0x26), Log Out (0x41), Ping (0x2D->0x2E), Power (0x3D) & WoL (0x1388)
 aft ana launch --interface vmenet0 --password-stdin "Lab PowerMac G3" "SimpleText"
 aft ana empty-trash --interface vmenet0 --password-stdin "Lab PowerMac G3"

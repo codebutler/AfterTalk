@@ -859,8 +859,7 @@ final class ANAService {
         machine.observeTask = Task { @MainActor [weak self, weak machine, weak win] in
             do {
                 let stream = try await session.startObserving(
-                    controlMode: controlMode ? .controlShared : .observe,
-                    useTileProtocol: true
+                    controlMode: controlMode ? .controlShared : .observe
                 )
                 for await frame in stream {
                     guard !Task.isCancelled, let machine, let win, win.isOpen else { break }

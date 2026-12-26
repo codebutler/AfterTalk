@@ -1073,7 +1073,7 @@ public actor ANAMockClientAgent {
                     rect: ANAQuickDrawRect(x: 0, y: y, width: w, height: rh),
                     rowBytes: UInt16(w),
                     endOfFrame: (y + rh) >= h,
-                    depthShift: 3, // 8-bit
+                    depthShift: 0, // 8-bit (`pixels >> 0` per `PROC_500.bin @ 0x00001fd4` & `PROC_501.bin @ 0x10002048`)
                     cursor: ANAQuickDrawPoint(x: Int16(desktopState.cursorX), y: Int16(desktopState.cursorY)),
                     pixelData: strip
                 )

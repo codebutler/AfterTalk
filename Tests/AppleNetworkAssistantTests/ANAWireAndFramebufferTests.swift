@@ -387,20 +387,26 @@ struct ANAWireAndFramebufferTests {
 
     @Test func classicCLUTAndLegacyRectCompositing() throws {
         var fb = try ANAFramebuffer(width: 32, height: 16)
-        // Update CLUT index 1 to pure bright magenta (255, 0, 255) via 0x03 sub=5
-        let customCLUT = Data([255, 255, 255, 255, 0, 255, 0, 255, 0, 0, 0, 0])
+        // Update CLUT (planar R[0..3], G[0..3], B[0..3] per live Mac OS 8.1 ANA 4.0.3 `0x03 sub=5`):
+        // index 0 = white (255,255,255), index 1 = magenta (255,0,255), index 2 = green (0,255,0), index 3 = black (0,0,0).
+        let customCLUT = Data([
+            255, 255, 0, 0,   // R[0..3]
+            255, 0, 255, 0,   // G[0..3]
+            255, 255, 0, 0,   // B[0..3]
+        ])
         let clutPkt = ANAScreenPacket.clutUpdate(
             sessionID: 1, frameSeq: 1, chunkIndex: 0, lastChunkIndex: 0,
             depth: 2, isColor: true, ctSeed: 99, rgbBytes: customCLUT
         )
         _ = try fb.apply(clutPkt)
 
-        // Apply 2-bpp Classic rect (`0x03 sub=2`, depthShift=1 -> 2-bit): byte 0x1B = 00_01_10_11 -> indices 0,1,2,3
+        // Apply 2-bpp Classic rect (`0x03 sub=2`, depthShift=2 -> `pixels >> 2` = 2-bit per `PROC_500.bin`):
+        // byte 0x1B = 00_01_10_11 -> indices 0,1,2,3
         let rectPkt = ANAScreenPacket.legacyRect(
             subType: 2, sessionID: 1, chunkIndex: 0, isLargeMTU: false,
             frameSeq: 2, packetIndex: 0, lastPacketIndex: 0,
             rect: ANAQuickDrawRect(x: 0, y: 0, width: 4, height: 1),
-            rowBytes: 1, endOfFrame: true, depthShift: 1, cursor: .hidden,
+            rowBytes: 1, endOfFrame: true, depthShift: 2, cursor: .hidden,
             pixelData: Data([0x1B])
         )
         _ = try fb.apply(rectPkt)
@@ -444,5 +450,101 @@ struct ANAWireAndFramebufferTests {
         let r3 = arq.receive(sequence: 3, tileData: Data([3]))
         #expect(r3.orderedPayloads.map(\.seq) == [3, 4])
         #expect(r3.response?.status == .ack && r3.response?.sequence == 4)
+    }
+
+    @Test func classicPlanarCLUTMultiChunkLegacyRectAndPNG() throws {
+        // Verify Classic ANA 4.0.3 2-chunk DDP planar CLUT (chunk 0 = R[0..<256]+G[0..<256],
+        // chunk 1 = B[0..<256]), depthShift (0 == 8-bit indexed), multi-chunk chunkIndex scanline span,
+        // and WASI-safe PNG export.
+        var rPlane = [UInt8](repeating: 0, count: 256)
+        var gPlane = [UInt8](repeating: 0, count: 256)
+        var bPlane = [UInt8](repeating: 0, count: 256)
+        rPlane[1] = 0x00; gPlane[1] = 0xFF; bPlane[1] = 0x00
+        rPlane[2] = 0x10; gPlane[2] = 0x20; bPlane[2] = 0xF0
+
+        var rgChunk = Data()
+        rgChunk.append(contentsOf: rPlane)
+        rgChunk.append(contentsOf: gPlane)
+
+        let clutChunk0 = ANAScreenPacket.clutUpdate(
+            sessionID: 50,
+            frameSeq: 1,
+            chunkIndex: 0,
+            lastChunkIndex: 1,
+            depth: 8,
+            isColor: true,
+            ctSeed: 1,
+            rgbBytes: rgChunk
+        )
+        let clutChunk1 = ANAScreenPacket.clutUpdate(
+            sessionID: 50,
+            frameSeq: 1,
+            chunkIndex: 1,
+            lastChunkIndex: 1,
+            depth: 8,
+            isColor: true,
+            ctSeed: 1,
+            rgbBytes: Data(bPlane)
+        )
+
+        // 300x2 8-bit rect = 600 bytes split across 2 DDP chunks (512B + 88B) so chunk 1 starts mid-scanline at byte 512 (row 1 col 212)!
+        var fb2 = try ANAFramebuffer(width: 300, height: 2)
+        _ = try fb2.apply(clutChunk0)
+        _ = try fb2.apply(clutChunk1)
+        let rect = ANAQuickDrawRect(x: 0, y: 0, width: 300, height: 2)
+        let chunk0 = ANAScreenPacket.legacyRect(
+            subType: 2,
+            sessionID: 50,
+            chunkIndex: 0,
+            isLargeMTU: false,
+            frameSeq: 2,
+            packetIndex: 0,
+            lastPacketIndex: 1,
+            rect: rect,
+            rowBytes: 300,
+            endOfFrame: false,
+            depthShift: 0, // 8-bit indexed per PROC_500.bin @ 0x1fd4
+            cursor: ANAQuickDrawPoint(x: 0, y: 0),
+            pixelData: Data(repeating: 1, count: 512)
+        )
+        #expect(try fb2.apply(chunk0) > 0)
+
+        // Chunk 1 starts at byte offset 512 (row 1 col 212) and fills remaining 88 pixels
+        let chunk1 = ANAScreenPacket.legacyRect(
+            subType: 2,
+            sessionID: 50,
+            chunkIndex: 1,
+            isLargeMTU: false,
+            frameSeq: 2,
+            packetIndex: 1,
+            lastPacketIndex: 1,
+            rect: rect,
+            rowBytes: 300,
+            endOfFrame: true,
+            depthShift: 0,
+            cursor: ANAQuickDrawPoint(x: 0, y: 0),
+            pixelData: Data(repeating: 2, count: 88)
+        )
+        #expect(try fb2.apply(chunk1) > 0)
+
+        let pRow0 = try #require(fb2.pixel(x: 0, y: 0))
+        #expect(pRow0.r == 0 && pRow0.g == 255 && pRow0.b == 0)
+        let pRow1Col212 = try #require(fb2.pixel(x: 212, y: 1))
+        #expect(pRow1Col212.r == 0x10 && pRow1Col212.g == 0x20 && pRow1Col212.b == 0xF0)
+
+        let png = try #require(fb2.toPNG())
+        #expect(png.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+        #expect(png.count > 64)
+
+        // Verify start control always sets byte +23 (capture-bounds init) even in legacy mode
+        let legacyStart = ANAScreenShareControl.start(
+            sessionID: 50,
+            controlMode: .observe,
+            bounds: ANAQuickDrawRect(x: 0, y: 0, width: 640, height: 480),
+            useTileProtocol: false
+        )
+        let encoded = ANAWireCodec.encodeScreenControl(legacyStart)
+        #expect(encoded[23] == 1)
+        #expect(encoded[25] == 0)
     }
 }

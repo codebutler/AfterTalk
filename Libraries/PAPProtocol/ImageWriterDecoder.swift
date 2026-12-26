@@ -247,7 +247,8 @@ public struct ImageWriterDecoder: Sendable {
     private enum DigitCommand {
         case lineSpacingT       // ESC T nn (nn/144")
         case leftMarginL        // ESC L nnn (character columns)
-        case dotPositionF       // ESC F nnnn (absolute dot X)
+        case dotPositionF       // ESC F nnnn (absolute dot X at current pitch DPI)
+        case lqDotPositionH     // ESC h nnnn (LQ absolute 24-pin dot X at 216 dpi; PDEF_LQ_AT_5 @ 0x02e4)
         case formLengthH        // ESC H nnnn (form length)
         case graphicsG          // ESC G nnnn (nnnn bytes)
         case graphicsSmallG     // ESC g nnn (nnn * 8 bytes)
@@ -261,6 +262,7 @@ public struct ImageWriterDecoder: Sendable {
         case ribbonColorK       // ESC K 0..6
         case repeatFillByteV(count: Int)
         case printQualityA      // ESC a 0..2 (Draft / NLQ / LQ)
+        case cutSheetFeederBin  // ESC @ n (LQ cut-sheet feeder bin 0..2; PDEF_LQ_AT_5 @ 0x2402)
     }
 
     /// Decode a complete ImageWriter II or ImageWriter LQ byte stream into rendered RGBA pages.
@@ -463,19 +465,23 @@ public struct ImageWriterDecoder: Sendable {
                 case 0x51: pitch = .ultraCondensed136       // ESC Q (17 cpi / 136 dpi)
                 case 0x70: pitch = .proportionalPica144     // ESC p (Proportional Pica / 144 dpi)
                 case 0x50: pitch = .proportionalElite160    // ESC P (Proportional Elite / 160 dpi)
+                case 0x65: pitch = .pica80                  // ESC e (ImageWriter LQ 216 dpi native pitch; PDEF_LQ_AT_5 @ 0x2486)
 
-                // Line spacing & paper motion (ImageWriter II Tech Ref Ch. 5)
+                // Line spacing & paper motion (ImageWriter II Tech Ref Ch. 5; PDEF_LQ_AT_5 @ 0x219c / 0x2402)
                 case 0x41: lineSpacingInches = 1.0 / 6.0    // ESC A (6 lpi = 24/144")
                 case 0x42: lineSpacingInches = 1.0 / 8.0    // ESC B (8 lpi = 18/144")
                 case 0x54: state = .readDigits(command: .lineSpacingT, expected: 2, buffer: []) // ESC T nn
                 case 0x66: reverseFeed = false              // ESC f (forward line feed)
                 case 0x72: reverseFeed = true               // ESC r (reverse line feed)
                 case 0x3C, 0x3E: break                      // ESC < / ESC > (bidirectional / unidirectional)
+                case 0x6F: break                            // ESC o (LQ paper-out sensor / form control; PDEF_LQ_AT_5 @ 0x219c)
+                case 0x40: state = .readSingleParam(command: .cutSheetFeederBin) // ESC @ n (LQ sheet feeder bin)
 
                 // Positioning & margins
-                case 0x4C: state = .readDigits(command: .leftMarginL, expected: 3, buffer: [])  // ESC L nnn
-                case 0x46: state = .readDigits(command: .dotPositionF, expected: 4, buffer: []) // ESC F nnnn
-                case 0x48: state = .readDigits(command: .formLengthH, expected: 4, buffer: [])  // ESC H nnnn
+                case 0x4C: state = .readDigits(command: .leftMarginL, expected: 3, buffer: [])    // ESC L nnn
+                case 0x46: state = .readDigits(command: .dotPositionF, expected: 4, buffer: [])   // ESC F nnnn
+                case 0x68: state = .readDigits(command: .lqDotPositionH, expected: 4, buffer: []) // ESC h nnnn (LQ 24-pin dot X)
+                case 0x48: state = .readDigits(command: .formLengthH, expected: 4, buffer: [])    // ESC H nnnn
 
                 // Text attributes
                 case 0x21: bold = true                      // ESC ! (boldface on)
@@ -526,6 +532,12 @@ public struct ImageWriterDecoder: Sendable {
                         let stepX = Double(dpi) / pitch.graphicsDPI
                         cursorX = effectiveLeftMarginX() + Double(count) * stepX
                         state = .normal
+                    case .lqDotPositionH:
+                        // ESC h nnnn (`LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` @ `0x02e4`):
+                        // Absolute horizontal dot position from left margin in LQ 216 dpi columns.
+                        let stepX = Double(dpi) / 216.0
+                        cursorX = effectiveLeftMarginX() + Double(count) * stepX
+                        state = .normal
                     case .formLengthH:
                         // Form length acknowledged; canvas keeps configured paper height.
                         state = .normal
@@ -566,6 +578,9 @@ public struct ImageWriterDecoder: Sendable {
                     }
                 case .printQualityA:
                     // ESC a 0 (Draft), ESC a 1 (NLQ/Correspondence), ESC a 2 (LQ)
+                    break
+                case .cutSheetFeederBin:
+                    // ESC @ 0..2 (`LQ AppleTalk ImageWriter` v7.0.1 `PDEF 5` @ `0x2402`)
                     break
                 }
 
