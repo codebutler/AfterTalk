@@ -110,6 +110,38 @@ struct TimeLordWireTests {
         let badATP = try #require(TimeLordATPHeader.parse(badData))
         #expect(TimeLordResponse.parse(atpHeader: badATP) == .bad(message: "Bad request!"))
 
+        // Verify tardis 1.6 context bytes: 0x00=Boot ("Boot"), 0x01=Chooser ("Chsr"), 0x02=Periodic ("Prdc")
+        #expect(TimeLordRequestContext(wireByte: 0x00) == .atBoot)
+        #expect(TimeLordRequestContext.atBoot.wireByte == 0x00)
+        #expect(TimeLordRequestContext.atBoot.timelordTag == "Boot")
+
+        #expect(TimeLordRequestContext(wireByte: 0x01) == .inChooser)
+        #expect(TimeLordRequestContext.inChooser.wireByte == 0x01)
+        #expect(TimeLordRequestContext.inChooser.timelordTag == "Chsr")
+
+        #expect(TimeLordRequestContext(wireByte: 0x02) == .periodic)
+        #expect(TimeLordRequestContext.periodic.wireByte == 0x02)
+        #expect(TimeLordRequestContext.periodic.timelordTag == "Prdc")
+        #expect(TimeLordRequestContext.periodic.rawValue == "periodic")
+
+        // Unknown non-zero context byte falls back to `.inChooser`
+        #expect(TimeLordRequestContext(wireByte: 0x7F) == .inChooser)
+
+        let periodicReqData = TimeLordRequest.buildGetTimeATPRequest(
+            transactionID: 0x5679,
+            xo: true,
+            context: .periodic,
+            clientMacTime: 0x2233_4455,
+            clientName: "Power Mac 7100"
+        )
+        #expect(periodicReqData[8] == 0x02) // tardis 1.6 `NETW 128 @ 0x0268` periodic context byte
+        let periodicATP = try #require(TimeLordATPHeader.parse(periodicReqData))
+        let periodicReq = TimeLordRequest.parse(atpHeader: periodicATP)
+        #expect(periodicReq.command == TimeLordConstants.commandGetTime)
+        #expect(periodicReq.context == .periodic)
+        #expect(periodicReq.clientMacTime == 0x2233_4455)
+        #expect(periodicReq.clientName == "Power Mac 7100")
+
         // Verify ATP CI bits 2..0 TRel timeout decoding per Inside AppleTalk Ch. 9 p. 9-15
         let expectedTimeouts: [(UInt8, TimeInterval)] = [
             (0b000, 30.0), (0b001, 60.0), (0b010, 120.0),
@@ -217,6 +249,66 @@ struct SNTPWireTests {
 
 @Suite("TimeLord Server End-to-End Tests")
 struct TimeLordServerTests {
+
+    @Test("TimeLordServerConfiguration defaults to .local time mode matching Timelord 1.4 & tardis 1.6")
+    func testTimeLordDefaultLocalTimeMode() async throws {
+        let defaultConfig = TimeLordServerConfiguration()
+        #expect(defaultConfig.timeZoneMode == .local)
+
+        let fixedNow = Date(timeIntervalSince1970: 1_767_225_600) // 2026-01-01 00:00:00 UTC
+        let utcPlus9 = try #require(TimeZone(secondsFromGMT: 9 * 3600))
+        let expectedLocalMac = TimeLordEpoch.macSeconds(from: fixedNow, mode: .local, timeZone: utcPlus9)
+        let gmtMac = TimeLordEpoch.macSeconds(from: fixedNow, mode: .gmt, timeZone: utcPlus9)
+        #expect(expectedLocalMac != gmtMac)
+
+        let bus = LToUDPPacketBus()
+        let serverIO = LToUDPService(isServerNode: true, preferredNode: 205, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+        let clientIO = LToUDPService(isServerNode: false, preferredNode: 43, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+
+        // Rely on default `timeZoneMode` (do NOT pass it explicitly) to verify `.local` default.
+        let server = TimeLordServer(
+            io: serverIO,
+            interface: "ltoudp://timelord-default-local",
+            ownsIO: true,
+            configuration: TimeLordServerConfiguration(serverName: "DefaultLocalTL", socket: 205),
+            clock: { fixedNow },
+            timeZone: utcPlus9
+        )
+        let serverAddr = try await server.start()
+        try await clientIO.open(interface: "ltoudp://timelord-default-local", promiscuous: true)
+        let clientAddr = AppleTalkAddress(network: serverAddr.network, node: 43, socket: 0x34)
+        try await clientIO.setLocalAddress(network: clientAddr.network, node: clientAddr.node)
+
+        defer {
+            Task {
+                await server.stop()
+                await clientIO.close()
+            }
+        }
+
+        // Send a tardis 1.6 periodic (0x02 / "Prdc") request and verify local timestamp + recorded context.
+        let periodicPayload = TimeLordRequest.buildGetTimeATPRequest(
+            transactionID: 777,
+            xo: true,
+            context: .periodic,
+            clientMacTime: expectedLocalMac &- 120,
+            clientName: "Macintosh IIci"
+        )
+        try await clientIO.sendDDP(
+            destination: serverAddr,
+            sourceSocket: clientAddr.socket,
+            protocolType: DDPConstants.protocolATP,
+            payload: periodicPayload
+        )
+        let reply = try await readNextATPResponse(from: clientIO, socket: clientAddr.socket, tid: 777)
+        #expect(TimeLordResponse.parse(atpHeader: reply) == .ok(macTimestamp: expectedLocalMac))
+
+        let snap = await server.snapshot()
+        #expect(snap.timeZoneMode == .local)
+        #expect(snap.recentSyncs.first?.context == .periodic)
+        #expect(snap.recentSyncs.first?.clientName == "Macintosh IIci")
+        #expect(snap.recentSyncs.first?.servedMacTime == expectedLocalMac)
+    }
 
     @Test("NBP discovery, ALO/XO TL_GETTIME, XO dedup + TRel, and invalid command handling over virtual AppleTalk")
     func testTimeLordEndToEnd() async throws {

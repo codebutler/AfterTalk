@@ -10,7 +10,10 @@
 // - Inside AppleTalk, Second Edition (1990), Chapter 8: Zone Information Protocol (ZIP, pp. 8-1 to 8-24)
 // - Inside AppleTalk, Second Edition (1990), Chapter 9: AppleTalk Transaction Protocol (ATP, pp. 9-1 to 9-28;
 //   ALO pp. 9-5 to 9-6; XO RspCB caching & TRel release timer pp. 9-6 to 9-8, 9-15, 9-21 to 9-25)
-// - Netatalk `etc/timelord/timelord.c` & University of Melbourne CAP Timelord / Tardis wire protocol
+// - University of Melbourne `Timelord 1.4` (`DRVR 45 .UMELTmld`: `process @ 0x045e`, local `Time`
+//   `0x020C` @ `0x04b0`), `tardis 1.6` (`NETW 128 .UMELTrds`: raw `_SetDateTime` `0xA03A` @ `0x02aa`,
+//   context `0/1/2` @ `0x0268`), and Netatalk `etc/timelord/timelord.c`
+//   (`Documentation/ReverseEngineering/02-timelord-interpoll-macip.md` §2)
 
 #if os(WASI)
 import FoundationEssentials
@@ -33,18 +36,24 @@ public struct TimeLordServerConfiguration: Sendable, Equatable {
     public var serverName: String
     /// NBP Zone name (`"*"` registers in the node's default/local zone per Ch. 7 p. 7-17).
     public var zone: String
-    /// Whether served Mac epoch timestamps use UTC (`.gmt`) or local wall-clock time (`.local`).
+    /// Whether served Mac epoch timestamps use local wall-clock time (`.local`, authentic default)
+    /// or UTC (`.gmt`, opt-in).
+    ///
+    /// Verified against `Timelord 1.4` (`DRVR 45 @ 0x04b0`, serving low-memory local `Time` `0x020C`)
+    /// and `tardis 1.6` (`NETW 128 @ 0x02a6..0x02aa`, passing the 4-byte server reply directly to
+    /// `_SetDateTime` `0xA03A` without applying PRAM GMT offset via `_ReadLocation` `0xA0E4`).
     public var timeZoneMode: TimeLordTimeZoneMode
     /// Optional explicit DDP socket number. When `nil`, allocates a dynamic socket (DAS `128...254`,
     /// Ch. 4 p. 4-5) on `AppleTalkNode` or defaults to ``TimeLordConstants/defaultStandaloneSocket``
     /// (`204`) in standalone mode.
     public var socket: UInt8?
 
-    /// Create a TimeLord server configuration.
+    /// Create a TimeLord server configuration (defaults to `.local` time to match `Timelord 1.4`
+    /// `DRVR 45 @ 0x04b0` and `tardis 1.6` `NETW 128 @ 0x02aa`).
     public init(
         serverName: String = TimeLordServerConfiguration.defaultServerName(),
         zone: String = "*",
-        timeZoneMode: TimeLordTimeZoneMode = .gmt,
+        timeZoneMode: TimeLordTimeZoneMode = .local,
         socket: UInt8? = nil
     ) {
         self.serverName = serverName
@@ -81,7 +90,7 @@ public struct TimeLordSyncRecord: Sendable, Equatable, Identifiable {
     public let clientAddress: String
     /// Optional MacRoman machine name supplied by Tardis clients.
     public let clientName: String?
-    /// Optional Tardis context (`at boot` vs `in chooser`).
+    /// Optional Tardis context (`at boot`, `in chooser`, or `periodic`).
     public let context: TimeLordRequestContext?
     /// 32-bit unsigned Classic Mac epoch timestamp returned in `TL_OK`.
     public let servedMacTime: UInt32
@@ -710,7 +719,7 @@ public enum TimeLordClient {
             transactionID: transactionID,
             xo: xo,
             atBoot: false,
-            clientMacTime: clientName != nil ? TimeLordEpoch.macSeconds(from: Date(), mode: .gmt) : nil,
+            clientMacTime: clientName != nil ? TimeLordEpoch.macSeconds(from: Date(), mode: .local) : nil,
             clientName: clientName
         )
 

@@ -154,7 +154,7 @@ struct MacIPCommand: AsyncParsableCommand {
             do {
                 let bound = try await gateway.start()
                 print("MacIP Gateway started")
-                print("  NBP Entity:   \(config.gatewayName):\(MacIPConstants.nbpGatewayType)@\(config.zone)")
+                print("  NBP Entity:   \(config.gatewayIP):\(MacIPConstants.nbpGatewayType)@\(config.zone) (\(config.gatewayName))")
                 print("  AppleTalk:    \(bound.network).\(bound.node).\(bound.socket) on \(effectiveInterface)")
                 print("  Subnet:       \(config.subnet) (gateway \(config.gatewayIP), mask \(config.subnet.mask))")
                 print("  Dynamic Pool: \(config.poolRange.lowerBound)–\(config.poolRange.upperBound)")
