@@ -1,0 +1,246 @@
+// AppStateTypes.swift
+// AfterTalkGUI
+//
+// Supporting state enums, models, and window IDs used by AppState.
+
+import Foundation
+import SwiftImGui
+import AfterTalkClient
+import AFPProtocol
+import AppleTalkCore
+import ClassicMacArchives
+import PAPProtocol
+import Shared
+
+/// Active Chooser service tile on the left icon well.
+enum ChooserServiceKind: Int32, CaseIterable {
+    case appleShare = 0
+    case laserWriter = 1
+}
+
+/// Global network access mode for AppleTalk and AFP connections (configured in AppleTalk Control Panel).
+enum NetworkAccessMode: Int32, CaseIterable {
+    case automatic = 0
+    case direct = 1
+    case helper = 2
+
+    var label: String {
+        switch self {
+        case .automatic: return "Automatic"
+        case .direct: return "Direct"
+        case .helper: return "AfterTalk Helper"
+        }
+    }
+}
+
+/// Transport mode inside the Server Address dialog.
+enum ServerAddressTransport: Int32, CaseIterable {
+    case tcp = 0
+    case appleTalk = 1
+    case ltoUDP = 2
+    case aurp = 3
+    case tashTalk = 4
+}
+
+/// A unified row inside the Chooser's server list.
+enum ChooserServerRow {
+    case sectionHeader(String)
+    case discovered(DiscoveredServer)
+    case bonjour(BonjourAFPServer)
+    case slp(SLPAFPServer)
+    case saved(SavedServer)
+
+    var stableID: String {
+        switch self {
+        case .sectionHeader(let title):
+            return "section:\(title)"
+        case .discovered(let s):
+            return "disc:\(s.id)"
+        case .bonjour(let b):
+            return "bonjour:\(b.id)"
+        case .slp(let s):
+            return "slp:\(s.id)"
+        case .saved(let s):
+            return "saved:\(s.key)"
+        }
+    }
+
+    var isSelectable: Bool {
+        switch self {
+        case .sectionHeader: return false
+        case .discovered(let s): return !s.isUnavailable
+        case .bonjour(let b): return b.hasCompatibleUAM
+        case .slp(let s): return s.hasCompatibleUAM
+        case .saved: return true
+        }
+    }
+
+    var liveDisplayName: String? {
+        switch self {
+        case .sectionHeader, .saved: return nil
+        case .discovered(let s): return s.displayName
+        case .bonjour(let b): return b.displayName
+        case .slp(let s): return s.displayName
+        }
+    }
+}
+
+/// A server selected for connection
+struct ServerSelection {
+    enum Transport {
+        case etherTalk(interface: String, address: AppleTalkAddress)
+        case ltoUDP(group: String, port: UInt16, address: AppleTalkAddress)
+        case tashTalk(device: String, address: AppleTalkAddress)
+        case aurp(peerHost: String, peerPort: UInt16, localPort: UInt16, address: AppleTalkAddress)
+        case tcp(host: String, port: UInt16)
+    }
+
+    let name: String
+    let transport: Transport
+    let bonjourName: String?
+
+    init(name: String, transport: Transport, bonjourName: String? = nil) {
+        self.name = name
+        self.transport = transport
+        self.bonjourName = bonjourName
+    }
+
+    var subtitle: String {
+        switch transport {
+        case .tcp(let host, let port):
+            let hostStr = port == 548 ? host : "\(host):\(port)"
+            return "\(hostStr) · TCP/IP"
+        case .etherTalk(let iface, let addr):
+            return "\(addr.network).\(addr.node).\(addr.socket) · AppleTalk (\(iface))"
+        case .ltoUDP(let group, let port, let addr):
+            return "\(addr.network).\(addr.node).\(addr.socket) · LToUDP (\(group):\(port))"
+        case .tashTalk(let device, let addr):
+            let short = TashTalkConstants.shortDeviceName(for: device)
+            return "\(addr.network).\(addr.node).\(addr.socket) · TashTalk (\(short))"
+        case .aurp(let peerHost, let peerPort, _, let addr):
+            return "\(addr.network).\(addr.node).\(addr.socket) · AURP (\(peerHost):\(peerPort))"
+        }
+    }
+}
+
+/// Connection metadata tracked per AFPClient for FSKit mounting
+struct ClientConnectionContext {
+    let selection: ServerSelection
+    let username: String
+    let password: String
+    let isGuest: Bool
+    let savePassword: Bool
+}
+
+/// State for an open Volume Selection window bound to an authenticated AFPClient
+@MainActor
+final class VolumeSelectState {
+    let client: AFPClient
+    let serverName: String
+    let machineType: String
+    let selection: ServerSelection
+    let username: String
+    let password: String
+    let isGuest: Bool
+    let savePassword: Bool
+    @State var volumes: [(name: String, hasPassword: Bool)]
+    @State var selectedVolumeIndex: Int32
+    @State var volumePassword: String
+    @State var openDestination: Int32  // 0 = AfterTalk, 1 = macOS Finder
+    @State var openReadOnly: Bool
+    @State var isLoadingVolumes: Bool = false
+    @State var error: String = ""
+    @State var isOpen: Bool = true
+
+    init(
+        client: AFPClient,
+        serverName: String,
+        machineType: String,
+        selection: ServerSelection,
+        username: String = "",
+        password: String = "",
+        isGuest: Bool = true,
+        savePassword: Bool = false,
+        volumes: [(name: String, hasPassword: Bool)],
+        selectedVolumeIndex: Int32,
+        volumePassword: String,
+        openDestination: Int32 = 0,
+        openReadOnly: Bool = false
+    ) {
+        self.client = client
+        self.serverName = serverName
+        self.machineType = machineType
+        self.selection = selection
+        self.username = username
+        self.password = password
+        self.isGuest = isGuest
+        self.savePassword = savePassword
+        self.volumes = volumes
+        self.selectedVolumeIndex = selectedVolumeIndex
+        self.volumePassword = volumePassword
+        self.openDestination = openDestination
+        self.openReadOnly = openReadOnly
+    }
+}
+
+/// Clipboard contents for server-side Copy / Paste between Finder windows
+@MainActor
+struct FileClipboard {
+    let client: AFPClient
+    let volumeID: UInt16
+    let sourceDirectoryID: UInt32
+    let items: [AFPFileInfo]
+}
+
+/// Active cross-window drag payload for dragging items across open Finder windows
+@MainActor
+struct ActiveDragPayload {
+    let sourceSession: BrowserSession
+    let sourceDirectoryID: UInt32
+    let items: [AFPFileInfo]
+}
+
+/// Tracks which top-level window was most recently focused (for Cmd+W and menu scoping)
+enum FocusedWindowKind {
+    case toolbar
+    case chooser
+    case serverAddress
+    case login
+    case volumeSelect
+    case browser(BrowserSession)
+    case diskImage(DiskImageSession)
+    case diskImageContentViewer(DiskImageSession)
+    case diskImageResourceViewer(DiskImageSession)
+    case textViewer(BrowserSession)
+    case resourceViewer(BrowserSession)
+    case getInfo(GetInfoEntry)
+    case connectionInfo(ConnectionInfoEntry)
+    case errorAlert
+    case widgetGallery
+    case settings
+    case appleShareActivity
+    case mountedVolumes
+    case appleTalkTools
+    case appleTalkRouter
+    case helperMonitor
+    case peers
+    case retroProxyLog
+}
+
+/// Stable ImGui window IDs so renaming visible titles never breaks focus routing
+enum AfterTalkWindowID {
+    static let toolbar = "###toolbar"
+    static let chooser = "###chooser"
+    static let serverAddress = "###server_address"
+    static let login = "###login_dialog"
+    static let volumeSelect = "###volume_select"
+    static let settings = "###settings"
+    static let appleShareActivity = "###appleshare_activity"
+    static let mountedVolumes = "###mounted_volumes"
+    static let appleTalkTools = "###appletalk_tools"
+    static let appleTalkRouter = "###appletalk_router"
+    static let helperMonitor = "###helper_monitor"
+    static let peers = "###peers"
+    static let retroProxyLog = "###retro_proxy_log"
+}
+

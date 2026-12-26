@@ -1,0 +1,490 @@
+// ScreenshotCapture+Services.swift
+// AfterTalkGUI
+//
+// Service settings & utility capture sequences (LPR Printing, Retro Proxy, MacIP, Time, Router, TashTalk, Linux FUSE).
+
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+import AfterTalkClient
+import SwiftImGui
+import CImGui
+import AFPProtocol
+import AFPServer
+import AppleTalkCore
+import AppleTalkRouter
+import RetroProxy
+import ClassicMacArchives
+import Utilities
+
+extension ScreenshotCapture {
+    static func runLPRPrintingCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let printing = appState.printSharingService
+        let savedName = printing.printerName
+        let savedIface = printing.selectedInterface
+        let savedDest = printing.destinationKind
+        let savedOutDir = printing.outputDirectory
+        let savedEnableLPR = printing.enableLPR
+        let savedLPRPort = printing.lprPort
+        let savedRunning = printing.isRunning
+        let savedBoundLPR = printing.boundLPRAddress
+        let savedJobs = printing.receivedJobs
+        let savedIdx = printing.selectedJobIndex
+
+        // 1. Settings -> Printing (Off, LPR enabled on port 515 with privilege hint)
+        printing.printerName = "AfterTalk LaserWriter"
+        printing.selectedInterface = LToUDPConstants.interfaceString()
+        printing.destinationKind = PrintDestinationKind.savePDF.rawValue
+        printing.outputDirectory = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Downloads")
+            .appendingPathComponent("AfterTalk Prints")
+            .path
+        printing.enableLPR = true
+        printing.lprPort = "515"
+        printing.isRunning = false
+        printing.boundLPRAddress = ""
+        printing.receivedJobs = []
+        printing.selectedJobIndex = -1
+        appState.selectedSettingsTab = 3
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("printing-lpr-settings-off.png", in: outputDir, focusedOnly: true)
+
+        // 2. Settings -> Printing (Running on LPR + PAP with Recent Print Jobs showing LPR & PAP)
+        printing.lprPort = "1515"
+        printing.isRunning = true
+        printing.boundLPRAddress = "192.168.1.42:1515"
+        printing.receivedJobs = [
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Quarterly Report",
+                fromAddress: "192.168.1.88",
+                byteCount: 24_576,
+                receivedAt: Date().addingTimeInterval(-90),
+                format: "PDF",
+                detail: "Saved Quarterly Report-20261225-152000.pdf",
+                outputPath: nil,
+                transport: .lpr,
+                userHost: "eric@mac9",
+                queue: "laserwriter"
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "SimpleText Note",
+                fromAddress: "65280.42",
+                byteCount: 6_144,
+                receivedAt: Date().addingTimeInterval(-420),
+                format: "PDF",
+                detail: "Saved SimpleText Note-20261225-151430.pdf",
+                outputPath: nil,
+                transport: .pap
+            ),
+        ]
+        printing.selectedJobIndex = 0
+        await waitFrames(300)
+        await snap("printing-lpr-settings-active.png", in: outputDir, focusedOnly: true)
+
+        printing.printerName = savedName
+        printing.selectedInterface = savedIface
+        printing.destinationKind = savedDest
+        printing.outputDirectory = savedOutDir
+        printing.enableLPR = savedEnableLPR
+        printing.lprPort = savedLPRPort
+        printing.isRunning = savedRunning
+        printing.boundLPRAddress = savedBoundLPR
+        printing.receivedJobs = savedJobs
+        printing.selectedJobIndex = savedIdx
+        appState.showSettings = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    static func runProxyCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        // 1. Active Retro/Readability HTTP Proxy + TLS Bridge
+        appState.retroProxyService.seedDemo(mode: .retro)
+        appState.selectedSettingsTab = 6
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("proxy-settings-active.png", in: outputDir, focusedOnly: true)
+
+        // 2. Wayback Machine Date-Pinning mode
+        appState.retroProxyService.seedDemo(mode: .wayback)
+        await waitFrames(300)
+        await snap("proxy-settings-wayback.png", in: outputDir, focusedOnly: true)
+
+        // 3. Dedicated Retro Proxy Log window
+        appState.showSettings = false
+        appState.retroProxyService.seedDemo(mode: .retro)
+        appState.retroProxyService.logFilterIndex = 0
+        appState.showRetroProxyLog = true
+        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+        await waitFrames(400)
+        await snap("proxy-connection-log.png", in: outputDir, focusedOnly: true)
+        appState.showRetroProxyLog = false
+
+        // 4. Stopped / Idle state
+        appState.retroProxyService.clearDemo()
+        appState.retroProxyService.transformModeIndex = 0
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(300)
+        await snap("proxy-settings-off.png", in: outputDir, focusedOnly: true)
+
+        appState.showSettings = false
+        await waitFrames(150)
+        Application.quit()
+    }
+    static func runMacIPCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let savedName = appState.macIPGatewayService.gatewayName
+        let savedIface = appState.macIPGatewayService.selectedInterface
+        let savedSubnet = appState.macIPGatewayService.subnetCIDR
+        let savedDNS = appState.macIPGatewayService.dnsServer
+
+        appState.macIPGatewayService.seedDemo(interface: LToUDPConstants.interfaceString())
+        appState.selectedSettingsTab = 4
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("macip-settings-active.png", in: outputDir, focusedOnly: true)
+
+        appState.macIPGatewayService.clearDemo()
+        appState.macIPGatewayService.gatewayName = "AfterTalk MacIP"
+        appState.macIPGatewayService.selectedInterface = LToUDPConstants.interfaceString()
+        appState.macIPGatewayService.subnetCIDR = "192.168.199.0/24"
+        appState.macIPGatewayService.dnsServer = "1.1.1.1"
+        await waitFrames(300)
+        await snap("macip-settings-off.png", in: outputDir, focusedOnly: true)
+
+        appState.macIPGatewayService.gatewayName = savedName
+        appState.macIPGatewayService.selectedInterface = savedIface
+        appState.macIPGatewayService.subnetCIDR = savedSubnet
+        appState.macIPGatewayService.dnsServer = savedDNS
+        appState.showSettings = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    static func runTimeCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let savedName = appState.timeServerService.serverName
+        let savedIface = appState.timeServerService.selectedInterface
+        let savedPort = appState.timeServerService.sntpPortText
+        let savedTZ = appState.timeServerService.timeZoneModeIndex
+        let savedTL = appState.timeServerService.enableTimeLord
+        let savedSNTP = appState.timeServerService.enableSNTP
+
+        appState.timeServerService.seedDemo(interface: LToUDPConstants.interfaceString())
+        appState.selectedSettingsTab = 5
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("time-settings-active.png", in: outputDir, focusedOnly: true)
+
+        appState.timeServerService.clearDemo()
+        appState.timeServerService.serverName = "AfterTalk"
+        appState.timeServerService.selectedInterface = LToUDPConstants.interfaceString()
+        appState.timeServerService.sntpPortText = "123"
+        appState.timeServerService.timeZoneModeIndex = 0
+        appState.timeServerService.enableTimeLord = true
+        appState.timeServerService.enableSNTP = true
+        await waitFrames(300)
+        await snap("time-settings-off.png", in: outputDir, focusedOnly: true)
+
+        appState.timeServerService.serverName = savedName
+        appState.timeServerService.selectedInterface = savedIface
+        appState.timeServerService.sntpPortText = savedPort
+        appState.timeServerService.timeZoneModeIndex = savedTZ
+        appState.timeServerService.enableTimeLord = savedTL
+        appState.timeServerService.enableSNTP = savedSNTP
+        appState.showSettings = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    static func runRouterCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let iface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+        appState.routerService.seedDemo(primaryInterface: iface)
+
+        // 1. Router — Ports tab
+        appState.routerService.selectedTabIndex = 0
+        appState.showAppleTalkRouter = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+        await waitFrames(450)
+        await snap("router-ports.png", in: outputDir, focusedOnly: true)
+
+        // 2. Router — Routing Table tab
+        appState.routerService.selectedTabIndex = 1
+        await waitFrames(300)
+        await snap("router-routes.png", in: outputDir, focusedOnly: true)
+
+        // 3. Router — Zones tab
+        appState.routerService.selectedTabIndex = 2
+        await waitFrames(300)
+        await snap("router-zones.png", in: outputDir, focusedOnly: true)
+        appState.showAppleTalkRouter = false
+
+        // 4. Settings — AppleTalk tab showing live Router status card
+        appState.selectedSettingsTab = 0
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("settings-appletalk-router.png", in: outputDir, focusedOnly: true)
+        appState.showSettings = false
+
+        appState.routerService.clearDemo()
+        await waitFrames(150)
+        Application.quit()
+    }
+
+
+    static func runTashTalkCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let savedEnableTT = appState.enableTashTalk
+        let savedPath = appState.tashTalkDevicePath
+        let savedDevices = appState.availableSerialDevices
+        let savedShowTT = appState.showAppleTalkTashTalkSection
+        let savedShowAURP = appState.showAppleTalkAURPSection
+        let savedShowAdv = appState.showAppleTalkAdvancedSection
+
+        // 1. Settings -> AppleTalk with detected USB serial adapter enabled
+        let demoDevices = [
+            SerialPortDevice(path: "/dev/cu.usbserial-FT8A1B2C", name: "cu.usbserial-FT8A1B2C", kind: .usbSerial),
+            SerialPortDevice(path: "/dev/cu.usbmodem14101", name: "cu.usbmodem14101", kind: .usbModem),
+        ]
+        appState.availableSerialDevices = demoDevices
+        appState.tashTalkDevicePath = demoDevices[0].path
+        appState.enableTashTalk = true
+        appState.showAppleTalkTashTalkSection = true
+        appState.showAppleTalkAURPSection = false
+        appState.showAppleTalkAdvancedSection = false
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Macintosh SE", type: "AFPServer", zone: "LocalTalk", network: 300, node: 42, socket: 254, interface: TashTalkConstants.interfaceString(device: demoDevices[0].path)),
+            ],
+            statuses: [
+                InterfaceBrowseStatus(interface: "en0", state: .browsing),
+                InterfaceBrowseStatus(interface: TashTalkConstants.interfaceString(device: demoDevices[0].path), state: .browsing),
+            ]
+        )
+        appState.selectedSettingsTab = 0
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("tashtalk-settings-detected.png", in: outputDir, focusedOnly: true)
+
+        // 2. Settings -> AppleTalk with graceful "No USB serial devices detected" state
+        appState.availableSerialDevices = []
+        appState.tashTalkDevicePath = ""
+        appState.enableTashTalk = false
+        appState.nbpBrowser.seedDemo(
+            entries: [],
+            statuses: [
+                InterfaceBrowseStatus(interface: "en0", state: .browsing),
+            ]
+        )
+        await waitFrames(350)
+        await snap("tashtalk-settings-empty.png", in: outputDir, focusedOnly: true)
+        appState.showSettings = false
+        await waitFrames(150)
+
+        // 3. AppleTalk Router with TashTalk LocalTalk port selected in Port Settings editor
+        appState.availableSerialDevices = demoDevices
+        let iface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+        appState.routerService.seedDemo(primaryInterface: iface)
+        // Add a TashTalk port and select it in the editable stopped state so the full Port Settings editor is visible
+        appState.routerService.isRunning = false
+        appState.routerService.ports.append(
+            RouterPortDraft(
+                kind: .tashTalk,
+                interface: demoDevices[0].path,
+                seedMode: .seed,
+                rangeStart: "300",
+                rangeEnd: "300",
+                zones: "PhoneNET"
+            )
+        )
+        appState.routerService.selectedPortIndex = Int32(appState.routerService.ports.count - 1)
+        appState.routerService.selectedTabIndex = 0
+        appState.showAppleTalkRouter = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+        await waitFrames(450)
+        await snap("tashtalk-router-port.png", in: outputDir, focusedOnly: true)
+        appState.showAppleTalkRouter = false
+
+        // Restore persisted state
+        appState.routerService.clearDemo()
+        appState.availableSerialDevices = savedDevices
+        appState.tashTalkDevicePath = savedPath
+        appState.enableTashTalk = savedEnableTT
+        appState.showAppleTalkTashTalkSection = savedShowTT
+        appState.showAppleTalkAURPSection = savedShowAURP
+        appState.showAppleTalkAdvancedSection = savedShowAdv
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    /// Captures macOS Finder Settings tab (regression check) and Linux FUSE Mounts Settings,
+    /// AppleTalk Settings, Mounted Volumes, and Volume Select previews.
+    static func runFuseSettingsCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        await waitFrames(250)
+
+        let savedPlatformOverride = appState.mountUIPlatformOverride
+        let savedFuseStatus = appState.fskitService.linuxFuseStatus
+        let savedMountBase = appState.fskitService.linuxMountBaseDirectory
+        let savedMounts = appState.fskitService.mountedVolumes
+        let savedSelectedID = appState.fskitService.selectedMountID
+        let savedExtStatus = appState.fskitService.extensionStatus
+
+        // 1. macOS Settings -> Finder tab (confirm no regression on macOS)
+        appState.mountUIPlatformOverride = .macOS
+        appState.selectedSettingsTab = 1
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("01-settings-macos-finder.png", in: outputDir, focusedOnly: true)
+
+        // 2. Linux Settings -> FUSE Mounts tab (Ready state with active fuse.aftertalk mounts)
+        appState.mountUIPlatformOverride = .linux
+        appState.fskitService.linuxFuseStatus = LinuxFuseStatusInfo(
+            fuseDevicePath: "/dev/fuse",
+            fuseDeviceExists: true,
+            fuseDeviceAccessible: true,
+            fusermountPath: "/usr/bin/fusermount3"
+        )
+        appState.fskitService.extensionStatus = .enabled
+        appState.fskitService.linuxMountBaseDirectory = "~/AfterTalk"
+        appState.fskitService.mountedVolumes = [
+            MountedVolumeEntry(
+                id: "/home/eric/AfterTalk/Macintosh HD",
+                name: "Macintosh HD",
+                sourceURL: "aft://192.168.1.42/Macintosh HD",
+                serverHost: "192.168.1.42",
+                mountPoint: URL(fileURLWithPath: "/home/eric/AfterTalk/Macintosh HD", isDirectory: true),
+                isReadOnly: false,
+                totalBytes: 4_294_967_296,
+                freeBytes: 2_847_391_744
+            ),
+            MountedVolumeEntry(
+                id: "/home/eric/AfterTalk/Classic Archive",
+                name: "Classic Archive",
+                sourceURL: "aft://65280.226.251/Classic Archive",
+                serverHost: "65280.226.251",
+                mountPoint: URL(fileURLWithPath: "/home/eric/AfterTalk/Classic Archive", isDirectory: true),
+                isReadOnly: true,
+                totalBytes: 1_073_741_824,
+                freeBytes: 412_316_860
+            ),
+        ]
+        appState.fskitService.selectedMountID = "/home/eric/AfterTalk/Macintosh HD"
+        appState.selectedSettingsTab = 1
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("02-settings-linux-fuse-ready.png", in: outputDir, focusedOnly: true)
+
+        // 3. Linux Settings -> FUSE Mounts tab (Unavailable state showing /dev/fuse + fusermount3 guidance)
+        appState.fskitService.linuxFuseStatus = LinuxFuseStatusInfo(
+            fuseDevicePath: "/dev/fuse",
+            fuseDeviceExists: true,
+            fuseDeviceAccessible: false,
+            fusermountPath: nil
+        )
+        appState.fskitService.extensionStatus = .notInstalled
+        appState.fskitService.mountedVolumes = []
+        appState.fskitService.selectedMountID = nil
+        await waitFrames(300)
+        await snap("03-settings-linux-fuse-unavailable.png", in: outputDir, focusedOnly: true)
+
+        // 4. Linux Settings -> AppleTalk tab (no macOS Helper / Network Access controls)
+        let savedAdvancedOpen = appState.showAppleTalkAdvancedSection
+        appState.showAppleTalkAdvancedSection = true
+        appState.selectedSettingsTab = 0
+        await waitFrames(300)
+        await snap("04-settings-linux-appletalk.png", in: outputDir, focusedOnly: true)
+        appState.showAppleTalkAdvancedSection = savedAdvancedOpen
+        appState.showSettings = false
+
+        // 5. Linux Mounted Volumes window
+        appState.fskitService.extensionStatus = .enabled
+        appState.fskitService.mountedVolumes = [
+            MountedVolumeEntry(
+                id: "/home/eric/AfterTalk/Macintosh HD",
+                name: "Macintosh HD",
+                sourceURL: "aft://192.168.1.42/Macintosh HD",
+                serverHost: "192.168.1.42",
+                mountPoint: URL(fileURLWithPath: "/home/eric/AfterTalk/Macintosh HD", isDirectory: true),
+                isReadOnly: false,
+                totalBytes: 4_294_967_296,
+                freeBytes: 2_847_391_744
+            ),
+        ]
+        appState.fskitService.selectedMountID = "/home/eric/AfterTalk/Macintosh HD"
+        appState.showMountedVolumes = true
+        SetWindowFocus.now(AfterTalkWindowID.mountedVolumes)
+        await waitFrames(350)
+        await snap("05-mounted-volumes-linux.png", in: outputDir, focusedOnly: true)
+        appState.showMountedVolumes = false
+
+        // 6. Linux Volume Select dialog ("File Manager (FUSE)")
+        let demoClient = AFPClient(transport: DemoNoOpAFPTransport())
+        appState.volumeSelectState = VolumeSelectState(
+            client: demoClient,
+            serverName: "Quadra 800",
+            machineType: "Macintosh",
+            selection: ServerSelection(name: "Quadra 800", transport: .tcp(host: "192.168.1.42", port: 548)),
+            volumes: [("Macintosh HD", false), ("Classic Archive", false)],
+            selectedVolumeIndex: 0,
+            volumePassword: "",
+            openDestination: 1
+        )
+        SetWindowFocus.now(AfterTalkWindowID.volumeSelect)
+        await waitFrames(350)
+        await snap("06-volume-select-linux.png", in: outputDir, focusedOnly: true)
+        appState.volumeSelectState = nil
+
+        // Restore state cleanly
+        appState.mountUIPlatformOverride = savedPlatformOverride
+        appState.fskitService.linuxFuseStatus = savedFuseStatus
+        appState.fskitService.linuxMountBaseDirectory = savedMountBase
+        appState.fskitService.mountedVolumes = savedMounts
+        appState.fskitService.selectedMountID = savedSelectedID
+        appState.fskitService.extensionStatus = savedExtStatus
+        await waitFrames(150)
+        PlatformBridge.exitProcess(0)
+    }
+}
