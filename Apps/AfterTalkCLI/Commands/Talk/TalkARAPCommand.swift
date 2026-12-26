@@ -31,8 +31,11 @@ extension TalkCommand {
         @Option(name: .long, help: "Serial device path (e.g. /dev/cu.usbserial-... or /dev/ttyUSB0)")
         var serial: String?
 
+        @Flag(name: .long, help: "List available local serial ports and exit")
+        var listSerialPorts: Bool = false
+
         @Option(name: .long, help: "Serial baud rate (default: 57600; supports 1200–230400)")
-        var baud: UInt32 = ARAPConstants.defaultBaudRate
+        var baud: UInt32 = ARAPServerConfiguration.Defaults.serialBaudRate
 
         @Flag(name: .long, help: "Disable RTS/CTS hardware flow control (for 3-wire null-modem cables)")
         var noFlowControl: Bool = false
@@ -41,7 +44,7 @@ extension TalkCommand {
         var tcpPort: UInt16?
 
         @Option(name: .long, help: "TCP listener bind host (default: 0.0.0.0)")
-        var tcpHost: String = "0.0.0.0"
+        var tcpHost: String = ARAPServerConfiguration.Defaults.tcpBindHost
 
         @Flag(name: .long, help: "Real physical modem answer mode (sends ATZ, answers RING with ATA)")
         var modemAnswer: Bool = false
@@ -62,13 +65,19 @@ extension TalkCommand {
         var passwordStdin: Bool = false
 
         @Option(name: .long, help: "AppleTalk zone name for the ARAP dial-in network (default: Dial-In)")
-        var zone: String = ARAPConstants.defaultZone
+        var zone: String = ARAPServerConfiguration.Defaults.zone
 
         @Option(name: .long, help: "Virtual AppleTalk network number for dial-in clients (default: 500)")
-        var network: UInt16 = ARAPConstants.defaultNetwork
+        var network: UInt16 = ARAPServerConfiguration.Defaults.network
 
         @Option(name: .long, help: "ARAP server display name advertised during login (default: AfterTalk ARAP)")
-        var serverName: String = ARAPConstants.defaultServerName
+        var serverName: String = ARAPServerConfiguration.Defaults.serverName
+
+        @Option(name: .long, help: "Optional greeting banner sent to dial-in clients during authentication")
+        var banner: String = ARAPServerConfiguration.Defaults.banner
+
+        @Option(name: .long, help: "Maximum connection duration per dial-in session in seconds (0 = unlimited)")
+        var maxConnectTime: UInt32 = ARAPServerConfiguration.Defaults.maxConnectTimeSeconds
 
         @Option(
             name: .long,
@@ -79,10 +88,22 @@ extension TalkCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
+            if listSerialPorts {
+                let devices = SerialPortDiscovery.availableDevices()
+                if devices.isEmpty {
+                    print("No serial ports found.")
+                } else {
+                    for dev in devices {
+                        print("\(dev.path)  (\(dev.displayLabel))")
+                    }
+                }
+                return
+            }
+
             // Default to TCP port 2323 if neither --serial nor --tcp-port was explicitly provided.
             let effectiveSerial = serial?.trimmingCharacters(in: .whitespacesAndNewlines)
             let hasSerial = !(effectiveSerial?.isEmpty ?? true)
-            let effectiveTCPPort: UInt16? = tcpPort ?? (hasSerial ? nil : ARAPConstants.defaultTCPPort)
+            let enableTCP = (tcpPort != nil) || !hasSerial
 
             // Resolve user credentials & guest access policy.
             var accounts: [ARAPUserAccount] = []
@@ -101,7 +122,6 @@ extension TalkCommand {
             }
 
             let allowGuest = guest || accounts.isEmpty
-            let authPolicy = ARAPAuthPolicy(allowGuest: allowGuest, users: accounts)
 
             // Parse optional bridge ports so dial-in Macs can reach local EtherTalk / LToUDP / TashTalk networks.
             var extraPorts: [any RouterPort] = []
@@ -143,20 +163,28 @@ extension TalkCommand {
                 }
             }
 
-            let initLine = modemInit.hasSuffix("\r") ? modemInit : "\(modemInit)\r"
-            let serverConfig = ARAPServerConfiguration(
-                serialDevicePath: hasSerial ? effectiveSerial : nil,
-                serialBaudRate: baud,
-                serialHardwareFlowControl: !noFlowControl,
-                tcpBindHost: tcpHost,
-                tcpPort: effectiveTCPPort,
-                modemMode: modemAnswer ? .physicalModemAnswer : .nullModemEmulator,
-                physicalModemInit: initLine,
-                network: network,
-                zone: zone,
-                serverName: serverName,
-                authPolicy: authPolicy
-            )
+            let serverConfig: ARAPServerConfiguration
+            do {
+                serverConfig = try ARAPServerConfiguration.build(
+                    serialDevicePath: hasSerial ? effectiveSerial : nil,
+                    serialBaudRate: baud,
+                    serialHardwareFlowControl: !noFlowControl,
+                    tcpBindHost: tcpHost,
+                    enableTCP: enableTCP,
+                    tcpPort: tcpPort,
+                    modemMode: modemAnswer ? .physicalModemAnswer : .nullModemEmulator,
+                    physicalModemInit: modemInit,
+                    network: network,
+                    zone: zone,
+                    serverName: serverName,
+                    banner: banner,
+                    allowGuest: allowGuest,
+                    users: accounts,
+                    maxConnectTimeSeconds: maxConnectTime
+                )
+            } catch {
+                throw ValidationError(error.localizedDescription)
+            }
 
             let server = ARAPServer(
                 configuration: serverConfig,

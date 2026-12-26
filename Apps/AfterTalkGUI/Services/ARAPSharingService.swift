@@ -95,20 +95,28 @@ final class ARAPSharingService {
     @State var enableSerial: Bool = false
     @State var serialDevicePath: String = ""
     @State var baudRateIndex: Int32 = ARAPBaudRatePreset.b57600.rawValue
-    @State var hardwareFlowControl: Bool = true
+    @State var hardwareFlowControl: Bool = ARAPServerConfiguration.Defaults.serialHardwareFlowControl
     @State var physicalModemAnswer: Bool = false
 
     @State var enableTCP: Bool = true
     @State var autoStart: Bool = false
-    @State var tcpPortText: String = "\(ARAPConstants.defaultTCPPort)"
+    @State var tcpPortText: String = "\(ARAPServerConfiguration.Defaults.tcpPort)"
 
-    @State var serverName: String = ARAPConstants.defaultServerName
-    @State var networkText: String = "\(ARAPConstants.defaultNetwork)"
-    @State var zoneName: String = ARAPConstants.defaultZone
+    @State var serverName: String = ARAPServerConfiguration.Defaults.serverName
+    @State var networkText: String = "\(ARAPServerConfiguration.Defaults.network)"
+    @State var zoneName: String = ARAPServerConfiguration.Defaults.zone
 
-    @State var allowGuest: Bool = true
+    @State var allowGuest: Bool = ARAPServerConfiguration.Defaults.allowGuest
     @State var registeredUsername: String = ""
     @State var registeredPassword: String = ""
+
+    /// Non-UI advanced options wired to `ARAPServerConfiguration.build` for MCP parity.
+    var tcpBindHost: String = ARAPServerConfiguration.Defaults.tcpBindHost
+    var physicalModemInit: String = ARAPServerConfiguration.Defaults.physicalModemInit
+    var banner: String = ARAPServerConfiguration.Defaults.banner
+    var maxConnectTimeSeconds: UInt32 = ARAPServerConfiguration.Defaults.maxConnectTimeSeconds
+    var modemModeOverride: ATModemMode? = nil
+    var additionalUsers: [ARAPUserAccount] = []
 
     // MARK: - Live Service State
 
@@ -125,6 +133,11 @@ final class ARAPSharingService {
     private var lastClientPhases: [String: ARAPSessionPhase] = [:]
     private var lastClientLabels: [String: String] = [:]
     private static let maxLogEntries = 200
+
+    /// Currently running `ARAPServer` actor (if active).
+    var activeServer: ARAPServer? {
+        server
+    }
 
     init() {
         loadPersistedConfig()
@@ -199,7 +212,7 @@ final class ARAPSharingService {
 
     // MARK: - Start / Stop
 
-    func start(attachedRouter: AppleTalkRouter? = nil) {
+    func start(attachedRouter: AppleTalkRouter? = nil, allowEphemeralPort: Bool = false) {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
 
@@ -214,48 +227,62 @@ final class ARAPSharingService {
         }
         var effectiveTCPPort: UInt16? = nil
         if enableTCP {
-            guard let port = parsedTCPPort else {
+            if let port = parsedTCPPort {
+                effectiveTCPPort = port
+            } else if allowEphemeralPort && tcpPortText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+                effectiveTCPPort = 0
+            } else {
                 errorMessage = "Enter a valid TCP port (1–65535)."
                 return
             }
-            effectiveTCPPort = port
         }
         guard let net = parsedNetwork else {
             errorMessage = "Enter a valid AppleTalk network number (1–65279)."
             return
         }
 
-        let cleanZone = zoneName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveZone = cleanZone.isEmpty ? ARAPConstants.defaultZone : cleanZone
-        let cleanServerName = serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveServerName = cleanServerName.isEmpty ? ARAPConstants.defaultServerName : cleanServerName
-
         let trimmedUser = registeredUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        let accounts: [ARAPUserAccount] = trimmedUser.isEmpty
+        var accounts: [ARAPUserAccount] = trimmedUser.isEmpty
             ? []
             : [ARAPUserAccount(username: trimmedUser, password: registeredPassword)]
+        accounts.append(contentsOf: additionalUsers)
         guard allowGuest || !accounts.isEmpty else {
             errorMessage = "Enable Guest access or specify a registered user account."
             return
         }
 
-        autoStart = true
+        let resolvedModemMode: ATModemMode = modemModeOverride
+            ?? (physicalModemAnswer ? .physicalModemAnswer : .nullModemEmulator)
+        let serverCfg: ARAPServerConfiguration
+        do {
+            serverCfg = try ARAPServerConfiguration.build(
+                serialDevicePath: enableSerial ? trimmedSerial : nil,
+                serialBaudRate: selectedBaudRate,
+                serialHardwareFlowControl: hardwareFlowControl,
+                tcpBindHost: tcpBindHost,
+                enableTCP: enableTCP,
+                tcpPort: effectiveTCPPort,
+                modemMode: resolvedModemMode,
+                physicalModemInit: physicalModemInit,
+                network: net,
+                zone: zoneName,
+                serverName: serverName,
+                banner: banner,
+                allowGuest: allowGuest,
+                users: accounts,
+                maxConnectTimeSeconds: maxConnectTimeSeconds
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        if !allowEphemeralPort {
+            autoStart = true
+        }
         persistConfig()
         isStarting = true
         statusMessage = "Starting Dial-In Server..."
-
-        let serverCfg = ARAPServerConfiguration(
-            serialDevicePath: enableSerial ? trimmedSerial : nil,
-            serialBaudRate: selectedBaudRate,
-            serialHardwareFlowControl: hardwareFlowControl,
-            tcpBindHost: "0.0.0.0",
-            tcpPort: effectiveTCPPort,
-            modemMode: physicalModemAnswer ? .physicalModemAnswer : .nullModemEmulator,
-            network: net,
-            zone: effectiveZone,
-            serverName: effectiveServerName,
-            authPolicy: ARAPAuthPolicy(allowGuest: allowGuest, users: accounts)
-        )
 
         let arapServer = ARAPServer(
             configuration: serverCfg,
@@ -328,6 +355,11 @@ final class ARAPSharingService {
                 await running.stop()
             }
         }
+    }
+
+    func disconnectClient(id: String, message: String = "Disconnected by administrator.") async -> Bool {
+        guard let activeServer else { return false }
+        return await activeServer.disconnectClient(id: id, message: message)
     }
 
     func clearLog() {

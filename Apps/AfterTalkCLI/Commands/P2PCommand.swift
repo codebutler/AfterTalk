@@ -21,6 +21,7 @@ struct P2PCommand: AsyncParsableCommand {
             Approve.self,
             Revoke.self,
             Block.self,
+            Unblock.self,
             Directory.self,
             Status.self,
             Export.self,
@@ -58,7 +59,7 @@ struct P2PCommand: AsyncParsableCommand {
 
         @OptionGroup var globalOptions: GlobalOptions
 
-        @Flag(name: .long, help: "Allow AppleShare access (default on)")
+        @Flag(inversion: .prefixedNo, help: "Allow AppleShare access (default: --apple-share)")
         var appleShare: Bool = true
 
         @Flag(name: .long, help: "Allow Virtual LaserWriter printing")
@@ -221,6 +222,36 @@ struct P2PCommand: AsyncParsableCommand {
                 ?? query
             store.blockPeer(peerID: targetID)
             print("Blocked peer \(NodeIdentity.fingerprint(forPeerID: targetID)) (\(targetID.prefix(16))...).")
+        }
+    }
+
+    // MARK: - aft p2p unblock
+
+    struct Unblock: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "unblock",
+            abstract: "Remove a peer from the blocked list by Peer ID, fingerprint, or display name"
+        )
+
+        @OptionGroup var globalOptions: GlobalOptions
+
+        @Argument(help: "Peer ID prefix, fingerprint (e.g. A7F2-91C4), or display name")
+        var peerQuery: String
+
+        func run() async throws {
+            globalOptions.configureLogging()
+            let store = TrustStore()
+            let query = peerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let match = store.blockedPeers.first(where: {
+                $0.peerID.hasPrefix(query)
+                    || $0.fingerprint.lowercased() == query
+                    || (!$0.displayName.isEmpty && $0.displayName.lowercased() == query)
+            }) else {
+                throw ValidationError("No blocked peer matching '\(peerQuery)'.")
+            }
+            store.unblockPeer(peerID: match.peerID)
+            let label = match.displayName.isEmpty ? match.fingerprint : "\(match.displayName) (\(match.fingerprint))"
+            print("Unblocked peer \(label).")
         }
     }
 

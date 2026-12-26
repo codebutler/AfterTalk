@@ -1298,7 +1298,8 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func sessionsSnapshot() async -> Value { .object([:]) }
     func sessionMessagesSnapshot(sessionID: String) async throws -> Value { .object([:]) }
     func transfersSnapshot() async -> Value { .object(["active_count": .int(0), "recent_count": .int(0), "active": .array([]), "recent": .array([])]) }
-    func connectAFP(savedServer: String?, transport: TransportSpec?, credentials: CredentialRef?, volume: String?, readOnly: Bool?, openInGUI: Bool) async throws -> Value { .object([:]) }
+    func connectAFP(savedServer: String?, transport: TransportSpec?, credentials: CredentialRef?, volume: String?, readOnly: Bool?, openInGUI: Bool, uam: String?) async throws -> Value { .object([:]) }
+    func changeAFPPassword(savedServer: String?, transport: TransportSpec?, username: String, oldPasswordEnv: String?, newPasswordEnv: String?, uam: String?) async throws -> Value { .object([:]) }
     func disconnectAFP(sessionID: String) async throws -> Value { .object([:]) }
     func manageVolumes(sessionID: String, action: String, volume: String?, volumePasswordEnv: String?) async throws -> Value { .object([:]) }
     func listFiles(target: FileTarget, includeHidden: Bool) async throws -> Value { .object([:]) }
@@ -1311,12 +1312,13 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func listResources(target: FileTarget, resourceType: String?) async throws -> Value { .object([:]) }
     func readResource(target: FileTarget, resourceType: String, resourceID: Int16, format: String) async throws -> (payload: Value, mediaContent: [Tool.Content]) { (.object([:]), []) }
     func getIcon(target: FileTarget?, sessionID: String?, creator: String?, fileType: String?, size: Int) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
-    func encodeArchive(source: FileTarget, outputLocalPath: String, format: String) async throws -> Value { .object([:]) }
+    func encodeArchive(source: FileTarget, outputLocalPath: String, format: String, macBinaryVersion: Int?) async throws -> Value { .object([:]) }
+    func queryTime(protocolMode: String, target: String?, transport: TransportSpec?, zone: String?, port: UInt16?, ntpVersion: UInt8?, localTime: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func queryPrinters(printer: String?, transport: TransportSpec?, zone: String?, printerTypes: [String]?, queryStatus: Bool) async throws -> Value { .object([:]) }
-    func sendPrintJob(printer: String, localPath: String?, textContent: String?, postscriptContent: String?, printerType: String?, transport: TransportSpec?, zone: String?) async throws -> Value { .object([:]) }
+    func sendPrintJob(printer: String, localPath: String?, textContent: String?, postscriptContent: String?, printerType: String?, transport: TransportSpec?, zone: String?, color: Bool) async throws -> Value { .object([:]) }
     func listServices(kind: String?) async -> Value { .object([:]) }
     func startService(kind: String, config: [String: Value]?, serviceID: String?) async throws -> Value { .object([:]) }
-    func stopService(serviceID: String, graceSeconds: Int?) async throws -> Value { .object([:]) }
+    func stopService(serviceID: String, graceSeconds: Int?, message: String?) async throws -> Value { .object([:]) }
     func serviceStatus(serviceID: String) async throws -> Value { .object([:]) }
     func serviceAction(serviceID: String, action: String, params: [String: Value]?) async throws -> Value { .object([:]) }
     func p2pStatus(includeDirectory: Bool, query: String?, accessFilter: String?) async throws -> Value { .object([:]) }
@@ -1326,12 +1328,12 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func mountVolume(mountPoint: String, savedServer: String?, transport: TransportSpec?, credentials: CredentialRef?, volume: String?, readOnly: Bool) async throws -> Value { .object([:]) }
     func unmountVolume(mountPoint: String) async throws -> Value { .object([:]) }
     func ppcListPorts(target: String, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object([:]) }
-    func ppcGetDictionary(target: String, portName: String, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object([:]) }
+    func ppcGetDictionary(target: String, portName: String, transport: TransportSpec?, credentials: CredentialRef?, language: Int16) async throws -> Value { .object([:]) }
     func ppcSendEvent(target: String, portName: String, eventClass: String, eventID: String, parameters: [String: Value]?, waitReply: Bool, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object([:]) }
     func anaDiscover(transport: TransportSpec?, host: String?, port: UInt16?, zone: String?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func anaCommand(target: String?, action: String, anaSessionID: String?, params: [String: Value]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func anaScreenshot(target: String?, anaSessionID: String?, controlMode: Bool, keepSession: Bool, refresh: Bool, useTileProtocol: Bool?, timeoutSeconds: Double, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
-    func anaInput(target: String?, anaSessionID: String?, action: String, x: Int?, y: Int?, toX: Int?, toY: Int?, steps: Int?, key: String?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, keepSession: Bool, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
+    func anaInput(target: String?, anaSessionID: String?, action: String, x: Int?, y: Int?, toX: Int?, toY: Int?, steps: Int?, key: String?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, keepSession: Bool, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
 
     func guiGetState(path: String?) async throws -> Value {
         let root: Value = .object([

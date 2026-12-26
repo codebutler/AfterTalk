@@ -28,8 +28,8 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
         seedMode: RouterSeedMode = .softSeed,
         rangeStart: String = "100",
         rangeEnd: String = "105",
-        zones: String = RouterPortConfig.defaultZoneName,
-        localPort: String = "387"
+        zones: String = AppleTalkRouterConfig.Defaults.defaultZoneName,
+        localPort: String = "\(AppleTalkRouterConfig.Defaults.aurpLocalPort)"
     ) {
         self.id = id
         self.kind = kind
@@ -161,7 +161,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
             guard !trimmedIface.isEmpty else {
                 throw RouterConfigError.invalidPortSpec("AURP port requires a peer host or IP address.")
             }
-            let localPortNum = UInt16(localPort.trimmingCharacters(in: .whitespaces)) ?? AURPConstants.defaultPort
+            let localPortNum = UInt16(localPort.trimmingCharacters(in: .whitespaces)) ?? AppleTalkRouterConfig.Defaults.aurpLocalPort
             return try RouterPortConfig.parseAURPPeerSpec(trimmedIface, localPort: localPortNum)
 
         case .p2p:
@@ -228,7 +228,7 @@ final class AppleTalkRouterService {
     @State var selectedSettingsTab: Int32 = 0 // 0 = Ports, 1 = AURP Tunnels
     @State var selectedAURPIndex: Int32 = -1
     @State var aurpPeerDraft: String = ""
-    @State var aurpLocalPortDraft: String = "\(AURPConstants.defaultPort)"
+    @State var aurpLocalPortDraft: String = "\(AppleTalkRouterConfig.Defaults.aurpLocalPort)"
     @State var selectedTabIndex: Int32 = 0 // 0 = Ports, 1 = Routing Table, 2 = Zones, 3 = Log
     @State var autoStart: Bool = false
     @State var isRunning: Bool = false
@@ -266,7 +266,7 @@ final class AppleTalkRouterService {
                 seedMode: .softSeed,
                 rangeStart: "100",
                 rangeEnd: "105",
-                zones: RouterPortConfig.defaultZoneName
+                zones: AppleTalkRouterConfig.Defaults.defaultZoneName
             ),
             RouterPortDraft(
                 kind: .ltoUDP,
@@ -274,7 +274,7 @@ final class AppleTalkRouterService {
                 seedMode: .softSeed,
                 rangeStart: "200",
                 rangeEnd: "200",
-                zones: RouterPortConfig.defaultZoneName
+                zones: AppleTalkRouterConfig.Defaults.defaultZoneName
             ),
         ]
         selectedPortIndex = 0
@@ -428,8 +428,7 @@ final class AppleTalkRouterService {
             builtConfigs = try ports.enumerated().map { idx, draft in
                 try draft.toRouterPortConfig(index: idx)
             }
-            let routerConfig = AppleTalkRouterConfig(ports: builtConfigs)
-            try routerConfig.validate()
+            let routerConfig = try AppleTalkRouterConfig.build(additionalPorts: builtConfigs)
 
             let instance = AppleTalkRouter(config: routerConfig)
             self.router = instance
@@ -509,6 +508,11 @@ final class AppleTalkRouterService {
                 await active.stop()
             }
         }
+    }
+
+    func broadcastRTMPNow() async {
+        guard let activeRouter else { return }
+        await activeRouter.broadcastRTMPNow()
     }
 
     func clearActivityLog() {

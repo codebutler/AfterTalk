@@ -20,7 +20,7 @@ struct PrintCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "print",
         abstract: "AppleTalk & LPR Printing (PAP: LaserWriter, ImageWriter II/LQ, DeskWriter, StyleWriter; RFC 1179 LPR)",
-        subcommands: [List.self, Discover.self, Status.self, Send.self, Serve.self]
+        subcommands: [List.self, Discover.self, Status.self, Send.self, Serve.self, CUPS.self]
     )
 
     @OptionGroup var root: AFTCommand
@@ -81,30 +81,11 @@ struct PrintCommand: AsyncParsableCommand {
 
     /// Parse one or more repeatable/comma-separated `--type` CLI options into ordered unique ``ClassicPrinterType`` values.
     static func parsePrinterTypes(_ rawValues: [String]) throws -> [ClassicPrinterType] {
-        guard !rawValues.isEmpty else { return [.laserWriter] }
-        var seen: Set<ClassicPrinterType> = []
-        var result: [ClassicPrinterType] = []
-        for entry in rawValues {
-            for token in entry.split(separator: ",") {
-                let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                if trimmed.lowercased() == "all" {
-                    for t in ClassicPrinterType.allCases where seen.insert(t).inserted {
-                        result.append(t)
-                    }
-                    continue
-                }
-                guard let parsed = ClassicPrinterType.from(cliToken: trimmed) else {
-                    throw ValidationError(
-                        "Unknown printer type '\(trimmed)'. Valid types: laserwriter, imagewriter, lq, deskwriter, stylewriter (or 'all')."
-                    )
-                }
-                if seen.insert(parsed).inserted {
-                    result.append(parsed)
-                }
-            }
+        do {
+            return try PrintServerServiceConfiguration.parsePrinterTypes(rawValues)
+        } catch {
+            throw ValidationError(error.localizedDescription)
         }
-        return result.isEmpty ? [.laserWriter] : result
     }
 
     /// Resolve either an explicit `net.node.socket` AppleTalk address or a classic AppleTalk
@@ -431,13 +412,13 @@ struct PrintCommand: AsyncParsableCommand {
         @OptionGroup var parent: PrintCommand
 
         @Option(name: .long, help: "Base printer name for NBP and LPR status (default: 'AfterTalk LaserWriter' or '<Base> <Type>' for multi-printer)")
-        var name: String = "AfterTalk LaserWriter"
+        var name: String = PrintServerServiceConfiguration.Defaults.printerName
 
         @Option(name: .long, help: "Virtual printer type(s): laserwriter, imagewriter, lq, deskwriter, stylewriter, or all (repeatable or comma-separated; default: laserwriter)")
         var type: [String] = []
 
         @Flag(name: .long, help: "Render authentic green-bar tractor-feed paper background on ImageWriter II / LQ output")
-        var greenBar: Bool = false
+        var greenBar: Bool = PrintServerServiceConfiguration.Defaults.greenBarPaper
 
         @Option(name: .long, help: "Directory to save received print jobs (default: ~/Downloads/AfterTalk Prints)")
         var outputDir: String?
@@ -452,25 +433,44 @@ struct PrintCommand: AsyncParsableCommand {
         var pdf: Bool = true
 
         @Option(name: .long, help: "AppleTalk zone for NBP registration (default: '*')")
-        var zone: String = "*"
+        var zone: String = PrintServerServiceConfiguration.Defaults.zone
 
         @Option(name: .long, help: "Maximum concurrent PAP print jobs per printer (default: 1)")
-        var maxJobs: Int = 1
+        var maxJobs: Int = PrintServerServiceConfiguration.Defaults.maxConcurrentJobs
 
         @Flag(name: .long, help: "Enable RFC 1179 LPR TCP listener (for Mac OS 8.1-9 Desktop Printer Utility)")
-        var lpr: Bool = false
+        var lpr: Bool = PrintServerServiceConfiguration.Defaults.enableLPR
 
         @Flag(name: .long, help: "Serve RFC 1179 LPR over TCP/IP only (disable AppleTalk PAP)")
-        var lprOnly: Bool = false
+        var lprOnly: Bool = PrintServerServiceConfiguration.Defaults.lprOnly
+
+        @Option(name: .long, help: "Local bind host for RFC 1179 LPR TCP listener (default: 0.0.0.0)")
+        var lprHost: String = PrintServerServiceConfiguration.Defaults.lprBindHost
 
         @Option(name: .long, help: "TCP port for LPR listener (default: 515; use e.g. 1515 without root)")
-        var lprPort: UInt16 = LPRConstants.defaultPort
+        var lprPort: UInt16 = PrintServerServiceConfiguration.Defaults.lprPort
 
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            let printerTypes = try PrintCommand.parsePrinterTypes(type)
-            let processingOptions = PrintProcessingOptions(greenBarPaper: greenBar)
+            let isLPROnly = lprOnly || (parent.transport?.lowercased() == "lpr")
+            let serviceConfig: PrintServerServiceConfiguration
+            do {
+                serviceConfig = try PrintServerServiceConfiguration.build(
+                    printerName: name,
+                    printerTypeTokens: type,
+                    zone: zone,
+                    maxConcurrentJobs: maxJobs,
+                    greenBarPaper: greenBar,
+                    enableLPR: lpr,
+                    lprOnly: isLPROnly,
+                    lprBindHost: lprHost,
+                    lprPort: lprPort
+                )
+            } catch {
+                throw ValidationError(error.localizedDescription)
+            }
+            let processingOptions = serviceConfig.processingOptions
 
             let outputMode: PrintOutputMode
             let destinationSummary: String
@@ -506,9 +506,8 @@ struct PrintCommand: AsyncParsableCommand {
                 }
             }
 
-            let isLPROnly = lprOnly || (parent.transport?.lowercased() == "lpr")
-            let enableLPR = lpr || isLPROnly
-            let enablePAP = !isLPROnly
+            let enableLPR = serviceConfig.enableLPR
+            let enablePAP = !serviceConfig.lprOnly
 
             var papIO: AppleTalkDatagramIO?
             var multiPAPServer: PAPMultiPrinterServer?
@@ -516,10 +515,7 @@ struct PrintCommand: AsyncParsableCommand {
 
             do {
                 if enableLPR {
-                    let lprConfig = LPRServerConfiguration(
-                        printerName: name,
-                        port: lprPort
-                    )
+                    let lprConfig = serviceConfig.buildLPRConfiguration()
                     let server = LPRServer(
                         configuration: lprConfig,
                         onJobReceived: { job in
@@ -538,24 +534,11 @@ struct PrintCommand: AsyncParsableCommand {
                     let boundPort = try await server.start()
                     lprServer = server
                     let hostHint = LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1"
-                    print("LPR (RFC 1179) virtual print server '\(name.sanitizedForDisplay())' listening on \(hostHint):\(boundPort)")
+                    print("LPR (RFC 1179) virtual print server '\(serviceConfig.printerName.sanitizedForDisplay())' listening on \(hostHint):\(boundPort) (bind \(lprConfig.bindHost))")
                 }
 
                 if enablePAP {
-                    let configs: [PAPServerConfiguration] = printerTypes.map { pType in
-                        let effectiveName: String
-                        if printerTypes.count == 1 && (pType == .laserWriter || name != "AfterTalk LaserWriter") {
-                            effectiveName = name
-                        } else {
-                            effectiveName = pType.derivedPrinterName(fromBaseName: name)
-                        }
-                        return PAPServerConfiguration(
-                            printerName: effectiveName,
-                            printerType: pType,
-                            zone: zone,
-                            maxConcurrentJobs: max(1, maxJobs)
-                        )
-                    }
+                    let configs = serviceConfig.buildPAPConfigurations()
 
                     let firstSocket = configs.first?.slsSocket ?? PAPConstants.defaultSLSSocket
                     let (io, iface) = try await parent.openDatagramIO(replySocket: firstSocket, isServerNode: true)
@@ -585,9 +568,9 @@ struct PrintCommand: AsyncParsableCommand {
                     let boundList = try await server.start()
                     multiPAPServer = server
                     for bound in boundList {
-                        print("Virtual \(bound.printerType.displayName) '\(bound.printerName.sanitizedForDisplay()):\(bound.nbpType)@\(zone.sanitizedForDisplay())' listening on \(bound.address.network).\(bound.address.node).\(bound.address.socket) (\(iface))")
+                        print("Virtual \(bound.printerType.displayName) '\(bound.printerName.sanitizedForDisplay()):\(bound.nbpType)@\(serviceConfig.zone.sanitizedForDisplay())' listening on \(bound.address.network).\(bound.address.node).\(bound.address.socket) (\(iface))")
                     }
-                    if greenBar && (printerTypes.contains(.imageWriterII) || printerTypes.contains(.imageWriterLQ)) {
+                    if serviceConfig.greenBarPaper && (serviceConfig.printerTypes.contains(.imageWriterII) || serviceConfig.printerTypes.contains(.imageWriterLQ)) {
                         print("ImageWriter tractor-feed green-bar paper styling enabled.")
                     }
                 }
@@ -621,6 +604,29 @@ struct PrintCommand: AsyncParsableCommand {
                 await multiPAPServer?.stop()
                 await papIO?.close()
                 throw error
+            }
+        }
+    }
+
+    // MARK: - aft print cups
+
+    struct CUPS: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "cups",
+            abstract: "List available local CUPS printer queues (for use with `aft print serve --cups-printer`)"
+        )
+
+        @OptionGroup var parent: PrintCommand
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let printers = PrintOutputBackend.listCUPSPrinters()
+            if printers.isEmpty {
+                print("No local CUPS printers found.")
+                return
+            }
+            for printer in printers {
+                print(printer)
             }
         }
     }

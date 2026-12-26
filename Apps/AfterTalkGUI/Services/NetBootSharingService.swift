@@ -44,18 +44,30 @@ final class NetBootSharingService {
         .appendingPathComponent("NetBoot")
         .path
     @State var serverIPText: String = NetBootServerCoordinator.detectDefaultServerIP().description
-    @State var serverName: String = "AfterTalk NetBoot"
-    @State var tftpPortText: String = "\(TFTPConstants.defaultPort)"
-    @State var bsdpPortText: String = "\(BOOTPConstants.serverPort)"
-    @State var afpPortText: String = "548"
-    @State var startAFPServer: Bool = true
+    @State var serverName: String = NetBootServerConfiguration.Defaults.serverName
+    @State var tftpPortText: String = "\(NetBootServerConfiguration.Defaults.tftpPort)"
+    @State var bsdpPortText: String = "\(NetBootServerConfiguration.Defaults.bsdpPort)"
+    @State var afpPortText: String = "\(NetBootServerConfiguration.Defaults.afpPort)"
+    @State var startAFPServer: Bool = NetBootServerConfiguration.Defaults.startAFPServer
     @State var autoStart: Bool = false
 
     // Strictly disabled by default for LAN DHCP safety!
     @State var enableNetBoot1: Bool = false
     @State var netBoot1RangeText: String = ""
-    @State var netBoot1MaskText: String = "255.255.255.0"
+    @State var netBoot1MaskText: String = NetBootServerConfiguration.Defaults.netBoot1SubnetMask.description
     @State var netBoot1ReservationsText: String = ""
+
+    /// Non-UI advanced options wired to `NetBootServerConfiguration.build` for MCP parity.
+    var clientsDirectory: String = ""
+    var bindHost: String = NetBootServerConfiguration.Defaults.bindHost
+    var sharedVolumeName: String = NetBootServerConfiguration.Defaults.sharedVolumeName
+    var shadowVolumeName: String = NetBootServerConfiguration.Defaults.shadowVolumeName
+    var afpUsername: String = NetBootServerConfiguration.Defaults.afpUsername
+    var afpPassword: String = NetBootServerConfiguration.Defaults.afpPassword
+    var defaultShadowSizeBytes: UInt64 = NetBootServerConfiguration.Defaults.defaultShadowSizeBytes
+    var netBoot1RouterText: String = ""
+    var netBoot1DNSText: String = ""
+    var netBoot1LeaseSeconds: UInt32 = NetBootServerConfiguration.Defaults.netBoot1LeaseSeconds
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
@@ -82,6 +94,23 @@ final class NetBootSharingService {
 
     private var coordinator: NetBootServerCoordinator?
     private var serviceTask: Task<Void, Never>?
+
+    /// Currently running `NetBootServerCoordinator` actor (if active).
+    var activeCoordinator: NetBootServerCoordinator? {
+        coordinator
+    }
+
+    var resolvedImagesDirectoryURL: URL {
+        URL(fileURLWithPath: Self.expandUserPath(imagesDirectory), isDirectory: true)
+    }
+
+    var resolvedClientsDirectoryURL: URL {
+        let trimmed = clientsDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return URL(fileURLWithPath: Self.expandUserPath(trimmed), isDirectory: true)
+        }
+        return resolvedImagesDirectoryURL.appendingPathComponent("NetBootClients", isDirectory: true)
+    }
 
     init() {
         loadPersistedConfig()
@@ -208,21 +237,26 @@ final class NetBootSharingService {
 
     /// Scan `imagesDirectory` for `.nbi` bundles / Classic Mac `Mac OS ROM` + `.img` sets.
     func rescanImages() {
-        let expanded = Self.expandUserPath(imagesDirectory)
-        let url = URL(fileURLWithPath: expanded, isDirectory: true)
-        let activeCoord = coordinator
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if let activeCoord {
-                self.discoveredImages = await activeCoord.reloadImages()
-            } else {
-                let mgr = NetBootImageManager(imagesDirectory: url)
-                self.discoveredImages = await mgr.discoverImages()
-            }
+            _ = await self.reloadImages()
         }
     }
 
-    func start() {
+    /// Re-scan `imagesDirectory` (and push updated images to the live BSDP responder when running).
+    func reloadImages() async -> [NetBootImageSet] {
+        if let activeCoordinator {
+            let images = await activeCoordinator.reloadImages()
+            self.discoveredImages = images
+            return images
+        }
+        let mgr = NetBootImageManager(imagesDirectory: resolvedImagesDirectoryURL)
+        let images = await mgr.discoverImages()
+        self.discoveredImages = images
+        return images
+    }
+
+    func start(allowEphemeralPort: Bool = false) {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
 
@@ -232,64 +266,84 @@ final class NetBootSharingService {
             errorMessage = "Images folder does not exist: \(expandedDir)"
             return
         }
-        guard let ip = parsedServerIP else {
-            errorMessage = "Enter a valid local Server IPv4 address."
-            return
-        }
-        guard let tPort = parsedTFTPPort, let bPort = parsedBSDPPort else {
+        let tPort: UInt16
+        if let p = parsedTFTPPort {
+            tPort = p
+        } else if allowEphemeralPort && tftpPortText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+            tPort = 0
+        } else {
             errorMessage = "Enter valid UDP ports (1–65535) for TFTP and BSDP."
             return
         }
-        let aPort = parsedAFPPort ?? 548
-        if startAFPServer && parsedAFPPort == nil {
-            errorMessage = "Enter a valid TCP port (1–65535) for AFP."
+        let bPort: UInt16
+        if let p = parsedBSDPPort {
+            bPort = p
+        } else if allowEphemeralPort && bsdpPortText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+            bPort = 0
+        } else {
+            errorMessage = "Enter valid UDP ports (1–65535) for TFTP and BSDP."
+            return
+        }
+        let aPort: UInt16
+        if startAFPServer {
+            if let p = parsedAFPPort {
+                aPort = p
+            } else if allowEphemeralPort && afpPortText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+                aPort = 0
+            } else {
+                errorMessage = "Enter a valid TCP port (1–65535) for AFP."
+                return
+            }
+        } else {
+            aPort = NetBootServerConfiguration.Defaults.afpPort
+        }
+
+        let reservationSpecs = netBoot1ReservationsText
+            .split(whereSeparator: { $0 == "," || $0 == ";" || $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        let config: NetBootServerConfiguration
+        do {
+            config = try NetBootServerConfiguration.build(
+                imagesDirectoryPath: expandedDir,
+                clientsDirectoryPath: clientsDirectory.isEmpty ? nil : clientsDirectory,
+                serverIP: serverIPText,
+                bindHost: bindHost,
+                tftpPort: tPort,
+                bsdpPort: bPort,
+                startAFPServer: startAFPServer,
+                afpPort: aPort,
+                serverName: serverName,
+                sharedVolumeName: sharedVolumeName,
+                shadowVolumeName: shadowVolumeName,
+                afpUsername: afpUsername,
+                afpPassword: afpPassword,
+                defaultShadowSizeBytes: defaultShadowSizeBytes,
+                enableNetBoot1: enableNetBoot1,
+                netBoot1IPRange: netBoot1RangeText.isEmpty ? nil : netBoot1RangeText,
+                netBoot1Reservations: reservationSpecs,
+                netBoot1SubnetMask: netBoot1MaskText,
+                netBoot1Router: netBoot1RouterText.isEmpty ? nil : netBoot1RouterText,
+                netBoot1DNS: netBoot1DNSText.isEmpty ? nil : netBoot1DNSText,
+                netBoot1LeaseSeconds: netBoot1LeaseSeconds
+            )
+        } catch {
+            errorMessage = error.localizedDescription
             return
         }
 
-        var nb1 = NetBoot1Config(isEnabled: false)
-        if enableNetBoot1 {
-            guard let mask = NetBootIPv4(string: netBoot1MaskText) else {
-                errorMessage = "Enter a valid NetBoot 1.0 Subnet Mask."
-                return
-            }
-            let parsedRes = parsedNetBoot1Reservations
-            if let bad = parsedRes.invalidToken {
-                errorMessage = "Invalid MAC=IP reservation: '\(bad)'."
-                return
-            }
-            let range = parsedNetBoot1Range
-            if !netBoot1RangeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && range == nil {
-                errorMessage = "Invalid NetBoot 1.0 IP range (expected startIP-endIP)."
-                return
-            }
-            if range == nil && parsedRes.map.isEmpty {
-                errorMessage = "NetBoot 1.0 BOOTP requires a non-overlapping IP range or MAC=IP reservation."
-                return
-            }
-            nb1 = NetBoot1Config(
-                isEnabled: true,
-                ipRange: range,
-                reservations: parsedRes.map,
-                subnetMask: mask
-            )
+        if config.netBoot1.isEnabled && config.netBoot1.ipRange == nil && config.netBoot1.reservations.isEmpty {
+            errorMessage = "NetBoot 1.0 BOOTP requires a non-overlapping IP range or MAC=IP reservation."
+            return
         }
 
-        autoStart = true
+        if !allowEphemeralPort {
+            autoStart = true
+        }
         persistConfig()
         isStarting = true
         statusMessage = "Starting NetBoot Server..."
-
-        let cleanName = serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let config = NetBootServerConfiguration(
-            imagesDirectory: URL(fileURLWithPath: expandedDir, isDirectory: true),
-            serverIP: ip,
-            tftpPort: tPort,
-            bsdpPort: bPort,
-            startAFPServer: startAFPServer,
-            afpPort: aPort,
-            serverName: cleanName.isEmpty ? "AfterTalk NetBoot" : cleanName,
-            netBoot1: nb1
-        )
 
         serviceTask = Task { @MainActor [weak self] in
             guard let self else { return }

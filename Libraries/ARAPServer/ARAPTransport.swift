@@ -84,6 +84,88 @@ public struct ARAPServerConfiguration: Equatable, Sendable {
         self.maxConnectTimeSeconds = maxConnectTimeSeconds
     }
 
+    /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
+    public enum Defaults {
+        public static let serialBaudRate: UInt32 = ARAPConstants.defaultBaudRate
+        public static let serialHardwareFlowControl = true
+        public static let tcpBindHost = "0.0.0.0"
+        public static let tcpPort: UInt16 = ARAPConstants.defaultTCPPort
+        public static let modemMode: ATModemMode = .nullModemEmulator
+        public static let physicalModemInit = "ATZ\r"
+        public static let network: UInt16 = ARAPConstants.defaultNetwork
+        public static let zone = ARAPConstants.defaultZone
+        public static let serverName = ARAPConstants.defaultServerName
+        public static let banner = ""
+        public static let allowGuest = true
+        public static let maxConnectTimeSeconds: UInt32 = 0
+    }
+
+    /// Build a validated ``ARAPServerConfiguration`` from normalized frontend options.
+    ///
+    /// Automatically appends a trailing `"\r"` to `physicalModemInit` when omitted, validates
+    /// the AppleTalk network range (`1...65279`), ensures at least one transport (serial or TCP)
+    /// is enabled, and derives ``ARAPAuthPolicy`` consistently across CLI, GUI, and MCP.
+    public static func build(
+        serialDevicePath: String? = nil,
+        serialBaudRate: UInt32 = Defaults.serialBaudRate,
+        serialHardwareFlowControl: Bool = Defaults.serialHardwareFlowControl,
+        tcpBindHost: String? = nil,
+        enableTCP: Bool = true,
+        tcpPort: UInt16? = nil,
+        modemMode: ATModemMode = Defaults.modemMode,
+        physicalModemInit: String? = nil,
+        network: UInt16 = Defaults.network,
+        zone: String? = nil,
+        serverName: String? = nil,
+        banner: String? = nil,
+        allowGuest: Bool = Defaults.allowGuest,
+        users: [ARAPUserAccount] = [],
+        maxConnectTimeSeconds: UInt32 = Defaults.maxConnectTimeSeconds
+    ) throws -> ARAPServerConfiguration {
+        let trimmedSerial = serialDevicePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveSerial: String? = (trimmedSerial?.isEmpty ?? true) ? nil : trimmedSerial
+        let effectiveTCPPort: UInt16? = enableTCP ? (tcpPort ?? Defaults.tcpPort) : nil
+        guard effectiveSerial != nil || effectiveTCPPort != nil else {
+            throw ARAPServerError.noTransportsConfigured
+        }
+        guard network >= 1 && network <= 0xFEFF else {
+            throw ARAPServerError.invalidNetwork(network)
+        }
+
+        let trimmedHost = (tcpBindHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveHost = trimmedHost.isEmpty ? Defaults.tcpBindHost : trimmedHost
+
+        let rawInit = (physicalModemInit ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveInit: String
+        if rawInit.isEmpty {
+            effectiveInit = Defaults.physicalModemInit
+        } else {
+            effectiveInit = rawInit.hasSuffix("\r") ? rawInit : (rawInit + "\r")
+        }
+
+        let trimmedZone = (zone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveZone = trimmedZone.isEmpty ? Defaults.zone : trimmedZone
+
+        let trimmedName = (serverName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveName = trimmedName.isEmpty ? Defaults.serverName : trimmedName
+
+        return ARAPServerConfiguration(
+            serialDevicePath: effectiveSerial,
+            serialBaudRate: serialBaudRate,
+            serialHardwareFlowControl: serialHardwareFlowControl,
+            tcpBindHost: effectiveHost,
+            tcpPort: effectiveTCPPort,
+            modemMode: modemMode,
+            physicalModemInit: effectiveInit,
+            network: network,
+            zone: effectiveZone,
+            serverName: effectiveName,
+            banner: banner ?? Defaults.banner,
+            authPolicy: ARAPAuthPolicy(allowGuest: allowGuest, users: users),
+            maxConnectTimeSeconds: maxConnectTimeSeconds
+        )
+    }
+
     /// Build the per-session configuration derived from this server configuration.
     public func makeSessionConfiguration(forTCP: Bool) -> ARAPSessionConfiguration {
         // TCP listeners always use null-modem/auto-detect MNP4 (never physical-modem RING/ATA).
@@ -403,6 +485,24 @@ public actor ARAPServer {
 
         notifyUpdate()
         serverLogger.info("ARAP server stopped")
+    }
+
+    /// Disconnect a single active dial-in client session by its snapshot/session ID.
+    ///
+    /// Sends an authentic ARAP `DISCONNECT` (`0x0013`) frame with `reason: .serverDisconnect`
+    /// and tears down the session cleanly. Returns `true` if a matching session was found.
+    @discardableResult
+    public func disconnectClient(
+        id: String,
+        message: String = "Disconnected by administrator."
+    ) async -> Bool {
+        guard let session = activeSessions.removeValue(forKey: id) else {
+            return false
+        }
+        clientSnapshots.removeValue(forKey: id)
+        await session.stop(reason: .serverDisconnect, message: message)
+        notifyUpdate()
+        return true
     }
 
     /// Attach an already-open `SerialByteStream` (e.g., from a test or custom transport)

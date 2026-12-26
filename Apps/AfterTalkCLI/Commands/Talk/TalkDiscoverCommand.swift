@@ -9,6 +9,7 @@ import Foundation
 import AppleTalkCore
 import AFPProtocol
 import AFPSession
+import AfterTalkClient
 import Shared
 
 extension TalkCommand {
@@ -17,7 +18,7 @@ extension TalkCommand {
     struct Discover: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "discover",
-            abstract: "Discover AppleTalk entities via NBP (AFPServer by default, or --type / --all) and optional SLP"
+            abstract: "Discover AppleTalk entities via NBP (AFPServer by default, or --type / --all) and optional SLP / Bonjour"
         )
 
         @OptionGroup var parent: TalkCommand
@@ -43,6 +44,12 @@ extension TalkCommand {
         @Option(name: .long, help: "SLP scope to query (default: 'DEFAULT')")
         var slpScope: String = SLPConstants.defaultScope
 
+        @Flag(name: .long, help: "Discover AFP-over-TCP servers via Bonjour (_afpovertcp._tcp) instead of AppleTalk NBP")
+        var bonjour: Bool = false
+
+        @Flag(name: .long, help: "Include AFP-over-TCP servers discovered via Bonjour (_afpovertcp._tcp) alongside NBP")
+        var includeBonjour: Bool = false
+
         @Option(name: .long, help: "Discovery timeout in seconds (default: 3.0)")
         var timeout: Double = 3.0
 
@@ -64,11 +71,14 @@ extension TalkCommand {
             parent.root.globalOptions.configureLogging()
 
             let slpOnly = slp || parent.transport?.lowercased() == "slp"
-            if slpOnly {
+            let bonjourOnly = bonjour || parent.transport?.lowercased() == "bonjour"
+            if slpOnly || bonjourOnly {
+                let wantSLP = slpOnly || includeSLP
+                let wantBonjour = bonjourOnly || includeBonjour
                 if watch {
-                    try await runSLPWatch()
+                    try await runTCPWatch(wantSLP: wantSLP, wantBonjour: wantBonjour)
                 } else {
-                    try await runSLPDiscoverOnce()
+                    try await runTCPDiscoverOnce(wantSLP: wantSLP, wantBonjour: wantBonjour)
                 }
                 return
             }
@@ -86,7 +96,13 @@ extension TalkCommand {
             try await io.open(interface: interfaceSpec, promiscuous: true)
             do {
                 if watch {
-                    try await runWatch(io: io, interface: interfaceLabel, query: query, includeSLP: includeSLP)
+                    try await runWatch(
+                        io: io,
+                        interface: interfaceLabel,
+                        query: query,
+                        includeSLP: includeSLP,
+                        includeBonjour: includeBonjour
+                    )
                 } else {
                     let lookupMs = max(250, Int((query.timeoutSeconds * 1000.0).rounded()))
                     let (_, inspection) = try await AppleTalkZoneDiscovery.inspectNetwork(
@@ -110,14 +126,23 @@ extension TalkCommand {
                             scopes: [slpScope],
                             timeout: timeoutDuration
                         )) ?? []
-                        slpServers = name == "="
-                            ? found
-                            : found.filter { $0.name.localizedCaseInsensitiveContains(name) }
+                        slpServers = filterSLPServers(found)
                     } else {
                         slpServers = []
                     }
 
-                    if inspection.entities.isEmpty && slpServers.isEmpty {
+                    let bonjourServers: [BonjourDiscoveredAFPServer]
+                    if includeBonjour {
+                        let found = await AFPServerProber.discoverBonjour(
+                            timeout: timeoutDuration,
+                            probeServers: true
+                        )
+                        bonjourServers = filterBonjourServers(found)
+                    } else {
+                        bonjourServers = []
+                    }
+
+                    if inspection.entities.isEmpty && slpServers.isEmpty && bonjourServers.isEmpty {
                         if query.isDefaultAFPServerMode {
                             print("No AppleTalk servers found.")
                         } else {
@@ -131,7 +156,10 @@ extension TalkCommand {
                             })
                         }
                         for server in slpServers {
-                            print(formatSLPServer(server))
+                            print(Self.formatSLPServer(server))
+                        }
+                        for server in bonjourServers {
+                            print(Self.formatBonjourServer(server))
                         }
                     }
                 }
@@ -152,49 +180,108 @@ extension TalkCommand {
             return (built.interface, built.openSpec, built.io)
         }
 
-        private func runSLPDiscoverOnce() async throws {
-            let ua = SLPUserAgent()
-            let servers = try await ua.discoverAFPServers(
-                scopes: [slpScope],
-                timeout: timeoutDuration
-            )
-            let filtered: [SLPDiscoveredServer]
-            if name != "=" {
-                filtered = servers.filter { $0.name.localizedCaseInsensitiveContains(name) }
-            } else {
-                filtered = servers
+        private func filterSLPServers(_ servers: [SLPDiscoveredServer]) -> [SLPDiscoveredServer] {
+            guard name != "=" else { return servers }
+            return servers.filter { $0.name.localizedCaseInsensitiveContains(name) }
+        }
+
+        private func filterBonjourServers(_ servers: [BonjourDiscoveredAFPServer]) -> [BonjourDiscoveredAFPServer] {
+            guard name != "=" else { return servers }
+            return servers.filter { server in
+                server.serviceName.localizedCaseInsensitiveContains(name)
+                    || (server.probe?.preferredDisplayName?.localizedCaseInsensitiveContains(name) ?? false)
             }
-            if filtered.isEmpty {
-                print("No SLP AFP-over-TCP servers found.")
+        }
+
+        private func runTCPDiscoverOnce(wantSLP: Bool, wantBonjour: Bool) async throws {
+            let slpServers: [SLPDiscoveredServer]
+            if wantSLP {
+                let ua = SLPUserAgent()
+                let found = try await ua.discoverAFPServers(
+                    scopes: [slpScope],
+                    timeout: timeoutDuration
+                )
+                slpServers = filterSLPServers(found)
             } else {
-                for server in filtered {
-                    print(formatSLPServer(server))
+                slpServers = []
+            }
+
+            let bonjourServers: [BonjourDiscoveredAFPServer]
+            if wantBonjour {
+                let found = await AFPServerProber.discoverBonjour(
+                    timeout: timeoutDuration,
+                    probeServers: true
+                )
+                bonjourServers = filterBonjourServers(found)
+            } else {
+                bonjourServers = []
+            }
+
+            if slpServers.isEmpty && bonjourServers.isEmpty {
+                let label: String
+                if wantSLP && wantBonjour {
+                    label = "SLP or Bonjour"
+                } else if wantBonjour {
+                    label = "Bonjour (_afpovertcp._tcp)"
+                } else {
+                    label = "SLP"
+                }
+                print("No \(label) AFP-over-TCP servers found.")
+            } else {
+                for server in slpServers {
+                    print(Self.formatSLPServer(server))
+                }
+                for server in bonjourServers {
+                    print(Self.formatBonjourServer(server))
                 }
             }
         }
 
-        private func runSLPWatch() async throws {
+        private func runTCPWatch(wantSLP: Bool, wantBonjour: Bool) async throws {
             let ua = SLPUserAgent()
             let queryTimeout = timeoutDuration
-            print("Watching for SLP AFP-over-TCP servers... (Ctrl+C to stop)\n")
+            let modeLabel: String
+            if wantSLP && wantBonjour {
+                modeLabel = "SLP & Bonjour"
+            } else if wantBonjour {
+                modeLabel = "Bonjour (_afpovertcp._tcp)"
+            } else {
+                modeLabel = "SLP"
+            }
+            print("Watching for \(modeLabel) AFP-over-TCP servers... (Ctrl+C to stop)\n")
             while !Task.isCancelled {
-                let servers = (try? await ua.discoverAFPServers(
-                    scopes: [slpScope],
-                    timeout: queryTimeout
-                )) ?? []
-                let filtered: [SLPDiscoveredServer]
-                if name != "=" {
-                    filtered = servers.filter { $0.name.localizedCaseInsensitiveContains(name) }
+                let slpFiltered: [SLPDiscoveredServer]
+                if wantSLP {
+                    let servers = (try? await ua.discoverAFPServers(
+                        scopes: [slpScope],
+                        timeout: queryTimeout
+                    )) ?? []
+                    slpFiltered = filterSLPServers(servers)
                 } else {
-                    filtered = servers
+                    slpFiltered = []
                 }
+
+                let bonjourFiltered: [BonjourDiscoveredAFPServer]
+                if wantBonjour {
+                    let servers = await AFPServerProber.discoverBonjour(
+                        timeout: queryTimeout,
+                        probeServers: true
+                    )
+                    bonjourFiltered = filterBonjourServers(servers)
+                } else {
+                    bonjourFiltered = []
+                }
+
                 print("\u{1B}[2J\u{1B}[H", terminator: "")
-                print("Watching for SLP AFP-over-TCP servers... (Ctrl+C to stop)\n")
-                if filtered.isEmpty {
+                print("Watching for \(modeLabel) AFP-over-TCP servers... (Ctrl+C to stop)\n")
+                if slpFiltered.isEmpty && bonjourFiltered.isEmpty {
                     print("(no servers found)")
                 } else {
-                    for server in filtered {
-                        print(formatSLPServer(server))
+                    for server in slpFiltered {
+                        print(Self.formatSLPServer(server))
+                    }
+                    for server in bonjourFiltered {
+                        print(Self.formatBonjourServer(server))
                     }
                 }
                 try? FileHandle.standardOutput.synchronize()
@@ -202,7 +289,7 @@ extension TalkCommand {
             }
         }
 
-        private func formatSLPServer(_ server: SLPDiscoveredServer) -> String {
+        private static func formatSLPServer(_ server: SLPDiscoveredServer) -> String {
             let addr = server.port == SLPConstants.defaultAFPPort
                 ? "afp://\(server.host)"
                 : "afp://\(server.host):\(server.port)"
@@ -210,15 +297,32 @@ extension TalkCommand {
             return "\(server.name.sanitizedForDisplay())  \(addr)  [\(ver)]"
         }
 
+        private static func formatBonjourServer(_ server: BonjourDiscoveredAFPServer) -> String {
+            let displayName = (server.probe?.preferredDisplayName ?? server.serviceName).sanitizedForDisplay()
+            let addr: String
+            if let host = server.host, !host.isEmpty {
+                addr = server.port == 548 ? "afp://\(host)" : "afp://\(host):\(server.port)"
+            } else {
+                addr = "\(server.serviceName).\(server.domain)"
+            }
+            if let probe = server.probe, !probe.machineType.isEmpty {
+                return "\(displayName)  \(addr)  [Bonjour · \(probe.machineType.sanitizedForDisplay())]"
+            }
+            return "\(displayName)  \(addr)  [Bonjour]"
+        }
+
         private actor WatchRenderState {
             var entities: [NBPZoneEntity] = []
             var slpServers: [SLPDiscoveredServer] = []
+            var bonjourServers: [BonjourDiscoveredAFPServer] = []
             let scopeDesc: String
             let includeSLP: Bool
+            let includeBonjour: Bool
 
-            init(scopeDesc: String, includeSLP: Bool) {
+            init(scopeDesc: String, includeSLP: Bool, includeBonjour: Bool) {
                 self.scopeDesc = scopeDesc
                 self.includeSLP = includeSLP
+                self.includeBonjour = includeBonjour
             }
 
             func updateNBP(_ current: [NBPZoneEntity]) {
@@ -231,13 +335,19 @@ extension TalkCommand {
                 render()
             }
 
+            func updateBonjour(_ servers: [BonjourDiscoveredAFPServer]) {
+                bonjourServers = servers
+                render()
+            }
+
             private func render() {
-                let header = includeSLP
-                    ? "Watching for AppleTalk & SLP entities [\(scopeDesc)]... (Ctrl+C to stop)\n"
-                    : "Watching for AppleTalk entities [\(scopeDesc)]... (Ctrl+C to stop)\n"
+                var sources = ["AppleTalk"]
+                if includeSLP { sources.append("SLP") }
+                if includeBonjour { sources.append("Bonjour") }
+                let header = "Watching for \(sources.joined(separator: " & ")) entities [\(scopeDesc)]... (Ctrl+C to stop)\n"
                 print("\u{1B}[2J\u{1B}[H", terminator: "")
                 print(header)
-                if entities.isEmpty && slpServers.isEmpty {
+                if entities.isEmpty && slpServers.isEmpty && bonjourServers.isEmpty {
                     print("No matching entities seen yet.")
                 } else {
                     if !entities.isEmpty {
@@ -246,18 +356,23 @@ extension TalkCommand {
                         })
                     }
                     for server in slpServers {
-                        let addr = server.port == SLPConstants.defaultAFPPort
-                            ? "afp://\(server.host)"
-                            : "afp://\(server.host):\(server.port)"
-                        let ver = server.slpVersion == .v1 ? "SLPv1" : "SLPv2"
-                        print("\(server.name.sanitizedForDisplay())  \(addr)  [\(ver)]")
+                        print(Discover.formatSLPServer(server))
+                    }
+                    for server in bonjourServers {
+                        print(Discover.formatBonjourServer(server))
                     }
                 }
                 try? FileHandle.standardOutput.synchronize()
             }
         }
 
-        private func runWatch(io: AppleTalkDatagramIO, interface: String, query: NBPDiscoverQuery, includeSLP: Bool) async throws {
+        private func runWatch(
+            io: AppleTalkDatagramIO,
+            interface: String,
+            query: NBPDiscoverQuery,
+            includeSLP: Bool,
+            includeBonjour: Bool
+        ) async throws {
             let (localAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                 interface: interface,
                 io: io,
@@ -270,11 +385,15 @@ extension TalkCommand {
             let scopeDesc = query.queryAllZones
                 ? "\(query.object):\(query.type) (all zones)"
                 : "\(query.object):\(query.type)@\(query.effectiveSingleZone)"
-            let renderState = WatchRenderState(scopeDesc: scopeDesc, includeSLP: includeSLP)
-            let header = includeSLP
-                ? "Watching for AppleTalk & SLP entities [\(scopeDesc)]... (Ctrl+C to stop)\n"
-                : "Watching for AppleTalk entities [\(scopeDesc)]... (Ctrl+C to stop)\n"
-            print(header)
+            let renderState = WatchRenderState(
+                scopeDesc: scopeDesc,
+                includeSLP: includeSLP,
+                includeBonjour: includeBonjour
+            )
+            var sources = ["AppleTalk"]
+            if includeSLP { sources.append("SLP") }
+            if includeBonjour { sources.append("Bonjour") }
+            print("Watching for \(sources.joined(separator: " & ")) entities [\(scopeDesc)]... (Ctrl+C to stop)\n")
             try? FileHandle.standardOutput.synchronize()
 
             let slpTask: Task<Void, Never>?
@@ -300,6 +419,31 @@ extension TalkCommand {
                 slpTask = nil
             }
             defer { slpTask?.cancel() }
+
+            let bonjourTask: Task<Void, Never>?
+            if includeBonjour {
+                let queryTimeout = timeoutDuration
+                let nameFilter = name
+                bonjourTask = Task {
+                    while !Task.isCancelled {
+                        let found = await AFPServerProber.discoverBonjour(
+                            timeout: queryTimeout,
+                            probeServers: true
+                        )
+                        let filtered = nameFilter == "="
+                            ? found
+                            : found.filter { server in
+                                server.serviceName.localizedCaseInsensitiveContains(nameFilter)
+                                    || (server.probe?.preferredDisplayName?.localizedCaseInsensitiveContains(nameFilter) ?? false)
+                            }
+                        await renderState.updateBonjour(filtered)
+                        try? await Task.sleep(for: .seconds(5))
+                    }
+                }
+            } else {
+                bonjourTask = nil
+            }
+            defer { bonjourTask?.cancel() }
 
             var activeRouter = discovery.router
             var activeZones = discovery.zones

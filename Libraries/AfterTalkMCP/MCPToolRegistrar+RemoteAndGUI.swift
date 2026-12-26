@@ -1,0 +1,280 @@
+// MCPToolRegistrar+RemoteAndGUI.swift
+// AfterTalkMCP
+//
+// Registers Program Linking / PPC Toolbox (`ppc_*`), Apple Network Assistant / ARD
+// (`ana_*`), and Platinum GUI bridge (`gui_*`) tools under the `remote` and `gui` profiles.
+
+#if !os(WASI)
+import Foundation
+import MCP
+
+extension MCPToolRegistrar {
+    static func registerRemote(_ ctx: Context) async {
+        let backend = ctx.backend
+
+        await ctx.add(Tool(
+            name: "ppc_list_ports",
+            description: "List running linkable applications on a Classic Mac via Program Linking / PPC Toolbox (AppleTalk ADSP or Mac OS 9 eppc:// TCP 3031) using IPCListPorts. Remote Mac requirement: built-in **Program Linking** enabled in Control Panels -> Sharing Setup / File Sharing (no third-party software needed; on Mac OS 9 also check 'Enable Program Linking clients to connect over TCP/IP' for eppc://) and the user enabled for Program Linking in Users & Groups.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "AppleTalk address/NBP name (PPCToolBox) or eppc://host[:3031]."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                ],
+                required: ["target"]
+            ),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            MCPValueCodec.result(try await backend.ppcListPorts(
+                target: try reqString(args, "target"),
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"])
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "ppc_get_dictionary",
+            description: "Fetch and parse a Classic Mac application's live Apple Event terminology dictionary via GetAETE ('ascr'/'gdte'), revealing its exact supported suites, commands, 4CC event codes, parameters, and object classes. Remote Mac requirement: built-in Program Linking enabled (same as ppc_list_ports).",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string"],
+                    "port_name": ["type": "string", "description": "Linkable application port name from ppc_list_ports (e.g. 'Finder', 'SimpleText', 'Apple System Profiler')."],
+                    "language": ["type": "integer", "description": "Optional Script Manager language code (default 0 = Roman/English)."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                ],
+                required: ["target", "port_name"]
+            ),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            let lang = Int16(clamping: args["language"]?.intValue ?? 0)
+            return MCPValueCodec.result(try await backend.ppcGetDictionary(
+                target: try reqString(args, "target"),
+                portName: try reqString(args, "port_name"),
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                language: lang
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "ppc_send_event",
+            description: "Send a Remote Apple Event over built-in Program Linking (oapp, odoc, quit, shut, rest, slep, empt, core/getd, or any 4CC event_class/event_id from ppc_get_dictionary) and return the decoded AEDesc reply. Supports string/int/bool/array parameters plus typed objects ({type:'type'|'enum', value:'4CC'} or AERecord maps). Remote Mac requirement: built-in Program Linking enabled.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string"],
+                    "port_name": ["type": "string"],
+                    "event_class": ["type": "string", "description": "4-character Apple Event class (e.g. 'aevt', 'fndr', 'core')."],
+                    "event_id": ["type": "string", "description": "4-character Apple Event ID (e.g. 'oapp', 'quit', 'rest', 'shut', 'empt')."],
+                    "parameters": ["type": "object", "description": "Optional map of 4CC parameter keywords (e.g. '----') to string/int/bool/array/typed-object values."],
+                    "wait_reply": ["type": "boolean"],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                ],
+                required: ["target", "port_name", "event_class", "event_id"]
+            ),
+            annotations: [.destructive, .openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.ppcSendEvent(
+                target: try reqString(args, "target"),
+                portName: try reqString(args, "port_name"),
+                eventClass: try reqString(args, "event_class"),
+                eventID: try reqString(args, "event_id"),
+                parameters: args["parameters"]?.objectValue,
+                waitReply: args["wait_reply"]?.boolValue ?? true,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"])
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "ana_discover",
+            description: "Discover remote Macs running Apple Network Assistant (ANA 3.6-4.0) or Apple Remote Desktop (ARD 1.0-1.2) via AppleTalk NBP 'MLS 2.0' (DDP socket 0x27) or IPv4 UDP port 3283 (unauthenticated 0x15->0x06 beacon). Remote Mac requirement: **Apple Network Assistant 3.6-4.0 Client** or **Apple Remote Desktop 1.0-1.2 Client** installed and enabled on the target Mac.",
+            inputSchema: objSchema(properties: [
+                "transport": transportSchema(),
+                "host": ["type": "string", "description": "Optional IPv4 broadcast/unicast host for UDP discovery (default '255.255.255.255' when transport.type is 'udp')."],
+                "port": ["type": "integer", "description": "UDP port (default 3283)."],
+                "zone": ["type": "string", "description": "AppleTalk zone for NBP 'MLS 2.0' lookup (default '*')."],
+                "timeout_seconds": ["type": "number", "description": "Discovery window in seconds (default 3.0)."],
+            ]),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            MCPValueCodec.result(try await backend.anaDiscover(
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                host: args["host"]?.stringValue,
+                port: args["port"]?.intValue.flatMap { UInt16(exactly: $0) },
+                zone: args["zone"]?.stringValue,
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 3.0
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "ana_command",
+            description: "Run a remote workstation admin/inspection command via Apple Network Assistant / ARD 1.x: read-only inspection (status, privileges, inventory, ping) or mutating admin actions (message, lock, unlock, launch, empty_trash, logout, restart, shutdown, sleep, wake, rename, wol, disconnect). Remote Mac requirement: **ANA 3.6-4.0 Client** or **ARD 1.0-1.2 Client** installed and enabled.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address (net.node[.sock]), or NBP 'MLS 2.0' workstation name."],
+                    "action": [
+                        "type": "string",
+                        "enum": ["status", "privileges", "inventory", "ping", "message", "lock", "unlock", "launch", "empty_trash", "logout", "restart", "shutdown", "sleep", "wake", "rename", "wol", "disconnect"],
+                    ],
+                    "ana_session_id": ["type": "string", "description": "Optional persistent ANA session ID returned by ana_screenshot or ana_input."],
+                    "params": ["type": "object", "description": "Action-specific arguments (e.g. {title, body} for message, {message} for lock, {app, path, exact_path} for launch, {force} for restart/shutdown, {new_name} for rename, {mac, broadcast, port} for wol)."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "timeout_seconds": ["type": "number", "description": "RPC timeout in seconds (default 3.0)."],
+                ],
+                required: ["action"]
+            ),
+            annotations: [.openWorld]
+        ), isMutating: { args in
+            let action = args["action"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            return !StandaloneMCPBackend.readOnlyANACommands.contains(action)
+        }) { args, _ in
+            MCPValueCodec.result(try await backend.anaCommand(
+                target: args["target"]?.stringValue,
+                action: try reqString(args, "action"),
+                anaSessionID: args["ana_session_id"]?.stringValue,
+                params: args["params"]?.objectValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 3.0
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "ana_screenshot",
+            description: "Capture a live remote Mac display screenshot over Apple Network Assistant / ARD 1.x screen sharing (opcode 0x23/0x03/0x05) and return geometry metadata plus an inline PNG image block. Remote Mac requirement: **ANA 3.6-4.0 Client** or **ARD 1.0-1.2 Client** installed and enabled with Observe/Control privileges.",
+            inputSchema: objSchema(properties: [
+                "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address, or NBP 'MLS 2.0' name (omit when reusing ana_session_id)."],
+                "ana_session_id": ["type": "string", "description": "Optional persistent ANA session ID to capture from without re-handshaking."],
+                "control_mode": ["type": "boolean", "description": "Negotiate interactive control mode (keeps session alive for follow-up ana_input calls; default false = observe only)."],
+                "keep_session": ["type": "boolean", "description": "Keep the ANA screen-sharing session open and return ana_session_id for fast incremental captures/input."],
+                "refresh": ["type": "boolean", "description": "Send opcode 0x23 sub=0x0C dirty-rect refresh on an already-observing session (default false)."],
+                "use_tile_protocol": ["type": "boolean", "description": "Optional override: omit to auto-select legacy scanline rects for Classic ANA 3.x/4.0 and 32x32 RGB555 tiles for ARD 1.0+."],
+                "timeout_seconds": ["type": "number", "description": "Maximum capture wait in seconds (default 4.0)."],
+                "max_width": ["type": "integer", "description": "Optional maximum PNG width for aspect-preserving thumbnail downscaling."],
+                "max_height": ["type": "integer", "description": "Optional maximum PNG height for aspect-preserving thumbnail downscaling."],
+                "transport": transportSchema(),
+                "credentials": credentialSchema(),
+            ]),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            let (payload, png) = try await backend.anaScreenshot(
+                target: args["target"]?.stringValue,
+                anaSessionID: args["ana_session_id"]?.stringValue,
+                controlMode: args["control_mode"]?.boolValue ?? false,
+                keepSession: args["keep_session"]?.boolValue ?? false,
+                refresh: args["refresh"]?.boolValue ?? false,
+                useTileProtocol: args["use_tile_protocol"]?.boolValue,
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 4.0,
+                maxWidth: args["max_width"]?.intValue,
+                maxHeight: args["max_height"]?.intValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"])
+            )
+            return MCPValueCodec.result(payload, extraContent: [.image(png, mimeType: "image/png")])
+        }
+
+        await ctx.add(Tool(
+            name: "ana_input",
+            description: "Send authentic Apple Network Assistant / ARD 1.x remote mouse and keyboard events (opcode 0x20) to drive any Classic Mac or OS X GUI visually. Automatically enters control mode, reuses persistent ana_session_id across turns, and when capture_screenshot=true returns an updated inline PNG screenshot after settle_ms.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address, or NBP 'MLS 2.0' name (omit when reusing ana_session_id)."],
+                    "ana_session_id": ["type": "string", "description": "Optional persistent ANA session ID returned by ana_screenshot/ana_input."],
+                    "action": ["type": "string", "enum": ["move", "click", "double_click", "mouse_down", "mouse_up", "drag", "key", "type"]],
+                    "x": ["type": "integer", "description": "QuickDraw X coordinate (required for mouse actions)."],
+                    "y": ["type": "integer", "description": "QuickDraw Y coordinate (required for mouse actions)."],
+                    "to_x": ["type": "integer", "description": "Destination X coordinate for drag."],
+                    "to_y": ["type": "integer", "description": "Destination Y coordinate for drag."],
+                    "steps": ["type": "integer", "description": "Interpolation steps for drag (default 8)."],
+                    "key": ["type": "string", "description": "Key name ('return', 'tab', 'escape', 'delete', 'up', 'down', 'left', 'right', 'f1'-'f12') or single ASCII character for action='key'."],
+                    "text": ["type": "string", "description": "ASCII text string to type character-by-character for action='type'."],
+                    "modifiers": ["type": "array", "items": ["type": "string"], "description": "Optional Classic Mac modifiers: 'command', 'shift', 'option', 'control', 'capslock'."],
+                    "capture_screenshot": ["type": "boolean", "description": "If true, wait settle_ms and return an updated inline PNG screenshot of the remote Classic Mac."],
+                    "settle_ms": ["type": "integer", "description": "Delay in milliseconds before capturing post-input screenshot (default 250)."],
+                    "keep_session": ["type": "boolean", "description": "Keep the ANA control session open and return ana_session_id for follow-up input/screenshots (default true)."],
+                    "max_width": ["type": "integer", "description": "Optional maximum PNG width when capture_screenshot=true."],
+                    "max_height": ["type": "integer", "description": "Optional maximum PNG height when capture_screenshot=true."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "timeout_seconds": ["type": "number", "description": "RPC/capture timeout in seconds (default 4.0)."],
+                ],
+                required: ["action"]
+            ),
+            annotations: [.destructive, .openWorld]
+        ), mutating: true) { args, _ in
+            let mods = args["modifiers"]?.arrayValue?.compactMap(\.stringValue)
+            let (payload, png) = try await backend.anaInput(
+                target: args["target"]?.stringValue,
+                anaSessionID: args["ana_session_id"]?.stringValue,
+                action: try reqString(args, "action"),
+                x: args["x"]?.intValue,
+                y: args["y"]?.intValue,
+                toX: args["to_x"]?.intValue,
+                toY: args["to_y"]?.intValue,
+                steps: args["steps"]?.intValue,
+                key: args["key"]?.stringValue,
+                text: args["text"]?.stringValue,
+                modifiers: mods,
+                captureScreenshot: args["capture_screenshot"]?.boolValue ?? false,
+                settleMilliseconds: args["settle_ms"]?.intValue,
+                keepSession: args["keep_session"]?.boolValue ?? true,
+                maxWidth: args["max_width"]?.intValue,
+                maxHeight: args["max_height"]?.intValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 4.0
+            )
+            let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
+            return MCPValueCodec.result(payload, extraContent: extra)
+        }
+    }
+
+    static func registerGUI(_ ctx: Context) async {
+        let backend = ctx.backend
+
+        await ctx.add(Tool(
+            name: "gui_get_state",
+            description: "Read any slice (or the full MCPInspectable tree) of the LOCAL host AfterTalkGUI app's AppState: focused window, open Finder/DiskImage windows & selected items, Chooser, active alerts/notices, helper diagnostics, settings, and live services. Requires AfterTalkGUI running with MCP Bridge enabled in Settings -> MCP; inspects the host GUI, not a remote Mac.",
+            inputSchema: objSchema(properties: [
+                "path": ["type": "string", "description": "Optional JSON-pointer/dotted path (e.g. 'focused', 'windows', 'windows/0/selection', 'chooser', 'settings', 'diagnostics', 'packet_monitor')."],
+            ]),
+            annotations: [.readOnly, .idempotent, .closedWorld]
+        )) { args, _ in
+            MCPValueCodec.result(try await backend.guiGetState(path: args["path"]?.stringValue))
+        }
+
+        await ctx.add(Tool(
+            name: "gui_dispatch",
+            description: "Dispatch a generic GUIAction onto the LOCAL host AfterTalkGUI app (open_window, focus_window, close_window, navigate, select, refresh, patch_settings, set_view, dismiss_alert). Requires AfterTalkGUI running with MCP Bridge enabled; controls the host GUI, not a remote Classic Mac (use ppc_send_event or ana_input for a remote Mac).",
+            inputSchema: objSchema(
+                properties: [
+                    "action": ["type": "string", "enum": ["open_window", "focus_window", "close_window", "navigate", "select", "refresh", "patch_settings", "set_view", "dismiss_alert"]],
+                    "params": ["type": "object"],
+                ],
+                required: ["action"]
+            ),
+            annotations: [.nonDestructive, .closedWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.guiDispatch(
+                action: try reqString(args, "action"),
+                params: args["params"]?.objectValue
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "gui_screenshot",
+            description: "Capture a live Platinum window framebuffer from the LOCAL host AfterTalkGUI app as a PNG ImageContent block. Requires AfterTalkGUI running with MCP Bridge enabled. For capturing a REMOTE Classic Mac's display, use ana_screenshot instead.",
+            inputSchema: objSchema(properties: [
+                "window_id": ["type": "string", "description": "Optional window identifier (omit for currently focused window)."],
+            ]),
+            annotations: [.readOnly, .idempotent, .closedWorld]
+        )) { args, _ in
+            let (payload, png) = try await backend.guiScreenshot(windowID: args["window_id"]?.stringValue)
+            return MCPValueCodec.result(payload, extraContent: [.image(png, mimeType: "image/png")])
+        }
+    }
+}
+#endif

@@ -106,14 +106,21 @@ final class PrintSharingService {
     @State var enableImageWriterLQ: Bool = false
     @State var enableDeskWriter: Bool = false
     @State var enableStyleWriter: Bool = false
-    @State var imageWriterGreenBar: Bool = false
-    @State var enableLPR: Bool = false
-    @State var lprPort: String = "\(LPRConstants.defaultPort)"
+    @State var imageWriterGreenBar: Bool = PrintServerServiceConfiguration.Defaults.greenBarPaper
+    @State var enableLPR: Bool = PrintServerServiceConfiguration.Defaults.enableLPR
+    @State var lprPort: String = "\(PrintServerServiceConfiguration.Defaults.lprPort)"
     @State var autoStart: Bool = false
     @State var destinationKind: Int32 = PrintDestinationKind.savePDF.rawValue
     @State var outputDirectory: String = ""
     @State var cupsPrinterName: String = ""
     @State var availableCUPSPrinters: [String] = []
+
+    /// Non-UI advanced options wired to `PrintServerServiceConfiguration` for MCP parity.
+    var zone: String = PrintServerServiceConfiguration.Defaults.zone
+    var maxConcurrentJobs: Int = PrintServerServiceConfiguration.Defaults.maxConcurrentJobs
+    var lprBindHost: String = PrintServerServiceConfiguration.Defaults.lprBindHost
+    var idleStatus: String? = nil
+    var busyStatus: String? = nil
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
@@ -234,7 +241,7 @@ final class PrintSharingService {
         case .savePostScript:
             let path = outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !path.isEmpty else { return nil }
-            return .saveRaw(directory: URL(fileURLWithPath: path))
+            return .savePostScript(directory: URL(fileURLWithPath: path))
         case .cupsPrinter:
             let name = cupsPrinterName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return nil }
@@ -303,21 +310,27 @@ final class PrintSharingService {
 
         let cleanName = printerName.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveBaseName = cleanName.isEmpty ? "AfterTalk" : cleanName
-        let processingOptions = PrintProcessingOptions(greenBarPaper: imageWriterGreenBar)
+        let serviceConfig = PrintServerServiceConfiguration(
+            printerName: effectiveBaseName,
+            printerTypes: selectedTypes,
+            zone: zone,
+            maxConcurrentJobs: maxConcurrentJobs,
+            greenBarPaper: imageWriterGreenBar,
+            enableLPR: lprEnabled,
+            lprOnly: !useAppleTalk && lprEnabled,
+            lprBindHost: lprBindHost,
+            lprPort: effectiveLPRPort,
+            idleStatus: idleStatus,
+            busyStatus: busyStatus
+        )
+        let processingOptions = serviceConfig.processingOptions
         if !allowEphemeralPort {
             autoStart = true
         }
         persistConfig()
 
-        let papConfigs: [PAPServerConfiguration] = selectedTypes.map { pType in
-            let derivedName: String
-            if selectedTypes.count == 1 && cleanName.lowercased().contains(pType.displayName.lowercased()) {
-                derivedName = cleanName
-            } else {
-                derivedName = pType.derivedPrinterName(fromBaseName: effectiveBaseName)
-            }
-            return PAPServerConfiguration(printerName: derivedName, printerType: pType)
-        }
+        let papConfigs = serviceConfig.buildPAPConfigurations()
+        let lprConfig = serviceConfig.buildLPRConfiguration()
 
         let ifaceLabel = useAppleTalk ? NetworkInterfaceDisplay.shortLabel(for: interfaceName) : "LPR (TCP/IP)"
         isStarting = true
@@ -370,11 +383,6 @@ final class PrintSharingService {
 
             do {
                 if lprEnabled {
-                    let lprName = ClassicPrinterType.laserWriter.derivedPrinterName(fromBaseName: effectiveBaseName)
-                    let lprConfig = LPRServerConfiguration(
-                        printerName: lprName,
-                        port: effectiveLPRPort
-                    )
                     let lpr = LPRServer(
                         configuration: lprConfig,
                         onJobReceived: { [weak self] job in
