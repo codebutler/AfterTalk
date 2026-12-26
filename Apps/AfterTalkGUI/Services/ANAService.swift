@@ -26,6 +26,7 @@ final class ANALabMachine: Identifiable {
     var curtainMessage: String
     var lastError: String = ""
     var desktopTheme: Int = 0
+    var isManuallyAdded: Bool = false
     var syntheticState: ANASyntheticDesktop.State?
 
     /// Cached RGBA framebuffer + thumbnail GPU texture for the Observe Grid.
@@ -46,7 +47,8 @@ final class ANALabMachine: Identifiable {
         statusText: String = "Available",
         isScreenLocked: Bool = false,
         curtainMessage: String = "",
-        desktopTheme: Int = 0
+        desktopTheme: Int = 0,
+        isManuallyAdded: Bool = false
     ) {
         self.id = endpoint.id
         self.endpoint = endpoint
@@ -55,6 +57,7 @@ final class ANALabMachine: Identifiable {
         self.isScreenLocked = isScreenLocked
         self.curtainMessage = curtainMessage
         self.desktopTheme = desktopTheme
+        self.isManuallyAdded = isManuallyAdded
     }
 
     deinit {
@@ -246,70 +249,130 @@ final class ANAService {
         return machines.first(where: { $0.id == id })
     }
 
-    // MARK: - Discovery (AppleTalk NBP "MLS 2.0" + UDP 3283 Subnet Probe)
+    // MARK: - Discovery (Multi-Interface AppleTalk NBP "MLS 2.0" + UDP 3283 Subnet Probe)
 
-    /// Discover Classic Macs advertising `"MLS 2.0"` over AppleTalk DDP and UDP 3283 workstations.
-    func discover(interface: String, zone: String, useHelper: Bool) {
+    /// Discover Classic Macs advertising `"MLS 2.0"` across all configured Settings interfaces
+    /// (EtherTalk, LToUDP, TashTalk, AURP) plus unauthenticated IPv4 UDP 3283 workstations.
+    func discover(
+        interfaces: [String],
+        zone: String,
+        appleTalkActive: Bool = true,
+        useHelperForInterface: @escaping @MainActor (String) -> Bool
+    ) {
         discoveryTask?.cancel()
         isDemoMode = false
         isDiscovering = true
         errorMessage = ""
-        statusFeedback = "Searching AppleTalk ('MLS 2.0') and UDP 3283..."
+        statusFeedback = appleTalkActive
+            ? "Searching AppleTalk ('MLS 2.0') and UDP 3283..."
+            : "Searching IPv4 UDP 3283..."
+
+        let normalizedTargets: [(io: any AppleTalkDatagramIO, openSpec: String, displayIface: String)]
+        var prepError: String? = nil
+        if appleTalkActive {
+            var prepared: [(io: any AppleTalkDatagramIO, openSpec: String, displayIface: String)] = []
+            var seen = Set<String>()
+            for rawIface in interfaces {
+                let trimmed = rawIface.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, trimmed != "(none)", seen.insert(trimmed).inserted else { continue }
+                do {
+                    let built = try Self.makeDatagramIO(
+                        interface: trimmed,
+                        useHelper: useHelperForInterface(trimmed),
+                        localSocket: ANAConstants.ddpSocket
+                    )
+                    prepared.append(built)
+                } catch {
+                    if prepError == nil {
+                        prepError = PlatinumForm.friendlyError(error)
+                    }
+                }
+            }
+            normalizedTargets = prepared
+        } else {
+            normalizedTargets = []
+        }
+
+        let targetZone: String? = (zone.isEmpty || zone == "*") ? nil : zone
+        let fetchZones = (targetZone == nil)
 
         discoveryTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            var found: [ANAClientEndpoint] = []
-            var displayIface = interface
 
-            // 1. AppleTalk NBP "MLS 2.0" discovery on static DDP socket 0x27.
-            do {
-                let effectiveIface = interface.trimmingCharacters(in: .whitespacesAndNewlines)
-                let (io, openSpec, resolvedIface) = try Self.makeDatagramIO(
-                    interface: effectiveIface,
-                    useHelper: useHelper,
-                    localSocket: ANAConstants.ddpSocket
-                )
-                displayIface = resolvedIface
-                try await io.open(interface: openSpec, promiscuous: true)
-                defer { Task { await io.close() } }
+            let scanResult: (endpoints: [ANAClientEndpoint], firstError: String?, succeededCount: Int) =
+                await withTaskGroup(of: (endpoints: [ANAClientEndpoint], error: String?, isAppleTalk: Bool).self) { group in
+                    // 1. Scan every Settings-selected AppleTalk interface concurrently on DDP socket 0x27.
+                    for target in normalizedTargets {
+                        group.addTask {
+                            do {
+                                try await target.io.open(interface: target.openSpec, promiscuous: true)
+                                do {
+                                    let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                                        interface: target.openSpec,
+                                        io: target.io,
+                                        replySocket: ANAConstants.ddpSocket,
+                                        fetchZoneList: fetchZones,
+                                        probeTimeout: .milliseconds(350)
+                                    )
+                                    let atFound = try await ANAClient.discoverClients(
+                                        io: target.io,
+                                        localAddress: localAddr,
+                                        replySocket: ANAConstants.ddpSocket,
+                                        router: discovery.router,
+                                        zones: discovery.zones,
+                                        targetZone: targetZone,
+                                        interface: target.displayIface,
+                                        timeout: .seconds(2)
+                                    )
+                                    await target.io.close()
+                                    return (atFound, nil, true)
+                                } catch {
+                                    await target.io.close()
+                                    throw error
+                                }
+                            } catch is CancellationError {
+                                return ([], nil, true)
+                            } catch {
+                                return ([], error.localizedDescription, true)
+                            }
+                        }
+                    }
 
-                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: openSpec,
-                    io: io,
-                    replySocket: ANAConstants.ddpSocket,
-                    fetchZoneList: zone == "*" || zone.isEmpty,
-                    probeTimeout: .milliseconds(350)
-                )
+                    // 2. Concurrently run unauthenticated IPv4 UDP port 3283 subnet probe (`0x15` -> `0x06`).
+                    group.addTask {
+                        if let udpFound = try? await ANAClient.discoverUDPClients(timeout: .milliseconds(750)) {
+                            return (udpFound.map(\.endpoint), nil, false)
+                        }
+                        return ([], nil, false)
+                    }
 
-                let targetZone: String? = (zone.isEmpty || zone == "*") ? nil : zone
-                let atFound = try await ANAClient.discoverClients(
-                    io: io,
-                    localAddress: localAddr,
-                    replySocket: ANAConstants.ddpSocket,
-                    router: discovery.router,
-                    zones: discovery.zones,
-                    targetZone: targetZone,
-                    interface: resolvedIface,
-                    timeout: .seconds(2)
-                )
-                found.append(contentsOf: atFound)
-            } catch {
-                if !Task.isCancelled {
-                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    var collected: [ANAClientEndpoint] = []
+                    var firstErr: String? = nil
+                    var okCount = 0
+                    for await result in group {
+                        collected.append(contentsOf: result.endpoints)
+                        if result.isAppleTalk {
+                            if let err = result.error {
+                                if firstErr == nil { firstErr = err }
+                            } else {
+                                okCount += 1
+                            }
+                        }
+                    }
+                    return (collected, firstErr, okCount)
                 }
-            }
-
-            // 2. Also run unauthenticated IPv4 UDP port 3283 subnet probe (`0x15` -> `0x06`).
-            if let udpFound = try? await ANAClient.discoverUDPClients(timeout: .milliseconds(750)) {
-                for item in udpFound {
-                    found.append(item.endpoint)
-                }
-            }
 
             guard !Task.isCancelled else { return }
 
+            // Deduplicate discovered endpoints by stable ID (which includes transport & interface).
+            var seenIDs = Set<String>()
+            var deduped: [ANAClientEndpoint] = []
+            for ep in scanResult.endpoints where seenIDs.insert(ep.id).inserted {
+                deduped.append(ep)
+            }
+
             let existingByID = Dictionary(uniqueKeysWithValues: self.machines.map { ($0.id, $0) })
-            self.machines = found.enumerated().map { idx, ep in
+            var merged: [ANALabMachine] = deduped.enumerated().map { idx, ep in
                 if let existing = existingByID[ep.id] {
                     return existing
                 }
@@ -319,15 +382,43 @@ final class ANAService {
                     desktopTheme: idx % 4
                 )
             }
+
+            // Preserve manually-added UDP hosts and machines with open remote sessions across refreshes.
+            let openWindowMachineIDs = Set(self.remoteWindows.filter(\.isOpen).map(\.machineID))
+            for existing in self.machines where !seenIDs.contains(existing.id) {
+                if existing.isManuallyAdded || existing.activeSession != nil || openWindowMachineIDs.contains(existing.id) {
+                    merged.append(existing)
+                }
+            }
+
+            merged.sort { lhs, rhs in
+                let cmp = lhs.endpoint.name.localizedCaseInsensitiveCompare(rhs.endpoint.name)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return lhs.id < rhs.id
+            }
+
+            self.machines = merged
             if self.selectedMachineID == nil || !self.machines.contains(where: { $0.id == self.selectedMachineID }) {
                 self.selectedMachineID = self.machines.first?.id
             }
             self.isDiscovering = false
-            if found.isEmpty {
-                self.statusFeedback = "No NetCommander ('MLS 2.0' / UDP 3283) clients found on \(displayIface)."
+
+            if self.machines.isEmpty {
+                if appleTalkActive && scanResult.succeededCount == 0, let rawErr = scanResult.firstError ?? prepError {
+                    self.errorMessage = PlatinumForm.friendlyError(rawErr)
+                } else {
+                    self.errorMessage = ""
+                }
+                if !appleTalkActive {
+                    self.statusFeedback = "No IPv4 UDP 3283 computers found. AppleTalk is inactive."
+                } else if let z = targetZone {
+                    self.statusFeedback = "No Network Assistant computers found in \(z)."
+                } else {
+                    self.statusFeedback = "No Network Assistant computers found on the network."
+                }
             } else {
                 self.errorMessage = ""
-                self.statusFeedback = "Found \(PlatinumForm.plural(found.count, "client"))."
+                self.statusFeedback = "Found \(PlatinumForm.plural(self.machines.count, "computer"))."
             }
         }
     }
@@ -357,13 +448,20 @@ final class ANAService {
             }
 
             let ep = ANAClientEndpoint(name: displayName, host: trimmedHost, port: port)
-            if !self.machines.contains(where: { $0.id == ep.id }) {
+            if let existing = self.machines.first(where: { $0.id == ep.id }) {
+                existing.isManuallyAdded = true
+                if let initialInv { existing.inventory = initialInv }
+                existing.statusText = statusLabel
+                existing.isScreenLocked = locked
+                self.selectedMachineID = existing.id
+            } else {
                 let machine = ANALabMachine(
                     endpoint: ep,
                     inventory: initialInv,
                     statusText: statusLabel,
                     isScreenLocked: locked,
-                    desktopTheme: self.machines.count % 4
+                    desktopTheme: self.machines.count % 4,
+                    isManuallyAdded: true
                 )
                 self.machines.append(machine)
                 self.selectedMachineID = machine.id
@@ -435,11 +533,19 @@ final class ANAService {
 
     // MARK: - Admin Actions
 
-    func requestInventory(for machine: ANALabMachine, useHelper: Bool) {
+    func requestInventory(
+        for machine: ANALabMachine,
+        useHelper: Bool,
+        targetWindow: ANARemoteScreenWindow? = nil
+    ) {
         if isDemoMode, let inv = machine.inventory {
             inventoryModalMachineName = machine.endpoint.name
             inventoryModalReport = inv
-            showInventoryModal = true
+            if let targetWindow {
+                targetWindow.showInventoryModal = true
+            } else {
+                showInventoryModal = true
+            }
             return
         }
         if let session = machine.activeSession {
@@ -452,7 +558,11 @@ final class ANAService {
                     machine.curtainMessage = report.curtainMessage
                     self.inventoryModalMachineName = machine.endpoint.name
                     self.inventoryModalReport = report
-                    self.showInventoryModal = true
+                    if let targetWindow {
+                        targetWindow.showInventoryModal = true
+                    } else {
+                        self.showInventoryModal = true
+                    }
                 } catch {
                     self.errorMessage = PlatinumForm.friendlyError(error)
                 }
@@ -754,7 +864,7 @@ final class ANAService {
         showPasswordModal = true
     }
 
-    func submitPasswordPrompt(useHelper: Bool) {
+    func submitPasswordPrompt(useHelperForInterface: @escaping @MainActor (String) -> Bool) {
         guard let machineID = pendingAuthMachineID,
               let machine = machines.first(where: { $0.id == machineID }),
               let action = pendingAuthAction else {
@@ -763,6 +873,7 @@ final class ANAService {
         }
         let user = usernameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let pwd = passwordDraft
+        let useHelper = useHelperForInterface(machine.endpoint.interface)
         passwordPromptError = ""
         showPasswordModal = false
 

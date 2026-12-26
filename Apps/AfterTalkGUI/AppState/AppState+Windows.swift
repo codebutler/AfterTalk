@@ -188,9 +188,6 @@ extension AppState {
         case .mcpActivity:
             showMCPActivity = false
             _focusedWindow = nil
-        case .networkAssistant:
-            showNetworkAssistant = false
-            _focusedWindow = nil
         case .anaRemoteScreen(let win):
             anaService.disconnectRemoteWindow(win)
             _focusedWindow = nil
@@ -217,7 +214,7 @@ extension AppState {
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
             || showProgramLinking || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity
-            || showNetworkAssistant || anaService.remoteWindows.contains(where: \.isOpen)
+            || anaService.remoteWindows.contains(where: \.isOpen)
     }
 
     /// Show (or bring to front) the floating AfterTalk Toolbar palette.
@@ -236,6 +233,9 @@ extension AppState {
         }
         if appleTalkBrowsingMode == 1 && !isDiscovering {
             startDiscovery()
+        }
+        if selectedChooserService == .networkAssistant && anaService.machines.isEmpty && !anaService.isDiscovering && !anaService.isDemoMode {
+            refreshNetworkAssistantClients()
         }
         SetWindowFocus.now(AfterTalkWindowID.chooser)
     }

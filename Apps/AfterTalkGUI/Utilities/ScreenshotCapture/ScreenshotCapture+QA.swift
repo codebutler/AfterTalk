@@ -171,6 +171,17 @@ extension ScreenshotCapture {
         appState.syncChooserSelectionIDFromIndex()
         await waitFrames(300)
         await snap("01b-chooser-zones.png", in: outputDir)
+
+        // 1c. Classic Mac OS 9 Chooser with Network Assistant selected
+        appState.anaService.seedDemoLab()
+        appState.selectChooserService(.networkAssistant)
+        await waitFrames(300)
+        await snap("01c-chooser-network-assistant.png", in: outputDir)
+        appState.selectChooserService(.appleShare)
+        appState.anaService.stopAll()
+        appState.anaService.machines = []
+        appState.anaService.isDemoMode = false
+
         // Restore zoneless demo state for subsequent captures
         appState.nbpBrowser.seedDemo(
             entries: demoNBPEntries,

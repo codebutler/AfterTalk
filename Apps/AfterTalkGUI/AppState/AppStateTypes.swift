@@ -16,6 +16,7 @@ import Shared
 enum ChooserServiceKind: Int32, CaseIterable {
     case appleShare = 0
     case laserWriter = 1
+    case networkAssistant = 2
 }
 
 /// Global network access mode for AppleTalk and AFP connections (configured in AppleTalk Control Panel).
@@ -231,7 +232,6 @@ enum FocusedWindowKind {
     case netBootActivity
     case arapActivity
     case mcpActivity
-    case networkAssistant
     case anaRemoteScreen(ANARemoteScreenWindow)
     case setupWizard
 }
@@ -257,7 +257,6 @@ enum AfterTalkWindowID {
     static let netBootActivity = "###netboot_activity"
     static let arapActivity = "###arap_activity"
     static let mcpActivity = "###mcp_activity"
-    static let networkAssistant = "###network_assistant"
     static let setupWizard = "###setup_wizard"
 }
 

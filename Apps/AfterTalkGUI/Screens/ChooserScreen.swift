@@ -1,39 +1,40 @@
 // ChooserScreen.swift
 // AfterTalkGUI
 //
-// Authentic Classic Mac OS 9 Platinum Chooser — fixed non-scrolling dialog:
-// - Left column: classic Mac OS 9 Chooser icon well (AppleShare);
-//   interface selection lives in Settings → AppleTalk (Automatic by default).
-// - Right column: unified file server list with inline "On Network" and "Saved Servers"
-//   section headers, keyboard Up/Down navigation, plain-English Geneva status line,
-//   and lower-right AppleTalk Active / Inactive radio buttons.
-// - Fixed-frame footer: Server Address... + default OK button.
+// Authentic Classic Mac OS 9 Platinum Chooser — resizable split dialog:
+// - Left column: classic Mac OS 9 Chooser 2-column icon well (AppleShare, LaserWriter,
+//   Network Assistant); splits to show "AppleTalk Zones:" only when 2+ zones exist
+//   (matching authentic Classic Mac OS Chooser behavior).
+// - Right column:
+//   - AppleShare: unified file server list ("On Network" + "Saved Servers"), keyboard
+//     Up/Down navigation, Enter/double-click connect.
+//   - LaserWriter: PostScript printer list with live PAP status & Print File...
+//   - Network Assistant: multi-interface ANA / ARD computer list (AppleTalk "MLS 2.0"
+//     across all Settings-selected interfaces + IPv4 UDP 3283) with Observe, Control,
+//     Add IP, Info, Message, Lock/Unlock, and Admin actions.
+// - Lower-right AppleTalk Active / Inactive radio buttons and responsive footer button bar
+//   pinned cleanly above the Platinum WDEF grow box (`PlatinumForm.resizableBottomGutter`).
 
 import Foundation
 import SwiftImGui
 import CImGui
 import AFPProtocol
 import AppleTalkCore
+import AppleNetworkAssistant
 
 @MainActor
 struct ChooserScreen: Screen {
     let state: AppState
 
-    // Exact Platinum WDEF insets: left 6 + right 7 + window padding 8*2 = 29pt
-    // outerWidth 553 -> usable content width 524pt (176 + 12 + 336 = 524)
-    // Left icon well fits the 2-column classic Chooser grid (AppleShare + LaserWriter).
-    private let outerWidth: Float = 553
-    private let leftWidth: Float = 176
+    private var ana: ANAService { state.anaService }
+
+    // Left column fits the 2-column classic Chooser icon grid even with a vertical scrollbar.
+    private let leftWidth: Float = 192
     private let columnGutter: Float = 12
-    private let rightWidth: Float = 336
-    private let serverListHeight: Float = 178
-    private let iconWellHeight: Float = 242
 
     private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
         ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        ImGuiWindowFlags_NoScrollWithMouse.rawValue
     )
 
     private let nonScrollingChildFlags = ImGuiWindowFlags(
@@ -41,63 +42,79 @@ struct ChooserScreen: Screen {
         ImGuiWindowFlags_NoScrollWithMouse.rawValue
     )
 
+    private func useHelper(for machine: ANALabMachine?) -> Bool {
+        guard let iface = machine?.endpoint.interface, !iface.isEmpty, iface != "udp" else {
+            return false
+        }
+        return state.shouldUseHelper(forInterface: iface)
+    }
+
+    private var isAnyANAModalOpen: Bool {
+        ana.showConnectIPModal || ana.showPasswordModal || ana.showSendMessageModal
+            || ana.showLockModal || ana.showInventoryModal || ana.showLaunchAppModal
+            || ana.showPowerConfirmModal
+    }
+
     @UIBuilder var body: Void {
         Window("Chooser\(AfterTalkWindowID.chooser)",
                open: state.$showChooser,
-               size: ImVec2(outerWidth, 0),
-               sizeCondition: .always,
+               size: ImVec2(640, 416),
+               sizeCondition: .firstUseEver,
+               minSize: ImVec2(580, 360),
+               maxSize: ImVec2(1200, 900),
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .chooser }
 
             let rows = state.chooserRows
-            let isLaserWriter = (state.selectedChooserService == .laserWriter)
+            let service = state.selectedChooserService
 
             KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
-                if isLaserWriter {
-                    if state.selectedPrinter != nil && !state.isSendingPrintJob {
-                        state.printFileToSelectedPrinter()
-                    }
-                } else if canConnectServer(rows: rows) {
-                    handleConnectServer(rows: rows)
-                }
+                handlePrimaryEnterAction(service: service, rows: rows)
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
-                if isLaserWriter {
-                    if state.selectedPrinter != nil && !state.isSendingPrintJob {
-                        state.printFileToSelectedPrinter()
-                    }
-                } else if canConnectServer(rows: rows) {
-                    handleConnectServer(rows: rows)
-                }
+                handlePrimaryEnterAction(service: service, rows: rows)
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
+                guard !isAnyANAModalOpen else { return }
                 state.stopDiscovery()
                 state.showChooser = false
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue)) { [self] in
-                if isLaserWriter {
-                    movePrinterSelection(delta: -1)
-                } else {
+                switch service {
+                case .appleShare:
                     moveSelection(in: rows, delta: -1)
+                case .laserWriter:
+                    movePrinterSelection(delta: -1)
+                case .networkAssistant:
+                    moveANASelection(delta: -1)
                 }
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue)) { [self] in
-                if isLaserWriter {
-                    movePrinterSelection(delta: 1)
-                } else {
+                switch service {
+                case .appleShare:
                     moveSelection(in: rows, delta: 1)
+                case .laserWriter:
+                    movePrinterSelection(delta: 1)
+                case .networkAssistant:
+                    moveANASelection(delta: 1)
                 }
             }
 
-            // Two-column authentic Mac OS 9 Chooser layout
-            Group {
-                renderLeftIconWell()
-            }
+            // Responsive Platinum two-column split layout pinned above footer + WDEF grow box
+            ContentRegion { [self] avail in
+                let footerReserve: Float = 44 + PlatinumForm.resizableBottomGutter
+                let bodyHeight = max(180, avail.y - footerReserve)
+                let rightWidth = max(320, avail.x - leftWidth - columnGutter)
 
-            SameLine(spacing: columnGutter)
+                Group {
+                    renderLeftColumn(bodyHeight: bodyHeight)
+                }
 
-            Group {
-                renderRightColumn(rows: rows)
+                SameLine(spacing: columnGutter)
+
+                Group {
+                    renderRightColumn(rows: rows, width: rightWidth, bodyHeight: bodyHeight)
+                }
             }
 
             Spacing()
@@ -105,23 +122,33 @@ struct ChooserScreen: Screen {
             Spacing()
 
             renderFooter(rows: rows)
+
+            // Network Assistant actions popup menu & Classic Mac OS 9 modals
+            renderANAActionsPopup()
+            ANAActionModals(appState: state)
         }
     }
 
     // MARK: - Left Column (Classic Chooser Icon Well + Optional AppleTalk Zones List)
 
-    @UIBuilder private func renderLeftIconWell() -> Void {
+    @UIBuilder private func renderLeftColumn(bodyHeight: Float) -> Void {
         let zones = state.nbpBrowser.availableZones
-        if zones.isEmpty {
-            // Zoneless network (e.g. vmenet0): icon well expands to full left-column height
-            renderIconWellBox(height: iconWellHeight)
+        if zones.count <= 1 {
+            // Authentic Classic Mac OS Chooser: hide AppleTalk Zones list when 0 or 1 zone exists
+            // and give the full left-column height to the device icon well.
+            renderIconWellBox(height: bodyHeight)
         } else {
-            // Routed AppleTalk internet with zones: authentic Mac OS 9 split left column
-            // Total height: 108 + 6 + 16 + 4 + 108 = 242pt (exact match to iconWellHeight!)
-            renderIconWellBox(height: 108)
+            // Routed AppleTalk internet with 2+ zones: authentic Mac OS 9 split left column.
+            let zoneHeaderReserve: Float = 24
+            let minZonesH: Float = 96
+            let maxIconWellH: Float = 176
+            let iconWellH = max(92, min(maxIconWellH, bodyHeight - zoneHeaderReserve - minZonesH))
+            let zonesH = max(72, bodyHeight - zoneHeaderReserve - iconWellH)
+
+            renderIconWellBox(height: iconWellH)
             Spacing()
             Text("AppleTalk Zones:")
-            renderZonesList(zones: zones, height: 108)
+            renderZonesList(zones: zones, height: zonesH)
         }
     }
 
@@ -129,38 +156,59 @@ struct ChooserScreen: Screen {
         Child(
             "##chooser_service_well",
             size: ImVec2(leftWidth, height),
-            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
-            windowFlags: nonScrollingChildFlags
+            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
         ) { [self] in
-            // Classic 2-column Mac OS 9 Chooser icon grid: AppleShare + LaserWriter side-by-side
-            let tileW: Float = 76
-            let tileH: Float = 64
-            let startX: Float = 4
-            let startY: Float = 10
-            let tileGap: Float = 4
+            // Classic 2-column Mac OS 9 Chooser icon grid (scrollable if needed when zones are shown)
+            ContentRegion { [self] wellAvail in
+                let tileW: Float = 80
+                let tileH: Float = 72
+                let tileGap: Float = 6
+                let rowGap: Float = 4
+                let gridW = tileW * 2 + tileGap
+                let startX = max(4, ((wellAvail.x - gridW) * 0.5).rounded(.down))
+                let startY: Float = 8
 
-            SetCursorPos(ImVec2(startX, startY))
-            renderServiceTile(
-                id: "tile_appleshare",
-                title: "AppleShare",
-                icon: SystemIconTextures.shared.appleShare32,
-                selected: state.selectedChooserService == .appleShare,
-                width: tileW,
-                height: tileH
-            ) {
-                state.selectChooserService(.appleShare)
-            }
+                // Row 0: AppleShare | LaserWriter
+                SetCursorPos(ImVec2(startX, startY))
+                renderServiceTile(
+                    id: "tile_appleshare",
+                    lines: ["AppleShare"],
+                    icon: SystemIconTextures.shared.appleShare32,
+                    selected: state.selectedChooserService == .appleShare,
+                    width: tileW,
+                    height: tileH
+                ) {
+                    state.selectChooserService(.appleShare)
+                }
 
-            SetCursorPos(ImVec2(startX + tileW + tileGap, startY))
-            renderServiceTile(
-                id: "tile_laserwriter",
-                title: "LaserWriter",
-                icon: SystemIconTextures.shared.laserWriter32,
-                selected: state.selectedChooserService == .laserWriter,
-                width: tileW,
-                height: tileH
-            ) {
-                state.selectChooserService(.laserWriter)
+                SetCursorPos(ImVec2(startX + tileW + tileGap, startY))
+                renderServiceTile(
+                    id: "tile_laserwriter",
+                    lines: ["LaserWriter"],
+                    icon: SystemIconTextures.shared.laserWriter32,
+                    selected: state.selectedChooserService == .laserWriter,
+                    width: tileW,
+                    height: tileH
+                ) {
+                    state.selectChooserService(.laserWriter)
+                }
+
+                // Row 1: Network Assistant
+                SetCursorPos(ImVec2(startX, startY + tileH + rowGap))
+                renderServiceTile(
+                    id: "tile_network_assistant",
+                    lines: ["Network", "Assistant"],
+                    icon: SystemIconTextures.shared.monitor32,
+                    selected: state.selectedChooserService == .networkAssistant,
+                    width: tileW,
+                    height: tileH
+                ) {
+                    state.selectChooserService(.networkAssistant)
+                }
+
+                // Ensure scroll content height encompasses the bottom margin cleanly
+                SetCursorPos(ImVec2(0, startY + (tileH + rowGap) * 2))
+                Dummy(size: ImVec2(1, 2))
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
@@ -195,7 +243,7 @@ struct ChooserScreen: Screen {
 
     @UIBuilder private func renderServiceTile(
         id: String,
-        title: String,
+        lines: [String],
         icon: ImTextureID,
         selected: Bool,
         width: Float,
@@ -214,46 +262,58 @@ struct ChooserScreen: Screen {
             SetCursorPos(ImVec2(iconX, iconY))
             Image(textureID: icon, size: ImVec2(32, 32), tintColor: iconTint)
 
-            // Classic Mac OS 9 Chooser icon caption (readable Geneva 15px) with inverted highlight pill when selected
+            // Classic Mac OS 9 Chooser icon caption (readable Geneva) with inverted highlight when selected
             WithFont(AppFonts.genevaMedium ?? AppFonts.genevaList) {
-                let textSz = UI.calcTextSize(title)
-                let labelX = origin.x + max(2, (width - textSz.x) * 0.5)
-                let labelY = origin.y + 40
-                if selected {
-                    let pillMin = ImVec2(labelX - 4, labelY - 1)
-                    let pillMax = ImVec2(labelX + textSz.x + 4, labelY + textSz.y + 2)
-                    SetCursorPos(pillMin)
-                    Child("##pill_\(id)", size: ImVec2(pillMax.x - pillMin.x, pillMax.y - pillMin.y),
-                          childFlags: 0, windowFlags: nonScrollingChildFlags) {
-                        SetCursorPos(ImVec2(4, 1))
-                        Text(title)
-                            .styleColor(
-                                ImGuiCol(ImGuiCol_Text.rawValue),
-                                UI.platinumRowTextColor(selected: true)
-                            )
+                let lineStep: Float = 15
+                ForEachIndex(0..<lines.count) { lineIdx in
+                    let lineText = lines[lineIdx]
+                    let textSz = UI.calcTextSize(lineText)
+                    let labelX = origin.x + max(2, (width - textSz.x) * 0.5)
+                    let labelY = origin.y + 39 + Float(lineIdx) * lineStep
+                    if selected {
+                        let pillMin = ImVec2(labelX - 3, labelY - 1)
+                        let pillW = textSz.x + 6
+                        let pillH = textSz.y + 2
+                        SetCursorPos(pillMin)
+                        Child("##pill_\(id)_\(lineIdx)", size: ImVec2(pillW, pillH),
+                              childFlags: 0, windowFlags: nonScrollingChildFlags) {
+                            SetCursorPos(ImVec2(3, 1))
+                            Text(lineText)
+                                .styleColor(
+                                    ImGuiCol(ImGuiCol_Text.rawValue),
+                                    UI.platinumRowTextColor(selected: true)
+                                )
+                        }
+                        .styleColor(
+                            ImGuiCol(ImGuiCol_ChildBg.rawValue),
+                            winActive ? UI.platinumHighlightColor : UI.platinumInactiveSelectionBgColor
+                        )
+                    } else {
+                        SetCursorPos(ImVec2(labelX, labelY))
+                        Text(lineText)
                     }
-                    .styleColor(
-                        ImGuiCol(ImGuiCol_ChildBg.rawValue),
-                        winActive ? UI.platinumHighlightColor : UI.platinumInactiveSelectionBgColor
-                    )
-                } else {
-                    SetCursorPos(ImVec2(labelX, labelY))
-                    Text(title)
                 }
             }
         }
         .onTap { onSelect() }
     }
 
-    // MARK: - Right Column (Unified Server List + Status + Lower-Right AppleTalk Active/Inactive)
+    // MARK: - Right Column (Service List + Status + Lower-Right AppleTalk Active/Inactive)
 
-    @UIBuilder private func renderRightColumn(rows: [ChooserServerRow]) -> Void {
-        if state.selectedChooserService == .laserWriter {
-            Text("Select a PostScript printer:")
-            renderLaserWriterList()
-        } else {
+    @UIBuilder private func renderRightColumn(rows: [ChooserServerRow], width: Float, bodyHeight: Float) -> Void {
+        // Vertical chrome inside right column: header (22) + spacing (4) + status (22) + spacing (4) + radios (22) = 74pt
+        let listHeight = max(100, bodyHeight - 74)
+
+        switch state.selectedChooserService {
+        case .appleShare:
             Text("Select a file server:")
-            renderAppleShareList(rows: rows)
+            renderAppleShareList(rows: rows, width: width, height: listHeight)
+        case .laserWriter:
+            Text("Select a PostScript printer:")
+            renderLaserWriterList(width: width, height: listHeight)
+        case .networkAssistant:
+            Text("Select a computer:")
+            renderNetworkAssistantList(width: width, height: listHeight)
         }
 
         Spacing()
@@ -261,14 +321,24 @@ struct ChooserScreen: Screen {
         // Reserved single-line status area (fixed height, black Geneva caption)
         Child(
             "##chooser_status",
-            size: ImVec2(rightWidth, 18),
+            size: ImVec2(width, 18),
             childFlags: 0,
             windowFlags: nonScrollingChildFlags
         ) { [self] in
-            if state.selectedChooserService == .laserWriter {
-                Caption(printerStatusLineText())
-            } else {
+            switch state.selectedChooserService {
+            case .appleShare:
                 Caption(statusLineText(rows: rows))
+            case .laserWriter:
+                Caption(printerStatusLineText())
+            case .networkAssistant:
+                if !ana.errorMessage.isEmpty && ana.machines.isEmpty {
+                    GenevaScope {
+                        Text(ana.errorMessage)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                    }
+                } else {
+                    Caption(anaStatusLineText())
+                }
             }
         }
 
@@ -288,7 +358,9 @@ struct ChooserScreen: Screen {
         RadioButtonInt("Inactive", value: browsingBinding, buttonValue: 0)
     }
 
-    @UIBuilder private func renderAppleShareList(rows: [ChooserServerRow]) -> Void {
+    // MARK: - AppleShare Server List
+
+    @UIBuilder private func renderAppleShareList(rows: [ChooserServerRow], width: Float, height: Float) -> Void {
         let selectionBinding = Binding<Int32>(
             get: { state.selectedChooserIndex },
             set: { newValue in
@@ -302,7 +374,7 @@ struct ChooserScreen: Screen {
 
         Child(
             "##chooser_servers",
-            size: ImVec2(rightWidth, serverListHeight),
+            size: ImVec2(width, height),
             childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
         ) { [self] in
             if rows.isEmpty {
@@ -479,7 +551,9 @@ struct ChooserScreen: Screen {
         }
     }
 
-    @UIBuilder private func renderLaserWriterList() -> Void {
+    // MARK: - LaserWriter Printer List
+
+    @UIBuilder private func renderLaserWriterList(width: Float, height: Float) -> Void {
         let printers = state.discoveredPrinters
         let selectionBinding = Binding<Int32>(
             get: { state.selectedPrinterIndex },
@@ -495,7 +569,7 @@ struct ChooserScreen: Screen {
 
         Child(
             "##chooser_printers",
-            size: ImVec2(rightWidth, serverListHeight),
+            size: ImVec2(width, height),
             childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
         ) { [self] in
             if printers.isEmpty {
@@ -546,57 +620,285 @@ struct ChooserScreen: Screen {
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
-    // MARK: - Footer
+    // MARK: - Network Assistant Computer List
 
-    @UIBuilder private func renderFooter(rows: [ChooserServerRow]) -> Void {
-        let totalContentWidth = leftWidth + columnGutter + rightWidth
-        let leftBtnWidth: Float = 136
-        let rightBtnWidth: Float = 104
-        let spacing: Float = 12
-        // Window-local right edge is windowPadX + totalContentWidth; leave 3pt for default ring
-        let rightEdgeX = PlatinumForm.windowPadX + totalContentWidth - 3
-        let startX = rightEdgeX - (leftBtnWidth + spacing + rightBtnWidth)
+    @UIBuilder private func renderNetworkAssistantList(width: Float, height: Float) -> Void {
+        let machines = ana.machines
 
-        Dummy(size: ImVec2(0, 0))
-        SameLine(offsetFromStartX: startX)
-
-        if state.selectedChooserService == .laserWriter {
-            let hasPrinter = (state.selectedPrinter != nil)
-            let canRefresh = hasPrinter && !state.isQueryingPrinterStatus && !state.isSendingPrintJob
-            BeginDisabled(!canRefresh) { [self] in
-                Button("Refresh Status", size: ImVec2(leftBtnWidth, 0)) {
-                    state.refreshSelectedPrinterStatus()
+        if machines.isEmpty {
+            Child(
+                "##chooser_ana_empty",
+                size: ImVec2(width, height),
+                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            ) { [self] in
+                if ana.isDiscovering {
+                    if state.appleTalkBrowsingMode == 0 {
+                        TextDisabled("Looking for IPv4 UDP 3283 computers...")
+                        TextDisabled("AppleTalk is inactive.")
+                    } else {
+                        TextDisabled("Looking for Network Assistant computers...")
+                    }
+                } else if state.appleTalkBrowsingMode == 0 {
+                    TextDisabled("AppleTalk is inactive.")
+                    TextDisabled("Click Add IP... to add a workstation by IPv4 address.")
+                } else {
+                    TextDisabled("No Network Assistant computers have been found.")
+                    TextDisabled("Click Refresh to scan or Add IP... to connect directly.")
                 }
             }
-
-            SameLine(spacing: spacing)
-
-            let canPrint = hasPrinter && !state.isSendingPrintJob
-            BeginDisabled(!canPrint) { [self] in
-                Button("Print File...", size: ImVec2(rightBtnWidth, 0)) {
-                    state.printFileToSelectedPrinter()
-                }
-                .isDefault(canPrint)
-            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
-            Button("Server Address...", size: ImVec2(leftBtnWidth, 0)) { [self] in
-                state.openServerAddressModal()
+            var countsByName: [String: Int] = [:]
+            for m in machines {
+                countsByName[m.endpoint.name.lowercased(), default: 0] += 1
             }
 
-            SameLine(spacing: spacing)
+            ListFontScope { [self] in
+                Table(
+                    "##chooser_ana_table",
+                    columns: 3,
+                    flags: PlatinumForm.tableFlags,
+                    outerSize: ImVec2(width, height)
+                ) { [self] in
+                    TableSetupColumn("Computer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.50)
+                    TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 88)
+                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.50)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-            let enabled = canConnectServer(rows: rows)
-            BeginDisabled(!enabled) { [self] in
-                Button("OK", size: ImVec2(rightBtnWidth, 0)) {
-                    handleConnectServer(rows: rows)
+                    ForEachIndex(0..<machines.count) { [self] i in
+                        let machine = machines[i]
+                        let isSel = (ana.selectedMachineID == machine.id)
+                        let textCol = UI.platinumRowTextColor(selected: isSel)
+                        let nameKey = machine.endpoint.name.lowercased()
+                        let displayName: String = {
+                            if (countsByName[nameKey] ?? 0) > 1 {
+                                if machine.endpoint.transportKind == .udpIPv4 {
+                                    return "\(machine.endpoint.name) (UDP)"
+                                } else if !machine.endpoint.interface.isEmpty {
+                                    let shortIface = NetworkInterfaceDisplay.shortLabel(for: machine.endpoint.interface)
+                                    return "\(machine.endpoint.name) (\(shortIface))"
+                                }
+                            }
+                            return machine.endpoint.name
+                        }()
+
+                        let statusSummary: String = {
+                            let stateLabel = machine.isScreenLocked ? "Locked" : machine.statusText
+                            if let inv = machine.inventory, !inv.osVersion.isEmpty {
+                                return "\(inv.osVersion) · \(stateLabel)"
+                            }
+                            let protoLabel = machine.endpoint.transportKind == .udpIPv4 ? "UDP 3283" : "MLS 2.0"
+                            return "\(protoLabel) · \(stateLabel)"
+                        }()
+
+                        let detailTooltip: String = {
+                            let ifaceStr: String
+                            if machine.endpoint.transportKind == .udpIPv4 {
+                                ifaceStr = "IPv4 UDP 3283"
+                            } else if !machine.endpoint.interface.isEmpty {
+                                ifaceStr = NetworkInterfaceDisplay.shortLabel(for: machine.endpoint.interface)
+                            } else {
+                                ifaceStr = "AppleTalk"
+                            }
+                            let lockedNote = machine.isScreenLocked ? " [Screen Locked]" : ""
+                            return "\(machine.osAndModelSummary) · \(ifaceStr)\(lockedNote)"
+                        }()
+
+                        TableNextRow()
+                        if isSel {
+                            TableSetBgColor(
+                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                color: UI.platinumRowHighlightU32()
+                            )
+                        }
+
+                        TableNextColumn()
+                        Image(textureID: SystemIconTextures.shared.monitor16, size: ImVec2(14, 14))
+                        SameLine(spacing: 5)
+                        Selectable(
+                            "\(displayName)##chooser_ana_row_\(i)",
+                            selected: .constant(isSel),
+                            flags: ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue |
+                                ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                            )
+                        ) { [self] in
+                            ana.selectedMachineID = machine.id
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .onDoubleClicked { [self] in
+                            ana.selectedMachineID = machine.id
+                            ana.openRemoteScreen(for: machine, controlMode: false, useHelper: useHelper(for: machine))
+                        }
+                        .contextMenu { [self] in
+                            let _ = { ana.selectedMachineID = machine.id }()
+                            renderANAContextMenuItems(for: machine)
+                        }
+
+                        TableNextColumn()
+                        Text(machine.endpoint.addressString)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            .tooltip(detailTooltip)
+
+                        TableNextColumn()
+                        Text(statusSummary)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            .tooltip(detailTooltip)
+                    }
                 }
-                .isDefault(enabled)
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
-        Spacing()
     }
 
-    // MARK: - Status & Actions
+    @UIBuilder private func renderANAContextMenuItems(for machine: ANALabMachine) -> Void {
+        MenuItem("Observe...") { [self] in
+            ana.openRemoteScreen(for: machine, controlMode: false, useHelper: useHelper(for: machine))
+        }
+        MenuItem("Control...") { [self] in
+            ana.openRemoteScreen(for: machine, controlMode: true, useHelper: useHelper(for: machine))
+        }
+        Separator()
+        renderANAAdminMenuItems(for: machine)
+    }
+
+    @UIBuilder private func renderANAAdminMenuItems(for machine: ANALabMachine) -> Void {
+        MenuItem("Info...") { [self] in
+            ana.requestInventory(for: machine, useHelper: useHelper(for: machine))
+        }
+        MenuItem("Message...") { [self] in
+            ana.messageTitleDraft = "Message from Administrator"
+            ana.messageBodyDraft = ""
+            ana.showSendMessageModal = true
+        }
+        MenuItem(machine.isScreenLocked ? "Unlock Screen" : "Lock Screen...") { [self] in
+            if machine.isScreenLocked {
+                ana.setScreenLocked(for: machine, locked: false, message: "", useHelper: useHelper(for: machine))
+            } else {
+                ana.lockMessageDraft = machine.curtainMessage.isEmpty
+                    ? "Eyes on the front of the room."
+                    : machine.curtainMessage
+                ana.showLockModal = true
+            }
+        }
+        Separator()
+        MenuItem("Open Application...") { [self] in
+            ana.launchAppDraft = "SimpleText"
+            ana.showLaunchAppModal = true
+        }
+        MenuItem("Empty Trash") { [self] in
+            ana.emptyTrash(on: machine, useHelper: useHelper(for: machine))
+        }
+        MenuItem("Log Out User") { [self] in
+            ana.logoutUser(on: machine, useHelper: useHelper(for: machine))
+        }
+        Separator()
+        MenuItem("Sleep Computer...") { [self] in
+            ana.pendingPowerAction = .sleep
+            ana.showPowerConfirmModal = true
+        }
+        MenuItem("Restart Computer...") { [self] in
+            ana.pendingPowerAction = .restart
+            ana.showPowerConfirmModal = true
+        }
+        MenuItem("Shut Down Computer...") { [self] in
+            ana.pendingPowerAction = .shutDown
+            ana.showPowerConfirmModal = true
+        }
+    }
+
+    @UIBuilder private func renderANAActionsPopup() -> Void {
+        Popup("##chooser_ana_actions") { [self] in
+            if let m = ana.selectedMachine {
+                renderANAAdminMenuItems(for: m)
+            } else {
+                TextDisabled("Select a computer first.")
+            }
+        }
+    }
+
+    // MARK: - Responsive Footer
+
+    @UIBuilder private func renderFooter(rows: [ChooserServerRow]) -> Void {
+        switch state.selectedChooserService {
+        case .appleShare:
+            let enabled = canConnectServer(rows: rows)
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Server Address...", minWidth: 132) { [self] in
+                        state.openServerAddressModal()
+                    },
+                    DialogButton("OK", minWidth: 96, enabled: enabled, isDefault: enabled) { [self] in
+                        handleConnectServer(rows: rows)
+                    },
+                ],
+                spacing: 12
+            )
+
+        case .laserWriter:
+            let hasPrinter = (state.selectedPrinter != nil)
+            let canRefresh = hasPrinter && !state.isQueryingPrinterStatus && !state.isSendingPrintJob
+            let canPrint = hasPrinter && !state.isSendingPrintJob
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Refresh Status", minWidth: 124, enabled: canRefresh) { [self] in
+                        state.refreshSelectedPrinterStatus()
+                    },
+                    DialogButton("Print File...", minWidth: 104, enabled: canPrint, isDefault: canPrint) { [self] in
+                        state.printFileToSelectedPrinter()
+                    },
+                ],
+                spacing: 12
+            )
+
+        case .networkAssistant:
+            let selected = ana.selectedMachine
+            let hasSelection = (selected != nil)
+            DialogButtonBar(
+                leading: [
+                    DialogButton("Add IP...", minWidth: 82) { [self] in
+                        ana.connectIPHostDraft = ""
+                        ana.connectIPPortDraft = "3283"
+                        ana.showConnectIPModal = true
+                    },
+                    DialogButton("Refresh", minWidth: 78, enabled: !ana.isDiscovering) { [self] in
+                        state.refreshNetworkAssistantClients()
+                    },
+                ],
+                trailing: [
+                    DialogButton("Actions...", minWidth: 84, enabled: hasSelection) {
+                        OpenPopup.now("##chooser_ana_actions")
+                    },
+                    DialogButton("Control...", minWidth: 82, enabled: hasSelection) { [self] in
+                        if let m = selected {
+                            ana.openRemoteScreen(for: m, controlMode: true, useHelper: useHelper(for: m))
+                        }
+                    },
+                    DialogButton("Observe...", minWidth: 86, enabled: hasSelection, isDefault: hasSelection) { [self] in
+                        if let m = selected {
+                            ana.openRemoteScreen(for: m, controlMode: false, useHelper: useHelper(for: m))
+                        }
+                    },
+                ],
+                spacing: 8,
+                minGroupGap: 12
+            )
+        }
+    }
+
+    // MARK: - Status Lines & Actions
+
+    private var activeZoneNameForStatus: String? {
+        guard state.nbpBrowser.availableZones.count > 1,
+              state.nbpBrowser.selectedZone != "*" else {
+            return nil
+        }
+        return state.nbpBrowser.selectedZone
+    }
 
     private func statusLineText(rows: [ChooserServerRow]) -> String {
         let liveCount = rows.reduce(0) { acc, row in
@@ -616,9 +918,7 @@ struct ChooserScreen: Screen {
             return "AppleTalk is inactive."
         }
 
-        let activeZone = (!state.nbpBrowser.availableZones.isEmpty && state.nbpBrowser.selectedZone != "*")
-            ? state.nbpBrowser.selectedZone
-            : nil
+        let activeZone = activeZoneNameForStatus
 
         if liveCount > 0 {
             if let zone = activeZone {
@@ -654,9 +954,7 @@ struct ChooserScreen: Screen {
             return "AppleTalk is inactive."
         }
         let count = state.discoveredPrinters.count
-        let activeZone = (!state.nbpBrowser.availableZones.isEmpty && state.nbpBrowser.selectedZone != "*")
-            ? state.nbpBrowser.selectedZone
-            : nil
+        let activeZone = activeZoneNameForStatus
         if count > 0 {
             if let zone = activeZone {
                 return "\(PlatinumForm.plural(count, "PostScript printer")) in \(zone)."
@@ -673,6 +971,65 @@ struct ChooserScreen: Screen {
             return "No PostScript printers found in \(zone)."
         }
         return "No PostScript printers found on the network."
+    }
+
+    private func anaStatusLineText() -> String {
+        if ana.isDiscovering {
+            if state.appleTalkBrowsingMode == 0 {
+                return "Looking for IPv4 UDP 3283 computers..."
+            }
+            if let zone = activeZoneNameForStatus {
+                return "Looking for Network Assistant computers in \(zone)..."
+            }
+            return "Looking for Network Assistant computers..."
+        }
+        if !ana.statusFeedback.isEmpty {
+            return ana.statusFeedback
+        }
+        let count = ana.machines.count
+        if count > 0 {
+            let lockedCount = ana.machines.filter(\.isScreenLocked).count
+            let lockSuffix = lockedCount > 0 ? " · \(PlatinumForm.plural(lockedCount, "locked"))" : ""
+            if let zone = activeZoneNameForStatus {
+                return "\(PlatinumForm.plural(count, "computer")) in \(zone)\(lockSuffix)."
+            }
+            return "\(PlatinumForm.plural(count, "computer")) on network\(lockSuffix)."
+        }
+        if state.appleTalkBrowsingMode == 0 {
+            return "AppleTalk is inactive."
+        }
+        if let zone = activeZoneNameForStatus {
+            return "No Network Assistant computers found in \(zone)."
+        }
+        return "No Network Assistant computers found on the network."
+    }
+
+    private func handlePrimaryEnterAction(service: ChooserServiceKind, rows: [ChooserServerRow]) {
+        switch service {
+        case .appleShare:
+            if canConnectServer(rows: rows) {
+                handleConnectServer(rows: rows)
+            }
+        case .laserWriter:
+            if state.selectedPrinter != nil && !state.isSendingPrintJob {
+                state.printFileToSelectedPrinter()
+            }
+        case .networkAssistant:
+            guard !isAnyANAModalOpen, let m = ana.selectedMachine else { return }
+            ana.openRemoteScreen(for: m, controlMode: false, useHelper: useHelper(for: m))
+        }
+    }
+
+    private func moveANASelection(delta: Int) {
+        let machines = ana.machines
+        guard !machines.isEmpty else { return }
+        if let currentID = ana.selectedMachineID,
+           let idx = machines.firstIndex(where: { $0.id == currentID }) {
+            let next = max(0, min(machines.count - 1, idx + delta))
+            ana.selectedMachineID = machines[next].id
+        } else {
+            ana.selectedMachineID = (delta > 0 ? machines.first : machines.last)?.id
+        }
     }
 
     private func movePrinterSelection(delta: Int) {

@@ -1,32 +1,37 @@
 // AppState+ANA.swift
 // AfterTalkGUI
 //
-// Apple Network Assistant (ANA) window opener & discovery helpers on AppState.
+// Apple Network Assistant (ANA) Chooser navigation & multi-interface discovery helpers on AppState.
 
 import Foundation
 import SwiftImGui
 
 extension AppState {
-    /// Open (or focus) the Classic Mac OS 9 Platinum Network Assistant window and start
-    /// AppleTalk NBP client discovery if no machines are currently listed.
+    /// Open (or focus) the Chooser switched directly to the Network Assistant service
+    /// and trigger multi-interface client discovery if no machines are currently listed.
     func openNetworkAssistantWindow() {
-        if availableInterfaces.isEmpty {
-            refreshInterfaces()
-        }
-        showNetworkAssistant = true
+        openChooserWindow()
+        selectChooserService(.networkAssistant)
         if anaService.machines.isEmpty && !anaService.isDiscovering && !anaService.isDemoMode {
             refreshNetworkAssistantClients()
         }
-        SetWindowFocus.now(AfterTalkWindowID.networkAssistant)
     }
 
-    /// Trigger NBP discovery for Apple Network Assistant clients on the active AppleTalk interface.
+    /// Trigger multi-interface discovery for Apple Network Assistant / ARD clients across
+    /// all interface(s) configured in Settings → Network (plus IPv4 UDP 3283).
     func refreshNetworkAssistantClients() {
-        let iface = selectedInterfaceName.isEmpty ? (availableInterfaces.first ?? "") : selectedInterfaceName
+        if availableInterfaces.isEmpty {
+            refreshInterfaces()
+        }
+        let activeZone = (nbpBrowser.availableZones.count > 1) ? nbpBrowser.selectedZone : "*"
+        let targets = browseInterfaces
         anaService.discover(
-            interface: iface,
-            zone: nbpZone,
-            useHelper: shouldUseHelper(forInterface: iface)
+            interfaces: targets,
+            zone: activeZone,
+            appleTalkActive: appleTalkBrowsingMode == 1,
+            useHelperForInterface: { [weak self] iface in
+                self?.shouldUseHelper(forInterface: iface) ?? false
+            }
         )
     }
 }
