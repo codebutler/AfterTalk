@@ -2,6 +2,23 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261226-linux-wasm",
+      "timestamp": "2026-12-26T13:46:12Z",
+      "gitSha": "139aa14",
+      "gitBranch": "test/matrix-linux-wayland-wasm",
+      "label": "Linux (host-linux), Headless Wayland (Sway), Bookworm Static Packaging & WebAssembly (wasm) Verification Run",
+      "resultsFile": "runs/20261226-linux-wasm.json",
+      "summary": {
+        "pass": 211,
+        "fail": 0,
+        "skip": 186,
+        "untested": 145,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 38.93
+      }
+    },
+    {
       "runId": "20261226-phase1-fixes-live",
       "timestamp": "2026-12-26T13:20:48Z",
       "gitSha": "76d100d",
