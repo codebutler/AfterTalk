@@ -3,6 +3,7 @@
 :root {
   --sl-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif;
   --sl-font-mono: 'SF Mono', ui-monospace, 'Cascadia Code', Menlo, Monaco, Consolas, monospace;
+  --at-font-serif: 'Instrument Serif', 'EB Garamond', Garamond, Georgia, serif;
 
   /* Dark mode palette (Graphite Platinum + Classic Mac Cobalt accent) */
   --sl-color-accent-low: #17233d;
@@ -55,9 +56,12 @@ header.header {
 }
 
 .site-title {
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  gap: 0.6rem;
+  font-family: var(--at-font-serif);
+  font-weight: 400;
+  font-size: 1.5rem;
+  line-height: 1;
+  letter-spacing: -0.015em;
+  gap: 0.55rem;
 }
 
 .site-title img {
@@ -68,6 +72,14 @@ header.header {
 }
 
 .sl-markdown-content h1,
+h1#_top {
+  font-family: var(--at-font-serif);
+  font-weight: 400;
+  font-size: clamp(2.25rem, 4vw, 3rem);
+  line-height: 1.08;
+  letter-spacing: -0.015em;
+}
+
 .sl-markdown-content h2,
 .sl-markdown-content h3 {
   letter-spacing: -0.02em;
