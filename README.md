@@ -19,6 +19,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **AppleTalk Zones & Routing** - Full Phase 2 RTMP, ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` routed zone browsing across multi-zone AppleTalk internets
 - **AFP Client & Server** - Browse and share folders over EtherTalk/ASP, LToUDP/ASP, AFP-over-TCP (DSI, port 548), and P2P Trusted Peers simultaneously, with Bonjour (`_afpovertcp._tcp`) and SLPv1/SLPv2 (UDP 427, RFC 2165/2608 for Mac OS 8.5–9 Network Browser) discovery/advertisement, per-folder P2P access controls, and client-side `FPGetSrvrMsg` / ASP & DSI Attention server messages and shutdown warnings
 - **AppleTalk Printing (PAP & RFC 1179 LPR)** - Discover and print to classic AppleTalk printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, and **Color StyleWriter / GrayShare**), or host multiple simultaneous virtual AppleTalk printers on distinct ATP/PAP sockets (with pure-Swift PNG & multi-page PDF rendering, 4-color CMYK ribbon & PCL3 color support, optional classic green-bar tractor-feed paper styling, raw spool capture, or CUPS forwarding) in both `aft print` and Settings → Printing
+- **Program Linking / PPC Toolbox (`Libraries/PPCToolbox`, `aft ppc`, `Program Linking`)** - Remote Apple Events over AppleTalk ADSP (`PPCToolBox` NBP discovery, `IPCListPorts`, `PPCStart` with Guest and Users & Groups DES authentication, `PPCWrite`/`PPCRead`/`PPCEnd`) and Mac OS 9 `eppc://` (TCP port 3031 with COBS-ZPE framing and PBKDF2-DES/HMAC-SHA1). Includes pure-Swift WASI-safe `AEDesc` / `'aevt'` binary wire codecs, live `GetAETE` (`'ascr'`/`'gdte'`) scripting dictionary inspection, built-in Finder/Required remote actions (`restart`, `shutdown`, `sleep`, `empty-trash`, `open`, `quit`), and a Platinum **Program Linking** window in `AfterTalkGUI`
 - **WebAssembly / WASI Embed & Browser P2P Client (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend static browser P2P client (`Embed/web/`) pairing `trystero/nostr` with WASM
 - **Classic Mac Archives & HFS Disk Images (`Libraries/ClassicMacArchives`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode on drag/upload, context-menu decode/extract/export actions, and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
@@ -250,6 +251,32 @@ aft print serve --ltoudp --name "Virtual LaserWriter" --cups-printer My_Printer
 
 In `AfterTalkGUI`, discovered AppleTalk printers appear in **Chooser → LaserWriter** with live status and file printing, and simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option can be configured in **Settings → Printing**.
 
+### Program Linking / Remote Apple Events (`aft ppc`)
+
+Discover Classic Macs advertising Program Linking (`PPCToolBox`) over AppleTalk ADSP (EtherTalk, `--ltoudp`, `--serial-device`, or `--aurp`) or connect over Mac OS 9 `eppc://` (TCP port 3031), list linkable applications, send Apple Events, run remote Finder actions, and inspect live `'aete'` scripting dictionaries:
+
+```bash
+# Discover Classic Mac hosts advertising PPCToolBox via NBP
+aft ppc hosts --interface vmenet0
+aft ppc hosts --ltoudp
+
+# List running linkable applications on a host (NBP name, net.node.socket, or eppc://)
+aft ppc list --interface vmenet0 "Power Mac G4"
+aft ppc list eppc://192.168.1.50:3031
+
+# Fetch and decode an application's live scripting dictionary via GetAETE ('ascr'/'gdte')
+aft ppc dictionary --interface vmenet0 "Power Mac G4" Finder --user eric --password-stdin
+
+# Run built-in remote actions (restart, shutdown, sleep, empty-trash, quit, open)
+aft ppc action --interface vmenet0 "Power Mac G4" empty-trash --user eric --password-stdin
+aft ppc action --interface vmenet0 "Power Mac G4" quit --app SimpleText
+
+# Send any raw 4CC Apple Event with optional direct object ('----')
+aft ppc send --interface vmenet0 "Power Mac G4" SimpleText aevt oapp
+```
+
+In `AfterTalkGUI`, open **Network → Program Linking...** (or the Toolbar Utilities menu) to browse `PPCToolBox` hosts and linkable applications, authenticate with Guest or Users & Groups, trigger remote actions, and browse decoded `GetAETE` scripting dictionaries.
+
 ### AFP Client (`aft afp connect`)
 
 Supply passwords via `--password-stdin` or the `AFTERTALK_PASSWORD` environment variable (or use `--guest` for guest access).
@@ -378,6 +405,7 @@ When connected to an AFP server, the following commands are available:
 - **AppleTalk Routing & Zones** - Built-in Phase 2 RTMP/ZIP router (Seed, Soft-Seed, Non-Seed), ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`
 - **MacIP (`IPGATEWAY`)** - IP-over-AppleTalk (DDP type 22) gateway with userspace TCP/UDP/ICMP NAT for MacTCP & Open Transport
 - **PAP (Printer Access Protocol) & Vintage Printers** - Full PAP client & simultaneous multi-printer virtual server (`LaserWriter` PostScript DSC 2.0, `ImageWriter` 8-pin 72/144 dpi + 4-color CMYK ribbon + green-bar paper, `LQ` 24-pin 216 dpi, `DeskWriter` HP PCL3 modes 0–3 + CMY/KCMY/RGB, `Color StyleWriter` / `GrayShare` capture, pure-Swift PNG & multi-page PDF output, and RFC 1179 LPR)
+- **Program Linking (PPC Toolbox & `eppc://`)** - Remote Apple Events over ADSP (`PPCToolBox`, `IPCListPorts`, `PPCStart`/`PPCWrite`/`PPCRead`/`PPCEnd`) and Mac OS 9 `eppc://` TCP port 3031, `AEDesc`/`'aevt'` binary codec, and `GetAETE` (`'aete'`) scripting dictionary decoder
 - **Packet Dissector** - Live inspection of AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, and ADSP packets in CLI and GUI
 
 ### File Operations
@@ -412,7 +440,7 @@ mount -F -t aft "aft://<username>@192.168.1.100:548/" /tmp/afpmount
 AfterTalk/
 ├── Apps/
 │   ├── AfterTalk/           # SwiftUI FSKit host app
-│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print, macip, router, p2p)
+│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print, ppc, macip, router, p2p)
 │   ├── AfterTalkFS/         # FSKit extension
 │   ├── AfterTalkGUI/        # Classic Mac OS 9 Platinum Finder/Chooser GUI
 │   └── AfterTalkHelper/     # XPC helper daemon
@@ -428,6 +456,7 @@ AfterTalk/
 │   ├── ClassicMacArchives/  # MacBinary I/II/III, BinHex 4.0, StuffIt Classic/5, & HFS/DC42/APM disk images
 │   ├── MacIPGateway/        # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
 │   ├── PAPProtocol/         # AppleTalk PAP (LaserWriter, ImageWriter II/LQ, DeskWriter PCL3, StyleWriter) & LPR
+│   ├── PPCToolbox/          # Program Linking / PPC Toolbox client (ADSP & eppc://), AEDesc & 'aete' codecs
 │   ├── Shared/              # Common networking types
 │   └── Utilities/           # MacRoman, AppleDouble, resource fork, icon, snd, PICT & styl decoders
 ├── Embed/                   # WebAssembly (WASI) embeddable station & static browser P2P client (web/)
