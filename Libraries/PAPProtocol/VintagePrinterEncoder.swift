@@ -355,6 +355,8 @@ public enum VintagePrinterEncoder {
                     encoded = compressPCL3TIFFPackBits(rawRow)
                 case .deltaRow:
                     encoded = compressPCL3DeltaRow(rawRow, seedRow: seedRows[planeIdx])
+                case .compressedDeltaRow:
+                    encoded = compressPCL3CompressedDeltaRow(rawRow, seedRow: seedRows[planeIdx])
                 }
                 seedRows[planeIdx] = rawRow
 
@@ -537,5 +539,47 @@ public enum VintagePrinterEncoder {
             0x30 + UInt8((clamped / 10) % 10),
             0x30 + UInt8(clamped % 10),
         ]
+    }
+
+    /// Compress a raster row using HP PCL3 Compression Method 9 (Compressed Replacement Delta Row,
+    /// `ESC * b 9 M`) relative to `seedRow`.
+    private static func compressPCL3CompressedDeltaRow(_ row: [UInt8], seedRow: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        let count = row.count
+        var i = 0
+        while i < count {
+            var offset = 0
+            while i < count {
+                let seedByte: UInt8 = i < seedRow.count ? seedRow[i] : 0
+                if row[i] != seedByte { break }
+                offset += 1
+                i += 1
+            }
+            if i >= count { break }
+
+            // Emit up to 7 literal bytes per Mode 9 literal command (keeping count < 8 avoids ext count).
+            let runStart = i
+            var runLen = 0
+            while i < count && runLen < 7 {
+                let seedByte: UInt8 = i < seedRow.count ? seedRow[i] : 0
+                if runLen > 0 && row[i] == seedByte { break }
+                runLen += 1
+                i += 1
+            }
+
+            let baseOffset = min(offset, 15)
+            let cmd = UInt8((baseOffset << 3) | ((runLen - 1) & 0x07))
+            out.append(cmd)
+            if offset >= 15 {
+                var rem = offset - 15
+                while rem >= 255 {
+                    out.append(255)
+                    rem -= 255
+                }
+                out.append(UInt8(rem))
+            }
+            out.append(contentsOf: row[runStart..<(runStart + runLen)])
+        }
+        return out
     }
 }

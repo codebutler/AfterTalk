@@ -26,6 +26,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
+import Utilities
 
 // MARK: - Classic Mac OS Standard 256-Color System Palette (`clut` ID 8)
 
@@ -725,6 +726,18 @@ public struct ANAFramebuffer: Sendable, Equatable {
     /// Live 256-entry CLUT used by Classic 1/2/4/8-bit rect updates (`0x03 sub=2/3`),
     /// initialized to Classic Mac OS `clut` ID 8 and updated by `0x03 sub=5`.
     public private(set) var clut: [ANAMacSystemPalette.RGB] = ANAMacSystemPalette.entries
+    /// Raw 768-byte planar CLUT staging buffer (`R[0..<N]`, `G[0..<N]`, `B[0..<N]`, verified
+    /// live on Mac OS 8.1 ANA 4.0.3 `0x03 sub=5`: chunk 0 carries `R[0..255]` + `G[0..255]`,
+    /// chunk 1 carries `B[0..255]`).
+    private var clutStagingBytes: [UInt8] = {
+        var raw = [UInt8](repeating: 0, count: 768)
+        for (idx, c) in ANAMacSystemPalette.entries.enumerated() {
+            raw[idx] = c.r
+            raw[256 + idx] = c.g
+            raw[512 + idx] = c.b
+        }
+        return raw
+    }()
     /// Current Classic bit depth (`1`, `2`, `4`, `8`, or `16`).
     public private(set) var bitDepth: UInt16 = 16
     /// Last reported remote cursor position (`h == -10000` means hidden/unchanged).
@@ -801,21 +814,36 @@ public struct ANAFramebuffer: Sendable, Equatable {
             generation &+= 1
             return tiles.count
 
-        case .legacyRect(_, _, _, _, let frameSeq, _, _, let rect, let rowBytes, _, let depthShift, let cursor, let pixelData):
+        case .legacyRect(_, _, let chunkIndex, let isLargeMTU, let frameSeq, _, _, let rect, let rowBytes, _, let depthShift, let cursor, let pixelData):
             if cursor.h != ANAConstants.hiddenCursorSentinel {
                 cursorPosition = cursor
             }
+            // Authentic Classic ANA 3.x/4.0 `depthShift` (`Int8` at offset `+0x1B`; verified in
+            // `PROC_500.bin @ 0x00001fd4`, `PROC_501.bin @ 0x10002048`, and live Mac OS 8.1):
+            // `bytes = pixels >> shift` for `shift >= 0`, `bytes = pixels << (-shift)` for `shift < 0`:
+            // - `3` -> 1-bit (`1 bpp`), `2` -> 2-bit, `1` -> 4-bit, `0` -> 8-bit, `-1` (`0xFF`) -> 16-bit, `-2` (`0xFE`) -> 32-bit.
+            let signedShift = Int8(bitPattern: depthShift)
             let effectiveDepth: Int = {
-                switch depthShift {
-                case 0: return 1
-                case 1: return 2
-                case 2: return 4
-                case 3: return 8
-                case 4: return 16
+                switch signedShift {
+                case 3: return 1
+                case 2: return 2
+                case 1: return 4
+                case 0: return 8
+                case -1: return 16
+                case -2: return 32
                 default: return Int(bitDepth)
                 }
             }()
-            try applyLegacyRect(rect: rect, rowBytes: Int(rowBytes), bitDepth: effectiveDepth, pixelData: pixelData)
+            // Byte offset within the rect's packed scanline buffer (`ARD Agent` `Handler_0x03 @ 0x00020b20`):
+            // `chunkIndex * 512` over AppleTalk DDP (`isLargeMTU == false`) or `chunkIndex * 1400` over UDP.
+            let byteOffset = Int(chunkIndex) * (isLargeMTU ? ANAConstants.udpDefaultChunkSize : ANAConstants.ddpDefaultChunkSize)
+            try applyLegacyRect(
+                rect: rect,
+                rowBytes: Int(rowBytes),
+                bitDepth: effectiveDepth,
+                pixelData: pixelData,
+                byteOffset: byteOffset
+            )
             lastSequence = frameSeq
             generation &+= 1
             return 1
@@ -861,24 +889,37 @@ public struct ANAFramebuffer: Sendable, Equatable {
         }
     }
 
-    /// Update the live 256-entry CLUT from a `0x03 sub=5` palette chunk (`ARD Agent` `Handler_0x03`).
+    /// Update the live 256-entry CLUT from a `0x03 sub=5` palette chunk (`ARD Agent` `Handler_0x03 case 5`,
+    /// verified live against Mac OS 8.1 ANA 4.0.3 `Network Assistant Startup`).
     ///
-    /// For 8-bit displays, 256 RGB triplets (768 B) split across chunk 0 (`512` B = 170 entries + 2 bytes)
-    /// and chunk 1 (`256` B); for 1/2/4-bit displays, all `3 << depth` bytes arrive in chunk 0.
+    /// Wire layout is **planar** (`N = 1 << depth` bytes of Red, followed by `N` bytes of Green,
+    /// followed by `N` bytes of Blue):
+    /// - For 8-bit (`N = 256`), chunk 0 (`512` B at offset `0x000`) carries `R[0..255]` + `G[0..255]`,
+    ///   and chunk 1 (`256` B at offset `0x200`) carries `B[0..255]`.
+    /// - For 1/2/4-bit (`N = 2/4/16`), chunk 0 carries all `3 * N` planar bytes (`R[0..<N]`, `G[0..<N]`, `B[0..<N]`).
     public mutating func applyCLUTChunk(chunkIndex: Int, depth: Int, rgbBytes: Data) {
-        let byteOffset = chunkIndex * 512
-        let bytes = [UInt8](rgbBytes)
-        // Store complete RGB triplets aligned to 3-byte entry boundaries.
-        var i = 0
-        while i + 2 < bytes.count {
-            let globalByte = byteOffset + i
-            let entryIdx = globalByte / 3
-            if entryIdx < 256 && (globalByte % 3) == 0 {
-                clut[entryIdx] = ANAMacSystemPalette.RGB(bytes[i], bytes[i + 1], bytes[i + 2])
-                i += 3
-            } else {
-                i += 1
-            }
+        let baseOffset = (depth == 8 && chunkIndex > 0) ? 512 : chunkIndex * 512
+        let maxEntries = depth <= 8 ? min(256, 1 << max(1, depth)) : 256
+        let copyLen: Int
+        if depth == 8 {
+            copyLen = min(chunkIndex == 0 ? 512 : 256, rgbBytes.count)
+        } else if depth < 8 {
+            copyLen = min(3 * maxEntries, rgbBytes.count)
+        } else {
+            copyLen = rgbBytes.count
+        }
+        guard baseOffset >= 0, baseOffset < clutStagingBytes.count else { return }
+        let clampedLen = min(copyLen, clutStagingBytes.count - baseOffset)
+        let bytes = [UInt8](rgbBytes.prefix(clampedLen))
+        for i in 0..<clampedLen {
+            clutStagingBytes[baseOffset + i] = bytes[i]
+        }
+        for entryIdx in 0..<maxEntries {
+            clut[entryIdx] = ANAMacSystemPalette.RGB(
+                clutStagingBytes[entryIdx],
+                clutStagingBytes[maxEntries + entryIdx],
+                clutStagingBytes[2 * maxEntries + entryIdx]
+            )
         }
         // For 1-bit monochrome without explicit CLUT entries, ensure 0=white, 1=black.
         if depth == 1 && bytes.count < 6 {
@@ -887,12 +928,17 @@ public struct ANAFramebuffer: Sendable, Equatable {
         }
     }
 
-    /// Composite a Classic ANA 3.x/4.0 scanline rectangle (`0x03 sub=2/3`) in 1, 2, 4, 8, or 16-bit depth.
+    /// Composite a Classic ANA 3.x/4.0 scanline rectangle chunk (`0x03 sub=2/3`) in 1, 2, 4, 8, 16, or 32-bit depth.
+    ///
+    /// Handles multi-chunk rectangles split across 512 B (DDP) or 1400 B (UDP) datagrams where a
+    /// chunk may start or end mid-scanline (`ARD Agent` `Handler_0x03 @ 0x00020b20`:
+    /// `startRow = byteOffset / rowBytes`, `startColByte = byteOffset % rowBytes`).
     public mutating func applyLegacyRect(
         rect: ANAQuickDrawRect,
         rowBytes: Int,
         bitDepth: Int,
-        pixelData: Data
+        pixelData: Data,
+        byteOffset: Int = 0
     ) throws {
         let tx = Int(rect.left)
         let ty = Int(rect.top)
@@ -904,60 +950,102 @@ public struct ANAFramebuffer: Sendable, Equatable {
             )
         }
         let strideBytes = rowBytes > 0 ? rowBytes : max(1, (tw * bitDepth + 7) / 8)
+        guard strideBytes > 0, byteOffset >= 0 else { return }
         let src = [UInt8](pixelData)
-        let rowsAvailable = min(th, src.count / max(1, strideBytes))
+        guard !src.isEmpty else { return }
 
-        for row in 0..<rowsAvailable {
-            let srcRow = row * strideBytes
-            let dstRow = ((ty + row) * width + tx) * 4
+        var srcPos = 0
+        var curRow = byteOffset / strideBytes
+        var curColByte = byteOffset % strideBytes
+
+        while srcPos < src.count && curRow < th {
+            let bytesLeftInRow = strideBytes - curColByte
+            let runLen = min(bytesLeftInRow, src.count - srcPos)
+            let dstRowBase = ((ty + curRow) * width + tx) * 4
+
             switch bitDepth {
             case 1:
-                for col in 0..<tw {
-                    let byteIdx = srcRow + (col >> 3)
-                    guard byteIdx < src.count else { break }
-                    let bit = (src[byteIdx] >> (7 - (col & 7))) & 1
-                    let lum: UInt8 = (bit == 1) ? 0x00 : 0xFF
-                    let d = dstRow + col * 4
-                    rgba[d] = lum; rgba[d + 1] = lum; rgba[d + 2] = lum; rgba[d + 3] = 0xFF
+                for i in 0..<runLen {
+                    let b = src[srcPos + i]
+                    let baseCol = (curColByte + i) * 8
+                    for bitIdx in 0..<8 {
+                        let col = baseCol + bitIdx
+                        guard col < tw else { break }
+                        let bit = (b >> (7 - bitIdx)) & 1
+                        let lum: UInt8 = (bit == 1) ? 0x00 : 0xFF
+                        let d = dstRowBase + col * 4
+                        rgba[d] = lum; rgba[d + 1] = lum; rgba[d + 2] = lum; rgba[d + 3] = 0xFF
+                    }
                 }
             case 2:
-                for col in 0..<tw {
-                    let byteIdx = srcRow + (col >> 2)
-                    guard byteIdx < src.count else { break }
-                    let shift = 6 - 2 * (col & 3)
-                    let idx = Int((src[byteIdx] >> shift) & 0x03)
-                    let rgb = clut[idx]
-                    let d = dstRow + col * 4
-                    rgba[d] = rgb.r; rgba[d + 1] = rgb.g; rgba[d + 2] = rgb.b; rgba[d + 3] = 0xFF
+                for i in 0..<runLen {
+                    let b = src[srcPos + i]
+                    let baseCol = (curColByte + i) * 4
+                    for p in 0..<4 {
+                        let col = baseCol + p
+                        guard col < tw else { break }
+                        let idx = Int((b >> (6 - 2 * p)) & 0x03)
+                        let rgb = clut[idx]
+                        let d = dstRowBase + col * 4
+                        rgba[d] = rgb.r; rgba[d + 1] = rgb.g; rgba[d + 2] = rgb.b; rgba[d + 3] = 0xFF
+                    }
                 }
             case 4:
-                for col in 0..<tw {
-                    let byteIdx = srcRow + (col >> 1)
-                    guard byteIdx < src.count else { break }
-                    let idx = Int((col & 1) == 0 ? (src[byteIdx] >> 4) : (src[byteIdx] & 0x0F))
-                    let rgb = clut[idx]
-                    let d = dstRow + col * 4
-                    rgba[d] = rgb.r; rgba[d + 1] = rgb.g; rgba[d + 2] = rgb.b; rgba[d + 3] = 0xFF
+                for i in 0..<runLen {
+                    let b = src[srcPos + i]
+                    let baseCol = (curColByte + i) * 2
+                    if baseCol < tw {
+                        let rgb0 = clut[Int(b >> 4)]
+                        let d0 = dstRowBase + baseCol * 4
+                        rgba[d0] = rgb0.r; rgba[d0 + 1] = rgb0.g; rgba[d0 + 2] = rgb0.b; rgba[d0 + 3] = 0xFF
+                    }
+                    if baseCol + 1 < tw {
+                        let rgb1 = clut[Int(b & 0x0F)]
+                        let d1 = dstRowBase + (baseCol + 1) * 4
+                        rgba[d1] = rgb1.r; rgba[d1 + 1] = rgb1.g; rgba[d1 + 2] = rgb1.b; rgba[d1 + 3] = 0xFF
+                    }
                 }
             case 8:
-                for col in 0..<tw {
-                    let byteIdx = srcRow + col
-                    guard byteIdx < src.count else { break }
-                    let rgb = clut[Int(src[byteIdx])]
-                    let d = dstRow + col * 4
+                let maxCols = min(runLen, max(0, tw - curColByte))
+                for i in 0..<maxCols {
+                    let rgb = clut[Int(src[srcPos + i])]
+                    let d = dstRowBase + (curColByte + i) * 4
                     rgba[d] = rgb.r; rgba[d + 1] = rgb.g; rgba[d + 2] = rgb.b; rgba[d + 3] = 0xFF
                 }
             case 16:
-                for col in 0..<tw {
-                    let byteIdx = srcRow + col * 2
-                    guard byteIdx + 1 < src.count else { break }
-                    let word = (UInt16(src[byteIdx]) << 8) | UInt16(src[byteIdx + 1])
+                let startPair = (curColByte + 1) & ~1
+                var relByte = startPair - curColByte
+                while relByte + 1 < runLen {
+                    let col = (curColByte + relByte) >> 1
+                    guard col < tw else { break }
+                    let word = (UInt16(src[srcPos + relByte]) << 8) | UInt16(src[srcPos + relByte + 1])
                     let (r, g, b) = ANAMacSystemPalette.unpackRGB555(word)
-                    let d = dstRow + col * 4
+                    let d = dstRowBase + col * 4
                     rgba[d] = r; rgba[d + 1] = g; rgba[d + 2] = b; rgba[d + 3] = 0xFF
+                    relByte += 2
+                }
+            case 32:
+                let startQuad = (curColByte + 3) & ~3
+                var relByte = startQuad - curColByte
+                while relByte + 3 < runLen {
+                    let col = (curColByte + relByte) >> 2
+                    guard col < tw else { break }
+                    let d = dstRowBase + col * 4
+                    rgba[d] = src[srcPos + relByte + 1]
+                    rgba[d + 1] = src[srcPos + relByte + 2]
+                    rgba[d + 2] = src[srcPos + relByte + 3]
+                    rgba[d + 3] = 0xFF
+                    relByte += 4
                 }
             default:
                 throw ANAWireError.invalidField("Unsupported Classic bit depth \(bitDepth)")
+            }
+
+            srcPos += runLen
+            curColByte += runLen
+            if curColByte >= strideBytes {
+                curColByte = 0
+                curRow += 1
             }
         }
     }
@@ -967,6 +1055,14 @@ public struct ANAFramebuffer: Sendable, Equatable {
         guard x >= 0, y >= 0, x < width, y < height else { return nil }
         let idx = (y * width + x) * 4
         return (rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3])
+    }
+
+    /// Encode the current RGBA8888 framebuffer as an 8-bit RGBA PNG (ISO/IEC 15948).
+    ///
+    /// Uses `MacIconParser.IconImage.toPNG()` so PNG encoding works across macOS
+    /// (CoreGraphics), Linux, and WASI without platform-specific dependencies.
+    public func toPNG() -> Data? {
+        MacIconParser.MacIcon(width: width, height: height, rgba: Data(rgba)).toPNG()
     }
 
     /// Generate an aspect-preserving box-filtered RGBA8888 thumbnail fitting within

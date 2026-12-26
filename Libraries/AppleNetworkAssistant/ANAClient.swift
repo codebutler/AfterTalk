@@ -142,8 +142,10 @@ internal final class ANADDPTransport: ANADatagramTransport, @unchecked Sendable 
                     continue
                 }
             }
-            if let decoded = try? ANAWireCodec.decodeDatagram(raw.payload) {
-                return decoded
+            do {
+                return try ANAWireCodec.decodeDatagram(raw.payload)
+            } catch {
+                ANASession.logger.warning("DDP 0xAF decodeDatagram failed (rawLen=\(raw.payload.count), head=\(raw.payload.prefix(24).map { String(format: "%02X", $0) }.joined(separator: " "))): \(error)")
             }
         }
         return nil
@@ -1259,14 +1261,26 @@ public actor ANASession {
     /// 32-packet `0x05` selective-repeat ARQ ACK/NACK replies!
     public func startObserving(
         controlMode: ANAScreenControlMode = .observe,
-        useTileProtocol: Bool = true,
+        useTileProtocol: Bool? = nil,
         scaleToThumbnail: Bool = false,
         sessionID: UInt16 = 0x0032
     ) async throws -> AsyncStream<ANAScreenFrame> {
         guard !isClosed else { throw ANAClientError.sessionClosed }
+        // Classic ANA 3.x / 4.0 agents (`PROC_500.bin` / `PROC_501.bin`) stream legacy
+        // scanline rect (`0x03 sub=2/3`) + planar CLUT (`sub=5`) frames, whereas ARD 1.0+
+        // (`ARD Agent`) supports 32×32 RGB555 tile streams (`sub=0/1`). Auto-select based on
+        // the negotiated `authTier` unless explicitly overridden.
+        let effectiveTileProtocol = useTileProtocol ?? (authTier != .classicANA4 && authTier != .classicANA3)
 
         // Step 1: Query remote display geometry (`0x23 sub = 9`).
-        let info = try await queryScreenInfo()
+        var info = try await queryScreenInfo()
+        // If an orphaned observe session is still open (subcommandRaw == 1), stop it first.
+        if info.subcommandRaw == ANAScreenShareSubcommand.startObserveControl.rawValue && info.sessionID != 0 {
+            let stopPayload = ANAWireCodec.encodeScreenControl(.stop(sessionID: info.sessionID))
+            _ = try? await sendStatusRPC(handlerID: ANAOpcodes.screenControl, payload: stopPayload)
+            try? await Task.sleep(for: .milliseconds(300))
+            info = try await queryScreenInfo()
+        }
         guard !info.isBusy else {
             throw ANAClientError.remoteError(.busy, "Workstation screen is busy")
         }
@@ -1289,7 +1303,7 @@ public actor ANASession {
             sessionID: sessionID,
             controlMode: controlMode,
             bounds: ANAQuickDrawRect(x: 0, y: 0, width: width, height: height),
-            useTileProtocol: useTileProtocol,
+            useTileProtocol: effectiveTileProtocol,
             scaleToThumbnail: scaleToThumbnail,
             observerAddress: transport.localNetAddress
         )
@@ -1302,12 +1316,15 @@ public actor ANASession {
     public func stopObserving() async throws {
         let sid = activeScreenSessionID
         activeScreenSessionID = 0
+        if !isClosed, sid != 0 {
+            // Wait for the `0x0000` reply to `0x23 sub=3` BEFORE closing the stream so the
+            // workstation cleanly ends the session and removes the observe indicator.
+            let payload = ANAWireCodec.encodeScreenControl(.stop(sessionID: sid))
+            _ = try? await sendStatusRPC(handlerID: ANAOpcodes.screenControl, payload: payload)
+        }
         screenStreamContinuation?.finish()
         screenStreamContinuation = nil
         screenARQ = nil
-        guard !isClosed, sid != 0 else { return }
-        let payload = ANAWireCodec.encodeScreenControl(.stop(sessionID: sid))
-        try await transport.send(ANADatagram(handlerID: ANAOpcodes.screenControl, payload: payload))
     }
 
     /// Request an immediate full-screen or dirty-rectangle refresh (`0x23 sub = 0x0C`).
@@ -1453,7 +1470,10 @@ public actor ANASession {
         }
     }
 
+    internal static let logger = Logger(label: "com.codebutler.aftertalk.ana.client")
+
     private func dispatchIncoming(_ datagram: ANADatagram) {
+        Self.logger.trace("RX ANA handler=0x\(String(datagram.handlerID, radix: 16)) len=\(datagram.payload.count)")
         // 1. Synchronous RPC reply channel (`handlerID == 0x0000`).
         if datagram.handlerID == ANAOpcodes.rpcReply {
             guard let rpc = try? ANAWireCodec.decodeRPCReply(datagram.payload) else { return }
@@ -1481,7 +1501,18 @@ public actor ANASession {
             return
         }
 
-        // 3. Screen-sharing data stream (`0x03`) with automatic `0x05` selective-repeat ARQ.
+        // 3. Incoming Ping probe (`0x2D` -> echo exact payload on `0x2E`; `ARD Agent`
+        // `Handler_0x2d @ 0x0001e190`, `PROC_600.bin @ 0x10005200`). Classic ANA 4.0.3
+        // sends three `0x2D` probes immediately after `0x23 sub=1` to verify liveness
+        // and link speed before streaming `0x03` screen frames!
+        if datagram.handlerID == ANAOpcodes.pingRequest {
+            let reply = ANADatagram(handlerID: ANAOpcodes.pingReply, payload: datagram.payload)
+            let xport = self.transport
+            Task { try? await xport.send(reply) }
+            return
+        }
+
+        // 4. Screen-sharing data stream (`0x03`) with automatic `0x05` selective-repeat ARQ.
         if datagram.handlerID == ANAOpcodes.screenData {
             handleIncomingScreenData(datagram.payload)
             return
@@ -1489,8 +1520,14 @@ public actor ANASession {
     }
 
     private func handleIncomingScreenData(_ payload: Data) {
-        guard let pkt = try? ANAWireCodec.decodeScreenPacket(payload),
-              var fb = screenFramebuffer else { return }
+        let pkt: ANAScreenPacket
+        do {
+            pkt = try ANAWireCodec.decodeScreenPacket(payload)
+        } catch {
+            Self.logger.warning("Failed to decode 0x03 screen packet (len=\(payload.count)): \(error)")
+            return
+        }
+        guard var fb = screenFramebuffer else { return }
 
         switch pkt {
         case .tileStream(let sub, let sid, let seq, let cursor, let tileData):
@@ -1545,7 +1582,35 @@ public actor ANASession {
                 Task { try? await xport.send(replyDgram) }
             }
 
-        case .legacyRect, .clutUpdate, .monoCursor, .colorCursor:
+        case .legacyRect(_, let sid, _, _, let frameSeq, let pktIdx, let lastPktIdx, _, _, let endOfFrame, _, _, _):
+            if let applied = try? fb.apply(pkt) {
+                screenFramebuffer = fb
+                if applied > 0 {
+                    screenStreamContinuation?.yield(
+                        ANAScreenFrame(sequence: fb.lastSequence, framebuffer: fb, appliedTileCount: applied)
+                    )
+                }
+            }
+            if pktIdx == lastPktIdx || endOfFrame {
+                sendClassicFrameAck(sessionID: sid, frameSeq: frameSeq, lastPacketIndex: lastPktIdx)
+            }
+
+        case .clutUpdate(let sid, let frameSeq, let chunkIdx, let lastChunkIdx, _, _, _, _):
+            if let applied = try? fb.apply(pkt) {
+                screenFramebuffer = fb
+                if applied > 0 {
+                    screenStreamContinuation?.yield(
+                        ANAScreenFrame(sequence: fb.lastSequence, framebuffer: fb, appliedTileCount: applied)
+                    )
+                }
+            }
+            if chunkIdx == lastChunkIdx {
+                sendClassicFrameAck(sessionID: sid, frameSeq: frameSeq, lastPacketIndex: lastChunkIdx)
+            }
+
+        case .monoCursor, .colorCursor:
+            // Per `ARD Agent` `Handler_0x03 case 0xb / 0xc`, cursor packets update cursor state
+            // without sending an opcode `0x05` ARQ ACK.
             if let applied = try? fb.apply(pkt) {
                 screenFramebuffer = fb
                 if applied > 0 {
@@ -1555,13 +1620,36 @@ public actor ANASession {
                 }
             }
 
+        case .flush(let sid, let frameSeq, let lastPktIdx):
+            // Classic ANA 4.0 `PROC_501.bin` (`FUN_10002448`) blocks after each frame/flush
+            // waiting for an opcode `0x05` ACK (`status=0x0010`) matching `frameSeq` before
+            // transmitting the next screen update (`ARD Agent` `Handler_0x03 case 4` -> `FUN_00035c24`).
+            sendClassicFrameAck(sessionID: sid, frameSeq: frameSeq, lastPacketIndex: lastPktIdx)
+
         case .stop:
             screenStreamContinuation?.finish()
             screenStreamContinuation = nil
 
-        case .flush, .keepalive:
+        case .keepalive:
             break
         }
+    }
+
+    /// Send an authentic 22-byte opcode `0x05` cumulative ACK (`status = 0x0010`) for
+    /// Classic ANA 3.x/4.0 frame-based updates (`sub=2/3/4/5`; `PROC_501.bin @ 0x10002448`).
+    private func sendClassicFrameAck(sessionID: UInt16, frameSeq: UInt32, lastPacketIndex: UInt16) {
+        let ack = ANAARQPacket(
+            sessionID: sessionID,
+            sequence: frameSeq,
+            lastPacketIndex: lastPacketIndex,
+            status: .ack
+        )
+        let replyDgram = ANADatagram(
+            handlerID: ANAOpcodes.screenARQ,
+            payload: ANAWireCodec.encodeARQPacket(ack)
+        )
+        let xport = self.transport
+        Task { try? await xport.send(replyDgram) }
     }
 
     private func handleTransportClosed(error: Error) {
