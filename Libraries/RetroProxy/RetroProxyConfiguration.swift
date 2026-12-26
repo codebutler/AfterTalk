@@ -54,6 +54,167 @@ public enum RetroTransformMode: String, CaseIterable, Codable, Sendable, Equatab
     }
 }
 
+// MARK: - Canonical Shared Defaults & Configuration Builders
+
+/// Single-source-of-truth defaults for ``RetroHTTPProxyServer`` and ``RetroTLSBridgeServer``
+/// shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
+public enum RetroProxyDefaults {
+    /// Default bind host (`"0.0.0.0"`) so Classic Macs on the LAN or VM network can connect.
+    public static let bindHost = "0.0.0.0"
+    /// Default forward HTTP proxy port (`8080`).
+    public static let httpPort: UInt16 = 8080
+    /// Default HTML/CSS transformation mode (`.passthrough`).
+    public static let transformMode: RetroTransformMode = .passthrough
+    /// Default HTTP -> HTTPS upstream upgrade flag (`true`).
+    public static let upgradeHTTPToHTTPS = true
+    /// Default Internet Archive Wayback date pin (`"19991231"`).
+    public static let waybackDate = "19991231"
+    /// Default modern image transcoding toggle in Retro mode (`true`).
+    public static let transcodeModernImages = true
+    /// Default maximum image width when downscaling for Classic Mac 640×480 displays.
+    public static let maxImageWidth = 640
+    /// Default upstream X.509 certificate verification setting (`false` = verify certificates).
+    public static let allowInsecureUpstreamTLS = false
+    /// Default response body buffer cap (32 MiB).
+    public static let maxBodyBytes = 32 * 1024 * 1024
+    /// Default upstream TCP/TLS connection timeout (20 seconds).
+    public static let connectTimeoutSeconds = 20
+    /// Default Wayback Machine base URL.
+    public static let waybackBaseURL = "https://web.archive.org"
+    /// Default bind host for ``RetroTLSBridgeServer`` forwarding rules (`"0.0.0.0"`).
+    public static let tlsBindHost = "0.0.0.0"
+    /// Default ring buffer capacity for ``RetroProxyLogBuffer``.
+    public static let logBufferCapacity = 200
+}
+
+/// Validation errors thrown when building ``RetroHTTPProxyConfiguration`` or ``TLSBridgeForwardRule`` sets.
+public enum RetroProxyConfigError: Error, LocalizedError, Equatable, Sendable {
+    case invalidTransformMode(String)
+    case invalidWaybackDate(String)
+    case invalidTLSForwardSpec(String)
+    case unknownTLSPreset(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidTransformMode(let mode):
+            return "Invalid Retro Proxy transform mode '\(mode)'. Expected passthrough, retro, or wayback."
+        case .invalidWaybackDate(let date):
+            return "Invalid Wayback date '\(date)'. Expected 4 to 14 ASCII digits (YYYY, YYYYMM, YYYYMMDD, or YYYYMMDDhhmmss)."
+        case .invalidTLSForwardSpec(let spec):
+            return "Invalid TLS bridge forward rule '\(spec)'. Expected localPort:remoteHost:remotePort[:none|smtp|imap|pop3]."
+        case .unknownTLSPreset(let name):
+            let valid = TLSBridgePreset.allCases.map(\.rawValue).joined(separator: ", ")
+            return "Unknown TLS bridge preset '\(name)'. Valid presets: \(valid)."
+        }
+    }
+}
+
+extension RetroTransformMode {
+    /// Parse a user-supplied transform mode token (case-insensitive, supporting aliases such as
+    /// `"pass-through"`, `"downgrade"`, `"readability"`, `"archive"`).
+    public static func parse(_ raw: String) -> RetroTransformMode? {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "_", with: "")
+        switch normalized {
+        case "passthrough", "tlsdowngrade", "downgrade":
+            return .passthrough
+        case "retro", "readability", "simplify", "html4":
+            return .retro
+        case "wayback", "archive":
+            return .wayback
+        default:
+            return nil
+        }
+    }
+}
+
+extension RetroHTTPProxyConfiguration {
+    /// Build a validated, normalized ``RetroHTTPProxyConfiguration`` using ``RetroProxyDefaults``
+    /// so CLI, GUI, and MCP frontends never drift on bind host, Wayback date, or image caps.
+    public static func build(
+        bindHost: String? = nil,
+        port: UInt16 = RetroProxyDefaults.httpPort,
+        transformMode: RetroTransformMode = RetroProxyDefaults.transformMode,
+        upgradeHTTPToHTTPS: Bool = RetroProxyDefaults.upgradeHTTPToHTTPS,
+        waybackDate: String? = nil,
+        transcodeModernImages: Bool = RetroProxyDefaults.transcodeModernImages,
+        maxImageWidth: Int = RetroProxyDefaults.maxImageWidth,
+        allowInsecureUpstreamTLS: Bool = RetroProxyDefaults.allowInsecureUpstreamTLS,
+        maxBodyBytes: Int = RetroProxyDefaults.maxBodyBytes,
+        connectTimeoutSeconds: Int = RetroProxyDefaults.connectTimeoutSeconds,
+        waybackBaseURL: String? = nil
+    ) throws -> RetroHTTPProxyConfiguration {
+        let trimmedHost = (bindHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveHost = trimmedHost.isEmpty ? RetroProxyDefaults.bindHost : trimmedHost
+
+        let trimmedDate = (waybackDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveDate = trimmedDate.isEmpty ? RetroProxyDefaults.waybackDate : trimmedDate
+        // Validate Wayback timestamp when Wayback mode is active (4..14 ASCII digits per Wayback spec).
+        if transformMode == .wayback {
+            let validDigits = effectiveDate.count >= 4 && effectiveDate.count <= 14
+                && effectiveDate.allSatisfy { $0 >= "0" && $0 <= "9" }
+            guard validDigits else {
+                throw RetroProxyConfigError.invalidWaybackDate(effectiveDate)
+            }
+        }
+
+        let trimmedBase = (waybackBaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveBase = trimmedBase.isEmpty ? RetroProxyDefaults.waybackBaseURL : trimmedBase
+
+        return RetroHTTPProxyConfiguration(
+            bindHost: effectiveHost,
+            port: port,
+            transformMode: transformMode,
+            upgradeHTTPToHTTPS: upgradeHTTPToHTTPS,
+            waybackDate: effectiveDate,
+            transcodeModernImages: transcodeModernImages,
+            maxImageWidth: max(0, maxImageWidth),
+            allowInsecureUpstreamTLS: allowInsecureUpstreamTLS,
+            maxBodyBytes: max(64 * 1024, maxBodyBytes),
+            connectTimeoutSeconds: max(1, connectTimeoutSeconds),
+            waybackBaseURL: effectiveBase
+        )
+    }
+}
+
+/// Shared builder assembling ``TLSBridgeForwardRule`` arrays from CLI/MCP preset names and
+/// `localPort:remoteHost:remotePort[:mode]` forward specifications.
+public enum TLSBridgeRuleBuilder {
+    /// Parse preset names and forward specs into enabled ``TLSBridgeForwardRule`` values.
+    public static func build(
+        presets: [String] = [],
+        forwardSpecs: [String] = [],
+        localHost: String = RetroProxyDefaults.tlsBindHost,
+        allowInsecureTLS: Bool = false
+    ) throws -> [TLSBridgeForwardRule] {
+        let trimmedHost = localHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveHost = trimmedHost.isEmpty ? RetroProxyDefaults.tlsBindHost : trimmedHost
+        var rules: [TLSBridgeForwardRule] = []
+        for rawPreset in presets {
+            let key = rawPreset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let preset = TLSBridgePreset(rawValue: key) else {
+                throw RetroProxyConfigError.unknownTLSPreset(rawPreset)
+            }
+            var rule = preset.makeRule(localHost: effectiveHost, enabled: true)
+            rule.allowInsecureTLS = allowInsecureTLS
+            rules.append(rule)
+        }
+        for spec in forwardSpecs {
+            guard let rule = TLSBridgeForwardRule.parse(
+                spec: spec,
+                localHost: effectiveHost,
+                allowInsecureTLS: allowInsecureTLS
+            ) else {
+                throw RetroProxyConfigError.invalidTLSForwardSpec(spec)
+            }
+            rules.append(rule)
+        }
+        return rules
+    }
+}
+
 // MARK: - HTTP Proxy Configuration
 
 /// Runtime configuration for ``RetroHTTPProxyServer`` (RFC 9110 / RFC 9112 forward

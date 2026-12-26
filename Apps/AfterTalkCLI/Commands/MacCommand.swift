@@ -1,0 +1,953 @@
+// MacCommand.swift
+// AfterTalkCLI
+//
+// Local Classic Mac archive, encoding, HFS disk image, resource fork, and icon
+// inspection/conversion commands (`aft mac`):
+// - `aft mac inspect <file>`
+// - `aft mac encode <input> --output <path> --format <macbinary|binhex>`
+// - `aft mac decode <input> [--output-dir <dir>]`
+// - `aft mac diskimage list <image> [--path <dir>]`
+// - `aft mac diskimage extract <image> <innerPath> [--output <path>]`
+// - `aft mac resources <file> [--type <4cc>] [--id <int16>]`
+// - `aft mac icon <file> [--size <16|32>] [--output <png>]`
+
+import ArgumentParser
+import Foundation
+import AfterTalkClient
+import ClassicMacArchives
+import Utilities
+
+struct MacCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "mac",
+        abstract: "Inspect, encode, decode, and extract Classic Mac archives, HFS disk images, resources, and icons",
+        subcommands: [
+            Inspect.self,
+            Encode.self,
+            Decode.self,
+            DiskImage.self,
+            Resources.self,
+            Icon.self,
+        ]
+    )
+
+    @OptionGroup var root: AFTCommand
+
+    // MARK: - `aft mac inspect`
+
+    struct Inspect: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "inspect",
+            abstract: "Inspect a MacBinary (.bin), BinHex (.hqx), StuffIt (.sit), HFS disk image (.dsk/.img), or resource fork"
+        )
+
+        @OptionGroup var parent: MacCommand
+
+        @Argument(help: "Path to a local Classic Mac archive, disk image, resource fork, or file")
+        var file: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let url = MacCommandHelpers.expandURL(file)
+            let data = try MacCommandHelpers.readFileData(at: url)
+
+            // 1. BinHex 4.0 (.hqx, RFC 1741)
+            if BinHex4.isBinHex(data) {
+                let decoded = try BinHex4.decode(data)
+                print("Format:        BinHex 4.0 (.hqx)")
+                MacCommandHelpers.printClassicMacFileSummary(decoded)
+                return
+            }
+
+            // 2. StuffIt Classic / StuffIt 5 (.sit)
+            if StuffItArchive.isStuffIt(data) {
+                let archive = try StuffItArchive.parse(data)
+                let versionLabel: String
+                switch archive.version {
+                case .classic(let ver):
+                    versionLabel = "StuffIt Classic (format v\(ver))"
+                case .stuffIt5:
+                    versionLabel = "StuffIt 5"
+                }
+                let fileCount = archive.entries.filter { !$0.isDirectory }.count
+                let dirCount = archive.entries.filter(\.isDirectory).count
+                print("Format:        \(versionLabel)")
+                print("Entries:       \(archive.entries.count) (\(fileCount) file\(fileCount == 1 ? "" : "s"), \(dirCount) folder\(dirCount == 1 ? "" : "s"))")
+                for entry in archive.entries {
+                    let path = entry.relativePath.sanitizedForDisplay()
+                    if entry.isDirectory {
+                        print("  [DIR]  \(path)/")
+                    } else {
+                        let typeStr = MacCommandHelpers.formatFourCC(entry.fileType)
+                        let creatorStr = MacCommandHelpers.formatFourCC(entry.creator)
+                        let encTag = entry.isEncrypted ? " [encrypted]" : ""
+                        print("  [FILE] \(path)  \(typeStr)/\(creatorStr)  data=\(entry.dataUncompressedLength)B  rsrc=\(entry.resourceUncompressedLength)B\(encTag)")
+                    }
+                }
+                return
+            }
+
+            // 3. Classic HFS disk image (.dsk, .img, .smi, Disk Copy 4.2, APM)
+            if HFSVolume.isSupportedDiskImage(data) {
+                let volume = try HFSVolume.parse(data)
+                print("Format:        Classic HFS Disk Image (\(volume.containerFormat.rawValue))")
+                MacCommandHelpers.printHFSVolumeHeader(volume)
+                let rootItems = volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID)
+                print("Root Entries:  \(rootItems.count)")
+                MacCommandHelpers.printHFSCatalogItems(rootItems, indent: "  ")
+                return
+            }
+
+            // 4. MacBinary I / II / III (.bin)
+            if let mbVersion = MacBinary.detectVersion(data) {
+                let decoded = try MacBinary.decode(data)
+                print("Format:        MacBinary \(MacCommandHelpers.romanVersion(mbVersion))")
+                MacCommandHelpers.printClassicMacFileSummary(decoded)
+                return
+            }
+
+            // 5. AppleDouble sidecar (._filename)
+            if let ad = AppleDouble.parse(data) {
+                print("Format:        AppleDouble (RFC 1740)")
+                if let fiData = ad.finderInfo, fiData.count >= 32 {
+                    let fi = FinderInfo(data: fiData)
+                    print("Type/Creator:  \(MacCommandHelpers.formatFourCC(fi.fileType)) / \(MacCommandHelpers.formatFourCC(fi.creator))")
+                    print("Finder Flags:  0x\(String(fi.finderFlags.rawValue, radix: 16, uppercase: true))")
+                }
+                if let rsrc = ad.resourceFork {
+                    let count = ResourceFork.parse(rsrc)?.count ?? 0
+                    print("Resource Fork: \(rsrc.count) bytes (\(count) resource\(count == 1 ? "" : "s"))")
+                } else {
+                    print("Resource Fork: none")
+                }
+                return
+            }
+
+            // 6. Raw Classic Mac resource fork file
+            if let resources = ResourceFork.parse(data) {
+                print("Format:        Classic Mac Resource Fork")
+                print("Size:          \(data.count) bytes")
+                MacCommandHelpers.printResourceSummary(resources)
+                return
+            }
+
+            // 7. Plain local file (report FinderInfo xattr / AppleDouble + native resource fork if present)
+            let fi = MetadataPreserver.getFinderInfo(at: url.path)
+            let rsrc = MetadataPreserver.readResourceFork(at: url.path)
+            print("Format:        Local file")
+            print("Name:          \(url.lastPathComponent.sanitizedForDisplay())")
+            print("Data Fork:     \(data.count) bytes (\(SizeFormatter.formatLong(Int64(data.count))))")
+            if let rsrc {
+                let resCount = ResourceFork.parse(rsrc)?.count ?? 0
+                print("Resource Fork: \(rsrc.count) bytes (\(resCount) resource\(resCount == 1 ? "" : "s"))")
+            } else {
+                print("Resource Fork: 0 bytes")
+            }
+            if let fi {
+                print("Type/Creator:  \(MacCommandHelpers.formatFourCC(fi.fileType)) / \(MacCommandHelpers.formatFourCC(fi.creator))")
+                print("Finder Flags:  0x\(String(fi.finderFlags.rawValue, radix: 16, uppercase: true))")
+            }
+            if let detected = FileTypeDetector.detect(data: data, filename: url.lastPathComponent) {
+                print("Detected Type: \(detected.type)/\(detected.creator) (\(detected.description))")
+            }
+        }
+    }
+
+    // MARK: - `aft mac encode`
+
+    struct Encode: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "encode",
+            abstract: "Encode a local file (preserving resource fork & FinderInfo) to MacBinary (.bin) or BinHex 4.0 (.hqx)"
+        )
+
+        @OptionGroup var parent: MacCommand
+
+        @Argument(help: "Input local file path")
+        var input: String
+
+        @Option(name: [.short, .long], help: "Output archive file path")
+        var output: String
+
+        @Option(name: [.short, .long], help: "Output container format: macbinary or binhex")
+        var format: String
+
+        @Option(name: .long, help: "MacBinary specification version when --format macbinary: 1, 2, or 3 (default: 3)")
+        var macbinaryVersion: Int = 3
+
+        @Option(name: .long, help: "Override 4-character HFS File Type (e.g. TEXT, APPL, PICT)")
+        var type: String?
+
+        @Option(name: .long, help: "Override 4-character HFS Creator code (e.g. ttxt, RSED)")
+        var creator: String?
+
+        func validate() throws {
+            let fmt = format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if fmt != "macbinary" && fmt != "bin" && fmt != "binhex" && fmt != "hqx" {
+                throw ValidationError("Invalid --format '\(format)'. Expected 'macbinary' or 'binhex'.")
+            }
+            if MacBinaryVersion(rawValue: macbinaryVersion) == nil {
+                throw ValidationError("Invalid --macbinary-version '\(macbinaryVersion)'. Expected 1, 2, or 3.")
+            }
+            if let type, type.count != 4 {
+                throw ValidationError("--type must be exactly 4 characters (e.g. 'TEXT' or 'APPL').")
+            }
+            if let creator, creator.count != 4 {
+                throw ValidationError("--creator must be exactly 4 characters (e.g. 'ttxt' or 'RSED').")
+            }
+        }
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let inputURL = MacCommandHelpers.expandURL(input)
+            let outputURL = MacCommandHelpers.expandURL(output)
+
+            let dataFork = try MacCommandHelpers.readFileData(at: inputURL)
+            let resourceFork = MetadataPreserver.readResourceFork(at: inputURL.path) ?? Data()
+            let existingFI = MetadataPreserver.getFinderInfo(at: inputURL.path)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: inputURL.path)
+
+            let resolvedType: Utilities.FourCharCode
+            if let type {
+                resolvedType = Utilities.FourCharCode(type)
+            } else if let existingFI, existingFI.fileType.value != 0 {
+                resolvedType = existingFI.fileType
+            } else {
+                resolvedType = Utilities.FourCharCode(0)
+            }
+
+            let resolvedCreator: Utilities.FourCharCode
+            if let creator {
+                resolvedCreator = Utilities.FourCharCode(creator)
+            } else if let existingFI, existingFI.creator.value != 0 {
+                resolvedCreator = existingFI.creator
+            } else {
+                resolvedCreator = Utilities.FourCharCode(0)
+            }
+
+            let macFile = ClassicMacFile(
+                filename: inputURL.lastPathComponent,
+                fileType: resolvedType,
+                creator: resolvedCreator,
+                finderFlags: existingFI?.finderFlags ?? FinderFlags(),
+                location: existingFI?.location ?? (0, 0),
+                folderID: existingFI?.reservedFolder ?? 0,
+                scriptCode: existingFI?.scriptCode ?? 0,
+                extendedFlags: existingFI?.extendedFlags ?? 0,
+                creationDate: attrs?[.creationDate] as? Date,
+                modificationDate: attrs?[.modificationDate] as? Date,
+                dataFork: dataFork,
+                resourceFork: resourceFork
+            )
+
+            let encoded: Data
+            let formatLabel: String
+            switch format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "macbinary", "bin":
+                let mbVer = MacBinaryVersion(rawValue: macbinaryVersion) ?? .v3
+                encoded = MacBinary.encode(macFile, version: mbVer)
+                formatLabel = "MacBinary \(MacCommandHelpers.romanVersion(mbVer))"
+            default:
+                encoded = BinHex4.encode(macFile)
+                formatLabel = "BinHex 4.0"
+            }
+
+            let parentDir = outputURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            try encoded.write(to: outputURL, options: .atomic)
+
+            print("Encoded \(inputURL.lastPathComponent.sanitizedForDisplay()) -> \(outputURL.path) [\(formatLabel), \(encoded.count) bytes]")
+            print("  Type/Creator: \(MacCommandHelpers.formatFourCC(macFile.fileType)) / \(MacCommandHelpers.formatFourCC(macFile.creator))  data=\(dataFork.count)B  rsrc=\(resourceFork.count)B")
+        }
+    }
+
+    // MARK: - `aft mac decode`
+
+    struct Decode: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "decode",
+            abstract: "Decode a MacBinary (.bin), BinHex 4.0 (.hqx), or StuffIt (.sit) archive preserving forks and FinderInfo"
+        )
+
+        @OptionGroup var parent: MacCommand
+
+        @Argument(help: "Input .bin, .hqx, or .sit archive file")
+        var input: String
+
+        @Option(name: [.short, .long], help: "Output directory (default: current directory)")
+        var outputDir: String?
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let inputURL = MacCommandHelpers.expandURL(input)
+            let data = try MacCommandHelpers.readFileData(at: inputURL)
+
+            let destDir: URL
+            if let outputDir, !outputDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                destDir = MacCommandHelpers.expandURL(outputDir, isDirectory: true)
+            } else {
+                destDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+            }
+            try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+
+            // StuffIt archive (.sit)
+            if StuffItArchive.isStuffIt(data) {
+                let archive = try StuffItArchive.parse(data)
+                var extractedFiles = 0
+                for entry in archive.entries {
+                    let safeComponents = entry.pathComponents.map(MacCommandHelpers.sanitizePathComponent)
+                    guard !safeComponents.isEmpty else { continue }
+                    let targetURL = safeComponents.reduce(destDir) { $0.appendingPathComponent($1) }
+                    guard MacCommandHelpers.isInsideDirectory(targetURL, directory: destDir) else {
+                        throw ValidationError("Refusing to extract unsafe archive path '\(entry.relativePath)'.")
+                    }
+
+                    if entry.isDirectory {
+                        try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
+                    } else {
+                        try FileManager.default.createDirectory(
+                            at: targetURL.deletingLastPathComponent(),
+                            withIntermediateDirectories: true
+                        )
+                        let file = try archive.extract(entry)
+                        try MacCommandHelpers.writeClassicMacFile(file, to: targetURL)
+                        extractedFiles += 1
+                        print("Extracted \(entry.relativePath.sanitizedForDisplay()) (\(file.dataFork.count)B data, \(file.resourceFork.count)B rsrc)")
+                    }
+                }
+                print("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
+                return
+            }
+
+            // BinHex 4.0 (.hqx) or MacBinary (.bin)
+            let decoded: ClassicMacFile
+            let formatLabel: String
+            if BinHex4.isBinHex(data) {
+                decoded = try BinHex4.decode(data)
+                formatLabel = "BinHex 4.0"
+            } else if let version = MacBinary.detectVersion(data) {
+                decoded = try MacBinary.decode(data)
+                formatLabel = "MacBinary \(MacCommandHelpers.romanVersion(version))"
+            } else {
+                throw ValidationError("Unsupported archive format in '\(inputURL.lastPathComponent)'. Expected MacBinary (.bin), BinHex 4.0 (.hqx), or StuffIt (.sit).")
+            }
+
+            let safeName = MacCommandHelpers.sanitizePathComponent(decoded.filename)
+            let targetURL = destDir.appendingPathComponent(safeName)
+            try MacCommandHelpers.writeClassicMacFile(decoded, to: targetURL)
+            print("Decoded [\(formatLabel)] -> \(targetURL.path)")
+            print("  Type/Creator: \(MacCommandHelpers.formatFourCC(decoded.fileType)) / \(MacCommandHelpers.formatFourCC(decoded.creator))  data=\(decoded.dataFork.count)B  rsrc=\(decoded.resourceFork.count)B")
+        }
+    }
+
+    // MARK: - `aft mac diskimage`
+
+    struct DiskImage: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "diskimage",
+            abstract: "List or extract files from Classic Mac HFS disk images (.dsk, .img, Disk Copy 4.2, APM)",
+            subcommands: [List.self, Extract.self]
+        )
+
+        @OptionGroup var parent: MacCommand
+
+        struct List: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(
+                commandName: "list",
+                abstract: "List files and folders inside a Classic Mac HFS disk image"
+            )
+
+            @OptionGroup var parent: DiskImage
+
+            @Argument(help: "Path to HFS disk image (.dsk, .img, .smi, Disk Copy 4.2, or MacBinary-wrapped)")
+            var image: String
+
+            @Option(name: [.short, .long], help: "Inner HFS directory path to list (default: root '/')")
+            var path: String = "/"
+
+            func run() async throws {
+                parent.parent.root.globalOptions.configureLogging()
+                let imageURL = MacCommandHelpers.expandURL(image)
+                let data = try MacCommandHelpers.readFileData(at: imageURL)
+                let volume = try HFSVolume.parse(data)
+
+                let dirID = try MacCommandHelpers.resolveHFSDirectoryID(volume: volume, path: path)
+                let items = volume.contents(ofDirectoryID: dirID)
+
+                MacCommandHelpers.printHFSVolumeHeader(volume)
+                print("Path:          \(path)")
+                print("Entries:       \(items.count)")
+                MacCommandHelpers.printHFSCatalogItems(items, indent: "  ")
+            }
+        }
+
+        struct Extract: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(
+                commandName: "extract",
+                abstract: "Extract a file from a Classic Mac HFS disk image preserving forks and FinderInfo"
+            )
+
+            @OptionGroup var parent: DiskImage
+
+            @Argument(help: "Path to HFS disk image (.dsk, .img, .smi, Disk Copy 4.2, or MacBinary-wrapped)")
+            var image: String
+
+            @Argument(help: "Inner path to the file inside the HFS volume (e.g. 'System Folder/Finder' or '/Read Me')")
+            var innerPath: String
+
+            @Option(name: [.short, .long], help: "Output local file path (default: ./<filename>)")
+            var output: String?
+
+            func run() async throws {
+                parent.parent.root.globalOptions.configureLogging()
+                let imageURL = MacCommandHelpers.expandURL(image)
+                let data = try MacCommandHelpers.readFileData(at: imageURL)
+                let volume = try HFSVolume.parse(data)
+
+                let item = try MacCommandHelpers.resolveHFSItem(volume: volume, path: innerPath)
+                guard !item.isDirectory else {
+                    throw ValidationError("'\(innerPath)' is a directory; specify a file path to extract.")
+                }
+
+                let file = try volume.extractFile(item)
+                let destURL: URL
+                if let output, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    destURL = MacCommandHelpers.expandURL(output)
+                } else {
+                    let safeName = MacCommandHelpers.sanitizePathComponent(file.filename)
+                    destURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+                        .appendingPathComponent(safeName)
+                }
+
+                try FileManager.default.createDirectory(
+                    at: destURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try MacCommandHelpers.writeClassicMacFile(file, to: destURL)
+                print("Extracted '\(innerPath)' -> \(destURL.path)")
+                print("  Type/Creator: \(MacCommandHelpers.formatFourCC(file.fileType)) / \(MacCommandHelpers.formatFourCC(file.creator))  data=\(file.dataFork.count)B  rsrc=\(file.resourceFork.count)B")
+            }
+        }
+    }
+
+    // MARK: - `aft mac resources`
+
+    struct Resources: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "resources",
+            abstract: "List or decode resources (STR , STR#, vers, TEXT, PICT, snd , styl, etc.) from a local file, .bin, or .hqx"
+        )
+
+        @OptionGroup var parent: MacCommand
+
+        @Argument(help: "Path to a local file, raw resource fork, AppleDouble sidecar, MacBinary (.bin), or BinHex (.hqx)")
+        var file: String
+
+        @Option(name: [.short, .long], help: "Filter and decode resources of a specific 4-character type (e.g. 'vers', 'STR ', 'STR#', 'TEXT', 'PICT', 'snd ', 'styl')")
+        var type: String?
+
+        @Option(name: .long, help: "Filter to a specific signed 16-bit resource ID")
+        var id: Int16?
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let url = MacCommandHelpers.expandURL(file)
+            let loaded = try MacCommandHelpers.loadForks(from: url)
+
+            guard !loaded.resourceFork.isEmpty else {
+                throw ValidationError("No resource fork found in '\(url.lastPathComponent)'.")
+            }
+            guard let allResources = ResourceFork.parse(loaded.resourceFork) else {
+                throw ValidationError("Failed to parse Classic Mac resource fork in '\(url.lastPathComponent)'.")
+            }
+
+            let filtered = allResources.filter { res in
+                if let type, !type.isEmpty, res.type.stringValue != type {
+                    return false
+                }
+                if let id, res.id != id {
+                    return false
+                }
+                return true
+            }
+
+            if filtered.isEmpty {
+                print("No matching resources found.")
+                return
+            }
+
+            let dumpPayloads = (type != nil || id != nil)
+            if !dumpPayloads {
+                print("Resources in \(loaded.displayName.sanitizedForDisplay()) (\(filtered.count) total):")
+                MacCommandHelpers.printResourceSummary(filtered)
+                return
+            }
+
+            for res in filtered {
+                let typeStr = res.type.stringValue
+                let nameSuffix = res.name.map { " \"\($0.sanitizedForDisplay())\"" } ?? ""
+                print("=== '\(typeStr)' ID \(res.id)\(nameSuffix) (\(res.data.count) bytes) ===")
+                MacCommandHelpers.printDecodedResource(
+                    type: typeStr,
+                    data: res.data,
+                    pairedDataFork: loaded.dataFork
+                )
+            }
+        }
+    }
+
+    // MARK: - `aft mac icon`
+
+    struct Icon: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "icon",
+            abstract: "Render a Classic Mac icon from a local file, resource fork, MacBinary (.bin), or BinHex (.hqx) to PNG"
+        )
+
+        @OptionGroup var parent: MacCommand
+
+        @Argument(help: "Path to a local file, resource fork, AppleDouble sidecar, MacBinary (.bin), or BinHex (.hqx)")
+        var file: String
+
+        @Option(name: [.short, .long], help: "Preferred icon dimension in pixels: 16 or 32 (default: 32)")
+        var size: Int = 32
+
+        @Option(name: [.short, .long], help: "Output PNG file path (default: <filename>-icon.png)")
+        var output: String?
+
+        func validate() throws {
+            if size != 16 && size != 32 {
+                throw ValidationError("--size must be 16 or 32.")
+            }
+        }
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let url = MacCommandHelpers.expandURL(file)
+            let loaded = try MacCommandHelpers.loadForks(from: url)
+
+            guard !loaded.resourceFork.isEmpty else {
+                throw ValidationError("No resource fork found in '\(url.lastPathComponent)'.")
+            }
+
+            let fileTypeHint = loaded.fileType.flatMap { $0.value != 0 ? $0.stringValue : nil }
+            guard let extracted = MacIconParser.extractIconWithMetadata(
+                from: loaded.resourceFork,
+                preferSmall: size == 16,
+                fileType: fileTypeHint
+            ) else {
+                throw ValidationError("No Classic Mac icon resource (icl8/icl4/ICN#/ics8/ics4/ics#) found in '\(url.lastPathComponent)'.")
+            }
+
+            guard let pngData = extracted.icon.toPNG() else {
+                throw ValidationError("Failed to encode extracted icon to PNG.")
+            }
+
+            let outputURL: URL
+            if let output, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                outputURL = MacCommandHelpers.expandURL(output)
+            } else {
+                let stem = url.deletingPathExtension().lastPathComponent
+                let safeStem = MacCommandHelpers.sanitizePathComponent(stem.isEmpty ? "icon" : stem)
+                outputURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+                    .appendingPathComponent("\(safeStem)-icon.png")
+            }
+
+            try FileManager.default.createDirectory(
+                at: outputURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try pngData.write(to: outputURL, options: .atomic)
+
+            print("Rendered Classic Mac icon -> \(outputURL.path)")
+            print("  Resource: '\(extracted.resourceType)' ID \(extracted.resourceID) (\(extracted.icon.width)x\(extracted.icon.height), \(pngData.count) bytes PNG)")
+        }
+    }
+}
+
+// MARK: - Shared Helpers for `aft mac`
+
+private enum MacCommandHelpers {
+    struct LoadedForks {
+        let displayName: String
+        let dataFork: Data
+        let resourceFork: Data
+        let fileType: Utilities.FourCharCode?
+    }
+
+    static func expandURL(_ path: String, isDirectory: Bool = false) -> URL {
+        let expanded = (path as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: expanded, isDirectory: isDirectory)
+    }
+
+    static func readFileData(at url: URL) throws -> Data {
+        do {
+            return try Data(contentsOf: url)
+        } catch {
+            throw ValidationError("Could not read '\(url.path)': \(error.localizedDescription)")
+        }
+    }
+
+    /// Load data fork, resource fork, and optional HFS File Type from a local file,
+    /// transparently unwrapping BinHex (.hqx), MacBinary (.bin), AppleDouble (._*),
+    /// raw resource fork files, or native macOS/Linux resource forks.
+    static func loadForks(from url: URL) throws -> LoadedForks {
+        let raw = try readFileData(at: url)
+
+        if BinHex4.isBinHex(raw), let decoded = try? BinHex4.decode(raw) {
+            return LoadedForks(
+                displayName: decoded.filename,
+                dataFork: decoded.dataFork,
+                resourceFork: decoded.resourceFork,
+                fileType: decoded.fileType
+            )
+        }
+        if MacBinary.detectVersion(raw) != nil, let decoded = try? MacBinary.decode(raw) {
+            return LoadedForks(
+                displayName: decoded.filename,
+                dataFork: decoded.dataFork,
+                resourceFork: decoded.resourceFork,
+                fileType: decoded.fileType
+            )
+        }
+        if let ad = AppleDouble.parse(raw), let rsrc = ad.resourceFork, !rsrc.isEmpty {
+            let fi = ad.finderInfo.flatMap { $0.count >= 32 ? FinderInfo(data: $0) : nil }
+            return LoadedForks(
+                displayName: url.lastPathComponent,
+                dataFork: Data(),
+                resourceFork: rsrc,
+                fileType: fi?.fileType
+            )
+        }
+        if let nativeRsrc = MetadataPreserver.readResourceFork(at: url.path), !nativeRsrc.isEmpty {
+            let fi = MetadataPreserver.getFinderInfo(at: url.path)
+            return LoadedForks(
+                displayName: url.lastPathComponent,
+                dataFork: raw,
+                resourceFork: nativeRsrc,
+                fileType: fi?.fileType
+            )
+        }
+        if ResourceFork.parse(raw) != nil {
+            return LoadedForks(
+                displayName: url.lastPathComponent,
+                dataFork: Data(),
+                resourceFork: raw,
+                fileType: nil
+            )
+        }
+        let fi = MetadataPreserver.getFinderInfo(at: url.path)
+        return LoadedForks(
+            displayName: url.lastPathComponent,
+            dataFork: raw,
+            resourceFork: Data(),
+            fileType: fi?.fileType
+        )
+    }
+
+    static func writeClassicMacFile(_ file: ClassicMacFile, to url: URL) throws {
+        try file.dataFork.write(to: url, options: .atomic)
+        if !file.resourceFork.isEmpty {
+            try? MetadataWriter.writeResourceFork(file.resourceFork, to: url)
+        }
+        let fi = file.finderInfo
+        if fi.fileType.value != 0 || fi.creator.value != 0 || fi.finderFlags.rawValue != 0 {
+            try? MetadataWriter.writeFinderInfo(fi.data, to: url)
+        }
+        if let modDate = file.modificationDate {
+            try? MetadataWriter.writeModificationDate(modDate, to: url)
+        }
+    }
+
+    static func sanitizePathComponent(_ raw: String) -> String {
+        let cleaned = raw
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "\\", with: "-")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "Untitled"
+        }
+        return cleaned
+    }
+
+    static func isInsideDirectory(_ fileURL: URL, directory: URL) -> Bool {
+        let dirPath = directory.standardizedFileURL.path
+        let filePath = fileURL.standardizedFileURL.path
+        if filePath == dirPath { return true }
+        let prefix = dirPath.hasSuffix("/") ? dirPath : (dirPath + "/")
+        return filePath.hasPrefix(prefix)
+    }
+
+    static func romanVersion(_ version: MacBinaryVersion) -> String {
+        switch version {
+        case .v1: return "I"
+        case .v2: return "II"
+        case .v3: return "III"
+        }
+    }
+
+    static func formatFourCC(_ code: Utilities.FourCharCode) -> String {
+        code.value == 0 ? "----" : code.stringValue
+    }
+
+    static func printClassicMacFileSummary(_ file: ClassicMacFile) {
+        print("Filename:      \(file.filename.sanitizedForDisplay())")
+        print("Type/Creator:  \(formatFourCC(file.fileType)) / \(formatFourCC(file.creator))")
+        print("Finder Flags:  0x\(String(file.finderFlags.rawValue, radix: 16, uppercase: true))")
+        print("Data Fork:     \(file.dataFork.count) bytes (\(SizeFormatter.formatLong(Int64(file.dataFork.count))))")
+        let rsrcCount = file.resourceFork.isEmpty ? 0 : (ResourceFork.parse(file.resourceFork)?.count ?? 0)
+        print("Resource Fork: \(file.resourceFork.count) bytes (\(rsrcCount) resource\(rsrcCount == 1 ? "" : "s"))")
+        if let created = file.creationDate {
+            print("Created:       \(Utilities.DateFormatter.formatCompact(created))")
+        }
+        if let modified = file.modificationDate {
+            print("Modified:      \(Utilities.DateFormatter.formatCompact(modified))")
+        }
+        if let comment = file.comment, !comment.isEmpty {
+            print("Comment:       \(comment.sanitizedForDisplay())")
+        }
+    }
+
+    static func printHFSVolumeHeader(_ volume: HFSVolume) {
+        print("Volume Name:   \(volume.volumeName.sanitizedForDisplay())")
+        print("Container:     \(volume.containerFormat.rawValue)")
+        print("Capacity:      \(SizeFormatter.formatLong(volume.totalBytes)) (\(SizeFormatter.formatLong(volume.freeBytes)) free, \(volume.allocationBlockSize)B blocks)")
+        if let valid = volume.diskCopyChecksumValid {
+            print("DC42 Checksum: \(valid ? "valid" : "invalid")")
+        }
+        if let modified = volume.modificationDate {
+            print("Modified:      \(Utilities.DateFormatter.formatCompact(modified))")
+        }
+    }
+
+    static func printHFSCatalogItems(_ items: [HFSCatalogItem], indent: String) {
+        let sorted = items.sorted { lhs, rhs in
+            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        for item in sorted {
+            let safeName = item.name.sanitizedForDisplay()
+            if item.isDirectory {
+                print("\(indent)[DIR]  \(safeName)/  (\(item.offspringCount) item\(item.offspringCount == 1 ? "" : "s"))")
+            } else {
+                let typeStr = formatFourCC(item.finderInfo.fileType)
+                let creatorStr = formatFourCC(item.finderInfo.creator)
+                print("\(indent)[FILE] \(safeName)  \(typeStr)/\(creatorStr)  data=\(item.dataForkLength)B  rsrc=\(item.resourceForkLength)B")
+            }
+        }
+    }
+
+    static func splitHFSPath(_ path: String) -> [String] {
+        let normalized = path.replacingOccurrences(of: ":", with: "/")
+        return normalized
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+    }
+
+    static func resolveHFSDirectoryID(volume: HFSVolume, path: String) throws -> UInt32 {
+        let components = splitHFSPath(path)
+        var currentID = HFSVolume.rootDirectoryID
+        for comp in components {
+            let children = volume.contents(ofDirectoryID: currentID)
+            guard let match = children.first(where: { $0.name.caseInsensitiveCompare(comp) == .orderedSame }) else {
+                throw ValidationError("HFS path component '\(comp)' not found in '\(path)'.")
+            }
+            guard match.isDirectory else {
+                throw ValidationError("'\(comp)' in '\(path)' is a file, not a directory.")
+            }
+            currentID = match.nodeID
+        }
+        return currentID
+    }
+
+    static func resolveHFSItem(volume: HFSVolume, path: String) throws -> HFSCatalogItem {
+        let components = splitHFSPath(path)
+        guard !components.isEmpty else {
+            throw ValidationError("Inner HFS path cannot be empty.")
+        }
+        var currentID = HFSVolume.rootDirectoryID
+        for (idx, comp) in components.enumerated() {
+            let children = volume.contents(ofDirectoryID: currentID)
+            guard let match = children.first(where: { $0.name.caseInsensitiveCompare(comp) == .orderedSame }) else {
+                throw ValidationError("HFS path component '\(comp)' not found in '\(path)'.")
+            }
+            if idx == components.count - 1 {
+                return match
+            }
+            guard match.isDirectory else {
+                throw ValidationError("'\(comp)' in '\(path)' is a file, not a directory.")
+            }
+            currentID = match.nodeID
+        }
+        throw ValidationError("Could not resolve HFS path '\(path)'.")
+    }
+
+    static func printResourceSummary(_ resources: [ResourceFork.Resource]) {
+        var byType: [String: [ResourceFork.Resource]] = [:]
+        for res in resources {
+            byType[res.type.stringValue, default: []].append(res)
+        }
+        for typeStr in byType.keys.sorted() {
+            guard let list = byType[typeStr] else { continue }
+            let sorted = list.sorted { $0.id < $1.id }
+            print("  '\(typeStr)' (\(sorted.count)):")
+            for res in sorted {
+                let namePart = res.name.map { " \"\($0.sanitizedForDisplay())\"" } ?? ""
+                print("    ID \(res.id)\(namePart)  (\(res.data.count) bytes)")
+            }
+        }
+    }
+
+    static func printDecodedResource(type: String, data: Data, pairedDataFork: Data) {
+        switch type {
+        case "STR ":
+            // Inside Macintosh: More Macintosh Toolbox Ch. 1 — Pascal string (1-byte length + MacRoman bytes)
+            if let lenByte = data.first {
+                let len = min(Int(lenByte), max(0, data.count - 1))
+                let slice = data.safeSubdata(offset: 1, length: len) ?? Data()
+                let text = MacRomanCodec.decode(slice) ?? ""
+                print(text)
+                return
+            }
+
+        case "STR#":
+            // Inside Macintosh: More Macintosh Toolbox Ch. 1 — UInt16 count + sequential Pascal strings
+            if data.count >= 2 {
+                let count = Int(data.readUInt16(at: 0))
+                var offset = 2
+                if count > 0 {
+                    for index in 1...count {
+                        guard offset < data.count, let lenByte = data.byte(at: offset) else { break }
+                        offset += 1
+                        let len = Int(lenByte)
+                        guard offset + len <= data.count,
+                              let slice = data.safeSubdata(offset: offset, length: len) else { break }
+                        let text = MacRomanCodec.decode(slice) ?? ""
+                        print("  [\(index)] \(text)")
+                        offset += len
+                    }
+                }
+                return
+            }
+
+        case "vers":
+            // Inside Macintosh: Macintosh Toolbox Essentials Ch. 7 — NumVersion (4B) + region (2B) + 2 Pascal strings
+            if data.count >= 7 {
+                let majorBCD = data.byte(at: 0) ?? 0
+                let minorBCD = data.byte(at: 1) ?? 0
+                let stage = data.byte(at: 2) ?? 0
+                let nonRel = data.byte(at: 3) ?? 0
+                let region = data.readUInt16(at: 4)
+                let shortLen = Int(data.byte(at: 6) ?? 0)
+                let shortStr: String
+                if 7 + shortLen <= data.count, let sData = data.safeSubdata(offset: 7, length: shortLen) {
+                    shortStr = MacRomanCodec.decode(sData) ?? ""
+                } else {
+                    shortStr = ""
+                }
+                let longOff = 7 + shortLen
+                let longStr: String
+                if longOff < data.count {
+                    let longLen = Int(data.byte(at: longOff) ?? 0)
+                    if longOff + 1 + longLen <= data.count,
+                       let lData = data.safeSubdata(offset: longOff + 1, length: longLen) {
+                        longStr = MacRomanCodec.decode(lData) ?? ""
+                    } else {
+                        longStr = ""
+                    }
+                } else {
+                    longStr = ""
+                }
+                print("  Numeric:       0x\(String(majorBCD, radix: 16, uppercase: true)).0x\(String(minorBCD, radix: 16, uppercase: true)) (stage 0x\(String(stage, radix: 16, uppercase: true)), rev \(nonRel), region \(region))")
+                print("  Short Version: \(shortStr)")
+                if !longStr.isEmpty {
+                    print("  Long Version:  \(longStr)")
+                }
+                return
+            }
+
+        case "TEXT":
+            let decoded = (MacRomanCodec.decode(data) ?? String(decoding: data, as: UTF8.self))
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            print(decoded)
+            return
+
+        case "PICT":
+            if let pict = MacPICTDecoder.decode(data, hasFileHeader: false) {
+                let vLabel = pict.isExtendedV2 ? "v2 Extended" : "v\(pict.version)"
+                print("  QuickDraw PICT \(vLabel): \(pict.width)x\(pict.height) px (\(pict.opcodeCount) opcodes)")
+                if let embedded = pict.embeddedImageFormat {
+                    print("  Embedded: \(embedded) (\(pict.embeddedImageData?.count ?? 0) bytes)")
+                }
+                if !pict.extractedText.isEmpty {
+                    print("  Extracted Text:")
+                    for line in pict.extractedText {
+                        print("    \(line.sanitizedForDisplay())")
+                    }
+                }
+                return
+            }
+
+        case "snd ":
+            if let snd = MacSoundDecoder.decode(data) {
+                print("  Sound Manager Format \(snd.format) (\(snd.headerKind.rawValue)): \(snd.encoding)")
+                print("  Sample Rate: \(String(format: "%.1f", snd.sampleRate)) Hz  Channels: \(snd.channels)  Bits: \(snd.bitsPerSample)")
+                print("  Frames:      \(snd.frameCount)  Duration: \(String(format: "%.3f", snd.duration)) s")
+                return
+            }
+
+        case "styl":
+            if !pairedDataFork.isEmpty,
+               let styled = MacStyledTextDecoder.decode(textData: pairedDataFork, stylData: data) {
+                print("  Styled Text (\(styled.runs.count) run\(styled.runs.count == 1 ? "" : "s")):")
+                for (idx, run) in styled.runs.enumerated() {
+                    let preview = run.text.replacingOccurrences(of: "\n", with: "\\n")
+                    print("    [\(idx)] \(run.style.fontName) \(run.style.fontSize)pt \(run.style.face.label) \(run.style.color.hexString): \"\(preview)\"")
+                }
+                return
+            }
+            if let records = MacStyledTextDecoder.parseStyleRecords(data) {
+                print("  Style Table (\(records.count) record\(records.count == 1 ? "" : "s")):")
+                for (idx, rec) in records.enumerated() {
+                    print("    [\(idx)] offset=\(rec.startChar) \(rec.fontName) \(rec.fontSize)pt \(rec.face.label) \(rec.color.hexString)")
+                }
+                return
+            }
+
+        default:
+            break
+        }
+
+        printHexDump(data, indent: "  ")
+    }
+
+    static func printHexDump(_ data: Data, indent: String = "") {
+        let bytesPerLine = 16
+        for lineStart in stride(from: 0, to: data.count, by: bytesPerLine) {
+            let lineEnd = min(lineStart + bytesPerLine, data.count)
+            let slice = data[lineStart..<lineEnd]
+            var line = String(format: "%@%04x: ", indent, lineStart)
+            for (i, byte) in slice.enumerated() {
+                line += String(format: "%02x ", byte)
+                if i == 7 { line += " " }
+            }
+            let missing = bytesPerLine - slice.count
+            for i in 0..<missing {
+                line += "   "
+                if slice.count + i == 7 { line += " " }
+            }
+            line += " |"
+            for byte in slice {
+                if byte >= 0x20 && byte < 0x7F {
+                    line += String(UnicodeScalar(byte))
+                } else {
+                    line += "."
+                }
+            }
+            line += "|"
+            print(line)
+        }
+    }
+}

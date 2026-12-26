@@ -1,0 +1,424 @@
+// StandaloneMCPBackend+AFPSessions.swift
+// AfterTalkMCP
+//
+// AFP session pool, live server message / Attention notices (#93), explicit UAM
+// login, `FPChangePassword` (`0x24`, `afp_change_password`), and volume lifecycle
+// (`afp_connect`, `afp_disconnect`, `afp_volumes`).
+
+#if !os(WASI)
+import Foundation
+import MCP
+import AppleTalkCore
+import AFPProtocol
+import AFPSession
+import AfterTalkClient
+import Shared
+import Utilities
+
+extension StandaloneMCPBackend {
+
+    // MARK: - AFP Sessions & Notices
+
+    private static func noticeSummary(_ notice: AFPServerNotice) -> (kind: String, message: String, isShutdown: Bool, shutdownMinutes: Int?) {
+        switch notice.kind {
+        case .loginMessage(let m):
+            return ("login_message", m, false, nil)
+        case .serverMessage(let m):
+            return ("server_message", m, false, nil)
+        case .shutdownWarning(let mins, let isUser, let m):
+            let fallback = isUser
+                ? "Server disconnecting in \(mins) minute(s)."
+                : "Server shutting down in \(mins) minute(s)."
+            return (isUser ? "user_disconnect_warning" : "shutdown_warning", m ?? fallback, true, Int(mins))
+        case .shutdownCancelled(let isUser, let m):
+            return (isUser ? "user_disconnect_cancelled" : "shutdown_cancelled", m ?? "Shutdown cancelled.", false, nil)
+        case .serverCrash:
+            return ("server_crash", "Server disconnected unexpectedly.", true, 0)
+        case .serverNotification:
+            return ("server_notification", "Server volume notification received (0x3001).", false, nil)
+        case .attention(let code):
+            return ("attention", "Attention 0x\(String(format: "%04x", code.rawValue))", false, nil)
+        }
+    }
+
+    public func sessionsSnapshot() async -> Value {
+        var list: [Value] = []
+        for s in sessions.values.sorted(by: { $0.id < $1.id }) {
+            let notices = await s.session.serverMessages
+            let activeShutdown = notices.map(Self.noticeSummary).last(where: { $0.isShutdown })
+            let shutdownMins: Value = activeShutdown?.shutdownMinutes.map { Value.int($0) } ?? .null
+            list.append(.object([
+                "session_id": .string(s.id),
+                "server_name": .string(s.serverName),
+                "host": .string(s.hostDescription),
+                "transport": .string(s.transportType),
+                "read_only": .bool(s.isReadOnly),
+                "open_volumes": .array(s.openVolumes.sorted().map { .string($0) }),
+                "login_message": s.loginMessage.map { .string($0) } ?? .null,
+                "notice_count": .int(notices.count),
+                "shutdown_minutes": shutdownMins,
+                "last_used": .string(ISO8601DateFormatter().string(from: s.lastUsed)),
+            ]))
+        }
+        return .object([
+            "count": .int(list.count),
+            "sessions": .array(list),
+        ])
+    }
+
+    public func sessionMessagesSnapshot(sessionID: String) async throws -> Value {
+        guard let managed = sessions[sessionID] else {
+            throw AfterTalkMCPError.sessionNotFound(sessionID)
+        }
+        let notices = await managed.session.serverMessages
+        let items: [Value] = notices.map { n in
+            let s = Self.noticeSummary(n)
+            return .object([
+                "kind": .string(s.kind),
+                "message": .string(s.message),
+                "is_shutdown": .bool(s.isShutdown),
+                "shutdown_minutes": s.shutdownMinutes.map { Value.int($0) } ?? .null,
+                "received_at": .string(ISO8601DateFormatter().string(from: n.receivedAt)),
+            ])
+        }
+        return .object([
+            "session_id": .string(sessionID),
+            "server_name": .string(managed.serverName),
+            "login_message": managed.loginMessage.map { .string($0) } ?? .null,
+            "notices": .array(items),
+        ])
+    }
+
+    public func connectAFP(
+        savedServer: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        volume: String?,
+        readOnly: Bool?,
+        openInGUI: Bool,
+        uam: String?
+    ) async throws -> Value {
+        _ = openInGUI
+        let (effectiveSpec, savedRecord) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
+        let (netTransport, serverAddr) = try effectiveSpec.resolveNetworkTransport(
+            defaultInterface: configuration.defaultInterface,
+            defaultTransportType: configuration.defaultTransportType
+        )
+        let factory = try makeServiceFactory(
+            mode: configuration.useXPC ? .xpc : .standalone,
+            receiveInterface: configuration.defaultReceiveInterface
+        )
+        let afpTransport = factory.createTransport(
+            transport: netTransport,
+            serverAddress: serverAddr,
+            localNode: effectiveSpec.localNode
+        )
+
+        let effectiveReadOnly = configuration.readOnly || (readOnly ?? false)
+        let session = AFPSession(
+            config: AFPSessionConfig(transport: netTransport, readOnly: effectiveReadOnly),
+            transport: afpTransport
+        )
+        try await session.connect()
+
+        do {
+            let explicitMethod = try uam.map { try Self.parseAFPLoginMethod($0) }
+            if let creds = credentials {
+                let resolved = creds.resolve(serverKey: savedRecord?.key)
+                if resolved.isGuest {
+                    try await session.loginGuest()
+                } else if let method = explicitMethod {
+                    let uBytes = Array(MacRomanCodec.encode(resolved.username ?? "") ?? Data((resolved.username ?? "").utf8))
+                    let pBytes = Array(MacRomanCodec.encode(resolved.password ?? "") ?? Data((resolved.password ?? "").utf8))
+                    try await session.login(method: method, user: uBytes, password: pBytes)
+                } else {
+                    try await session.login(username: resolved.username ?? "", password: resolved.password ?? "")
+                }
+            } else if let s = savedRecord {
+                if s.isGuest || s.username.isEmpty {
+                    try await session.loginGuest()
+                } else if let method = explicitMethod {
+                    let uBytes = Array(MacRomanCodec.encode(s.username) ?? Data(s.username.utf8))
+                    let pBytes = Array(MacRomanCodec.encode(s.password) ?? Data(s.password.utf8))
+                    try await session.login(method: method, user: uBytes, password: pBytes)
+                } else {
+                    try await session.login(username: s.username, password: s.password)
+                }
+            } else {
+                try await session.loginGuest()
+            }
+
+            let serverName = await session.serverName
+            let supportsChgPwd = await session.supportsChangePassword
+            let loginMsg = try? await session.getServerMessage(type: .login)
+            let volumes = try await session.listVolumes()
+
+            var openVols: Set<String> = []
+            let targetVolume = volume ?? (volumes.count == 1 ? volumes[0].name : nil)
+            if let volName = targetVolume {
+                let volPass = credentials?.resolveVolumePassword(serverKey: savedRecord?.key, volumeName: volName)
+                    ?? (savedRecord?.volumePassword.isEmpty == false ? savedRecord?.volumePassword : nil)
+                try await session.openVolume(volName, password: volPass)
+                openVols.insert(volName)
+            }
+
+            let sid = "sess_\(nextSessionNumber)"
+            nextSessionNumber += 1
+
+            let bus = eventBus
+            let noticeTask = Task {
+                let stream = await session.serverEvents()
+                for await notice in stream {
+                    let s = Self.noticeSummary(notice)
+                    await bus.notifyResourceUpdated("aftertalk://sessions", "aftertalk://sessions/\(sid)/messages")
+                    let level = s.isShutdown ? "warning" : "notice"
+                    await bus.notifyLog(
+                        level: level,
+                        logger: "afp.\(sid)",
+                        message: "AFP server '\(serverName)': \(s.message)"
+                    )
+                }
+            }
+
+            let managed = ManagedAFPSession(
+                id: sid,
+                session: session,
+                serverName: serverName,
+                hostDescription: effectiveSpec.host ?? savedRecord?.host ?? "",
+                transportType: effectiveSpec.type ?? savedRecord?.transportType ?? "tcp",
+                serverKey: savedRecord?.key,
+                isReadOnly: effectiveReadOnly,
+                lastUsed: Date(),
+                openVolumes: openVols,
+                loginMessage: loginMsg?.isEmpty == false ? loginMsg : nil,
+                noticeTask: noticeTask
+            )
+            sessions[sid] = managed
+            await eventBus.notifyResourceUpdated("aftertalk://sessions")
+
+            return .object([
+                "session_id": .string(sid),
+                "server_name": .string(serverName),
+                "read_only": .bool(effectiveReadOnly),
+                "supports_change_password": .bool(supportsChgPwd),
+                "login_message": managed.loginMessage.map { .string($0) } ?? .null,
+                "opened_volume": targetVolume.map { .string($0) } ?? .null,
+                "volumes": .array(volumes.map { .object(["name": .string($0.name), "has_password": .bool($0.hasPassword)]) }),
+            ])
+        } catch {
+            await session.disconnect()
+            throw error
+        }
+    }
+
+    public func changeAFPPassword(
+        savedServer: String?,
+        transport: TransportSpec?,
+        username: String,
+        oldPasswordEnv: String?,
+        newPasswordEnv: String?,
+        uam: String?
+    ) async throws -> Value {
+        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUser.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("'username' is required for afp_change_password.")
+        }
+        let oldKey = oldPasswordEnv ?? "AFTERTALK_PASSWORD"
+        let newKey = newPasswordEnv ?? "AFTERTALK_NEW_PASSWORD"
+        guard let oldPassword = ProcessInfo.processInfo.environment[oldKey] else {
+            throw AfterTalkMCPError.invalidArgument("Environment variable '\(oldKey)' is not set for old password.")
+        }
+        guard let newPassword = ProcessInfo.processInfo.environment[newKey] else {
+            throw AfterTalkMCPError.invalidArgument("Environment variable '\(newKey)' is not set for new password.")
+        }
+
+        let (effectiveSpec, _) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
+        let (netTransport, serverAddr) = try effectiveSpec.resolveNetworkTransport(
+            defaultInterface: configuration.defaultInterface,
+            defaultTransportType: configuration.defaultTransportType
+        )
+        let factory = try makeServiceFactory(
+            mode: configuration.useXPC ? .xpc : .standalone,
+            receiveInterface: configuration.defaultReceiveInterface
+        )
+        let afpTransport = factory.createTransport(
+            transport: netTransport,
+            serverAddress: serverAddr,
+            localNode: effectiveSpec.localNode
+        )
+
+        let session = AFPSession(
+            config: AFPSessionConfig(transport: netTransport, readOnly: false),
+            transport: afpTransport
+        )
+        try await session.connect()
+        do {
+            // Login may either succeed normally or return `-5041/-5042/-5045` (restricted password-change state).
+            do {
+                try await session.login(username: trimmedUser, password: oldPassword)
+            } catch {
+                let needsChange = await session.requiresPasswordChange
+                if !needsChange {
+                    throw error
+                }
+            }
+            let serverName = await session.serverName
+            try await session.changePassword(
+                username: trimmedUser,
+                oldPassword: oldPassword,
+                newPassword: newPassword,
+                uam: uam
+            )
+            await session.disconnect()
+            return .object([
+                "server_name": .string(serverName),
+                "username": .string(trimmedUser),
+                "uam": uam.map { .string($0) } ?? .string("auto"),
+                "changed": .bool(true),
+            ])
+        } catch {
+            await session.disconnect()
+            throw error
+        }
+    }
+
+    public func disconnectAFP(sessionID: String) async throws -> Value {
+        guard let managed = sessions.removeValue(forKey: sessionID) else {
+            throw AfterTalkMCPError.sessionNotFound(sessionID)
+        }
+        managed.noticeTask?.cancel()
+        await managed.session.disconnect()
+        await eventBus.notifyResourceUpdated("aftertalk://sessions")
+        return .object([
+            "session_id": .string(sessionID),
+            "disconnected": .bool(true),
+        ])
+    }
+
+    public func manageVolumes(
+        sessionID: String,
+        action: String,
+        volume: String?,
+        volumePasswordEnv: String?
+    ) async throws -> Value {
+        guard var managed = sessions[sessionID] else {
+            throw AfterTalkMCPError.sessionNotFound(sessionID)
+        }
+        managed.lastUsed = Date()
+        sessions[sessionID] = managed
+
+        let session = managed.session
+
+        return try await coordinator.withExclusiveAccess(for: sessionID) {
+            switch action.lowercased() {
+            case "list":
+                let vols = try await session.listVolumes()
+                return .object([
+                    "session_id": .string(sessionID),
+                    "volumes": .array(vols.map { .object(["name": .string($0.name), "has_password": .bool($0.hasPassword)]) }),
+                ])
+
+            case "open":
+                guard let vol = volume, !vol.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'volume' is required for action 'open'.")
+                }
+                let pwd = volumePasswordEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
+                try await session.openVolume(vol, password: pwd)
+                await self.markVolumeOpen(sessionID: sessionID, volume: vol, open: true)
+                return .object(["session_id": .string(sessionID), "opened": .string(vol)])
+
+            case "close":
+                guard let vol = volume, !vol.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'volume' is required for action 'close'.")
+                }
+                try await session.closeVolume(vol)
+                await self.markVolumeOpen(sessionID: sessionID, volume: vol, open: false)
+                return .object(["session_id": .string(sessionID), "closed": .string(vol)])
+
+            case "stats":
+                let info = try await session.getVolumeStats(volume)
+                return .object([
+                    "session_id": .string(sessionID),
+                    "name": .string(info.name),
+                    "volume_id": .int(Int(info.volumeID)),
+                    "bytes_total": .int(Int(info.totalBytes)),
+                    "bytes_free": .int(Int(info.freeBytes)),
+                    "attributes": .int(Int(info.attributes.rawValue)),
+                    "is_read_only": .bool(info.attributes.contains(.readOnly)),
+                ])
+
+            default:
+                throw AfterTalkMCPError.invalidArgument("Unknown volume action '\(action)'.")
+            }
+        }
+    }
+
+    func requireSession(_ sessionID: String, ensuringVolume volume: String?) async throws -> ManagedAFPSession {
+        guard var managed = sessions[sessionID] else {
+            throw AfterTalkMCPError.sessionNotFound(sessionID)
+        }
+        managed.lastUsed = Date()
+        sessions[sessionID] = managed
+        if let vol = volume, !vol.isEmpty {
+            let current = await managed.session.volumeName
+            if current != vol {
+                try await managed.session.openVolume(vol)
+                managed.openVolumes.insert(vol)
+                sessions[sessionID] = managed
+            }
+        }
+        return managed
+    }
+
+    private func markVolumeOpen(sessionID: String, volume: String, open: Bool) async {
+        guard var m = sessions[sessionID] else { return }
+        if open { m.openVolumes.insert(volume) } else { m.openVolumes.remove(volume) }
+        sessions[sessionID] = m
+        await eventBus.notifyResourceUpdated("aftertalk://sessions")
+    }
+
+    private func resolveAFPTargetSpec(savedServer: String?, transport: TransportSpec?) throws -> (TransportSpec, SavedServer?) {
+        let savedRecord: SavedServer?
+        if let name = savedServer, !name.isEmpty {
+            let all = loadSavedServersSafe()
+            savedRecord = all.first { $0.name.caseInsensitiveCompare(name) == .orderedSame || $0.key == name }
+            guard savedRecord != nil else {
+                throw AfterTalkMCPError.invalidArgument("Saved server '\(name)' not found.")
+            }
+        } else {
+            savedRecord = nil
+        }
+
+        if let t = transport {
+            return (t, savedRecord)
+        } else if let s = savedRecord {
+            return (TransportSpec(type: s.transportType, host: s.host, port: s.port, interface: s.interface), s)
+        } else {
+            throw AfterTalkMCPError.invalidArgument("Provide either 'saved_server' or 'transport'.")
+        }
+    }
+
+    private static func parseAFPLoginMethod(_ raw: String) throws -> AFPLoginMethod {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "_", with: "")
+        switch normalized {
+        case "guest", "nouserauthent":
+            return .guest
+        case "cleartext", "cleartxt", "cleartxtpasswrd":
+            return .cleartext
+        case "randnum", "randnumexchange":
+            return .randnum
+        case "2wayrandnum", "twowayrandnum", "2wayrandnumexchange":
+            return .twoWayRandnum
+        case "dhcast128", "dhx":
+            return .dhcast128
+        case "dhx2":
+            return .dhx2
+        default:
+            throw AfterTalkMCPError.invalidArgument("Unknown AFP UAM '\(raw)'. Expected guest, cleartext, randnum, 2-way-randnum, dhcast128, or dhx2.")
+        }
+    }
+}
+#endif

@@ -16,6 +16,7 @@ private struct PersistedRetroProxyConfig: Codable {
     var transformMode: RetroTransformMode
     var upgradeHTTPToHTTPS: Bool
     var transcodeModernImages: Bool
+    var maxImageWidth: Int?
     var waybackDate: String
     var tlsRules: [TLSBridgeForwardRule]
     var autoStartHTTP: Bool?
@@ -28,14 +29,19 @@ final class RetroProxyService {
 
     // HTTP Proxy configuration
     @State var enableHTTPProxy: Bool = true
-    @State var httpBindHost: String = "0.0.0.0"
-    @State var httpPort: String = "8080"
+    @State var httpBindHost: String = RetroProxyDefaults.bindHost
+    @State var httpPort: String = "\(RetroProxyDefaults.httpPort)"
     @State var transformModeIndex: Int32 = 0
-    @State var upgradeHTTPToHTTPS: Bool = true
-    @State var transcodeModernImages: Bool = true
-    @State var waybackDate: String = "19991231"
+    @State var upgradeHTTPToHTTPS: Bool = RetroProxyDefaults.upgradeHTTPToHTTPS
+    @State var transcodeModernImages: Bool = RetroProxyDefaults.transcodeModernImages
+    var maxImageWidth: Int = RetroProxyDefaults.maxImageWidth
+    @State var waybackDate: String = RetroProxyDefaults.waybackDate
     @State var autoStartHTTP: Bool = false
     @State var autoStartTLS: Bool = false
+    var allowInsecureUpstreamTLS: Bool = RetroProxyDefaults.allowInsecureUpstreamTLS
+    var maxBodyBytes: Int = RetroProxyDefaults.maxBodyBytes
+    var connectTimeoutSeconds: Int = RetroProxyDefaults.connectTimeoutSeconds
+    var waybackBaseURL: String = RetroProxyDefaults.waybackBaseURL
 
     // HTTP Proxy runtime state
     @State var isHTTPRunning: Bool = false
@@ -69,7 +75,7 @@ final class RetroProxyService {
     @State var logEntries: [RetroProxyLogEntry] = []
     @State var logFilterIndex: Int32 = 0
 
-    private let logBuffer = RetroProxyLogBuffer(capacity: 200)
+    private let logBuffer = RetroProxyLogBuffer(capacity: RetroProxyDefaults.logBufferCapacity)
     private var httpServer: RetroHTTPProxyServer?
     private var httpTask: Task<Void, Never>?
     private var httpStoppingTask: Task<Void, Never>?
@@ -154,6 +160,7 @@ final class RetroProxyService {
             transformMode: currentTransformMode,
             upgradeHTTPToHTTPS: upgradeHTTPToHTTPS,
             transcodeModernImages: transcodeModernImages,
+            maxImageWidth: maxImageWidth,
             waybackDate: waybackDate,
             tlsRules: tlsRules,
             autoStartHTTP: autoStartHTTP,
@@ -163,8 +170,8 @@ final class RetroProxyService {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
         }
         // Apply transform mode / options live if HTTP proxy is already running
-        if let activeServer = httpServer, let port = parsedHTTPPort {
-            let liveCfg = makeHTTPConfiguration(port: port)
+        if let activeServer = httpServer, let port = parsedHTTPPort,
+           let liveCfg = try? makeHTTPConfiguration(port: port) {
             Task { await activeServer.updateConfiguration(liveCfg) }
         }
     }
@@ -183,6 +190,7 @@ final class RetroProxyService {
         }
         upgradeHTTPToHTTPS = cfg.upgradeHTTPToHTTPS
         transcodeModernImages = cfg.transcodeModernImages
+        maxImageWidth = cfg.maxImageWidth ?? RetroProxyDefaults.maxImageWidth
         waybackDate = cfg.waybackDate
         if !cfg.tlsRules.isEmpty {
             tlsRules = cfg.tlsRules
@@ -191,16 +199,51 @@ final class RetroProxyService {
         autoStartTLS = cfg.autoStartTLS ?? false
     }
 
-    private func makeHTTPConfiguration(port: UInt16) -> RetroHTTPProxyConfiguration {
-        let host = httpBindHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        return RetroHTTPProxyConfiguration(
-            bindHost: host.isEmpty ? "0.0.0.0" : host,
+    private func makeHTTPConfiguration(port: UInt16) throws -> RetroHTTPProxyConfiguration {
+        try RetroHTTPProxyConfiguration.build(
+            bindHost: httpBindHost,
             port: port,
             transformMode: currentTransformMode,
             upgradeHTTPToHTTPS: upgradeHTTPToHTTPS,
-            waybackDate: waybackDate.trimmingCharacters(in: .whitespacesAndNewlines),
-            transcodeModernImages: transcodeModernImages
+            waybackDate: waybackDate,
+            transcodeModernImages: transcodeModernImages,
+            maxImageWidth: maxImageWidth,
+            allowInsecureUpstreamTLS: allowInsecureUpstreamTLS,
+            maxBodyBytes: maxBodyBytes,
+            connectTimeoutSeconds: connectTimeoutSeconds,
+            waybackBaseURL: waybackBaseURL
         )
+    }
+
+    func updateLiveHTTPConfiguration(
+        mode: RetroTransformMode? = nil,
+        upgradeHTTPToHTTPS: Bool? = nil,
+        transcodeModernImages: Bool? = nil,
+        maxImageWidth: Int? = nil,
+        waybackDate: String? = nil,
+        allowInsecureUpstreamTLS: Bool? = nil,
+        maxBodyBytes: Int? = nil,
+        connectTimeoutSeconds: Int? = nil,
+        waybackBaseURL: String? = nil
+    ) async throws {
+        if let mode, let idx = RetroTransformMode.allCases.firstIndex(of: mode) {
+            self.transformModeIndex = Int32(idx)
+        }
+        if let upgradeHTTPToHTTPS { self.upgradeHTTPToHTTPS = upgradeHTTPToHTTPS }
+        if let transcodeModernImages { self.transcodeModernImages = transcodeModernImages }
+        if let maxImageWidth { self.maxImageWidth = maxImageWidth }
+        if let waybackDate { self.waybackDate = waybackDate }
+        if let allowInsecureUpstreamTLS { self.allowInsecureUpstreamTLS = allowInsecureUpstreamTLS }
+        if let maxBodyBytes { self.maxBodyBytes = maxBodyBytes }
+        if let connectTimeoutSeconds { self.connectTimeoutSeconds = connectTimeoutSeconds }
+        if let waybackBaseURL { self.waybackBaseURL = waybackBaseURL }
+
+        let effectivePort = httpBoundPort > 0 ? httpBoundPort : (parsedHTTPPort ?? RetroProxyDefaults.httpPort)
+        let built = try makeHTTPConfiguration(port: effectivePort)
+        persistConfig()
+        if let activeServer = httpServer {
+            await activeServer.updateConfiguration(built)
+        }
     }
 
     // MARK: - HTTP Proxy Lifecycle
@@ -223,11 +266,17 @@ final class RetroProxyService {
             return
         }
 
+        let cfg: RetroHTTPProxyConfiguration
+        do {
+            cfg = try makeHTTPConfiguration(port: port)
+        } catch {
+            httpErrorMessage = error.localizedDescription
+            return
+        }
         if !allowEphemeralPort {
             autoStartHTTP = true
         }
         persistConfig()
-        let cfg = makeHTTPConfiguration(port: port)
         httpRunToken &+= 1
         let myToken = httpRunToken
         let pendingStop = httpStoppingTask
@@ -516,6 +565,14 @@ final class RetroProxyService {
 
     func refreshLogSnapshot() {
         logEntries = logBuffer.snapshot().reversed()
+    }
+
+    func logBufferSnapshot(limit: Int) -> [RetroProxyLogEntry] {
+        let buffered = logBuffer.snapshot()
+        if !buffered.isEmpty {
+            return Array(buffered.suffix(limit))
+        }
+        return Array(logEntries.reversed().suffix(limit))
     }
 
     func clearLog() {

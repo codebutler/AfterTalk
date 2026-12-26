@@ -187,7 +187,16 @@ public protocol AfterTalkMCPBackend: Sendable {
         credentials: CredentialRef?,
         volume: String?,
         readOnly: Bool?,
-        openInGUI: Bool
+        openInGUI: Bool,
+        uam: String?
+    ) async throws -> Value
+    func changeAFPPassword(
+        savedServer: String?,
+        transport: TransportSpec?,
+        username: String,
+        oldPasswordEnv: String?,
+        newPasswordEnv: String?,
+        uam: String?
     ) async throws -> Value
     func disconnectAFP(sessionID: String) async throws -> Value
     func manageVolumes(
@@ -255,7 +264,20 @@ public protocol AfterTalkMCPBackend: Sendable {
     func encodeArchive(
         source: FileTarget,
         outputLocalPath: String,
-        format: String
+        format: String,
+        macBinaryVersion: Int?
+    ) async throws -> Value
+
+    // MARK: Network Time Client (TimeLord ATP + SNTP UDP 123)
+    func queryTime(
+        protocolMode: String,
+        target: String?,
+        transport: TransportSpec?,
+        zone: String?,
+        port: UInt16?,
+        ntpVersion: UInt8?,
+        localTime: Bool,
+        timeoutSeconds: Double
     ) async throws -> Value
 
     // MARK: Printing Client
@@ -273,13 +295,14 @@ public protocol AfterTalkMCPBackend: Sendable {
         postscriptContent: String?,
         printerType: String?,
         transport: TransportSpec?,
-        zone: String?
+        zone: String?,
+        color: Bool
     ) async throws -> Value
 
     // MARK: Unified Managed Service Lifecycle (All 10 Daemons)
     func listServices(kind: String?) async -> Value
     func startService(kind: String, config: [String: Value]?, serviceID: String?) async throws -> Value
-    func stopService(serviceID: String, graceSeconds: Int?) async throws -> Value
+    func stopService(serviceID: String, graceSeconds: Int?, message: String?) async throws -> Value
     func serviceStatus(serviceID: String) async throws -> Value
     func serviceAction(serviceID: String, action: String, params: [String: Value]?) async throws -> Value
 
@@ -317,7 +340,8 @@ public protocol AfterTalkMCPBackend: Sendable {
         target: String,
         portName: String,
         transport: TransportSpec?,
-        credentials: CredentialRef?
+        credentials: CredentialRef?,
+        language: Int16
     ) async throws -> Value
     func ppcSendEvent(
         target: String,
@@ -374,6 +398,8 @@ public protocol AfterTalkMCPBackend: Sendable {
         captureScreenshot: Bool,
         settleMilliseconds: Int?,
         keepSession: Bool,
+        maxWidth: Int?,
+        maxHeight: Int?,
         transport: TransportSpec?,
         credentials: CredentialRef?,
         timeoutSeconds: Double
@@ -386,5 +412,123 @@ public protocol AfterTalkMCPBackend: Sendable {
 
     // MARK: Clean Shutdown
     func shutdown() async
+}
+
+// MARK: - Backwards-Compatible Default Parameter Overloads
+
+public extension AfterTalkMCPBackend {
+    func connectAFP(
+        savedServer: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        volume: String?,
+        readOnly: Bool?,
+        openInGUI: Bool
+    ) async throws -> Value {
+        try await connectAFP(
+            savedServer: savedServer,
+            transport: transport,
+            credentials: credentials,
+            volume: volume,
+            readOnly: readOnly,
+            openInGUI: openInGUI,
+            uam: nil
+        )
+    }
+
+    func encodeArchive(
+        source: FileTarget,
+        outputLocalPath: String,
+        format: String
+    ) async throws -> Value {
+        try await encodeArchive(
+            source: source,
+            outputLocalPath: outputLocalPath,
+            format: format,
+            macBinaryVersion: nil
+        )
+    }
+
+    func sendPrintJob(
+        printer: String,
+        localPath: String?,
+        textContent: String?,
+        postscriptContent: String?,
+        printerType: String?,
+        transport: TransportSpec?,
+        zone: String?
+    ) async throws -> Value {
+        try await sendPrintJob(
+            printer: printer,
+            localPath: localPath,
+            textContent: textContent,
+            postscriptContent: postscriptContent,
+            printerType: printerType,
+            transport: transport,
+            zone: zone,
+            color: false
+        )
+    }
+
+    func stopService(serviceID: String, graceSeconds: Int?) async throws -> Value {
+        try await stopService(serviceID: serviceID, graceSeconds: graceSeconds, message: nil)
+    }
+
+    func ppcGetDictionary(
+        target: String,
+        portName: String,
+        transport: TransportSpec?,
+        credentials: CredentialRef?
+    ) async throws -> Value {
+        try await ppcGetDictionary(
+            target: target,
+            portName: portName,
+            transport: transport,
+            credentials: credentials,
+            language: 0
+        )
+    }
+
+    func anaInput(
+        target: String?,
+        anaSessionID: String?,
+        action: String,
+        x: Int?,
+        y: Int?,
+        toX: Int?,
+        toY: Int?,
+        steps: Int?,
+        key: String?,
+        text: String?,
+        modifiers: [String]?,
+        captureScreenshot: Bool,
+        settleMilliseconds: Int?,
+        keepSession: Bool,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> (payload: Value, pngData: Data?) {
+        try await anaInput(
+            target: target,
+            anaSessionID: anaSessionID,
+            action: action,
+            x: x,
+            y: y,
+            toX: toX,
+            toY: toY,
+            steps: steps,
+            key: key,
+            text: text,
+            modifiers: modifiers,
+            captureScreenshot: captureScreenshot,
+            settleMilliseconds: settleMilliseconds,
+            keepSession: keepSession,
+            maxWidth: nil,
+            maxHeight: nil,
+            transport: transport,
+            credentials: credentials,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
 }
 #endif

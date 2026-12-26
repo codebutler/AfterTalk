@@ -498,6 +498,16 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
 
 /// Top-level router configuration with injectable timers for deterministic testing.
 public struct AppleTalkRouterConfig: Equatable, Sendable {
+    /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
+    public enum Defaults {
+        public static let defaultZoneName = RouterPortConfig.defaultZoneName
+        public static let aurpLocalPort: UInt16 = AURPConstants.defaultPort
+        public static let rtmpBroadcastInterval: Duration = .seconds(10)
+        public static let rtmpValidityInterval: Duration = .seconds(20)
+        public static let zipQueryInterval: Duration = .seconds(10)
+        public static let softSeedProbeTimeout: Duration = .milliseconds(1200)
+    }
+
     public var ports: [RouterPortConfig]
     /// RTMP Data broadcast interval (Inside AppleTalk Ch. 5: 10 seconds).
     public var rtmpBroadcastInterval: Duration
@@ -510,16 +520,53 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
 
     public init(
         ports: [RouterPortConfig],
-        rtmpBroadcastInterval: Duration = .seconds(10),
-        rtmpValidityInterval: Duration = .seconds(20),
-        zipQueryInterval: Duration = .seconds(10),
-        softSeedProbeTimeout: Duration = .milliseconds(1200)
+        rtmpBroadcastInterval: Duration = Defaults.rtmpBroadcastInterval,
+        rtmpValidityInterval: Duration = Defaults.rtmpValidityInterval,
+        zipQueryInterval: Duration = Defaults.zipQueryInterval,
+        softSeedProbeTimeout: Duration = Defaults.softSeedProbeTimeout
     ) {
         self.ports = ports
         self.rtmpBroadcastInterval = rtmpBroadcastInterval
         self.rtmpValidityInterval = rtmpValidityInterval
         self.zipQueryInterval = zipQueryInterval
         self.softSeedProbeTimeout = softSeedProbeTimeout
+    }
+
+    /// Build and validate an ``AppleTalkRouterConfig`` from CLI-style port specifications
+    /// and/or AURP peer endpoints so CLI, GUI, and MCP share identical parsing and validation.
+    public static func build(
+        portSpecs: [String] = [],
+        additionalPorts: [RouterPortConfig] = [],
+        aurpPeers: [String] = [],
+        aurpLocalPort: UInt16 = Defaults.aurpLocalPort,
+        aurpPassiveOnly: Bool = false,
+        rtmpBroadcastInterval: Duration = Defaults.rtmpBroadcastInterval,
+        rtmpValidityInterval: Duration = Defaults.rtmpValidityInterval,
+        zipQueryInterval: Duration = Defaults.zipQueryInterval,
+        softSeedProbeTimeout: Duration = Defaults.softSeedProbeTimeout
+    ) throws -> AppleTalkRouterConfig {
+        var resolved: [RouterPortConfig] = additionalPorts
+        for spec in portSpecs {
+            let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            resolved.append(try RouterPortConfig.parseCLISpec(trimmed))
+        }
+        for peer in aurpPeers {
+            let trimmed = peer.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            var cfg = try RouterPortConfig.parseAURPPeerSpec(trimmed, localPort: aurpLocalPort)
+            cfg.passiveOnly = aurpPassiveOnly
+            resolved.append(cfg)
+        }
+        let config = AppleTalkRouterConfig(
+            ports: resolved,
+            rtmpBroadcastInterval: rtmpBroadcastInterval,
+            rtmpValidityInterval: rtmpValidityInterval,
+            zipQueryInterval: zipQueryInterval,
+            softSeedProbeTimeout: softSeedProbeTimeout
+        )
+        try config.validate()
+        return config
     }
 
     public func validate() throws {

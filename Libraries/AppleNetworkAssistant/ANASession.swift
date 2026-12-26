@@ -1,0 +1,457 @@
+// ANASession.swift
+// AppleNetworkAssistant
+//
+// Authenticated `NetCommander` session actor managing the datagram demultiplexing reader loop,
+// RPC retransmission, keepalive/ping, and workstation administration opcodes (`0x0C`, `0x12`,
+// `0x14`/`0x01`, `0x16`, `0x1E`, `0x1F`, `0x26`, `0x29`, `0x2C`, `0x2D`/`0x2E`, `0x3D`,
+// `0x41`, `0x42`, `0x7D02`).
+//
+// Authoritative reverse-engineered specifications (`Documentation/AppleTalk/Apple_Network_Assistant_Protocol.md`):
+// - Transport & Dispatch: `PROC_600.bin` `FUN_10001888`, `FUN_10005608`; `ARD Agent` `FUN_0000584c`.
+// - Status & Admin RPCs: `ARD Agent` `FUN_000072fc`, `Handler_0x12`, `Handler_0x2d @ 0x0001e190`, `FUN_0000e904`.
+// - Screen Sharing & Input extensions live in `ANASession+ScreenControl.swift`.
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import AppleTalkCore
+import Logging
+
+// MARK: - Authenticated NetCommander Session Actor
+
+/// An authenticated `NetCommander` session over AppleTalk DDP (`socket 0x27`, `type 0xAF`)
+/// or IPv4 UDP (`port 3283`).
+///
+/// Demultiplexes:
+/// - Synchronous RPC replies on `handlerID == 0x0000` (keyed by `echoedOpcode`)
+/// - Unsolicited `0x01` workstation status replies & `0x2E` ping replies
+/// - Live `0x03` screen-sharing streams (with automatic 32-packet `0x05` ACK/NACK selective-repeat ARQ)
+/// - Unified `0x20` mouse & keyboard input (cleartext 40 B on Classic, AES-128-ECB 48 B on ARD 1.2 DHEX)
+public actor ANASession {
+    /// Remote workstation endpoint metadata.
+    public nonisolated let endpoint: ANAClientEndpoint
+    /// Authentication tier negotiated during `0x7D01` → `0x7D00`.
+    public nonisolated let authTier: ANAAuthTier
+    /// Authenticated session metadata returned in the 56-byte `0x7D00` reply.
+    public nonisolated let loginReply: ANALoginReply
+    /// Whether `0x20` keyboard/mouse input events are encrypted with AES-128-ECB (ARD 1.2 DHEX).
+    public nonisolated var isInputEncrypted: Bool { sessionCipher != nil }
+
+    internal let transport: any ANADatagramTransport
+    internal let sessionCipher: ANACrypto.AES128ECB?
+    private let requestTimeout: Duration
+
+    private var readerTask: Task<Void, Never>?
+    internal var isClosed: Bool = false
+
+    /// Pending RPC reply continuations keyed by echoed opcode (`handlerID == 0x0000`).
+    private var pendingRPCs: [UInt16: [CheckedContinuation<Data, Error>]] = [:]
+    /// Pending direct-opcode continuations (e.g., `0x01` status reply, `0x2E` ping reply).
+    private var pendingDirect: [UInt16: [CheckedContinuation<Data, Error>]] = [:]
+
+    /// Active screen-sharing state (`0x23` / `0x03` / `0x05`).
+    internal var activeScreenSessionID: UInt16 = 0
+    internal var activeScreenControlMode: ANAScreenControlMode = .observe
+    internal var screenFramebuffer: ANAFramebuffer?
+    internal var screenARQ: ANAScreenARQReceiver?
+    internal var screenStreamContinuation: AsyncStream<ANAScreenFrame>.Continuation?
+    /// Classic `0x03 sub=2/3` per-batch received packet bitmap (`PROC_501.bin` `FUN_10002448`:
+    /// bit `pktIdx` = `1 << pktIdx` for `pktIdx` in `0...min(31, lastPacketIndex)`).
+    internal var classicBatchFrameSeq: UInt32 = 0
+    internal var classicBatchReceivedMask: UInt32 = 0
+    internal var screenTilesApplied: Int = 0
+
+    /// Strictly increasing per-session `0x20` input event sequence counter (starts at 2 per `Remote Desktop`).
+    internal var inputSequence: UInt32 = 2
+    /// Deduplication transaction ID for `0x42` Open Application / Item.
+    private var openItemTxID: UInt32 = 1
+
+    internal init(
+        endpoint: ANAClientEndpoint,
+        transport: any ANADatagramTransport,
+        authTier: ANAAuthTier,
+        loginReply: ANALoginReply,
+        sessionCipher: ANACrypto.AES128ECB?,
+        requestTimeout: Duration
+    ) {
+        self.endpoint = endpoint
+        self.transport = transport
+        self.authTier = authTier
+        self.loginReply = loginReply
+        self.sessionCipher = sessionCipher
+        self.requestTimeout = requestTimeout
+    }
+
+    deinit {
+        readerTask?.cancel()
+        screenStreamContinuation?.finish()
+    }
+
+    /// Whether the session is currently open.
+    public var connected: Bool { !isClosed }
+
+    /// Whether an opcode `0x23` screen-sharing observe/control stream is currently active.
+    public var isObserving: Bool { activeScreenSessionID != 0 }
+
+    /// The negotiated control mode (`.observe` vs `.control`) for the active screen stream.
+    public var screenControlMode: ANAScreenControlMode { activeScreenControlMode }
+
+    /// Snapshot of the latest composited remote framebuffer, if screen sharing has started.
+    public var currentFramebuffer: ANAFramebuffer? { screenFramebuffer }
+
+    /// Cumulative number of 32×32 tiles or legacy rects applied across the active screen session.
+    public var totalScreenTilesApplied: Int { screenTilesApplied }
+
+    /// Start the background datagram demultiplexing reader loop.
+    internal func startReaderLoop() {
+        guard readerTask == nil, !isClosed else { return }
+        let xport = self.transport
+        readerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    guard let dgram = try await xport.receive() else {
+                        await self?.handleTransportClosed(error: ANAClientError.sessionClosed)
+                        return
+                    }
+                    await self?.dispatchIncoming(dgram)
+                } catch {
+                    await self?.handleTransportClosed(error: error)
+                    return
+                }
+            }
+        }
+    }
+
+    // MARK: - Status, Privileges, Inventory & Administration Opcodes
+
+    /// Poll the workstation's live 226-byte status beacon (`0x14` → `0x01`; `FUN_000072fc`).
+    public func pollStatus(priority: UInt8 = 3) async throws -> ANAWorkstationStatus {
+        let req = ANADatagram(
+            handlerID: ANAOpcodes.statusPoll,
+            payload: ANAWireCodec.encodeStatusPoll(priority: priority)
+        )
+        let body = try await sendDirectRequest(req, expectHandlerID: ANAOpcodes.statusReply)
+        do {
+            return try ANAWireCodec.decodeWorkstationStatus(body)
+        } catch let wire as ANAWireError {
+            throw ANAClientError.wireError(wire)
+        }
+    }
+
+    /// Query the authenticated administrator's granted `naprivs` bitmask (`0x12`; `Handler_0x12`).
+    public func getPrivileges() async throws -> ANAPrivileges {
+        let body = try await sendRPC(handlerID: ANAOpcodes.getPrivileges, payload: Data([0x00]))
+        guard body.count >= 4 else {
+            if let status = statusFromBody(body), status != .ok {
+                throw ANAClientError.remoteError(status, "0x12 Get Privileges failed")
+            }
+            throw ANAClientError.wireError(.truncatedData(expected: 4, available: body.count))
+        }
+        return ANAPrivileges(rawValue: ANAWireCodec.readBE32(body, at: 0))
+    }
+
+    /// Fetch hardware & software inventory by issuing `0x16` System Information (and falling back
+    /// to live `0x01` workstation status + `0x23 sub=9` display query when the agent sends only
+    /// an immediate 2-byte `0x0000` ACK on `0x16`).
+    public func fetchInventory() async throws -> ANAInventoryReport {
+        let body = try await sendRPC(
+            handlerID: ANAOpcodes.systemInfoReport,
+            payload: ANAWireCodec.encodeSystemInfoRequest()
+        )
+        if let status = statusFromBody(body), status != .ok {
+            throw ANAClientError.remoteError(status, "System Info report rejected")
+        }
+        if let detailed = ANAWireCodec.decodeInventoryReportBody(body) {
+            return detailed
+        }
+        // Real OS X / Classic agents ACK `0x16` with 2-byte `0x0000` and stream async report
+        // blocks; synthesize an authoritative inventory snapshot from `0x14`->`0x01` + `0x23 sub=9`.
+        let status = try await pollStatus()
+        let screenInfo = try? await queryScreenInfo()
+        return ANAInventoryReport(status: status, screenInfo: screenInfo, endpoint: endpoint)
+    }
+
+    /// Send an administrator text message dialog to the workstation (`0x1E`; `naprivs & 0x80000001`).
+    @discardableResult
+    public func sendMessage(
+        _ body: String,
+        title: String = "Message from Administrator"
+    ) async throws -> ANAStatusCode {
+        let payload = ANAWireCodec.encodeSendMessage(ANAMessageRequest(title: title, body: body))
+        return try await sendStatusRPC(handlerID: ANAOpcodes.sendMessage, payload: payload)
+    }
+
+    /// Engage (`locked = true`) or release (`locked = false`) the Screen Curtain (`0x1F`; `naprivs & 0x80000002`).
+    @discardableResult
+    public func setScreenLocked(
+        _ locked: Bool,
+        message: String = "Screen locked by Administrator."
+    ) async throws -> ANAStatusCode {
+        let payload = ANAWireCodec.encodeLockScreen(ANAScreenLockRequest(locked: locked, curtainMessage: message))
+        let status = try await sendStatusRPC(handlerID: ANAOpcodes.lockScreen, payload: payload)
+        if screenFramebuffer != nil {
+            screenFramebuffer?.isScreenLocked = locked
+        }
+        return status
+    }
+
+    /// Execute an authentic `0x3D` Power Control action (`1`=Restart, `2`=ShutDown, `3`=ForceRestart,
+    /// `4`=ForceShutDown, `5`=Wake, `6`=Sleep; `naprivs & 0x80000080`).
+    @discardableResult
+    public func performPowerAction(_ action: ANAPowerAction) async throws -> ANAStatusCode {
+        let payload = ANAWireCodec.encodePowerControl(action)
+        return try await sendStatusRPC(handlerID: ANAOpcodes.powerControl, payload: payload)
+    }
+
+    @discardableResult public func restart(force: Bool = false) async throws -> ANAStatusCode {
+        try await performPowerAction(force ? .forceRestart : .restart)
+    }
+
+    @discardableResult public func shutDown(force: Bool = false) async throws -> ANAStatusCode {
+        try await performPowerAction(force ? .forceShutDown : .shutDown)
+    }
+
+    @discardableResult public func sleep() async throws -> ANAStatusCode {
+        try await performPowerAction(.sleep)
+    }
+
+    @discardableResult public func wake() async throws -> ANAStatusCode {
+        try await performPowerAction(.wake)
+    }
+
+    /// Empty the workstation Trash (`0x26`; `naprivs & 0x80000040`).
+    @discardableResult
+    public func emptyTrash() async throws -> ANAStatusCode {
+        try await sendStatusRPC(handlerID: ANAOpcodes.emptyTrash, payload: Data([0x00]))
+    }
+
+    /// Log out the current user on the workstation (`0x41`; `naprivs & 0x80000020`).
+    @discardableResult
+    public func logoutUser() async throws -> ANAStatusCode {
+        try await sendStatusRPC(handlerID: ANAOpcodes.logoutUser, payload: Data([0x00]))
+    }
+
+    /// Open / launch an application or document on the workstation (`0x42`, 602 B; `naprivs & 0x80000020`).
+    @discardableResult
+    public func openApplication(_ name: String, path: String? = nil, useExactPath: Bool = false) async throws -> ANAStatusCode {
+        let txID = openItemTxID
+        openItemTxID &+= 1
+        let req = ANAOpenItemRequest(
+            applicationName: name,
+            path: path ?? name,
+            useExactPath: useExactPath,
+            launchApplicationMode: true,
+            transactionID: txID
+        )
+        let payload = ANAWireCodec.encodeOpenItem(req, maxSize: transport.maxPayloadSize)
+        return try await sendStatusRPC(handlerID: ANAOpcodes.openApplication, payload: payload)
+    }
+
+    /// Rename the workstation (`0x0C`, 32 B Pascal `Str31`; `naprivs & 0x80000040`).
+    @discardableResult
+    public func renameComputer(_ newName: String) async throws -> ANAStatusCode {
+        try await sendStatusRPC(handlerID: ANAOpcodes.renameWorkstation, payload: ANAWireCodec.encodeRename(newName))
+    }
+
+    /// Send a one-way `0x2C` keepalive touch to refresh the 120-second session idle timer.
+    public func sendKeepalive() async throws {
+        guard !isClosed else { throw ANAClientError.sessionClosed }
+        try await transport.send(ANADatagram(handlerID: ANAOpcodes.keepalive, payload: Data([0x00])))
+    }
+
+    /// Measure round-trip latency with authentic `0x2D` → `0x2E` ping echo (`PROC_600.bin` `FUN_10005608`).
+    public func ping(sequence: UInt16 = 1) async throws -> Duration {
+        let start = ContinuousClock.now
+        let payload = ANAWireCodec.encodePingRequest(sequence: sequence, timestampMicroseconds: 0)
+        let reply = try await sendDirectRequest(
+            ANADatagram(handlerID: ANAOpcodes.pingRequest, payload: payload),
+            expectHandlerID: ANAOpcodes.pingReply
+        )
+        let elapsed = ContinuousClock.now - start
+        guard reply.count >= 8 else {
+            throw ANAClientError.wireError(.truncatedData(expected: 8, available: reply.count))
+        }
+        return elapsed
+    }
+
+    /// Send a raw `0x29` File Copy control packet and await its `0x0000` status reply.
+    @discardableResult
+    public func sendFileCopyControl(_ control: ANAFileCopyControl) async throws -> ANAStatusCode {
+        let payload = ANAWireCodec.encodeFileCopyControl(control)
+        return try await sendStatusRPC(handlerID: ANAOpcodes.fileCopyControl, payload: payload)
+    }
+
+    /// Gracefully send `0x7D02` logout (one-way, 0 B payload) and close the transport.
+    public func disconnect() async {
+        guard !isClosed else { return }
+        if activeScreenSessionID != 0 {
+            let stopPayload = ANAWireCodec.encodeScreenControl(.stop(sessionID: activeScreenSessionID))
+            try? await transport.send(ANADatagram(handlerID: ANAOpcodes.screenControl, payload: stopPayload))
+        }
+        try? await transport.send(ANADatagram(handlerID: ANAOpcodes.authLogout, payload: Data()))
+        handleTransportClosed(error: ANAClientError.sessionClosed)
+        await transport.close()
+    }
+
+    // MARK: - Demultiplexing, Retransmission & Lifecycle
+
+    internal func statusFromBody(_ body: Data) -> ANAStatusCode? {
+        guard body.count >= 2 else { return nil }
+        return ANAStatusCode(rawValue: Int16(bitPattern: ANAWireCodec.readBE16(body, at: 0)))
+    }
+
+    internal func sendStatusRPC(handlerID: UInt16, payload: Data) async throws -> ANAStatusCode {
+        let body = try await sendRPC(handlerID: handlerID, payload: payload)
+        guard let status = statusFromBody(body) else {
+            throw ANAClientError.wireError(.truncatedData(expected: 2, available: body.count))
+        }
+        guard status == .ok else {
+            throw ANAClientError.remoteError(status, "Opcode 0x\(String(handlerID, radix: 16)) failed")
+        }
+        return status
+    }
+
+    internal func sendRPC(handlerID: UInt16, payload: Data) async throws -> Data {
+        try await sendExpecting(
+            ANADatagram(handlerID: handlerID, payload: payload),
+            isRPCReply: true,
+            key: handlerID
+        )
+    }
+
+    private func sendDirectRequest(_ datagram: ANADatagram, expectHandlerID: UInt16) async throws -> Data {
+        try await sendExpecting(datagram, isRPCReply: false, key: expectHandlerID)
+    }
+
+    private func sendExpecting(
+        _ datagram: ANADatagram,
+        isRPCReply: Bool,
+        key: UInt16
+    ) async throws -> Data {
+        guard !isClosed else { throw ANAClientError.sessionClosed }
+        let timeout = self.requestTimeout
+        let xport = self.transport
+
+        let retryTask = Task { [weak self] in
+            // Retransmit datagram once halfway through timeout in case of DDP/UDP packet loss.
+            try? await Task.sleep(for: timeout / 2)
+            guard !Task.isCancelled else { return }
+            try? await xport.send(datagram)
+            try? await Task.sleep(for: timeout / 2)
+            guard !Task.isCancelled else { return }
+            await self?.failOldestPending(
+                isRPCReply: isRPCReply,
+                key: key,
+                error: ANAClientError.timeout("opcode 0x\(String(datagram.handlerID, radix: 16))")
+            )
+        }
+        defer { retryTask.cancel() }
+
+        return try await withCheckedThrowingContinuation { cont in
+            if self.isClosed {
+                cont.resume(throwing: ANAClientError.sessionClosed)
+                return
+            }
+            if isRPCReply {
+                self.pendingRPCs[key, default: []].append(cont)
+            } else {
+                self.pendingDirect[key, default: []].append(cont)
+            }
+            Task { [weak self] in
+                do {
+                    try await xport.send(datagram)
+                } catch {
+                    await self?.failOldestPending(isRPCReply: isRPCReply, key: key, error: error)
+                }
+            }
+        }
+    }
+
+    private func failOldestPending(isRPCReply: Bool, key: UInt16, error: Error) {
+        if isRPCReply {
+            if var list = pendingRPCs[key], !list.isEmpty {
+                let first = list.removeFirst()
+                if list.isEmpty { pendingRPCs.removeValue(forKey: key) } else { pendingRPCs[key] = list }
+                first.resume(throwing: error)
+            }
+        } else {
+            if var list = pendingDirect[key], !list.isEmpty {
+                let first = list.removeFirst()
+                if list.isEmpty { pendingDirect.removeValue(forKey: key) } else { pendingDirect[key] = list }
+                first.resume(throwing: error)
+            }
+        }
+    }
+
+    internal static let logger = Logger(label: "com.codebutler.aftertalk.ana.client")
+
+    private func dispatchIncoming(_ datagram: ANADatagram) {
+        Self.logger.trace("RX ANA handler=0x\(String(datagram.handlerID, radix: 16)) len=\(datagram.payload.count)")
+        // 1. Synchronous RPC reply channel (`handlerID == 0x0000`).
+        if datagram.handlerID == ANAOpcodes.rpcReply {
+            guard let rpc = try? ANAWireCodec.decodeRPCReply(datagram.payload) else { return }
+            if var list = pendingRPCs[rpc.echoedOpcode], !list.isEmpty {
+                let cont = list.removeFirst()
+                if list.isEmpty {
+                    pendingRPCs.removeValue(forKey: rpc.echoedOpcode)
+                } else {
+                    pendingRPCs[rpc.echoedOpcode] = list
+                }
+                cont.resume(returning: rpc.body)
+            }
+            return
+        }
+
+        // 2. Direct-opcode request/reply waiters (`0x01` status, `0x2E` ping reply, etc.).
+        if var list = pendingDirect[datagram.handlerID], !list.isEmpty {
+            let cont = list.removeFirst()
+            if list.isEmpty {
+                pendingDirect.removeValue(forKey: datagram.handlerID)
+            } else {
+                pendingDirect[datagram.handlerID] = list
+            }
+            cont.resume(returning: datagram.payload)
+            return
+        }
+
+        // 3. Incoming Ping probe (`0x2D` -> echo exact payload on `0x2E`; `ARD Agent`
+        // `Handler_0x2d @ 0x0001e190`, `PROC_600.bin @ 0x10005200`). Classic ANA 4.0.3
+        // sends three `0x2D` probes immediately after `0x23 sub=1` to verify liveness
+        // and link speed before streaming `0x03` screen frames!
+        if datagram.handlerID == ANAOpcodes.pingRequest {
+            let reply = ANADatagram(handlerID: ANAOpcodes.pingReply, payload: datagram.payload)
+            let xport = self.transport
+            Task { try? await xport.send(reply) }
+            return
+        }
+
+        // 4. Screen-sharing data stream (`0x03`) with automatic `0x05` selective-repeat ARQ.
+        if datagram.handlerID == ANAOpcodes.screenData {
+            handleIncomingScreenData(datagram.payload)
+            return
+        }
+    }
+
+    private func handleTransportClosed(error: Error) {
+        guard !isClosed else { return }
+        isClosed = true
+        readerTask?.cancel()
+        readerTask = nil
+
+        let rpcs = pendingRPCs
+        pendingRPCs.removeAll()
+        for (_, list) in rpcs {
+            for cont in list { cont.resume(throwing: error) }
+        }
+        let directs = pendingDirect
+        pendingDirect.removeAll()
+        for (_, list) in directs {
+            for cont in list { cont.resume(throwing: error) }
+        }
+
+        screenStreamContinuation?.finish()
+        screenStreamContinuation = nil
+    }
+}

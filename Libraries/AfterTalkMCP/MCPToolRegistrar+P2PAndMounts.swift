@@ -1,0 +1,132 @@
+// MCPToolRegistrar+P2PAndMounts.swift
+// AfterTalkMCP
+//
+// Registers Serverless P2P Trusted Peers (`p2p_*`) under `p2p` and OS volume
+// mounts (`mount_*`) under `mounts`.
+
+#if !os(WASI)
+import Foundation
+import MCP
+
+extension MCPToolRegistrar {
+    static func registerP2P(_ ctx: Context) async {
+        let backend = ctx.backend
+
+        await ctx.add(Tool(
+            name: "p2p_status",
+            description: "Inspect host P2P Trusted Peers Ed25519 identity (peer code & fingerprint — never private keys), Nostr relay status, Trusted Peers, pending requests, blocked peers, and optional live online Directory search.",
+            inputSchema: objSchema(properties: [
+                "include_directory": ["type": "boolean"],
+                "query": ["type": "string"],
+                "access_filter": ["type": "string", "enum": ["all", "public", "approval"]],
+            ]),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            MCPValueCodec.result(try await backend.p2pStatus(
+                includeDirectory: args["include_directory"]?.boolValue ?? false,
+                query: args["query"]?.stringValue,
+                accessFilter: args["access_filter"]?.stringValue
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "p2p_configure",
+            description: "Enable/disable host P2P Trusted Peers and update visibility ('unlisted'|'discoverable'|'public'), privacy_policy, display name, AppleTalk zone, or Nostr relay settings.",
+            inputSchema: objSchema(properties: [
+                "enabled": ["type": "boolean"],
+                "visibility": ["type": "string", "enum": ["unlisted", "discoverable", "public"]],
+                "privacy_policy": ["type": "string", "enum": ["invite_only", "peer_codes_only", "directory_and_codes"]],
+                "display_name": ["type": "string"],
+                "zone": ["type": "string"],
+                "note": ["type": "string"],
+                "relays": ["type": "array", "items": ["type": "string"]],
+                "relay_only": ["type": "boolean"],
+            ]),
+            annotations: [.nonDestructive, .openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.p2pConfigure(params: args))
+        }
+
+        await ctx.add(Tool(
+            name: "p2p_peer",
+            description: "Manage host P2P Trusted Peers & ACLs: create invite links (with custom expires_hours and share_overrides), request trust, connect to Public nodes, approve/ignore/cancel/revoke/block/unblock peers (by aft1... ID or short fingerprint prefix), and update permissions or per-share ACLs.",
+            inputSchema: objSchema(
+                properties: [
+                    "action": ["type": "string", "enum": ["invite", "request", "connect_public", "approve", "ignore", "cancel", "revoke", "block", "unblock", "set_permissions", "set_share_acl"]],
+                    "peer_id": ["type": "string", "description": "Full aft1... peer code, aftertalk://peer/... URI, or short fingerprint prefix (e.g. A7F2-91C4)."],
+                    "greeting": ["type": "string"],
+                    "expires_hours": ["type": "number", "description": "Invite token lifetime in hours (default 168 = 7 days)."],
+                    "permissions": ["type": "object", "description": "{apple_share, printing, bridge_local_macs, hub_mode}."],
+                    "share_overrides": ["type": "object", "description": "Map of shareName -> 'default'|'hidden'|'read_only'|'read_write'."],
+                ],
+                required: ["action"]
+            ),
+            annotations: [.destructive, .openWorld]
+        ), mutating: true) { args, _ in
+            var shareMap: [String: String]? = nil
+            if let obj = args["share_overrides"]?.objectValue {
+                shareMap = obj.compactMapValues(\.stringValue)
+            }
+            return MCPValueCodec.result(try await backend.p2pPeerAction(
+                action: try reqString(args, "action"),
+                peerID: args["peer_id"]?.stringValue,
+                greeting: args["greeting"]?.stringValue,
+                expiresHours: args["expires_hours"]?.doubleValue,
+                permissions: args["permissions"]?.objectValue,
+                shareOverrides: shareMap
+            ))
+        }
+    }
+
+    static func registerMounts(_ ctx: Context) async {
+        let backend = ctx.backend
+
+        await ctx.add(Tool(
+            name: "mount_list",
+            description: "List active local OS volume mounts of remote AFP servers and host mount subsystem health (macOS FSKit/Helper or Linux /dev/fuse + fusermount3).",
+            inputSchema: objSchema(properties: [:]),
+            annotations: [.readOnly, .idempotent, .closedWorld]
+        )) { _, _ in
+            MCPValueCodec.result(await backend.listMounts())
+        }
+
+        await ctx.add(Tool(
+            name: "mount_volume",
+            description: "Mount a remote Classic Mac AFP volume into the local host filesystem via Linux FUSE 3 (AFPFuse) or macOS FSKit. Remote Mac requirement: built-in File Sharing or AppleShare running on the Classic Mac (same as afp_connect).",
+            inputSchema: objSchema(
+                properties: [
+                    "mount_point": ["type": "string"],
+                    "saved_server": ["type": "string"],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "volume": ["type": "string"],
+                    "read_only": ["type": "boolean"],
+                ],
+                required: ["mount_point"]
+            ),
+            annotations: [.nonDestructive, .openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.mountVolume(
+                mountPoint: try reqString(args, "mount_point"),
+                savedServer: args["saved_server"]?.stringValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                volume: args["volume"]?.stringValue,
+                readOnly: args["read_only"]?.boolValue ?? false
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "unmount_volume",
+            description: "Unmount an active local host FUSE or FSKit mount of an AFP volume.",
+            inputSchema: objSchema(
+                properties: ["mount_point": ["type": "string"]],
+                required: ["mount_point"]
+            ),
+            annotations: [.destructive, .idempotent, .closedWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.unmountVolume(mountPoint: try reqString(args, "mount_point")))
+        }
+    }
+}
+#endif

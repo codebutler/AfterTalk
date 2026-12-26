@@ -657,7 +657,7 @@ final class AppState {
     }
 
     var hasActiveBackgroundServices: Bool {
-        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning || timeServerService.isRunning || netBootService.isRunning || routerService.isRunning || retroProxyService.isAnyRunning
+        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning || timeServerService.isRunning || netBootService.isRunning || arapService.isRunning || routerService.isRunning || retroProxyService.isAnyRunning
     }
 
 

@@ -22,7 +22,36 @@ private let macipLogger = Logger(label: "com.codebutler.aftertalk.macip")
 
 // MARK: - Configuration, Events, and Live Snapshot
 
+/// Validation errors thrown when constructing ``MacIPGatewayConfiguration`` from CLI/GUI/MCP options.
+public enum MacIPGatewayConfigError: Error, LocalizedError, Equatable, Sendable {
+    case invalidSubnet(String)
+    case invalidIPv4Address(field: String, value: String)
+    case invalidPoolRange(start: String, end: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidSubnet(let raw):
+            return "Invalid MacIP subnet CIDR '\(raw)'. Expected e.g. '192.168.199.0/24'."
+        case .invalidIPv4Address(let field, let value):
+            return "Invalid IPv4 address '\(value)' for MacIP \(field)."
+        case .invalidPoolRange(let start, let end):
+            return "Invalid MacIP pool range '\(start)...\(end)'. Start must be <= end and within the configured subnet."
+        }
+    }
+}
+
 public struct MacIPGatewayConfiguration: Sendable, Equatable {
+    /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
+    public enum Defaults {
+        public static let gatewayName = "AfterTalk MacIP"
+        public static let zone = "*"
+        public static let subnetCIDR = "192.168.199.0/24"
+        public static let socket: UInt8 = MacIPConstants.defaultSocket
+        public static let mtu: Int = MacIPMTU.defaultMTU
+        public static let leaseDuration: TimeInterval = 3600
+        public static let enableICMPProxy = true
+    }
+
     public var gatewayName: String
     public var zone: String
     public var subnet: IPv4Subnet
@@ -36,17 +65,17 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
     public var enableICMPProxy: Bool
 
     public init(
-        gatewayName: String = "AfterTalk MacIP",
-        zone: String = "*",
+        gatewayName: String = Defaults.gatewayName,
+        zone: String = Defaults.zone,
         subnet: IPv4Subnet = .defaultMacIP,
         gatewayIP: IPv4Address? = nil,
         poolRange: ClosedRange<IPv4Address>? = nil,
         dnsServer: IPv4Address = SystemDNSResolver.defaultDNSServer(),
         secondaryDNSServer: IPv4Address? = nil,
-        socket: UInt8 = MacIPConstants.defaultSocket,
-        mtu: Int = MacIPMTU.defaultMTU,
-        leaseDuration: TimeInterval = 3600,
-        enableICMPProxy: Bool = true
+        socket: UInt8 = Defaults.socket,
+        mtu: Int = Defaults.mtu,
+        leaseDuration: TimeInterval = Defaults.leaseDuration,
+        enableICMPProxy: Bool = Defaults.enableICMPProxy
     ) {
         self.gatewayName = gatewayName
         self.zone = zone
@@ -59,6 +88,93 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
         self.mtu = max(128, min(mtu, MacIPMTU.maxDDPPayload))
         self.leaseDuration = max(30, leaseDuration)
         self.enableICMPProxy = enableICMPProxy
+    }
+
+    /// Build a validated ``MacIPGatewayConfiguration`` from string/scalar frontend options.
+    public static func build(
+        gatewayName: String? = nil,
+        zone: String? = nil,
+        subnetCIDR: String? = nil,
+        gatewayIP: String? = nil,
+        poolStart: String? = nil,
+        poolEnd: String? = nil,
+        dnsServer: String? = nil,
+        secondaryDNSServer: String? = nil,
+        socket: UInt8 = Defaults.socket,
+        mtu: Int = Defaults.mtu,
+        leaseDuration: TimeInterval = Defaults.leaseDuration,
+        enableICMPProxy: Bool = Defaults.enableICMPProxy
+    ) throws -> MacIPGatewayConfiguration {
+        let trimmedName = (gatewayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveName = trimmedName.isEmpty ? Defaults.gatewayName : trimmedName
+        let trimmedZone = (zone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveZone = trimmedZone.isEmpty ? Defaults.zone : trimmedZone
+
+        let trimmedSubnet = (subnetCIDR ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveCIDR = trimmedSubnet.isEmpty ? Defaults.subnetCIDR : trimmedSubnet
+        guard let parsedSubnet = IPv4Subnet(cidr: effectiveCIDR) else {
+            throw MacIPGatewayConfigError.invalidSubnet(effectiveCIDR)
+        }
+
+        let parsedGateway: IPv4Address?
+        if let rawGW = gatewayIP?.trimmingCharacters(in: .whitespacesAndNewlines), !rawGW.isEmpty {
+            guard let ip = IPv4Address(rawGW) else {
+                throw MacIPGatewayConfigError.invalidIPv4Address(field: "gateway_ip", value: rawGW)
+            }
+            parsedGateway = ip
+        } else {
+            parsedGateway = nil
+        }
+
+        let parsedPool: ClosedRange<IPv4Address>?
+        let trimmedStart = (poolStart ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEnd = (poolEnd ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedStart.isEmpty || !trimmedEnd.isEmpty {
+            guard let startIP = IPv4Address(trimmedStart),
+                  let endIP = IPv4Address(trimmedEnd),
+                  startIP.rawValue <= endIP.rawValue,
+                  parsedSubnet.contains(startIP),
+                  parsedSubnet.contains(endIP) else {
+                throw MacIPGatewayConfigError.invalidPoolRange(start: trimmedStart, end: trimmedEnd)
+            }
+            parsedPool = startIP...endIP
+        } else {
+            parsedPool = nil
+        }
+
+        let parsedDNS: IPv4Address
+        if let rawDNS = dnsServer?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDNS.isEmpty {
+            guard let ip = IPv4Address(rawDNS) else {
+                throw MacIPGatewayConfigError.invalidIPv4Address(field: "dns_server", value: rawDNS)
+            }
+            parsedDNS = ip
+        } else {
+            parsedDNS = SystemDNSResolver.defaultDNSServer()
+        }
+
+        let parsedSecondaryDNS: IPv4Address?
+        if let rawSec = secondaryDNSServer?.trimmingCharacters(in: .whitespacesAndNewlines), !rawSec.isEmpty {
+            guard let ip = IPv4Address(rawSec) else {
+                throw MacIPGatewayConfigError.invalidIPv4Address(field: "secondary_dns_server", value: rawSec)
+            }
+            parsedSecondaryDNS = ip
+        } else {
+            parsedSecondaryDNS = nil
+        }
+
+        return MacIPGatewayConfiguration(
+            gatewayName: effectiveName,
+            zone: effectiveZone,
+            subnet: parsedSubnet,
+            gatewayIP: parsedGateway,
+            poolRange: parsedPool,
+            dnsServer: parsedDNS,
+            secondaryDNSServer: parsedSecondaryDNS,
+            socket: socket,
+            mtu: mtu,
+            leaseDuration: leaseDuration,
+            enableICMPProxy: enableICMPProxy
+        )
     }
 }
 

@@ -1,0 +1,331 @@
+// StandaloneMCPBackend+P2P.swift
+// AfterTalkMCP
+//
+// Serverless P2P Trusted Peers (`p2p_status`, `p2p_configure`, `p2p_peer`)
+// backed by `AppleTalkP2P.P2PManager`.
+
+#if !os(WASI)
+import Foundation
+import MCP
+import AFPServer
+import AppleTalkP2P
+
+extension StandaloneMCPBackend {
+
+    // MARK: - P2P Trusted Peers (`p2p_*`)
+
+    func ensureP2PManager() throws -> P2PManager {
+        if let existing = p2pManager { return existing }
+        let identity = try NodeIdentity.loadOrCreate()
+        let store = TrustStore()
+        let mgr = P2PManager(identity: identity, trustStore: store)
+        p2pManager = mgr
+        return mgr
+    }
+
+    public func p2pStatus(includeDirectory: Bool, query: String?, accessFilter: String?) async throws -> Value {
+        let mgr = try ensureP2PManager()
+        let cfg = await mgr.currentConfig()
+        let snap = await mgr.snapshot()
+        return Self.encodeP2PSnapshot(
+            snap,
+            config: cfg,
+            includeDirectory: includeDirectory,
+            query: query,
+            accessFilter: accessFilter
+        )
+    }
+
+    /// Shared P2P snapshot encoder reused by both `StandaloneMCPBackend` and `GUIMCPBackend`.
+    public nonisolated static func encodeP2PSnapshot(
+        _ snap: P2PSnapshot,
+        config cfg: P2PNodeConfig,
+        includeDirectory: Bool,
+        query: String?,
+        accessFilter: String?
+    ) -> Value {
+        var obj: [String: Value] = [
+            "is_running": .bool(snap.isRunning),
+            "peer_code": .string(snap.peerCode),
+            "fingerprint": .string(snap.fingerprint),
+            "display_name": .string(cfg.displayName),
+            "zone_name": .string(cfg.zoneName),
+            "visibility": .string(snap.visibility.rawValue),
+            "privacy_policy": .string(cfg.privacyPolicy.rawValue),
+            "connected_relays": .int(snap.connectedRelayCount),
+            "relays": .array(snap.relayStatuses.map { r in
+                var relayObj: [String: Value] = [
+                    "url": .string(r.url),
+                    "state": .string(r.state.rawValue),
+                    "events_received": .int(r.eventsReceived),
+                    "events_published": .int(r.eventsPublished),
+                ]
+                if let err = r.lastError {
+                    relayObj["error"] = .string(err)
+                }
+                return .object(relayObj)
+            }),
+            "trusted_peers": .array(snap.trustedPeers.map { p in
+                let connState = snap.connectionStates[p.peerID].map { "\($0)" } ?? "offline"
+                return .object([
+                    "peer_id": .string(p.peerID),
+                    "fingerprint": .string(p.fingerprint),
+                    "display_name": .string(p.displayName),
+                    "zone_name": .string(p.zoneName),
+                    "state": .string(connState),
+                    "apple_share": .bool(p.permissions.allowAppleShare),
+                    "printing": .bool(p.permissions.allowPrinting),
+                    "bridge_local_macs": .bool(p.permissions.allowRouterBridge),
+                    "hub_mode": .bool(p.permissions.allowPeerToPeerTransit),
+                ])
+            }),
+            "incoming_requests": .array(snap.incomingRequests.map { r in
+                .object([
+                    "peer_id": .string(r.peerID),
+                    "fingerprint": .string(r.fingerprint),
+                    "display_name": .string(r.displayName),
+                    "zone_name": .string(r.zoneName),
+                    "note": .string(r.note),
+                ])
+            }),
+            "outgoing_requests": .array(snap.outgoingRequests.map { r in
+                .object([
+                    "peer_id": .string(r.peerID),
+                    "display_name": .string(r.displayName),
+                ])
+            }),
+            "blocked_peers": .array(snap.blockedPeers.map { b in
+                .object([
+                    "peer_id": .string(b.peerID),
+                    "fingerprint": .string(b.fingerprint),
+                    "display_name": .string(b.displayName),
+                ])
+            }),
+        ]
+        if includeDirectory {
+            let q = query?.lowercased() ?? ""
+            let filter = accessFilter?.lowercased() ?? "all"
+            let cards = snap.directoryPeers.filter { c in
+                let matchesQ = q.isEmpty || c.displayName.lowercased().contains(q) || c.zoneName.lowercased().contains(q) || c.fingerprint.lowercased().contains(q)
+                let matchesAccess = filter == "all" || (filter == "public" && c.isPublicOpen) || (filter == "approval" && !c.isPublicOpen)
+                return matchesQ && matchesAccess
+            }
+            obj["directory"] = .array(cards.map { c in
+                .object([
+                    "peer_id": .string(c.peerID),
+                    "fingerprint": .string(c.fingerprint),
+                    "display_name": .string(c.displayName),
+                    "zone_name": .string(c.zoneName),
+                    "note": .string(c.note),
+                    "is_public": .bool(c.isPublicOpen),
+                ])
+            })
+        }
+        return .object(obj)
+    }
+
+    public func p2pConfigure(params: [String: Value]) async throws -> Value {
+        let mgr = try ensureP2PManager()
+        if let enabled = params["enabled"]?.boolValue {
+            if enabled && !p2pStarted {
+                await mgr.start()
+                p2pStarted = true
+            } else if !enabled && p2pStarted {
+                await mgr.stop()
+                p2pStarted = false
+            }
+        }
+        if let visStr = params["visibility"]?.stringValue, let vis = PeerVisibility(rawValue: visStr.lowercased()) {
+            await mgr.setVisibility(vis)
+        }
+        await mgr.updateConfig { cfg in
+            if let name = params["display_name"]?.stringValue { cfg.displayName = name }
+            if let zone = params["zone"]?.stringValue { cfg.zoneName = zone }
+            if let note = params["note"]?.stringValue { cfg.note = note }
+            if let relays = params["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty { cfg.relays = relays }
+            if let relayOnly = params["relay_only"]?.boolValue { cfg.turnServer.relayOnly = relayOnly }
+            if let privStr = params["privacy_policy"]?.stringValue,
+               let policy = RequestPrivacyPolicy(rawValue: privStr.lowercased()) {
+                cfg.privacyPolicy = policy
+            }
+        }
+        await eventBus.notifyResourceUpdated("aftertalk://p2p/state")
+        return try await p2pStatus(includeDirectory: false, query: nil, accessFilter: nil)
+    }
+
+    public func p2pPeerAction(
+        action: String,
+        peerID: String?,
+        greeting: String?,
+        expiresHours: Double?,
+        permissions: [String: Value]?,
+        shareOverrides: [String: String]?
+    ) async throws -> Value {
+        let mgr = try ensureP2PManager()
+        let result = try await Self.executeP2PPeerAction(
+            on: mgr,
+            action: action,
+            peerID: peerID,
+            greeting: greeting,
+            expiresHours: expiresHours,
+            permissions: permissions,
+            shareOverrides: shareOverrides
+        )
+        await eventBus.notifyResourceUpdated("aftertalk://p2p/state")
+        return result
+    }
+
+    /// Shared P2P peer action executor reused by both `StandaloneMCPBackend` and `GUIMCPBackend`.
+    public nonisolated static func executeP2PPeerAction(
+        on mgr: P2PManager,
+        action: String,
+        peerID: String?,
+        greeting: String?,
+        expiresHours: Double?,
+        permissions: [String: Value]?,
+        shareOverrides: [String: String]?
+    ) async throws -> Value {
+        let snap = await mgr.snapshot()
+
+        func resolvePeerQuery(_ raw: String?) throws -> String {
+            guard let q = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'peer_id' is required for P2P action '\(action)'.")
+            }
+            let lower = q.lowercased()
+            if let m = snap.trustedPeers.first(where: { $0.peerID.lowercased() == lower || $0.fingerprint.lowercased().hasPrefix(lower) }) {
+                return m.peerID
+            }
+            if let m = snap.incomingRequests.first(where: { $0.peerID.lowercased() == lower || $0.fingerprint.lowercased().hasPrefix(lower) }) {
+                return m.peerID
+            }
+            if let m = snap.outgoingRequests.first(where: { $0.peerID.lowercased() == lower }) {
+                return m.peerID
+            }
+            if let m = snap.blockedPeers.first(where: { $0.peerID.lowercased() == lower || $0.fingerprint.lowercased().hasPrefix(lower) }) {
+                return m.peerID
+            }
+            return q
+        }
+
+        func parseShareOverrides(_ raw: [String: String]?) throws -> [String: AFPShareAccessLevel] {
+            guard let raw else { return [:] }
+            var out: [String: AFPShareAccessLevel] = [:]
+            for (share, levelStr) in raw {
+                switch levelStr.lowercased() {
+                case "hidden": out[share] = .hidden
+                case "read_only", "readonly": out[share] = .readOnly
+                case "read_write", "readwrite": out[share] = .readWrite
+                default:
+                    throw AfterTalkMCPError.invalidArgument("Invalid share ACL '\(levelStr)'. Use hidden, read_only, or read_write.")
+                }
+            }
+            return out
+        }
+
+        switch action.lowercased() {
+        case "invite":
+            var perms = PeerPermissions()
+            if let p = permissions {
+                if let v = p["apple_share"]?.boolValue { perms.allowAppleShare = v }
+                if let v = p["printing"]?.boolValue { perms.allowPrinting = v }
+                if let v = p["bridge_local_macs"]?.boolValue { perms.allowRouterBridge = v }
+                if let v = p["hub_mode"]?.boolValue { perms.allowPeerToPeerTransit = v }
+            }
+            let parsedOverrides = try parseShareOverrides(shareOverrides)
+            let expiresIn = max(60.0, (expiresHours ?? 168.0) * 3600.0)
+            let created = await mgr.createInviteURI(
+                permissions: perms,
+                shareOverrides: parsedOverrides,
+                expiresIn: expiresIn
+            )
+            return .object([
+                "action": .string("invite"),
+                "invite_uri": .string(created.uri),
+                "expires_at": .string(ISO8601DateFormatter().string(from: created.token.expiresAt)),
+            ])
+
+        case "request":
+            guard let ref = peerID, !ref.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'peer_id' (aft1... code or invite URI) is required for 'request'.")
+            }
+            _ = try await mgr.sendTrustRequest(peerReference: ref, note: greeting ?? "")
+            return .object(["action": .string("request"), "reference": .string(ref), "sent": .bool(true)])
+
+        case "connect_public":
+            let resolved = try resolvePeerQuery(peerID)
+            try await mgr.connectPublicGuest(peerID: resolved)
+            return .object(["action": .string("connect_public"), "peer_id": .string(resolved), "ok": .bool(true)])
+
+        case "approve":
+            let resolved = try resolvePeerQuery(peerID)
+            var perms = PeerPermissions()
+            if let p = permissions {
+                if let v = p["apple_share"]?.boolValue { perms.allowAppleShare = v }
+                if let v = p["printing"]?.boolValue { perms.allowPrinting = v }
+                if let v = p["bridge_local_macs"]?.boolValue { perms.allowRouterBridge = v }
+                if let v = p["hub_mode"]?.boolValue { perms.allowPeerToPeerTransit = v }
+            }
+            try await mgr.approveRequest(peerID: resolved, permissions: perms)
+            return .object(["action": .string("approve"), "peer_id": .string(resolved), "ok": .bool(true)])
+
+        case "ignore":
+            let resolved = try resolvePeerQuery(peerID)
+            await mgr.ignoreRequest(peerID: resolved)
+            return .object(["action": .string("ignore"), "peer_id": .string(resolved), "ok": .bool(true)])
+
+        case "cancel":
+            let resolved = try resolvePeerQuery(peerID)
+            await mgr.cancelOutgoingRequest(peerID: resolved)
+            return .object(["action": .string("cancel"), "peer_id": .string(resolved), "ok": .bool(true)])
+
+        case "revoke":
+            let resolved = try resolvePeerQuery(peerID)
+            await mgr.revokePeer(peerID: resolved)
+            return .object(["action": .string("revoke"), "peer_id": .string(resolved), "ok": .bool(true)])
+
+        case "block":
+            let resolved = try resolvePeerQuery(peerID)
+            await mgr.blockPeer(peerID: resolved)
+            return .object(["action": .string("block"), "peer_id": .string(resolved), "ok": .bool(true)])
+
+        case "unblock":
+            let resolved = try resolvePeerQuery(peerID)
+            await mgr.unblockPeer(peerID: resolved)
+            return .object(["action": .string("unblock"), "peer_id": .string(resolved), "ok": .bool(true)])
+
+        case "set_permissions":
+            let resolved = try resolvePeerQuery(peerID)
+            let p = permissions ?? [:]
+            await mgr.updatePeerPermissions(peerID: resolved) { perms in
+                if let v = p["apple_share"]?.boolValue { perms.allowAppleShare = v }
+                if let v = p["printing"]?.boolValue { perms.allowPrinting = v }
+                if let v = p["bridge_local_macs"]?.boolValue { perms.allowRouterBridge = v }
+                if let v = p["hub_mode"]?.boolValue { perms.allowPeerToPeerTransit = v }
+            }
+            return .object(["action": .string("set_permissions"), "peer_id": .string(resolved), "ok": .bool(true)])
+
+        case "set_share_acl":
+            let resolved = try resolvePeerQuery(peerID)
+            guard let overrides = shareOverrides, !overrides.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'share_overrides' is required for set_share_acl.")
+            }
+            for (share, levelStr) in overrides {
+                let level: AFPShareAccessLevel?
+                switch levelStr.lowercased() {
+                case "default": level = nil
+                case "hidden": level = .hidden
+                case "read_only", "readonly": level = .readOnly
+                case "read_write", "readwrite": level = .readWrite
+                default:
+                    throw AfterTalkMCPError.invalidArgument("Invalid share ACL '\(levelStr)'. Use default, hidden, read_only, or read_write.")
+                }
+                await mgr.setShareOverride(peerID: resolved, shareName: share, level: level)
+            }
+            return .object(["action": .string("set_share_acl"), "peer_id": .string(resolved), "ok": .bool(true)])
+
+        default:
+            throw AfterTalkMCPError.invalidArgument("Unknown p2p_peer action '\(action)'.")
+        }
+    }
+}
+#endif

@@ -223,8 +223,8 @@ extension AppState {
 
     func dispatchMCPGUIAction(action: String, params: [String: MCP.Value]) throws -> MCP.Value {
         switch action.lowercased() {
-        case "window.open", "window.focus":
-            guard let target = params["window"]?.stringValue, !target.isEmpty else {
+        case "open_window", "focus_window", "window.open", "window.focus":
+            guard let target = (params["window"] ?? params["window_id"] ?? params["name"])?.stringValue, !target.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'params.window' is required for \(action).")
             }
             if target.lowercased() == "settings", let tab = params["tab"]?.intValue {
@@ -234,8 +234,8 @@ extension AppState {
             }
             return .object(["action": .string(action), "window": .string(target), "ok": .bool(true)])
 
-        case "window.close":
-            if let target = params["window"]?.stringValue?.lowercased() {
+        case "close_window", "window.close":
+            if let target = (params["window"] ?? params["window_id"] ?? params["name"])?.stringValue?.lowercased() {
                 switch target {
                 case "chooser": showChooser = false
                 case "customize_toolbar": showCustomizeToolbar = false
@@ -258,15 +258,77 @@ extension AppState {
             } else {
                 closeCurrentWindow()
             }
-            return .object(["action": .string("window.close"), "ok": .bool(true)])
+            return .object(["action": .string(action), "ok": .bool(true)])
 
-        case "chooser.refresh":
+        case "refresh", "chooser.refresh", "browser.refresh":
+            let target = params["target"]?.stringValue?.lowercased()
+            if action.lowercased() == "browser.refresh" || target == "browser" {
+                guard let session = activeBrowserSession else {
+                    throw AfterTalkMCPError.invalidArgument("No open Finder browser window.")
+                }
+                session.refresh()
+                return .object(["action": .string(action), "volume": .string(session.volumeName), "ok": .bool(true)])
+            }
             startDiscovery()
             startBonjourDiscovery()
             if selectedChooserService == .remoteControl {
                 refreshRemoteControlHosts()
             }
-            return .object(["action": .string("chooser.refresh"), "ok": .bool(true)])
+            if target == nil, let session = activeBrowserSession {
+                session.refresh()
+            }
+            return .object(["action": .string(action), "ok": .bool(true)])
+
+        case "navigate":
+            guard let session = activeBrowserSession else {
+                throw AfterTalkMCPError.invalidArgument("No open Finder browser window to navigate.")
+            }
+            if params["back"]?.boolValue == true || params["path"]?.stringValue == ".." {
+                session.navigateBack()
+                return .object(["action": .string("navigate"), "direction": .string("back"), "ok": .bool(true)])
+            }
+            guard let folderName = (params["folder"] ?? params["path"] ?? params["name"])?.stringValue, !folderName.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'params.folder' (or 'params.back: true') is required for navigate.")
+            }
+            let leaf = folderName.split(separator: "/").last.map(String.init) ?? folderName
+            guard let item = session.items.first(where: { $0.isDirectory && $0.name.caseInsensitiveCompare(leaf) == .orderedSame }) else {
+                throw AfterTalkMCPError.invalidArgument("Folder '\(leaf)' not found in current Finder window.")
+            }
+            session.navigateInto(item)
+            return .object(["action": .string("navigate"), "folder": .string(item.name), "ok": .bool(true)])
+
+        case "select":
+            guard let session = activeBrowserSession else {
+                throw AfterTalkMCPError.invalidArgument("No open Finder browser window for selection.")
+            }
+            if params["clear"]?.boolValue == true {
+                session.selectedNodeIDs = []
+                return .object(["action": .string("select"), "selected_count": .int(0), "ok": .bool(true)])
+            }
+            var wantedNames: [String] = []
+            if let arr = params["items"]?.arrayValue {
+                wantedNames = arr.compactMap(\.stringValue)
+            } else if let single = (params["item"] ?? params["name"])?.stringValue {
+                wantedNames = [single]
+            }
+            let matched = session.items.filter { item in
+                wantedNames.contains { item.name.caseInsensitiveCompare($0) == .orderedSame }
+            }
+            session.selectedNodeIDs = Set(matched.map(\.nodeID))
+            return .object(["action": .string("select"), "selected_count": .int(matched.count), "ok": .bool(true)])
+
+        case "set_view":
+            guard let session = activeBrowserSession else {
+                throw AfterTalkMCPError.invalidArgument("No open Finder browser window for set_view.")
+            }
+            let modeStr = (params["view"] ?? params["mode"])?.stringValue?.lowercased() ?? "icon"
+            switch modeStr {
+            case "icon", "icons": session.viewMode = .icon
+            case "list": session.viewMode = .list
+            default:
+                throw AfterTalkMCPError.invalidArgument("Invalid view mode '\(modeStr)'. Expected 'icon' or 'list'.")
+            }
+            return .object(["action": .string("set_view"), "view": .string(modeStr), "ok": .bool(true)])
 
         case "chooser.connect_saved":
             guard let name = params["name"]?.stringValue,
@@ -276,14 +338,7 @@ extension AppState {
             connectSavedServer(saved)
             return .object(["action": .string("chooser.connect_saved"), "name": .string(saved.name), "ok": .bool(true)])
 
-        case "browser.refresh":
-            guard let session = activeBrowserSession else {
-                throw AfterTalkMCPError.invalidArgument("No open Finder browser window.")
-            }
-            session.refresh()
-            return .object(["action": .string("browser.refresh"), "volume": .string(session.volumeName), "ok": .bool(true)])
-
-        case "settings.set":
+        case "patch_settings", "settings.set":
             if let scheme = params["scheme_index"]?.intValue {
                 selectScheme(scheme)
             }
@@ -301,11 +356,11 @@ extension AppState {
             if let telemetry = params["telemetry_enabled"]?.boolValue {
                 setTelemetryEnabled(telemetry)
             }
-            return .object(["action": .string("settings.set"), "ok": .bool(true)])
+            return .object(["action": .string(action), "ok": .bool(true)])
 
-        case "alert.dismiss":
+        case "dismiss_alert", "alert.dismiss":
             dismissErrorAlert()
-            return .object(["action": .string("alert.dismiss"), "ok": .bool(true)])
+            return .object(["action": .string(action), "ok": .bool(true)])
 
         default:
             throw AfterTalkMCPError.invalidArgument("Unknown gui_dispatch action '\(action)'.")
