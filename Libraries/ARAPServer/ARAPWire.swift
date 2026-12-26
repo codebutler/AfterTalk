@@ -1,19 +1,38 @@
 // ARAPWire.swift
 // ARAPServer
 //
-// Pure-Swift, WASI-safe wire codecs for the AppleTalk Remote Access Protocol
-// (ARAP 1.0 and ARAP 2.0): stream packet framing, version negotiation,
-// DES mutual challenge-response authentication, remote configuration,
-// START_INFO / ZONE_LIST, tickle/disconnect control packets, and ARAP <-> DDP
-// datagram encapsulation.
+// Pure-Swift, WASI-safe wire codecs for the authentic Classic Mac OS
+// AppleTalk Remote Access Protocol (ARAP 1.0 and ARAP 2.0):
+// - 22-byte Startup Greeting (`0x0001` / `0x0002`, `0x02002008` / `0x01008000`,
+//   `\x0dRemote Access`)
+// - Outer flags byte (`0x10` = internal control, `0x50` = uncompressed AppleTalk data)
+// - 4-byte reliable internal header (`[0x10][seqNum][opcodeHi][opcodeLo]`) +
+//   mandatory 4-byte `INTERNAL_ACK` (`[0x10, seqNum, 0x00, 0x00]`)
+// - Exact opcodes `0x0000..0x000D` (`SRVRVERSION`, `REMOTEVERS`, `AUTH_CHALLENGE`,
+//   `AUTH_REQUEST`, `AUTH_RESULT`, `STARTINFOFROMSERVER` 100B,
+//   `STARTINFOFROMREMOTE` 24B, `ZONELISTINFO`, `TICKLE`, `TIMELEFT`,
+//   `TIMERESET`, `AUTH_RETRY`, `SERVER_FEATURE_INFO` 24B)
+// - DES ECB mutual challenge-response with 1-bit left-shifted key (`byte << 1`)
+// - AppleTalk Data Packet `[0x50, 0x00, 0x00, 0x02]` + Long DDP encapsulation.
 //
-// Authoritative Specifications:
-// - Apple Computer, "Apple Remote Access Protocol (ARAP) Version 2.0 External
-//   Reference Specification" (R0612LL/B, September 1994), §§3–5.
-// - Apple Computer, "AppleTalk Remote Access Protocol 1.0" (1991).
-// - Apple Computer, "Inside AppleTalk, Second Edition" (1990), Ch. 1 (LLAP
-//   types 1 & 2), Ch. 4 (DDP headers, Figs. 4-3 & 4-4), Ch. 8 (ZIP zones).
-// - IETF RFC 2869 §5.1 (ARAP-Password / ARAP-Challenge-Response 64-bit DES).
+// Authoritative Specifications & Verified Binary Citations:
+// - Apple Open Transport Remote Access 3.1.3 (`OpenTpt Remote Access`, resource
+//   `cd11` #11 `OTLib$ARAP`, `OTLib_ARAP.pef`, PowerPC PEF, SHA-256 `45f46fc6...`):
+//   - 22B startup greeting: `FUN_100051f4`, `FUN_10005c4c`, `FUN_100106e4`
+//   - Outer flags bit 6 (`0x40` = Data, `0x00` = Internal): `FUN_100103a8`,
+//     `FUN_1000533c`, `FUN_10005820`
+//   - Reliable stop-and-wait internal header & `0x0000` ACK: `FUN_10006c4c`,
+//     `FUN_10006c80`, `FUN_10006f4c`, `FUN_10007120`, `FUN_10007318`
+//   - Internal opcode dispatch & codecs (`0x0001..0x000D`): `FUN_10007554`,
+//     `FUN_10009d9c`, `FUN_10009608`, `FUN_10008b64`, `FUN_10009e7c`,
+//     `FUN_100096f4`, `FUN_10008c10`, `FUN_1000a014`, `FUN_10008228`,
+//     `FUN_1000a18c`, `FUN_100084b0`, `FUN_1000a3c8`, `FUN_100085bc`,
+//     `FUN_10009a30`, `FUN_10009114`, `FUN_1000a738`, `FUN_10008880`,
+//     `FUN_1000a968`, `FUN_10009480`, `FUN_10007b44`, `FUN_10007c18`, `FUN_1000996c`
+//   - DES key 1-bit left shift (`param_3 = 2`): `FUN_1000d4dc`, `FUN_1000de68`,
+//     `FUN_1000df1c`, `FUN_1000e0ac`
+// - Apple `RemoteAccessInterface.h` (`kOTARA*Err` `-5800..-5850`).
+// - Apple Computer, "Inside AppleTalk, Second Edition" (1990), Ch. 1 & Ch. 4.
 
 #if os(WASI)
 import FoundationEssentials
@@ -26,15 +45,16 @@ import Utilities
 
 // MARK: - ARAP Wire Constants & Versions
 
-/// Protocol versions supported by the ARAP server per Apple ARAP 2.0 ERS §4.1.
+/// Authentic Apple ARAP protocol version identifiers verified from `OTLib_ARAP.pef`
+/// (`FUN_10005c4c`, `FUN_10009d9c`, `FUN_10008b64`).
 ///
-/// Wire encoding: 32-bit big-endian unsigned integer (`0x00010001` for ARAP 1.0,
-/// `0x00010002` for ARAP 2.0 — commonly written in 24-bit hex as `0x010001` / `0x010002`).
+/// Wire encoding: 32-bit big-endian unsigned integer sent in both the 22-byte Startup
+/// Greeting (`+4..+7`) and `SRVRVERSION`/`REMOTEVERS` (`0x0001`/`0x0002`).
 public enum ARAPVersion: UInt32, Equatable, Comparable, Codable, Sendable {
-    /// AppleTalk Remote Access Protocol 1.0 (`0x00010001` / `0x010001`).
-    case v1_0 = 0x0001_0001
-    /// AppleTalk Remote Access Protocol 2.0 (`0x00010002` / `0x010002`).
-    case v2_0 = 0x0001_0002
+    /// AppleTalk Remote Access Protocol 1.0 (`0x01008000`, `OTLib_ARAP.pef` `FUN_10005c4c`).
+    case v1_0 = 0x0100_8000
+    /// AppleTalk Remote Access Protocol 2.0 (`0x02002008`, `OTLib_ARAP.pef` `FUN_10005c4c`, `FUN_10009d9c`).
+    case v2_0 = 0x0200_2008
 
     /// Human-readable version label for logs, CLI output, and Platinum GUI.
     public var displayName: String {
@@ -49,23 +69,65 @@ public enum ARAPVersion: UInt32, Equatable, Comparable, Codable, Sendable {
     }
 }
 
-/// Wire constants for ARAP packet framing, flags, control opcodes, and auth result codes
-/// per Apple ARAP 2.0 ERS §§3–5.
+/// Wire constants for authentic Apple ARAP 1.0/2.0 packet framing, outer flags,
+/// startup greeting, reliable internal retransmission, and DDP encapsulation
+/// (`OTLib_ARAP.pef` & `OTLib_AR2.pef`).
 public enum ARAPConstants {
-    /// Flag bit 6 (`0x40`): set on ARAP internal/control packets; clear on AppleTalk data packets.
-    public static let flagInternal: UInt8 = 0x40
-    /// Flag bit 4 (`0x10`): set on the last (or only) fragment of an ARAP packet.
+    /// Outer flags bit 6 (`0x40`): **`1` = AppleTalk Data Packet**, **`0` = ARAP Internal
+    /// Control Packet** (`OTLib_ARAP.pef` `FUN_100103a8`: `if (isData) flags = 0x40; *p = flags | 0x10`;
+    /// `FUN_10005820`: `(pkt[0] & 0x40) == 0` dispatches to internal handler `FUN_10005c24`).
+    public static let flagData: UInt8 = 0x40
+    /// Outer flags bit 5 (`0x20`): Smart Buffering token reference (compressed chunk).
+    public static let flagSmartBufToken: UInt8 = 0x20
+    /// Outer flags bit 4 (`0x10`): Last / complete packet segment (always set on uncompressed packets).
     public static let flagLast: UInt8 = 0x10
-    /// Flag bit 3 (`0x08`): set when ARAP smart-buffering/token compression is applied.
-    public static let flagSmartBuffered: UInt8 = 0x08
+    /// Outer flags bit 3 (`0x08`): Smart Buffering offset/length sub-range present (when bit 5 = 1).
+    public static let flagSmartBufRange: UInt8 = 0x08
+    /// Outer flags bit 2 (`0x04`): Smart Buffering insert current chunk into history dictionary.
+    public static let flagSmartBufInsertChunk: UInt8 = 0x04
+    /// Outer flags bit 1 (`0x02`): Smart Buffering insert entire packet into history dictionary.
+    public static let flagSmartBufInsertPacket: UInt8 = 0x02
 
-    /// Complete ARAP internal control packet flags byte (`0x50` = `flagInternal | flagLast`).
-    public static let flagsInternalPacket: UInt8 = flagInternal | flagLast
-    /// Complete uncompressed ARAP AppleTalk data packet flags byte (`0x10` = `flagLast`).
-    public static let flagsDataPacket: UInt8 = flagLast
+    /// Complete ARAP internal control packet flags byte (`0x10` = `flagLast`, bit 6 = 0;
+    /// `OTLib_ARAP.pef` `FUN_10006f4c`, `FUN_10007120`, `FUN_100103a8`).
+    public static let flagsInternalPacket: UInt8 = flagLast
+    /// Complete uncompressed AppleTalk data packet flags byte (`0x50` = `flagData | flagLast`,
+    /// bit 6 = 1; `OTLib_ARAP.pef` `FUN_1000533c`, `FUN_10005778`, `FUN_100103a8`).
+    public static let flagsDataPacket: UInt8 = flagData | flagLast
 
-    /// Maximum legal ARAP packet length (flags + SRP/LAP 3 bytes + Long DDP 599 bytes + margin).
-    public static let maxPacketLength: Int = 1024
+    /// Maximum legal AR2 upper-layer packet length (`5000` bytes per `OTLib_AR2.pef` `FUN_10002838`).
+    public static let maxPacketLength: Int = 5000
+    /// Maximum AppleTalk Long DDP packet size (`599` bytes = 13B header + 586B payload,
+    /// enforced by `OTLib_ARAP.pef` `FUN_10005820`).
+    public static let maxDDPPacketLength: Int = 599
+
+    /// Exact byte length of the pre-handshake Startup Greeting packet (`0x16` = 22 bytes,
+    /// `OTLib_ARAP.pef` `FUN_100051f4`, `FUN_10005c4c`).
+    public static let startupGreetingLength: Int = 22
+    /// Exact protocol identification string carried as a 14-byte Pascal string
+    /// (`0x0D "Remote Access"`) at offset `+8..+21` of the 22-byte Startup Greeting
+    /// (`OTLib_ARAP.pef` `PackedData + 0x68d`, verified by `FUN_100106e4`).
+    public static let startupProtocolString: String = "Remote Access"
+
+    /// Fixed byte size of Pascal string buffers in `AUTH_REQUEST` (`+24..+57`) and
+    /// `STARTINFOFROMSERVER` (`serverZone` `+24..+57`, `serverName` `+58..+91`):
+    /// 1-byte length + up to 32 MacRoman chars + trailing zero padding = 34 bytes.
+    public static let fixedPascalStringFieldLength: Int = 34
+
+    /// Sentinel value (`0xFFFFFFFF`) indicating unlimited connect time in
+    /// `STARTINFOFROMSERVER` (`0x0006`) and `TICKLE` (`0x0009`) (`OTLib_ARAP.pef` `FUN_1000a3c8`).
+    public static let unlimitedConnectTime: UInt32 = 0xFFFF_FFFF
+
+    /// Server `TIMELEFT` (`0x000A`) warning threshold: 141 seconds (`0x8D`, `OTLib_ARAP.pef` `FUN_1000a968`).
+    public static let timeLeftWarningThresholdSeconds: UInt32 = 141
+
+    /// Periodic `TICKLE` (`0x0009`) interval: 20,000 ms (`OTLib_ARAP.pef` `FUN_1000cc48`).
+    public static let tickleIntervalMilliseconds: Int = 20_000
+
+    /// Stop-and-wait retransmit interval for unACKed internal control commands: 2,000 ms,
+    /// up to 120 (`0x78`) retries (`OTLib_ARAP.pef` `FUN_10006f4c`, `FUN_10007318`).
+    public static let internalRetransmitIntervalMilliseconds: Int = 2_000
+    public static let internalMaxRetries: Int = 120
 
     /// Default TCP listening port for WiModem232 / emulator serial-over-TCP ARAP dial-in.
     public static let defaultTCPPort: UInt16 = 2323
@@ -75,7 +137,7 @@ public enum ARAPConstants {
     public static let defaultNetwork: UInt16 = 500
     /// Default AppleTalk zone name advertised for the ARAP dial-in network.
     public static let defaultZone: String = "Dial-In"
-    /// Default ARAP server name displayed during authentication.
+    /// Default ARAP server name displayed during authentication & in `STARTINFOFROMSERVER`.
     public static let defaultServerName: String = "AfterTalk ARAP"
 
     /// Length in bytes of an ARAP DES authentication challenge or response block (64 bits).
@@ -83,68 +145,94 @@ public enum ARAPConstants {
 
     /// LLAP type `0x01`: Short DDP header (5 bytes, *Inside AppleTalk* Ch. 1 Fig. 1-4 & Ch. 4 Fig. 4-3).
     public static let lapTypeShortDDP: UInt8 = 0x01
-    /// LLAP type `0x02`: Long DDP header (13 bytes, *Inside AppleTalk* Ch. 1 Fig. 1-4 & Ch. 4 Fig. 4-4).
+    /// LLAP type `0x02`: Long DDP header (13 bytes, *Inside AppleTalk* Ch. 1 Fig. 1-4 & Ch. 4 Fig. 4-4;
+    /// canonical LLAP type emitted by `OTLib_ARAP.pef` `FUN_1000533c`).
     public static let lapTypeLongDDP: UInt8 = 0x02
 }
 
-/// ARAP internal control message command identifiers (2-byte big-endian opcode immediately
-/// following the `0x50` flags byte in ARAP internal packets, Apple ARAP 2.0 ERS §4).
+/// Authentic ARAP 2.0 internal control message command opcodes (bytes 2–3 BE of the
+/// 4-byte `[0x10, seqNum, opcodeHi, opcodeLo]` header) recovered verbatim from
+/// `OTLib_ARAP.pef` `FUN_10007554` (jump table at `PackedData + 0x6a0`).
 public enum ARAPInternalCommand: UInt16, Equatable, Sendable {
-    /// Server version advertisement (`SRVRVERSION`, Server → Client).
+    /// `INTERNAL_ACK` (`0x0000`, Bidir, 4 B) — explicit ACK `[0x10, seq, 0x00, 0x00]` (`FUN_10007120`).
+    case ack = 0x0000
+    /// `SRVRVERSION` (`0x0001`, S→C, 12 B) — server version range (`FUN_10009d9c`).
     case serverVersion = 0x0001
-    /// Client chosen version (`REMOTEVERS`, Client → Server).
-    case clientVersion = 0x0002
-    /// Authentication challenge (`AUTH_CHALLENGE`, Server → Client).
+    /// `REMOTEVERS` (`0x0002`, C→S, 10 B) — client selected version + status (`FUN_10009608`, `FUN_10008b64`).
+    case remoteVersion = 0x0002
+    /// `AUTH_CHALLENGE` (`0x0003`, S→C, 20 B) — auth type, 8B serverRand, access flags (`FUN_10009e7c`).
     case authChallenge = 0x0003
-    /// Authentication response (`AUTH_RESPONSE`, Client → Server).
-    case authResponse = 0x0004
-    /// Authentication result (`AUTH_RESULT`, Server → Client).
+    /// `AUTH_REQUEST` (`0x0004`, C→S, 58 B) — clientRand, DES(serverRand), guest flag, 34B userName (`FUN_100096f4`, `FUN_10008c10`).
+    case authRequest = 0x0004
+    /// `AUTH_RESULT` (`0x0005`, S→C, 16 B) — result, DES(clientRand), retryAction (`FUN_1000a014`, `FUN_10008228`).
     case authResult = 0x0005
-    /// Remote client configuration (`REMOTE_CONFIG`, Client → Server).
-    case remoteConfig = 0x0006
-    /// Server startup & AppleTalk address assignment (`STARTINFOFROMSERVER`, Server → Client).
-    case startInfo = 0x0007
-    /// AppleTalk zone list chunk (`ZONELISTINFO`, Server → Client).
-    case zoneList = 0x0008
-    /// Session keepalive tickle (`TICKLE`, Bidirectional).
+    /// `STARTINFOFROMSERVER` (`0x0006`, S→C, 100 B) — buffer sizes, server/appear net+node, zone, server name (`FUN_1000a3c8`).
+    case startInfoFromServer = 0x0006
+    /// `STARTINFOFROMREMOTE` (`0x0007`, C→S, 24 B) — negotiated buffer sizes, client local net+node, opts (`FUN_10009a30`, `FUN_10009114`).
+    case startInfoFromRemote = 0x0007
+    /// `ZONELISTINFO` (`0x0008`, S→C, 5+ B) — `isLast` flag + concatenated Pascal zone strings (`FUN_1000a738`, `FUN_10008880`).
+    case zoneListInfo = 0x0008
+    /// `TICKLE` (`0x0009`, Bidir, 10 B) — net + remaining connect seconds (`FUN_1000a968`, `FUN_10009480`).
     case tickle = 0x0009
-    /// Graceful session disconnect (`DISCONNECT`, Bidirectional).
-    case disconnect = 0x000A
+    /// `TIMELEFT` / `TIMED_SHUTDOWN` (`0x000A`, S→C, 8 B) — remaining seconds warning (`FUN_10007b44`).
+    /// Note: ARAP has NO `0x000A` Disconnect command; clean teardown uses AR2/MNP4 `LD` (`FUN_10004b14`).
+    case timeLeft = 0x000A
+    /// `TIMERESET` / `CANCEL_SHUTDOWN` (`0x000B`, S→C, 8 B) — updated remaining seconds (`FUN_10007c18`).
+    case timeReset = 0x000B
+    /// `AUTH_RETRY` / `AUTH_CANCEL` (`0x000C`, Bidir, 6 B) — auth retry (`0`) or cancel (`1`) (`FUN_1000996c`).
+    case authRetry = 0x000C
+    /// `SERVER_FEATURE_INFO` (`0x000D`, S→C, 24 B) — feature flags & password policy sent right after `AUTH_RESULT` (`FUN_1000a18c`).
+    case serverFeatureInfo = 0x000D
 }
 
-/// ARAP authentication mode advertised by the server in `AUTH_CHALLENGE` (ARAP 2.0 ERS §4.2).
-public enum ARAPAuthMethod: UInt16, Equatable, Sendable {
-    /// Guest access only (no user credentials required).
-    case guestOnly = 0x0000
-    /// Registered user DES mutual challenge-response required.
-    case desChallengeResponse = 0x0001
-    /// Either Guest or Registered User DES challenge-response accepted.
-    case guestOrRegisteredUser = 0x0002
+/// Bitmask carried in `AUTH_CHALLENGE` (`0x0003`) `serverAccessFlags` (`+16..+19`,
+/// `OTLib_ARAP.pef` `FUN_10009e7c`, `FUN_10008c10`).
+public struct ARAPServerAccessFlags: OptionSet, Equatable, Sendable {
+    public let rawValue: UInt32
+    public init(rawValue: UInt32) { self.rawValue = rawValue }
+
+    /// Bit 0 (`0x00000001`): Guest login is permitted on this server (`FUN_10008c10` checks `flags & 1`).
+    public static let guestAllowed = ARAPServerAccessFlags(rawValue: 0x0000_0001)
 }
 
-/// ARAP result / error status codes returned in `AUTH_RESULT` and `DISCONNECT`
-/// (following Classic Mac OS Apple Remote Access `OSErr` conventions, ARAP 2.0 ERS §4.2).
-public enum ARAPResultCode: Int16, Equatable, Sendable {
-    /// Operation or authentication succeeded (`noErr`).
+/// Retry action indicator carried in `AUTH_RESULT` (`0x0005`, `+14..+15`, `u16 BE`)
+/// per `OTLib_ARAP.pef` `FUN_1000a014`, `FUN_10008228`, `FUN_10008ec8`.
+public enum ARAPAuthRetryAction: UInt16, Equatable, Sendable {
+    /// Authentication succeeded (`0`).
     case ok = 0
-    /// Supplied user password failed DES challenge verification.
-    case invalidCredentials = -5820
-    /// Guest login attempted when server policy disables guest access.
-    case guestNotAllowed = -5821
-    /// Username is not configured on this ARAP server.
-    case userNotFound = -5822
-    /// Client requested an ARAP protocol version unsupported by this server.
-    case unsupportedVersion = -5823
+    /// Fatal failure; disconnect without prompting for retry (`1`).
+    case failDisconnect = 1
+    /// Recoverable auth failure; client may prompt user and send `0x000C AUTH_RETRY` (`2`).
+    case allowRetry = 2
+}
+
+/// Authentic Classic Mac OS Apple Remote Access `OSErr` status codes verified in
+/// `OTLib_ARAP.pef` (`FUN_10008004`, `FUN_10008228`, `FUN_10008c10`, `FUN_10008ec8`,
+/// `FUN_1000c170`) and Apple's `RemoteAccessInterface.h`.
+public enum ARAPResultCode: Int16, Equatable, Sendable {
+    /// Operation or authentication succeeded (`noErr` = `0`).
+    case ok = 0
+    /// Protocol version or auth-type mismatch (`-5820` = `0xE944`, `FUN_10008004`, `FUN_100080c8`).
+    case versionMismatch = -5820
+    /// Unknown user or fatal authentication failure (`-5821` = `0xE943`, `FUN_1000c170`, `FUN_10008228`).
+    case userNotFound = -5821
+    /// Bad password / DES challenge verification failed (`-5822` = `0xE942`, `FUN_10008ec8`, `FUN_10008228`).
+    case invalidCredentials = -5822
     /// No free AppleTalk node IDs remain on the ARAP virtual network.
     case noNodeAvailable = -5824
-    /// Server or administrator terminated the dial-in session.
+    /// Server or administrator terminated the dial-in session (signaled via AR2 `LD`).
     case serverDisconnect = -5825
+    /// Guest login attempted when server policy disables guest access (`-5826` = `0xE93E`, `FUN_10008c10`).
+    case guestNotAllowed = -5826
+    /// Password expired; client must re-authenticate (`-5850` = `0xE926`, `FUN_10008228`).
+    case passwordExpired = -5850
 }
 
-/// Errors thrown while decoding ARAP stream packets or internal control payloads.
+/// Errors thrown while decoding ARAP startup greetings, stream packets, or internal control payloads.
 public enum ARAPWireError: Error, Equatable, Sendable {
     case packetTooLong(Int)
     case truncatedPacket
+    case invalidStartupGreeting(String)
     case invalidFlags(UInt8)
     case unknownInternalCommand(UInt16)
     case invalidVersion(UInt32)
@@ -153,27 +241,127 @@ public enum ARAPWireError: Error, Equatable, Sendable {
     case cryptoFailure(String)
 }
 
-// MARK: - ARAP Stream Packet Envelope & Reassembler (ARAP 2.0 ERS §3.1)
+// MARK: - Phase 1: 22-Byte Startup Greeting Packet (`OTLib_ARAP.pef` `FUN_100051f4` / `FUN_10005c4c`)
 
-/// A framed ARAP packet carried over the reliable MNP4 `LT` byte stream.
+/// Mandatory 22-byte (`0x16`) Startup Greeting exchanged immediately after `OTLib$AR2`
+/// enters `.established`, **before** any ARAP internal control packets (`0x0001` `SRVRVERSION`,
+/// etc.) are transmitted (`OTLib_ARAP.pef` `FUN_100051f4`, `FUN_10005c4c`, `FUN_100106e4`).
 ///
-/// Wire layout on the MNP4 stream (Apple ARAP 2.0 ERS §3.1):
+/// Transmitted directly inside the 2-byte big-endian AR2 length prefix (`0x00 0x16`) with
+/// **NO ARAP outer flags byte**:
+/// ```
+/// +-------------------+-------------------+------------------------+----------------------------+
+/// | packetType (2B BE)| result (2B BE)    | version (4B BE)        | protocolString (14B Pascal)|
+/// | 0x0001 / 0x0002   | 0x0000            | 0x02002008 / 0x01008000| 0x0D "Remote Access"       |
+/// +-------------------+-------------------+------------------------+----------------------------+
+/// ```
+public struct ARAPStartupGreeting: Equatable, Sendable {
+    /// Direction/role tag at offset `+0..+1` (`FUN_100051f4` sends `0x0001`;
+    /// `FUN_10005c4c` patches `0x0002` in place via `FUN_100052bc(buf, 2)`).
+    public enum PacketType: UInt16, Equatable, Sendable {
+        /// Client → Server initial startup greeting (`0x0001`).
+        case request = 0x0001
+        /// Server → Client startup greeting reply (`0x0002`).
+        case reply = 0x0002
+    }
+
+    public let packetType: PacketType
+    public let result: Int16
+    public let version: ARAPVersion
+    public let protocolString: String
+
+    public init(
+        packetType: PacketType,
+        result: Int16 = 0,
+        version: ARAPVersion = .v2_0,
+        protocolString: String = ARAPConstants.startupProtocolString
+    ) {
+        self.packetType = packetType
+        self.result = result
+        self.version = version
+        self.protocolString = protocolString
+    }
+
+    /// Encode the exact 22-byte Startup Greeting payload (without the 2-byte AR2 length prefix).
+    public func encodeRaw() -> Data {
+        var out = Data()
+        out.reserveCapacity(ARAPConstants.startupGreetingLength)
+        appendBE16(&out, packetType.rawValue)
+        appendBE16(&out, UInt16(bitPattern: result))
+        appendBE32(&out, version.rawValue)
+        // Offset +8..+21: 14-byte Pascal string `0x0D "Remote Access"` (FUN_100051f4).
+        appendFixedPascalString(&out, protocolString, totalBytes: 14)
+        return out
+    }
+
+    /// Encode the Startup Greeting prefixed with its 2-byte big-endian AR2 packet length (`0x00 0x16`).
+    public func encodeFramed() -> Data {
+        ARAPStreamReassembler.frameRawPacket(encodeRaw())
+    }
+
+    /// Decode and validate a 22-byte Startup Greeting payload per `OTLib_ARAP.pef` `FUN_10005c4c`:
+    /// verifies length == 22, `result == 0`, `version` is ARAP 1.0 (`0x01008000`) or
+    /// ARAP 2.0 (`0x02002008`), and exact Pascal string equality against `"\x0dRemote Access"`.
+    public static func decode(from raw: Data) throws -> ARAPStartupGreeting {
+        let bytes = Array(raw)
+        guard bytes.count == ARAPConstants.startupGreetingLength else {
+            throw ARAPWireError.invalidStartupGreeting("Expected 22 bytes, got \(bytes.count)")
+        }
+        let rawType = readBE16(bytes, at: 0)
+        guard let pktType = PacketType(rawValue: rawType) else {
+            throw ARAPWireError.invalidStartupGreeting("Invalid packetType 0x\(String(rawType, radix: 16))")
+        }
+        let res = Int16(bitPattern: readBE16(bytes, at: 2))
+        guard res == 0 else {
+            throw ARAPWireError.invalidStartupGreeting("Non-zero startup result \(res)")
+        }
+        let rawVer = readBE32(bytes, at: 4)
+        guard let ver = ARAPVersion(rawValue: rawVer) else {
+            throw ARAPWireError.invalidVersion(rawVer)
+        }
+        // FUN_10005c4c -> FUN_100106e4: exact Pascal string check for 0x0D "Remote Access".
+        let strLen = Int(bytes[8])
+        guard strLen == 13 else {
+            throw ARAPWireError.invalidStartupGreeting("Unexpected protocol string length \(strLen)")
+        }
+        let strData = Data(bytes[9..<22])
+        let decodedStr = MacRomanCodec.decode(strData) ?? String(decoding: strData, as: UTF8.self)
+        guard decodedStr == ARAPConstants.startupProtocolString else {
+            throw ARAPWireError.invalidStartupGreeting("Unexpected protocol string '\(decodedStr)'")
+        }
+        return ARAPStartupGreeting(packetType: pktType, result: res, version: ver, protocolString: decodedStr)
+    }
+}
+
+// MARK: - ARAP Stream Packet Envelope & Reassembler (`OTLib_AR2.pef` `FUN_10002838` / `OTLib_ARAP.pef` `FUN_100103a8`)
+
+/// A framed ARAP packet carried over the reliable Apple AR2 / MNP4 `LT` byte stream
+/// after the 22-byte Startup Greeting completes.
+///
+/// Wire layout on the AR2/MNP4 stream (`OTLib_AR2.pef` `FUN_10002838`, `OTLib_ARAP.pef` `FUN_100103a8`):
 /// ```
 /// +-------------------+----------+-------------------------------------+
-/// | Length (BE UInt16)| Flags(1B)| Payload (Length - 1 bytes)          |
+/// | Length (BE UInt16)| Flags(1B)| Body (Length - 1 bytes)             |
 /// +-------------------+----------+-------------------------------------+
 /// ```
-/// - `Flags = 0x50` (`0x40 | 0x10`): complete ARAP internal control message
-/// - `Flags = 0x10`: complete AppleTalk data packet (3-byte SRP/LAP header + DDP)
+/// - `Flags = 0x10` (bit 6 = 0, bit 4 = 1): ARAP internal control packet
+///   (`body = [seqNum: 1B][opcode: 2B BE][payload...]`)
+/// - `Flags = 0x50` (bit 6 = 1, bit 4 = 1): uncompressed AppleTalk data packet
+///   (`body = [0x00, 0x00, 0x02][Long DDP Header 13B + Payload]`)
 public struct ARAPPacket: Equatable, Sendable {
-    /// ARAP packet flags byte (`0x50` = internal, `0x10` = AppleTalk data).
+    /// ARAP outer flags byte (`0x10` = internal control, `0x50` = uncompressed AppleTalk data).
     public let flags: UInt8
-    /// Packet body following the 1-byte flags field.
+    /// Packet body following the 1-byte outer flags field.
     public let body: Data
 
-    /// True if bit 6 (`0x40`) is set, indicating an ARAP internal control message.
+    /// True if bit 6 (`0x40`) is SET, indicating an AppleTalk Data packet (`OTLib_ARAP.pef` `FUN_100103a8`).
+    public var isData: Bool {
+        (flags & ARAPConstants.flagData) != 0
+    }
+
+    /// True if bit 6 (`0x40`) is CLEAR, indicating an ARAP Internal Control packet (`OTLib_ARAP.pef` `FUN_10005820`).
     public var isInternal: Bool {
-        (flags & ARAPConstants.flagInternal) != 0
+        (flags & ARAPConstants.flagData) == 0
     }
 
     /// True if bit 4 (`0x10`) is set, indicating the final/complete packet fragment.
@@ -186,7 +374,7 @@ public struct ARAPPacket: Equatable, Sendable {
         self.body = body
     }
 
-    /// Encode this packet with its 2-byte big-endian length prefix for transmission over MNP4 `LT`.
+    /// Encode this packet with its 2-byte big-endian AR2 length prefix for transmission over `LT`.
     public func encodeFramed() -> Data {
         // Length field covers the 1-byte flags + body (excludes the 2-byte length prefix itself).
         let totalLen = UInt16(clamping: 1 + body.count)
@@ -197,11 +385,21 @@ public struct ARAPPacket: Equatable, Sendable {
         out.append(body)
         return out
     }
+
+    /// Reconstruct an `ARAPPacket` from raw unframed AR2 packet bytes (`[flags][body...]`).
+    public static func decodeRaw(_ raw: Data) throws -> ARAPPacket {
+        guard let first = raw.first else {
+            throw ARAPWireError.truncatedPacket
+        }
+        let body = raw.count > 1 ? Data(raw[(raw.startIndex + 1)...]) : Data()
+        return ARAPPacket(flags: first, body: body)
+    }
 }
 
-/// Incremental reassembler that turns the continuous MNP4 `LT` byte stream into discrete
-/// `ARAPPacket` values (handling packets split across multiple 256-byte `LT` frames as well
-/// as multiple small ARAP packets coalesced into a single `LT` frame).
+/// Incremental reassembler that turns the continuous Apple AR2 / MNP4 `LT` byte stream
+/// into discrete 2-byte length-prefixed upper-layer packets (`OTLib_AR2.pef` `FUN_10002838`,
+/// max 5,000 bytes). Handles both the pre-handshake 22-byte Startup Greeting (raw bytes)
+/// and post-greeting `ARAPPacket` messages.
 public struct ARAPStreamReassembler: Sendable {
     private var buffer: [UInt8] = []
 
@@ -212,16 +410,29 @@ public struct ARAPStreamReassembler: Sendable {
         buffer.removeAll(keepingCapacity: true)
     }
 
-    /// Append newly delivered MNP4 `LT` user bytes and extract all complete `ARAPPacket`s.
-    public mutating func feed(_ chunk: Data) throws -> [ARAPPacket] {
+    /// Prefix a raw upper-layer packet (such as the 22-byte Startup Greeting) with its
+    /// 2-byte big-endian AR2 packet length (`OTLib_AR2.pef` `FUN_10003bf8`).
+    public static func frameRawPacket(_ payload: Data) -> Data {
+        let len = UInt16(clamping: payload.count)
+        var out = Data(capacity: 2 + payload.count)
+        out.append(UInt8((len >> 8) & 0xFF))
+        out.append(UInt8(len & 0xFF))
+        out.append(payload)
+        return out
+    }
+
+    /// Append newly delivered AR2/MNP4 `LT` user bytes and extract all complete raw packets
+    /// (excluding the 2-byte big-endian length prefix). Used directly for the 22-byte
+    /// Startup Greeting phase before flags-prefixed `ARAPPacket` traffic begins.
+    public mutating func feedRawPackets(_ chunk: Data) throws -> [Data] {
         guard !chunk.isEmpty else { return [] }
         buffer.append(contentsOf: chunk)
 
-        var packets: [ARAPPacket] = []
+        var packets: [Data] = []
         var cursor = 0
 
         while cursor + 2 <= buffer.count {
-            // 2-byte big-endian length field per ARAP 2.0 ERS §3.1.
+            // 2-byte big-endian packet length per OTLib_AR2.pef FUN_10002838 (max 5000).
             let declaredLen = (Int(buffer[cursor]) << 8) | Int(buffer[cursor + 1])
             if declaredLen == 0 {
                 // Skip zero-length sync padding cleanly.
@@ -233,15 +444,13 @@ public struct ARAPStreamReassembler: Sendable {
                 throw ARAPWireError.packetTooLong(declaredLen)
             }
             guard cursor + 2 + declaredLen <= buffer.count else {
-                // Incomplete packet — wait for next MNP4 LT chunk.
+                // Incomplete packet — wait for next AR2 LT chunk.
                 break
             }
-            let flags = buffer[cursor + 2]
-            let bodyStart = cursor + 3
-            let bodyEnd = cursor + 2 + declaredLen
-            let body = bodyStart < bodyEnd ? Data(buffer[bodyStart..<bodyEnd]) : Data()
-            packets.append(ARAPPacket(flags: flags, body: body))
-            cursor = bodyEnd
+            let payloadStart = cursor + 2
+            let payloadEnd = payloadStart + declaredLen
+            packets.append(Data(buffer[payloadStart..<payloadEnd]))
+            cursor = payloadEnd
         }
 
         if cursor > 0 {
@@ -249,178 +458,263 @@ public struct ARAPStreamReassembler: Sendable {
         }
         return packets
     }
+
+    /// Convenience wrapper that extracts complete post-greeting `ARAPPacket` values
+    /// (interpreting byte 0 of each raw packet as the ARAP outer flags byte).
+    public mutating func feed(_ chunk: Data) throws -> [ARAPPacket] {
+        try feedRawPackets(chunk).map { try ARAPPacket.decodeRaw($0) }
+    }
 }
 
-// MARK: - ARAP Internal Control Messages (ARAP 2.0 ERS §4)
+// MARK: - ARAP Internal Control Messages (`OTLib_ARAP.pef` `FUN_10007554`)
 
-/// Server version advertisement (`SRVRVERSION`, opcode `0x0001`).
+/// Server version advertisement (`SRVRVERSION`, opcode `0x0001`, 12 B total,
+/// `OTLib_ARAP.pef` `FUN_10009d9c`).
+///
+/// Wire layout: `[0x10][seq][0x00 0x01][lowVersion: u32 BE (+4)][highVersion: u32 BE (+8)]`.
 public struct ARAPServerVersionMessage: Equatable, Sendable {
-    /// Lowest ARAP protocol version accepted by this server (typically `.v1_0`).
+    /// Lowest ARAP protocol version accepted by this server (e.g. `.v1_0` = `0x01008000` or `.v2_0` = `0x02002008`).
     public let lowestVersion: ARAPVersion
-    /// Highest ARAP protocol version supported by this server (`.v2_0`).
+    /// Highest ARAP protocol version supported by this server (`.v2_0` = `0x02002008`).
     public let highestVersion: ARAPVersion
-    /// Server capability flags (bit 0 = dial-back capable, bit 1 = smart-buffering).
-    public let capabilities: UInt16
 
     public init(
         lowestVersion: ARAPVersion = .v1_0,
-        highestVersion: ARAPVersion = .v2_0,
-        capabilities: UInt16 = 0
+        highestVersion: ARAPVersion = .v2_0
     ) {
         self.lowestVersion = lowestVersion
         self.highestVersion = highestVersion
-        self.capabilities = capabilities
     }
 }
 
-/// Client version selection (`REMOTEVERS`, opcode `0x0002`).
-public struct ARAPClientVersionMessage: Equatable, Sendable {
+/// Client version selection (`REMOTEVERS`, opcode `0x0002`, 10 B total,
+/// `OTLib_ARAP.pef` `FUN_10009608`, `FUN_10008b64`).
+///
+/// Wire layout: `[0x10][seq][0x00 0x02][chosenVersion: u32 BE (+4)][result: i16 BE (+8)]`.
+public struct ARAPRemoteVersionMessage: Equatable, Sendable {
     /// Protocol version selected by the dial-in Macintosh client.
     public let chosenVersion: ARAPVersion
-    /// Client capability flags.
-    public let capabilities: UInt16
+    /// Client negotiation status (`0` = OK, `-5820` = `0xE944` version mismatch).
+    public let result: Int16
 
-    public init(chosenVersion: ARAPVersion = .v2_0, capabilities: UInt16 = 0) {
+    public init(chosenVersion: ARAPVersion = .v2_0, result: Int16 = 0) {
         self.chosenVersion = chosenVersion
-        self.capabilities = capabilities
+        self.result = result
     }
 }
 
-/// Server authentication challenge (`AUTH_CHALLENGE`, opcode `0x0003`, ARAP 2.0 ERS §4.2).
+/// Server authentication challenge (`AUTH_CHALLENGE`, opcode `0x0003`, 20 B total,
+/// `OTLib_ARAP.pef` `FUN_10009e7c`, `FUN_100080c8`).
+///
+/// Wire layout: `[0x10][seq][0x00 0x03][authType: u32 BE = 1 (+4)][serverRand: 8B (+8..+15)][serverAccessFlags: u32 BE (+16..+19)]`.
 public struct ARAPAuthChallengeMessage: Equatable, Sendable {
-    /// Authentication method(s) accepted by the server.
-    public let authMethod: ARAPAuthMethod
-    /// 8-byte random challenge block that a registered user must DES-encrypt with their password.
-    public let serverChallenge: Data
-    /// Human-readable server name (MacRoman Pascal string, <= 32 bytes).
-    public let serverName: String
-    /// Optional login banner text (MacRoman Pascal string, <= 255 bytes).
-    public let banner: String
+    /// Authentication type identifier (`1` = standard ARAP DES / Guest challenge, `FUN_10009e7c`).
+    public let authType: UInt32
+    /// 8-byte random challenge block that a registered user must DES-encrypt with `(password << 1)`.
+    public let serverRand: Data
+    /// Server access policy flags (`bit 0 = 1` permits Guest login, `FUN_10008c10`).
+    public let serverAccessFlags: ARAPServerAccessFlags
 
     public init(
-        authMethod: ARAPAuthMethod,
-        serverChallenge: Data,
-        serverName: String,
-        banner: String = ""
+        authType: UInt32 = 1,
+        serverRand: Data,
+        serverAccessFlags: ARAPServerAccessFlags = .guestAllowed
     ) {
-        self.authMethod = authMethod
-        self.serverChallenge = serverChallenge
-        self.serverName = serverName
-        self.banner = banner
+        self.authType = authType
+        self.serverRand = serverRand
+        self.serverAccessFlags = serverAccessFlags
     }
 }
 
-/// Client authentication response (`AUTH_RESPONSE`, opcode `0x0004`, ARAP 2.0 ERS §4.2).
-public struct ARAPAuthResponseMessage: Equatable, Sendable {
-    /// `true` if the client requested Guest access; `false` for Registered User DES auth.
+/// Client authentication request (`AUTH_REQUEST`, opcode `0x0004`, 58 B total,
+/// `OTLib_ARAP.pef` `FUN_100096f4`, `FUN_10008c10`).
+///
+/// Wire layout:
+/// `[0x10][seq][0x00 0x04][result: i16 BE (+4)][clientRand: 8B (+6..+13)][encServerRand: 8B (+14..+21)][isGuest: u16 BE (+22)][userName: 34B fixed Pascal (+24..+57)]`.
+public struct ARAPAuthRequestMessage: Equatable, Sendable {
+    /// Client status field (`0` = normal auth request).
+    public let result: Int16
+    /// 8-byte random challenge generated by the client for mutual server verification.
+    public let clientRand: Data
+    /// 8-byte `DES_ECB_Encrypt(pw << 1, serverRand)` response (zeros for Guest login).
+    public let encryptedServerRand: Data
+    /// `true` (`1`) for Guest login (`userName == "<Guest>"`), `false` (`0`) for Registered User.
     public let isGuest: Bool
-    /// MacRoman username (empty for guest logins).
+    /// MacRoman username (stored in a 34-byte fixed Pascal buffer, max 32 chars).
     public let username: String
-    /// 8-byte client challenge for mutual server authentication (ARAP 2.0 ERS §4.2).
-    public let clientChallenge: Data
-    /// 8-byte DES-encrypted response to `serverChallenge` (all zeros for guest logins).
-    public let clientResponse: Data
 
     public init(
+        result: Int16 = 0,
+        clientRand: Data = Data(repeating: 0, count: ARAPConstants.desBlockLength),
+        encryptedServerRand: Data = Data(repeating: 0, count: ARAPConstants.desBlockLength),
         isGuest: Bool,
-        username: String = "",
-        clientChallenge: Data = Data(repeating: 0, count: ARAPConstants.desBlockLength),
-        clientResponse: Data = Data(repeating: 0, count: ARAPConstants.desBlockLength)
+        username: String = ""
     ) {
+        self.result = result
+        self.clientRand = clientRand
+        self.encryptedServerRand = encryptedServerRand
         self.isGuest = isGuest
         self.username = username
-        self.clientChallenge = clientChallenge
-        self.clientResponse = clientResponse
     }
 }
 
-/// Server authentication result (`AUTH_RESULT`, opcode `0x0005`, ARAP 2.0 ERS §4.2).
+/// Server authentication result (`AUTH_RESULT`, opcode `0x0005`, 16 B total,
+/// `OTLib_ARAP.pef` `FUN_1000a014`, `FUN_10008228`, `FUN_10008ec8`).
+///
+/// Wire layout:
+/// `[0x10][seq][0x00 0x05][result: i16 BE (+4)][encClientRand: 8B (+6..+13)][retryAction: u16 BE (+14..+15)]`.
 public struct ARAPAuthResultMessage: Equatable, Sendable {
-    /// Status code (`ARAPResultCode.ok` = 0 on success, negative OSErr on failure).
+    /// Classic Mac OS ARA `OSErr` status code (`0`, `-5821`, `-5822`, `-5826`, `-5850`).
     public let resultCode: ARAPResultCode
-    /// 8-byte DES-encrypted response to `clientChallenge` (proving server knows the user's password).
-    public let serverResponse: Data
-    /// Optional human-readable greeting or failure message.
-    public let message: String
+    /// 8-byte `DES_ECB_Encrypt(pw << 1, clientRand)` proving server knows the user's password.
+    public let encryptedClientRand: Data
+    /// Client retry directive (`0` = ok, `1` = fatal/disconnect, `2` = allow retry via `0x000C`).
+    public let retryAction: ARAPAuthRetryAction
 
     public init(
         resultCode: ARAPResultCode,
-        serverResponse: Data = Data(repeating: 0, count: ARAPConstants.desBlockLength),
-        message: String = ""
+        encryptedClientRand: Data = Data(repeating: 0, count: ARAPConstants.desBlockLength),
+        retryAction: ARAPAuthRetryAction? = nil
     ) {
         self.resultCode = resultCode
-        self.serverResponse = serverResponse
-        self.message = message
+        self.encryptedClientRand = encryptedClientRand
+        self.retryAction = retryAction ?? (resultCode == .ok ? .ok : .failDisconnect)
     }
 }
 
-/// Client remote configuration parameters (`REMOTE_CONFIG`, opcode `0x0006`, ARAP 2.0 ERS §4.3).
-public struct ARAPRemoteConfigMessage: Equatable, Sendable {
-    /// Optional preferred AppleTalk node ID requested by the client (`0` = server chooses).
-    public let preferredNode: UInt8
-    /// Maximum DDP packet size supported by client (default `599` bytes).
-    public let maxPacketSize: UInt16
-    /// Client feature flags (bit 0 = smart buffering requested, bit 1 = callback requested).
-    public let flags: UInt16
-
-    public init(preferredNode: UInt8 = 0, maxPacketSize: UInt16 = 599, flags: UInt16 = 0) {
-        self.preferredNode = preferredNode
-        self.maxPacketSize = maxPacketSize
-        self.flags = flags
-    }
-}
-
-/// Server startup information & AppleTalk node assignment (`STARTINFOFROMSERVER`,
-/// opcode `0x0007`, ARAP 2.0 ERS §4.3).
-public struct ARAPStartInfoMessage: Equatable, Sendable {
-    /// AppleTalk network number assigned to the dial-in Macintosh client.
-    public let assignedNetwork: UInt16
-    /// AppleTalk node ID (`1...254`) assigned to the dial-in Macintosh client.
-    public let assignedNode: UInt8
-    /// AppleTalk network number of the ARAP server / router port.
-    public let serverNetwork: UInt16
-    /// AppleTalk node ID of the ARAP server / router port.
-    public let serverNode: UInt8
-    /// Start of the extended AppleTalk cable range for the dial-in network.
-    public let netRangeStart: UInt16
-    /// End of the extended AppleTalk cable range for the dial-in network.
-    public let netRangeEnd: UInt16
-    /// Default AppleTalk zone assigned to the dial-in client (MacRoman Pascal string).
-    public let defaultZone: String
-    /// Maximum allowed session duration in seconds (`0` = unlimited).
-    public let maxConnectTimeSeconds: UInt32
-    /// Operational flags (bit 0 = entire AppleTalk internet reachable, bit 1 = smart buffering active).
-    public let flags: UInt16
+/// Server feature & password policy advertisement (`SERVER_FEATURE_INFO`, opcode `0x000D`,
+/// 24 B total, `OTLib_ARAP.pef` `FUN_1000a18c`, `FUN_100084b0`).
+///
+/// Sent by the server immediately after `AUTH_RESULT` (`0x0005`) and before
+/// `STARTINFOFROMSERVER` (`0x0006`) on ARAP 2.0 sessions.
+///
+/// Wire layout:
+/// `[0x10][seq][0x00 0x0D][featureFlags: u32 BE (+4)][minPWLen: u8 (+8)][pad: u8 = 0 (+9)][pwExpireDays: u16 BE (+10)][pwLastChanged: u32 BE (+12)][pwExpireInterval: u32 BE (+16)][reserved: u32 BE = 0 (+20)]`.
+public struct ARAPServerFeatureInfoMessage: Equatable, Sendable {
+    public let featureFlags: UInt32
+    public let minPasswordLength: UInt8
+    public let passwordExpireDays: UInt16
+    public let passwordLastChanged: UInt32
+    public let passwordExpireInterval: UInt32
+    public let reserved: UInt32
 
     public init(
-        assignedNetwork: UInt16,
-        assignedNode: UInt8,
-        serverNetwork: UInt16,
-        serverNode: UInt8,
-        netRangeStart: UInt16? = nil,
-        netRangeEnd: UInt16? = nil,
-        defaultZone: String,
-        maxConnectTimeSeconds: UInt32 = 0,
-        flags: UInt16 = 0x0001
+        featureFlags: UInt32 = 0,
+        minPasswordLength: UInt8 = 0,
+        passwordExpireDays: UInt16 = 0,
+        passwordLastChanged: UInt32 = 0,
+        passwordExpireInterval: UInt32 = 0,
+        reserved: UInt32 = 0
     ) {
-        self.assignedNetwork = assignedNetwork
-        self.assignedNode = assignedNode
-        self.serverNetwork = serverNetwork
-        self.serverNode = serverNode
-        self.netRangeStart = netRangeStart ?? assignedNetwork
-        self.netRangeEnd = netRangeEnd ?? assignedNetwork
-        self.defaultZone = defaultZone
-        self.maxConnectTimeSeconds = maxConnectTimeSeconds
-        self.flags = flags
+        self.featureFlags = featureFlags
+        self.minPasswordLength = minPasswordLength
+        self.passwordExpireDays = passwordExpireDays
+        self.passwordLastChanged = passwordLastChanged
+        self.passwordExpireInterval = passwordExpireInterval
+        self.reserved = reserved
     }
 }
 
-/// AppleTalk zone list chunk sent to the dial-in Mac (`ZONELISTINFO`, opcode `0x0008`,
-/// ARAP 2.0 ERS §4.4) so the remote Chooser displays every zone on the internetwork.
+/// Server startup configuration & AppleTalk address assignment (`STARTINFOFROMSERVER`,
+/// opcode `0x0006`, **100 bytes total**, `OTLib_ARAP.pef` `FUN_1000a3c8`, `FUN_100085bc`
+/// and `OTLib_ClientFwd.pef` `FUN_100038c8`, `FUN_10003174`, `FUN_100032bc`).
+///
+/// Wire layout (exact 100-byte struct):
+/// - `+0..+3`: `[0x10, seq, 0x00, 0x06]`
+/// - `+4..+7`: `sendBufferSize` (`u32 BE`, `0` cleanly disables Smart Buffering)
+/// - `+8..+11`: `receiveBufferSize` (`u32 BE`, `0` cleanly disables Smart Buffering)
+/// - `+12..+13`: `serverNetwork` (`u16 BE`, server's AppleTalk network)
+/// - `+14..+15`: `serverNode` (`u16 BE`, `0x00, node` — server's AppleTalk node)
+/// - `+16..+19`: `connectTimeLimitSeconds` (`u32 BE`, `0xFFFFFFFF` = unlimited)
+/// - `+20..+21`: `appearNetwork` (`u16 BE`, client's assigned AppleTalk network)
+/// - `+22..+23`: `appearNode` (`u16 BE`, `0x00, node` — client's assigned AppleTalk node)
+/// - `+24..+57`: `serverZone` (34B fixed Pascal string; `"*"` rewritten to `""` per `FUN_1000a3c8`)
+/// - `+58..+91`: `serverName` (34B fixed Pascal string)
+/// - `+92..+95`: `option1` (`u32 BE = 1`)
+/// - `+96..+99`: `option2` (`u32 BE = 1`)
+public struct ARAPStartInfoFromServerMessage: Equatable, Sendable {
+    public let sendBufferSize: UInt32
+    public let receiveBufferSize: UInt32
+    public let serverNetwork: UInt16
+    public let serverNode: UInt16
+    public let connectTimeLimitSeconds: UInt32
+    public let appearNetwork: UInt16
+    public let appearNode: UInt16
+    public let serverZone: String
+    public let serverName: String
+    public let option1: UInt32
+    public let option2: UInt32
+
+    public init(
+        sendBufferSize: UInt32 = 0,
+        receiveBufferSize: UInt32 = 0,
+        serverNetwork: UInt16,
+        serverNode: UInt16,
+        connectTimeLimitSeconds: UInt32 = ARAPConstants.unlimitedConnectTime,
+        appearNetwork: UInt16,
+        appearNode: UInt16,
+        serverZone: String,
+        serverName: String,
+        option1: UInt32 = 1,
+        option2: UInt32 = 1
+    ) {
+        self.sendBufferSize = sendBufferSize
+        self.receiveBufferSize = receiveBufferSize
+        self.serverNetwork = serverNetwork
+        self.serverNode = serverNode
+        self.connectTimeLimitSeconds = connectTimeLimitSeconds
+        self.appearNetwork = appearNetwork
+        self.appearNode = appearNode
+        self.serverZone = serverZone
+        self.serverName = serverName
+        self.option1 = option1
+        self.option2 = option2
+    }
+}
+
+/// Remote client startup response (`STARTINFOFROMREMOTE`, opcode `0x0007`, **24 bytes total**,
+/// `OTLib_ARAP.pef` `FUN_10009a30`, `FUN_10009114`).
+///
+/// Sent by the client in reply to `STARTINFOFROMSERVER` (`0x0006`). Carries the client's
+/// negotiated Smart Buffering sizes (0 when server sent 0) and the client's own local
+/// AppleTalk net/node (`OTLib_ClientFwd` NATs `localNet.localNode` <-> `appearNet.appearNode`).
+///
+/// Wire layout (24 bytes):
+/// `[0x10][seq][0x00 0x07][sendBufSz: u32 (+4)][recvBufSz: u32 (+8)][clientNet: u16 (+12)][clientNode: u16 (+14)][opt1: u32 (+16)][opt2: u32 (+20)]`.
+public struct ARAPStartInfoFromRemoteMessage: Equatable, Sendable {
+    public let sendBufferSize: UInt32
+    public let receiveBufferSize: UInt32
+    public let clientNetwork: UInt16
+    public let clientNode: UInt16
+    public let option1: UInt32
+    public let option2: UInt32
+
+    public init(
+        sendBufferSize: UInt32 = 0,
+        receiveBufferSize: UInt32 = 0,
+        clientNetwork: UInt16 = 0,
+        clientNode: UInt16 = 0,
+        option1: UInt32 = 1,
+        option2: UInt32 = 1
+    ) {
+        self.sendBufferSize = sendBufferSize
+        self.receiveBufferSize = receiveBufferSize
+        self.clientNetwork = clientNetwork
+        self.clientNode = clientNode
+        self.option1 = option1
+        self.option2 = option2
+    }
+}
+
+/// AppleTalk zone list chunk (`ZONELISTINFO`, opcode `0x0008`, 5+ B total,
+/// `OTLib_ARAP.pef` `FUN_1000a738`, `FUN_10008880`, `FUN_10009578`).
+///
+/// Wire layout: `[0x10][seq][0x00 0x08][isLast: u8 (+4: 0=more, 1=last)][concatenated Pascal zone strings...]`.
+/// Note: There is **NO zone count field** and **NO padding byte** after `isLast`.
 public struct ARAPZoneListMessage: Equatable, Sendable {
-    /// `true` if this is the final chunk of the zone list.
+    /// `true` (`1`) if this is the final chunk of the zone list; `false` (`0`) if more follow.
     public let isLast: Bool
-    /// Zone names encoded as MacRoman Pascal strings (each <= 32 bytes).
+    /// Zone names encoded as consecutive MacRoman Pascal strings (each <= 32 bytes).
     public let zones: [String]
 
     public init(isLast: Bool = true, zones: [String]) {
@@ -429,283 +723,417 @@ public struct ARAPZoneListMessage: Equatable, Sendable {
     }
 }
 
-/// Bidirectional keepalive tickle (`TICKLE`, opcode `0x0009`, ARAP 2.0 ERS §4.5).
+/// Bidirectional keepalive tickle (`TICKLE`, opcode `0x0009`, 10 B total,
+/// `OTLib_ARAP.pef` `FUN_1000a968`, `FUN_10009480`, `FUN_1000cc48`).
+///
+/// Transmitted independently by each peer every 20,000 ms once connected; acknowledged via
+/// the standard 4-byte `INTERNAL_ACK` (`[0x10, seq, 0x00, 0x00]`) with NO extra `TICKLE` reply.
+///
+/// Wire layout: `[0x10][seq][0x00 0x09][network: u16 BE (+4)][timeLeftSeconds: u32 BE (+6)]`.
 public struct ARAPTickleMessage: Equatable, Sendable {
-    /// Monotonic tickle sequence number.
-    public let sequence: UInt16
-    /// Elapsed idle seconds reported by sender.
-    public let idleSeconds: UInt16
+    /// Sender's AppleTalk network number (`serverNet` from server, `clientNet` from client).
+    public let network: UInt16
+    /// Remaining connect time in seconds (`0xFFFFFFFF` = unlimited from server; `0` from client).
+    public let timeLeftSeconds: UInt32
 
-    public init(sequence: UInt16 = 0, idleSeconds: UInt16 = 0) {
-        self.sequence = sequence
-        self.idleSeconds = idleSeconds
+    public init(network: UInt16 = 0, timeLeftSeconds: UInt32 = ARAPConstants.unlimitedConnectTime) {
+        self.network = network
+        self.timeLeftSeconds = timeLeftSeconds
     }
 }
 
-/// Graceful session disconnect notification (`DISCONNECT`, opcode `0x000A`, ARAP 2.0 ERS §4.6).
-public struct ARAPDisconnectMessage: Equatable, Sendable {
-    /// Reason code (`ARAPResultCode.ok` for normal hangup, or negative error code).
-    public let reasonCode: Int16
-    /// Optional diagnostic or user-facing message.
-    public let message: String
+/// Remaining connect time warning (`TIMELEFT` / `TIMED_SHUTDOWN`, opcode `0x000A`, 8 B total,
+/// `OTLib_ARAP.pef` `FUN_10007b44`, `FUN_1000a968`, `FUN_10008a94`).
+///
+/// Wire layout: `[0x10][seq][0x00 0x0A][secondsRemaining: u32 BE (+4)]`.
+public struct ARAPTimeLeftMessage: Equatable, Sendable {
+    public let secondsRemaining: UInt32
 
-    public init(reasonCode: Int16 = ARAPResultCode.ok.rawValue, message: String = "") {
-        self.reasonCode = reasonCode
-        self.message = message
+    public init(secondsRemaining: UInt32) {
+        self.secondsRemaining = secondsRemaining
     }
 }
 
-/// Decoded ARAP internal control message (`Flags = 0x50`, Apple ARAP 2.0 ERS §4).
+/// Connect time reset / cancel shutdown (`TIMERESET` / `CANCEL_SHUTDOWN`, opcode `0x000B`,
+/// 8 B total, `OTLib_ARAP.pef` `FUN_10007c18`, `FUN_10008afc`).
+///
+/// Wire layout: `[0x10][seq][0x00 0x0B][secondsRemaining: u32 BE (+4)]`.
+public struct ARAPTimeResetMessage: Equatable, Sendable {
+    public let secondsRemaining: UInt32
+
+    public init(secondsRemaining: UInt32 = ARAPConstants.unlimitedConnectTime) {
+        self.secondsRemaining = secondsRemaining
+    }
+}
+
+/// Authentication retry or cancel request (`AUTH_RETRY` / `AUTH_CANCEL`, opcode `0x000C`,
+/// 6 B total, `OTLib_ARAP.pef` `FUN_1000996c`, `FUN_1000908c`).
+///
+/// Wire layout: `[0x10][seq][0x00 0x0C][result: i16 BE (+4: 0=retry, 1=cancel)]`.
+public struct ARAPAuthRetryMessage: Equatable, Sendable {
+    public let result: Int16
+
+    public init(result: Int16 = 0) {
+        self.result = result
+    }
+}
+
+/// Decoded ARAP internal control message (`Flags = 0x10`, 4-byte header
+/// `[0x10][seqNum][opcodeHi][opcodeLo]`, `OTLib_ARAP.pef` `FUN_10006c80` & `FUN_10007554`).
 public enum ARAPInternalMessage: Equatable, Sendable {
+    /// `0x0000` — Explicit 4-byte `INTERNAL_ACK` (`[0x10, seqNum, 0x00, 0x00]`).
+    case ack
+    /// `0x0001` — `SRVRVERSION` (12 B).
     case serverVersion(ARAPServerVersionMessage)
-    case clientVersion(ARAPClientVersionMessage)
+    /// `0x0002` — `REMOTEVERS` (10 B).
+    case remoteVersion(ARAPRemoteVersionMessage)
+    /// `0x0003` — `AUTH_CHALLENGE` (20 B).
     case authChallenge(ARAPAuthChallengeMessage)
-    case authResponse(ARAPAuthResponseMessage)
+    /// `0x0004` — `AUTH_REQUEST` (58 B).
+    case authRequest(ARAPAuthRequestMessage)
+    /// `0x0005` — `AUTH_RESULT` (16 B).
     case authResult(ARAPAuthResultMessage)
-    case remoteConfig(ARAPRemoteConfigMessage)
-    case startInfo(ARAPStartInfoMessage)
-    case zoneList(ARAPZoneListMessage)
+    /// `0x0006` — `STARTINFOFROMSERVER` (100 B).
+    case startInfoFromServer(ARAPStartInfoFromServerMessage)
+    /// `0x0007` — `STARTINFOFROMREMOTE` (24 B).
+    case startInfoFromRemote(ARAPStartInfoFromRemoteMessage)
+    /// `0x0008` — `ZONELISTINFO` (5+ B).
+    case zoneListInfo(ARAPZoneListMessage)
+    /// `0x0009` — `TICKLE` (10 B).
     case tickle(ARAPTickleMessage)
-    case disconnect(ARAPDisconnectMessage)
+    /// `0x000A` — `TIMELEFT` (8 B).
+    case timeLeft(ARAPTimeLeftMessage)
+    /// `0x000B` — `TIMERESET` (8 B).
+    case timeReset(ARAPTimeResetMessage)
+    /// `0x000C` — `AUTH_RETRY` / `AUTH_CANCEL` (6 B).
+    case authRetry(ARAPAuthRetryMessage)
+    /// `0x000D` — `SERVER_FEATURE_INFO` (24 B).
+    case serverFeatureInfo(ARAPServerFeatureInfoMessage)
 
-    /// Encode this internal message into a complete `ARAPPacket` with `flags = 0x50`
-    /// (`flagInternal | flagLast`, ARAP 2.0 ERS §§3–4).
-    public func encodePacket() -> ARAPPacket {
+    /// Encode this internal message into a complete `ARAPPacket` with `flags = 0x10`
+    /// and the 3-byte body prefix `[seqNum][opcodeHi][opcodeLo]` (forming the 4-byte
+    /// reliable header `[0x10, seqNum, opcodeHi, opcodeLo]` per `OTLib_ARAP.pef` `FUN_10006f4c`).
+    public func encodePacket(sequenceNumber: UInt8) -> ARAPPacket {
         var body = Data()
+        // Byte 1 of wire packet (byte 0 of ARAPPacket.body): reliable sequence number.
+        body.append(sequenceNumber)
+
         switch self {
+        case .ack:
+            // 4 bytes total: [0x10][seq][0x00 0x00] (OTLib_ARAP.pef FUN_10007120).
+            appendBE16(&body, ARAPInternalCommand.ack.rawValue)
+
         case .serverVersion(let msg):
-            // [cmd: 0x0001 (2B)] [lowestVer (4B)] [highestVer (4B)] [capabilities (2B)]
+            // 12 bytes total: [hdr 4B][lowVer 4B][highVer 4B] (FUN_10009d9c).
             appendBE16(&body, ARAPInternalCommand.serverVersion.rawValue)
             appendBE32(&body, msg.lowestVersion.rawValue)
             appendBE32(&body, msg.highestVersion.rawValue)
-            appendBE16(&body, msg.capabilities)
 
-        case .clientVersion(let msg):
-            // [cmd: 0x0002 (2B)] [chosenVer (4B)] [capabilities (2B)]
-            appendBE16(&body, ARAPInternalCommand.clientVersion.rawValue)
+        case .remoteVersion(let msg):
+            // 10 bytes total: [hdr 4B][chosenVer 4B][result i16] (FUN_10009608).
+            appendBE16(&body, ARAPInternalCommand.remoteVersion.rawValue)
             appendBE32(&body, msg.chosenVersion.rawValue)
-            appendBE16(&body, msg.capabilities)
+            appendBE16(&body, UInt16(bitPattern: msg.result))
 
         case .authChallenge(let msg):
-            // [cmd: 0x0003 (2B)] [authMethod (2B)] [serverChallenge (8B)] [serverName pstr] [banner pstr]
+            // 20 bytes total: [hdr 4B][authType u32=1][serverRand 8B][serverAccessFlags u32] (FUN_10009e7c).
             appendBE16(&body, ARAPInternalCommand.authChallenge.rawValue)
-            appendBE16(&body, msg.authMethod.rawValue)
-            body.append(fixedDESBlock(msg.serverChallenge))
-            appendPascalString(&body, msg.serverName, maxBytes: 32)
-            appendPascalString(&body, msg.banner, maxBytes: 200)
+            appendBE32(&body, msg.authType)
+            body.append(fixedDESBlock(msg.serverRand))
+            appendBE32(&body, msg.serverAccessFlags.rawValue)
 
-        case .authResponse(let msg):
-            // [cmd: 0x0004 (2B)] [isGuest (1B)] [reserved (1B)] [clientChallenge (8B)] [clientResponse (8B)] [username pstr]
-            appendBE16(&body, ARAPInternalCommand.authResponse.rawValue)
-            body.append(msg.isGuest ? 0x01 : 0x00)
-            body.append(0x00)
-            body.append(fixedDESBlock(msg.clientChallenge))
-            body.append(fixedDESBlock(msg.clientResponse))
-            appendPascalString(&body, msg.username, maxBytes: 32)
+        case .authRequest(let msg):
+            // 58 bytes total: [hdr 4B][result i16][clientRand 8B][encServerRand 8B][isGuest u16][userName 34B] (FUN_100096f4).
+            appendBE16(&body, ARAPInternalCommand.authRequest.rawValue)
+            appendBE16(&body, UInt16(bitPattern: msg.result))
+            body.append(fixedDESBlock(msg.clientRand))
+            body.append(fixedDESBlock(msg.encryptedServerRand))
+            appendBE16(&body, msg.isGuest ? 1 : 0)
+            let wireUser = (msg.isGuest && msg.username.isEmpty) ? "<Guest>" : msg.username
+            appendFixedPascalString(&body, wireUser, totalBytes: ARAPConstants.fixedPascalStringFieldLength)
 
         case .authResult(let msg):
-            // [cmd: 0x0005 (2B)] [resultCode (Int16 BE)] [serverResponse (8B)] [message pstr]
+            // 16 bytes total: [hdr 4B][result i16][encClientRand 8B][retryAction u16] (FUN_1000a014).
             appendBE16(&body, ARAPInternalCommand.authResult.rawValue)
             appendBE16(&body, UInt16(bitPattern: msg.resultCode.rawValue))
-            body.append(fixedDESBlock(msg.serverResponse))
-            appendPascalString(&body, msg.message, maxBytes: 200)
+            body.append(fixedDESBlock(msg.encryptedClientRand))
+            appendBE16(&body, msg.retryAction.rawValue)
 
-        case .remoteConfig(let msg):
-            // [cmd: 0x0006 (2B)] [preferredNode (1B)] [reserved (1B)] [maxPacketSize (2B)] [flags (2B)]
-            appendBE16(&body, ARAPInternalCommand.remoteConfig.rawValue)
-            body.append(msg.preferredNode)
-            body.append(0x00)
-            appendBE16(&body, msg.maxPacketSize)
-            appendBE16(&body, msg.flags)
-
-        case .startInfo(let msg):
-            // [cmd: 0x0007 (2B)] [assignedNet (2B)] [assignedNode (1B)] [serverNode (1B)]
-            // [serverNet (2B)] [rangeStart (2B)] [rangeEnd (2B)] [maxTime (4B)] [flags (2B)] [defaultZone pstr]
-            appendBE16(&body, ARAPInternalCommand.startInfo.rawValue)
-            appendBE16(&body, msg.assignedNetwork)
-            body.append(msg.assignedNode)
-            body.append(msg.serverNode)
+        case .startInfoFromServer(let msg):
+            // 100 bytes total (FUN_1000a3c8):
+            // [hdr 4B][sendBuf 4B][recvBuf 4B][srvNet 2B][srvNode 2B][timeLimit 4B]
+            // [appearNet 2B][appearNode 2B][serverZone 34B][serverName 34B][opt1 4B][opt2 4B]
+            appendBE16(&body, ARAPInternalCommand.startInfoFromServer.rawValue)
+            appendBE32(&body, msg.sendBufferSize)
+            appendBE32(&body, msg.receiveBufferSize)
             appendBE16(&body, msg.serverNetwork)
-            appendBE16(&body, msg.netRangeStart)
-            appendBE16(&body, msg.netRangeEnd)
-            appendBE32(&body, msg.maxConnectTimeSeconds)
-            appendBE16(&body, msg.flags)
-            appendPascalString(&body, msg.defaultZone, maxBytes: 32)
+            appendBE16(&body, msg.serverNode)
+            appendBE32(&body, msg.connectTimeLimitSeconds)
+            appendBE16(&body, msg.appearNetwork)
+            appendBE16(&body, msg.appearNode)
+            // FUN_1000a3c8 quirk: if serverZone is "*", transmit an empty Pascal string.
+            let wireZone = (msg.serverZone == "*") ? "" : msg.serverZone
+            appendFixedPascalString(&body, wireZone, totalBytes: ARAPConstants.fixedPascalStringFieldLength)
+            appendFixedPascalString(&body, msg.serverName, totalBytes: ARAPConstants.fixedPascalStringFieldLength)
+            appendBE32(&body, msg.option1)
+            appendBE32(&body, msg.option2)
 
-        case .zoneList(let msg):
-            // [cmd: 0x0008 (2B)] [isLast (1B)] [reserved (1B)] [zoneCount (2B)] [zone pstr ...]
-            appendBE16(&body, ARAPInternalCommand.zoneList.rawValue)
+        case .startInfoFromRemote(let msg):
+            // 24 bytes total: [hdr 4B][sendBuf 4B][recvBuf 4B][clientNet 2B][clientNode 2B][opt1 4B][opt2 4B] (FUN_10009a30).
+            appendBE16(&body, ARAPInternalCommand.startInfoFromRemote.rawValue)
+            appendBE32(&body, msg.sendBufferSize)
+            appendBE32(&body, msg.receiveBufferSize)
+            appendBE16(&body, msg.clientNetwork)
+            appendBE16(&body, msg.clientNode)
+            appendBE32(&body, msg.option1)
+            appendBE32(&body, msg.option2)
+
+        case .zoneListInfo(let msg):
+            // 5+ bytes total: [hdr 4B][isLast u8][concatenated Pascal strings...] (FUN_1000a738).
+            // NO zone count field and NO padding after isLast.
+            appendBE16(&body, ARAPInternalCommand.zoneListInfo.rawValue)
             body.append(msg.isLast ? 0x01 : 0x00)
-            body.append(0x00)
-            appendBE16(&body, UInt16(clamping: msg.zones.count))
             for zone in msg.zones {
                 appendPascalString(&body, zone, maxBytes: 32)
             }
 
         case .tickle(let msg):
-            // [cmd: 0x0009 (2B)] [sequence (2B)] [idleSeconds (2B)]
+            // 10 bytes total: [hdr 4B][net u16][timeLeftSeconds u32] (FUN_1000a968).
             appendBE16(&body, ARAPInternalCommand.tickle.rawValue)
-            appendBE16(&body, msg.sequence)
-            appendBE16(&body, msg.idleSeconds)
+            appendBE16(&body, msg.network)
+            appendBE32(&body, msg.timeLeftSeconds)
 
-        case .disconnect(let msg):
-            // [cmd: 0x000A (2B)] [reasonCode (Int16 BE)] [message pstr]
-            appendBE16(&body, ARAPInternalCommand.disconnect.rawValue)
-            appendBE16(&body, UInt16(bitPattern: msg.reasonCode))
-            appendPascalString(&body, msg.message, maxBytes: 200)
+        case .timeLeft(let msg):
+            // 8 bytes total: [hdr 4B][secondsRemaining u32] (FUN_10007b44).
+            appendBE16(&body, ARAPInternalCommand.timeLeft.rawValue)
+            appendBE32(&body, msg.secondsRemaining)
+
+        case .timeReset(let msg):
+            // 8 bytes total: [hdr 4B][secondsRemaining u32] (FUN_10007c18).
+            appendBE16(&body, ARAPInternalCommand.timeReset.rawValue)
+            appendBE32(&body, msg.secondsRemaining)
+
+        case .authRetry(let msg):
+            // 6 bytes total: [hdr 4B][result i16] (FUN_1000996c).
+            appendBE16(&body, ARAPInternalCommand.authRetry.rawValue)
+            appendBE16(&body, UInt16(bitPattern: msg.result))
+
+        case .serverFeatureInfo(let msg):
+            // 24 bytes total (FUN_1000a18c):
+            // [hdr 4B][featureFlags 4B][minPWLen 1B][pad 1B=0][pwExpireDays 2B]
+            // [pwLastChanged 4B][pwExpireInterval 4B][reserved 4B]
+            appendBE16(&body, ARAPInternalCommand.serverFeatureInfo.rawValue)
+            appendBE32(&body, msg.featureFlags)
+            body.append(msg.minPasswordLength)
+            body.append(0x00) // +9 pad byte
+            appendBE16(&body, msg.passwordExpireDays)
+            appendBE32(&body, msg.passwordLastChanged)
+            appendBE32(&body, msg.passwordExpireInterval)
+            appendBE32(&body, msg.reserved)
         }
+
         return ARAPPacket(flags: ARAPConstants.flagsInternalPacket, body: body)
     }
 
-    /// Decode an ARAP internal control message from an `ARAPPacket` whose `isInternal` flag is set.
-    public static func decode(from packet: ARAPPacket) throws -> ARAPInternalMessage {
+    /// Decode an ARAP internal control message and its 1-byte sequence number from an
+    /// `ARAPPacket` whose `isInternal` flag is true (`(flags & 0x40) == 0`,
+    /// `OTLib_ARAP.pef` `FUN_10006c80` & `FUN_10007554`).
+    public static func decode(from packet: ARAPPacket) throws -> (sequenceNumber: UInt8, message: ARAPInternalMessage) {
         guard packet.isInternal else {
             throw ARAPWireError.invalidFlags(packet.flags)
         }
+        // `packet.body` starts at wire byte 1 (`seqNum`), followed by wire bytes 2..3 (`opcode`).
         let bytes = Array(packet.body)
-        guard bytes.count >= 2 else {
+        guard bytes.count >= 3 else {
             throw ARAPWireError.truncatedPacket
         }
-        let rawCmd = readBE16(bytes, at: 0)
+        let seqNum = bytes[0]
+        let rawCmd = readBE16(bytes, at: 1)
         guard let cmd = ARAPInternalCommand(rawValue: rawCmd) else {
             throw ARAPWireError.unknownInternalCommand(rawCmd)
         }
 
+        // Note: `bytes` offsets are shifted by -1 relative to wire byte 0 (`flags`):
+        // wire +4 == bytes[3], wire +6 == bytes[5], wire +8 == bytes[7], etc.
         switch cmd {
+        case .ack:
+            return (seqNum, .ack)
+
         case .serverVersion:
-            guard bytes.count >= 12 else { throw ARAPWireError.truncatedPacket }
-            let lowRaw = readBE32(bytes, at: 2)
-            let highRaw = readBE32(bytes, at: 6)
+            // Total 12B -> body 11B (bytes[0..10])
+            guard bytes.count >= 11 else { throw ARAPWireError.truncatedPacket }
+            let lowRaw = readBE32(bytes, at: 3)
+            let highRaw = readBE32(bytes, at: 7)
             guard let low = ARAPVersion(rawValue: lowRaw) else { throw ARAPWireError.invalidVersion(lowRaw) }
             guard let high = ARAPVersion(rawValue: highRaw) else { throw ARAPWireError.invalidVersion(highRaw) }
-            let caps = readBE16(bytes, at: 10)
-            return .serverVersion(ARAPServerVersionMessage(lowestVersion: low, highestVersion: high, capabilities: caps))
+            return (seqNum, .serverVersion(ARAPServerVersionMessage(lowestVersion: low, highestVersion: high)))
 
-        case .clientVersion:
-            guard bytes.count >= 8 else { throw ARAPWireError.truncatedPacket }
-            let verRaw = readBE32(bytes, at: 2)
+        case .remoteVersion:
+            // Total 10B -> body 9B (bytes[0..8])
+            guard bytes.count >= 9 else { throw ARAPWireError.truncatedPacket }
+            let verRaw = readBE32(bytes, at: 3)
             guard let ver = ARAPVersion(rawValue: verRaw) else { throw ARAPWireError.invalidVersion(verRaw) }
-            let caps = readBE16(bytes, at: 6)
-            return .clientVersion(ARAPClientVersionMessage(chosenVersion: ver, capabilities: caps))
+            let result = Int16(bitPattern: readBE16(bytes, at: 7))
+            return (seqNum, .remoteVersion(ARAPRemoteVersionMessage(chosenVersion: ver, result: result)))
 
         case .authChallenge:
-            guard bytes.count >= 12 else { throw ARAPWireError.truncatedPacket }
-            let methodRaw = readBE16(bytes, at: 2)
-            let method = ARAPAuthMethod(rawValue: methodRaw) ?? .desChallengeResponse
-            let challenge = Data(bytes[4..<12])
-            var cursor = 12
-            let name = try readPascalString(bytes, cursor: &cursor)
-            let banner = cursor < bytes.count ? (try readPascalString(bytes, cursor: &cursor)) : ""
-            return .authChallenge(ARAPAuthChallengeMessage(
-                authMethod: method,
-                serverChallenge: challenge,
-                serverName: name,
-                banner: banner
-            ))
+            // Total 20B -> body 19B (bytes[0..18])
+            guard bytes.count >= 19 else { throw ARAPWireError.truncatedPacket }
+            let authType = readBE32(bytes, at: 3)
+            let serverRand = Data(bytes[7..<15])
+            let accessFlags = ARAPServerAccessFlags(rawValue: readBE32(bytes, at: 15))
+            return (seqNum, .authChallenge(ARAPAuthChallengeMessage(
+                authType: authType,
+                serverRand: serverRand,
+                serverAccessFlags: accessFlags
+            )))
 
-        case .authResponse:
-            guard bytes.count >= 20 else { throw ARAPWireError.truncatedPacket }
-            let isGuest = bytes[2] != 0
-            let clientChallenge = Data(bytes[4..<12])
-            let clientResponse = Data(bytes[12..<20])
-            var cursor = 20
-            let username = cursor < bytes.count ? (try readPascalString(bytes, cursor: &cursor)) : ""
-            return .authResponse(ARAPAuthResponseMessage(
+        case .authRequest:
+            // Total 58B -> body 57B (bytes[0..56])
+            guard bytes.count >= 57 else { throw ARAPWireError.truncatedPacket }
+            let result = Int16(bitPattern: readBE16(bytes, at: 3))
+            let clientRand = Data(bytes[5..<13])
+            let encServerRand = Data(bytes[13..<21])
+            let isGuest = readBE16(bytes, at: 21) != 0
+            let username = readFixedPascalString(bytes, at: 23, fieldLength: ARAPConstants.fixedPascalStringFieldLength)
+            return (seqNum, .authRequest(ARAPAuthRequestMessage(
+                result: result,
+                clientRand: clientRand,
+                encryptedServerRand: encServerRand,
                 isGuest: isGuest,
-                username: username,
-                clientChallenge: clientChallenge,
-                clientResponse: clientResponse
-            ))
+                username: username
+            )))
 
         case .authResult:
-            guard bytes.count >= 12 else { throw ARAPWireError.truncatedPacket }
-            let rawCode = Int16(bitPattern: readBE16(bytes, at: 2))
+            // Total 16B -> body 15B (bytes[0..14])
+            guard bytes.count >= 15 else { throw ARAPWireError.truncatedPacket }
+            let rawCode = Int16(bitPattern: readBE16(bytes, at: 3))
             let resultCode = ARAPResultCode(rawValue: rawCode) ?? .invalidCredentials
-            let serverResponse = Data(bytes[4..<12])
-            var cursor = 12
-            let message = cursor < bytes.count ? (try readPascalString(bytes, cursor: &cursor)) : ""
-            return .authResult(ARAPAuthResultMessage(
+            let encClientRand = Data(bytes[5..<13])
+            let retryRaw = readBE16(bytes, at: 13)
+            let retryAction = ARAPAuthRetryAction(rawValue: retryRaw) ?? .failDisconnect
+            return (seqNum, .authResult(ARAPAuthResultMessage(
                 resultCode: resultCode,
-                serverResponse: serverResponse,
-                message: message
-            ))
+                encryptedClientRand: encClientRand,
+                retryAction: retryAction
+            )))
 
-        case .remoteConfig:
-            guard bytes.count >= 8 else { throw ARAPWireError.truncatedPacket }
-            let preferredNode = bytes[2]
-            let maxPkt = readBE16(bytes, at: 4)
-            let flags = readBE16(bytes, at: 6)
-            return .remoteConfig(ARAPRemoteConfigMessage(
-                preferredNode: preferredNode,
-                maxPacketSize: maxPkt,
-                flags: flags
-            ))
+        case .startInfoFromServer:
+            // Total 100B -> body 99B (bytes[0..98])
+            guard bytes.count >= 99 else { throw ARAPWireError.truncatedPacket }
+            let sendBuf = readBE32(bytes, at: 3)
+            let recvBuf = readBE32(bytes, at: 7)
+            let srvNet = readBE16(bytes, at: 11)
+            let srvNode = readBE16(bytes, at: 13)
+            let timeLimit = readBE32(bytes, at: 15)
+            let appearNet = readBE16(bytes, at: 19)
+            let appearNode = readBE16(bytes, at: 21)
+            let srvZone = readFixedPascalString(bytes, at: 23, fieldLength: ARAPConstants.fixedPascalStringFieldLength)
+            let srvName = readFixedPascalString(bytes, at: 57, fieldLength: ARAPConstants.fixedPascalStringFieldLength)
+            let opt1 = readBE32(bytes, at: 91)
+            let opt2 = readBE32(bytes, at: 95)
+            return (seqNum, .startInfoFromServer(ARAPStartInfoFromServerMessage(
+                sendBufferSize: sendBuf,
+                receiveBufferSize: recvBuf,
+                serverNetwork: srvNet,
+                serverNode: srvNode,
+                connectTimeLimitSeconds: timeLimit,
+                appearNetwork: appearNet,
+                appearNode: appearNode,
+                serverZone: srvZone,
+                serverName: srvName,
+                option1: opt1,
+                option2: opt2
+            )))
 
-        case .startInfo:
-            guard bytes.count >= 18 else { throw ARAPWireError.truncatedPacket }
-            let assignedNet = readBE16(bytes, at: 2)
-            let assignedNode = bytes[4]
-            let serverNode = bytes[5]
-            let serverNet = readBE16(bytes, at: 6)
-            let rangeStart = readBE16(bytes, at: 8)
-            let rangeEnd = readBE16(bytes, at: 10)
-            let maxTime = readBE32(bytes, at: 12)
-            let flags = readBE16(bytes, at: 16)
-            var cursor = 18
-            let zone = cursor < bytes.count ? (try readPascalString(bytes, cursor: &cursor)) : ARAPConstants.defaultZone
-            return .startInfo(ARAPStartInfoMessage(
-                assignedNetwork: assignedNet,
-                assignedNode: assignedNode,
-                serverNetwork: serverNet,
-                serverNode: serverNode,
-                netRangeStart: rangeStart,
-                netRangeEnd: rangeEnd,
-                defaultZone: zone,
-                maxConnectTimeSeconds: maxTime,
-                flags: flags
-            ))
+        case .startInfoFromRemote:
+            // Total 24B -> body 23B (bytes[0..22])
+            guard bytes.count >= 23 else { throw ARAPWireError.truncatedPacket }
+            let sendBuf = readBE32(bytes, at: 3)
+            let recvBuf = readBE32(bytes, at: 7)
+            let cliNet = readBE16(bytes, at: 11)
+            let cliNode = readBE16(bytes, at: 13)
+            let opt1 = readBE32(bytes, at: 15)
+            let opt2 = readBE32(bytes, at: 19)
+            return (seqNum, .startInfoFromRemote(ARAPStartInfoFromRemoteMessage(
+                sendBufferSize: sendBuf,
+                receiveBufferSize: recvBuf,
+                clientNetwork: cliNet,
+                clientNode: cliNode,
+                option1: opt1,
+                option2: opt2
+            )))
 
-        case .zoneList:
-            guard bytes.count >= 6 else { throw ARAPWireError.truncatedPacket }
-            let isLast = bytes[2] != 0
-            let count = Int(readBE16(bytes, at: 4))
-            var cursor = 6
+        case .zoneListInfo:
+            // Total 5+B -> body 4+B (bytes[3] = isLast, bytes[4...] = concatenated Pascal zone strings)
+            guard bytes.count >= 4 else { throw ARAPWireError.truncatedPacket }
+            let isLast = bytes[3] != 0
+            var cursor = 4
             var zones: [String] = []
-            zones.reserveCapacity(min(count, 64))
-            for _ in 0..<count {
-                guard cursor < bytes.count else { break }
-                zones.append(try readPascalString(bytes, cursor: &cursor))
+            while cursor < bytes.count {
+                let z = try readPascalString(bytes, cursor: &cursor)
+                if !z.isEmpty {
+                    zones.append(z)
+                }
             }
-            return .zoneList(ARAPZoneListMessage(isLast: isLast, zones: zones))
+            return (seqNum, .zoneListInfo(ARAPZoneListMessage(isLast: isLast, zones: zones)))
 
         case .tickle:
-            guard bytes.count >= 6 else { throw ARAPWireError.truncatedPacket }
-            return .tickle(ARAPTickleMessage(
-                sequence: readBE16(bytes, at: 2),
-                idleSeconds: readBE16(bytes, at: 4)
-            ))
+            // Total 10B -> body 9B (bytes[0..8])
+            guard bytes.count >= 9 else { throw ARAPWireError.truncatedPacket }
+            let net = readBE16(bytes, at: 3)
+            let timeLeft = readBE32(bytes, at: 5)
+            return (seqNum, .tickle(ARAPTickleMessage(network: net, timeLeftSeconds: timeLeft)))
 
-        case .disconnect:
-            guard bytes.count >= 4 else { throw ARAPWireError.truncatedPacket }
-            let reason = Int16(bitPattern: readBE16(bytes, at: 2))
-            var cursor = 4
-            let message = cursor < bytes.count ? (try readPascalString(bytes, cursor: &cursor)) : ""
-            return .disconnect(ARAPDisconnectMessage(reasonCode: reason, message: message))
+        case .timeLeft:
+            // Total 8B -> body 7B (bytes[0..6])
+            guard bytes.count >= 7 else { throw ARAPWireError.truncatedPacket }
+            return (seqNum, .timeLeft(ARAPTimeLeftMessage(secondsRemaining: readBE32(bytes, at: 3))))
+
+        case .timeReset:
+            // Total 8B -> body 7B (bytes[0..6])
+            guard bytes.count >= 7 else { throw ARAPWireError.truncatedPacket }
+            return (seqNum, .timeReset(ARAPTimeResetMessage(secondsRemaining: readBE32(bytes, at: 3))))
+
+        case .authRetry:
+            // Total 6B -> body 5B (bytes[0..4])
+            guard bytes.count >= 5 else { throw ARAPWireError.truncatedPacket }
+            return (seqNum, .authRetry(ARAPAuthRetryMessage(result: Int16(bitPattern: readBE16(bytes, at: 3)))))
+
+        case .serverFeatureInfo:
+            // Total 24B -> body 23B (bytes[0..22])
+            guard bytes.count >= 23 else { throw ARAPWireError.truncatedPacket }
+            let flags = readBE32(bytes, at: 3)
+            let minPW = bytes[7]
+            // bytes[8] is +9 pad
+            let expireDays = readBE16(bytes, at: 9)
+            let lastChanged = readBE32(bytes, at: 11)
+            let expireInterval = readBE32(bytes, at: 15)
+            let reserved = readBE32(bytes, at: 19)
+            return (seqNum, .serverFeatureInfo(ARAPServerFeatureInfoMessage(
+                featureFlags: flags,
+                minPasswordLength: minPW,
+                passwordExpireDays: expireDays,
+                passwordLastChanged: lastChanged,
+                passwordExpireInterval: expireInterval,
+                reserved: reserved
+            )))
         }
     }
 }
 
-// MARK: - ARAP 2.0 DES Challenge-Response Authentication (ARAP 2.0 ERS §4.2 & RFC 2869 §5.1)
+// MARK: - ARAP 2.0 DES Challenge-Response Authentication (`OTLib_ARAP.pef` `FUN_1000d4dc` / `FUN_1000df1c`)
 
-/// DES mutual challenge-response cryptography for ARAP 2.0 authentication, reusing
-/// `DESEncryptor` and `PasswordKeyPreparer` from `AFPProtocol`.
+/// Authentic DES ECB mutual challenge-response cryptography for ARAP 1.0/2.0 authentication,
+/// verified bit-exact against `OTLib_ARAP.pef` (`FUN_1000d4dc(..., 2)`, `FUN_1000de68`,
+/// `FUN_1000df1c`, `FUN_1000e0ac`).
 ///
-/// Per Apple ARAP 2.0 ERS §4.2 & IETF RFC 2869 §5.1 ("ARAP-Password" /
-/// "ARAP-Challenge-Response"):
-/// 1. User passwords are up to 8 MacRoman characters, null-padded to 8 bytes (no bit-shift,
-///    matching regular DES ECB key layout — unlike AFP 2-Way Randnum which left-shifts by 1 bit).
-/// 2. The client proves knowledge of the password by returning `DES_ECB_Encrypt(serverChallenge, key)`.
-/// 3. The server proves mutual knowledge of the password by returning `DES_ECB_Encrypt(clientChallenge, key)`.
+/// Key derivation (`OTLib_ARAP.pef` `FUN_1000d4dc` at `0x1000d510..0x1000d54c`):
+/// 1. The MacRoman password is truncated to 8 bytes and right-padded with `0x00` to 8 bytes (`FUN_1000de68`).
+/// 2. Because both `FUN_1000df1c` (encrypt) and `FUN_1000e0ac` (decrypt) pass `param_3 = 2`,
+///    Apple shifts the 8-byte key **left by 1 bit** (identical to 68k `LSL` / AFP 2-Way Randnum
+///    `PasswordKeyPreparer.prepareTwoWayKey`: `key[i] = byte << 1`) prior to FIPS 46-3 DES PC-1.
+/// 3. Mutual challenge-response uses standard FIPS 46-3 **DES ECB** over 8-byte blocks.
 public enum ARAPAuthCrypto {
     /// Generate a random 8-byte (64-bit) DES challenge nonce.
     public static func generateChallenge() -> Data {
@@ -717,17 +1145,41 @@ public enum ARAPAuthCrypto {
     }
 
     /// Derive the 8-byte ARAP DES key from a plaintext password (MacRoman, max 8 bytes,
-    /// null-padded, no left-shift) per ARAP 2.0 ERS §4.2 & RFC 2869 §5.1.
+    /// null-padded, **shifted left 1 bit per byte** via `PasswordKeyPreparer.prepareTwoWayKey`)
+    /// per `OTLib_ARAP.pef` `FUN_1000d4dc(..., 2)` & `FUN_1000df1c`.
     public static func deriveDESKey(from password: String) -> Data {
-        PasswordKeyPreparer.prepareRegularKey(password)
+        PasswordKeyPreparer.prepareTwoWayKey(password)
+    }
+
+    /// Derive the 8-byte ARAP DES key directly from raw MacRoman password bytes
+    /// (truncated/null-padded to 8 bytes, each byte shifted left 1 bit: `byte << 1`)
+    /// per `OTLib_ARAP.pef` `FUN_1000de68` & `FUN_1000d4dc(..., 2)`.
+    public static func deriveDESKey(fromRawPasswordBytes rawBytes: Data) -> Data {
+        var keyBytes = Array(rawBytes.prefix(ARAPConstants.desBlockLength))
+        while keyBytes.count < ARAPConstants.desBlockLength {
+            keyBytes.append(0)
+        }
+        for i in 0..<keyBytes.count {
+            keyBytes[i] = keyBytes[i] << 1
+        }
+        return Data(keyBytes)
     }
 
     /// Compute the 8-byte DES ECB response to an 8-byte ARAP challenge using `password`.
     public static func computeResponse(challenge: Data, password: String) throws -> Data {
+        try computeResponse(challenge: challenge, key: deriveDESKey(from: password))
+    }
+
+    /// Compute the 8-byte DES ECB response to an 8-byte ARAP challenge using raw MacRoman password bytes.
+    public static func computeResponse(challenge: Data, rawPasswordBytes: Data) throws -> Data {
+        try computeResponse(challenge: challenge, key: deriveDESKey(fromRawPasswordBytes: rawPasswordBytes))
+    }
+
+    /// Encrypt an 8-byte challenge block under a pre-shifted 8-byte DES key.
+    private static func computeResponse(challenge: Data, key: Data) throws -> Data {
         guard challenge.count == ARAPConstants.desBlockLength else {
             throw ARAPWireError.invalidChallengeLength(challenge.count)
         }
-        let key = deriveDESKey(from: password)
         do {
             return try DESEncryptor.encrypt(challenge, key: key)
         } catch {
@@ -752,26 +1204,25 @@ public enum ARAPAuthCrypto {
     }
 }
 
-// MARK: - ARAP <-> DDP Data Packet Encapsulation (ARAP 2.0 ERS §5)
+// MARK: - ARAP <-> DDP Data Packet Encapsulation (`OTLib_ARAP.pef` `FUN_1000533c` / `FUN_10005820`)
 
-/// Encapsulation and decapsulation between ARAP AppleTalk Data packets (`Flags = 0x10`)
-/// and AppleTalk `DDPDatagram` values per Apple ARAP 2.0 ERS §5 and *Inside AppleTalk,
+/// Encapsulation and decapsulation between authentic ARAP AppleTalk Data packets (`Flags = 0x50`)
+/// and AppleTalk `DDPDatagram` values per `OTLib_ARAP.pef` (`FUN_1000533c`, `FUN_10005778`,
+/// `FUN_100057bc`, `FUN_100057d4`, `FUN_100057ec`, `FUN_10005820`) and *Inside AppleTalk,
 /// Second Edition* Ch. 1 (Fig. 1-4) & Ch. 4 (Figs. 4-3 & 4-4).
 ///
-/// Wire layout of an ARAP AppleTalk data packet body (immediately after flags byte `0x10`):
+/// Authentic uncompressed wire layout (`OTLib_ARAP.pef` `FUN_1000533c`):
 /// ```
-/// +------------+------------+-----------+----------------------------------------+
-/// | DestNode(1)| SrcNode(1) | LAPType(1)| DDP Header (13B long / 5B short) + Data|
-/// +------------+------------+-----------+----------------------------------------+
+/// +------+------+------+------+----------------------------------------------+
+/// | 0x50 | 0x00 | 0x00 | 0x02 | Long DDP Header (13 B) + Payload (<= 586 B)  |
+/// | Flag | DstN | SrcN | Type | (max 599 B total DDP per FUN_10005820)       |
+/// +------+------+------+------+----------------------------------------------+
 /// ```
-/// - `LAPType = 0x02`: Long DDP header (13 bytes, carrying full source/destination net.node.socket).
-/// - `LAPType = 0x01`: Short DDP header (5 bytes, expanded on decode using the session's
-///   assigned network/node and the 3-byte LAP header's `DestNode`/`SrcNode`).
 public enum ARAPDataPacket {
-    /// Encode a `DDPDatagram` into a complete ARAP AppleTalk data packet (`flags = 0x10`)
-    /// with a 3-byte LLAP/SRP header (`lapType = 0x02`) and Long DDP header.
+    /// Encode a `DDPDatagram` into an authentic uncompressed ARAP AppleTalk data packet:
+    /// `[0x50, 0x00, 0x00, 0x02]` + Long DDP header & payload (`OTLib_ARAP.pef` `FUN_1000533c`).
     public static func encode(datagram: DDPDatagram) -> ARAPPacket {
-        // Compute/preserve DDP header + payload via AppleTalkCore's DDPHelper (Inside AppleTalk Ch. 4 Fig. 4-4).
+        // Compute/preserve Long DDP header + payload via AppleTalkCore's DDPHelper (Inside AppleTalk Ch. 4 Fig. 4-4).
         let ddpBytes = DDPHelper.buildLongHeader(
             destination: datagram.destination,
             source: datagram.source,
@@ -781,25 +1232,26 @@ public enum ARAPDataPacket {
             checksum: datagram.checksum
         )
         var body = Data(capacity: 3 + ddpBytes.count)
-        // 3-byte SRP/LLAP envelope: destNode, srcNode, lapType = 0x02 (Long DDP).
-        body.append(datagram.destination.node)
-        body.append(datagram.source.node)
+        // OTLib_ARAP.pef FUN_100057bc / FUN_100057d4 / FUN_100057ec:
+        // Always writes fixed 3-byte LLAP prefix [0x00, 0x00, 0x02] (Long DDP).
+        body.append(0x00)
+        body.append(0x00)
         body.append(ARAPConstants.lapTypeLongDDP)
         body.append(ddpBytes)
         return ARAPPacket(flags: ARAPConstants.flagsDataPacket, body: body)
     }
 
-    /// Decode an ARAP AppleTalk data packet (`flags & 0x40 == 0`) into a `DDPDatagram`.
+    /// Decode an ARAP AppleTalk data packet (`flags & 0x40 != 0`) into a `DDPDatagram`
+    /// (`OTLib_ARAP.pef` `FUN_10005820`).
     ///
-    /// If the remote Mac sent a Short DDP packet (`lapType == 0x01`), the missing network
-    /// and node fields are populated from the 3-byte LAP header and `defaultSourceNet` /
-    /// `defaultDestNet` per *Inside AppleTalk, 2nd Ed.*, Ch. 4 p. 4-14.
+    /// Canonical ARAP data packets carry `[0x50, 0x00, 0x00, 0x02]` + Long DDP (<= 599 bytes).
+    /// Short DDP (`lapType == 0x01`) is also decoded gracefully if received from legacy peers.
     public static func decode(
         from packet: ARAPPacket,
         defaultSourceNet: UInt16 = 0,
         defaultDestNet: UInt16 = 0
     ) throws -> DDPDatagram {
-        guard !packet.isInternal else {
+        guard packet.isData else {
             throw ARAPWireError.invalidFlags(packet.flags)
         }
         let body = packet.body
@@ -815,6 +1267,10 @@ public enum ARAPDataPacket {
         }
 
         let ddpSlice = Data(body[(base + 3)...])
+        // OTLib_ARAP.pef FUN_10005820 drops any DDP packet exceeding 599 bytes.
+        guard ddpSlice.count <= ARAPConstants.maxDDPPacketLength else {
+            throw ARAPWireError.malformedDDPEnvelope
+        }
         guard let parsed = DDPHelper.parse(ddpSlice, lapType: lapType) else {
             throw ARAPWireError.malformedDDPEnvelope
         }
@@ -889,6 +1345,33 @@ private func appendPascalString(_ data: inout Data, _ string: String, maxBytes: 
     }
     data.append(UInt8(encoded.count))
     data.append(contentsOf: encoded)
+}
+
+/// Append a fixed-width Pascal string buffer (`1B length + up to (totalBytes - 1) MacRoman bytes + 0x00 pad`)
+/// matching Classic Mac OS `Str32` / 34-byte aligned Pascal fields in `OTLib_ARAP.pef`.
+private func appendFixedPascalString(_ data: inout Data, _ string: String, totalBytes: Int) {
+    let maxStrLen = min(32, max(0, totalBytes - 1))
+    let encoded: [UInt8]
+    if let macRoman = MacRomanCodec.encode(string) {
+        encoded = Array(macRoman.prefix(maxStrLen))
+    } else {
+        encoded = Array(string.utf8.prefix(maxStrLen))
+    }
+    data.append(UInt8(encoded.count))
+    data.append(contentsOf: encoded)
+    let padCount = totalBytes - 1 - encoded.count
+    if padCount > 0 {
+        data.append(contentsOf: [UInt8](repeating: 0, count: padCount))
+    }
+}
+
+private func readFixedPascalString(_ bytes: [UInt8], at offset: Int, fieldLength: Int) -> String {
+    guard offset < bytes.count, offset + fieldLength <= bytes.count else { return "" }
+    let declaredLen = Int(bytes[offset])
+    let clampedLen = min(declaredLen, fieldLength - 1)
+    guard clampedLen > 0 else { return "" }
+    let slice = Data(bytes[(offset + 1)..<(offset + 1 + clampedLen)])
+    return MacRomanCodec.decode(slice) ?? String(decoding: slice, as: UTF8.self)
 }
 
 private func readPascalString(_ bytes: [UInt8], cursor: inout Int) throws -> String {

@@ -5,9 +5,18 @@
 // answerer state machine for ARAP serial and TCP (WiModem232 / emulator) links.
 //
 // Zero regular expressions: all AT command lines and modem result codes are
-// tokenized with explicit byte/character state machines per ITU-T V.250
-// ("Serial asynchronous automatic dialling and control") and classic Hayes
-// Smartmodem conventions used by Apple Remote Access CCL scripts.
+// tokenized with explicit byte/character state machines per:
+// - ITU-T V.250 ("Serial asynchronous automatic dialling and control").
+// - Apple Computer, "ARA 3.0 Modem Scripting Guide" (`ARA_Modem_Scripting_Guide.txt`)
+//   and all 60 stock Classic Mac OS 9.2.2 Apple CCL modem scripts
+//   (`Apple Personal Modem`, `Hayes Optima 288`, `US Robotics Universal`,
+//   `Null Modem 9600/19200/57600/115200`, etc.):
+//   - Multi-part dialing with trailing `;` (`ATD...;\r`, used 61x in stock CCLs)
+//     MUST return `OK\r\n` and remain in command state.
+//   - Extended AT modifiers (`=`, `@`, `>`, `*`, `+`, `&`, `\`, `%`, `-`) and
+//     bare `%C0\r` (`Apple Personal Modem` line 91) MUST return `OK\r\n`.
+//   - Direct-connect / Null-Modem CCLs emit raw `OTLib$AR2` `0x01 0x1B 0x02`
+//     (`SOH ESC STX`, `OTLib_AR2.pef` `FUN_100004f4`) with zero AT commands.
 
 #if os(WASI)
 import FoundationEssentials
@@ -17,18 +26,20 @@ import Foundation
 
 // MARK: - AT Modem Mode & Events
 
-/// Operating mode of `ATModemResponder` before the link transitions to binary MNP4/ARAP.
+/// Operating mode of `ATModemResponder` before the link transitions to binary AR2/MNP4.
 public enum ATModemMode: String, Codable, CaseIterable, Sendable {
     /// Emulate a local Hayes modem for direct null-modem cables, WiModem232, and
     /// Classic Mac emulators (SheepShaver / Basilisk II / Mini vMac / QEMU):
-    /// answers `ATZ`, `ATE0`, `ATS0=1`, `ATDT...` → `CONNECT <baud>`, and also
-    /// auto-detects raw `SYN DLE STX` MNP4 frames if the Mac uses a Direct Connect CCL.
+    /// answers stock Apple CCL AT scripts (`ATZ`, `ATE0`, `ATS0=1`, `ATD...;` -> `OK`,
+    /// `ATDT...` -> `CONNECT <baud>`, extended `%A2=95`/`@B0=2`/`at>vdl`/`%C0`),
+    /// and auto-detects raw Apple `OTLib$AR2` `SOH ESC STX` (`0x01 0x1B 0x02`) frames
+    /// when a Classic Mac uses a `Null Modem` CCL script.
     case nullModemEmulator
     /// Control a real physical Hayes/V.34/V.90 modem attached to a serial port:
     /// sends init string (`ATZ` / `ATE0V1`), waits for `RING`, answers with `ATA`,
-    /// and enters binary MNP4/ARAP upon receiving `CONNECT`.
+    /// and enters binary AR2/MNP4 upon receiving `CONNECT`.
     case physicalModemAnswer
-    /// Bypass AT modem handling entirely and expect raw MNP4 frames immediately.
+    /// Bypass AT modem handling entirely and expect raw Apple AR2/MNP4 frames immediately.
     case directRawMNP4
 }
 
@@ -36,12 +47,12 @@ public enum ATModemMode: String, Codable, CaseIterable, Sendable {
 public struct ATModemStepResult: Equatable, Sendable {
     /// ASCII bytes to write back to the serial port / TCP socket (echo, `OK`, `CONNECT`, `ATA`).
     public var bytesToSend: Data
-    /// `true` on the transition where carrier is established and binary MNP4 framing begins.
+    /// `true` on the transition where carrier is established and binary AR2/MNP4 framing begins.
     public var enteredDataMode: Bool
     /// Negotiated or advertised DCE speed in bits/sec when entering data mode (if known).
     public var connectSpeed: UInt32?
-    /// Any trailing binary bytes (e.g., an immediate `SYN DLE STX` MNP4 frame) that belong
-    /// to the MNP4 framer after entering `.onlineData`.
+    /// Any trailing binary bytes (e.g., an immediate `SOH ESC STX` AR2 frame) that belong
+    /// to the `MNP4AsyncFramer` after entering `.onlineData`.
     public var trailingDataBytes: Data
     /// `true` if a physical modem reported `NO CARRIER` / hangup after being online.
     public var carrierLost: Bool
@@ -61,14 +72,17 @@ public struct ATModemStepResult: Equatable, Sendable {
     }
 }
 
-// MARK: - AT Modem Responder State Machine (ITU-T V.250)
+// MARK: - AT Modem Responder State Machine (ITU-T V.250 & Apple ARA CCL Spec)
 
 /// Pure-Swift finite-state machine implementing both:
 /// 1. **Null-Modem / Virtual Modem Emulator** (`ATModemMode.nullModemEmulator`):
-///    Parses Hayes `AT` command lines (ITU-T V.250 §5.2–§6.3) sent by Apple Remote Access
-///    CCL scripts (`ATZ`, `ATE0`/`ATE1`, `ATQ0`/`ATQ1`, `ATV0`/`ATV1`, `ATS0=n`, `AT&F`,
-///    `AT&C1`, `AT&D2`, `ATM0`, `ATX4`, `ATDT<digits>` / `ATDP<digits>` / `ATA` / `ATH`)
-///    without regexes, plus auto-detection of raw MNP4 `SYN DLE STX` for direct-connect CCLs.
+///    Parses Hayes `AT` command lines (ITU-T V.250 §5.2–§6.3) and vendor-extended
+///    commands emitted by all 60 stock Classic Mac OS Apple Remote Access CCL scripts
+///    (`ATZ`, `ATE0`/`ATE1`, `ATQ0`/`ATQ1`, `ATV0`/`ATV1`, `ATS0=n`, `AT&F`, `AT&Q6`,
+///    `AT\N0`, `AT%A2=95`, `AT@B0=2`, `AT*NC10`, `AT+MS=...`, `at>vdl`, bare `%C0`,
+///    multi-part `ATD...;` returning `OK\r\n`, and final `ATDT<digits>` / `ATDP<digits>` /
+///    `ATA` returning `CONNECT <baud>`) without regexes, plus auto-detection of raw
+///    Apple `OTLib$AR2` `SOH ESC STX` (`0x01 0x1B 0x02`) for `Null Modem` CCLs.
 /// 2. **Physical Modem Answerer** (`ATModemMode.physicalModemAnswer`):
 ///    Initializes an external Hayes modem, answers incoming `RING` indications with `ATA\r`,
 ///    and transitions to `.onlineData` upon receiving `CONNECT [speed]`.
@@ -79,7 +93,7 @@ public struct ATModemResponder: Sendable {
         case command
         /// Physical modem has received `RING`, sent `ATA`, and is awaiting `CONNECT`.
         case answering
-        /// Carrier established; bytes pass transparently to the MNP4/ARAP layer.
+        /// Carrier established; bytes pass transparently to the AR2/MNP4 layer.
         case onlineData
     }
 
@@ -103,7 +117,7 @@ public struct ATModemResponder: Sendable {
 
     /// Line accumulator for incoming ASCII command/response bytes (bounded to 256 bytes).
     private var lineBuffer: [UInt8] = []
-    /// Tracks consecutive `SYN` / `DLE` prefix bytes for raw MNP4 auto-detection.
+    /// Tracks consecutive `SOH` (`0x01`) / `ESC` (`0x1B`) prefix bytes for raw AR2 auto-detection.
     private var mnpDetectBytes: [UInt8] = []
     /// Maximum buffered AT line length (ITU-T V.250 §5.2.4 specifies >= 40 chars; 256 is generous).
     private static let maxLineLength = 256
@@ -150,7 +164,7 @@ public struct ATModemResponder: Sendable {
         var i = 0
         while i < bytes.count {
             if state == .onlineData {
-                // Hand remaining bytes of this chunk directly to MNP4.
+                // Hand remaining bytes of this chunk directly to MNP4AsyncFramer.
                 result.trailingDataBytes.append(contentsOf: bytes[i...])
                 break
             }
@@ -166,8 +180,9 @@ public struct ATModemResponder: Sendable {
                 result.trailingDataBytes.append(b)
 
             case .nullModemEmulator:
-                // Auto-detect raw MNP4 `SYN DLE STX` (0x16 0x10 0x02) when a Classic Mac
-                // uses a Direct Connect CCL script that skips AT commands entirely.
+                // Auto-detect raw Apple OTLib$AR2 `SOH ESC STX` (0x01 0x1B 0x02) when a
+                // Classic Mac uses a `Null Modem 9600/19200/57600/115200` CCL script that
+                // skips AT commands entirely (OTLib_AR2.pef FUN_100004f4).
                 if lineBuffer.isEmpty && tryAutoDetectMNP4(byte: b, result: &result) {
                     continue
                 }
@@ -180,13 +195,13 @@ public struct ATModemResponder: Sendable {
         return result
     }
 
-    // MARK: - Raw MNP4 Auto-Detection
+    // MARK: - Raw Apple AR2 / MNP4 Auto-Detection (`OTLib_AR2.pef` `FUN_100004f4`)
 
-    /// Detect the 3-byte MNP4 async header `SYN (0x16) DLE (0x10) STX (0x02)` at the
-    /// start of a stream so direct null-modem ARA clients connect without needing `ATDT`.
+    /// Detect the 3-byte Apple `OTLib$AR2` async header `SOH (0x01) ESC (0x1B) STX (0x02)`
+    /// at the start of a stream so `Null Modem` ARA CCLs connect without needing `ATDT`.
     private mutating func tryAutoDetectMNP4(byte: UInt8, result: inout ATModemStepResult) -> Bool {
         if mnpDetectBytes.isEmpty {
-            if byte == MNP4Constants.syn {
+            if byte == MNP4Constants.soh {
                 mnpDetectBytes = [byte]
                 return true
             }
@@ -194,11 +209,11 @@ public struct ATModemResponder: Sendable {
         }
 
         if mnpDetectBytes.count == 1 {
-            if byte == MNP4Constants.dle {
+            if byte == MNP4Constants.esc {
                 mnpDetectBytes.append(byte)
                 return true
-            } else if byte == MNP4Constants.syn {
-                // Extra leading SYN sync byte.
+            } else if byte == MNP4Constants.soh {
+                // Extra leading SOH sync byte.
                 return true
             } else {
                 mnpDetectBytes.removeAll(keepingCapacity: true)
@@ -208,15 +223,15 @@ public struct ATModemResponder: Sendable {
 
         if mnpDetectBytes.count == 2 {
             if byte == MNP4Constants.stx {
-                // Confirmed raw MNP4 frame start: switch immediately to onlineData and
-                // replay SYN DLE STX into trailingDataBytes for the MNP4AsyncFramer.
+                // Confirmed raw Apple AR2 frame start: switch immediately to onlineData and
+                // replay SOH ESC STX into trailingDataBytes for MNP4AsyncFramer.
                 mnpDetectBytes.removeAll(keepingCapacity: true)
                 state = .onlineData
                 result.enteredDataMode = true
                 result.connectSpeed = advertisedBaudRate
                 result.trailingDataBytes.append(contentsOf: [
-                    MNP4Constants.syn,
-                    MNP4Constants.dle,
+                    MNP4Constants.soh,
+                    MNP4Constants.esc,
                     MNP4Constants.stx,
                 ])
                 return true
@@ -230,7 +245,7 @@ public struct ATModemResponder: Sendable {
         return false
     }
 
-    // MARK: - Null-Modem AT Command Parser (ITU-T V.250 §5.2–§6.3)
+    // MARK: - Null-Modem AT Command Parser (ITU-T V.250 & Stock Apple CCLs)
 
     /// Accumulate one command byte, echoing if `ATE1` is active, and execute the command
     /// line on `CR` (`0x0D`) per ITU-T V.250 §5.2.1.
@@ -269,17 +284,36 @@ public struct ATModemResponder: Sendable {
     }
 
     /// Parse and execute a single Hayes `AT...` command line using a deterministic
-    /// character scanner (ITU-T V.250 §5.2.2–§5.4; zero regular expressions).
+    /// character scanner (ITU-T V.250 §5.2.2–§5.4 & stock Apple CCL scripts; zero regexes).
     private mutating func executeATCommandLine(_ rawLine: String, result: inout ATModemStepResult) {
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         let chars = Array(trimmed.uppercased())
-        // V.250 §5.2.2: Command lines begin with "AT" (or "A/" repeat, handled as OK).
+
+        // V.250 §5.2.2: "A/" repeats the previous command (handled as OK).
         if chars.count == 2 && chars[0] == "A" && chars[1] == "/" {
             appendResultCode(.ok, to: &result.bytesToSend)
             return
         }
+
+        // Authentic Apple CCL quirk: stock `Apple Personal Modem` (line 91) sends bare
+        // `%C0\r` WITHOUT an `AT` prefix and expects `OK\r\n`. Accept bare `%<cmd>` lines.
+        if chars.first == "%" {
+            var idx = 1
+            if idx < chars.count && chars[idx].isLetter {
+                while idx < chars.count && chars[idx].isLetter { idx += 1 }
+                _ = consumeDigits(chars, from: &idx)
+                consumeOptionalAssignmentOrQuery(chars, from: &idx)
+                if idx == chars.count {
+                    appendResultCode(.ok, to: &result.bytesToSend)
+                    return
+                }
+            }
+            appendResultCode(.error, to: &result.bytesToSend)
+            return
+        }
+
         guard chars.count >= 2, chars[0] == "A", chars[1] == "T" else {
             appendResultCode(.error, to: &result.bytesToSend)
             return
@@ -298,13 +332,27 @@ public struct ATModemResponder: Sendable {
             switch ch {
             case "D":
                 // Dial command (ATD / ATDT / ATDP): rest of line is dial string (V.250 §6.3.1).
+                // Stock Apple CCL quirk (61 occurrences across `Apple Personal Modem`,
+                // `Hayes Optima 288`, `US Robotics Universal`, etc.):
+                // Multi-segment dialing sends `ATD^3^7;\r` with a trailing `;` modifier
+                // (V.250 §6.3.1 "return to command state after dialling") and matches
+                // `OK\r\n` before sending the final `ATD^8^9\r` segment!
                 idx += 1
                 if idx < chars.count && (chars[idx] == "T" || chars[idx] == "P") {
                     idx += 1
                 }
-                let dialString = String(chars[idx...]).trimmingCharacters(in: .whitespaces)
-                lastDialedNumber = dialString
-                shouldConnect = true
+                let rawDial = String(chars[idx...]).trimmingCharacters(in: .whitespaces)
+                if rawDial.hasSuffix(";") {
+                    // Semicolon-terminated multi-part dial prefix: stay in command state and return OK.
+                    let prefixDigits = String(rawDial.dropLast()).trimmingCharacters(in: .whitespaces)
+                    if !prefixDigits.isEmpty {
+                        lastDialedNumber = prefixDigits
+                    }
+                    shouldConnect = false
+                } else {
+                    lastDialedNumber = rawDial
+                    shouldConnect = true
+                }
                 idx = chars.count
 
             case "A":
@@ -363,26 +411,53 @@ public struct ATModemResponder: Sendable {
                     result.bytesToSend.append(contentsOf: "\r\n\(formatted)\r\n".utf8)
                 }
 
-            case "&", "\\", "%", "-":
-                // Extended Hayes/V.250 commands (&F, &C1, &D2, &K3, \N3, %C0, etc.):
-                // consume one letter + optional numeric parameter.
+            case "&", "\\", "%", "-", "@", "*", ">":
+                // Extended Hayes / vendor-specific AT modifiers audited across all 60 stock
+                // Apple CCL scripts:
+                // - `&`: `&F`, `&C1`, `&D2`, `&K0`, `&Q6`, `&M0`, `&N0`, `&U0`, `&B1`
+                // - `\`: `\N0`, `\Q3`, `\V1`, `\J0`
+                // - `%`: `%C0`, `%A2=95`, `%A4=0`, `%E1`
+                // - `-`: `-J1`, `-C1`, `-K0`
+                // - `@`: `@B0=2`, `@M0`
+                // - `*`: `*NC10`, `*H0`, `*F2`
+                // - `>`: `at>vdl` (GeoPort / Apple modem vendor commands)
                 idx += 1
-                if idx < chars.count && chars[idx].isLetter {
+                if ch == ">" {
+                    // Consume vendor command word + optional digits/assignment (e.g. `at>vdl`).
+                    while idx < chars.count && (chars[idx].isLetter || chars[idx].isNumber) {
+                        idx += 1
+                    }
+                    consumeOptionalAssignmentOrQuery(chars, from: &idx)
+                } else if ch == "*" {
+                    // Multi-letter `*` commands (e.g. `AT*NC10`) + optional digits/assignment.
+                    while idx < chars.count && chars[idx].isLetter {
+                        idx += 1
+                    }
+                    _ = consumeDigits(chars, from: &idx)
+                    consumeOptionalAssignmentOrQuery(chars, from: &idx)
+                } else if idx < chars.count && chars[idx].isLetter {
+                    // Single-letter extended prefix (`&Q6`, `%A2=95`, `@B0=2`, `\N0`, `-J1`).
                     idx += 1
                     _ = consumeDigits(chars, from: &idx)
+                    consumeOptionalAssignmentOrQuery(chars, from: &idx)
+                } else if idx < chars.count && chars[idx].isNumber {
+                    _ = consumeDigits(chars, from: &idx)
+                    consumeOptionalAssignmentOrQuery(chars, from: &idx)
                 }
 
             case "+":
-                // ITU-T V.250 §5.4 extended syntax (+MS=..., +FCLASS=0, etc.):
+                // ITU-T V.250 §5.4 extended syntax (+MS=..., +FCLASS=0, +ES=..., etc.):
                 // consume up to next semicolon or end of line.
                 while idx < chars.count && chars[idx] != ";" {
                     idx += 1
                 }
 
-            case "M", "L", "X", "I", "O", "W", "B", "N", "P", "T":
-                // Standard single-letter Hayes parameters (speaker, volume, extended result codes, etc.).
+            case "M", "L", "X", "I", "O", "W", "B", "N", "P", "T", "C", "F", "K", "Y":
+                // Standard single-letter Hayes parameters (speaker, volume, result codes, etc.)
+                // with optional numeric value and optional `=<val>` / `?` modifier.
                 idx += 1
                 _ = consumeDigits(chars, from: &idx)
+                consumeOptionalAssignmentOrQuery(chars, from: &idx)
 
             default:
                 // Unknown token: fail cleanly with ERROR per V.250 §5.7.1.
@@ -398,6 +473,24 @@ public struct ATModemResponder: Sendable {
             result.connectSpeed = advertisedBaudRate
         } else {
             appendResultCode(.ok, to: &result.bytesToSend)
+        }
+    }
+
+    /// Consume an optional `=<numeric-value>` (digits, optional comma-separated digits) or `?`
+    /// suffix on an AT modifier (e.g. `=95` in `AT%A2=95`, `=2` in `AT@B0=2`) without swallowing
+    /// a subsequent concatenated AT command such as `S0=1`.
+    private func consumeOptionalAssignmentOrQuery(_ chars: [Character], from idx: inout Int) {
+        guard idx < chars.count else { return }
+        if chars[idx] == "=" {
+            idx += 1
+            if idx < chars.count && chars[idx] == "-" {
+                idx += 1
+            }
+            while idx < chars.count && (chars[idx].isNumber || chars[idx] == ",") {
+                idx += 1
+            }
+        } else if chars[idx] == "?" {
+            idx += 1
         }
     }
 
