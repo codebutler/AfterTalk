@@ -75,6 +75,9 @@ def cmd_up(args: argparse.Namespace) -> int:
     runtime_dir = Path(args.runtime_dir).expanduser() if args.runtime_dir else default_runtime_dir(vm_dir)
     vm_ids = parse_vm_list(args.vms, default=PHASE1_VMS)
     pcap_path = Path(args.pcap).expanduser() if args.pcap else None
+    socket_vmnet_path = Path(args.socket_vmnet_path).expanduser() if args.socket_vmnet_path else None
+    socket_vmnet_client = Path(args.socket_vmnet_client).expanduser() if args.socket_vmnet_client else None
+    netboot_iso = Path(args.netboot_iso).expanduser() if args.netboot_iso else None
 
     res = lab_up(
         vm_ids,
@@ -83,10 +86,17 @@ def cmd_up(args: argparse.Namespace) -> int:
         runtime_dir=runtime_dir,
         topology=args.topology,
         user_net=args.user_net,
+        user_net_guestfwds=args.guestfwd or None,
         rootless_l2=args.rootless_l2,
+        socket_vmnet=args.socket_vmnet,
+        socket_vmnet_path=socket_vmnet_path,
+        socket_vmnet_client=socket_vmnet_client,
         pcap=pcap_path,
         cold_boot=args.cold_boot,
         headed=args.headed,
+        netboot=args.netboot,
+        netboot_iso=netboot_iso,
+        netboot_boot_cmd=args.netboot_boot_cmd,
         dry_run=args.dry_run,
         host_platform=args.host_platform,
     )
@@ -97,8 +107,9 @@ def cmd_up(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(
             f"[dry-run] Multi-VM QEMU launch plan "
-            f"(topology={args.topology}, rootless_l2={res['rootlessL2']}, "
-            f"user_net={args.user_net}, cold_boot={args.cold_boot}):"
+            f"(topology={args.topology}, socket_vmnet={res['socketVmnet']}, "
+            f"rootless_l2={res['rootlessL2']}, user_net={args.user_net}, "
+            f"netboot={res['netboot']}, cold_boot={args.cold_boot}):"
         )
         for hub in res.get("hubs", []):
             print(f"\n== L2 Hub ({hub['segment']}, {hub['interface']}) ==")
@@ -107,26 +118,34 @@ def cmd_up(args: argparse.Namespace) -> int:
             sudo_note = " [requires sudo for vmnet-shared]" if plan["needsSudo"] else ""
             virtio_note = " + ClassicVirtIO(tablet,9p)" if plan["declrom"] else ""
             l2_note = f" + L2({plan['l2Interface']})" if plan.get("l2Interface") else ""
+            vmnet_note = f" + socket_vmnet({plan['socketVmnetPath']})" if plan.get("socketVmnet") else ""
+            nb_note = " [diskless NetBoot]" if plan.get("netboot") else ""
             print(
                 f"\n== {plan['id']} ({plan['label']}, Phase {plan['phase']}, "
-                f"MAC {plan['mac']}, VNC :{plan['vncDisplay']}, source={plan['source']}{virtio_note}{l2_note}){sudo_note} =="
+                f"MAC {plan['mac']}, VNC :{plan['vncDisplay']}, source={plan['source']}"
+                f"{virtio_note}{l2_note}{vmnet_note}){nb_note}{sudo_note} =="
             )
-            print("  overlay:", shlex.join(plan["overlayArgv"]))
+            if plan["overlayArgv"]:
+                print("  overlay:", shlex.join(plan["overlayArgv"]))
             print("  qemu:   ", shlex.join(plan["launchArgv"]))
         return 0
 
     print(
         f"Started {len(res['vms'])} VM(s) "
-        f"(topology={args.topology}, rootless_l2={res['rootlessL2']}, user_net={args.user_net}):"
+        f"(topology={args.topology}, socket_vmnet={res['socketVmnet']}, "
+        f"rootless_l2={res['rootlessL2']}, user_net={args.user_net}, netboot={res['netboot']}):"
     )
     for hub in res.get("hubs", []):
         pcap_note = f" pcap={hub['pcap']}" if hub.get("pcap") else ""
         print(f"  * L2 hub [{hub['segment']}] pid={hub['pid']} --interface {hub['interface']}{pcap_note}")
     for vm in res["vms"]:
         l2_note = f" l2={vm['l2Interface']}" if vm.get("l2Interface") else ""
+        vmnet_note = f" socket_vmnet={vm['socketVmnetPath']}" if vm.get("socketVmnet") else ""
+        nb_note = " netboot=diskless" if vm.get("netboot") else ""
         print(
             f"  - {vm['id']:8s} pid={vm['pid']} mac={vm['mac']} "
-            f"vnc=127.0.0.1:{vm['vncPort']} serial={vm.get('serialPty') or 'pending'}{l2_note} qmp={vm['qmpSocket']}"
+            f"vnc=127.0.0.1:{vm['vncPort']} serial={vm.get('serialPty') or 'pending'}"
+            f"{l2_note}{vmnet_note}{nb_note} qmp={vm['qmpSocket']}"
         )
     if res.get("aftInterface"):
         print(f"\nAfterTalk CLI:  aft talk discover --interface {res['aftInterface']}")
@@ -160,9 +179,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
     for vm in res["vms"]:
         l2_note = f" l2={vm['l2Interface']}" if vm.get("l2Interface") else ""
+        vmnet_note = f" socket_vmnet={vm['socketVmnetPath']}" if vm.get("socketVmnet") else ""
+        nb_note = " netboot=diskless" if vm.get("netboot") else ""
         print(
             f"  - {vm['id']:8s} alive={vm['alive']} qmp={vm['qmpStatus']} "
-            f"pid={vm['pid']} vnc={vm['vnc']} serial={vm.get('serialPty') or '-'}{l2_note}"
+            f"pid={vm['pid']} vnc={vm['vnc']} serial={vm.get('serialPty') or '-'}"
+            f"{l2_note}{vmnet_note}{nb_note}"
         )
     return 0
 
@@ -317,7 +339,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_up = sub.add_parser("up", help="Boot Classic Mac VMs from throwaway CoW overlays")
     p_up.add_argument("--vms", default="sys755,sys761,macos81", help="Comma-separated VM IDs or phase1|phase2|all")
-    p_up.add_argument("--topology", choices=("shared", "multi-zone", "rootless-l2"), default="shared")
+    p_up.add_argument("--topology", choices=("shared", "multi-zone", "rootless-l2", "socket-vmnet"), default="shared")
+    p_up.add_argument(
+        "--socket-vmnet",
+        action="store_true",
+        help="Use Homebrew socket_vmnet_client over Unix socket (zero sudo; native vmnet L2 + bridge/vmenet BPF + DHCP)",
+    )
+    p_up.add_argument(
+        "--socket-vmnet-path",
+        help="Override socket_vmnet Unix socket path (default: $AFTERTALK_SOCKET_VMNET_PATH or /opt/homebrew/var/run/socket_vmnet)",
+    )
+    p_up.add_argument(
+        "--socket-vmnet-client",
+        help="Override socket_vmnet_client binary path (default: $AFTERTALK_SOCKET_VMNET_CLIENT or /opt/homebrew/opt/socket_vmnet/bin/socket_vmnet_client)",
+    )
     p_up.add_argument(
         "--rootless-l2",
         action="store_true",
@@ -328,6 +363,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional LinkType 1 Ethernet pcap dump path for rootless L2 hub(s)",
     )
     p_up.add_argument("--user-net", action="store_true", help="Use unprivileged QEMU user-mode networking (no sudo)")
+    p_up.add_argument(
+        "--guestfwd",
+        action="append",
+        default=[],
+        help="Optional QEMU user-net guestfwd spec (repeatable, e.g. tcp:10.0.2.200:548-tcp:127.0.0.1:10548)",
+    )
+    p_up.add_argument(
+        "--netboot",
+        action="store_true",
+        help="Boot PowerPC mac99 diskless (no local HD) for Classic Mac NetBoot 2.0 (Open Firmware boot enet:0 or CHRP bootstrap ISO)",
+    )
+    p_up.add_argument("--netboot-iso", help="Optional read-only CHRP NetBoot bootstrap ISO for --netboot mode")
+    p_up.add_argument("--netboot-boot-cmd", help="Override Open Firmware boot-command for --netboot (default: 'boot enet:0')")
     p_up.add_argument("--cold-boot", action="store_true", help="Skip -loadvm ready snapshot")
     p_up.add_argument("--headed", action="store_true", help="Show native macOS cocoa window with CoreAudio instead of headless VNC")
     p_up.add_argument("--dry-run", action="store_true", help="Print QEMU commands without starting VMs")

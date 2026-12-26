@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -175,6 +176,51 @@ PHASE2_VMS: Tuple[str, ...] = ("macos86", "macos922")
 ALL_VMS: Tuple[str, ...] = tuple(PROFILES.keys())
 
 HOMEBREW_QEMU_SHARE = Path("/opt/homebrew/share/qemu")
+DEFAULT_SOCKET_VMNET_CLIENT = Path("/opt/homebrew/opt/socket_vmnet/bin/socket_vmnet_client")
+DEFAULT_SOCKET_VMNET_PATH = Path("/opt/homebrew/var/run/socket_vmnet")
+
+
+def default_socket_vmnet_client() -> Path:
+    """Return the socket_vmnet_client wrapper binary path (env or Homebrew auto-detect)."""
+    override = os.environ.get("AFTERTALK_SOCKET_VMNET_CLIENT")
+    if override:
+        return Path(override).expanduser()
+    for candidate in (
+        DEFAULT_SOCKET_VMNET_CLIENT,
+        Path("/usr/local/opt/socket_vmnet/bin/socket_vmnet_client"),
+    ):
+        if candidate.is_file():
+            return candidate
+    found = shutil.which("socket_vmnet_client")
+    if found:
+        return Path(found)
+    return DEFAULT_SOCKET_VMNET_CLIENT
+
+
+def default_socket_vmnet_path() -> Path:
+    """Return the socket_vmnet Unix socket path (env or Homebrew auto-detect)."""
+    override = os.environ.get("AFTERTALK_SOCKET_VMNET_PATH")
+    if override:
+        return Path(override).expanduser()
+    for candidate in (
+        DEFAULT_SOCKET_VMNET_PATH,
+        Path("/usr/local/var/run/socket_vmnet"),
+    ):
+        if candidate.exists():
+            return candidate
+    return DEFAULT_SOCKET_VMNET_PATH
+
+
+def wrap_socket_vmnet_argv(
+    qemu_argv: List[str],
+    *,
+    socket_vmnet_client: Optional[Path] = None,
+    socket_vmnet_path: Optional[Path] = None,
+) -> List[str]:
+    """Wrap a QEMU argv with `socket_vmnet_client <socket> <qemu...>` (passes fd=3)."""
+    client = socket_vmnet_client or default_socket_vmnet_client()
+    sock = socket_vmnet_path or default_socket_vmnet_path()
+    return [str(client), str(sock), *qemu_argv]
 
 
 def default_vm_dir() -> Path:
@@ -457,13 +503,33 @@ def needs_sudo_for_network(
     topology: str = "shared",
     user_net: bool = False,
     rootless_l2: bool = False,
+    socket_vmnet: bool = False,
     host_platform: Optional[str] = None,
 ) -> bool:
     """Return True when vmnet-shared on macOS requires root privileges."""
-    if user_net or rootless_l2 or topology == "rootless-l2":
+    if user_net or rootless_l2 or socket_vmnet or topology in ("rootless-l2", "socket-vmnet"):
         return False
     plat = (host_platform or sys.platform).lower()
     return plat.startswith("darwin") and topology == "shared"
+
+
+def _attach_nic_for_netdev(profile: VMProfile, netdev: str) -> List[str]:
+    """Attach the profile's NIC to `netdev` (id=net0) using q800 onboard vs PCI syntax."""
+    # Onboard q800 SONIC (`dp83932`) attaches via `-net nic,...,netdev=net0`, whereas
+    # PCI NICs (`sungem` on `mac99`) attach via `-device <nic>,netdev=net0,mac=...`.
+    if profile.nic == "dp83932":
+        return [
+            "-netdev",
+            netdev,
+            "-net",
+            f"nic,model={profile.nic},macaddr={profile.mac},netdev=net0",
+        ]
+    return [
+        "-netdev",
+        netdev,
+        "-device",
+        f"{profile.nic},netdev=net0,mac={profile.mac}",
+    ]
 
 
 def build_netdev_args(
@@ -471,20 +537,32 @@ def build_netdev_args(
     topology: str,
     *,
     user_net: bool = False,
+    user_net_guestfwds: Optional[List[str]] = None,
     rootless_l2: bool = False,
+    socket_vmnet: bool = False,
+    socket_vmnet_fd: int = 3,
     l2_local_port: Optional[int] = None,
     l2_hub_port: Optional[int] = None,
     l2_host: str = "127.0.0.1",
     host_platform: Optional[str] = None,
 ) -> List[str]:
-    """Build QEMU networking arguments matching ~/macemu/*/boot.sh, multi-zone, and rootless L2."""
-    if topology not in ("shared", "multi-zone", "rootless-l2"):
+    """Build QEMU networking arguments for vmnet-shared, socket_vmnet, multi-zone, and rootless L2."""
+    if topology not in ("shared", "multi-zone", "rootless-l2", "socket-vmnet"):
         raise ValueError(
-            f"Unsupported topology '{topology}'. Expected 'shared', 'multi-zone', or 'rootless-l2'."
+            f"Unsupported topology '{topology}'. Expected 'shared', 'multi-zone', 'rootless-l2', or 'socket-vmnet'."
         )
 
     if user_net:
+        if user_net_guestfwds:
+            fwd_parts = ",".join(f"guestfwd={spec}" for spec in user_net_guestfwds)
+            return _attach_nic_for_netdev(profile, f"user,id=net0,{fwd_parts}")
         return ["-nic", f"user,model={profile.nic},mac={profile.mac}"]
+
+    if socket_vmnet or topology == "socket-vmnet":
+        # `socket_vmnet_client <socket> qemu-system-...` passes a connected Unix stream
+        # socketpair on fd=3 speaking QEMU's 4-byte length-prefixed L2 Ethernet protocol
+        # directly to the host `socket_vmnet` daemon (zero sudo, native vmnet bridge/DHCP).
+        return _attach_nic_for_netdev(profile, f"socket,id=net0,fd={socket_vmnet_fd}")
 
     if rootless_l2 or topology == "rootless-l2":
         if l2_local_port is None or l2_hub_port is None:
@@ -496,21 +574,7 @@ def build_netdev_args(
             f"local.type=inet,local.host={l2_host},local.port={l2_local_port},"
             f"remote.type=inet,remote.host={l2_host},remote.port={l2_hub_port}"
         )
-        # Onboard q800 SONIC (`dp83932`) attaches via `-net nic,...,netdev=net0`, whereas
-        # PCI NICs (`sungem` on `mac99`) attach via `-device <nic>,netdev=net0,mac=...`.
-        if profile.nic == "dp83932":
-            return [
-                "-netdev",
-                netdev,
-                "-net",
-                f"nic,model={profile.nic},macaddr={profile.mac},netdev=net0",
-            ]
-        return [
-            "-netdev",
-            netdev,
-            "-device",
-            f"{profile.nic},netdev=net0,mac={profile.mac}",
-        ]
+        return _attach_nic_for_netdev(profile, netdev)
 
     plat = (host_platform or sys.platform).lower()
     is_darwin = plat.startswith("darwin")
@@ -546,13 +610,16 @@ def build_netdev_args(
 def build_qemu_argv(
     profile: VMProfile,
     *,
-    overlay_disk: Path,
+    overlay_disk: Optional[Path],
     qmp_socket: Path,
     pid_file: Path,
     base_disk: Optional[Path] = None,
     topology: str = "shared",
     user_net: bool = False,
+    user_net_guestfwds: Optional[List[str]] = None,
     rootless_l2: bool = False,
+    socket_vmnet: bool = False,
+    socket_vmnet_fd: int = 3,
     l2_local_port: Optional[int] = None,
     l2_hub_port: Optional[int] = None,
     l2_host: str = "127.0.0.1",
@@ -567,10 +634,21 @@ def build_qemu_argv(
     host_platform: Optional[str] = None,
     extra_iso: Optional[Path] = None,
     qemu_share_dir: Optional[Path] = None,
+    netboot: bool = False,
+    netboot_iso: Optional[Path] = None,
+    netboot_boot_cmd: Optional[str] = None,
+    prom_envs: Optional[List[str]] = None,
 ) -> List[str]:
-    """Construct the exact QEMU argv for launching a Classic Mac VM safely from a CoW overlay."""
+    """Construct the exact QEMU argv for launching a Classic Mac VM safely from a CoW overlay (or diskless NetBoot)."""
     plat = (host_platform or sys.platform).lower()
     is_darwin = plat.startswith("darwin")
+
+    if netboot and profile.arch != "ppc":
+        raise ValueError(
+            f"Classic Mac NetBoot 2.0 (--netboot) requires a New World PowerPC mac99 profile, not '{profile.id}' ({profile.arch})."
+        )
+    if not netboot and overlay_disk is None:
+        raise ValueError(f"VM profile '{profile.id}' requires an overlay_disk unless netboot=True.")
 
     argv: List[str] = [profile.qemu_binary]
 
@@ -643,24 +721,56 @@ def build_qemu_argv(
         # so Classic Mac OS 9 ATA bus resets never collide with ATAPI reads.
         # Do NOT attach usb-tablet for Classic Mac PPC: mac99,via=pmu already provides
         # USB keyboard + USB mouse, and Classic Mac OS 9 lacks a USB tablet driver.
-        argv.extend([
-            "-boot",
-            "c",
-            "-drive",
-            f"file={overlay_disk},format=qcow2,media=disk,index=0",
-        ])
-        if extra_iso is not None:
+        if netboot:
+            # Diskless Classic Mac NetBoot 2.0 mode: NO local hard disk attached.
+            # Supports either direct Open Firmware `boot enet:0` (`-boot n`) or a tiny
+            # read-only CHRP bootstrapper ISO (`--netboot-iso`) that executes TFTP-fetched
+            # `Mac OS ROM` with real `/chosen/dhcp-response` & `/chosen/bsdp-response`.
+            boot_iso = netboot_iso or extra_iso
+            if boot_iso is not None:
+                argv.extend([
+                    "-boot",
+                    "d",
+                    "-drive",
+                    f"file={boot_iso},format=raw,media=cdrom,readonly=on,index=2",
+                ])
+            else:
+                argv.extend([
+                    "-boot",
+                    "n",
+                    "-prom-env",
+                    "auto-boot?=true",
+                    "-prom-env",
+                    f"boot-command={netboot_boot_cmd or 'boot enet:0'}",
+                ])
+            if boot_iso is not None and netboot_boot_cmd:
+                argv.extend(["-prom-env", f"boot-command={netboot_boot_cmd}"])
+        else:
             argv.extend([
+                "-boot",
+                "c",
                 "-drive",
-                f"file={extra_iso},format=raw,media=cdrom,readonly=on,index=2",
+                f"file={overlay_disk},format=qcow2,media=disk,index=0",
             ])
+            if extra_iso is not None:
+                argv.extend([
+                    "-drive",
+                    f"file={extra_iso},format=raw,media=cdrom,readonly=on,index=2",
+                ])
+
+    if prom_envs:
+        for env_expr in prom_envs:
+            argv.extend(["-prom-env", env_expr])
 
     argv.extend(
         build_netdev_args(
             profile,
             topology=topology,
             user_net=user_net,
+            user_net_guestfwds=user_net_guestfwds,
             rootless_l2=rootless_l2,
+            socket_vmnet=socket_vmnet,
+            socket_vmnet_fd=socket_vmnet_fd,
             l2_local_port=l2_local_port,
             l2_hub_port=l2_hub_port,
             l2_host=l2_host,
@@ -698,14 +808,15 @@ def build_qemu_argv(
 
     # Fast-resume snapshot only applies when the active overlay qcow2 itself contains
     # `profile.snapshot_name` (fresh `-b` CoW overlays never inherit backing-file snapshots).
-    backing_is_qcow2 = base_disk is None or detect_backing_format(base_disk) == "qcow2"
-    overlay_can_loadvm = (
-        has_overlay_snapshot
-        if has_overlay_snapshot is not None
-        else (backing_is_qcow2 and qcow2_has_snapshot(overlay_disk, profile.snapshot_name))
-    )
-    if not cold_boot and profile.snapshot_name and overlay_can_loadvm:
-        argv.extend(["-loadvm", profile.snapshot_name])
+    if not netboot and overlay_disk is not None:
+        backing_is_qcow2 = base_disk is None or detect_backing_format(base_disk) == "qcow2"
+        overlay_can_loadvm = (
+            has_overlay_snapshot
+            if has_overlay_snapshot is not None
+            else (backing_is_qcow2 and qcow2_has_snapshot(overlay_disk, profile.snapshot_name))
+        )
+        if not cold_boot and profile.snapshot_name and overlay_can_loadvm:
+            argv.extend(["-loadvm", profile.snapshot_name])
 
     return argv
 

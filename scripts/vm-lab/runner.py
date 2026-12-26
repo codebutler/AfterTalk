@@ -32,11 +32,14 @@ from vm_profiles import (
     build_qemu_argv,
     default_macemu_dir,
     default_runtime_dir,
+    default_socket_vmnet_client,
+    default_socket_vmnet_path,
     default_vm_dir,
     detect_backing_format,
     get_profile,
     load_manifest,
     needs_sudo_for_network,
+    wrap_socket_vmnet_argv,
 )
 
 # Apple Event 4CC mappings exposed by scripts/vm-lab/AfterTalkTestAgent.applescript
@@ -186,25 +189,43 @@ def plan_vm_launch(
     runtime_dir: Optional[Path] = None,
     topology: str = "shared",
     user_net: bool = False,
+    user_net_guestfwds: Optional[List[str]] = None,
     rootless_l2: bool = False,
+    socket_vmnet: bool = False,
+    socket_vmnet_path: Optional[Path] = None,
+    socket_vmnet_client: Optional[Path] = None,
     l2_hub_ports: Optional[Dict[str, int]] = None,
     l2_vm_ports: Optional[Dict[str, int]] = None,
     l2_host: str = "127.0.0.1",
     cold_boot: bool = False,
     headed: bool = False,
+    netboot: bool = False,
+    netboot_iso: Optional[Path] = None,
+    netboot_boot_cmd: Optional[str] = None,
+    prom_envs: Optional[List[str]] = None,
     host_platform: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Build complete launch plan (CoW overlay, PRAM copy, ClassicVirtIO, QEMU argv) for each VM."""
+    """Build complete launch plan (CoW overlay or diskless NetBoot, PRAM copy, ClassicVirtIO, QEMU argv) for each VM."""
     vdir = vm_dir or default_vm_dir()
     mdir = macemu_dir or default_macemu_dir()
     rdir = runtime_dir or default_runtime_dir(vdir)
     manifest = load_manifest(vdir, macemu_dir=mdir)
     manifest_vms = manifest.get("vms", {}) if isinstance(manifest, dict) else {}
-    effective_rootless = (rootless_l2 or topology == "rootless-l2") and not user_net
+
+    effective_socket_vmnet = (socket_vmnet or topology == "socket-vmnet")
+    effective_rootless = (rootless_l2 or topology == "rootless-l2")
+    active_modes = sum(bool(x) for x in (user_net, effective_rootless, effective_socket_vmnet))
+    if active_modes > 1:
+        raise ValueError("Choose only one of --user-net, --rootless-l2, or --socket-vmnet.")
+
+    resolved_vmnet_client = socket_vmnet_client or default_socket_vmnet_client()
+    resolved_vmnet_path = socket_vmnet_path or default_socket_vmnet_path()
+
     requires_sudo = needs_sudo_for_network(
         topology=topology,
         user_net=user_net,
         rootless_l2=effective_rootless,
+        socket_vmnet=effective_socket_vmnet,
         host_platform=host_platform,
     )
 
@@ -223,7 +244,7 @@ def plan_vm_launch(
         profile = get_profile(vm_id)
         ventry = manifest_vms.get(profile.id, {})
 
-        base_disk = Path(ventry.get("disk", vdir / profile.id / "disk.qcow2"))
+        base_disk = None if netboot else Path(ventry.get("disk", vdir / profile.id / "disk.qcow2"))
         rom_str = ventry.get("rom")
         rom_path = Path(rom_str) if (profile.needs_rom and rom_str) else (vdir / profile.id / "quadra.rom" if profile.needs_rom else None)
         pram_str = ventry.get("pram")
@@ -234,7 +255,7 @@ def plan_vm_launch(
         shared_dir = Path(shared_str) if shared_str else None
 
         vm_run_dir = rdir / profile.id
-        overlay_disk = vm_run_dir / f"{profile.id}-overlay.qcow2"
+        overlay_disk = None if netboot else (vm_run_dir / f"{profile.id}-overlay.qcow2")
         pram_copy = vm_run_dir / f"{profile.id}-pram.img" if profile.needs_pram else None
         qmp_socket = vm_run_dir / f"{profile.id}.qmp"
         pid_file = vm_run_dir / f"{profile.id}.pid"
@@ -255,8 +276,12 @@ def plan_vm_launch(
             l2_vm_port = vm_ports[profile.id]
             l2_interface = f"udp://{l2_host}:{l2_hub_port}"
 
-        backing_fmt = detect_backing_format(base_disk)
-        overlay_argv = build_overlay_argv(base_disk, overlay_disk, backing_format=backing_fmt)
+        backing_fmt = None if (netboot or base_disk is None) else detect_backing_format(base_disk)
+        overlay_argv = (
+            []
+            if (netboot or base_disk is None or overlay_disk is None)
+            else build_overlay_argv(base_disk, overlay_disk, backing_format=backing_fmt)
+        )
         # Throwaway `-b` CoW overlays start with an empty snapshot table, so `-loadvm`
         # is never passed unless an overlay with that snapshot is explicitly present.
         qemu_argv = build_qemu_argv(
@@ -267,7 +292,9 @@ def plan_vm_launch(
             base_disk=base_disk,
             topology=topology,
             user_net=user_net,
+            user_net_guestfwds=user_net_guestfwds,
             rootless_l2=effective_rootless,
+            socket_vmnet=effective_socket_vmnet,
             l2_local_port=l2_vm_port,
             l2_hub_port=l2_hub_port,
             l2_host=l2_host,
@@ -280,8 +307,21 @@ def plan_vm_launch(
             headed=headed,
             enable_serial_pty=True,
             host_platform=host_platform,
+            netboot=netboot,
+            netboot_iso=netboot_iso,
+            netboot_boot_cmd=netboot_boot_cmd,
+            prom_envs=prom_envs,
         )
-        launch_argv = ["sudo", *qemu_argv] if requires_sudo else list(qemu_argv)
+        if effective_socket_vmnet:
+            launch_argv = wrap_socket_vmnet_argv(
+                qemu_argv,
+                socket_vmnet_client=resolved_vmnet_client,
+                socket_vmnet_path=resolved_vmnet_path,
+            )
+        elif requires_sudo:
+            launch_argv = ["sudo", *qemu_argv]
+        else:
+            launch_argv = list(qemu_argv)
 
         plans.append(
             {
@@ -295,17 +335,22 @@ def plan_vm_launch(
                 "topology": topology,
                 "userNet": user_net,
                 "rootlessL2": effective_rootless,
+                "socketVmnet": effective_socket_vmnet,
+                "socketVmnetPath": str(resolved_vmnet_path) if effective_socket_vmnet else None,
+                "socketVmnetClient": str(resolved_vmnet_client) if effective_socket_vmnet else None,
+                "netboot": netboot,
+                "netbootIso": str(netboot_iso) if netboot_iso else None,
                 "l2Segment": l2_segment,
                 "l2HubPort": l2_hub_port,
                 "l2VmPort": l2_vm_port,
                 "l2Interface": l2_interface,
                 "needsSudo": requires_sudo,
                 "zoneSegment": profile.zone_segment,
-                "coldBoot": cold_boot or backing_fmt != "qcow2",
+                "coldBoot": cold_boot or netboot or backing_fmt != "qcow2",
                 "backingFormat": backing_fmt,
-                "source": ventry.get("source", "missing"),
-                "baseDisk": str(base_disk),
-                "overlayDisk": str(overlay_disk),
+                "source": "netboot" if netboot else ventry.get("source", "missing"),
+                "baseDisk": str(base_disk) if base_disk else None,
+                "overlayDisk": str(overlay_disk) if overlay_disk else None,
                 "rom": str(rom_path) if rom_path else None,
                 "basePram": str(base_pram) if base_pram else None,
                 "pramCopy": str(pram_copy) if pram_copy else None,
@@ -419,18 +464,32 @@ def lab_up(
     runtime_dir: Optional[Path] = None,
     topology: str = "shared",
     user_net: bool = False,
+    user_net_guestfwds: Optional[List[str]] = None,
     rootless_l2: bool = False,
+    socket_vmnet: bool = False,
+    socket_vmnet_path: Optional[Path] = None,
+    socket_vmnet_client: Optional[Path] = None,
     pcap: Optional[Path] = None,
     cold_boot: bool = False,
     headed: bool = False,
+    netboot: bool = False,
+    netboot_iso: Optional[Path] = None,
+    netboot_boot_cmd: Optional[str] = None,
+    prom_envs: Optional[List[str]] = None,
     dry_run: bool = False,
     host_platform: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Prepare CoW overlays and boot all requested Classic Mac VMs concurrently."""
+    """Prepare CoW overlays (or diskless NetBoot) and boot all requested Classic Mac VMs concurrently."""
     vdir = vm_dir or default_vm_dir()
     mdir = macemu_dir or default_macemu_dir()
     rdir = runtime_dir or default_runtime_dir(vdir)
-    effective_rootless = (rootless_l2 or topology == "rootless-l2") and not user_net
+    effective_socket_vmnet = socket_vmnet or topology == "socket-vmnet"
+    effective_rootless = (rootless_l2 or topology == "rootless-l2") and not user_net and not effective_socket_vmnet
+    if sum(bool(x) for x in (user_net, rootless_l2 or topology == "rootless-l2", effective_socket_vmnet)) > 1:
+        raise ValueError("Choose only one of --user-net, --rootless-l2, or --socket-vmnet.")
+
+    resolved_vmnet_client = socket_vmnet_client or default_socket_vmnet_client()
+    resolved_vmnet_path = socket_vmnet_path or default_socket_vmnet_path()
 
     l2_hub_ports: Dict[str, int] = {}
     l2_vm_ports: Dict[str, int] = {}
@@ -475,11 +534,19 @@ def lab_up(
         runtime_dir=rdir,
         topology=topology,
         user_net=user_net,
+        user_net_guestfwds=user_net_guestfwds,
         rootless_l2=effective_rootless,
+        socket_vmnet=effective_socket_vmnet,
+        socket_vmnet_path=resolved_vmnet_path,
+        socket_vmnet_client=resolved_vmnet_client,
         l2_hub_ports=l2_hub_ports if effective_rootless else None,
         l2_vm_ports=l2_vm_ports if effective_rootless else None,
         cold_boot=cold_boot,
         headed=headed,
+        netboot=netboot,
+        netboot_iso=netboot_iso,
+        netboot_boot_cmd=netboot_boot_cmd,
+        prom_envs=prom_envs,
         host_platform=host_platform,
     )
 
@@ -492,6 +559,10 @@ def lab_up(
             "topology": topology,
             "userNet": user_net,
             "rootlessL2": effective_rootless,
+            "socketVmnet": effective_socket_vmnet,
+            "socketVmnetPath": str(resolved_vmnet_path) if effective_socket_vmnet else None,
+            "socketVmnetClient": str(resolved_vmnet_client) if effective_socket_vmnet else None,
+            "netboot": netboot,
             "vmDir": str(vdir),
             "macemuDir": str(mdir),
             "runtimeDir": str(rdir),
@@ -503,9 +574,19 @@ def lab_up(
 
     # Verify prerequisites before launching any VM so partial boots don't happen
     missing: List[str] = []
+    needs_qemu_img = False
+    if effective_socket_vmnet:
+        if not resolved_vmnet_client.is_file():
+            missing.append(f"socket_vmnet_client not found: {resolved_vmnet_client}")
+        if not resolved_vmnet_path.exists():
+            missing.append(f"socket_vmnet Unix socket not found: {resolved_vmnet_path}")
     for plan in plans:
-        if not Path(plan["baseDisk"]).is_file():
-            missing.append(f"{plan['id']}: missing golden disk {plan['baseDisk']}")
+        if not plan["netboot"]:
+            needs_qemu_img = True
+            if not plan["baseDisk"] or not Path(plan["baseDisk"]).is_file():
+                missing.append(f"{plan['id']}: missing golden disk {plan['baseDisk']}")
+        elif plan.get("netbootIso") and not Path(plan["netbootIso"]).is_file():
+            missing.append(f"{plan['id']}: missing netboot ISO {plan['netbootIso']}")
         if plan["rom"] and not Path(plan["rom"]).is_file():
             missing.append(f"{plan['id']}: missing ROM {plan['rom']}")
         if plan["declrom"] and not Path(plan["declrom"]).is_file():
@@ -513,7 +594,7 @@ def lab_up(
         qemu_bin = plan["qemuArgv"][0]
         if shutil.which(qemu_bin) is None:
             missing.append(f"{plan['id']}: {qemu_bin} not found in PATH")
-    if shutil.which("qemu-img") is None:
+    if needs_qemu_img and shutil.which("qemu-img") is None:
         missing.append("qemu-img not found in PATH")
     if missing:
         raise RuntimeError("Cannot start VM lab:\n  - " + "\n  - ".join(missing))
@@ -540,13 +621,16 @@ def lab_up(
 
     for plan in plans:
         vm_id = plan["id"]
-        vm_run_dir = Path(plan["overlayDisk"]).parent
+        vm_run_dir = Path(plan["qmpSocket"]).parent
         vm_run_dir.mkdir(parents=True, exist_ok=True)
         if plan["sharedDir"]:
             Path(plan["sharedDir"]).mkdir(parents=True, exist_ok=True)
 
         # Clean stale overlay/socket from any prior crashed run
-        for stale in (plan["overlayDisk"], plan["qmpSocket"], plan["pidFile"]):
+        stale_candidates = [plan["qmpSocket"], plan["pidFile"]]
+        if plan["overlayDisk"]:
+            stale_candidates.append(plan["overlayDisk"])
+        for stale in stale_candidates:
             p = Path(stale)
             if p.exists():
                 try:
@@ -554,8 +638,9 @@ def lab_up(
                 except PermissionError:
                     subprocess.run(["sudo", "rm", "-f", str(p)], check=False)
 
-        # Create throwaway CoW overlay backed by immutable golden image
-        subprocess.run(plan["overlayArgv"], check=True, capture_output=True, text=True)
+        # Create throwaway CoW overlay backed by immutable golden image (skipped in diskless --netboot mode)
+        if plan["overlayArgv"]:
+            subprocess.run(plan["overlayArgv"], check=True, capture_output=True, text=True)
 
         # Copy PRAM (or create zeroed 256-byte PRAM if golden PRAM absent)
         if plan["pramCopy"]:
@@ -566,7 +651,11 @@ def lab_up(
                 pram_dst.write_bytes(bytes(256))
 
         use_sudo = bool(plan["needsSudo"]) and os.geteuid() != 0
-        cmd = ["sudo", *plan["qemuArgv"]] if use_sudo else plan["qemuArgv"]
+        if use_sudo:
+            cmd = ["sudo", *plan["qemuArgv"]]
+        else:
+            # Uses socket_vmnet_client wrapper when socket_vmnet is enabled, else plain qemuArgv
+            cmd = plan["launchArgv"] if not plan["needsSudo"] else plan["qemuArgv"]
 
         log_fh = open(plan["logFile"], "wb")
         proc = subprocess.Popen(
@@ -625,6 +714,9 @@ def lab_up(
         "topology": topology,
         "userNet": user_net,
         "rootlessL2": effective_rootless,
+        "socketVmnet": effective_socket_vmnet,
+        "socketVmnetPath": str(resolved_vmnet_path) if effective_socket_vmnet else None,
+        "netboot": netboot,
         "runtimeDir": str(rdir),
         "hubs": started_hubs,
         "aftInterface": aft_interface,
@@ -669,6 +761,9 @@ def lab_status(
                 "topology": info.get("topology"),
                 "userNet": info.get("userNet", False),
                 "rootlessL2": info.get("rootlessL2", False),
+                "socketVmnet": info.get("socketVmnet", False),
+                "socketVmnetPath": info.get("socketVmnetPath"),
+                "netboot": info.get("netboot", False),
                 "l2Interface": info.get("l2Interface"),
                 "serialPty": serial_pty,
                 "sharedDir": info.get("sharedDir"),
