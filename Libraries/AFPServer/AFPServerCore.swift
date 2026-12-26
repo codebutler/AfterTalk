@@ -909,12 +909,70 @@ public actor AFPServerCore {
         return flags
     }
 
-    /// Build the server info payload for GetStatus response.
-    /// Format matches `AFPServerInfo` parsing in `AFPTypes.swift` and AFP 2.2 spec:
-    /// when TCP is enabled, advertises `"AFP2.2"` alongside `"AFPVersion 2.1"`,
-    /// sets `supportsServerSignature | supportsTCP`, and includes the 16-byte server
-    /// signature and IPv4 network address tags (`0x01` for port 548, `0x02` otherwise).
-    private func buildServerInfo(forTCP: Bool, tcpPort: UInt16?) -> Data {
+    /// Clean-room 256-byte Classic Mac `ICN#` volume icon (128-byte 32×32 1-bit icon bitmap
+    /// followed by 128-byte 32×32 1-bit mask) advertised in `FPGetSrvrInfo` (*Inside AppleTalk,
+    /// 2nd Ed.* Ch. 13 p. 13-97).
+    ///
+    /// **Why this MUST be present and non-zero (`volumeIconOffset >= 0x2a`):**
+    /// Verified by decompiling `AppleShare Client 3.7.4` (Mac OS 8.1) and `3.8.8` (Mac OS 8.6/9):
+    /// - `PACK -4096` (`0x00000db8`): reads `volumeIconOffset` at offset `6` of `FPGetSrvrInfo`.
+    ///   If `0`, stores `NULL` (`0x00000000`) in `(0x24, A4)`.
+    /// - `PACK -4096` (`0x000039c0`): loads `A2 = *(A4 + 0x24)` before calling `FSMT 1801`
+    ///   selector `0x17` (`0x0388`, `MountVolume`).
+    /// - `FSMT 1801` (`3.7.4 @ 0x00000516..0x0000054c`; `3.8.8 @ 0x00000600..0x0000062a` & `0x000006a6`):
+    ///   after `FPOpenVol(0x01FF)` succeeds, when negotiated AFP version >= 4 (`"AFP2.2"`),
+    ///   Apple's 68k code has a register typo `lea (-0x2a, A2), A1` (intended `A6`, stack frame)
+    ///   followed immediately by `move.w #0x1100, (A1)+` to build `FPGetVolParms(0x0600)`.
+    ///   When `volumeIconOffset == 0`, `A2 == 0x00000000`, so `A1 == 0xFFFFFFD6`, causing an
+    ///   immediate **68040 Bus Error (Error Type 1)** in Chooser!
+    /// - Authentic Apple servers (`ASIP 6.2.0` `SetupGetStatus__9AFPServerFP6FPName @ 1006ff9c`)
+    ///   always write a 256-byte `ICN#` immediately after the UAM list (`volumeIconOffset >= 0x2a`),
+    ///   so `(-0x2a, A2)` lands safely inside the already-parsed `FPGetSrvrInfo` RAM buffer.
+    static let defaultVolumeIcon: Data = {
+        // Original 32×32 1-bit networked server volume icon (128B bitmap + 128B mask):
+        // rounded desktop server enclosure with front bay slot, status LED, and network bus stem.
+        let iconRows: [UInt32] = [
+            0x0000_0000, 0x0000_0000, 0x0000_0000, 0x0000_0000,
+            0x0FFF_FFF0, 0x1000_0008, 0x2000_0004, 0x2000_0004,
+            0x2000_0004, 0x2000_0004, 0x2000_0004, 0x2000_0004,
+            0x2000_0004, 0x2000_0004, 0x2000_0004, 0x2000_0004,
+            0x27FF_FFE4, 0x2400_0024, 0x247F_FE24, 0x2400_0024,
+            0x27FF_FFE4, 0x2000_0004, 0x2000_0304, 0x2000_0304,
+            0x1FFF_FFF8, 0x0001_8000, 0x0001_8000, 0x0007_E000,
+            0xFFFF_FFFF, 0xFFFF_FFFF, 0x0007_E000, 0x0000_0000,
+        ]
+        let maskRows: [UInt32] = [
+            0x0000_0000, 0x0000_0000, 0x0000_0000, 0x0000_0000,
+            0x0FFF_FFF0, 0x1FFF_FFF8, 0x3FFF_FFFC, 0x3FFF_FFFC,
+            0x3FFF_FFFC, 0x3FFF_FFFC, 0x3FFF_FFFC, 0x3FFF_FFFC,
+            0x3FFF_FFFC, 0x3FFF_FFFC, 0x3FFF_FFFC, 0x3FFF_FFFC,
+            0x3FFF_FFFC, 0x3FFF_FFFC, 0x3FFF_FFFC, 0x3FFF_FFFC,
+            0x3FFF_FFFC, 0x3FFF_FFFC, 0x3FFF_FFFC, 0x3FFF_FFFC,
+            0x1FFF_FFF8, 0x0001_8000, 0x0001_8000, 0x0007_E000,
+            0xFFFF_FFFF, 0xFFFF_FFFF, 0x0007_E000, 0x0000_0000,
+        ]
+        var bytes = Data(capacity: 256)
+        for row in iconRows { bytes.append(contentsOf: row.bigEndianBytes) }
+        for row in maskRows { bytes.append(contentsOf: row.bigEndianBytes) }
+        return bytes
+    }()
+
+    /// Minimum safe `volumeIconOffset` in `FPGetSrvrInfo` (`0x2a` = 42 bytes) so AppleShare
+    /// 3.7.4/3.8.8 `FSMT 1801`'s `lea (-0x2a, A2), A1` register typo always stays inside the
+    /// client's writable `FPGetSrvrInfo` buffer rather than underflowing before offset 0.
+    static let minimumSafeVolumeIconOffset: Int = 0x2A
+
+    /// Build the `FPGetSrvrInfo` payload for `ASPGetStatus` / `DSIGetStatus`.
+    ///
+    /// Wire layout matches *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-95–13-97, *AFP Version 2.1*
+    /// p. 7, *AFP 2.2*, and `ASIP 6.2.0` (`SetupGetStatus__9AFPServerFP6FPName @ 1006ff9c`):
+    /// - Fixed 10-byte header (`machineTypeOffset`, `versionsOffset`, `uamOffset`,
+    ///   `volumeIconOffset`, `flags`) + Pascal `serverName` + even pad + optional AFP 2.2
+    ///   positional offset slots (`signatureOffset`, `networkAddressesOffset`).
+    /// - Variable sections in authentic ASIP 6.2.0 order:
+    ///   `machineType` → `afpVersions` → `uams` → `volumeIcon` (256B `ICN#`, always non-zero
+    ///   and `>= 0x2a`) → `serverSignature` (16B, TCP) → `networkAddresses` (tags `0x01`/`0x02`, TCP).
+    func buildServerInfo(forTCP: Bool, tcpPort: UInt16?) -> Data {
         var data = Data()
 
         let headerSize = 10
@@ -956,9 +1014,15 @@ public actor AFPServerCore {
         let machineTypeOffset = UInt16(nameEnd + padBytes + optionalOffsetsSize)
         let versionsOffset = machineTypeOffset + UInt16(machineTypePascal.count)
         let uamOffset = versionsOffset + UInt16(versionsData.count)
-        let volumeIconOffset: UInt16 = 0
+        // Always include the 256-byte ICN# volume icon immediately after the UAM list
+        // (matching ASIP 6.2.0 SetupGetStatus @ 1006ff9c) and guarantee offset >= 0x2a so
+        // AppleShare 3.7.4/3.8.8 FSMT 1801's `lea (-0x2a, A2), A1` bug never underflows or
+        // dereferences NULL (0xFFFFFFD6).
+        let uamEnd = Int(uamOffset) + uamData.count
+        let iconPadBytes = max(0, Self.minimumSafeVolumeIconOffset - uamEnd)
+        let volumeIconOffset = UInt16(uamEnd + iconPadBytes)
 
-        let signatureOffset: UInt16 = includeTCPMeta ? (uamOffset + UInt16(uamData.count)) : 0
+        let signatureOffset: UInt16 = includeTCPMeta ? (volumeIconOffset + UInt16(Self.defaultVolumeIcon.count)) : 0
         let networkAddressesOffset: UInt16 = includeTCPMeta ? (signatureOffset + 16) : 0
 
         // Build network addresses block when TCP is enabled
@@ -1012,10 +1076,14 @@ public actor AFPServerCore {
             data.append(contentsOf: networkAddressesOffset.bigEndianBytes)
         }
 
-        // Variable sections
+        // Variable sections (exact ASIP 6.2.0 order: machineType -> versions -> uams -> icon -> sig -> netAddrs)
         data.append(machineTypePascal)
         data.append(versionsData)
         data.append(uamData)
+        if iconPadBytes > 0 {
+            data.append(Data(count: iconPadBytes))
+        }
+        data.append(Self.defaultVolumeIcon)
 
         if includeTCPMeta {
             data.append(serverSignature)
@@ -1060,5 +1128,20 @@ extension UInt32 {
 extension Int32 {
     var bigEndianBytes: [UInt8] {
         UInt32(bitPattern: self).bigEndianBytes
+    }
+}
+
+extension UInt64 {
+    var bigEndianBytes: [UInt8] {
+        [
+            UInt8((self >> 56) & 0xFF),
+            UInt8((self >> 48) & 0xFF),
+            UInt8((self >> 40) & 0xFF),
+            UInt8((self >> 32) & 0xFF),
+            UInt8((self >> 24) & 0xFF),
+            UInt8((self >> 16) & 0xFF),
+            UInt8((self >> 8) & 0xFF),
+            UInt8(self & 0xFF)
+        ]
     }
 }
