@@ -1,0 +1,498 @@
+// GUIMCPBackend+ServiceActions.swift
+// AfterTalkGUI
+//
+// Live GUI-mirrored service status snapshots (`service_status`) and runtime
+// actions (`service_action`) across all GUI-managed background services, keeping
+// full parity with `StandaloneMCPBackend`.
+
+import Foundation
+import MCP
+import AfterTalkMCP
+import AppleTalkCore
+import NetBootServer
+import RetroProxy
+
+extension GUIMCPBackend {
+
+    // MARK: - Service Status
+
+    func serviceStatus(serviceID: String) async throws -> Value {
+        if let guiID = resolveGUIServiceID(serviceID) {
+            if let val = await MainActor.run(body: { [weak appState] () -> Value? in
+                guard let appState else { return nil }
+                switch guiID {
+                case "gui:file_sharing":
+                    let s = appState.fileSharingService
+                    let sessions: [Value] = s.connectedSessions.map { sess in
+                        .object([
+                            "id": .int(Int(sess.id)),
+                            "client": .string(sess.clientDescription),
+                            "user": .string(sess.userName),
+                            "is_guest": .bool(sess.isGuest),
+                            "open_forks": .int(sess.openForks),
+                            "open_volumes": .array(sess.openVolumes.map { .string($0) }),
+                        ])
+                    }
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("afp_server"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "server_name": .string(s.serverName),
+                        "bound_address": .string(s.boundAddress),
+                        "bound_tcp_address": .string(s.boundTCPAddress),
+                        "tcp_port": .int(Int(s.boundTCPPort)),
+                        "allow_guest": .bool(s.allowGuest),
+                        "auth_user": s.authUsername.isEmpty ? .null : .string(s.authUsername),
+                        "allow_change_password": .bool(s.allowChangePassword && !s.authUsername.isEmpty),
+                        "login_message": .string(s.loginMessage),
+                        "volumes": .array(s.volumes.map { .string($0.name) }),
+                        "active_sessions": .array(sessions),
+                    ])
+                case "gui:print_sharing":
+                    let s = appState.printSharingService
+                    let jobs: [Value] = s.receivedJobs.map { j in
+                        .object([
+                            "title": .string(j.title),
+                            "source": .string(j.fromAddress),
+                            "bytes": .int(j.byteCount),
+                            "transport": .string(j.transport.rawValue),
+                            "format": .string(j.format),
+                            "detail": .string(j.detail),
+                        ])
+                    }
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("print_server"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "printer_name": .string(s.printerName),
+                        "zone": .string(s.zone),
+                        "green_bar": .bool(s.imageWriterGreenBar),
+                        "bound_address": .string(s.boundAddress),
+                        "bound_lpr_address": .string(s.boundLPRAddress),
+                        "lpr_port": s.boundLPRPort > 0 ? .int(Int(s.boundLPRPort)) : .null,
+                        "active_printers": .string(s.activePrinterSummary),
+                        "received_jobs": .int(s.receivedJobs.count),
+                        "recent_jobs": .array(jobs),
+                    ])
+                case "gui:router":
+                    let snap = appState.routerService.snapshot
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("router"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(appState.routerService.isRunning),
+                        "ports_count": .int(snap.ports.count),
+                        "routes_count": .int(snap.routes.count),
+                        "zones": .array(snap.zones.map { .string($0.zoneName) }),
+                    ])
+                case "gui:macip":
+                    let s = appState.macIPGatewayService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("macip"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "gateway_name": .string(s.gatewayName),
+                        "zone": .string(s.zone),
+                        "bound_address": .string(s.boundAddress),
+                        "subnet": .string(s.subnetCIDR),
+                        "gateway_ip": .string(s.gatewayIPDisplay),
+                        "dns_server": .string(s.dnsServer),
+                        "leases_count": .int(s.leases.count),
+                    ])
+                case "gui:time_server":
+                    let s = appState.timeServerService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("time_server"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "timelord": .object([
+                            "is_running": .bool(s.timeLordRunning),
+                            "address": .string(s.timeLordAddress),
+                            "zone": .string(s.zone),
+                            "time_zone_mode": .string(s.timeZoneMode.rawValue),
+                            "requests_served": .int(Int(s.timeLordRequests)),
+                        ]),
+                        "sntp": .object([
+                            "is_running": .bool(s.sntpRunning),
+                            "host": .string(s.sntpHost),
+                            "port": .int(Int(s.sntpBoundPort ?? 0)),
+                            "requests_served": .int(Int(s.sntpRequests)),
+                        ]),
+                    ])
+                case "gui:netboot":
+                    let s = appState.netBootService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("netboot"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "images_count": .int(s.discoveredImages.count),
+                        "images": .array(s.discoveredImages.map(Self.encodeNetBootImage)),
+                        "tftp_port": s.boundTFTPPort.map { .int(Int($0)) } ?? .null,
+                        "bsdp_port": s.boundBSDPPort.map { .int(Int($0)) } ?? .null,
+                        "afp_port": s.boundAFPPort.map { .int(Int($0)) } ?? .null,
+                        "tftp_transfers": .int(Int(s.tftpTransfersCompleted)),
+                        "bsdp_list_count": .int(Int(s.bsdpListCount)),
+                        "bsdp_select_count": .int(Int(s.bsdpSelectCount)),
+                        "netboot1_enabled": .bool(s.enableNetBoot1),
+                    ])
+                case "gui:retro_proxy":
+                    let s = appState.retroProxyService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("retro_proxy"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isAnyRunning),
+                        "http_running": .bool(s.isHTTPRunning),
+                        "http_port": .int(Int(s.httpBoundPort)),
+                        "bind_host": .string(s.httpBindHost),
+                        "mode": .string(s.currentTransformMode.rawValue),
+                        "upgrade_http_to_https": .bool(s.upgradeHTTPToHTTPS),
+                        "transcode_modern_images": .bool(s.transcodeModernImages),
+                        "max_image_width": .int(s.maxImageWidth),
+                        "wayback_date": .string(s.waybackDate),
+                        "total_requests": .int(Int(s.httpTotalRequests)),
+                        "active_connections": .int(s.httpActiveConnections),
+                        "tls_running": .bool(s.isTLSRunning),
+                        "tls_active_listeners": .int(s.tlsActiveListeners),
+                        "log_count": .int(s.logEntries.count),
+                    ])
+                case "gui:arap":
+                    let s = appState.arapService
+                    let clients: [Value] = s.snapshot.clients.map { c -> Value in
+                        let usernameVal: Value = c.username.isEmpty ? .null : .string(c.username)
+                        let addrVal: Value = c.assignedAddress.map { Value.string("\($0.network).\($0.node)") } ?? .null
+                        return .object([
+                            "id": .string(c.id),
+                            "phase": .string(c.phase.rawValue),
+                            "username": usernameVal,
+                            "assigned_address": addrVal,
+                            "rx_bytes": .int(Int(c.rxBytes)),
+                            "tx_bytes": .int(Int(c.txBytes)),
+                        ])
+                    }
+                    let tcpPortVal: Value = s.snapshot.tcpBoundPort.map { Value.int(Int($0)) } ?? .null
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("arap"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isRunning),
+                        "server_name": .string(s.serverName),
+                        "zone": .string(s.snapshot.zone),
+                        "network": .int(Int(s.snapshot.network)),
+                        "tcp_port": tcpPortVal,
+                        "serial_active": .bool(s.snapshot.serialActive),
+                        "active_clients": .int(s.snapshot.clients.count),
+                        "clients": .array(clients),
+                        "total_sessions_served": .int(Int(s.snapshot.totalSessionsServed)),
+                    ])
+                case "gui:packet_monitor":
+                    let pm = appState.packetMonitor
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("packet_monitor"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(pm.isCapturing),
+                        "interface": .string(pm.activeInterface),
+                        "buffered_count": .int(pm.packets.count),
+                        "total_captured": .int(Int(pm.totalCapturedCount)),
+                    ])
+                default: return nil
+                }
+            }) {
+                return val
+            }
+        }
+        return try await standalone.serviceStatus(serviceID: serviceID)
+    }
+
+    // MARK: - Service Actions
+
+    func serviceAction(serviceID: String, action: String, params: [String: Value]?) async throws -> Value {
+        if let guiID = resolveGUIServiceID(serviceID), let appState {
+            let lowerAction = action.lowercased()
+            let p = params ?? [:]
+            switch (guiID, lowerAction) {
+            case ("gui:packet_monitor", "clear"):
+                await MainActor.run { appState.packetMonitor.clear() }
+                return .object(["service_id": .string(serviceID), "action": .string("clear"), "ok": .bool(true)])
+
+            case ("gui:packet_monitor", "select_packet"):
+                guard let pid = p["packet_id"]?.intValue else {
+                    throw AfterTalkMCPError.invalidArgument("'packet_id' is required.")
+                }
+                await MainActor.run { appState.packetMonitor.selectedPacketID = UInt64(max(0, pid)) }
+                return .object(["service_id": .string(serviceID), "selected_packet_id": .int(pid)])
+
+            case ("gui:packet_monitor", "set_filters"):
+                let protos = p["protocols"]?.arrayValue?.compactMap(\.stringValue)
+                let activeLabels = await MainActor.run { () -> [String] in
+                    Self.applyPacketMonitorFilters(protos, to: appState.packetMonitor)
+                    return appState.packetMonitor.enabledProtocols.map(\.displayLabel).sorted()
+                }
+                await eventBus.notifyResourceUpdated("aftertalk://packets")
+                return .object([
+                    "service_id": .string(serviceID),
+                    "action": .string("set_filters"),
+                    "active_filters": .array(activeLabels.map { .string($0) }),
+                    "ok": .bool(true),
+                ])
+
+            case ("gui:file_sharing", "broadcast_message"):
+                guard let msg = p["message"]?.stringValue, !msg.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'message' is required.")
+                }
+                let delivered = await appState.fileSharingService.broadcastMessage(msg)
+                return .object(["service_id": .string(serviceID), "broadcast": .string(msg), "delivered": .int(delivered), "ok": .bool(true)])
+
+            case ("gui:file_sharing", "disconnect_peer"):
+                guard let pid = p["peer_id"]?.stringValue, !pid.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'peer_id' is required.")
+                }
+                await appState.fileSharingService.disconnectPeer(peerID: pid)
+                return .object(["service_id": .string(serviceID), "disconnected_peer": .string(pid), "ok": .bool(true)])
+
+            case ("gui:file_sharing", "disconnect_session"):
+                guard let sessionIDInt = p["session_id"]?.intValue else {
+                    throw AfterTalkMCPError.invalidArgument("'session_id' (integer) is required for disconnect_session.")
+                }
+                let grace = p["grace_seconds"]?.intValue
+                let msg = p["message"]?.stringValue
+                let disconnected = await appState.fileSharingService.disconnectSession(
+                    id: UInt32(max(0, sessionIDInt)),
+                    graceSeconds: grace,
+                    message: msg
+                )
+                return .object([
+                    "service_id": .string(serviceID),
+                    "disconnected_session_id": .int(sessionIDInt),
+                    "disconnected": .bool(disconnected),
+                    "ok": .bool(disconnected),
+                ])
+
+            case ("gui:file_sharing", "cancel_shutdown"):
+                let msg = p["message"]?.stringValue
+                let notified = await appState.fileSharingService.cancelShutdown(message: msg)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "action": .string("cancel_shutdown"),
+                    "notified": .int(notified),
+                    "ok": .bool(true),
+                ])
+
+            case ("gui:file_sharing", "set_login_message"):
+                let msg = p["message"]?.stringValue ?? ""
+                await appState.fileSharingService.setLoginMessage(msg)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "login_message": .string(msg),
+                    "ok": .bool(true),
+                ])
+
+            case ("gui:print_sharing", "list_jobs"):
+                let jobs = await MainActor.run {
+                    appState.printSharingService.receivedJobs.map { j in
+                        Value.object([
+                            "title": .string(j.title),
+                            "source": .string(j.fromAddress),
+                            "bytes": .int(j.byteCount),
+                            "transport": .string(j.transport.rawValue),
+                            "format": .string(j.format),
+                            "detail": .string(j.detail),
+                        ])
+                    }
+                }
+                return .object(["service_id": .string(serviceID), "jobs": .array(jobs)])
+
+            case ("gui:retro_proxy", "clear_log"):
+                await MainActor.run { appState.retroProxyService.clearLog() }
+                return .object(["service_id": .string(serviceID), "action": .string("clear_log"), "ok": .bool(true)])
+
+            case ("gui:retro_proxy", "get_logs"):
+                let limit = min(200, max(1, p["limit"]?.intValue ?? 50))
+                let entries = await MainActor.run {
+                    appState.retroProxyService.logBufferSnapshot(limit: limit).map(Self.encodeRetroLogEntry)
+                }
+                return .object([
+                    "service_id": .string(serviceID),
+                    "count": .int(entries.count),
+                    "logs": .array(entries),
+                ])
+
+            case ("gui:retro_proxy", "update_config"):
+                let parsed = try MCPServiceConfigParser.parseRetroProxy(p)
+                let hasMode = p["mode"] != nil || p["transform_mode"] != nil || p["transform"] != nil
+                try await appState.retroProxyService.updateLiveHTTPConfiguration(
+                    mode: hasMode ? parsed.httpConfig.transformMode : nil,
+                    upgradeHTTPToHTTPS: p["upgrade_http_to_https"]?.boolValue,
+                    transcodeModernImages: p["transcode_modern_images"]?.boolValue,
+                    maxImageWidth: p["max_image_width"]?.intValue,
+                    waybackDate: p["wayback_date"] != nil ? parsed.httpConfig.waybackDate : nil,
+                    allowInsecureUpstreamTLS: p["allow_insecure_upstream_tls"]?.boolValue,
+                    maxBodyBytes: p["max_body_bytes"]?.intValue,
+                    connectTimeoutSeconds: p["connect_timeout_seconds"]?.intValue,
+                    waybackBaseURL: p["wayback_base_url"] != nil ? parsed.httpConfig.waybackBaseURL : nil
+                )
+                return try await serviceStatus(serviceID: serviceID)
+
+            case ("gui:retro_proxy", "list_presets"):
+                return .object([
+                    "presets": .array(TLSBridgePreset.allCases.map { preset in
+                        let rule = preset.makeRule()
+                        return .object([
+                            "id": .string(preset.rawValue),
+                            "display_name": .string(preset.displayName),
+                            "local_port": .int(Int(rule.localPort)),
+                            "remote_host": .string(rule.remoteHost),
+                            "remote_port": .int(Int(rule.remotePort)),
+                            "starttls": .string(rule.startTLS.rawValue),
+                        ])
+                    }),
+                ])
+
+            case ("gui:netboot", "list_images"):
+                let (images, imagesURL, clientsURL) = await MainActor.run { () -> ([NetBootImageSet], URL, URL) in
+                    let nb = appState.netBootService
+                    let dir = p["images_dir"]?.stringValue.map {
+                        URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true)
+                    } ?? nb.resolvedImagesDirectoryURL
+                    let cDir = p["clients_dir"]?.stringValue.map {
+                        URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true)
+                    } ?? nb.resolvedClientsDirectoryURL
+                    return (nb.discoveredImages, dir, cDir)
+                }
+                let resolvedImages: [NetBootImageSet]
+                if p["images_dir"] != nil || images.isEmpty {
+                    let mgr = NetBootImageManager(imagesDirectory: imagesURL)
+                    resolvedImages = await mgr.discoverImages()
+                } else {
+                    resolvedImages = images
+                }
+                let shadows = NetBootClientShadowInfo.scan(clientsDirectory: clientsURL)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "images_dir": .string(imagesURL.path),
+                    "images_count": .int(resolvedImages.count),
+                    "images": .array(resolvedImages.map(Self.encodeNetBootImage)),
+                    "client_shadows": MCPValueCodec.encodeValue(shadows),
+                ])
+
+            case ("gui:netboot", "reload_images"):
+                let images = await appState.netBootService.reloadImages()
+                return .object([
+                    "service_id": .string(serviceID),
+                    "images_count": .int(images.count),
+                    "images": .array(images.map(Self.encodeNetBootImage)),
+                ])
+
+            case ("gui:arap", "disconnect_client"):
+                guard let clientID = p["client_id"]?.stringValue, !clientID.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'client_id' is required for ARAP disconnect_client.")
+                }
+                let msg = p["message"]?.stringValue ?? "Disconnected by administrator."
+                let disconnected = await appState.arapService.disconnectClient(id: clientID, message: msg)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "client_id": .string(clientID),
+                    "disconnected": .bool(disconnected),
+                ])
+
+            case ("gui:arap", "list_serial_ports"):
+                let ports = SerialPortDiscovery.availableDevices().map { dev -> Value in
+                    .object([
+                        "path": .string(dev.path),
+                        "name": .string(dev.name),
+                        "kind": .string(dev.kind.rawValue),
+                    ])
+                }
+                return .object(["count": .int(ports.count), "serial_ports": .array(ports)])
+
+            case ("gui:router", "broadcast_rtmp"):
+                await appState.routerService.broadcastRTMPNow()
+                return .object([
+                    "service_id": .string(serviceID),
+                    "action": .string("broadcast_rtmp"),
+                    "ok": .bool(true),
+                ])
+
+            default:
+                throw AfterTalkMCPError.invalidArgument("Unsupported action '\(action)' for GUI service '\(guiID)'.")
+            }
+        }
+        return try await standalone.serviceAction(serviceID: serviceID, action: action, params: params)
+    }
+
+    // MARK: - Encoding & Filter Helpers
+
+    @MainActor
+    static func applyPacketMonitorFilters(_ protocols: [String]?, to pm: AppleTalkPacketMonitorService) {
+        guard let protocols, !protocols.isEmpty else {
+            pm.filterAARP = true
+            pm.filterRTMP = true
+            pm.filterZIP = true
+            pm.filterNBP = true
+            pm.filterASP = true
+            pm.filterPAP = true
+            pm.filterAEP = true
+            return
+        }
+        let parsed = AppleTalkPacketProtocol.parseFilterList(protocols.joined(separator: ",")).protocols
+        guard !parsed.isEmpty else {
+            pm.filterAARP = true
+            pm.filterRTMP = true
+            pm.filterZIP = true
+            pm.filterNBP = true
+            pm.filterASP = true
+            pm.filterPAP = true
+            pm.filterAEP = true
+            return
+        }
+        pm.filterAARP = parsed.contains(.aarp)
+        pm.filterRTMP = parsed.contains(.rtmp)
+        pm.filterZIP = parsed.contains(.zip)
+        pm.filterNBP = parsed.contains(.nbp)
+        pm.filterASP = parsed.contains(.asp) || parsed.contains(.atp)
+        pm.filterPAP = parsed.contains(.pap)
+        pm.filterAEP = parsed.contains(.aep)
+    }
+
+    private static func encodeNetBootImage(_ img: NetBootImageSet) -> Value {
+        .object([
+            "id": .int(Int(img.id.rawValue)),
+            "name": .string(img.name),
+            "folder_name": .string(img.folderName),
+            "architecture": .string(img.architecture),
+            "is_default": .bool(img.isDefault),
+            "is_enabled": .bool(img.isEnabled),
+            "booter_path": .string(img.booterRelativePath),
+            "system_image_path": .string(img.systemImageRelativePath),
+            "system_image_bytes": .int(Int(img.systemImageSizeBytes)),
+        ])
+    }
+
+    private static func encodeRetroLogEntry(_ entry: RetroProxyLogEntry) -> Value {
+        .object([
+            "id": .int(Int(entry.id)),
+            "timestamp": .string(ISO8601DateFormatter().string(from: entry.timestamp)),
+            "kind": .string(entry.kind.rawValue),
+            "client": .string(entry.clientAddress),
+            "summary": .string(entry.summary),
+            "status": .string(entry.status),
+            "bytes": .int(Int(entry.bytesTransferred)),
+            "is_error": .bool(entry.isError),
+        ])
+    }
+}

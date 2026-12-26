@@ -1,0 +1,245 @@
+// StandaloneMCPBackend+ServiceSnapshots.swift
+// AfterTalkMCP
+//
+// Structured JSON status/snapshot encoders shared across all managed services
+// (Router, MacIP, Time Server, NetBoot, Retro Proxy, ARAP).
+
+#if !os(WASI)
+import Foundation
+import MCP
+import AppleTalkRouter
+import MacIPGateway
+import TimeServer
+import NetBootServer
+import RetroProxy
+import ARAPServer
+
+extension StandaloneMCPBackend {
+
+    func encodeRouterSnapshot(_ snap: RouterSnapshot, serviceID: String) -> Value {
+        let portValues: [Value] = snap.ports.map { p in
+            var dict: [String: Value] = [:]
+            dict["id"] = .string(p.id)
+            dict["kind"] = .string(p.kind.displayName)
+            dict["interface"] = .string(p.interface)
+            dict["seed_mode"] = .string(p.seedMode.displayName)
+            dict["is_active"] = .bool(p.isActive)
+            dict["is_seeded"] = .bool(p.isSeeded)
+            dict["address"] = p.address.map { .string("\($0.network).\($0.node)") } ?? .null
+            dict["network_range"] = p.networkRange.map { .string("\($0.start)-\($0.end)") } ?? .null
+            dict["default_zone"] = p.defaultZone.map { .string($0) } ?? .null
+            dict["zones"] = .array(p.zones.map { .string($0) })
+            dict["rx_packets"] = .int(Int(p.rxPackets))
+            dict["tx_packets"] = .int(Int(p.txPackets))
+            dict["forwarded_packets"] = .int(Int(p.forwardedPackets))
+            dict["dropped_packets"] = .int(Int(p.droppedPackets))
+            dict["local_delivered_packets"] = .int(Int(p.localDeliveredPackets))
+            return .object(dict)
+        }
+        let routeValues: [Value] = snap.routes.map { r in
+            var dict: [String: Value] = [:]
+            dict["range"] = .string("\(r.networkRange.start)-\(r.networkRange.end)")
+            dict["port_id"] = .string(r.portID)
+            dict["next_hop"] = r.nextHop.map { .string("\($0.network).\($0.node)") } ?? .null
+            dict["hops"] = .int(Int(r.hops))
+            dict["state"] = .string(r.state.rawValue)
+            dict["zones"] = .array(r.zones.map { .string($0) })
+            return .object(dict)
+        }
+        return .object([
+            "service_id": .string(serviceID),
+            "kind": .string("router"),
+            "ports": .array(portValues),
+            "routes": .array(routeValues),
+            "zones": .array(snap.zones.map { .string($0.zoneName) }),
+            "counters": .object([
+                "forwarded": .int(Int(snap.stats.totalForwarded)),
+                "dropped": .int(Int(snap.stats.totalDropped)),
+                "local_delivered": .int(Int(snap.stats.totalLocalDelivered)),
+                "hop_limit_drops": .int(Int(snap.stats.hopLimitDrops)),
+                "no_route_drops": .int(Int(snap.stats.noRouteDrops)),
+                "checksum_drops": .int(Int(snap.stats.checksumDrops)),
+            ]),
+        ])
+    }
+
+    func encodeMacIPSnapshot(_ snap: MacIPGatewaySnapshot, serviceID: String) -> Value {
+        let leaseValues: [Value] = snap.leases.map { l in
+            .object([
+                "ip": .string(l.ipAddress.description),
+                "appletalk": .string(l.appleTalkAddressString),
+                "kind": .string(l.kind.rawValue),
+            ])
+        }
+        var dict: [String: Value] = [:]
+        dict["service_id"] = .string(serviceID)
+        dict["kind"] = .string("macip")
+        dict["is_running"] = .bool(snap.isRunning)
+        dict["gateway_name"] = .string(snap.gatewayName)
+        dict["interface"] = .string(snap.interface)
+        dict["bound_address"] = snap.boundAddress.map { .string("\($0.network).\($0.node).\($0.socket)") } ?? .null
+        dict["subnet"] = .string(snap.subnet.description)
+        dict["gateway_ip"] = .string(snap.gatewayIP.description)
+        dict["dns_server"] = .string(snap.dnsServer.description)
+        dict["active_tcp"] = .int(snap.activeTCPConnections)
+        dict["active_udp"] = .int(snap.activeUDPFlows)
+        dict["total_packets_rx"] = .int(Int(snap.totalPacketsRx))
+        dict["total_packets_tx"] = .int(Int(snap.totalPacketsTx))
+        dict["total_bytes_rx"] = .int(Int(snap.totalBytesRx))
+        dict["total_bytes_tx"] = .int(Int(snap.totalBytesTx))
+        dict["leases"] = .array(leaseValues)
+        return .object(dict)
+    }
+
+    func encodeTimeServerSnapshot(
+        timeLord: TimeLordServer?,
+        sntp: SNTPServer?,
+        serviceID: String
+    ) async -> Value {
+        var obj: [String: Value] = ["service_id": .string(serviceID), "kind": .string("time_server")]
+        if let tl = timeLord {
+            let s = await tl.snapshot()
+            var tlDict: [String: Value] = [:]
+            tlDict["is_running"] = .bool(s.isRunning)
+            tlDict["server_name"] = .string(s.serverName)
+            tlDict["interface"] = .string(s.interface)
+            tlDict["bound_address"] = s.boundAddress.map { .string("\($0.network).\($0.node).\($0.socket)") } ?? .null
+            tlDict["time_zone_mode"] = .string(s.timeZoneMode.rawValue)
+            tlDict["requests_served"] = .int(Int(s.requestsServed))
+            tlDict["invalid_requests"] = .int(Int(s.invalidRequests))
+            obj["timelord"] = .object(tlDict)
+        }
+        if let sntp {
+            let s = await sntp.snapshot()
+            var sntpDict: [String: Value] = [:]
+            sntpDict["is_running"] = .bool(s.isRunning)
+            sntpDict["host"] = .string(s.boundHost)
+            sntpDict["port"] = .int(Int(s.boundPort ?? 0))
+            sntpDict["requests_served"] = .int(Int(s.requestsServed))
+            sntpDict["invalid_packets"] = .int(Int(s.invalidPackets))
+            obj["sntp"] = .object(sntpDict)
+        }
+        return .object(obj)
+    }
+
+    func encodeNetBootImage(_ img: NetBootImageSet) -> Value {
+        var dict: [String: Value] = [:]
+        dict["id"] = .int(Int(img.id.rawValue))
+        dict["name"] = .string(img.name)
+        dict["architecture"] = .string(img.architecture)
+        dict["is_default"] = .bool(img.isDefault)
+        dict["is_enabled"] = .bool(img.isEnabled)
+        dict["booter_path"] = .string(img.booterRelativePath)
+        dict["system_image_path"] = .string(img.systemImageRelativePath)
+        dict["system_image_bytes"] = .int(Int(img.systemImageSizeBytes))
+        return .object(dict)
+    }
+
+    func encodeNetBootSnapshot(
+        _ s: NetBootServerSnapshot,
+        config: NetBootServerConfiguration,
+        serviceID: String
+    ) -> Value {
+        let clientsURL = config.clientsDirectory
+            ?? config.imagesDirectory.appendingPathComponent("NetBootClients", isDirectory: true)
+        let shadows = NetBootClientShadowInfo.scan(clientsDirectory: clientsURL)
+        var dict: [String: Value] = [:]
+        dict["service_id"] = .string(serviceID)
+        dict["kind"] = .string("netboot")
+        dict["is_running"] = .bool(s.isRunning)
+        dict["server_ip"] = .string(s.serverIP.description)
+        dict["images_count"] = .int(s.images.count)
+        dict["images"] = .array(s.images.map(encodeNetBootImage))
+        dict["client_shadows"] = MCPValueCodec.encodeValue(shadows)
+        dict["tftp_port"] = s.tftp?.boundPort.map { .int(Int($0)) } ?? .null
+        dict["tftp_transfers"] = .int(Int(s.tftp?.transfersCompleted ?? 0))
+        dict["bsdp_port"] = s.bsdp?.boundPort.map { .int(Int($0)) } ?? .null
+        dict["bsdp_clients"] = .int(s.bsdp?.activeNetBoot1Leases.count ?? 0)
+        dict["afp_running"] = .bool(s.afpRunning)
+        dict["afp_port"] = s.afpPort.map { .int(Int($0)) } ?? .null
+        dict["afp_connected_clients"] = .int(s.afpConnectedClients)
+        dict["netboot1_enabled"] = .bool(config.netBoot1.isEnabled)
+        return .object(dict)
+    }
+
+    func encodeRetroLogEntry(_ entry: RetroProxyLogEntry) -> Value {
+        var dict: [String: Value] = [:]
+        dict["id"] = .int(Int(entry.id))
+        dict["timestamp"] = .string(ISO8601DateFormatter().string(from: entry.timestamp))
+        dict["kind"] = .string(entry.kind.rawValue)
+        dict["client"] = .string(entry.clientAddress)
+        dict["summary"] = .string(entry.summary)
+        dict["status"] = .string(entry.status)
+        dict["bytes"] = .int(Int(entry.bytesTransferred))
+        dict["is_error"] = .bool(entry.isError)
+        return .object(dict)
+    }
+
+    func encodeRetroProxySnapshot(
+        http: RetroHTTPProxyServer?,
+        tls: RetroTLSBridgeServer?,
+        logBuffer: RetroProxyLogBuffer,
+        serviceID: String
+    ) async -> Value {
+        var obj: [String: Value] = [
+            "service_id": .string(serviceID),
+            "kind": .string("retro_proxy"),
+            "is_running": .bool(http != nil || tls != nil),
+        ]
+        if let http {
+            let st = await http.stats()
+            let httpCfg = await http.configuration
+            obj["bind_host"] = .string(httpCfg.bindHost)
+            obj["http_port"] = .int(Int(st.boundPort))
+            obj["active_connections"] = .int(st.activeConnections)
+            obj["total_requests"] = .int(Int(st.totalRequests))
+            obj["total_bytes_transferred"] = .int(Int(st.totalBytesTransferred))
+            obj["transform_mode"] = .string(httpCfg.transformMode.rawValue)
+            obj["upgrade_http_to_https"] = .bool(httpCfg.upgradeHTTPToHTTPS)
+            obj["transcode_modern_images"] = .bool(httpCfg.transcodeModernImages)
+            obj["max_image_width"] = .int(httpCfg.maxImageWidth)
+            obj["wayback_date"] = .string(httpCfg.waybackDate)
+        }
+        if let tls {
+            let tst = await tls.stats()
+            obj["tls_running"] = .bool(true)
+            obj["tls_active_listeners"] = .int(tst.activeListeners)
+            obj["tls_active_sessions"] = .int(tst.activeSessions)
+            obj["tls_total_sessions"] = .int(Int(tst.totalSessions))
+            obj["tls_total_bytes"] = .int(Int(tst.totalBytesTransferred))
+        } else {
+            obj["tls_running"] = .bool(false)
+        }
+        let recent = logBuffer.snapshot().suffix(20).map(encodeRetroLogEntry)
+        obj["recent_logs"] = .array(recent)
+        return .object(obj)
+    }
+
+    func encodeARAPSnapshot(_ s: ARAPServerSnapshot, serviceID: String) -> Value {
+        let clientValues: [Value] = s.clients.map { c in
+            var cDict: [String: Value] = [:]
+            cDict["id"] = .string(c.id)
+            cDict["phase"] = .string(c.phase.rawValue)
+            cDict["username"] = .string(c.username)
+            cDict["assigned_address"] = c.assignedAddress.map { .string("\($0.network).\($0.node)") } ?? .null
+            cDict["rx_bytes"] = .int(Int(c.rxBytes))
+            cDict["tx_bytes"] = .int(Int(c.txBytes))
+            return .object(cDict)
+        }
+        var dict: [String: Value] = [:]
+        dict["service_id"] = .string(serviceID)
+        dict["kind"] = .string("arap")
+        dict["is_running"] = .bool(s.isRunning)
+        dict["network"] = .int(Int(s.network))
+        dict["zone"] = .string(s.zone)
+        dict["serial_device"] = s.serialDevice.map { .string($0) } ?? .null
+        dict["serial_active"] = .bool(s.serialActive)
+        dict["tcp_bound_address"] = s.tcpBoundAddress.map { .string($0) } ?? .null
+        dict["tcp_bound_port"] = s.tcpBoundPort.map { .int(Int($0)) } ?? .null
+        dict["active_clients"] = .int(s.clients.count)
+        dict["clients"] = .array(clientValues)
+        dict["total_sessions_served"] = .int(Int(s.totalSessionsServed))
+        return .object(dict)
+    }
+}
+#endif

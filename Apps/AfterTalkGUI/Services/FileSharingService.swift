@@ -49,27 +49,38 @@ private struct PersistedFileSharingConfig: Codable {
     var enableBonjour: Bool?
     var enableSLP: Bool?
     var autoStart: Bool?
+    var allowChangePassword: Bool?
+    var loginMessage: String?
 }
 
 @MainActor
 final class FileSharingService {
     private static let defaultsKey = "AfterTalkGUI.FileSharingConfig.v1"
 
-    @State var serverName: String = Host.current().localizedName ?? "AfterTalk"
+    @State var serverName: String = Host.current().localizedName ?? AFPServerConfig.Defaults.serverName
     @State var selectedInterface: String = ""
-    @State var networkNumber: String = "65280"
+    @State var networkNumber: String = "\(AFPServerConfig.Defaults.network)"
     @State var localNode: String = "1"
-    @State var enableTCP: Bool = false
-    @State var tcpPort: String = "548"
-    @State var enableBonjour: Bool = true
-    @State var enableSLP: Bool = true
+    @State var enableTCP: Bool = AFPServerConfig.Defaults.enableTCP
+    @State var tcpPort: String = "\(AFPServerConfig.Defaults.tcpPort)"
+    @State var enableBonjour: Bool = AFPServerConfig.Defaults.enableBonjour
+    @State var enableSLP: Bool = AFPServerConfig.Defaults.enableSLP
     @State var autoStart: Bool = false
-    @State var allowGuest: Bool = true
+    @State var allowGuest: Bool = AFPServerConfig.Defaults.allowGuest
     @State var readOnly: Bool = false
     @State var authUsername: String = ""
     @State var authPassword: String = ""
-    @State var allowChangePassword: Bool = false
+    @State var allowChangePassword: Bool = AFPServerConfig.Defaults.allowChangePassword
+    @State var loginMessage: String = AFPServerConfig.Defaults.loginMessage
     @State var broadcastMessage: String = ""
+
+    /// Non-UI advanced options used by MCP parity (`service_start` / `AFPServerConfig.build`).
+    var tcpHost: String = AFPServerConfig.Defaults.tcpHost
+    var slpPort: UInt16 = AFPServerConfig.Defaults.slpPort
+    var machineType: String = AFPServerConfig.Defaults.machineType
+    var minimumPasswordLength: Int = AFPServerConfig.Defaults.minimumPasswordLength
+    var disallowSamePassword: Bool = AFPServerConfig.Defaults.disallowSamePassword
+    var additionalUsers: [(username: String, password: String)] = []
 
     @State var volumes: [SharedVolumeConfig] = []
     @State var selectedVolumeIndex: Int32 = -1
@@ -116,7 +127,9 @@ final class FileSharingService {
             tcpPort: tcpPort,
             enableBonjour: enableBonjour,
             enableSLP: enableSLP,
-            autoStart: autoStart
+            autoStart: autoStart,
+            allowChangePassword: allowChangePassword,
+            loginMessage: loginMessage
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -136,11 +149,13 @@ final class FileSharingService {
         readOnly = cfg.readOnly
         authUsername = cfg.authUsername
         volumes = cfg.volumes
-        enableTCP = cfg.enableTCP ?? false
-        tcpPort = cfg.tcpPort ?? "548"
-        enableBonjour = cfg.enableBonjour ?? true
-        enableSLP = cfg.enableSLP ?? true
+        enableTCP = cfg.enableTCP ?? AFPServerConfig.Defaults.enableTCP
+        tcpPort = cfg.tcpPort ?? "\(AFPServerConfig.Defaults.tcpPort)"
+        enableBonjour = cfg.enableBonjour ?? AFPServerConfig.Defaults.enableBonjour
+        enableSLP = cfg.enableSLP ?? AFPServerConfig.Defaults.enableSLP
         autoStart = cfg.autoStart ?? false
+        allowChangePassword = cfg.allowChangePassword ?? AFPServerConfig.Defaults.allowChangePassword
+        loginMessage = cfg.loginMessage ?? AFPServerConfig.Defaults.loginMessage
         selectedVolumeIndex = volumes.isEmpty ? -1 : 0
     }
 
@@ -195,23 +210,29 @@ final class FileSharingService {
             return
         }
 
-        let parsedTCPPort = UInt16(tcpPort.trimmingCharacters(in: .whitespaces)) ?? 548
+        let parsedTCPPort = UInt16(tcpPort.trimmingCharacters(in: .whitespaces)) ?? AFPServerConfig.Defaults.tcpPort
         if enableTCP && parsedTCPPort == 0 && !allowEphemeralPort {
             errorMessage = "Enter a valid TCP port (1–65535)."
             return
         }
 
         let trimmedUser = authUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !allowGuest && trimmedUser.isEmpty {
+        let users = AFPServerConfig.makeUsers(
+            username: trimmedUser.isEmpty ? nil : trimmedUser,
+            password: authPassword,
+            additional: additionalUsers,
+            canChangePassword: allowChangePassword
+        )
+        if !allowGuest && users.isEmpty {
             errorMessage = "Disabling guest access requires a username."
             return
         }
 
-        let net = UInt16(networkNumber.trimmingCharacters(in: .whitespaces)) ?? 65280
+        let net = UInt16(networkNumber.trimmingCharacters(in: .whitespaces)) ?? AFPServerConfig.Defaults.network
         let rawNode = Int(localNode.trimmingCharacters(in: .whitespaces)) ?? 1
         let node = UInt8(max(1, min(254, rawNode)))
         let name = serverName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "AfterTalk"
+            ? AFPServerConfig.Defaults.serverName
             : serverName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var serverVolumes: [AFPServerVolume] = []
@@ -231,48 +252,43 @@ final class FileSharingService {
             nextVolID += 1
         }
 
-        var users: [AFPServerUser] = []
-        if !trimmedUser.isEmpty {
-            users.append(AFPServerUser(
-                username: trimmedUser,
-                password: authPassword,
-                canChangePassword: allowChangePassword
-            ))
-        }
-        let userStore: (any AFPServerUserStore)? = (allowChangePassword && !users.isEmpty)
-            ? InMemoryAFPUserStore(users: users)
-            : nil
-
         if !allowEphemeralPort {
             autoStart = true
         }
         persistConfig()
 
-        var config = AFPServerConfig(
-            serverName: name,
-            interface: interfaceName,
-            localNode: node,
-            network: net,
-            enableAppleTalk: useAppleTalk,
-            enableTCP: enableTCP,
-            tcpPort: parsedTCPPort,
-            enableBonjour: enableBonjour,
-            enableSLP: enableSLP,
-            supportedUAMs: users.isEmpty ? ["No User Authent"] : AFPServerUAM.allNames,
-            allowGuest: allowGuest,
-            users: users,
-            userStore: userStore
-        )
+        var volumeAccess: [UInt16: AFPVolumeAccess] = [:]
         var volMetaByID: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
         for (idx, vol) in volumes.enumerated() {
             let vid = UInt16(idx + 1)
-            config.volumeAccess[vid] = AFPVolumeAccess(
+            volumeAccess[vid] = AFPVolumeAccess(
                 guestAllowed: allowGuest,
                 guestReadOnly: readOnly,
                 p2pAudience: vol.p2pAudience
             )
             volMetaByID[vid] = (vol.name, vol.p2pAudience, readOnly)
         }
+        var config = AFPServerConfig.build(
+            serverName: name,
+            interface: interfaceName,
+            localNode: node,
+            network: net,
+            enableAppleTalk: useAppleTalk,
+            enableTCP: enableTCP,
+            tcpHost: tcpHost,
+            tcpPort: parsedTCPPort,
+            enableBonjour: enableBonjour,
+            enableSLP: enableSLP,
+            slpPort: slpPort,
+            machineType: machineType,
+            allowGuest: allowGuest,
+            users: users,
+            allowChangePassword: allowChangePassword,
+            minimumPasswordLength: minimumPasswordLength,
+            disallowSamePassword: disallowSamePassword,
+            loginMessage: loginMessage,
+            volumeAccess: volumeAccess
+        )
         if let mgr = p2pManagerProvider?() {
             let meta = volMetaByID
             config.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in meta[vid] }
@@ -385,6 +401,25 @@ final class FileSharingService {
         await core.disconnectPeer(peerID: peerID)
     }
 
+    func disconnectSession(id: UInt32, graceSeconds: Int? = nil, message: String? = nil) async -> Bool {
+        guard isRunning, let core = serverCore else { return false }
+        let grace: Duration = graceSeconds.map { .seconds(max(0, $0)) } ?? .zero
+        return await core.disconnectSession(id: id, grace: grace, message: message)
+    }
+
+    func cancelShutdown(message: String? = nil) async -> Int {
+        guard let core = serverCore else { return 0 }
+        return await core.cancelShutdown(message: message)
+    }
+
+    func setLoginMessage(_ message: String) async {
+        loginMessage = message
+        persistConfig()
+        if let core = serverCore {
+            await core.setLoginMessage(message)
+        }
+    }
+
     func stop(persistStop: Bool = true) {
         if persistStop {
             autoStart = false
@@ -408,14 +443,14 @@ final class FileSharingService {
         }
     }
 
-    func stopAndWait(graceSeconds: Int? = nil) async {
+    func stopAndWait(graceSeconds: Int? = nil, message: String? = nil) async {
         guard let core = serverCore else {
             stop()
             return
         }
         statusMessage = "Stopping AppleShare..."
         if let grace = graceSeconds, grace > 0 {
-            await core.stop(grace: .seconds(grace))
+            await core.stop(grace: .seconds(grace), message: message)
         } else {
             await core.stop()
         }

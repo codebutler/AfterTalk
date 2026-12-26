@@ -12,6 +12,7 @@ import ArgumentParser
 import Dispatch
 import Foundation
 import NetBootServer
+import Utilities
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -22,7 +23,7 @@ struct NetBootCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "netboot",
         abstract: "Classic Mac NetBoot server (BOOTP/BSDP + TFTP backed by AFPServer)",
-        subcommands: [Serve.self, List.self]
+        subcommands: [Serve.self, List.self, Shadows.self]
     )
 
     @OptionGroup var root: AFTCommand
@@ -67,6 +68,43 @@ struct NetBootCommand: AsyncParsableCommand {
         }
     }
 
+    // MARK: - aft netboot shadows
+
+    struct Shadows: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "shadows",
+            abstract: "Inspect per-client writable NetBoot shadow images and sizes"
+        )
+
+        @OptionGroup var parent: NetBootCommand
+
+        @Option(name: .long, help: "Directory containing per-client writable NetBoot shadow images (e.g. NetBootClients)")
+        var clientsDir: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let expanded = expandNetBootUserPath(clientsDir)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue else {
+                throw ValidationError("--clients-dir does not exist or is not a directory: \(expanded)")
+            }
+            let url = URL(fileURLWithPath: expanded, isDirectory: true)
+            let shadows = NetBootClientShadowInfo.scan(clientsDirectory: url)
+            if shadows.isEmpty {
+                print("No NetBoot client shadow images found in \(url.path).")
+                return
+            }
+
+            let totalBytes = shadows.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+            print("NetBoot client shadow images in \(url.path) (\(shadows.count) file\(shadows.count == 1 ? "" : "s"), \(SizeFormatter.formatLong(Int64(clamping: totalBytes)))):")
+            for shadow in shadows {
+                let sizeStr = SizeFormatter.formatLong(Int64(clamping: shadow.sizeBytes))
+                let modStr = shadow.modifiedAt.map { Utilities.DateFormatter.formatCompact($0) } ?? "—"
+                print("  • \(shadow.relativePath)  \(sizeStr) (\(shadow.sizeBytes) B)  modified \(modStr)")
+            }
+        }
+    }
+
     // MARK: - aft netboot serve
 
     struct Serve: AsyncParsableCommand {
@@ -87,28 +125,28 @@ struct NetBootCommand: AsyncParsableCommand {
         var serverIP: String?
 
         @Option(name: .long, help: "Local bind host for TFTP, BSDP, and AFP (default: 0.0.0.0)")
-        var bindHost: String = "0.0.0.0"
+        var bindHost: String = NetBootServerConfiguration.Defaults.bindHost
 
         @Option(name: .long, help: "UDP port for TFTP server (default: 69)")
-        var tftpPort: UInt16 = TFTPConstants.defaultPort
+        var tftpPort: UInt16 = NetBootServerConfiguration.Defaults.tftpPort
 
         @Option(name: .long, help: "UDP port for BSDP/BOOTP responder (default: 67)")
-        var bsdpPort: UInt16 = BOOTPConstants.serverPort
+        var bsdpPort: UInt16 = NetBootServerConfiguration.Defaults.bsdpPort
 
         @Flag(inversion: .prefixedNo, help: "Start integrated AFPServer over TCP/DSI for NetBootImages & NetBootClients (default: enabled)")
-        var afp: Bool = true
+        var afp: Bool = NetBootServerConfiguration.Defaults.startAFPServer
 
         @Option(name: .long, help: "TCP/DSI port for integrated AFPServer (default: 548)")
-        var afpPort: UInt16 = 548
+        var afpPort: UInt16 = NetBootServerConfiguration.Defaults.afpPort
 
         @Option(name: .long, help: "Server name advertised in BOOTP sname and AFP (default: 'AfterTalk NetBoot')")
-        var name: String = "AfterTalk NetBoot"
+        var name: String = NetBootServerConfiguration.Defaults.serverName
 
         @Option(name: .long, help: "AFP username for NetBoot volumes (default: 'netboot'; required by Classic Mac OS 9 .LANDisk Cleartxt Passwrd)")
-        var afpUser: String = BOOTPConstants.defaultNetBootAFPUsername
+        var afpUser: String = NetBootServerConfiguration.Defaults.afpUsername
 
         @Option(name: .long, help: "AFP password paired with --afp-user (max 8 chars for Classic Mac OS 9; default: 'netboot')")
-        var afpPassword: String = BOOTPConstants.defaultNetBootAFPPassword
+        var afpPassword: String = NetBootServerConfiguration.Defaults.afpPassword
 
         @Flag(name: .long, help: "Enable filtered Classic NetBoot 1.0 BOOTP (macnc) for 1999 B&W G3 / early iMac G3 (disabled by default; requires --netboot1-range and/or --reservation)")
         var enableNetboot1: Bool = false
@@ -120,7 +158,7 @@ struct NetBootCommand: AsyncParsableCommand {
         var reservation: [String] = []
 
         @Option(name: .long, help: "Subnet mask for NetBoot 1.0 BOOTP clients (default: 255.255.255.0)")
-        var netboot1Mask: String = "255.255.255.0"
+        var netboot1Mask: String = NetBootServerConfiguration.Defaults.netBoot1SubnetMask.description
 
         @Option(name: .long, help: "Optional default gateway IPv4 for NetBoot 1.0 BOOTP clients")
         var netboot1Router: String?
@@ -134,60 +172,21 @@ struct NetBootCommand: AsyncParsableCommand {
             guard FileManager.default.fileExists(atPath: expandedImages, isDirectory: &isDir), isDir.boolValue else {
                 throw ValidationError("--images-dir does not exist or is not a directory: \(expandedImages)")
             }
-
-            if let serverIP, NetBootIPv4(string: serverIP) == nil {
-                throw ValidationError("Invalid --server-ip IPv4 address: \(serverIP)")
-            }
-            if NetBootIPv4(string: netboot1Mask) == nil {
-                throw ValidationError("Invalid --netboot1-mask IPv4 address: \(netboot1Mask)")
-            }
-            if let netboot1Router, NetBootIPv4(string: netboot1Router) == nil {
-                throw ValidationError("Invalid --netboot1-router IPv4 address: \(netboot1Router)")
-            }
-            if let netboot1Dns, NetBootIPv4(string: netboot1Dns) == nil {
-                throw ValidationError("Invalid --netboot1-dns IPv4 address: \(netboot1Dns)")
-            }
-            if let netboot1Range, NetBoot1IPRange(rangeString: netboot1Range) == nil {
-                throw ValidationError("Invalid --netboot1-range (expected startIP-endIP, e.g. 192.168.1.240-192.168.1.249): \(netboot1Range)")
-            }
-            for item in reservation {
-                guard Self.parseReservation(item) != nil else {
-                    throw ValidationError("Invalid --reservation '\(item)' (expected MAC=IP, e.g. 00:0a:95:11:22:33=192.168.1.241)")
-                }
-            }
             if enableNetboot1 && netboot1Range == nil && reservation.isEmpty {
                 throw ValidationError("--enable-netboot1 requires --netboot1-range and/or at least one --reservation <mac=ip> so addresses are strictly isolated from your LAN DHCP server.")
             }
+            do {
+                _ = try buildConfiguration()
+            } catch {
+                throw ValidationError(error.localizedDescription)
+            }
         }
 
-        func run() async throws {
-            parent.root.globalOptions.configureLogging()
-
-            let imagesURL = URL(fileURLWithPath: expandNetBootUserPath(imagesDir), isDirectory: true)
-            let clientsURL = clientsDir.map { URL(fileURLWithPath: expandNetBootUserPath($0), isDirectory: true) }
-            let resolvedServerIP = serverIP.flatMap(NetBootIPv4.init(string:))
-                ?? NetBootServerCoordinator.detectDefaultServerIP()
-
-            var parsedReservations: [NetBootMACAddress: NetBootIPv4] = [:]
-            for item in reservation {
-                if let (mac, ip) = Self.parseReservation(item) {
-                    parsedReservations[mac] = ip
-                }
-            }
-
-            let nb1Config = NetBoot1Config(
-                isEnabled: enableNetboot1,
-                ipRange: netboot1Range.flatMap(NetBoot1IPRange.init(rangeString:)),
-                reservations: parsedReservations,
-                subnetMask: NetBootIPv4(string: netboot1Mask) ?? NetBootIPv4(255, 255, 255, 0),
-                router: netboot1Router.flatMap(NetBootIPv4.init(string:)),
-                dnsServer: netboot1Dns.flatMap(NetBootIPv4.init(string:))
-            )
-
-            let config = NetBootServerConfiguration(
-                imagesDirectory: imagesURL,
-                clientsDirectory: clientsURL,
-                serverIP: resolvedServerIP,
+        private func buildConfiguration() throws -> NetBootServerConfiguration {
+            try NetBootServerConfiguration.build(
+                imagesDirectoryPath: imagesDir,
+                clientsDirectoryPath: clientsDir,
+                serverIP: serverIP,
                 bindHost: bindHost,
                 tftpPort: tftpPort,
                 bsdpPort: bsdpPort,
@@ -196,8 +195,25 @@ struct NetBootCommand: AsyncParsableCommand {
                 serverName: name,
                 afpUsername: afpUser,
                 afpPassword: afpPassword,
-                netBoot1: nb1Config
+                enableNetBoot1: enableNetboot1,
+                netBoot1IPRange: netboot1Range,
+                netBoot1Reservations: reservation,
+                netBoot1SubnetMask: netboot1Mask,
+                netBoot1Router: netboot1Router,
+                netBoot1DNS: netboot1Dns
             )
+        }
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+
+            let config: NetBootServerConfiguration
+            do {
+                config = try buildConfiguration()
+            } catch {
+                throw ValidationError(error.localizedDescription)
+            }
+            let imagesURL = config.imagesDirectory
 
             let coordinator = NetBootServerCoordinator(
                 configuration: config,
@@ -247,16 +263,6 @@ struct NetBootCommand: AsyncParsableCommand {
             print("\nShutting down NetBoot Server...")
             fflush(nil)
             await coordinator.stop()
-        }
-
-        private static func parseReservation(_ spec: String) -> (NetBootMACAddress, NetBootIPv4)? {
-            let parts = spec.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2,
-                  let mac = NetBootMACAddress(string: String(parts[0])),
-                  let ip = NetBootIPv4(string: String(parts[1])) else {
-                return nil
-            }
-            return (mac, ip)
         }
 
         private func waitForNetBootShutdownSignal() async {

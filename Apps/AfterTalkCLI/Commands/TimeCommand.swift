@@ -38,16 +38,16 @@ struct TimeCommand: AsyncParsableCommand {
         @OptionGroup var parent: TimeCommand
 
         @Flag(inversion: .prefixedNo, help: "Enable TimeLord over AppleTalk ATP (default: enabled)")
-        var timelord: Bool = true
+        var timelord: Bool = TimeServerServiceConfiguration.Defaults.enableTimeLord
 
         @Flag(inversion: .prefixedNo, help: "Enable local SNTP/NTP UDP responder (default: enabled)")
-        var sntp: Bool = true
+        var sntp: Bool = TimeServerServiceConfiguration.Defaults.enableSNTP
 
         @Option(name: .long, help: "UDP port for SNTP/NTP server (default: 123)")
-        var sntpPort: UInt16 = SNTPConstants.defaultPort
+        var sntpPort: UInt16 = TimeServerServiceConfiguration.Defaults.sntpPort
 
         @Option(name: .long, help: "Bind address for SNTP/NTP server (default: 0.0.0.0)")
-        var sntpHost: String = "0.0.0.0"
+        var sntpHost: String = TimeServerServiceConfiguration.Defaults.sntpHost
 
         @Flag(name: .long, help: "Serve GMT / UTC timestamps in TimeLord (opt-in; matches historical Netatalk 1.5 default)")
         var gmt: Bool = false
@@ -59,7 +59,7 @@ struct TimeCommand: AsyncParsableCommand {
         var name: String?
 
         @Option(name: .long, help: "AppleTalk zone for TimeLord NBP registration (default: '*')")
-        var zone: String = "*"
+        var zone: String = TimeServerServiceConfiguration.Defaults.zone
 
         @Option(name: [.short, .long], help: "Interface name (e.g. en0, vmenet0), 'ltoudp', 'ltoudp://group:port', or 'aurp://host:port'")
         var interface: String?
@@ -84,28 +84,34 @@ struct TimeCommand: AsyncParsableCommand {
 
             // Default to `.local` matching Timelord 1.4 (`DRVR 45 @ 0x04b0`) and tardis 1.6
             // (`NETW 128 @ 0x02aa`, raw `_SetDateTime` without PRAM GMT offset).
-            let tzMode: TimeLordTimeZoneMode = gmt ? .gmt : .local
-            let serverName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let effectiveName = (serverName?.isEmpty == false)
-                ? serverName!
-                : TimeLordServerConfiguration.defaultServerName()
+            let tzMode: TimeLordTimeZoneMode = gmt ? .gmt : TimeServerServiceConfiguration.Defaults.timeZoneMode
+            let serviceConfig: TimeServerServiceConfiguration
+            do {
+                serviceConfig = try TimeServerServiceConfiguration.build(
+                    enableTimeLord: timelord,
+                    enableSNTP: sntp,
+                    serverName: name,
+                    zone: zone,
+                    timeZoneMode: tzMode,
+                    socket: socket,
+                    sntpHost: sntpHost,
+                    sntpPort: sntpPort
+                )
+            } catch {
+                throw ValidationError(error.localizedDescription)
+            }
 
             var activeTimeLord: TimeLordServer?
             var activeTimeLordIO: AppleTalkDatagramIO?
             var activeSNTP: SNTPServer?
 
             do {
-                if timelord {
-                    let (io, effectiveInterface, openSpec) = try makeAppleTalkIO(socket: socket)
+                if serviceConfig.enableTimeLord {
+                    let (io, effectiveInterface, openSpec) = try makeAppleTalkIO(socket: serviceConfig.resolvedTimeLordSocket)
                     try await io.open(interface: openSpec, promiscuous: true)
                     activeTimeLordIO = io
 
-                    let tlConfig = TimeLordServerConfiguration(
-                        serverName: effectiveName,
-                        zone: zone,
-                        timeZoneMode: tzMode,
-                        socket: socket
-                    )
+                    let tlConfig = serviceConfig.buildTimeLordConfiguration()
                     let server = TimeLordServer(
                         io: io,
                         interface: effectiveInterface,
@@ -129,14 +135,14 @@ struct TimeCommand: AsyncParsableCommand {
                     let bound = try await server.start()
                     activeTimeLord = server
                     print("TimeLord (AppleTalk ATP) started")
-                    print("  NBP Entity: \(NBPNameMatcher.fitted(effectiveName)):\(TimeLordConstants.nbpType)@\(zone)")
+                    print("  NBP Entity: \(NBPNameMatcher.fitted(tlConfig.serverName)):\(TimeLordConstants.nbpType)@\(tlConfig.zone)")
                     print("  AppleTalk:  \(bound.network).\(bound.node).\(bound.socket) on \(effectiveInterface)")
-                    print("  Time Zone:  \(tzMode.displayName)")
+                    print("  Time Zone:  \(tlConfig.timeZoneMode.displayName)")
                     fflush(nil)
                 }
 
-                if sntp {
-                    let sntpConfig = SNTPServerConfiguration(host: sntpHost, port: sntpPort)
+                if serviceConfig.enableSNTP {
+                    let sntpConfig = serviceConfig.buildSNTPConfiguration()
                     let server = SNTPServer(
                         configuration: sntpConfig,
                         onEvent: { event in
@@ -156,7 +162,7 @@ struct TimeCommand: AsyncParsableCommand {
                         let boundPort = try await server.start()
                         activeSNTP = server
                         print("SNTP / NTP (UDP) started")
-                        print("  Listening:  udp://\(sntpHost):\(boundPort)")
+                        print("  Listening:  udp://\(sntpConfig.host):\(boundPort)")
                         print("  Stratum:    \(sntpConfig.stratum) (LOCL)")
                         fflush(nil)
                     } catch {
@@ -188,7 +194,7 @@ struct TimeCommand: AsyncParsableCommand {
             }
         }
 
-        private func makeAppleTalkIO(socket: UInt8?) throws -> (AppleTalkDatagramIO, String, String) {
+        private func makeAppleTalkIO(socket: UInt8) throws -> (AppleTalkDatagramIO, String, String) {
             let rawInterface = interface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let resolved: NetworkTransport
             do {
@@ -202,7 +208,7 @@ struct TimeCommand: AsyncParsableCommand {
             let built = try AppleTalkDatagramOpener.make(
                 transport: resolved,
                 mode: parent.root.globalOptions.mode,
-                replySocket: socket ?? TimeLordConstants.defaultStandaloneSocket,
+                replySocket: socket,
                 receiveInterface: parent.root.globalOptions.receiveInterface,
                 isServerNode: true
             )

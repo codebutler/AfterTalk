@@ -35,14 +35,21 @@ struct UnifiedTimeSyncRow: Sendable, Equatable, Identifiable {
 final class TimeServerService {
     private static let defaultsKey = "AfterTalkGUI.TimeServerConfig.v1"
 
-    @State var enableTimeLord: Bool = true
+    @State var enableTimeLord: Bool = TimeServerServiceConfiguration.Defaults.enableTimeLord
     @State var serverName: String = TimeLordServerConfiguration.defaultServerName()
     @State var selectedInterface: String = ""
-    @State var timeZoneModeIndex: Int32 = 0 // 0 = GMT / UTC, 1 = Local Time
+    // 0 = GMT / UTC, 1 = Local Time (default matches TimeServerServiceConfiguration.Defaults.timeZoneMode = .local)
+    @State var timeZoneModeIndex: Int32 = TimeServerServiceConfiguration.Defaults.timeZoneMode == .local ? 1 : 0
 
-    @State var enableSNTP: Bool = true
-    @State var sntpPortText: String = "\(SNTPConstants.defaultPort)"
+    @State var enableSNTP: Bool = TimeServerServiceConfiguration.Defaults.enableSNTP
+    @State var sntpPortText: String = "\(TimeServerServiceConfiguration.Defaults.sntpPort)"
     @State var autoStart: Bool = false
+
+    /// Non-UI advanced options wired to `TimeServerServiceConfiguration` for MCP parity.
+    var zone: String = TimeServerServiceConfiguration.Defaults.zone
+    var sntpHost: String = TimeServerServiceConfiguration.Defaults.sntpHost
+    var timeLordSocket: UInt8? = nil
+    var sntpStratum: UInt8 = TimeServerServiceConfiguration.Defaults.sntpStratum
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
@@ -138,7 +145,7 @@ final class TimeServerService {
             }
         }
 
-        var effectiveSNTPPort: UInt16 = SNTPConstants.defaultPort
+        var effectiveSNTPPort: UInt16 = TimeServerServiceConfiguration.Defaults.sntpPort
         if enableSNTP {
             if let parsed = parsedSNTPPort {
                 effectiveSNTPPort = parsed
@@ -150,11 +157,19 @@ final class TimeServerService {
             }
         }
 
-        let cleanName = serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveName = cleanName.isEmpty ? TimeLordServerConfiguration.defaultServerName() : cleanName
-        let startTimeLord = enableTimeLord
-        let startSNTP = enableSNTP
-        let tzMode = timeZoneMode
+        let serviceConfig = TimeServerServiceConfiguration(
+            enableTimeLord: enableTimeLord,
+            enableSNTP: enableSNTP,
+            serverName: serverName,
+            zone: zone,
+            timeZoneMode: timeZoneMode,
+            socket: timeLordSocket,
+            sntpHost: sntpHost,
+            sntpPort: effectiveSNTPPort,
+            sntpStratum: sntpStratum
+        )
+        let startTimeLord = serviceConfig.enableTimeLord
+        let startSNTP = serviceConfig.enableSNTP
         if !allowEphemeralPort {
             autoStart = true
         }
@@ -177,7 +192,7 @@ final class TimeServerService {
                 timeLordIO = try AppleTalkDatagramOpener.make(
                     transport: transport,
                     mode: mode,
-                    replySocket: TimeLordConstants.defaultStandaloneSocket,
+                    replySocket: serviceConfig.resolvedTimeLordSocket,
                     isServerNode: true
                 ).io
             } catch {
@@ -189,6 +204,9 @@ final class TimeServerService {
             timeLordIO = nil
         }
 
+        let tlConfig = serviceConfig.buildTimeLordConfiguration()
+        let sntpConfig = serviceConfig.buildSNTPConfiguration()
+
         serviceTask = Task { @MainActor [weak self] in
             guard let self else { return }
 
@@ -196,10 +214,6 @@ final class TimeServerService {
             var activeSNTP: SNTPServer?
 
             if let io = timeLordIO {
-                let tlConfig = TimeLordServerConfiguration(
-                    serverName: effectiveName,
-                    timeZoneMode: tzMode
-                )
                 let server = TimeLordServer(
                     io: io,
                     interface: effectiveInterface,
@@ -220,7 +234,6 @@ final class TimeServerService {
             }
 
             if startSNTP {
-                let sntpConfig = SNTPServerConfiguration(port: effectiveSNTPPort)
                 let server = SNTPServer(configuration: sntpConfig)
                 do {
                     let boundPort = try await server.start()

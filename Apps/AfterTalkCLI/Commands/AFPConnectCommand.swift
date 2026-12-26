@@ -87,8 +87,14 @@ struct AFPCommand: AsyncParsableCommand {
         @Flag(name: .shortAndLong, help: "Connect as guest")
         var guest: Bool = false
 
+        @Option(name: .long, help: "Explicit UAM to use (guest, cleartext, randnum, 2way, dhcast128, dhx2)")
+        var uam: String?
+
         @Option(name: .shortAndLong, help: "Volume name to open")
         var volume: String?
+
+        @Option(name: .long, help: "Volume password for password-protected AFP volumes (FPOpenVol)")
+        var volumePassword: String?
 
         @Option(name: .shortAndLong, help: "Execute command and exit (non-interactive)")
         var command: String?
@@ -108,6 +114,36 @@ struct AFPCommand: AsyncParsableCommand {
             }
             if transport?.lowercased() == "aurp" && aurp == nil {
                 throw ValidationError("--aurp <peer-host[:387]> is required when using --transport aurp.")
+            }
+            if let rawUAM = uam {
+                guard let parsedUAM = Self.parseLoginMethod(rawUAM) else {
+                    throw ValidationError(
+                        "Invalid --uam '\(rawUAM)'. Use 'guest', 'cleartext', 'randnum', '2way', 'dhcast128', or 'dhx2'."
+                    )
+                }
+                if parsedUAM != .guest && user == nil {
+                    throw ValidationError("--user is required when specifying --uam '\(rawUAM)'.")
+                }
+            }
+        }
+
+        private static func parseLoginMethod(_ raw: String) -> AFPLoginMethod? {
+            let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch normalized {
+            case "guest", "no user authent", "nouserauthent":
+                return .guest
+            case "cleartext", "cleartxt", "cleartxt passwrd", "cleartext password":
+                return .cleartext
+            case "randnum", "randnum exchange":
+                return .randnum
+            case "2way", "2-way", "twoway", "2-way randnum", "2-way randnum exchange":
+                return .twoWayRandnum
+            case "dhcast128", "dhx":
+                return .dhcast128
+            case "dhx2":
+                return .dhx2
+            default:
+                return nil
             }
         }
 
@@ -206,8 +242,10 @@ struct AFPCommand: AsyncParsableCommand {
             // The session is open from here: a failure before the volume is
             // open closes it with the server (CloseSess) before the error.
             do {
+                let explicitMethod = uam.flatMap(Self.parseLoginMethod)
+
                 // Authenticate
-                if guest {
+                if guest || explicitMethod == .guest {
                     if !nonInteractive { print("Logging in as guest...") }
                     try await state.loginGuest()
                 } else if let username = user {
@@ -233,8 +271,13 @@ struct AFPCommand: AsyncParsableCommand {
                         }
                         password = prompted
                     }
-                    if !nonInteractive { print("Logging in as \(username.sanitizedForDisplay())...") }
-                    try await state.login(username: username, password: password)
+                    if let method = explicitMethod {
+                        if !nonInteractive { print("Logging in as \(username.sanitizedForDisplay()) (\(method.uamName))...") }
+                        try await state.login(method: method, username: username, password: password)
+                    } else {
+                        if !nonInteractive { print("Logging in as \(username.sanitizedForDisplay())...") }
+                        try await state.login(username: username, password: password)
+                    }
                 } else {
                     if !nonInteractive { print("Logging in as guest...") }
                     try await state.loginGuest()
@@ -302,7 +345,7 @@ struct AFPCommand: AsyncParsableCommand {
                 }
 
                 if !nonInteractive { print("Opening volume: \(selectedVolumeName)") }
-                try await state.openVolume(selectedVolumeName, password: nil)
+                try await state.openVolume(selectedVolumeName, password: volumePassword)
                 if !nonInteractive { print("Volume opened.\n") }
             } catch {
                 await state.disconnect()
@@ -621,7 +664,7 @@ struct AFPCommand: AsyncParsableCommand {
         @OptionGroup var parent: AFPCommand
 
         @Option(name: .long, help: "Server name for NBP registration")
-        var name: String = "AfterTalk"
+        var name: String = AFPServerConfig.Defaults.serverName
 
         @Option(name: [.short, .long], parsing: .upToNextOption, help: "Volume spec: local_path:VolumeName (can specify multiple)")
         var volume: [String] = []
@@ -650,11 +693,14 @@ struct AFPCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Serve over TCP/IP (DSI) only (disable AppleTalk)")
         var tcpOnly: Bool = false
 
+        @Option(name: .long, help: "TCP/DSI bind host (default: 0.0.0.0)")
+        var tcpHost: String = AFPServerConfig.Defaults.tcpHost
+
         @Option(name: .long, help: "TCP/DSI port (default: 548)")
         var tcpPort: UInt16?
 
         @Option(name: .long, help: "TCP port alias (default: 548)")
-        var port: UInt16 = 548
+        var port: UInt16 = AFPServerConfig.Defaults.tcpPort
 
         @Flag(name: .long, help: "Disable Bonjour (_afpovertcp._tcp) advertisement when TCP/IP is enabled")
         var noBonjour: Bool = false
@@ -666,7 +712,7 @@ struct AFPCommand: AsyncParsableCommand {
         var localNode: UInt8?
 
         @Option(name: .long, help: "AppleTalk network number (default: 65280/0xFF00)")
-        var network: UInt16 = 0xFF00
+        var network: UInt16 = AFPServerConfig.Defaults.network
 
         @Flag(name: .long, help: "Read-only mode (no writes allowed)")
         var readOnly: Bool = false
@@ -679,6 +725,18 @@ struct AFPCommand: AsyncParsableCommand {
 
         @Flag(name: .long, help: "Disable guest login (requires --auth-user)")
         var noGuest: Bool = false
+
+        @Flag(inversion: .prefixedNo, help: "Allow authenticated users to change passwords via FPChangePassword (default: --allow-change-password)")
+        var allowChangePassword: Bool = AFPServerConfig.Defaults.allowChangePassword
+
+        @Option(name: .long, help: "Optional login greeting returned via FPGetSrvrMsg")
+        var loginMessage: String?
+
+        @Option(name: .long, help: "Minimum password length in bytes enforced on FPChangePassword (0 = no minimum)")
+        var minPasswordLength: Int = AFPServerConfig.Defaults.minimumPasswordLength
+
+        @Flag(name: .long, help: "Reject changing to the identical password via FPChangePassword (-5040)")
+        var disallowSamePassword: Bool = AFPServerConfig.Defaults.disallowSamePassword
 
         func validate() throws {
             if volume.isEmpty {
@@ -745,9 +803,11 @@ struct AFPCommand: AsyncParsableCommand {
             }
 
             let authPassword = authPass ?? ProcessInfo.processInfo.environment["AFTERTALK_SERVER_PASSWORD"] ?? ""
-            let credentials = AFPServerConfig.makeMutableCredentials(username: authUser, password: authPassword)
-            let users = credentials.users
-            let userStore = credentials.userStore
+            let users = AFPServerConfig.makeUsers(
+                username: authUser,
+                password: authPassword,
+                canChangePassword: allowChangePassword
+            )
 
             let isTCPOnly = tcpOnly || transport.lowercased() == "tcp"
             let enableTCP = tcp || isTCPOnly
@@ -783,28 +843,31 @@ struct AFPCommand: AsyncParsableCommand {
             }
 
             if enableAppleTalk && enableTCP {
-                logger.info("Starting AFP server '\(name)' on \(interfaceName) + TCP port \(effectiveTCPPort)...")
+                logger.info("Starting AFP server '\(name)' on \(interfaceName) + TCP \(tcpHost):\(effectiveTCPPort)...")
             } else if enableTCP {
-                logger.info("Starting AFP server '\(name)' on TCP port \(effectiveTCPPort)...")
+                logger.info("Starting AFP server '\(name)' on TCP \(tcpHost):\(effectiveTCPPort)...")
             } else {
                 logger.info("Starting AFP server '\(name)' on \(interfaceName)...")
             }
 
             do {
-                let config = AFPServerConfig(
+                let config = AFPServerConfig.build(
                     serverName: name,
                     interface: interfaceName,
-                    localNode: localNode ?? 0,
-                    network: (useLToUDP || useTashTalk) ? 0 : network,
+                    localNode: localNode ?? AFPServerConfig.Defaults.localNode,
+                    network: network,
                     enableAppleTalk: enableAppleTalk,
                     enableTCP: enableTCP,
+                    tcpHost: tcpHost,
                     tcpPort: effectiveTCPPort,
                     enableBonjour: !noBonjour,
                     enableSLP: !noSLP,
-                    supportedUAMs: users.isEmpty ? ["No User Authent"] : AFPServerUAM.allNames,
                     allowGuest: !noGuest,
                     users: users,
-                    userStore: userStore
+                    allowChangePassword: allowChangePassword,
+                    minimumPasswordLength: minPasswordLength,
+                    disallowSamePassword: disallowSamePassword,
+                    loginMessage: loginMessage ?? AFPServerConfig.Defaults.loginMessage
                 )
 
                 let ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)?

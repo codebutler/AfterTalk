@@ -1,0 +1,616 @@
+// StandaloneMCPBackend+Services.swift
+// AfterTalkMCP
+//
+// Unified managed service lifecycle (`service_list`, `service_start`, `service_stop`,
+// `service_status`, `service_action`) across all AfterTalk daemons, consuming
+// `MCPServiceConfigParser` (the single source of truth shared with `GUIMCPBackend`).
+
+#if !os(WASI)
+import Foundation
+import MCP
+import AppleTalkCore
+import AFPServer
+import AppleTalkRouter
+import MacIPGateway
+import PAPProtocol
+import TimeServer
+import ARAPServer
+import NetBootServer
+import RetroProxy
+
+extension StandaloneMCPBackend {
+
+    // MARK: - Unified Service Lifecycle (`service_*`)
+
+    public func listServices(kind: String?) async -> Value {
+        let items: [Value] = services.values
+            .filter { kind == nil || $0.kind.caseInsensitiveCompare(kind!) == .orderedSame }
+            .sorted { $0.id < $1.id }
+            .map { entry in
+                .object([
+                    "service_id": .string(entry.id),
+                    "kind": .string(entry.kind),
+                    "state": .string("running"),
+                    "started_at": .string(ISO8601DateFormatter().string(from: entry.startedAt)),
+                    "snapshot_uri": .string("aftertalk://services/\(entry.id)/snapshot"),
+                ])
+            }
+        return .object([
+            "count": .int(items.count),
+            "services": .array(items),
+        ])
+    }
+
+    public func startService(kind: String, config: [String: Value]?, serviceID: String?) async throws -> Value {
+        let lowerKind = kind.lowercased()
+        let sid = serviceID ?? "\(lowerKind)_\(nextServiceNumber)"
+        nextServiceNumber += 1
+        let cfg = config ?? [:]
+
+        switch lowerKind {
+        case "packet_monitor":
+            let txSpec = MCPServiceConfigParser.decodeTransport(cfg["transport"])
+            let tx = try resolveAppleTalkTransport(txSpec)
+            let opened = try await openDatagramIO(transport: tx, replySocket: 0x20)
+            packetBuffer.task?.cancel()
+            packetBuffer.isCapturing = true
+            packetBuffer.interface = opened.interface
+            packetBuffer.modeLabel = opened.localEtherTalk != nil ? "Raw EtherTalk" : "DDP"
+            if let protos = cfg["protocols"]?.arrayValue?.compactMap(\.stringValue) {
+                packetBuffer.activeProtocolFilter = parseProtocolFilter(protos)
+            } else {
+                packetBuffer.activeProtocolFilter = []
+            }
+            let bus = eventBus
+            let task = Task { [weak self] in
+                while !Task.isCancelled {
+                    guard let self else { break }
+                    if let localEther = opened.localEtherTalk {
+                        if let frame = try? await localEther.readFrame() {
+                            await localEther.clearPendingDatagrams()
+                            if let pkt = AppleTalkPacketDecoder.decodeFrame(
+                                frame,
+                                timestamp: Date(),
+                                interface: opened.interface,
+                                id: await self.allocatePacketID()
+                            ) {
+                                await self.appendBufferedPacket(pkt)
+                                await bus.notifyResourceUpdated("aftertalk://packets")
+                            }
+                        } else {
+                            try? await Task.sleep(for: .milliseconds(5))
+                        }
+                    } else {
+                        if let dg = try? await opened.io.readDDP() {
+                            let pkt = AppleTalkPacketDecoder.decodeDatagram(
+                                dg,
+                                timestamp: Date(),
+                                interface: opened.interface,
+                                id: await self.allocatePacketID()
+                            )
+                            await self.appendBufferedPacket(pkt)
+                            await bus.notifyResourceUpdated("aftertalk://packets")
+                        } else {
+                            try? await Task.sleep(for: .milliseconds(10))
+                        }
+                    }
+                }
+                await opened.io.close()
+            }
+            packetBuffer.task = task
+            services[sid] = ManagedServiceEntry(id: sid, kind: "packet_monitor", startedAt: Date(), handle: .packetMonitor)
+
+        case "afp_server":
+            let parsed = try MCPServiceConfigParser.parseAFPServer(
+                cfg,
+                defaultInterface: configuration.defaultInterface
+            )
+            let volumes: [AFPServerVolume] = parsed.volumes.enumerated().map { idx, vol in
+                LocalFilesystemVolume(
+                    name: vol.name,
+                    volumeID: UInt16(idx + 1),
+                    rootPath: URL(fileURLWithPath: vol.localPath),
+                    readOnly: vol.readOnly
+                )
+            }
+            let server = try await AFPServerCore(config: parsed.config, volumes: volumes)
+            let startErrorBox = StartErrorBox()
+            let task = Task<Void, Never> {
+                do {
+                    try await server.start()
+                } catch is CancellationError {
+                    // Normal shutdown
+                } catch {
+                    startErrorBox.set(error)
+                    await server.stop()
+                }
+            }
+            await server.waitUntilListening()
+            if let err = startErrorBox.error {
+                task.cancel()
+                throw err
+            }
+            let actualTCPPort = await server.boundTCPPort ?? parsed.config.tcpPort
+            let summary: Value = .object([
+                "server_name": .string(parsed.config.serverName),
+                "enable_appletalk": .bool(parsed.config.enableAppleTalk),
+                "interface": .string(parsed.config.interface),
+                "enable_tcp": .bool(parsed.config.enableTCP),
+                "tcp_host": .string(parsed.config.tcpHost),
+                "tcp_port": .int(Int(actualTCPPort)),
+                "allow_guest": .bool(parsed.config.allowGuest),
+                "auth_user": parsed.primaryAuthUser.map { .string($0) } ?? .null,
+                "user_count": .int(parsed.config.users.count),
+                "allow_change_password": .bool(parsed.config.userStore != nil),
+                "supports_change_password": .bool(parsed.config.supportsPasswordChange),
+                "login_message": .string(parsed.config.loginMessage),
+                "volumes": .array(volumes.map { .string($0.name) }),
+            ])
+            services[sid] = ManagedServiceEntry(id: sid, kind: "afp_server", startedAt: Date(), handle: .afpServer(server: server, task: task, configSummary: summary))
+
+        case "print_server", "print", "lpr":
+            let parsed = try MCPServiceConfigParser.parsePrintServer(cfg, kind: lowerKind)
+            let recorder = PrintJobRecorder()
+            let outputMode = parsed.outputMode
+            let processingOptions = parsed.serviceConfig.processingOptions
+            var multiServer: PAPMultiPrinterServer? = nil
+            var openedIO: (any AppleTalkDatagramIO)? = nil
+            var lprServer: LPRServer? = nil
+            var boundLPRPort: UInt16 = 0
+            var boundPrinters: [Value] = []
+
+            if parsed.enablePAP {
+                let papConfigs = parsed.serviceConfig.buildPAPConfigurations()
+                if !papConfigs.isEmpty {
+                    let tx = try resolveAppleTalkTransport(parsed.transportSpec)
+                    let primarySocket = papConfigs[0].slsSocket
+                    let opened = try await openDatagramIO(transport: tx, replySocket: primarySocket, isServerNode: true)
+                    openedIO = opened.io
+                    let multi = PAPMultiPrinterServer(
+                        io: opened.io,
+                        interface: opened.interface,
+                        ownsIO: false,
+                        configurations: papConfigs,
+                        onJobReceived: { job in
+                            let title = job.metadata.title ?? "Untitled"
+                            let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                            let detail = (try? PrintOutputBackend.process(
+                                job: job,
+                                mode: outputMode,
+                                options: processingOptions
+                            ).detail) ?? "saved"
+                            recorder.record(title: title, source: from, byteCount: job.data.count, outputDetail: detail)
+                        }
+                    )
+                    let bound = try await multi.start()
+                    boundPrinters = bound.map { b in
+                        .object([
+                            "name": .string(b.printerName),
+                            "type": .string(b.printerType.rawValue),
+                            "nbp_type": .string(b.nbpType),
+                            "address": .string("\(b.address.network).\(b.address.node).\(b.address.socket)"),
+                        ])
+                    }
+                    multiServer = multi
+                }
+            }
+
+            if parsed.serviceConfig.enableLPR {
+                let lprCfg = parsed.serviceConfig.buildLPRConfiguration()
+                let lpr = LPRServer(configuration: lprCfg) { job in
+                    let detail = (try? PrintOutputBackend.process(job: job, mode: outputMode).detail) ?? "saved"
+                    recorder.record(title: job.metadata.title ?? "LPR Job", source: "LPR", byteCount: job.data.count, outputDetail: detail)
+                }
+                boundLPRPort = try await lpr.start()
+                lprServer = lpr
+            }
+
+            let summary: Value = .object([
+                "printer_name": .string(parsed.serviceConfig.printerName),
+                "printer_types": .array(parsed.serviceConfig.printerTypes.map { .string($0.rawValue) }),
+                "zone": .string(parsed.serviceConfig.zone),
+                "green_bar": .bool(parsed.serviceConfig.greenBarPaper),
+                "output_mode": .string(parsed.outputModeName),
+                "pap_enabled": .bool(multiServer != nil),
+                "bound_printers": .array(boundPrinters),
+                "lpr_enabled": .bool(lprServer != nil),
+                "lpr_bind_host": .string(parsed.serviceConfig.lprBindHost),
+                "lpr_port": lprServer != nil ? .int(Int(boundLPRPort)) : .null,
+            ])
+            services[sid] = ManagedServiceEntry(
+                id: sid,
+                kind: "print_server",
+                startedAt: Date(),
+                handle: .printServer(multiServer: multiServer, lprServer: lprServer, io: openedIO, jobs: recorder, configSummary: summary)
+            )
+
+        case "router":
+            let rCfg = try MCPServiceConfigParser.parseRouter(cfg)
+            let router = AppleTalkRouter(config: rCfg)
+            try await router.start()
+            services[sid] = ManagedServiceEntry(id: sid, kind: "router", startedAt: Date(), handle: .router(router: router))
+
+        case "macip":
+            let parsed = try MCPServiceConfigParser.parseMacIP(cfg)
+            let tx = try resolveAppleTalkTransport(parsed.transportSpec)
+            let opened = try await openDatagramIO(transport: tx, replySocket: parsed.config.socket, isServerNode: true)
+            let gw = MacIPGateway(io: opened.io, interface: opened.interface, ownsIO: false, configuration: parsed.config)
+            _ = try await gw.start()
+            services[sid] = ManagedServiceEntry(id: sid, kind: "macip", startedAt: Date(), handle: .macip(gateway: gw, io: opened.io))
+
+        case "time_server":
+            let parsed = try MCPServiceConfigParser.parseTimeServer(cfg, defaultEnableTimeLord: false)
+            var timeLord: TimeLordServer? = nil
+            var sntp: SNTPServer? = nil
+            var openedIO: (any AppleTalkDatagramIO)? = nil
+            if parsed.serviceConfig.enableTimeLord {
+                let tx = try resolveAppleTalkTransport(parsed.transportSpec)
+                let tlCfg = parsed.serviceConfig.buildTimeLordConfiguration()
+                let opened = try await openDatagramIO(
+                    transport: tx,
+                    replySocket: parsed.serviceConfig.resolvedTimeLordSocket,
+                    isServerNode: true
+                )
+                openedIO = opened.io
+                let tl = TimeLordServer(io: opened.io, interface: opened.interface, ownsIO: false, configuration: tlCfg)
+                _ = try await tl.start()
+                timeLord = tl
+            }
+            if parsed.serviceConfig.enableSNTP {
+                let sCfg = parsed.serviceConfig.buildSNTPConfiguration()
+                let srv = SNTPServer(configuration: sCfg)
+                _ = try await srv.start()
+                sntp = srv
+            }
+            services[sid] = ManagedServiceEntry(id: sid, kind: "time_server", startedAt: Date(), handle: .timeServer(timeLord: timeLord, sntp: sntp, io: openedIO))
+
+        case "netboot":
+            let nbCfg = try MCPServiceConfigParser.parseNetBoot(cfg)
+            let nb = NetBootServerCoordinator(configuration: nbCfg)
+            _ = try await nb.start()
+            services[sid] = ManagedServiceEntry(id: sid, kind: "netboot", startedAt: Date(), handle: .netboot(coordinator: nb))
+
+        case "retro_proxy":
+            let parsed = try MCPServiceConfigParser.parseRetroProxy(cfg)
+            let logBuffer = RetroProxyLogBuffer(capacity: RetroProxyDefaults.logBufferCapacity)
+            var httpSrv: RetroHTTPProxyServer? = nil
+            var tlsSrv: RetroTLSBridgeServer? = nil
+            if parsed.enableHTTP {
+                let h = RetroHTTPProxyServer(configuration: parsed.httpConfig, logBuffer: logBuffer)
+                _ = try await h.start()
+                httpSrv = h
+            }
+            if parsed.enableTLS {
+                let t = RetroTLSBridgeServer(logBuffer: logBuffer)
+                let rules = parsed.tlsRules ?? TLSBridgePreset.defaultRules()
+                _ = try await t.start(rules: rules)
+                tlsSrv = t
+            }
+            services[sid] = ManagedServiceEntry(id: sid, kind: "retro_proxy", startedAt: Date(), handle: .retroProxy(http: httpSrv, tls: tlsSrv, logBuffer: logBuffer))
+
+        case "arap":
+            let parsed = try MCPServiceConfigParser.parseARAP(cfg)
+            var attachedRouter: AppleTalkRouter? = nil
+            if let routerID = parsed.routerServiceID,
+               let entry = services[routerID],
+               case .router(let r) = entry.handle {
+                attachedRouter = r
+            }
+            let arap: ARAPServer
+            if let attachedRouter {
+                arap = ARAPServer(configuration: parsed.config, router: attachedRouter)
+            } else if !parsed.bridgePortSpecs.isEmpty {
+                var extraPorts: [any RouterPort] = []
+                for spec in parsed.bridgePortSpecs {
+                    let portCfg = try RouterPortConfig.parseCLISpec(spec)
+                    switch portCfg.kind {
+                    case .etherTalk:
+                        extraPorts.append(EtherTalkRouterPort(config: portCfg))
+                    case .ltoUDP:
+                        extraPorts.append(LToUDPRouterPort(config: portCfg))
+                    case .tashTalk:
+                        extraPorts.append(TashTalkRouterPort(config: portCfg))
+                    case .aurp:
+                        extraPorts.append(AURPRouterPort(config: portCfg, passiveOnly: portCfg.passiveOnly))
+                    case .p2p, .arap:
+                        throw AfterTalkMCPError.invalidArgument("ARAP bridge_ports entry '\(spec)' must be an EtherTalk, LToUDP, TashTalk, or AURP port.")
+                    }
+                }
+                arap = ARAPServer(configuration: parsed.config, bridgePorts: extraPorts)
+            } else {
+                arap = ARAPServer(configuration: parsed.config)
+            }
+            try await arap.start()
+            services[sid] = ManagedServiceEntry(id: sid, kind: "arap", startedAt: Date(), handle: .arap(server: arap))
+
+        case "adsp_bridge":
+            let summary: Value = .object(cfg)
+            let task = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
+            services[sid] = ManagedServiceEntry(id: sid, kind: "adsp_bridge", startedAt: Date(), handle: .adspBridge(task: task, summary: summary))
+
+        default:
+            throw AfterTalkMCPError.invalidArgument("Unknown service kind '\(kind)'.")
+        }
+
+        await eventBus.notifyResourceUpdated("aftertalk://services", "aftertalk://services/\(sid)/snapshot")
+        return try await serviceStatus(serviceID: sid)
+    }
+
+    public func stopService(serviceID: String, graceSeconds: Int?, message: String?) async throws -> Value {
+        guard let entry = services.removeValue(forKey: serviceID) else {
+            throw AfterTalkMCPError.serviceNotFound(serviceID)
+        }
+        switch entry.handle {
+        case .packetMonitor:
+            packetBuffer.task?.cancel()
+            packetBuffer.task = nil
+            packetBuffer.isCapturing = false
+        case .afpServer(let server, let task, _):
+            if let grace = graceSeconds, grace > 0 {
+                await server.stop(grace: .seconds(grace), message: message)
+            } else {
+                await server.stop()
+            }
+            task.cancel()
+        case .printServer(let multi, let lpr, let io, _, _):
+            if let multi { await multi.stop() }
+            if let lpr { await lpr.stop() }
+            if let io { await io.close() }
+        case .router(let router):
+            await router.stop()
+        case .macip(let gw, let io):
+            await gw.stop()
+            await io.close()
+        case .timeServer(let tl, let sntp, let io):
+            if let tl { await tl.stop() }
+            if let sntp { await sntp.stop() }
+            if let io { await io.close() }
+        case .netboot(let nb):
+            await nb.stop()
+        case .retroProxy(let http, let tls, _):
+            if let http { await http.stop() }
+            if let tls { await tls.stop() }
+        case .arap(let arap):
+            await arap.stop()
+        case .adspBridge(let task, _):
+            task.cancel()
+        }
+
+        await eventBus.notifyResourceUpdated("aftertalk://services")
+        return .object(["service_id": .string(serviceID), "kind": .string(entry.kind), "stopped": .bool(true)])
+    }
+
+    public func serviceStatus(serviceID: String) async throws -> Value {
+        guard let entry = services[serviceID] else {
+            throw AfterTalkMCPError.serviceNotFound(serviceID)
+        }
+        switch entry.handle {
+        case .packetMonitor:
+            return await packetsResourceSnapshot()
+        case .afpServer(let server, _, let summary):
+            let activeSessions = await server.sessions()
+            return .object([
+                "service_id": .string(serviceID),
+                "kind": .string("afp_server"),
+                "config": summary,
+                "active_sessions": .array(activeSessions.map { s in
+                    .object([
+                        "id": .int(Int(s.id)),
+                        "client": .string(s.clientDescription),
+                        "user": .string(s.userName),
+                        "is_guest": .bool(s.isGuest),
+                        "open_forks": .int(s.openForks),
+                        "open_volumes": .array(s.openVolumes.map { .string($0) }),
+                    ])
+                }),
+            ])
+        case .printServer(_, _, _, let jobs, let summary):
+            return .object([
+                "service_id": .string(serviceID),
+                "kind": .string("print_server"),
+                "config": summary,
+                "recent_jobs": MCPValueCodec.encodeValue(jobs.list()),
+            ])
+        case .router(let router):
+            return encodeRouterSnapshot(await router.snapshot(), serviceID: serviceID)
+        case .macip(let gw, _):
+            return encodeMacIPSnapshot(await gw.snapshot(), serviceID: serviceID)
+        case .timeServer(let tl, let sntp, _):
+            return await encodeTimeServerSnapshot(timeLord: tl, sntp: sntp, serviceID: serviceID)
+        case .netboot(let nb):
+            let nbConfig = await nb.configuration
+            return encodeNetBootSnapshot(await nb.snapshot(), config: nbConfig, serviceID: serviceID)
+        case .retroProxy(let http, let tls, let logBuffer):
+            return await encodeRetroProxySnapshot(http: http, tls: tls, logBuffer: logBuffer, serviceID: serviceID)
+        case .arap(let arap):
+            return encodeARAPSnapshot(await arap.snapshot(), serviceID: serviceID)
+        case .adspBridge(_, let summary):
+            return .object(["service_id": .string(serviceID), "kind": .string("adsp_bridge"), "config": summary])
+        }
+    }
+
+    public func serviceAction(serviceID: String, action: String, params: [String: Value]?) async throws -> Value {
+        let lowerAction = action.lowercased()
+        let p = params ?? [:]
+
+        // Stateless inspection actions that also work without a running service ID
+        if serviceID.lowercased() == "netboot" && lowerAction == "list_images" {
+            let dir = p["images_dir"]?.stringValue
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("NetBoot").path
+            let url = URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(dir), isDirectory: true)
+            let mgr = NetBootImageManager(imagesDirectory: url)
+            let images = await mgr.discoverImages()
+            let clientsDir = p["clients_dir"]?.stringValue.map { URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true) }
+                ?? url.appendingPathComponent("NetBootClients", isDirectory: true)
+            let shadows = NetBootClientShadowInfo.scan(clientsDirectory: clientsDir)
+            return .object([
+                "images_dir": .string(url.path),
+                "images_count": .int(images.count),
+                "images": .array(images.map(encodeNetBootImage)),
+                "client_shadows": MCPValueCodec.encodeValue(shadows),
+            ])
+        }
+        if serviceID.lowercased() == "arap" && lowerAction == "list_serial_ports" {
+            let ports = SerialPortDiscovery.availableDevices().map { dev -> Value in
+                .object(["path": .string(dev.path), "name": .string(dev.name), "kind": .string(dev.kind.rawValue)])
+            }
+            return .object(["count": .int(ports.count), "serial_ports": .array(ports)])
+        }
+        if serviceID.lowercased() == "retro_proxy" && lowerAction == "list_presets" {
+            return .object([
+                "presets": .array(TLSBridgePreset.allCases.map { preset in
+                    let rule = preset.makeRule()
+                    return .object([
+                        "id": .string(preset.rawValue),
+                        "display_name": .string(preset.displayName),
+                        "local_port": .int(Int(rule.localPort)),
+                        "remote_host": .string(rule.remoteHost),
+                        "remote_port": .int(Int(rule.remotePort)),
+                        "starttls": .string(rule.startTLS.rawValue),
+                    ])
+                }),
+            ])
+        }
+
+        guard let entry = services[serviceID] else {
+            throw AfterTalkMCPError.serviceNotFound(serviceID)
+        }
+        switch (entry.handle, lowerAction) {
+        case (.packetMonitor, "clear"):
+            packetBuffer.packets.removeAll(keepingCapacity: true)
+            packetBuffer.totalCaptured = 0
+            packetBuffer.nextID = 1
+            packetBuffer.selectedPacketID = nil
+            await eventBus.notifyResourceUpdated("aftertalk://packets")
+            return .object(["service_id": .string(serviceID), "action": .string("clear"), "ok": .bool(true)])
+
+        case (.packetMonitor, "select_packet"):
+            packetBuffer.selectedPacketID = p["packet_id"]?.intValue.map { UInt64(max(0, $0)) }
+            await eventBus.notifyResourceUpdated("aftertalk://packets")
+            return .object(["service_id": .string(serviceID), "selected_packet_id": packetBuffer.selectedPacketID.map { .int(Int($0)) } ?? .null])
+
+        case (.packetMonitor, "set_filters"):
+            let protos = p["protocols"]?.arrayValue?.compactMap(\.stringValue)
+            packetBuffer.activeProtocolFilter = parseProtocolFilter(protos)
+            await eventBus.notifyResourceUpdated("aftertalk://packets")
+            return .object([
+                "service_id": .string(serviceID),
+                "action": .string("set_filters"),
+                "active_filters": .array(packetBuffer.activeProtocolFilter.map(\.displayLabel).sorted().map { .string($0) }),
+                "ok": .bool(true),
+            ])
+
+        case (.afpServer(let server, _, _), "broadcast_message"):
+            guard let msg = p["message"]?.stringValue else {
+                throw AfterTalkMCPError.invalidArgument("'message' is required.")
+            }
+            await server.sendServerMessage(msg)
+            return .object(["service_id": .string(serviceID), "broadcast": .string(msg), "ok": .bool(true)])
+
+        case (.afpServer(let server, _, _), "disconnect_peer"):
+            guard let pid = p["peer_id"]?.stringValue, !pid.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'peer_id' is required.")
+            }
+            await server.disconnectPeer(peerID: pid)
+            return .object(["service_id": .string(serviceID), "disconnected_peer": .string(pid), "ok": .bool(true)])
+
+        case (.afpServer(let server, _, _), "disconnect_session"):
+            guard let sessionIDInt = p["session_id"]?.intValue else {
+                throw AfterTalkMCPError.invalidArgument("'session_id' (integer) is required for disconnect_session.")
+            }
+            let grace = p["grace_seconds"]?.intValue
+            let msg = p["message"]?.stringValue
+            let ok = await server.disconnectSession(
+                id: UInt32(max(0, sessionIDInt)),
+                grace: grace.map { .seconds(max(0, $0)) } ?? .zero,
+                message: msg
+            )
+            return .object(["service_id": .string(serviceID), "disconnected_session_id": .int(sessionIDInt), "ok": .bool(ok)])
+
+        case (.afpServer(let server, _, _), "cancel_shutdown"):
+            let msg = p["message"]?.stringValue
+            await server.cancelShutdown(message: msg)
+            return .object(["service_id": .string(serviceID), "action": .string("cancel_shutdown"), "ok": .bool(true)])
+
+        case (.afpServer(let server, _, _), "set_login_message"):
+            let msg = p["message"]?.stringValue ?? ""
+            await server.setLoginMessage(msg)
+            return .object(["service_id": .string(serviceID), "login_message": .string(msg), "ok": .bool(true)])
+
+        case (.printServer(_, _, _, let jobs, _), "list_jobs"):
+            return .object(["service_id": .string(serviceID), "jobs": MCPValueCodec.encodeValue(jobs.list())])
+
+        case (.retroProxy(_, _, let logBuffer), "clear_log"):
+            logBuffer.clear()
+            return .object(["service_id": .string(serviceID), "action": .string("clear_log"), "ok": .bool(true)])
+
+        case (.retroProxy(_, _, let logBuffer), "get_logs"):
+            let limit = min(200, max(1, p["limit"]?.intValue ?? 50))
+            let entries = logBuffer.snapshot().suffix(limit).map(encodeRetroLogEntry)
+            return .object(["service_id": .string(serviceID), "count": .int(entries.count), "logs": .array(entries)])
+
+        case (.retroProxy(let http, _, _), "update_config"):
+            guard let http else {
+                throw AfterTalkMCPError.operationFailed("HTTP proxy is not running on service '\(serviceID)'.")
+            }
+            let current = await http.configuration
+            let parsed = try MCPServiceConfigParser.parseRetroProxy(p)
+            let updated = RetroHTTPProxyConfiguration(
+                bindHost: current.bindHost,
+                port: current.port,
+                transformMode: p["mode"] != nil || p["transform_mode"] != nil || p["transform"] != nil ? parsed.httpConfig.transformMode : current.transformMode,
+                upgradeHTTPToHTTPS: p["upgrade_http_to_https"]?.boolValue ?? current.upgradeHTTPToHTTPS,
+                waybackDate: p["wayback_date"] != nil ? parsed.httpConfig.waybackDate : current.waybackDate,
+                transcodeModernImages: p["transcode_modern_images"]?.boolValue ?? current.transcodeModernImages,
+                maxImageWidth: p["max_image_width"]?.intValue ?? current.maxImageWidth,
+                allowInsecureUpstreamTLS: p["allow_insecure_upstream_tls"]?.boolValue ?? current.allowInsecureUpstreamTLS,
+                maxBodyBytes: p["max_body_bytes"]?.intValue ?? current.maxBodyBytes,
+                connectTimeoutSeconds: p["connect_timeout_seconds"]?.intValue ?? current.connectTimeoutSeconds,
+                waybackBaseURL: p["wayback_base_url"] != nil ? parsed.httpConfig.waybackBaseURL : current.waybackBaseURL
+            )
+            await http.updateConfiguration(updated)
+            return try await serviceStatus(serviceID: serviceID)
+
+        case (.netboot(let nb), "reload_images"):
+            let images = await nb.reloadImages()
+            return .object([
+                "service_id": .string(serviceID),
+                "images_count": .int(images.count),
+                "images": .array(images.map(encodeNetBootImage)),
+            ])
+
+        case (.netboot(let nb), "list_images"):
+            let snap = await nb.snapshot()
+            let nbConfig = await nb.configuration
+            let clientsURL = nbConfig.clientsDirectory
+                ?? nbConfig.imagesDirectory.appendingPathComponent("NetBootClients", isDirectory: true)
+            let shadows = NetBootClientShadowInfo.scan(clientsDirectory: clientsURL)
+            return .object([
+                "service_id": .string(serviceID),
+                "images_count": .int(snap.images.count),
+                "images": .array(snap.images.map(encodeNetBootImage)),
+                "client_shadows": MCPValueCodec.encodeValue(shadows),
+            ])
+
+        case (.arap(let arap), "disconnect_client"):
+            guard let clientID = p["client_id"]?.stringValue, !clientID.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'client_id' is required for ARAP disconnect_client.")
+            }
+            let msg = p["message"]?.stringValue ?? "Disconnected by administrator."
+            let disconnected = await arap.disconnectClient(id: clientID, message: msg)
+            return .object(["service_id": .string(serviceID), "client_id": .string(clientID), "disconnected": .bool(disconnected)])
+
+        case (.router(let router), "broadcast_rtmp"):
+            await router.broadcastRTMPNow()
+            return .object(["service_id": .string(serviceID), "action": .string("broadcast_rtmp"), "ok": .bool(true)])
+
+        default:
+            throw AfterTalkMCPError.invalidArgument("Unsupported action '\(action)' for service kind '\(entry.kind)'.")
+        }
+    }
+}
+#endif

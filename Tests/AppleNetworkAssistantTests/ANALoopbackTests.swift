@@ -193,6 +193,18 @@ struct ANALoopbackTests {
         let thumb = afterInput.framebuffer.makeThumbnail(maxWidth: 160, maxHeight: 120)
         #expect(thumb.width == 160 && thumb.height == 120)
 
+        // Wait (bounded poll) for the agent's DDP reader loop to drain both one-way 0x20
+        // input datagrams before stopping observation and logging out (`0x7D02`).
+        await waitForAgentLog(agent1, timeout: .seconds(3)) { snapshot in
+            let hasMouse = snapshot.inputEvents.contains { ev in
+                ev.what == .mouseDown && ev.location.h == 90 && ev.location.v == 80
+            }
+            let hasKey = snapshot.inputEvents.contains { ev in
+                ev.what == .keyDown && ev.macRomanChar == UInt8(ascii: "A")
+            }
+            return hasMouse && hasKey
+        }
+
         try await session.stopObserving()
         await session.disconnect()
 
@@ -325,6 +337,15 @@ struct ANALoopbackTests {
         let updated = try #require(await iter.next())
         #expect(updated.sequence > first.sequence)
 
+        // Wait (bounded poll) for the UDP agent's reader loop to drain both encrypted 48-byte
+        // 0x20 input datagrams before stopping observation and logging out (`0x7D02`).
+        await waitForAgentLog(agent, timeout: .seconds(3)) { snapshot in
+            let hasCmdZ = snapshot.inputEvents.contains { ev in
+                ev.what == .keyDown && ev.macRomanChar == UInt8(ascii: "Z") && ev.keyMap.modifiers.contains(.command)
+            }
+            return snapshot.encryptedInputCount >= 2 && hasCmdZ
+        }
+
         try await session.stopObserving()
         await session.disconnect()
 
@@ -335,5 +356,21 @@ struct ANALoopbackTests {
             ev.what == .keyDown && ev.macRomanChar == UInt8(ascii: "Z") && ev.keyMap.modifiers.contains(.command)
         }
         #expect(sawCmdZ)
+    }
+
+    /// Bounded poll waiting for `agent.snapshotLog()` to satisfy `predicate` (10 ms step).
+    private func waitForAgentLog(
+        _ agent: ANAMockClientAgent,
+        timeout: Duration = .seconds(3),
+        step: Duration = .milliseconds(10),
+        until predicate: @Sendable (ANAMockAgentLog) -> Bool
+    ) async {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if predicate(await agent.snapshotLog()) {
+                return
+            }
+            try? await Task.sleep(for: step)
+        }
     }
 }

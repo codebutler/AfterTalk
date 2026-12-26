@@ -1,0 +1,158 @@
+// MCPToolRegistrar+PrintAndServices.swift
+// AfterTalkMCP
+//
+// Registers AppleTalk printing client (`print_printers`, `print_send`) under `core`
+// and unified host-side daemon lifecycle (`service_*`) under `services`.
+
+#if !os(WASI)
+import Foundation
+import MCP
+
+extension MCPToolRegistrar {
+    static func registerPrinting(_ ctx: Context) async {
+        let backend = ctx.backend
+
+        await ctx.add(Tool(
+            name: "print_printers",
+            description: "Discover AppleTalk printers (LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, Color StyleWriter / GrayShare) via NBP and query live PAP status, or query one specific printer, plus list local CUPS printers.",
+            inputSchema: objSchema(properties: [
+                "printer": ["type": "string", "description": "Optional specific printer NBP name or net.node.socket."],
+                "transport": transportSchema(),
+                "zone": ["type": "string"],
+                "printer_types": ["type": "array", "items": ["type": "string"], "description": "Optional filter (default: all 5 classic printer families)."],
+                "query_status": ["type": "boolean"],
+            ]),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            MCPValueCodec.result(try await backend.queryPrinters(
+                printer: args["printer"]?.stringValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                zone: args["zone"]?.stringValue,
+                printerTypes: args["printer_types"]?.arrayValue?.compactMap(\.stringValue),
+                queryStatus: args["query_status"]?.boolValue ?? true
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "print_send",
+            description: "Send a local file (.ps, .pdf, .txt, .png, .jpg, or raw printer stream), inline text, or PostScript payload to a LaserWriter, ImageWriter II/LQ, DeskWriter, or StyleWriter over PAP.",
+            inputSchema: objSchema(
+                properties: [
+                    "printer": ["type": "string"],
+                    "local_path": ["type": "string"],
+                    "text_content": ["type": "string"],
+                    "postscript_content": ["type": "string"],
+                    "printer_type": ["type": "string", "enum": ["laserwriter", "imagewriter", "lq", "deskwriter", "stylewriter"]],
+                    "color": ["type": "boolean", "description": "Enable 4-color CMYK ribbon/ink encoding for ImageWriter II/LQ or DeskWriter/StyleWriter (default false)."],
+                    "transport": transportSchema(),
+                    "zone": ["type": "string"],
+                ],
+                required: ["printer"]
+            ),
+            annotations: [.nonDestructive, .openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.sendPrintJob(
+                printer: try reqString(args, "printer"),
+                localPath: args["local_path"]?.stringValue,
+                textContent: args["text_content"]?.stringValue,
+                postscriptContent: args["postscript_content"]?.stringValue,
+                printerType: args["printer_type"]?.stringValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                zone: args["zone"]?.stringValue,
+                color: args["color"]?.boolValue ?? false
+            ))
+        }
+    }
+
+    static func registerServices(_ ctx: Context) async {
+        let backend = ctx.backend
+
+        await ctx.add(Tool(
+            name: "service_list",
+            description: "List all configured and running host-side AfterTalk daemons (packet_monitor, afp_server, print_server, router, macip, time_server, netboot, retro_proxy, arap, adsp_bridge). Host-only; no remote Mac software required.",
+            inputSchema: objSchema(properties: [
+                "kind": ["type": "string"],
+            ]),
+            annotations: [.readOnly, .idempotent, .closedWorld]
+        )) { args, _ in
+            MCPValueCodec.result(await backend.listServices(kind: args["kind"]?.stringValue))
+        }
+
+        await ctx.add(Tool(
+            name: "service_start",
+            description: "Start a host-side AfterTalk daemon using canonical shared library defaults: afp_server, print_server/lpr (supports all 5 classic printer types + green_bar + pdf/png/raw/ps/cups), router, macip, time_server (TimeLord ATP + SNTP), netboot (BSDP 2.0 + optional NetBoot 1.0 BOOTP), retro_proxy (HTTP transform + TLS bridge presets/forwards), arap (serial + TCP dial-in + router bridge), adsp_bridge, or packet_monitor.",
+            inputSchema: objSchema(
+                properties: [
+                    "kind": ["type": "string", "enum": ["packet_monitor", "afp_server", "print_server", "print", "lpr", "router", "macip", "time_server", "netboot", "retro_proxy", "arap", "adsp_bridge"]],
+                    "config": ["type": "object", "description": "Kind-specific configuration object parsed by MCPServiceConfigParser with single-source-of-truth library defaults."],
+                    "service_id": ["type": "string"],
+                ],
+                required: ["kind"]
+            ),
+            annotations: [.nonDestructive, .openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.startService(
+                kind: try reqString(args, "kind"),
+                config: args["config"]?.objectValue,
+                serviceID: args["service_id"]?.stringValue
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "service_stop",
+            description: "Gracefully stop a running host-side AfterTalk daemon (supports optional AFP shutdown countdown grace_seconds and custom Attention notice message).",
+            inputSchema: objSchema(
+                properties: [
+                    "service_id": ["type": "string"],
+                    "grace_seconds": ["type": "integer"],
+                    "message": ["type": "string", "description": "Optional AFP shutdown notification message shown to connected Classic Macs."],
+                ],
+                required: ["service_id"]
+            ),
+            annotations: [.destructive, .idempotent, .closedWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.stopService(
+                serviceID: try reqString(args, "service_id"),
+                graceSeconds: args["grace_seconds"]?.intValue,
+                message: args["message"]?.stringValue
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "service_status",
+            description: "Fetch the live typed runtime status snapshot for a host-side AfterTalk service (RouterSnapshot, MacIPGatewaySnapshot, connected AFP sessions, received print jobs, NetBoot images/shadows/clients, proxy stats & logs, ARAP sessions, time stats).",
+            inputSchema: objSchema(
+                properties: ["service_id": ["type": "string"]],
+                required: ["service_id"]
+            ),
+            annotations: [.readOnly, .idempotent, .closedWorld]
+        )) { args, _ in
+            MCPValueCodec.result(try await backend.serviceStatus(serviceID: try reqString(args, "service_id")))
+        }
+
+        await ctx.add(Tool(
+            name: "service_action",
+            description: "Execute a live control or inspection action on a host-side AfterTalk service (afp_server: broadcast_message/disconnect_session/disconnect_peer/cancel_shutdown/set_login_message; packet_monitor: clear/set_filters/select_packet; print_server: list_jobs; retro_proxy: clear_log/get_logs/update_config/list_presets; netboot: list_images/reload_images; arap: disconnect_client/list_serial_ports; router: broadcast_rtmp).",
+            inputSchema: objSchema(
+                properties: [
+                    "service_id": ["type": "string"],
+                    "action": ["type": "string"],
+                    "params": ["type": "object"],
+                ],
+                required: ["service_id", "action"]
+            ),
+            annotations: [.openWorld]
+        ), isMutating: { args in
+            let readOnlyActions: Set<String> = ["list_jobs", "get_logs", "list_presets", "list_images", "list_serial_ports"]
+            let action = args["action"]?.stringValue?.lowercased() ?? ""
+            return !readOnlyActions.contains(action)
+        }) { args, _ in
+            MCPValueCodec.result(try await backend.serviceAction(
+                serviceID: try reqString(args, "service_id"),
+                action: try reqString(args, "action"),
+                params: args["params"]?.objectValue
+            ))
+        }
+    }
+}
+#endif

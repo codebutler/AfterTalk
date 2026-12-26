@@ -162,6 +162,8 @@ aft talk discover --ltoudp --all
 aft talk discover --serial-device /dev/cu.usbserial-FT1234
 aft talk discover --aurp router.example.com --zone "GlobalTalk" --all
 aft talk discover --slp                                      # Discover AFP-over-TCP servers via SLP (UDP 427)
+aft talk discover --bonjour                                  # Discover AFP-over-TCP servers via Bonjour (_afpovertcp._tcp)
+aft talk discover --include-bonjour --include-slp            # Combined NBP + Bonjour + SLP discovery
 ```
 
 In `AfterTalkGUI`, open **Network → Network Inspector...** (or the Toolbar Utilities menu) for the Classic Mac OS 9 InterPoll-style browser with per-zone NBP entity filtering/sorting, live AEP Echo latency tests, active `AppleTalkRouter` RTMP/ZIP tables, and active `MacIPGateway` leases.
@@ -193,6 +195,9 @@ AFTERTALK_ARAP_PASSWORD="<password>" aft talk arap \
 
 # Real Hayes/V.34 modem answering incoming phone calls (RING -> ATA -> CONNECT)
 aft talk arap --serial /dev/ttyUSB0 --baud 57600 --modem-answer --guest
+
+# Discover available USB serial devices
+aft talk arap --list-serial-ports
 ```
 
 In `AfterTalkGUI`, configure serial/TCP dial-in ports, DES user accounts, and virtual network/zone in **Settings → Dial-In**, and monitor live connected dial-in Macs and session logs in the dedicated **Dial-In Activity** window.
@@ -216,6 +221,11 @@ aft p2p status
 aft p2p approve A7F2-91C4 --printing --bridge
 aft p2p revoke A7F2-91C4
 aft p2p block A7F2-91C4
+aft p2p unblock A7F2-91C4
+aft p2p ignore A7F2-91C4
+aft p2p cancel A7F2-91C4
+aft p2p permissions A7F2-91C4 --apple-share --printing --no-bridge --no-hub
+aft p2p share-acl A7F2-91C4 "Public" read_only
 
 # Browse live online peers advertising on the public Directory
 aft p2p directory
@@ -232,7 +242,7 @@ In `AfterTalkGUI`, configure Peer Sharing and manage **Trusted** peers, verify f
 
 ### Model Context Protocol Server (`aft mcp`)
 
-Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, AFP file sharing (with live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), Apple Network Assistant (ANA/ARD) remote administration, screen capture, and mouse/keyboard control (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`), OS mounts, and live `AfterTalkGUI` inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
+Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, network time queries (`time_query`), AFP file sharing & password changes (`afp_change_password`, plus live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), Apple Network Assistant (ANA/ARD) remote administration, screen capture, and mouse/keyboard control (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`), OS mounts, and live `AfterTalkGUI` inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
 
 ```bash
 # Auto-attaches to running AfterTalkGUI over an owner-only Unix socket (mcp.sock),
@@ -323,7 +333,9 @@ aft ana unlock --interface vmenet0 --password-stdin "Lab PowerMac G3"
 aft ana observe --interface vmenet0 --password-stdin --out screen.png "Lab PowerMac G3"
 aft ana observe --interface vmenet0 --password-stdin --control --click 16,10 --out after.png "Lab PowerMac G3"
 
-# Open applications (0x42), Empty Trash (0x26), Log Out (0x41), Ping (0x2D->0x2E), Power (0x3D) & WoL (0x1388)
+# Open applications (0x42), Empty Trash (0x26), Log Out (0x41), Rename, Privileges, Ping (0x2D->0x2E), Power (0x3D) & WoL (0x1388)
+aft ana privileges --interface vmenet0 --password-stdin "Lab PowerMac G3"
+aft ana rename --interface vmenet0 --password-stdin "Lab PowerMac G3" "Lab G3 Station 1"
 aft ana launch --interface vmenet0 --password-stdin "Lab PowerMac G3" "SimpleText"
 aft ana empty-trash --interface vmenet0 --password-stdin "Lab PowerMac G3"
 aft ana logout --interface vmenet0 --password-stdin "Lab PowerMac G3"
@@ -373,6 +385,9 @@ aft print serve --interface vmenet0 --name "AfterTalk" \
   --output-dir ~/Desktop/Prints
 aft print serve --ltoudp --type imagewriter --output-format png --green-bar
 aft print serve --ltoudp --name "Virtual LaserWriter" --cups-printer My_Printer
+
+# List local CUPS printer queues available for --cups-printer forwarding
+aft print cups
 ```
 
 > **Color StyleWriter / GrayShare scope:** Virtual Color StyleWriter / GrayShare runs over **ADSP** (`Printer Share` v1.1.3 12-opcode RPC `0x00..0x17`), advertises authentic spaceless NBP types (`ColorStyleWriter2400`, `StyleWriter1200`, `ColorStyleWriterPro`), receives dual-fork QuickDraw `strm` spool files (`Indx`/`Shpe`/`Text`/`BitM`/`PixM`/etc. + resources) preserved losslessly as `.swraw`, and renders diagnostic plain-text or PCL3 streams to PDF/PNG.
@@ -491,6 +506,9 @@ Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook
 # List discovered .nbi bundles or Mac OS ROM + .img boot sets
 aft netboot list --images-dir ~/NetBoot
 
+# Inspect per-client writable NetBoot shadow images
+aft netboot shadows --clients-dir ~/NetBoot/NetBootClients
+
 # Start ProxyDHCP BSDP (UDP 67, yiaddr=0.0.0.0) + TFTP (UDP 69) + AFP-over-TCP (548)
 # (Use sudo on macOS/Linux to bind privileged ports 67 and 69)
 sudo aft netboot serve --images-dir ~/NetBoot
@@ -505,6 +523,31 @@ sudo aft netboot serve --images-dir ~/NetBoot \
 ```
 
 In `AfterTalkGUI`, open **Settings → NetBoot** (or **Network → NetBoot Settings...**) to select your NetBoot images folder, inspect discovered `.nbi` / `Mac OS ROM` sets, and configure optional NetBoot 1.0 BOOTP reservations, and open **NetBoot Activity** (**Network → NetBoot Activity...** or **Activity...** in the Settings header) to monitor live BSDP, NetBoot 1.0, TFTP, and AFP boot events.
+
+### Classic Mac Archives, Disk Images & Resources (`aft mac`)
+
+Inspect, encode, decode, and extract Classic Mac files, archives (`.bin`, `.hqx`, `.sit`), HFS disk images (`.dsk`, `.img`, `.smi`), resource forks, and icons directly from the command line:
+
+```bash
+# Inspect format, Type/Creator, fork sizes, or archive/disk-image contents
+aft mac inspect ClassicApp.sit
+
+# Encode a local file to MacBinary (I/II/III) or BinHex 4.0
+aft mac encode SimpleText --output SimpleText.bin --format macbinary --macbinary-version 3
+aft mac encode SimpleText --output SimpleText.hqx --format binhex
+
+# Decode MacBinary / BinHex or extract a StuffIt archive preserving forks & FinderInfo
+aft mac decode ClassicApp.sit --output-dir ./extracted
+
+# Browse and extract files from Classic HFS disk images (.dsk/.img/.smi)
+aft mac diskimage list System75.dsk
+aft mac diskimage extract System75.dsk "System Folder/SimpleText" --output ./SimpleText
+
+# List or decode Classic Mac resources (STR, STR#, vers, TEXT, PICT, snd, styl) & export icons as PNG
+aft mac resources SimpleText.bin
+aft mac resources SimpleText.bin --type vers --id 1
+aft mac icon SimpleText.bin --size 32 --output icon.png
+```
 
 ### Mounting AFP Volumes on Linux (FUSE 3)
 

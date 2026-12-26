@@ -31,19 +31,23 @@ struct ProxyCommand: AsyncParsableCommand {
     struct HTTPProxyOptions: ParsableArguments {
         @Option(name: [.customLong("host"), .customLong("bind")],
                 help: "Local address to bind HTTP proxy (default: 0.0.0.0)")
-        var host: String = "0.0.0.0"
+        var host: String = RetroProxyDefaults.bindHost
 
         @Option(name: [.short, .long],
                 help: "Local TCP port for HTTP proxy (default: 8080)")
-        var port: UInt16 = 8080
+        var port: UInt16 = RetroProxyDefaults.httpPort
 
         @Option(name: .long,
                 help: "Transform mode: passthrough, retro, wayback (default: passthrough)")
-        var transform: RetroTransformMode = .passthrough
+        var transform: RetroTransformMode = RetroProxyDefaults.transformMode
 
         @Option(name: .long,
                 help: "Wayback Machine date pin YYYYMMDD (used when --transform wayback)")
-        var waybackDate: String = "19991231"
+        var waybackDate: String = RetroProxyDefaults.waybackDate
+
+        @Option(name: .long,
+                help: "Wayback Machine base URL (default: https://web.archive.org)")
+        var waybackBaseUrl: String?
 
         @Flag(name: .long,
               help: "Do not automatically upgrade http:// requests to https:// upstream")
@@ -55,21 +59,38 @@ struct ProxyCommand: AsyncParsableCommand {
 
         @Option(name: .long,
                 help: "Maximum image width in pixels when transcoding in retro mode (default: 640)")
-        var maxImageWidth: Int = 640
+        var maxImageWidth: Int = RetroProxyDefaults.maxImageWidth
+
+        @Option(name: .long,
+                help: "Maximum buffered upstream HTTP response body size in bytes (default: 33554432)")
+        var maxBodyBytes: Int?
+
+        @Option(name: .long,
+                help: "Upstream TCP/TLS connection timeout in seconds (default: 20)")
+        var connectTimeout: Int?
+
+        @Flag(name: .long,
+              help: "Disable upstream X.509 certificate verification (intended for local loopback testing only)")
+        var allowInsecureTls: Bool = RetroProxyDefaults.allowInsecureUpstreamTLS
 
         func makeConfiguration() throws -> RetroHTTPProxyConfiguration {
-            if transform == .wayback && !WaybackURLRewriter.isValidDatePin(waybackDate) {
-                throw ValidationError("Invalid --wayback-date '\(waybackDate)'. Expected YYYYMMDD (e.g. 19991231).")
+            do {
+                return try RetroHTTPProxyConfiguration.build(
+                    bindHost: host,
+                    port: port,
+                    transformMode: transform,
+                    upgradeHTTPToHTTPS: !noHttpsUpgrade,
+                    waybackDate: waybackDate,
+                    transcodeModernImages: !noImageTranscode,
+                    maxImageWidth: maxImageWidth,
+                    allowInsecureUpstreamTLS: allowInsecureTls,
+                    maxBodyBytes: maxBodyBytes ?? RetroProxyDefaults.maxBodyBytes,
+                    connectTimeoutSeconds: connectTimeout ?? RetroProxyDefaults.connectTimeoutSeconds,
+                    waybackBaseURL: waybackBaseUrl
+                )
+            } catch {
+                throw ValidationError(error.localizedDescription)
             }
-            return RetroHTTPProxyConfiguration(
-                bindHost: host,
-                port: port,
-                transformMode: transform,
-                upgradeHTTPToHTTPS: !noHttpsUpgrade,
-                waybackDate: waybackDate,
-                transcodeModernImages: !noImageTranscode,
-                maxImageWidth: maxImageWidth
-            )
         }
     }
 
@@ -78,7 +99,7 @@ struct ProxyCommand: AsyncParsableCommand {
     struct TLSBridgeOptions: ParsableArguments {
         @Option(name: .long,
                 help: "Local address to bind TLS bridge listeners (default: 0.0.0.0)")
-        var tlsBindHost: String = "0.0.0.0"
+        var tlsBindHost: String = RetroProxyDefaults.tlsBindHost
 
         @Option(name: [.short, .long],
                 help: "Port forward rule localPort:remoteHost:remotePort[:none|smtp|imap|pop3] (repeatable)")
@@ -88,22 +109,17 @@ struct ProxyCommand: AsyncParsableCommand {
                 help: "Built-in preset to enable: irc, imaps, pop3s, smtps, smtp-starttls, nntps (repeatable)")
         var preset: [String] = []
 
-        func parseRules() throws -> [TLSBridgeForwardRule] {
-            var rules: [TLSBridgeForwardRule] = []
-            for p in preset {
-                guard let parsed = TLSBridgePreset(rawValue: p.lowercased()) else {
-                    let valid = TLSBridgePreset.allCases.map(\.rawValue).joined(separator: ", ")
-                    throw ValidationError("Unknown preset '\(p)'. Available presets: \(valid)")
-                }
-                rules.append(parsed.makeRule(localHost: tlsBindHost, enabled: true))
+        func parseRules(allowInsecureTLS: Bool = false) throws -> [TLSBridgeForwardRule] {
+            do {
+                return try TLSBridgeRuleBuilder.build(
+                    presets: preset,
+                    forwardSpecs: forward,
+                    localHost: tlsBindHost,
+                    allowInsecureTLS: allowInsecureTLS
+                )
+            } catch {
+                throw ValidationError(error.localizedDescription)
             }
-            for spec in forward {
-                guard let rule = TLSBridgeForwardRule.parse(spec: spec, localHost: tlsBindHost) else {
-                    throw ValidationError("Invalid --forward '\(spec)'. Expected localPort:remoteHost:remotePort[:none|smtp|imap|pop3]")
-                }
-                rules.append(rule)
-            }
-            return rules
         }
     }
 
@@ -122,9 +138,9 @@ struct ProxyCommand: AsyncParsableCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
             let httpConfig = try httpOptions.makeConfiguration()
-            let tlsRules = try tlsOptions.parseRules()
+            let tlsRules = try tlsOptions.parseRules(allowInsecureTLS: httpOptions.allowInsecureTls)
 
-            let logBuffer = RetroProxyLogBuffer(capacity: 200) { entry in
+            let logBuffer = RetroProxyLogBuffer(capacity: RetroProxyDefaults.logBufferCapacity) { entry in
                 ProxyCommand.printLogEntry(entry)
             }
 
@@ -181,7 +197,7 @@ struct ProxyCommand: AsyncParsableCommand {
             parent.root.globalOptions.configureLogging()
             let httpConfig = try httpOptions.makeConfiguration()
 
-            let logBuffer = RetroProxyLogBuffer(capacity: 200) { entry in
+            let logBuffer = RetroProxyLogBuffer(capacity: RetroProxyDefaults.logBufferCapacity) { entry in
                 ProxyCommand.printLogEntry(entry)
             }
 
@@ -226,6 +242,9 @@ struct ProxyCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "List built-in TLS bridge presets and exit")
         var listPresets: Bool = false
 
+        @Flag(name: .long, help: "Disable upstream X.509 certificate verification (intended for local loopback testing only)")
+        var allowInsecureTls: Bool = false
+
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
@@ -238,13 +257,12 @@ struct ProxyCommand: AsyncParsableCommand {
                 return
             }
 
-            let rules = try tlsOptions.parseRules()
+            let rules = try tlsOptions.parseRules(allowInsecureTLS: allowInsecureTls)
             if rules.isEmpty {
-                // Default to IRC Libera.Chat preset if invoked without arguments? No, give clear guidance.
                 throw ValidationError("Specify at least one --forward <localPort:remoteHost:remotePort[:starttls]> or --preset <name> (use --list-presets to inspect presets).")
             }
 
-            let logBuffer = RetroProxyLogBuffer(capacity: 200) { entry in
+            let logBuffer = RetroProxyLogBuffer(capacity: RetroProxyDefaults.logBufferCapacity) { entry in
                 ProxyCommand.printLogEntry(entry)
             }
 

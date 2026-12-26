@@ -518,6 +518,93 @@ public actor NetBootImageManager {
 
 // MARK: - Unified NetBoot Server Coordinator (TFTP + BSDP + AFPServer)
 
+/// Validation errors thrown when constructing ``NetBootServerConfiguration`` or ``NetBoot1Config``.
+public enum NetBootConfigError: Error, LocalizedError, Equatable, Sendable {
+    case missingImagesDirectory
+    case invalidIPv4(field: String, value: String)
+    case invalidNetBoot1Range(String)
+    case invalidNetBoot1Reservation(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingImagesDirectory:
+            return "NetBoot images directory path cannot be empty."
+        case .invalidIPv4(let field, let value):
+            return "Invalid IPv4 address '\(value)' for NetBoot \(field)."
+        case .invalidNetBoot1Range(let raw):
+            return "Invalid NetBoot 1.0 IP range '\(raw)'. Expected '<startIP>-<endIP>'."
+        case .invalidNetBoot1Reservation(let raw):
+            return "Invalid NetBoot 1.0 reservation '\(raw)'. Expected 'AA:BB:CC:DD:EE:FF=IP'."
+        }
+    }
+}
+
+/// Summary of a per-client NetBoot writable shadow image file in `NetBootClients`.
+public struct NetBootClientShadowInfo: Sendable, Equatable, Codable {
+    public let clientDirectory: String
+    public let fileName: String
+    public let relativePath: String
+    public let sizeBytes: UInt64
+    public let modifiedAt: Date?
+
+    public init(
+        clientDirectory: String,
+        fileName: String,
+        relativePath: String,
+        sizeBytes: UInt64,
+        modifiedAt: Date?
+    ) {
+        self.clientDirectory = clientDirectory
+        self.fileName = fileName
+        self.relativePath = relativePath
+        self.sizeBytes = sizeBytes
+        self.modifiedAt = modifiedAt
+    }
+
+    /// Scan `clientsDirectory` for per-client writable shadow `.img`/`.dmg` files.
+    public static func scan(clientsDirectory: URL) -> [NetBootClientShadowInfo] {
+        let fm = FileManager.default
+        guard let clientDirs = try? fm.contentsOfDirectory(
+            at: clientsDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        var results: [NetBootClientShadowInfo] = []
+        for entry in clientDirs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                guard let files = try? fm.contentsOfDirectory(
+                    at: entry,
+                    includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+                    options: [.skipsHiddenFiles]
+                ) else { continue }
+                for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                    let vals = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                    results.append(NetBootClientShadowInfo(
+                        clientDirectory: entry.lastPathComponent,
+                        fileName: file.lastPathComponent,
+                        relativePath: "\(entry.lastPathComponent)/\(file.lastPathComponent)",
+                        sizeBytes: UInt64(vals?.fileSize ?? 0),
+                        modifiedAt: vals?.contentModificationDate
+                    ))
+                }
+            } else {
+                let vals = try? entry.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                results.append(NetBootClientShadowInfo(
+                    clientDirectory: "",
+                    fileName: entry.lastPathComponent,
+                    relativePath: entry.lastPathComponent,
+                    sizeBytes: UInt64(vals?.fileSize ?? 0),
+                    modifiedAt: vals?.contentModificationDate
+                ))
+            }
+        }
+        return results
+    }
+}
+
 /// Unified configuration for running a complete Classic Mac NetBoot server
 /// (TFTP bootloader server + BSDP ProxyDHCP / optional NetBoot 1.0 BOOTP + AFP-over-TCP file server).
 public struct NetBootServerConfiguration: Sendable, Equatable {
@@ -569,22 +656,211 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         return String(raw.prefix(8))
     }
 
+    /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
+    public enum Defaults {
+        public static let bindHost = "0.0.0.0"
+        public static let tftpPort: UInt16 = TFTPConstants.defaultPort
+        public static let bsdpPort: UInt16 = BOOTPConstants.serverPort
+        public static let startAFPServer = true
+        public static let afpPort: UInt16 = 548
+        public static let serverName = "AfterTalk NetBoot"
+        public static let sharedVolumeName = "NetBootImages"
+        public static let shadowVolumeName = "NetBootClients"
+        public static let afpUsername = BOOTPConstants.defaultNetBootAFPUsername
+        public static let afpPassword = BOOTPConstants.defaultNetBootAFPPassword
+        public static let defaultShadowSizeBytes: UInt64 = 64 * 1024 * 1024
+        public static let netBoot1SubnetMask = NetBootIPv4(255, 255, 255, 0)
+        public static let netBoot1LeaseSeconds: UInt32 = BOOTPConstants.defaultNetBoot1LeaseSeconds
+    }
+
+    /// Build a validated ``NetBootServerConfiguration`` from normalized frontend options
+    /// (including optional Classic NetBoot 1.0 BOOTP range and MAC=IP reservations).
+    public static func build(
+        imagesDirectoryPath: String,
+        clientsDirectoryPath: String? = nil,
+        serverIP: String? = nil,
+        bindHost: String? = nil,
+        tftpPort: UInt16 = Defaults.tftpPort,
+        bsdpPort: UInt16 = Defaults.bsdpPort,
+        startAFPServer: Bool = Defaults.startAFPServer,
+        afpPort: UInt16 = Defaults.afpPort,
+        serverName: String? = nil,
+        sharedVolumeName: String? = nil,
+        shadowVolumeName: String? = nil,
+        afpUsername: String? = nil,
+        afpPassword: String? = nil,
+        defaultShadowSizeBytes: UInt64 = Defaults.defaultShadowSizeBytes,
+        enableNetBoot1: Bool = false,
+        netBoot1IPRange: String? = nil,
+        netBoot1Reservations: [String] = [],
+        netBoot1SubnetMask: String? = nil,
+        netBoot1Router: String? = nil,
+        netBoot1DNS: String? = nil,
+        netBoot1LeaseSeconds: UInt32 = Defaults.netBoot1LeaseSeconds
+    ) throws -> NetBootServerConfiguration {
+        let expandedImages = Self.expandTilde(imagesDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !expandedImages.isEmpty else {
+            throw NetBootConfigError.missingImagesDirectory
+        }
+        let imagesURL = URL(fileURLWithPath: expandedImages, isDirectory: true)
+
+        let clientsURL: URL?
+        if let rawClients = clientsDirectoryPath?.trimmingCharacters(in: .whitespacesAndNewlines), !rawClients.isEmpty {
+            clientsURL = URL(fileURLWithPath: Self.expandTilde(rawClients), isDirectory: true)
+        } else {
+            clientsURL = nil
+        }
+
+        let resolvedServerIP: NetBootIPv4
+        if let rawIP = serverIP?.trimmingCharacters(in: .whitespacesAndNewlines), !rawIP.isEmpty {
+            guard let parsed = NetBootIPv4(string: rawIP) else {
+                throw NetBootConfigError.invalidIPv4(field: "server_ip", value: rawIP)
+            }
+            resolvedServerIP = parsed
+        } else {
+            resolvedServerIP = NetBootServerCoordinator.detectDefaultServerIP()
+        }
+
+        let nb1 = try Self.buildNetBoot1Config(
+            isEnabled: enableNetBoot1,
+            ipRangeSpec: netBoot1IPRange,
+            reservationSpecs: netBoot1Reservations,
+            subnetMask: netBoot1SubnetMask,
+            router: netBoot1Router,
+            dnsServer: netBoot1DNS,
+            leaseTimeSeconds: netBoot1LeaseSeconds
+        )
+
+        let trimmedBind = (bindHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = (serverName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedShared = (sharedVolumeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedShadow = (shadowVolumeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUser = (afpUsername ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return NetBootServerConfiguration(
+            imagesDirectory: imagesURL,
+            clientsDirectory: clientsURL,
+            serverIP: resolvedServerIP,
+            bindHost: trimmedBind.isEmpty ? Defaults.bindHost : trimmedBind,
+            tftpPort: tftpPort,
+            bsdpPort: bsdpPort,
+            startAFPServer: startAFPServer,
+            afpPort: afpPort,
+            serverName: trimmedName.isEmpty ? Defaults.serverName : trimmedName,
+            sharedVolumeName: trimmedShared.isEmpty ? Defaults.sharedVolumeName : trimmedShared,
+            shadowVolumeName: trimmedShadow.isEmpty ? Defaults.shadowVolumeName : trimmedShadow,
+            afpUsername: trimmedUser.isEmpty ? Defaults.afpUsername : trimmedUser,
+            afpPassword: trimmedUser.isEmpty ? Defaults.afpPassword : (afpPassword ?? Defaults.afpPassword),
+            netBoot1: nb1,
+            defaultShadowSizeBytes: max(4 * 1024 * 1024, defaultShadowSizeBytes)
+        )
+    }
+
+    /// Build a validated ``NetBoot1Config`` from string range/reservation inputs.
+    public static func buildNetBoot1Config(
+        isEnabled: Bool,
+        ipRangeSpec: String? = nil,
+        reservationSpecs: [String] = [],
+        subnetMask: String? = nil,
+        router: String? = nil,
+        dnsServer: String? = nil,
+        leaseTimeSeconds: UInt32 = Defaults.netBoot1LeaseSeconds
+    ) throws -> NetBoot1Config {
+        guard isEnabled else {
+            return NetBoot1Config(isEnabled: false)
+        }
+
+        let parsedRange: NetBoot1IPRange?
+        if let rawRange = ipRangeSpec?.trimmingCharacters(in: .whitespacesAndNewlines), !rawRange.isEmpty {
+            guard let range = NetBoot1IPRange(rangeString: rawRange) else {
+                throw NetBootConfigError.invalidNetBoot1Range(rawRange)
+            }
+            parsedRange = range
+        } else {
+            parsedRange = nil
+        }
+
+        var reservations: [NetBootMACAddress: NetBootIPv4] = [:]
+        for spec in reservationSpecs {
+            let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let parts = trimmed.split(separator: "=", maxSplits: 1).map {
+                String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard parts.count == 2,
+                  let mac = NetBootMACAddress(string: parts[0]),
+                  let ip = NetBootIPv4(string: parts[1]) else {
+                throw NetBootConfigError.invalidNetBoot1Reservation(trimmed)
+            }
+            reservations[mac] = ip
+        }
+
+        let parsedMask: NetBootIPv4
+        if let rawMask = subnetMask?.trimmingCharacters(in: .whitespacesAndNewlines), !rawMask.isEmpty {
+            guard let m = NetBootIPv4(string: rawMask) else {
+                throw NetBootConfigError.invalidIPv4(field: "netboot1_subnet_mask", value: rawMask)
+            }
+            parsedMask = m
+        } else {
+            parsedMask = Defaults.netBoot1SubnetMask
+        }
+
+        let parsedRouter: NetBootIPv4?
+        if let rawRouter = router?.trimmingCharacters(in: .whitespacesAndNewlines), !rawRouter.isEmpty {
+            guard let r = NetBootIPv4(string: rawRouter) else {
+                throw NetBootConfigError.invalidIPv4(field: "netboot1_router", value: rawRouter)
+            }
+            parsedRouter = r
+        } else {
+            parsedRouter = nil
+        }
+
+        let parsedDNS: NetBootIPv4?
+        if let rawDNS = dnsServer?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDNS.isEmpty {
+            guard let d = NetBootIPv4(string: rawDNS) else {
+                throw NetBootConfigError.invalidIPv4(field: "netboot1_dns", value: rawDNS)
+            }
+            parsedDNS = d
+        } else {
+            parsedDNS = nil
+        }
+
+        return NetBoot1Config(
+            isEnabled: true,
+            ipRange: parsedRange,
+            reservations: reservations,
+            subnetMask: parsedMask,
+            router: parsedRouter,
+            dnsServer: parsedDNS,
+            leaseTimeSeconds: max(60, leaseTimeSeconds)
+        )
+    }
+
+    private static func expandTilde(_ path: String) -> String {
+        guard path.hasPrefix("~") else { return path }
+        #if os(WASI)
+        return path
+        #else
+        return (path as NSString).expandingTildeInPath
+        #endif
+    }
+
     public init(
         imagesDirectory: URL,
         clientsDirectory: URL? = nil,
         serverIP: NetBootIPv4,
-        bindHost: String = "0.0.0.0",
-        tftpPort: UInt16 = TFTPConstants.defaultPort,
-        bsdpPort: UInt16 = BOOTPConstants.serverPort,
-        startAFPServer: Bool = true,
-        afpPort: UInt16 = 548,
-        serverName: String = "AfterTalk NetBoot",
-        sharedVolumeName: String = "NetBootImages",
-        shadowVolumeName: String = "NetBootClients",
-        afpUsername: String = BOOTPConstants.defaultNetBootAFPUsername,
-        afpPassword: String = BOOTPConstants.defaultNetBootAFPPassword,
+        bindHost: String = Defaults.bindHost,
+        tftpPort: UInt16 = Defaults.tftpPort,
+        bsdpPort: UInt16 = Defaults.bsdpPort,
+        startAFPServer: Bool = Defaults.startAFPServer,
+        afpPort: UInt16 = Defaults.afpPort,
+        serverName: String = Defaults.serverName,
+        sharedVolumeName: String = Defaults.sharedVolumeName,
+        shadowVolumeName: String = Defaults.shadowVolumeName,
+        afpUsername: String = Defaults.afpUsername,
+        afpPassword: String = Defaults.afpPassword,
         netBoot1: NetBoot1Config = NetBoot1Config(),
-        defaultShadowSizeBytes: UInt64 = 64 * 1024 * 1024
+        defaultShadowSizeBytes: UInt64 = Defaults.defaultShadowSizeBytes
     ) {
         self.imagesDirectory = imagesDirectory
         self.clientsDirectory = clientsDirectory

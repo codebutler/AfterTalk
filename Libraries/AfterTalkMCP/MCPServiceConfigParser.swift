@@ -1,0 +1,651 @@
+// MCPServiceConfigParser.swift
+// AfterTalkMCP
+//
+// Single-source-of-truth MCP service configuration parser shared by BOTH
+// `StandaloneMCPBackend` and `AfterTalkGUI`'s `GUIMCPBackend`.
+//
+// Delegates every default value, normalization rule, and validation check to
+// the underlying library configuration builders (`AFPServerConfig.build`,
+// `RetroHTTPProxyConfiguration.build`, `TLSBridgeRuleBuilder.build`,
+// `PrintServerServiceConfiguration.build`, `TimeServerServiceConfiguration.build`,
+// `MacIPGatewayConfiguration.build`, `ARAPServerConfiguration.build`,
+// `AppleTalkRouterConfig.build`, and `NetBootServerConfiguration.build`)
+// so CLI, GUI, and MCP can never drift on option names or defaults.
+
+#if !os(WASI)
+import Foundation
+import MCP
+import AppleTalkCore
+import AFPServer
+import AppleTalkRouter
+import ARAPServer
+import MacIPGateway
+import NetBootServer
+import PAPProtocol
+import RetroProxy
+import TimeServer
+
+// MARK: - Parsed MCP Service Configurations
+
+/// Shared, strongly-typed parsers translating MCP `service_start` `[String: Value]`
+/// dictionaries directly into each library's canonical configuration builder.
+public enum MCPServiceConfigParser {
+
+    // MARK: 1. AFP Server
+
+    public struct ParsedAFPServerConfig: Sendable {
+        public let config: AFPServerConfig
+        public let volumes: [(localPath: String, name: String, readOnly: Bool)]
+        public let primaryAuthUser: String?
+        public let primaryAuthPassword: String
+        public let allowChangePassword: Bool
+        public let transportSpec: TransportSpec?
+    }
+
+    /// Parse MCP `afp_server` config into ``AFPServerConfig`` via ``AFPServerConfig/build``.
+    public static func parseAFPServer(
+        _ cfg: [String: Value],
+        defaultInterface: String? = nil,
+        defaultEnableAppleTalk: Bool = false,
+        defaultEnableTCP: Bool = true,
+        requireVolumes: Bool = true
+    ) throws -> ParsedAFPServerConfig {
+        let serverName = cfg["server_name"]?.stringValue ?? AFPServerConfig.Defaults.serverName
+        let defaultReadOnly = cfg["read_only"]?.boolValue ?? false
+
+        var parsedVolumes: [(localPath: String, name: String, readOnly: Bool)] = []
+        if let volArray = cfg["volumes"]?.arrayValue {
+            for v in volArray {
+                guard let obj = v.objectValue,
+                      let localPath = obj["local_path"]?.stringValue,
+                      let volName = obj["name"]?.stringValue else {
+                    throw AfterTalkMCPError.invalidArgument("Each volume entry requires 'local_path' and 'name'.")
+                }
+                parsedVolumes.append((
+                    localPath: MCPPathNormalizer.expandLocalPath(localPath),
+                    name: volName,
+                    readOnly: obj["read_only"]?.boolValue ?? defaultReadOnly
+                ))
+            }
+        }
+        if requireVolumes && parsedVolumes.isEmpty {
+            throw AfterTalkMCPError.invalidArgument("afp_server requires config.volumes: [{local_path, name, read_only?}].")
+        }
+
+        let transportSpec = decodeTransport(cfg["transport"])
+        let hasAppleTalkFlag = cfg["enable_appletalk"]?.boolValue != nil
+        let hasTCPFlag = cfg["enable_tcp"]?.boolValue != nil
+        let enableAppleTalk: Bool
+        let enableTCP: Bool
+        if hasAppleTalkFlag {
+            enableAppleTalk = cfg["enable_appletalk"]?.boolValue ?? defaultEnableAppleTalk
+            enableTCP = cfg["enable_tcp"]?.boolValue ?? (hasTCPFlag ? defaultEnableTCP : !enableAppleTalk)
+        } else if transportSpec != nil {
+            enableAppleTalk = true
+            enableTCP = cfg["enable_tcp"]?.boolValue ?? defaultEnableTCP
+        } else {
+            enableAppleTalk = defaultEnableAppleTalk
+            enableTCP = cfg["enable_tcp"]?.boolValue ?? defaultEnableTCP
+        }
+
+        let tcpHost = cfg["tcp_host"]?.stringValue ?? AFPServerConfig.Defaults.tcpHost
+        let tcpPort = UInt16(cfg["tcp_port"]?.intValue ?? Int(AFPServerConfig.Defaults.tcpPort))
+        let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? AFPServerConfig.Defaults.enableBonjour
+        let enableSLP = cfg["enable_slp"]?.boolValue ?? AFPServerConfig.Defaults.enableSLP
+        let slpPort = UInt16(cfg["slp_port"]?.intValue ?? Int(AFPServerConfig.Defaults.slpPort))
+        let allowGuest = cfg["allow_guest"]?.boolValue ?? AFPServerConfig.Defaults.allowGuest
+        let allowChangePassword = cfg["allow_change_password"]?.boolValue ?? AFPServerConfig.Defaults.allowChangePassword
+        let minPasswordLength = cfg["minimum_password_length"]?.intValue ?? AFPServerConfig.Defaults.minimumPasswordLength
+        let disallowSamePassword = cfg["disallow_same_password"]?.boolValue ?? AFPServerConfig.Defaults.disallowSamePassword
+        let loginMessage = cfg["login_message"]?.stringValue ?? AFPServerConfig.Defaults.loginMessage
+        let localNode = UInt8(clamping: cfg["local_node"]?.intValue ?? Int(AFPServerConfig.Defaults.localNode))
+        let network = UInt16(clamping: cfg["network"]?.intValue ?? Int(AFPServerConfig.Defaults.network))
+        let machineType = cfg["machine_type"]?.stringValue ?? AFPServerConfig.Defaults.machineType
+
+        let authUserRaw = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let authUser: String? = authUserRaw.isEmpty ? nil : authUserRaw
+        let authPass: String = cfg["auth_pass"]?.stringValue
+            ?? cfg["auth_pass_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
+            ?? ""
+
+        var extraUsers: [(username: String, password: String)] = []
+        if let usersArr = cfg["users"]?.arrayValue {
+            for item in usersArr {
+                guard let obj = item.objectValue,
+                      let u = obj["username"]?.stringValue, !u.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    continue
+                }
+                let p = obj["password"]?.stringValue
+                    ?? obj["password_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
+                    ?? ""
+                extraUsers.append((username: u, password: p))
+            }
+        }
+
+        let users = AFPServerConfig.makeUsers(
+            username: authUser,
+            password: authPass,
+            additional: extraUsers,
+            canChangePassword: allowChangePassword
+        )
+        if !allowGuest && users.isEmpty {
+            throw AfterTalkMCPError.invalidArgument("afp_server requires 'auth_user' or 'users' when 'allow_guest' is false.")
+        }
+
+        // Resolve AppleTalk interface string (supporting EtherTalk, LToUDP, and TashTalk specs).
+        let rawInterface = resolveAppleTalkInterfaceString(
+            explicitInterface: cfg["interface"]?.stringValue,
+            transport: transportSpec,
+            defaultInterface: defaultInterface
+        )
+
+        let config = AFPServerConfig.build(
+            serverName: serverName,
+            interface: rawInterface,
+            localNode: localNode,
+            network: network,
+            enableAppleTalk: enableAppleTalk,
+            enableTCP: enableTCP,
+            tcpHost: tcpHost,
+            tcpPort: tcpPort,
+            enableBonjour: enableBonjour,
+            enableSLP: enableSLP,
+            slpPort: slpPort,
+            machineType: machineType,
+            allowGuest: allowGuest,
+            users: users,
+            allowChangePassword: allowChangePassword,
+            minimumPasswordLength: minPasswordLength,
+            disallowSamePassword: disallowSamePassword,
+            loginMessage: loginMessage
+        )
+
+        return ParsedAFPServerConfig(
+            config: config,
+            volumes: parsedVolumes,
+            primaryAuthUser: users.first?.username,
+            primaryAuthPassword: users.first?.password ?? "",
+            allowChangePassword: allowChangePassword,
+            transportSpec: transportSpec
+        )
+    }
+
+    // MARK: 2. Retro Proxy & TLS Bridge
+
+    public struct ParsedRetroProxyConfig: Sendable {
+        public let enableHTTP: Bool
+        public let httpConfig: RetroHTTPProxyConfiguration
+        public let enableTLS: Bool
+        public let tlsRules: [TLSBridgeForwardRule]?
+        public let tlsBindHost: String
+    }
+
+    /// Parse MCP `retro_proxy` config using ``RetroHTTPProxyConfiguration/build`` and ``TLSBridgeRuleBuilder``.
+    public static func parseRetroProxy(_ cfg: [String: Value]) throws -> ParsedRetroProxyConfig {
+        let enableHTTP = cfg["enable_http"]?.boolValue ?? cfg["enable_http_proxy"]?.boolValue ?? true
+        let enableTLS = cfg["enable_tls_bridge"]?.boolValue ?? cfg["enable_tls"]?.boolValue ?? false
+
+        let rawMode = (cfg["mode"] ?? cfg["transform_mode"] ?? cfg["transform"])?.stringValue
+        let transformMode: RetroTransformMode
+        if let rawMode, !rawMode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let parsed = RetroTransformMode.parse(rawMode) else {
+                throw RetroProxyConfigError.invalidTransformMode(rawMode)
+            }
+            transformMode = parsed
+        } else {
+            transformMode = RetroProxyDefaults.transformMode
+        }
+
+        let httpPort = UInt16(cfg["http_port"]?.intValue ?? cfg["port"]?.intValue ?? Int(RetroProxyDefaults.httpPort))
+        let httpConfig = try RetroHTTPProxyConfiguration.build(
+            bindHost: cfg["bind_host"]?.stringValue,
+            port: httpPort,
+            transformMode: transformMode,
+            upgradeHTTPToHTTPS: cfg["upgrade_http_to_https"]?.boolValue ?? RetroProxyDefaults.upgradeHTTPToHTTPS,
+            waybackDate: cfg["wayback_date"]?.stringValue,
+            transcodeModernImages: cfg["transcode_modern_images"]?.boolValue ?? RetroProxyDefaults.transcodeModernImages,
+            maxImageWidth: cfg["max_image_width"]?.intValue ?? RetroProxyDefaults.maxImageWidth,
+            allowInsecureUpstreamTLS: cfg["allow_insecure_upstream_tls"]?.boolValue ?? RetroProxyDefaults.allowInsecureUpstreamTLS,
+            maxBodyBytes: cfg["max_body_bytes"]?.intValue ?? RetroProxyDefaults.maxBodyBytes,
+            connectTimeoutSeconds: cfg["connect_timeout_seconds"]?.intValue ?? RetroProxyDefaults.connectTimeoutSeconds,
+            waybackBaseURL: cfg["wayback_base_url"]?.stringValue
+        )
+
+        let tlsBindHost = cfg["tls_bind_host"]?.stringValue ?? RetroProxyDefaults.tlsBindHost
+        let presets = cfg["tls_presets"]?.arrayValue?.compactMap(\.stringValue)
+            ?? cfg["presets"]?.arrayValue?.compactMap(\.stringValue)
+            ?? []
+        let forwards = cfg["tls_forwards"]?.arrayValue?.compactMap(\.stringValue)
+            ?? cfg["forwards"]?.arrayValue?.compactMap(\.stringValue)
+            ?? []
+        let allowInsecureTLS = cfg["allow_insecure_tls"]?.boolValue ?? false
+
+        let explicitRules: [TLSBridgeForwardRule]?
+        if !presets.isEmpty || !forwards.isEmpty {
+            explicitRules = try TLSBridgeRuleBuilder.build(
+                presets: presets,
+                forwardSpecs: forwards,
+                localHost: tlsBindHost,
+                allowInsecureTLS: allowInsecureTLS
+            )
+        } else {
+            explicitRules = nil
+        }
+
+        return ParsedRetroProxyConfig(
+            enableHTTP: enableHTTP,
+            httpConfig: httpConfig,
+            enableTLS: enableTLS || (explicitRules != nil),
+            tlsRules: explicitRules,
+            tlsBindHost: tlsBindHost
+        )
+    }
+
+    // MARK: 3. Virtual Print Server (PAP + GrayShare ADSP + RFC 1179 LPR)
+
+    public struct ParsedPrintServerConfig: Sendable {
+        public let serviceConfig: PrintServerServiceConfiguration
+        public let outputMode: PrintOutputMode
+        public let outputModeName: String
+        public let outputDirectory: URL
+        public let cupsPrinterName: String?
+        public let enablePAP: Bool
+        public let transportSpec: TransportSpec?
+    }
+
+    /// Parse MCP `print_server` / `print` / `lpr` config using ``PrintServerServiceConfiguration/build``.
+    public static func parsePrintServer(_ cfg: [String: Value], kind: String) throws -> ParsedPrintServerConfig {
+        let lowerKind = kind.lowercased()
+        let defaultEnablePAP = (lowerKind != "lpr")
+        let enablePAP = cfg["enable_pap"]?.boolValue ?? defaultEnablePAP
+
+        let lprObj = cfg["lpr"]?.objectValue
+        let enableLPR = lprObj?["enabled"]?.boolValue ?? cfg["enable_lpr"]?.boolValue ?? (lowerKind == "lpr")
+        let lprPort = UInt16(lprObj?["port"]?.intValue ?? cfg["lpr_port"]?.intValue ?? Int(PrintServerServiceConfiguration.Defaults.lprPort))
+        let lprBindHost = lprObj?["bind_host"]?.stringValue ?? cfg["lpr_bind_host"]?.stringValue
+
+        var rawTypes: [String] = []
+        if let arr = (cfg["printer_types"] ?? cfg["types"])?.arrayValue {
+            rawTypes = arr.compactMap(\.stringValue)
+        } else if let single = (cfg["printer_type"] ?? cfg["type"])?.stringValue {
+            rawTypes = [single]
+        }
+
+        let serviceConfig = try PrintServerServiceConfiguration.build(
+            printerName: cfg["printer_name"]?.stringValue ?? cfg["name"]?.stringValue,
+            printerTypeTokens: rawTypes,
+            zone: cfg["zone"]?.stringValue,
+            maxConcurrentJobs: cfg["max_concurrent_jobs"]?.intValue ?? cfg["max_jobs"]?.intValue ?? PrintServerServiceConfiguration.Defaults.maxConcurrentJobs,
+            greenBarPaper: cfg["green_bar"]?.boolValue ?? cfg["green_bar_paper"]?.boolValue ?? PrintServerServiceConfiguration.Defaults.greenBarPaper,
+            enableLPR: enableLPR,
+            lprOnly: !enablePAP && enableLPR,
+            lprBindHost: lprBindHost,
+            lprPort: lprPort,
+            idleStatus: cfg["idle_status"]?.stringValue,
+            busyStatus: cfg["busy_status"]?.stringValue
+        )
+
+        let defaultDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Downloads/AfterTalk Prints").path
+        let outDirStr = cfg["output_dir"]?.stringValue ?? defaultDir
+        let outDir = URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(outDirStr))
+        let modeStr = cfg["output_mode"]?.stringValue?.lowercased() ?? "pdf"
+        let cupsName = cfg["cups_printer"]?.stringValue
+
+        let outputMode: PrintOutputMode
+        switch modeStr {
+        case "cups":
+            if let cups = cupsName, !cups.isEmpty {
+                outputMode = .cupsPrinter(name: cups)
+            } else {
+                outputMode = .savePDF(directory: outDir)
+            }
+        case "png":
+            outputMode = .savePNG(directory: outDir)
+        case "raw":
+            outputMode = .saveRaw(directory: outDir)
+        case "postscript", "ps":
+            outputMode = .savePostScript(directory: outDir)
+        default:
+            outputMode = .savePDF(directory: outDir)
+        }
+
+        return ParsedPrintServerConfig(
+            serviceConfig: serviceConfig,
+            outputMode: outputMode,
+            outputModeName: modeStr,
+            outputDirectory: outDir,
+            cupsPrinterName: cupsName,
+            enablePAP: enablePAP,
+            transportSpec: decodeTransport(cfg["transport"])
+        )
+    }
+
+    // MARK: 4. Time Server (TimeLord ATP + SNTP UDP 123)
+
+    public struct ParsedTimeServerConfig: Sendable {
+        public let serviceConfig: TimeServerServiceConfiguration
+        public let transportSpec: TransportSpec?
+    }
+
+    /// Parse MCP `time_server` config using ``TimeServerServiceConfiguration/build``.
+    public static func parseTimeServer(
+        _ cfg: [String: Value],
+        defaultEnableTimeLord: Bool = false
+    ) throws -> ParsedTimeServerConfig {
+        let transportSpec = decodeTransport(cfg["transport"])
+        let enableTL = cfg["enable_timelord"]?.boolValue ?? (transportSpec != nil ? true : defaultEnableTimeLord)
+        let enableSNTP = cfg["enable_sntp"]?.boolValue ?? TimeServerServiceConfiguration.Defaults.enableSNTP
+
+        let tzMode: TimeLordTimeZoneMode
+        if let rawTZ = cfg["time_zone_mode"]?.stringValue ?? cfg["timezone_mode"]?.stringValue {
+            tzMode = try TimeServerServiceConfiguration.parseTimeZoneMode(rawTZ)
+        } else if cfg["gmt"]?.boolValue == true {
+            tzMode = .gmt
+        } else {
+            tzMode = TimeServerServiceConfiguration.Defaults.timeZoneMode
+        }
+
+        let socket = cfg["socket"]?.intValue.map { UInt8(clamping: $0) }
+        let sntpPort = UInt16(cfg["sntp_port"]?.intValue ?? Int(TimeServerServiceConfiguration.Defaults.sntpPort))
+        let stratum = UInt8(clamping: cfg["stratum"]?.intValue ?? Int(TimeServerServiceConfiguration.Defaults.sntpStratum))
+
+        let serviceConfig = try TimeServerServiceConfiguration.build(
+            enableTimeLord: enableTL,
+            enableSNTP: enableSNTP,
+            serverName: cfg["name"]?.stringValue ?? cfg["server_name"]?.stringValue,
+            zone: cfg["zone"]?.stringValue,
+            timeZoneMode: tzMode,
+            socket: socket,
+            sntpHost: cfg["sntp_host"]?.stringValue,
+            sntpPort: sntpPort,
+            sntpStratum: stratum
+        )
+
+        return ParsedTimeServerConfig(serviceConfig: serviceConfig, transportSpec: transportSpec)
+    }
+
+    // MARK: 5. MacIP Gateway
+
+    public struct ParsedMacIPConfig: Sendable {
+        public let config: MacIPGatewayConfiguration
+        public let transportSpec: TransportSpec?
+    }
+
+    /// Parse MCP `macip` config using ``MacIPGatewayConfiguration/build``.
+    public static func parseMacIP(_ cfg: [String: Value]) throws -> ParsedMacIPConfig {
+        let socket = UInt8(clamping: cfg["socket"]?.intValue ?? Int(MacIPGatewayConfiguration.Defaults.socket))
+        let mtu = cfg["mtu"]?.intValue ?? MacIPGatewayConfiguration.Defaults.mtu
+        let leaseDuration = cfg["lease_duration"]?.doubleValue ?? MacIPGatewayConfiguration.Defaults.leaseDuration
+        let enableICMP = cfg["enable_icmp_proxy"]?.boolValue ?? MacIPGatewayConfiguration.Defaults.enableICMPProxy
+
+        let config = try MacIPGatewayConfiguration.build(
+            gatewayName: cfg["gateway_name"]?.stringValue ?? cfg["name"]?.stringValue,
+            zone: cfg["zone"]?.stringValue,
+            subnetCIDR: cfg["subnet"]?.stringValue,
+            gatewayIP: cfg["gateway_ip"]?.stringValue,
+            poolStart: cfg["pool_start"]?.stringValue,
+            poolEnd: cfg["pool_end"]?.stringValue,
+            dnsServer: cfg["dns_server"]?.stringValue,
+            secondaryDNSServer: cfg["secondary_dns_server"]?.stringValue,
+            socket: socket,
+            mtu: mtu,
+            leaseDuration: leaseDuration,
+            enableICMPProxy: enableICMP
+        )
+        return ParsedMacIPConfig(config: config, transportSpec: decodeTransport(cfg["transport"]))
+    }
+
+    // MARK: 6. ARAP Dial-In Server
+
+    public struct ParsedARAPConfig: Sendable {
+        public let config: ARAPServerConfiguration
+        public let bridgePortSpecs: [String]
+        public let routerServiceID: String?
+        public let primaryAuthUser: String?
+        public let primaryAuthPassword: String
+    }
+
+    /// Parse MCP `arap` config using ``ARAPServerConfiguration/build``.
+    public static func parseARAP(_ cfg: [String: Value]) throws -> ParsedARAPConfig {
+        let serialPath = cfg["serial_device"]?.stringValue ?? cfg["serial_device_path"]?.stringValue
+        let enableSerialFlag = cfg["enable_serial"]?.boolValue
+        let effectiveSerial: String? = (enableSerialFlag == false) ? nil : serialPath
+        let baud = UInt32(cfg["serial_baud_rate"]?.intValue ?? cfg["baud_rate"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.serialBaudRate))
+        let flowControl = cfg["serial_hardware_flow_control"]?.boolValue ?? cfg["hardware_flow_control"]?.boolValue ?? ARAPServerConfiguration.Defaults.serialHardwareFlowControl
+        let enableTCP = cfg["enable_tcp"]?.boolValue ?? (effectiveSerial == nil || cfg["tcp_port"] != nil)
+        let tcpPort = cfg["tcp_port"]?.intValue.map { UInt16($0) }
+        let tcpBindHost = cfg["tcp_bind_host"]?.stringValue
+
+        let modemMode: ATModemMode
+        if let rawMode = cfg["modem_mode"]?.stringValue?.lowercased() {
+            switch rawMode {
+            case "physical", "physical_modem", "physicalmodemanswer", "hayes":
+                modemMode = .physicalModemAnswer
+            case "direct", "raw", "directrawmnp4", "direct_raw_mnp4":
+                modemMode = .directRawMNP4
+            default:
+                modemMode = .nullModemEmulator
+            }
+        } else if cfg["modem_answer"]?.boolValue == true {
+            modemMode = .physicalModemAnswer
+        } else {
+            modemMode = ARAPServerConfiguration.Defaults.modemMode
+        }
+
+        let network = UInt16(clamping: cfg["network"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.network))
+        let allowGuest = cfg["allow_guest"]?.boolValue ?? ARAPServerConfiguration.Defaults.allowGuest
+        let maxConnect = UInt32(max(0, cfg["max_connect_time_seconds"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.maxConnectTimeSeconds)))
+
+        var users: [ARAPUserAccount] = []
+        if let authUser = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !authUser.isEmpty {
+            let authPass = cfg["auth_pass"]?.stringValue
+                ?? cfg["auth_pass_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
+                ?? ""
+            users.append(ARAPUserAccount(username: authUser, password: authPass))
+        }
+        if let arr = cfg["users"]?.arrayValue {
+            for item in arr {
+                guard let obj = item.objectValue,
+                      let u = obj["username"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty else {
+                    continue
+                }
+                let p = obj["password"]?.stringValue
+                    ?? obj["password_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
+                    ?? ""
+                users.append(ARAPUserAccount(username: u, password: p))
+            }
+        }
+
+        let config = try ARAPServerConfiguration.build(
+            serialDevicePath: effectiveSerial,
+            serialBaudRate: baud,
+            serialHardwareFlowControl: flowControl,
+            tcpBindHost: tcpBindHost,
+            enableTCP: enableTCP,
+            tcpPort: tcpPort,
+            modemMode: modemMode,
+            physicalModemInit: cfg["physical_modem_init"]?.stringValue ?? cfg["modem_init"]?.stringValue,
+            network: network,
+            zone: cfg["zone"]?.stringValue,
+            serverName: cfg["server_name"]?.stringValue,
+            banner: cfg["banner"]?.stringValue,
+            allowGuest: allowGuest,
+            users: users,
+            maxConnectTimeSeconds: maxConnect
+        )
+
+        let bridgeSpecs = cfg["bridge_ports"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        return ParsedARAPConfig(
+            config: config,
+            bridgePortSpecs: bridgeSpecs,
+            routerServiceID: cfg["router_service_id"]?.stringValue,
+            primaryAuthUser: users.first?.username,
+            primaryAuthPassword: users.first?.password ?? ""
+        )
+    }
+
+    // MARK: 7. AppleTalk Router
+
+    /// Parse MCP `router` config using ``AppleTalkRouterConfig/build``.
+    public static func parseRouter(_ cfg: [String: Value]) throws -> AppleTalkRouterConfig {
+        let portValues = cfg["ports"]?.arrayValue ?? []
+        var portSpecs: [String] = []
+        var structuredPorts: [RouterPortConfig] = []
+
+        for p in portValues {
+            if let specStr = p.stringValue {
+                portSpecs.append(specStr)
+            } else if let obj = p.objectValue {
+                if let specStr = obj["spec"]?.stringValue {
+                    portSpecs.append(specStr)
+                } else if let peer = obj["aurp_peer"]?.stringValue {
+                    let localPort = UInt16(obj["local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
+                    var aurpCfg = try RouterPortConfig.parseAURPPeerSpec(peer, localPort: localPort)
+                    aurpCfg.passiveOnly = obj["passive_only"]?.boolValue ?? false
+                    structuredPorts.append(aurpCfg)
+                } else if let kindRaw = obj["kind"]?.stringValue,
+                          let kind = RouterPortKind(rawValue: kindRaw.lowercased()),
+                          let iface = obj["interface"]?.stringValue {
+                    let seedMode = obj["seed_mode"]?.stringValue.flatMap { RouterSeedMode(rawValue: $0.lowercased()) } ?? .softSeed
+                    let range: AppleTalkNetworkRange?
+                    if let rangeStr = obj["network_range"]?.stringValue {
+                        range = try RouterPortConfig.parseNetworkRange(rangeStr)
+                    } else if let start = obj["network_start"]?.intValue {
+                        let end = obj["network_end"]?.intValue ?? start
+                        range = AppleTalkNetworkRange(start: UInt16(clamping: start), end: UInt16(clamping: end))
+                    } else {
+                        range = nil
+                    }
+                    let zones = obj["zones"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                    let preferredNode = obj["preferred_node"]?.intValue.map { UInt8(clamping: $0) }
+                    let localPort = UInt16(obj["local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
+                    let passiveOnly = obj["passive_only"]?.boolValue ?? false
+                    structuredPorts.append(RouterPortConfig(
+                        id: obj["id"]?.stringValue,
+                        kind: kind,
+                        interface: iface,
+                        seedMode: seedMode,
+                        networkRange: range,
+                        zones: zones,
+                        defaultZone: obj["default_zone"]?.stringValue,
+                        preferredNode: preferredNode,
+                        localPort: localPort,
+                        passiveOnly: passiveOnly
+                    ))
+                }
+            }
+        }
+
+        let aurpPeers = cfg["aurp_peers"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        let aurpLocalPort = UInt16(cfg["aurp_local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
+        let aurpPassive = cfg["aurp_passive_only"]?.boolValue ?? false
+
+        let config = try AppleTalkRouterConfig.build(
+            portSpecs: portSpecs,
+            additionalPorts: structuredPorts,
+            aurpPeers: aurpPeers,
+            aurpLocalPort: aurpLocalPort,
+            aurpPassiveOnly: aurpPassive
+        )
+        guard !config.ports.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("router requires config.ports (e.g. ['vmenet0:100-105:Engineering', 'ltoudp:200:LocalTalk']).")
+        }
+        return config
+    }
+
+    // MARK: 8. NetBoot 2.0 / 1.0 Server
+
+    /// Parse MCP `netboot` config using ``NetBootServerConfiguration/build``.
+    public static func parseNetBoot(_ cfg: [String: Value]) throws -> NetBootServerConfiguration {
+        let defaultImagesDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("NetBoot").path
+        let imagesDir = cfg["images_dir"]?.stringValue ?? defaultImagesDir
+
+        let nb1Obj = cfg["netboot1"]?.objectValue
+        let enableNB1 = nb1Obj?["enabled"]?.boolValue ?? cfg["enable_netboot1"]?.boolValue ?? false
+        let nb1Range = nb1Obj?["ip_range"]?.stringValue ?? cfg["netboot1_range"]?.stringValue
+        let nb1Mask = nb1Obj?["subnet_mask"]?.stringValue ?? cfg["netboot1_mask"]?.stringValue
+        let nb1Router = nb1Obj?["router"]?.stringValue ?? cfg["netboot1_router"]?.stringValue
+        let nb1DNS = nb1Obj?["dns_server"]?.stringValue ?? cfg["netboot1_dns"]?.stringValue
+        let nb1Lease = UInt32(nb1Obj?["lease_time_seconds"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.netBoot1LeaseSeconds))
+
+        var nb1Reservations: [String] = []
+        if let arr = (nb1Obj?["reservations"] ?? cfg["netboot1_reservations"])?.arrayValue {
+            nb1Reservations = arr.compactMap(\.stringValue)
+        } else if let map = (nb1Obj?["reservations"] ?? cfg["netboot1_reservations"])?.objectValue {
+            for (mac, ipVal) in map {
+                if let ip = ipVal.stringValue {
+                    nb1Reservations.append("\(mac)=\(ip)")
+                }
+            }
+        }
+
+        let shadowBytes = cfg["default_shadow_size_bytes"]?.intValue.map { UInt64(max(0, $0)) }
+            ?? NetBootServerConfiguration.Defaults.defaultShadowSizeBytes
+
+        return try NetBootServerConfiguration.build(
+            imagesDirectoryPath: imagesDir,
+            clientsDirectoryPath: cfg["clients_dir"]?.stringValue,
+            serverIP: cfg["server_ip"]?.stringValue,
+            bindHost: cfg["bind_host"]?.stringValue,
+            tftpPort: UInt16(cfg["tftp_port"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.tftpPort)),
+            bsdpPort: UInt16(cfg["bsdp_port"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.bsdpPort)),
+            startAFPServer: cfg["start_afp_server"]?.boolValue ?? NetBootServerConfiguration.Defaults.startAFPServer,
+            afpPort: UInt16(cfg["afp_port"]?.intValue ?? Int(NetBootServerConfiguration.Defaults.afpPort)),
+            serverName: cfg["server_name"]?.stringValue,
+            sharedVolumeName: cfg["shared_volume_name"]?.stringValue,
+            shadowVolumeName: cfg["shadow_volume_name"]?.stringValue,
+            afpUsername: cfg["afp_username"]?.stringValue ?? cfg["afp_user"]?.stringValue,
+            afpPassword: cfg["afp_password"]?.stringValue,
+            defaultShadowSizeBytes: shadowBytes,
+            enableNetBoot1: enableNB1,
+            netBoot1IPRange: nb1Range,
+            netBoot1Reservations: nb1Reservations,
+            netBoot1SubnetMask: nb1Mask,
+            netBoot1Router: nb1Router,
+            netBoot1DNS: nb1DNS,
+            netBoot1LeaseSeconds: nb1Lease
+        )
+    }
+
+    // MARK: - Helpers
+
+    public static func decodeTransport(_ value: Value?) -> TransportSpec? {
+        guard let value, case .object(let dict) = value else { return nil }
+        return try? MCPValueCodec.decodeArguments(TransportSpec.self, from: dict)
+    }
+
+    private static func resolveAppleTalkInterfaceString(
+        explicitInterface: String?,
+        transport: TransportSpec?,
+        defaultInterface: String?
+    ) -> String {
+        if let tx = transport, let kind = tx.type?.lowercased() {
+            switch kind {
+            case "ltoudp":
+                if let rawGroup = tx.ltoudpGroup, let parsed = LToUDPConstants.parseSpec(rawGroup) {
+                    return LToUDPConstants.interfaceString(group: parsed.group, port: parsed.port)
+                }
+                let group = tx.ltoudpGroup ?? LToUDPConstants.defaultMulticastGroup
+                let port = tx.port ?? LToUDPConstants.defaultPort
+                return LToUDPConstants.interfaceString(group: group, port: port)
+            case "tashtalk":
+                if let dev = tx.serialDevice, !dev.isEmpty {
+                    return TashTalkConstants.interfaceString(device: dev)
+                }
+            case "ethertalk":
+                if let iface = tx.interface, !iface.isEmpty {
+                    return iface
+                }
+            default:
+                break
+            }
+        }
+        if let explicit = explicitInterface?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        return defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
+    }
+}
+#endif
