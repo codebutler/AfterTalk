@@ -135,6 +135,7 @@ PROFILES: Dict[str, VMProfile] = {
         disk_candidates=("MacOS8.6.img", "disk.qcow2", "disk.img"),
         zone_segment="zone-a",
         supports_serial_arap=True,
+        default_password="afttest1",
     ),
     "macos922": VMProfile(
         id="macos922",
@@ -155,6 +156,7 @@ PROFILES: Dict[str, VMProfile] = {
         disk_candidates=("MacOS9.2.2.img", "disk.qcow2", "disk.img"),
         zone_segment="zone-b",
         supports_serial_arap=True,
+        default_password="afttest1",
     ),
 }
 
@@ -354,8 +356,10 @@ def init_vm_dir(
             for vm_id, custom in existing_vms.items():
                 if vm_id in merged_vms and isinstance(custom, dict):
                     merged = dict(merged_vms[vm_id])
-                    # Only keep custom paths that still exist on disk; otherwise prefer fresh auto-discovery
+                    # Only keep custom paths that still exist on disk; never overwrite freshly discovered 'source'
                     for key, val in custom.items():
+                        if key == "source":
+                            continue
                         if key in ("disk", "rom", "pram", "declrom", "sharedDir"):
                             if val and Path(str(val)).exists():
                                 merged[key] = val
@@ -400,6 +404,36 @@ def detect_backing_format(base_disk: Path) -> str:
     if suffix in (".qcow2", ".qcow"):
         return "qcow2"
     return "raw"
+
+
+def qcow2_has_snapshot(disk_path: Path, snapshot_name: str) -> bool:
+    """Return True if a qcow2 image's own snapshot table contains `snapshot_name`.
+
+    Note: QEMU `-loadvm` only searches the active top-level image's snapshot table,
+    never its backing file, so throwaway `-b` CoW overlays do not inherit snapshots.
+    """
+    if not snapshot_name or not disk_path.is_file():
+        return False
+    if detect_backing_format(disk_path) != "qcow2":
+        return False
+    import subprocess
+
+    proc = subprocess.run(
+        ["qemu-img", "info", "--output=json", str(disk_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False
+    try:
+        info = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return False
+    for snap in info.get("snapshots", []) or []:
+        if isinstance(snap, dict) and snap.get("name") == snapshot_name:
+            return True
+    return False
 
 
 def build_overlay_argv(base_disk: Path, overlay_disk: Path, backing_format: Optional[str] = None) -> List[str]:
@@ -527,6 +561,7 @@ def build_qemu_argv(
     declrom_path: Optional[Path] = None,
     shared_dir: Optional[Path] = None,
     cold_boot: bool = False,
+    has_overlay_snapshot: Optional[bool] = None,
     headed: bool = False,
     enable_serial_pty: bool = True,
     host_platform: Optional[str] = None,
@@ -604,14 +639,20 @@ def build_qemu_argv(
                     f"local,id=qemu-m68k-share,security_model=none,path={shared_dir}",
                 ])
     else:
+        # Put HD on ATA Bus 0 (index=0) and optional CD-ROM on ATAPI Bus 1 (index=2)
+        # so Classic Mac OS 9 ATA bus resets never collide with ATAPI reads.
+        # Do NOT attach usb-tablet for Classic Mac PPC: mac99,via=pmu already provides
+        # USB keyboard + USB mouse, and Classic Mac OS 9 lacks a USB tablet driver.
         argv.extend([
+            "-boot",
+            "c",
             "-drive",
-            f"file={overlay_disk},format=qcow2,media=disk,cache=writeback",
+            f"file={overlay_disk},format=qcow2,media=disk,index=0",
         ])
         if extra_iso is not None:
             argv.extend([
                 "-drive",
-                f"file={extra_iso},format=raw,media=cdrom,readonly=on",
+                f"file={extra_iso},format=raw,media=cdrom,readonly=on,index=2",
             ])
 
     argv.extend(
@@ -655,9 +696,15 @@ def build_qemu_argv(
             "chardev:serial0",
         ])
 
-    # Fast-resume snapshot only applies when backing disk is qcow2 (raw ~/macemu images boot cold)
+    # Fast-resume snapshot only applies when the active overlay qcow2 itself contains
+    # `profile.snapshot_name` (fresh `-b` CoW overlays never inherit backing-file snapshots).
     backing_is_qcow2 = base_disk is None or detect_backing_format(base_disk) == "qcow2"
-    if not cold_boot and profile.snapshot_name and backing_is_qcow2:
+    overlay_can_loadvm = (
+        has_overlay_snapshot
+        if has_overlay_snapshot is not None
+        else (backing_is_qcow2 and qcow2_has_snapshot(overlay_disk, profile.snapshot_name))
+    )
+    if not cold_boot and profile.snapshot_name and overlay_can_loadvm:
         argv.extend(["-loadvm", profile.snapshot_name])
 
     return argv
