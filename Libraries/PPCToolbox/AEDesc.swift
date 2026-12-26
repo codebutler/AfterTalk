@@ -213,8 +213,12 @@ public enum AEConstants {
     public static let eventRestart: AEFourCC = "rest"
     /// Finder Shut Down (`kAEShutDown = 'shut'`, class `'fndr'`).
     public static let eventShutDown: AEFourCC = "shut"
-    /// Finder Sleep (`kAESleep = 'slep'`, class `'fndr'`).
-    public static let eventSleep: AEFourCC = "slep"
+    /// Finder Sleep (`'fndr'` / `'snoz'`, verified from System 7.6.1 `Finder Scripting Extension`
+    /// `'aete'` resource ID `0` [22,688 B]; note that Apple's later `AERegistry.h` defines
+    /// `kAESleep = 'slep'`, whereas Classic Finder 7.6.1 expects `'snoz'`).
+    public static let eventSleep: AEFourCC = "snoz"
+    /// Legacy Carbon / `AERegistry.h` sleep event ID (`kAESleep = 'slep'`).
+    public static let eventSleepLegacy: AEFourCC = "slep"
     /// Finder Empty Trash (`kAEEmpty = 'empt'`, class `'fndr'`).
     public static let eventEmptyTrash: AEFourCC = "empt"
     /// Dynamic scripting terminology query (`kGetAETE = 'gdte'`, class `'ascr'`, `ASRegistry.h`).
@@ -364,12 +368,15 @@ public struct AEObjectSpecifier: Equatable, Sendable {
 /// event attributes, and keyword parameters (*Inside Macintosh: Interapplication Communication*,
 /// Ch. 3–5; `AEDataModel.h`, `AppleEvents.h`).
 ///
-/// Wire layout verified against Apple's `AEFlattenDesc`/`AEUnflattenDesc`:
-/// - 136-byte (`0x88`) header containing `paramOffset`, `paramCount`, `eventClass`, `eventID`,
-///   `returnID`, `'aevt'` signature, and version `0x00010001`.
-/// - Zero or more attribute entries (`[keyword][descType][dataLen][data][pad]`).
-/// - 4-byte separator sentinel `';;;;'` (`3B 3B 3B 3B`).
-/// - `paramCount` parameter entries (`[keyword][descType][dataLen][data][pad]`).
+/// Wire layouts:
+/// - **Classic Mac OS PPC wire format** (System 7.6.1/8.1/9.2.2 `PACK 8` `FUN_00004f3c`,
+///   `scod -16463` `0x7090`/`FUN_000058be`): transmitted over PPC as a 12-byte `PPCWrite`
+///   block (`blockCreator = eventClass`, `blockType = eventID`, `userData = 0`) whose payload
+///   is a 36-byte `HighLevelEventMsg` (`userRefCon = returnID`) followed by the Classic wire
+///   `'aevt'` body (`'aevt'`, `0x00010001`, optional attributes, `';;;;'`, optional parameters —
+///   or 0 bytes for empty events).
+/// - **Carbon / macOS flattened format** (`CarbonLib` `AEFlattenDesc @ 0x1007a3f4`): 16-byte
+///   `'dle2'` header + 136-byte (`0x88`) `AEEventRecord` header + attributes + `';;;;'` + parameters.
 public struct AppleEvent: Equatable, Sendable {
     /// 4-byte event class (`keyEventClassAttr = 'evcl'`, e.g. `'aevt'`, `'core'`, `'fndr'`, `'ascr'`).
     public let eventClass: AEFourCC
@@ -502,7 +509,8 @@ public struct AppleEvent: Equatable, Sendable {
         )
     }
 
-    /// Finder Suite: Put the remote Classic Mac to Sleep (`'fndr'` / `'slep'`, target Finder `'MACS'`).
+    /// Finder Suite: Put the remote Classic Mac to Sleep (`'fndr'` / `'snoz'`, target Finder `'MACS'`;
+    /// verified from System 7.6.1 `Finder Scripting Extension` `'aete'` resource ID `0`).
     public static func sleep(returnID: UInt16 = 1) -> AppleEvent {
         AppleEvent(
             eventClass: AEConstants.classFinder,
