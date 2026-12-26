@@ -169,6 +169,7 @@ var packageTargets: [Target] = [
         name: "NetBootServer",
         dependencies: [
             "AFPServer",
+            "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -421,7 +422,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "NetBootServerTests",
         dependencies: [
-            "NetBootServer", "AFPServer",
+            "NetBootServer", "AFPServer", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ],

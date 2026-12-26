@@ -746,6 +746,7 @@ targets:
           - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AFPServer
+      - target: Utilities
       - package: swift-log
         product: Logging
       - package: swift-nio

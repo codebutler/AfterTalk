@@ -831,6 +831,87 @@ struct SLPTests {
             }
         }
     }
+
+    @Test("SLPv1 SrvRqst sends empty scope [] (RFC 2165) instead of 'DEFAULT', while SLPv2 sends ['DEFAULT']")
+    func slpV1DefaultScopeUsesEmptyScope() async throws {
+        // Direct unit check on wireScopes helper
+        #expect(SLPUserAgent.wireScopes(for: .v1, scopes: ["DEFAULT"]) == [])
+        #expect(SLPUserAgent.wireScopes(for: .v1, scopes: ["default"]) == [])
+        #expect(SLPUserAgent.wireScopes(for: .v1, scopes: ["LAB"]) == ["LAB"])
+        #expect(SLPUserAgent.wireScopes(for: .v2, scopes: ["DEFAULT"]) == ["DEFAULT"])
+
+        // End-to-end wire capture on SLPPacketBus: inspect actual SrvRqst bytes transmitted by SLPUserAgent
+        let bus = SLPPacketBus()
+        let capture = CapturedSrvRqstBox()
+        let saEndpoint = SLPBusEndpoint(host: "192.168.1.55", port: SLPConstants.port)
+        let subID = await bus.subscribe(
+            endpoint: saEndpoint,
+            multicastGroups: [SLPConstants.v1MulticastAddress, SLPConstants.v2MulticastAddress]
+        ) { dgram in
+            if let pkt = try? SLPCodec.decode(dgram.data),
+               case .srvRqst(let req) = pkt.body {
+                capture.record(version: pkt.version, req: req, rawWire: dgram.data)
+            }
+        }
+        defer { Task { await bus.unsubscribe(subID) } }
+
+        let ua = SLPUserAgent(targetPort: SLPConstants.port, bus: bus)
+        _ = try await ua.discoverAFPServers(
+            scopes: [SLPConstants.defaultScope],
+            versions: [.v1, .v2],
+            timeout: .milliseconds(50),
+            retries: 1
+        )
+
+        let captured = capture.snapshot()
+        let v1Reqs = captured.filter { $0.version == .v1 }
+        let v2Reqs = captured.filter { $0.version == .v2 }
+        #expect(!v1Reqs.isEmpty)
+        #expect(!v2Reqs.isEmpty)
+
+        // Every SLPv1 SrvRqst MUST carry empty scope [] (wire predicate `<type>///`, NEVER `DEFAULT`)!
+        for item in v1Reqs {
+            #expect(item.req.scopes.isEmpty)
+            let wireString = String(decoding: item.rawWire, as: UTF8.self)
+            #expect(!wireString.contains("DEFAULT"))
+            #expect(wireString.contains("\(item.req.serviceType)///"))
+        }
+
+        // Every SLPv2 SrvRqst MUST still carry ["DEFAULT"] per RFC 2608 / Mac OS 9.2.2 `SLPPlugin 1.1.5`!
+        for item in v2Reqs {
+            #expect(item.req.scopes == ["DEFAULT"])
+        }
+
+        // Custom explicit scopes (non-DEFAULT) must pass through verbatim on SLPv1
+        capture.clear()
+        _ = try await ua.discover(
+            serviceTypes: ["afp"],
+            scopes: ["ENGINEERING"],
+            versions: [.v1],
+            timeout: .milliseconds(50),
+            retries: 1
+        )
+        let customV1 = capture.snapshot()
+        #expect(customV1.count == 1)
+        #expect(customV1[0].req.scopes == ["ENGINEERING"])
+    }
+}
+
+private final class CapturedSrvRqstBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [(version: SLPVersion, req: SLPSrvRqst, rawWire: Data)] = []
+
+    func record(version: SLPVersion, req: SLPSrvRqst, rawWire: Data) {
+        lock.withLock { items.append((version, req, rawWire)) }
+    }
+
+    func clear() {
+        lock.withLock { items.removeAll() }
+    }
+
+    func snapshot() -> [(version: SLPVersion, req: SLPSrvRqst, rawWire: Data)] {
+        lock.withLock { items }
+    }
 }
 
 private final class AttemptTracker: @unchecked Sendable {

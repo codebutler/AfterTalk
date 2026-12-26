@@ -496,7 +496,9 @@ public actor BSDPServer {
                 $0.lowercased() == BOOTPConstants.macNCVendorClass
                     || $0.hasPrefix(BOOTPConstants.bsdpVendorClassPrefix)
             } ?? false
-            if isMacNC {
+            // Top-level DHCP option 230 (`DHCP_TAG_SERVER_VERS`) per `Mac OS ROM` `FUN_0020c980`.
+            let hasMacNCTag230 = request.optionValue(.serverVersion) != nil
+            if isMacNC || hasMacNCTag230 {
                 return responder.images.first(where: \.isDefault) ?? responder.images.first
             }
         }

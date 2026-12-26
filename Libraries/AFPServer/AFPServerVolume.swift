@@ -199,17 +199,32 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public nonisolated let volumeID: UInt16
     public nonisolated let rootPath: URL
     public nonisolated let isReadOnly: Bool
+    /// When `true`, synthesizes HFS FinderInfo type `'dimg'` (`0x64696D67`) / creator `'ddsk'` (`0x6464736B`)
+    /// for `.img`/`.dmg`/`.dsk`/`.smi` files that lack persisted FinderInfo.
+    ///
+    /// Required for Classic Mac OS 9 NetBoot `.LANDisk` (`LANDisk_922.pef` `.OpenImageFile @ 0x10001f08`,
+    /// `.afp_get_filetype @ 0x1000318c`), which calls `FPGetForkParms` (`0x0E`, bitmap `0x0020`) on both
+    /// the shared system `.img` and per-client shadow `.img` and aborts mount (`return -1`) if the HFS
+    /// File Type is not `'dimg'`.
+    public nonisolated let synthesizeDiskImageFinderInfo: Bool
 
     // Node ID tracking
     private var pathToNodeID: [String: UInt32] = [:]
     private var nodeIDToPath: [UInt32: String] = [:]
     private var nextNodeID: UInt32 = 3  // 2 is root
 
-    public init(name: String, volumeID: UInt16, rootPath: URL, readOnly: Bool = false) {
+    public init(
+        name: String,
+        volumeID: UInt16,
+        rootPath: URL,
+        readOnly: Bool = false,
+        synthesizeDiskImageFinderInfo: Bool = false
+    ) {
         self.name = name
         self.volumeID = volumeID
         self.rootPath = rootPath
         self.isReadOnly = readOnly
+        self.synthesizeDiskImageFinderInfo = synthesizeDiskImageFinderInfo
 
         // Root directory is always nodeID 2
         pathToNodeID[""] = 2
@@ -601,7 +616,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let nodeID = getOrCreateNodeID(for: relativePath)
 
         // A contained link reports its target.
-        let resourceValues = try url.resolvingSymlinksInPath().resourceValues(forKeys: [
+        let resolvedURL = url.resolvingSymlinksInPath()
+        let resourceValues = try resolvedURL.resourceValues(forKeys: [
             .isDirectoryKey, .fileSizeKey, .creationDateKey,
             .contentModificationDateKey
         ])
@@ -622,6 +638,27 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if !info.isDirectory {
             info.dataForkLength = Int64(resourceValues.fileSize ?? 0)
             logger.debug("buildFileInfo: \(url.lastPathComponent) dataForkLength=\(info.dataForkLength)")
+
+            // Load persisted 32-byte HFS FinderInfo (macOS `com.apple.FinderInfo` xattr or Linux AppleDouble `._*`).
+            if let storedFinderInfo = MetadataPreserver.getFinderInfo(at: resolvedURL.path) {
+                info.finderInfo = storedFinderInfo.data
+            }
+
+            // Classic Mac OS 9 `.LANDisk` (`LANDisk_922.pef` `.OpenImageFile @ 0x10001f08`,
+            // `.afp_get_filetype @ 0x1000318c`) calls `FPGetForkParms(0x0020)` and aborts boot
+            // unless BOTH the shared `.img` and per-client shadow `.img` report HFS File Type `'dimg'`
+            // (`0x64696D67`). Synthesize `'dimg'`/`'ddsk'` when disk images lack on-disk FinderInfo.
+            if synthesizeDiskImageFinderInfo {
+                let ext = url.pathExtension.lowercased()
+                let isDiskImageExt = (ext == "img" || ext == "dmg" || ext == "dsk" || ext == "smi")
+                let hasFileType = info.finderInfo.count >= 4 && info.finderInfo.prefix(4).contains(where: { $0 != 0 })
+                if isDiskImageExt && !hasFileType {
+                    var diskFinderInfo = FinderInfo(data: info.finderInfo, isDirectory: false)
+                    diskFinderInfo.fileType = FourCharCode("dimg")
+                    diskFinderInfo.creator = FourCharCode("ddsk")
+                    info.finderInfo = diskFinderInfo.data
+                }
+            }
 
             // Check for resource fork
             if let rsrcPath = try? sidecar(relativePath), let rsrcSize = try? FileManager.default.attributesOfItem(atPath: rsrcPath.path)[.size] as? Int64 {

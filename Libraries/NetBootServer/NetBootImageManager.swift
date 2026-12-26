@@ -7,9 +7,15 @@
 // Classic Mac NetBoot server.
 //
 // Authoritative References:
-// - Apple NetBoot `.nbi` Bundle Format (`NBImageInfo.plist`: Name, Index, Kind, IsInstall,
-//   IsDefault, IsEnabled, Architectures, BootFile, RootPath)
-// - Apple BSDP ProxyDHCP (`shadow_mount_path` / `shadow_file_path` over AFP-over-TCP port 548)
+// - Apple Classic Mac OS 9 `.nbi` Bundle Format (`MacOS92Default.nbi/NBImageInfo.plist`
+//   from `NetBoot9.dmg`, SHA-256 `61dc1823...`): `Type = "Classic"`, `SharedImage`
+//   (`"NetBoot HD.img"`), `PrivateImage` (`"Applications HD.img"`), `BootFile` (`"Mac OS ROM"`),
+//   `Name`, `Index`, `Kind`, `IsInstall`, `IsDefault`, `IsEnabled`, `Architectures`, `RootPath` (OS X).
+// - `.LANDisk` (`LANDisk_922.pef` from `Mac OS ROM 9.6.1`):
+//   `.afp_login @ 0x10002840` (hardcoded TCP port 548, AFP2.2, UAM `"Cleartxt Passwrd"`, no guest fallback),
+//   `.GetSession @ 0x10001c54` (single shared AFP session for boot + shadow images),
+//   `.OpenImageFile @ 0x10001f08` & `.afp_get_filetype @ 0x1000318c` (mandatory HFS type `'dimg'` `0x64696D67`),
+//   `.InitCOWShadowMap @ 0x10001ab4` (128 KiB COW bands).
 
 #if os(WASI)
 import FoundationEssentials
@@ -19,6 +25,7 @@ import Foundation
 import Logging
 #if !os(WASI)
 import AFPServer
+import Utilities
 #endif
 
 // MARK: - Discovered Image Set & Shadow Allocation Models
@@ -34,8 +41,13 @@ public struct NetBootImageSet: Sendable, Equatable, Identifiable {
     public var folderName: String
     /// Relative path from `imagesDirectory` (TFTP root) to the Open Firmware booter (e.g. `"MacOS922.nbi/Mac OS ROM"`).
     public var booterRelativePath: String
-    /// Relative path from `imagesDirectory` (`NetBootImages` AFP share) to the shared read-only system `.img`.
+    /// Relative path from `imagesDirectory` (`NetBootImages` AFP share) to the shared read-only system `.img`
+    /// (`NBImageInfo.plist` `SharedImage` for Classic Mac OS 9, or `RootPath` for Mac OS X).
     public var systemImageRelativePath: String
+    /// Optional relative path from `imagesDirectory` to the secondary private/applications disk image
+    /// (`NBImageInfo.plist` `PrivateImage`, e.g. `"MacOS92Default.nbi/Applications HD.img"`).
+    /// Advertised to Classic Mac OS 9 `Mac OS ROM` in top-level DHCP option `235` (`DHCP_TAG_SSW_PRIVATE`).
+    public var privateImageRelativePath: String?
     /// Optional relative path to a blank scratch/shadow template `.img` to copy-on-write clone per client.
     public var shadowTemplateRelativePath: String?
     /// CPU architecture (`"ppc"` for New World PowerPC Macs, `"i386"` for Intel Macs).
@@ -56,6 +68,7 @@ public struct NetBootImageSet: Sendable, Equatable, Identifiable {
         folderName: String,
         booterRelativePath: String,
         systemImageRelativePath: String,
+        privateImageRelativePath: String? = nil,
         shadowTemplateRelativePath: String? = nil,
         architecture: String = "ppc",
         isDefault: Bool = false,
@@ -68,6 +81,7 @@ public struct NetBootImageSet: Sendable, Equatable, Identifiable {
         self.folderName = folderName
         self.booterRelativePath = booterRelativePath
         self.systemImageRelativePath = systemImageRelativePath
+        self.privateImageRelativePath = privateImageRelativePath
         self.shadowTemplateRelativePath = shadowTemplateRelativePath
         self.architecture = architecture
         self.isDefault = isDefault
@@ -83,6 +97,7 @@ public struct NetBootImageSet: Sendable, Equatable, Identifiable {
             name: name,
             booterTFTPPath: booterRelativePath,
             systemImageRelativePath: systemImageRelativePath,
+            privateImageRelativePath: privateImageRelativePath,
             architecture: architecture,
             isDefault: isDefault
         )
@@ -228,7 +243,21 @@ public actor NetBootImageManager {
         return results
     }
 
-    /// Provision (or reuse) a per-client writable shadow `.img` file under `clientsDirectory`.
+    /// Canonical Classic Mac Disk Copy 6 / NetBoot `.LANDisk` FinderInfo (`'dimg'` / `'ddsk'`).
+    ///
+    /// Verified against `.LANDisk` (`LANDisk_922.pef` `.OpenImageFile @ 0x10001f08`,
+    /// `.afp_get_filetype @ 0x1000318c`): `.LANDisk` checks `fileType == 0x64696D67` (`'dimg'`)
+    /// via `FPGetForkParms(FinderInfo)` on both the shared boot `.img` and per-client shadow `.img`,
+    /// closing the fork and aborting boot if the type differs.
+    public static var diskImageFinderInfo: FinderInfo {
+        var info = FinderInfo(isDirectory: false)
+        info.fileType = FourCharCode("dimg")
+        info.creator = FourCharCode("ddsk")
+        return info
+    }
+
+    /// Provision (or reuse) a per-client writable shadow `.img` file under `clientsDirectory`,
+    /// ensuring HFS FinderInfo type `'dimg'` (`0x64696D67`) / creator `'ddsk'` (`0x6464736B`) is set.
     ///
     /// Uses `FileManager.default.copyItem` when a shadow template exists (which leverages APFS
     /// copy-on-write cloning on macOS and reflinks on supported Linux filesystems), or creates a
@@ -248,6 +277,8 @@ public actor NetBootImageManager {
         let machineName = "NetBoot-\(mac.shortSuffix)"
 
         if fm.fileExists(atPath: shadowURL.path) {
+            // Ensure existing shadow images also have HFS type `'dimg'` so `.LANDisk` never aborts mount.
+            Self.ensureDiskImageFinderInfo(at: shadowURL)
             return NetBootShadowAllocation(
                 clientMAC: mac.description,
                 fileURL: shadowURL,
@@ -274,6 +305,10 @@ public actor NetBootImageManager {
             netbootLogger.info("Created \(defaultShadowSizeBytes)-byte sparse NetBoot shadow image for \(mac)")
         }
 
+        // Stamp HFS File Type `'dimg'` / Creator `'ddsk'` via `com.apple.FinderInfo` (macOS) or
+        // AppleDouble `._shadow.img` (Linux) per `.LANDisk` `.OpenImageFile @ 0x10001f08`.
+        Self.ensureDiskImageFinderInfo(at: shadowURL)
+
         return NetBootShadowAllocation(
             clientMAC: mac.description,
             fileURL: shadowURL,
@@ -281,6 +316,21 @@ public actor NetBootImageManager {
             machineName: machineName,
             freshlyCreated: true
         )
+    }
+
+    /// Ensure the file at `url` carries HFS File Type `'dimg'` (`0x64696D67`) in its persisted FinderInfo.
+    private static func ensureDiskImageFinderInfo(at url: URL) {
+        let existing = MetadataPreserver.getFinderInfo(at: url.path)
+        if existing?.fileType == FourCharCode("dimg") {
+            return
+        }
+        var updated = existing ?? diskImageFinderInfo
+        updated.isDirectory = false
+        updated.fileType = FourCharCode("dimg")
+        if updated.creator.value == 0 {
+            updated.creator = FourCharCode("ddsk")
+        }
+        MetadataPreserver.setFinderInfo(updated, at: url.path)
     }
 
     // MARK: - Directory & NBImageInfo.plist Inspection
@@ -334,14 +384,34 @@ public actor NetBootImageManager {
             return nil
         }
 
-        // Resolve shared system disk image (`RootPath` from NBImageInfo.plist, or `.img`/`.dmg`/`.dsk`).
+        // Resolve shared system disk image & optional private image from `NBImageInfo.plist`.
+        // Verified against official Apple `MacOS92Default.nbi/NBImageInfo.plist` (`NetBoot9.dmg`,
+        // SHA-256 `61dc1823...`): Classic Mac OS 9 bundles specify `SharedImage` ("NetBoot HD.img"),
+        // `PrivateImage` ("Applications HD.img"), and `Type = "Classic"` with NO `RootPath` key!
+        // `RootPath` is Mac OS X only. Check `SharedImage` first, then `RootPath`, before any fallback.
         var foundSystemRel: String?
         var systemSize: UInt64 = 0
-        if let rootPath = plistDict?["RootPath"] as? String, !rootPath.isEmpty {
+        var foundPrivateRel: String?
+
+        if let sharedImage = plistDict?["SharedImage"] as? String, !sharedImage.isEmpty {
+            let full = directory.appendingPathComponent(sharedImage)
+            if fm.fileExists(atPath: full.path) {
+                foundSystemRel = sharedImage
+                systemSize = fileSize(at: full)
+            }
+        }
+        if foundSystemRel == nil,
+           let rootPath = plistDict?["RootPath"] as? String, !rootPath.isEmpty {
             let full = directory.appendingPathComponent(rootPath)
             if fm.fileExists(atPath: full.path) {
                 foundSystemRel = rootPath
                 systemSize = fileSize(at: full)
+            }
+        }
+        if let privateImage = plistDict?["PrivateImage"] as? String, !privateImage.isEmpty {
+            let full = directory.appendingPathComponent(privateImage)
+            if fm.fileExists(atPath: full.path) {
+                foundPrivateRel = privateImage
             }
         }
 
@@ -349,21 +419,49 @@ public actor NetBootImageManager {
         let imageExtensions = Set(["img", "dmg", "dsk", "sparseimage"])
 
         var shadowTemplateRel: String?
+        var preferredBootCandidate: (rel: String, size: UInt64)?
+        var genericBootCandidate: (rel: String, size: UInt64)?
+
         for fileURL in files.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
             let isDir = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             guard !isDir else { continue }
             let ext = fileURL.pathExtension.lowercased()
             guard imageExtensions.contains(ext) else { continue }
-            let lowerName = fileURL.lastPathComponent.lowercased()
+            let fileName = fileURL.lastPathComponent
+            let lowerName = fileName.lowercased()
 
-            // Treat files explicitly named shadow/scratch/private/applications as shadow templates.
-            if lowerName.contains("shadow") || lowerName.contains("scratch") || lowerName.contains("private") {
+            // Skip files already explicitly assigned by NBImageInfo.plist.
+            if fileName == foundSystemRel || fileName == foundPrivateRel {
+                continue
+            }
+
+            // Treat files explicitly named shadow/scratch as per-client shadow templates.
+            if lowerName.contains("shadow") || lowerName.contains("scratch") {
                 if shadowTemplateRel == nil {
-                    shadowTemplateRel = fileURL.lastPathComponent
+                    shadowTemplateRel = fileName
+                }
+            } else if lowerName.contains("applications") || lowerName.contains("private") {
+                // Never let alphabetical fallback pick "Applications HD.img" over "NetBoot HD.img"!
+                if foundPrivateRel == nil {
+                    foundPrivateRel = fileName
                 }
             } else if foundSystemRel == nil {
-                foundSystemRel = fileURL.lastPathComponent
-                systemSize = fileSize(at: fileURL)
+                let sz = fileSize(at: fileURL)
+                if preferredBootCandidate == nil && (lowerName.contains("netboot") || lowerName.contains("system")) {
+                    preferredBootCandidate = (fileName, sz)
+                } else if genericBootCandidate == nil {
+                    genericBootCandidate = (fileName, sz)
+                }
+            }
+        }
+
+        if foundSystemRel == nil {
+            if let preferred = preferredBootCandidate {
+                foundSystemRel = preferred.rel
+                systemSize = preferred.size
+            } else if let generic = genericBootCandidate {
+                foundSystemRel = generic.rel
+                systemSize = generic.size
             }
         }
 
@@ -372,12 +470,21 @@ public actor NetBootImageManager {
         }
 
         // Extract Apple NBImageInfo.plist metadata fields with sensible Classic Mac OS 9 defaults.
+        // Official Classic Mac OS 9 `.nbi` bundles set `Type = "Classic"` (and omit `Kind` or set `Kind = 0`).
         let defaultDisplayName = directory.deletingPathExtension().lastPathComponent
         let name = (plistDict?["Name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? defaultDisplayName
         let plistIndex = (plistDict?["Index"] as? NSNumber).map { UInt16(clamping: $0.intValue) }
         let index = allocateIndex(plistIndex)
-        let kindRaw = (plistDict?["Kind"] as? NSNumber)?.uint8Value ?? BSDPImageKind.macOS9.rawValue
-        let kind = BSDPImageKind(rawValue: kindRaw) ?? .macOS9
+        let imageType = (plistDict?["Type"] as? String)?.lowercased()
+        let kind: BSDPImageKind
+        if let kindNum = plistDict?["Kind"] as? NSNumber,
+           let parsedKind = BSDPImageKind(rawValue: kindNum.uint8Value) {
+            kind = parsedKind
+        } else if imageType == "classic" {
+            kind = .macOS9
+        } else {
+            kind = .macOS9
+        }
         let isInstall = (plistDict?["IsInstall"] as? Bool) ?? false
         let isDefault = (plistDict?["IsDefault"] as? Bool) ?? false
         let isEnabled = (plistDict?["IsEnabled"] as? Bool) ?? true
@@ -394,6 +501,7 @@ public actor NetBootImageManager {
             folderName: relativePrefix.isEmpty ? directory.lastPathComponent : relativePrefix,
             booterRelativePath: prefixed(booterRel),
             systemImageRelativePath: prefixed(systemRel),
+            privateImageRelativePath: foundPrivateRel.map(prefixed),
             shadowTemplateRelativePath: shadowTemplateRel.map(prefixed),
             architecture: arch,
             isDefault: isDefault,
@@ -428,6 +536,8 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     /// Whether to start an integrated TCP/DSI `AFPServerCore` exporting `NetBootImages` & `NetBootClients`.
     public var startAFPServer: Bool
     /// TCP/DSI port for the integrated `AFPServerCore` (default `548`).
+    /// Note: Classic Mac OS 9 `.LANDisk` (`LANDisk_922.pef` `.afp_login @ 0x10002840`) hardcodes
+    /// TCP port `548` (`0x0224`) and ignores non-548 ports on real Classic Mac hardware.
     public var afpPort: UInt16
     /// Server name advertised via AFP and BOOTP `sname`.
     public var serverName: String
@@ -435,14 +545,29 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     public var sharedVolumeName: String
     /// Writable per-client shadow AFP volume name (default `"NetBootClients"`).
     public var shadowVolumeName: String
-    /// Optional AFP username (empty = Guest / `No User Authent`, standard for Classic Mac OS 9 NetBoot).
+    /// AFP username for `"Cleartxt Passwrd"` login (emitted in DHCP tag `232`, default `"netboot"`).
+    ///
+    /// Verified against `Mac OS ROM 9.6.1` (`0x1064DB`) and `.LANDisk` (`.afp_login @ 0x10002840`):
+    /// Classic Mac OS 9 NetBoot unconditionally uses `"Cleartxt Passwrd"` with NO guest fallback.
+    /// Empty values fall back to ``BOOTPConstants/defaultNetBootAFPUsername``.
     public var afpUsername: String
-    /// Optional AFP password (paired with `afpUsername`).
+    /// AFP password (`<= 8` ASCII bytes) paired with `afpUsername` (emitted in DHCP tag `233`, default `"netboot"`).
     public var afpPassword: String
     /// Optional Classic NetBoot 1.0 BOOTP configuration (disabled by default for LAN safety).
     public var netBoot1: NetBoot1Config
     /// Default sparse shadow image size in bytes (default 64 MiB).
     public var defaultShadowSizeBytes: UInt64
+
+    /// Resolved AFP username guaranteed non-empty for Classic Mac OS 9 `"Cleartxt Passwrd"` login.
+    public var effectiveAFPUsername: String {
+        afpUsername.isEmpty ? BOOTPConstants.defaultNetBootAFPUsername : afpUsername
+    }
+
+    /// Resolved AFP password (clamped to 8 ASCII bytes for `Mac OS ROM` `auStack_60` & AFP 2.2 Cleartext).
+    public var effectiveAFPPassword: String {
+        let raw = afpUsername.isEmpty ? BOOTPConstants.defaultNetBootAFPPassword : afpPassword
+        return String(raw.prefix(8))
+    }
 
     public init(
         imagesDirectory: URL,
@@ -456,8 +581,8 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         serverName: String = "AfterTalk NetBoot",
         sharedVolumeName: String = "NetBootImages",
         shadowVolumeName: String = "NetBootClients",
-        afpUsername: String = "",
-        afpPassword: String = "",
+        afpUsername: String = BOOTPConstants.defaultNetBootAFPUsername,
+        afpPassword: String = BOOTPConstants.defaultNetBootAFPPassword,
         netBoot1: NetBoot1Config = NetBoot1Config(),
         defaultShadowSizeBytes: UInt64 = 64 * 1024 * 1024
     ) {
@@ -560,7 +685,7 @@ public actor NetBootServerCoordinator {
         }
 
         // Ensure clientsDirectory exists so AFPServer can mount NetBootClients immediately.
-        let clientsDir = await imageManager.clientsDirectory
+        let clientsDir = imageManager.clientsDirectory
         try FileManager.default.createDirectory(at: clientsDir, withIntermediateDirectories: true)
 
         let images = await imageManager.discoverImages()
@@ -572,29 +697,35 @@ public actor NetBootServerCoordinator {
         var startedBSDP: BSDPServer?
 
         do {
+            let effectiveUser = configuration.effectiveAFPUsername
+            let effectivePass = configuration.effectiveAFPPassword
+
             // 1. Start integrated AFPServer over TCP/DSI exporting NetBootImages (RO) & NetBootClients (RW).
+            // Both volumes enable `synthesizeDiskImageFinderInfo` so `.LANDisk` (`.OpenImageFile @ 0x10001f08`)
+            // always receives HFS File Type `'dimg'` (`0x64696D67`) from `FPGetForkParms(FinderInfo)` on
+            // both shared `.img` and per-client shadow `.img` files, even on filesystems lacking xattrs.
             var effectiveAFPPort = configuration.afpPort
             if configuration.startAFPServer {
                 let roVol = LocalFilesystemVolume(
                     name: configuration.sharedVolumeName,
                     volumeID: 1,
                     rootPath: configuration.imagesDirectory,
-                    readOnly: true
+                    readOnly: true,
+                    synthesizeDiskImageFinderInfo: true
                 )
                 let rwVol = LocalFilesystemVolume(
                     name: configuration.shadowVolumeName,
                     volumeID: 2,
                     rootPath: clientsDir,
-                    readOnly: false
+                    readOnly: false,
+                    synthesizeDiskImageFinderInfo: true
                 )
 
-                var users: [AFPServerUser] = []
-                var uams = ["No User Authent"]
-                let allowGuest = configuration.afpUsername.isEmpty
-                if !configuration.afpUsername.isEmpty {
-                    users.append(AFPServerUser(username: configuration.afpUsername, password: configuration.afpPassword))
-                    uams = ["Cleartxt Passwrd", "Randnum Exchange", "2-Way Randnum exchange"]
-                }
+                // `Mac OS ROM 9.6.1` (`0x1064DB`) and `.LANDisk` (`.afp_login @ 0x10002840`) hardcode
+                // AFP2.2 + `"Cleartxt Passwrd"` with NO `"No User Authent"` guest fallback. Always
+                // provision the matching AFP user and advertise `"Cleartxt Passwrd"`!
+                let users = [AFPServerUser(username: effectiveUser, password: effectivePass)]
+                let uams = ["Cleartxt Passwrd", "Randnum Exchange", "2-Way Randnum exchange"]
 
                 var afpConfig = AFPServerConfig(
                     serverName: configuration.serverName,
@@ -607,11 +738,11 @@ public actor NetBootServerCoordinator {
                     enableSLP: false,
                     supportedVersions: ["AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0"],
                     supportedUAMs: uams,
-                    allowGuest: allowGuest,
+                    allowGuest: false,
                     users: users
                 )
-                afpConfig.volumeAccess[1] = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: true)
-                afpConfig.volumeAccess[2] = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: false)
+                afpConfig.volumeAccess[1] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: true)
+                afpConfig.volumeAccess[2] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: false)
 
                 let core = try await AFPServerCore(config: afpConfig, volumes: [roVol, rwVol])
                 let startupBox = AFPStartupErrorBox()
@@ -663,8 +794,8 @@ public actor NetBootServerCoordinator {
             let imageByID = Dictionary(uniqueKeysWithValues: images.map { ($0.id, $0) })
             let sharedVolName = configuration.sharedVolumeName
             let shadowVolName = configuration.shadowVolumeName
-            let afpUser = configuration.afpUsername
-            let afpPass = configuration.afpPassword
+            let afpUser = effectiveUser
+            let afpPass = effectivePass
 
             let bsdp = BSDPServer(
                 configuration: bsdpConfig,
