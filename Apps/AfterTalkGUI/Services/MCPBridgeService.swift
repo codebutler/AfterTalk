@@ -428,7 +428,7 @@ final class MCPBridgeService {
                 ),
             ]
             selectedPendingIndex = 0
-            selectedApprovedIndex = 0
+            selectedApprovedIndex = -1
         } else {
             pendingApprovals = []
             approvedClients = []
