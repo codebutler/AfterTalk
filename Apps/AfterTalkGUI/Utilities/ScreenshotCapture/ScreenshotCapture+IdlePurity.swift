@@ -81,7 +81,7 @@ extension ScreenshotCapture {
                 print(msg)
                 failures.append(msg)
             }
-            fflush(stdout)
+            fflush(nil)
         }
 
         // 1. All 13 Settings panes & sub-tabs
@@ -179,11 +179,11 @@ extension ScreenshotCapture {
 
         if failures.isEmpty {
             print("[IDLE PURITY] ALL CHECKS PASSED (0 UserDefaults writes, 0 spurious MCP restarts)")
-            fflush(stdout)
+            fflush(nil)
             Application.quit()
         } else {
             print("[IDLE PURITY] \(failures.count) FAILURE(S) DETECTED")
-            fflush(stdout)
+            fflush(nil)
             exit(1)
         }
     }
