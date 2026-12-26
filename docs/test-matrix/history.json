@@ -2,6 +2,23 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261226-m68k-completion",
+      "timestamp": "2026-12-26T18:20:00Z",
+      "gitSha": "ff64c28",
+      "gitBranch": "test/m68k-completion-sweep",
+      "label": "Wave 4A: Phase 1 m68k Completion Sweep (sys755, sys761, macos81) + 5 Classic Mac Protocol Fixes",
+      "resultsFile": "runs/20261226-m68k-completion.json",
+      "summary": {
+        "pass": 414,
+        "fail": 0,
+        "skip": 25,
+        "untested": 103,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 76.38
+      }
+    },
+    {
       "runId": "20261226T152126Z-socket-vmnet-netboot",
       "timestamp": "2026-12-26T15:21:26Z",
       "gitSha": "d2cbf5d",
