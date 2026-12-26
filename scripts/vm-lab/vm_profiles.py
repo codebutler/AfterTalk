@@ -578,7 +578,10 @@ def build_qemu_argv(
     if share is not None:
         argv.extend(["-L", str(share)])
 
-    machine_arg = f"{profile.machine},audiodev=audio0" if (headed and is_darwin and profile.arch == "m68k") else profile.machine
+    if profile.arch == "m68k":
+        machine_arg = f"{profile.machine},audiodev=audio0"
+    else:
+        machine_arg = profile.machine
     argv.extend([
         "-name",
         f"{profile.label} (QEMU {profile.machine.split(',')[0]})",
@@ -588,8 +591,15 @@ def build_qemu_argv(
         "tcg,tb-size=256",
     ])
 
-    if headed and is_darwin and profile.arch == "m68k":
-        argv.extend(["-audiodev", "coreaudio,id=audio0"])
+    # Mute all headless VMs explicitly so QEMU never falls back to CoreAudio/host speakers.
+    if headed and is_darwin:
+        if profile.arch == "m68k":
+            argv.extend(["-audiodev", "coreaudio,id=audio0"])
+    else:
+        if profile.arch == "m68k":
+            argv.extend(["-audiodev", "none,id=audio0"])
+        else:
+            argv.extend(["-audio", "none"])
 
     argv.extend([
         "-m",

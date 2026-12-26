@@ -365,6 +365,11 @@ class VMLabDryRunTests(unittest.TestCase):
             # Raw base disk does not pass -loadvm ready
             self.assertNotIn("-loadvm", p755["qemuArgv"])
 
+            # Headless m68k VMs MUST mute audio explicitly (no host CoreAudio fallback)
+            self.assertIn("q800,audiodev=audio0", p755["qemuArgv"])
+            self.assertIn("none,id=audio0", p755["qemuArgv"])
+            self.assertNotIn("coreaudio,id=audio0", p755["qemuArgv"])
+
             # --user-net fallback requires NO sudo and emits -nic user,...
             plan_usernet = lab_up(
                 ["sys755"],
@@ -382,6 +387,7 @@ class VMLabDryRunTests(unittest.TestCase):
             self.assertIn("user,model=dp83932,mac=08:00:07:12:34:75", pu["qemuArgv"])
             self.assertIn("cocoa,swap-opt-cmd=on", pu["qemuArgv"])
             self.assertIn("q800,audiodev=audio0", pu["qemuArgv"])
+            self.assertIn("coreaudio,id=audio0", pu["qemuArgv"])
 
     def test_multizone_and_qcow2_snapshot_and_ppc(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -423,6 +429,8 @@ class VMLabDryRunTests(unittest.TestCase):
 
             p922 = next(p for p in plan_qcow2["plans"] if p["id"] == "macos922")
             self.assertEqual(p922["qemuArgv"][0], "qemu-system-ppc")
+            self.assertIn("-audio", p922["qemuArgv"])
+            self.assertEqual(p922["qemuArgv"][p922["qemuArgv"].index("-audio") + 1], "none")
             self.assertIn("-boot", p922["qemuArgv"])
             self.assertEqual(p922["qemuArgv"][p922["qemuArgv"].index("-boot") + 1], "c")
             self.assertIn("media=disk,index=0", " ".join(p922["qemuArgv"]))
