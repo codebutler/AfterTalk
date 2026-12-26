@@ -33,7 +33,7 @@ struct MacIPCommand: AsyncParsableCommand {
 
         @OptionGroup var parent: MacIPCommand
 
-        @Option(name: [.short, .long], help: "Interface name (e.g. en0, vmenet0), 'ltoudp', or 'ltoudp://group:port'")
+        @Option(name: [.short, .long], help: "Interface name (e.g. en0, vmenet0), 'ltoudp', 'tashtalk:///dev/...', or serial device path")
         var interface: String?
 
         @Option(name: .long, help: "IPv4 subnet in CIDR notation (default: 192.168.199.0/24)")
@@ -81,7 +81,11 @@ struct MacIPCommand: AsyncParsableCommand {
             let io: AppleTalkDatagramIO
             var isEtherTalk = false
 
-            if rawInterface.lowercased() == "ltoudp" || rawInterface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) {
+            if TashTalkConstants.isTashTalkInterface(rawInterface),
+               let devPath = TashTalkConstants.parseSpec(rawInterface) {
+                effectiveInterface = TashTalkConstants.interfaceString(device: devPath)
+                io = TashTalkService(devicePath: devPath, isServerNode: true)
+            } else if rawInterface.lowercased() == "ltoudp" || rawInterface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) {
                 let parsed = rawInterface.lowercased() == "ltoudp" ? nil : LToUDPConstants.parseSpec(rawInterface)
                 let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
                 let port = parsed?.port ?? LToUDPConstants.defaultPort

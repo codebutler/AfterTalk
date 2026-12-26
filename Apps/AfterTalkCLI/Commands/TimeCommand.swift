@@ -190,6 +190,18 @@ struct TimeCommand: AsyncParsableCommand {
             let lowerIface = rawInterface.lowercased()
             let lowerTransport = transport?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
 
+            if lowerTransport == "tashtalk" || TashTalkConstants.isTashTalkInterface(rawInterface) {
+                let rawDev = rawInterface.isEmpty
+                    ? (SerialPortDiscovery.availableDevices().first?.path ?? "")
+                    : rawInterface
+                let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev
+                guard !devPath.isEmpty else {
+                    throw ValidationError("Specify a TashTalk serial device via --interface /dev/cu.usbserial-... (or tashtalk:///dev/...).")
+                }
+                let spec = TashTalkConstants.interfaceString(device: devPath)
+                return (TashTalkService(devicePath: devPath, isServerNode: true), spec, spec)
+            }
+
             if lowerTransport == "ltoudp" || lowerIface == "ltoudp" || lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
                 let parsed = (lowerIface.hasPrefix(LToUDPConstants.interfacePrefix))
                     ? LToUDPConstants.parseSpec(rawInterface)
@@ -299,7 +311,11 @@ struct TimeCommand: AsyncParsableCommand {
             let io: AppleTalkDatagramIO
             let spec: String
 
-            if lowerIface == "ltoudp" || lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
+            if TashTalkConstants.isTashTalkInterface(rawInterface),
+               let devPath = TashTalkConstants.parseSpec(rawInterface) {
+                spec = TashTalkConstants.interfaceString(device: devPath)
+                io = TashTalkService(devicePath: devPath)
+            } else if lowerIface == "ltoudp" || lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
                 let parsed = lowerIface == "ltoudp" ? nil : LToUDPConstants.parseSpec(rawInterface)
                 let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
                 let p = parsed?.port ?? LToUDPConstants.defaultPort

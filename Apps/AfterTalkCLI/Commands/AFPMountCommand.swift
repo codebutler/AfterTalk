@@ -36,7 +36,7 @@ struct AFPMountCommand: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: "Port number (default: 548)")
     var port: UInt16 = 548
 
-    @Option(name: .long, help: "Transport: tcp, ethertalk, ltoudp, or aurp (auto-detected from host format)")
+    @Option(name: .long, help: "Transport: tcp, ethertalk, ltoudp, tashtalk, or aurp (auto-detected from host format)")
     var transport: String?
 
     @Flag(name: .long, help: "Shortcut for --transport ltoudp (LocalTalk over UDP 239.192.76.84:1954)")
@@ -47,6 +47,9 @@ struct AFPMountCommand: AsyncParsableCommand {
 
     @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
     var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
+
+    @Option(name: .long, help: "TashTalk USB serial device path (implies --transport tashtalk)")
+    var serialDevice: String?
 
     @Option(name: .long, help: "AURP tunnel peer host[:port] (implies --transport aurp, default port 387)")
     var aurp: String?
@@ -85,8 +88,8 @@ struct AFPMountCommand: AsyncParsableCommand {
     var allowOther: Bool = false
 
     func validate() throws {
-        if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "ltoudp" && t != "aurp" {
-            throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', 'ltoudp', or 'aurp'.")
+        if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "ltoudp" && t != "tashtalk" && t != "aurp" {
+            throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', 'ltoudp', 'tashtalk', or 'aurp'.")
         }
         if transport?.lowercased() == "ethertalk" && interface == nil {
             throw ValidationError("--interface is required when using --transport ethertalk.")
@@ -125,6 +128,8 @@ struct AFPMountCommand: AsyncParsableCommand {
         let transportMode: String
         if aurp != nil {
             transportMode = "aurp"
+        } else if serialDevice != nil || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
+            transportMode = "tashtalk"
         } else if ltoudp {
             transportMode = "ltoudp"
         } else {
@@ -146,6 +151,16 @@ struct AFPMountCommand: AsyncParsableCommand {
         case "ltoudp":
             let address = try AddressParser.parseAddress(host)
             networkTransport = .ltoUDP(group: ltoudpGroup, port: ltoudpPort)
+            serverAddress = address
+            node = localNode
+        case "tashtalk":
+            let rawDev = serialDevice ?? interface ?? SerialPortDiscovery.availableDevices().first?.path ?? ""
+            let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !devPath.isEmpty else {
+                throw ValidationError("--serial-device <path> (or --interface /dev/ttyUSB0) is required for --transport tashtalk.")
+            }
+            let address = try AddressParser.parseAddress(host)
+            networkTransport = .tashTalk(device: devPath)
             serverAddress = address
             node = localNode
         case "aurp":

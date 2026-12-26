@@ -379,6 +379,8 @@ public actor AppleTalkRouter {
                 #else
                 ports.append(LToUDPRouterPort(config: cfg))
                 #endif
+            case .tashTalk:
+                ports.append(TashTalkRouterPort(config: cfg))
             case .aurp:
                 #if os(WASI)
                 throw AppleTalkIOError.rawDevicesUnavailable

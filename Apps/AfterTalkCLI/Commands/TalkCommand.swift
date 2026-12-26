@@ -37,7 +37,10 @@ struct TalkCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
     var aurpLocalPort: UInt16 = AURPConstants.defaultPort
 
-    @Option(name: .long, help: "Transport: ethertalk, ltoudp, or aurp")
+    @Option(name: .long, help: "TashTalk USB serial device path (e.g. /dev/cu.usbserial-... or /dev/ttyUSB0)")
+    var serialDevice: String?
+
+    @Option(name: .long, help: "Transport: ethertalk, ltoudp, tashtalk, or aurp")
     var transport: String?
 
     /// Resolve the interface to use, preferring explicit option, then default route.
@@ -56,6 +59,20 @@ struct TalkCommand: AsyncParsableCommand {
                 peerPort: parsed.peerPort,
                 localPort: aurpLocalPort
             )
+        }
+        if let dev = serialDevice, !dev.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let path = TashTalkConstants.parseSpec(dev) ?? dev.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .tashTalk(device: path)
+        }
+        if transport?.lowercased() == "tashtalk" {
+            let candidate = interface.flatMap { TashTalkConstants.parseSpec($0) ?? $0 }
+                ?? SerialPortDiscovery.availableDevices().first?.path
+                ?? ""
+            return .tashTalk(device: candidate)
+        }
+        if let explicitIface = interface, TashTalkConstants.isTashTalkInterface(explicitIface),
+           let devPath = TashTalkConstants.parseSpec(explicitIface) {
+            return .tashTalk(device: devPath)
         }
         if ltoudp || ltoudpGroup != nil || transport?.lowercased() == "ltoudp" {
             if let spec = ltoudpGroup, let parsed = LToUDPConstants.parseSpec(spec) {
@@ -216,6 +233,9 @@ struct TalkCommand: AsyncParsableCommand {
             case .aurp(let peerHost, let peerPort, let localPort):
                 let label = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
                 return (label, label, AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort))
+            case .tashTalk(let device):
+                let label = TashTalkConstants.interfaceString(device: device)
+                return (label, label, TashTalkService(devicePath: device))
             }
         }
 
@@ -461,6 +481,9 @@ struct TalkCommand: AsyncParsableCommand {
             case .aurp(let peerHost, let peerPort, let localPort):
                 interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
                 io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            case .tashTalk(let device):
+                interface = TashTalkConstants.interfaceString(device: device)
+                io = TashTalkService(devicePath: device)
             }
 
             let interfaceSpec: String
@@ -553,6 +576,19 @@ struct TalkCommand: AsyncParsableCommand {
                 try await io.open(interface: spec, promiscuous: true)
                 do {
                     try await runResolveNBPOnly(io: io, spec: spec, label: "AURP \(peerHost):\(peerPort)")
+                    await io.close()
+                } catch {
+                    await io.close()
+                    throw error
+                }
+                return
+            }
+            if case .tashTalk(let device) = transport {
+                let spec = TashTalkConstants.interfaceString(device: device)
+                let io = TashTalkService(devicePath: device, preferredNode: localNode == 1 ? nil : localNode)
+                try await io.open(interface: spec, promiscuous: true)
+                do {
+                    try await runResolveNBPOnly(io: io, spec: spec, label: "TashTalk \(device)")
                     await io.close()
                 } catch {
                     await io.close()
@@ -787,6 +823,10 @@ struct TalkCommand: AsyncParsableCommand {
                 interfaceLabel = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
                 interfaceSpec = interfaceLabel
                 io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            case .tashTalk(let device):
+                interfaceLabel = TashTalkConstants.interfaceString(device: device)
+                interfaceSpec = interfaceLabel
+                io = TashTalkService(devicePath: device, preferredNode: localNode)
             }
 
             try await io.open(interface: interfaceSpec, promiscuous: true)
@@ -1022,6 +1062,24 @@ struct TalkCommand: AsyncParsableCommand {
                 let io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
                 try await io.open(interface: interfaceLabel, promiscuous: true)
                 printHeader(interface: interfaceLabel, mode: "AURP tunnel DDP", filter: allowedProtocols)
+                do {
+                    try await runDatagramLoop(
+                        io: io,
+                        interface: interfaceLabel,
+                        allowedProtocols: allowedProtocols,
+                        timeFormatter: timeFormatter
+                    )
+                    await io.close()
+                } catch {
+                    await io.close()
+                    throw error
+                }
+
+            case .tashTalk(let device):
+                interfaceLabel = TashTalkConstants.interfaceString(device: device)
+                let io = TashTalkService(devicePath: device)
+                try await io.open(interface: interfaceLabel, promiscuous: true)
+                printHeader(interface: interfaceLabel, mode: "TashTalk LocalTalk DDP", filter: allowedProtocols)
                 do {
                     try await runDatagramLoop(
                         io: io,

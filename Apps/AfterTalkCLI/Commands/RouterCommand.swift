@@ -19,7 +19,7 @@ import Glibc
 struct RouterCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "router",
-        abstract: "Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, AURP)",
+        abstract: "Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, TashTalk, AURP)",
         subcommands: [Start.self]
     )
 
@@ -35,7 +35,7 @@ struct RouterCommand: AsyncParsableCommand {
 
         @Option(
             name: [.short, .long],
-            help: "Port spec: <iface>:<start-end>:<zone[,zone2]> | <iface>:nonseed | <iface>:softseed:<start-end>:<zone> | ltoudp:<net>:<zone>"
+            help: "Port spec: <iface>:<start-end>:<zone[,zone2]> | <iface>:nonseed | ltoudp:<net>:<zone> | tashtalk@<serial-dev>:<net>:<zone>"
         )
         var port: [String] = []
 

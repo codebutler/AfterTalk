@@ -1281,3 +1281,270 @@ public actor AURPRouterPort: RouterPort {
 }
 
 #endif
+
+// MARK: - TashTalkRouterPort (Native USB LocalTalk via Serial Port or VirtualTashTalkBus)
+
+/// Non-extended Phase 1 LocalTalk router port communicating directly with a
+/// TashTalk USB serial adapter (1 Mbps, 8N1, RTS/CTS) or an injected
+/// `SerialByteStream` (such as `VirtualTashTalkPort` for deterministic tests).
+///
+/// Protocol references:
+/// - *Inside AppleTalk, Second Edition* (1990), Ch. 1 (LLAP, pp. 1-4–1-15),
+///   Ch. 4 (DDP Short/Long header conversion, pp. 4-13–4-19), Ch. 5 (RTMP non-extended
+///   router port, pp. 5-12–5-20), Appendix B (LLAP `AcquireAddress` p. B-7, SDLC FCS pp. B-20–B-22).
+/// - `lampmerchant/tashtalk/documentation/protocol.md` (Host ↔ TashTalk UART commands & RX escapes).
+public actor TashTalkRouterPort: RouterPort {
+    public nonisolated let id: String
+    public nonisolated let config: RouterPortConfig
+    public nonisolated var isExtended: Bool { false }
+    public nonisolated var supportsMulticast: Bool { false }
+
+    private let injectedStream: (any SerialByteStream)?
+    private let serialConfig: SerialPortConfiguration
+    private var additionalClaimedNodes: Set<UInt8>
+    private let probeCount: Int
+    private let probeInterval: Duration
+
+    private var stream: (any SerialByteStream)?
+    private var rxTask: Task<Void, Never>?
+    private var rxDecoder = TashTalkFrameCodec.RXDecoder()
+    private var activeBitmap = TashTalkNodeBitmap()
+
+    private var isOpen = false
+    private var address: AppleTalkAddress = AppleTalkAddress(network: 0, node: 0, socket: 0)
+    private var probingNode: UInt8?
+    private var collisionDetected = false
+
+    public init(
+        config: RouterPortConfig,
+        serialStream: (any SerialByteStream)? = nil,
+        configuration: SerialPortConfiguration = .tashTalk,
+        additionalClaimedNodes: Set<UInt8> = [],
+        probeCount: Int = 5,
+        probeInterval: Duration = .milliseconds(15)
+    ) {
+        self.id = config.id
+        self.config = config
+        self.injectedStream = serialStream
+        self.serialConfig = configuration
+        self.additionalClaimedNodes = additionalClaimedNodes.filter { (1...254).contains($0) }
+        self.probeCount = max(1, probeCount)
+        self.probeInterval = probeInterval
+    }
+
+    public func open(
+        onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
+        onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
+        exportRoutesAndZones: @escaping @Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]])
+    ) async throws -> AppleTalkAddress {
+        guard !isOpen else { return address }
+
+        let targetStream: any SerialByteStream
+        if let injected = injectedStream {
+            targetStream = injected
+        } else {
+            #if os(WASI)
+            throw AppleTalkIOError.rawDevicesUnavailable
+            #else
+            let devPath = TashTalkConstants.parseSpec(config.interface)
+                ?? TashTalkConstants.trimWhitespace(config.interface)
+            guard !devPath.isEmpty else {
+                throw SerialPortError.emptyDevicePath
+            }
+            targetStream = POSIXSerialPort(path: devPath, configuration: serialConfig)
+            #endif
+        }
+
+        try await targetStream.open()
+        self.stream = targetStream
+        self.rxDecoder.reset()
+        self.isOpen = true
+
+        do {
+            // Reset TashTalk UART receiver and clear node bitmap before ENQ probing
+            try await targetStream.write(TashTalkFrameCodec.encodeResetSequence())
+            self.activeBitmap = TashTalkNodeBitmap()
+            try await targetStream.write(TashTalkFrameCodec.encodeSetNodeIDs(activeBitmap))
+
+            let incoming = await targetStream.incomingBytes()
+            self.rxTask = Task { [weak self] in
+                for await chunk in incoming {
+                    guard let self else { break }
+                    await self.handleSerialChunk(chunk, onPacket: onPacket)
+                }
+            }
+
+            let acquiredNode = try await acquireLLAPNodeID(preferred: config.preferredNode)
+            let initialNet = (config.seedMode != .nonSeed ? config.networkRange?.start : nil) ?? 0
+            self.address = AppleTalkAddress(network: initialNet, node: acquiredNode, socket: 0)
+
+            // Program TashTalk firmware's 256-bit node-ID bitmap
+            try await syncNodeBitmap()
+
+            portLogger.info("TashTalk router port '\(id)' opened at \(initialNet).\(acquiredNode) on \(targetStream.deviceDescription)")
+            return self.address
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    public func updateAddress(network: UInt16, node: UInt8) async throws {
+        guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
+        let previousNode = address.node
+        let finalNode = (1...254).contains(node) ? node : previousNode
+        self.address = AppleTalkAddress(network: network, node: finalNode, socket: 0)
+        if finalNode != previousNode && finalNode != 0 {
+            try await syncNodeBitmap()
+        }
+    }
+
+    public func currentAddress() async -> AppleTalkAddress {
+        address
+    }
+
+    /// Transmit a routed DDP datagram over the LocalTalk segment via TashTalk command `0x01`.
+    ///
+    /// Always encodes as Long DDP (`lapType = 0x02`) so source/destination network numbers
+    /// and hop count are preserved across routed internets (*Inside AppleTalk*, Ch. 4 p. 4-19).
+    public func sendDDP(_ datagram: DDPDatagram, target: RouterPortDeliveryTarget) async throws {
+        guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
+        let ddpBytes = DDPHelper.buildLongHeader(
+            destination: datagram.destination,
+            source: datagram.source,
+            protocolType: datagram.protocolType,
+            payload: datagram.payload,
+            hopCount: datagram.hopCount,
+            checksum: datagram.checksum
+        )
+
+        let dstNode: UInt8
+        switch target {
+        case .broadcast, .zoneMulticast:
+            dstNode = 0xFF
+        case .directLink(let bytes):
+            dstNode = bytes.first ?? 0xFF
+        case .unicast(let nextHop):
+            dstNode = nextHop.node == 0 ? 0xFF : nextHop.node
+        }
+
+        let frame = LLAPFrame(
+            destinationNode: dstNode,
+            sourceNode: address.node,
+            lapType: TashTalkConstants.lapDDPLong,
+            payload: ddpBytes
+        )
+        try await transmitFrame(frame)
+    }
+
+    public func close() async {
+        isOpen = false
+        probingNode = nil
+        rxTask?.cancel()
+        rxTask = nil
+        if let active = stream {
+            try? await active.write(TashTalkFrameCodec.encodeSetNodeIDs(TashTalkNodeBitmap()))
+            await active.close()
+        }
+        stream = nil
+        activeBitmap = TashTalkNodeBitmap()
+    }
+
+    private func syncNodeBitmap() async throws {
+        guard let stream else { throw AppleTalkIOError.deviceNotOpen }
+        var bitmap = TashTalkNodeBitmap(nodeIDs: additionalClaimedNodes)
+        if address.node >= 1 && address.node <= 254 {
+            bitmap.insert(address.node)
+        }
+        activeBitmap = bitmap
+        try await stream.write(TashTalkFrameCodec.encodeSetNodeIDs(bitmap))
+    }
+
+    private func transmitFrame(_ frame: LLAPFrame) async throws {
+        guard let stream else { throw AppleTalkIOError.deviceNotOpen }
+        let wire = try TashTalkFrameCodec.encodeTransmit(frame)
+        try await stream.write(wire)
+    }
+
+    /// Acquire a server-class LLAP node ID (`128...254`, *Inside AppleTalk* Ch. 1 p. 1-4)
+    /// using `lapENQ` (`0x81`) probing before programming the firmware's `0x02` node bitmap.
+    private func acquireLLAPNodeID(preferred: UInt8?) async throws -> UInt8 {
+        let range: ClosedRange<UInt8> = 128...254
+        var candidate: UInt8 = preferred.flatMap { (1...254).contains($0) ? $0 : nil } ?? UInt8.random(in: range)
+
+        for _ in 0..<24 {
+            probingNode = candidate
+            collisionDetected = false
+
+            let enq = LLAPFrame.enq(node: candidate)
+            for _ in 0..<probeCount {
+                try Task.checkCancellation()
+                try await transmitFrame(enq)
+                try await Task.sleep(for: probeInterval)
+                if collisionDetected { break }
+            }
+
+            probingNode = nil
+            if !collisionDetected {
+                return candidate
+            }
+            candidate = UInt8.random(in: range)
+        }
+        return UInt8.random(in: range)
+    }
+
+    private func handleSerialChunk(
+        _ chunk: Data,
+        onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void
+    ) async {
+        guard isOpen else { return }
+        let events = rxDecoder.feed(chunk)
+        for event in events {
+            guard case .frame(let frame) = event else { continue }
+            handleLLAPFrame(frame, onPacket: onPacket)
+        }
+    }
+
+    /// Process one verified LLAP frame decoded from TashTalk's RX stream.
+    ///
+    /// Note per `lampmerchant/tashtalk/documentation/protocol.md`: TashTalk firmware handles
+    /// `lapENQ` → `lapACK` and `lapRTS` → `lapCTS` automatically for every node bit enabled
+    /// in the `0x02` bitmap while still echoing the received frame to the host, so the host
+    /// only uses inbound `lapENQ`/`lapACK` for collision detection during initial probing.
+    private func handleLLAPFrame(
+        _ frame: LLAPFrame,
+        onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void
+    ) {
+        switch frame.lapType {
+        case TashTalkConstants.lapENQ:
+            if let probing = probingNode, frame.destinationNode == probing {
+                collisionDetected = true
+            }
+            // Note: TashTalk firmware automatically replies lapACK for nodes in `activeBitmap`.
+
+        case TashTalkConstants.lapACK:
+            if let probing = probingNode, frame.destinationNode == probing || frame.sourceNode == probing {
+                collisionDetected = true
+            }
+
+        case TashTalkConstants.lapDDPShort, TashTalkConstants.lapDDPLong:
+            guard address.node != 0 else { return }
+            let isForUs = frame.destinationNode == address.node
+                || frame.destinationNode == 0xFF
+                || activeBitmap.contains(frame.destinationNode)
+            guard isForUs else { return }
+
+            guard let ddp = frame.toDDPDatagram(localNetwork: address.network) else { return }
+            let incoming = IncomingRouterPacket(
+                portID: id,
+                datagram: ddp,
+                sourceLinkAddress: [frame.sourceNode],
+                wasBroadcastOrMulticast: frame.destinationNode == 0xFF
+            )
+            onPacket(incoming)
+
+        default:
+            break
+        }
+    }
+}

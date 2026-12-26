@@ -57,6 +57,8 @@ struct ServerAddressDialog: Screen {
                     "Server:",
                     "Port:",
                     "Interface:",
+                    "USB Device:",
+                    "Device Path:",
                     "Address:",
                     "Multicast Group:",
                     "AURP Peer:"
@@ -68,7 +70,7 @@ struct ServerAddressDialog: Screen {
                 SameLine(offsetFromStartX: labelColX)
                 Combo("##addr_transport",
                       currentItem: transportBinding,
-                      items: ["TCP/IP", "AppleTalk", "LocalTalk over UDP", "AURP Tunnel"])
+                      items: ["TCP/IP", "AppleTalk", "LocalTalk over UDP", "AURP Tunnel", "TashTalk (USB LocalTalk)"])
                     .itemWidth(fieldWidth)
 
                 Spacing()
@@ -159,6 +161,58 @@ struct ServerAddressDialog: Screen {
 
                     Spacing()
                     Caption("Connect through an RFC 1504 AURP router (Apple Internet Router, jrouter, GlobalTalk).", wrapped: true)
+
+                case .tashTalk:
+                    let devices = state.availableSerialDevices
+                    let refreshW: Float = 68
+                    let pickerW = max(100, fieldWidth - refreshW - 8)
+                    let devPreview: String = {
+                        if let m = devices.first(where: { $0.path == state.addressDraftTashTalkDevice }) {
+                            return m.displayLabel
+                        }
+                        return devices.isEmpty ? "No USB serial devices detected" : state.addressDraftTashTalkDevice
+                    }()
+                    Text("USB Device:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(pickerW)
+                    Combo("##addr_tt_picker", previewValue: devPreview) { [self] in
+                        if devices.isEmpty {
+                            Selectable(
+                                "No USB serial devices detected",
+                                selected: .constant(false),
+                                flags: ImGuiSelectableFlags(ImGuiSelectableFlags_Disabled.rawValue)
+                            ) {}
+                        } else {
+                            ForEachIndex(devices.indices) { i in
+                                let dev = devices[i]
+                                Selectable(dev.displayLabel, selected: .constant(dev.path == state.addressDraftTashTalkDevice)) {
+                                    state.addressDraftTashTalkDevice = dev.path
+                                }
+                            }
+                        }
+                    }
+                    SameLine(spacing: 8)
+                    Button("Refresh", size: ImVec2(refreshW, 0)) { [self] in
+                        state.refreshSerialDevices()
+                    }
+
+                    Text("Device Path:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(fieldWidth)
+                    InputTextWithHint("##addr_tt_path", hint: "/dev/cu.usbserial-...", text: state.$addressDraftTashTalkDevice)
+                        .onSubmit { [self] in submitIfValid() }
+
+                    Text("Address:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    if UI.isWindowAppearing {
+                        SetKeyboardFocusHere()
+                    }
+                    SetNextItemWidth(fieldWidth)
+                    InputTextWithHint("##addr_tt_target", hint: "0.142.250", text: state.$addressDraftTashTalkTarget)
+                        .onSubmit { [self] in submitIfValid() }
+
+                    Spacing()
+                    Caption("Direct TashTalk USB LocalTalk serial connection (1,000,000 baud, 8N1, RTS/CTS).", wrapped: true)
                 }
 
                 if !state.addressDraftError.isEmpty {
@@ -256,6 +310,16 @@ struct ServerAddressDialog: Screen {
                     address: addr
                 )
             )
+
+        case .tashTalk:
+            let rawDev = state.addressDraftTashTalkDevice.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawDev.isEmpty else { return nil }
+            let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev
+            guard let addr = try? PlatinumForm.parseAppleTalkAddress(state.addressDraftTashTalkTarget) else {
+                return nil
+            }
+            let label = "\(addr.network).\(addr.node).\(addr.socket)"
+            return ServerSelection(name: label, transport: .tashTalk(device: devPath, address: addr))
         }
     }
 
@@ -283,6 +347,11 @@ struct ServerAddressDialog: Screen {
         case .aurp:
             if AURPConstants.parseSpec(state.addressDraftAURPPeer) == nil {
                 return "Enter an AURP peer host or IP (optional :port)."
+            }
+            return "Enter a valid AppleTalk address (net.node.socket)."
+        case .tashTalk:
+            if state.addressDraftTashTalkDevice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "Select a TashTalk USB serial device or enter its device path."
             }
             return "Enter a valid AppleTalk address (net.node.socket)."
         }

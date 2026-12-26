@@ -55,6 +55,16 @@ import Foundation
         }
     }
 
+    @Test func tashTalkTransportInit() {
+        let transport = NetworkTransport.tashTalk(device: "/dev/cu.usbserial-FT1234")
+
+        if case .tashTalk(let device) = transport {
+            #expect(device == "/dev/cu.usbserial-FT1234")
+        } else {
+            Issue.record("Expected tashTalk transport")
+        }
+    }
+
     // MARK: - Description Tests
 
     @Test func tcpDescription() {
@@ -92,6 +102,11 @@ import Foundation
         #expect(transport.description == "aurp://192.168.1.9:387")
     }
 
+    @Test func tashTalkDescription() {
+        let transport = NetworkTransport.tashTalk(device: "/dev/cu.usbserial-FT1234")
+        #expect(transport.description == "tashtalk:///dev/cu.usbserial-FT1234")
+    }
+
     // MARK: - supportsDiscovery Tests
 
     @Test func tcpDoesNotSupportDiscovery() {
@@ -111,6 +126,11 @@ import Foundation
 
     @Test func aurpSupportsDiscovery() {
         let transport = NetworkTransport.aurp(peerHost: "192.168.1.9")
+        #expect(transport.supportsDiscovery == true)
+    }
+
+    @Test func tashTalkSupportsDiscovery() {
+        let transport = NetworkTransport.tashTalk(device: "/dev/ttyUSB0")
         #expect(transport.supportsDiscovery == true)
     }
 
@@ -240,6 +260,18 @@ import Foundation
 
     @Test func aurpCodable() throws {
         let original = NetworkTransport.aurp(peerHost: "air.example.com", peerPort: 387, localPort: 1387)
+
+        let encoder = JSONEncoder()
+        let data = try encoder.encode(original)
+
+        let decoder = JSONDecoder()
+        let decoded = try decoder.decode(NetworkTransport.self, from: data)
+
+        #expect(original == decoded)
+    }
+
+    @Test func tashTalkCodable() throws {
+        let original = NetworkTransport.tashTalk(device: "/dev/cu.usbserial-FT1234")
 
         let encoder = JSONEncoder()
         let data = try encoder.encode(original)

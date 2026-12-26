@@ -1,0 +1,510 @@
+// TashTalkTests.swift
+// AppleTalkCoreTests
+//
+// Comprehensive unit & end-to-end loopback tests for native TashTalk USB LocalTalk:
+// - HDLC/SDLC CRC-16-CCITT FCS calculation, wire byte order, and residue (0xF0B8) verification
+// - 256-bit TashTalk node-ID bitmap encoding (bits 0 and 255 always clear)
+// - Host -> TashTalk command encoding (NOP, 1024-byte reset, TX, SetNodeIDs, SetFeatures)
+// - TashTalk -> Host RX escape state machine (0x00 0xFF, 0xFD, 0xFE, 0xFA, 0xFC,
+//   byte-by-byte fragmented delivery, CRC error recovery)
+// - LLAP Short DDP (0x01) <-> Long DDP (0x02) round-trip
+// - URI spec parsing & serial port directory discovery
+// - Virtual in-memory serial stream loopback between two TashTalkService endpoints:
+//   node acquisition + firmware ENQ/ACK collision avoidance, Short/Long DDP, AEP Ping, NBP
+
+import Testing
+import Foundation
+@testable import AppleTalkCore
+
+@Suite("TashTalk USB LocalTalk Tests")
+struct TashTalkTests {
+
+    // MARK: - HDLC/SDLC LocalTalk FCS CRC-16
+
+    @Test("LocalTalk FCS lookup table matches bitwise reflected CRC-16-CCITT (poly 0x8408)")
+    func fcsLookupTableMatchesBitwise() {
+        let samples: [Data] = [
+            Data([0x2A, 0x2A, 0x81]), // LLAP ENQ for node 42
+            Data([0xFF, 0x01, 0x01, 0x00, 0x05, 0x02, 0x20, 0x02]), // Short DDP
+            Data([0x00, 0x00, 0x01, 0x00, 0x05, 0x00, 0x00, 0x00]), // Zeros
+            Data("123456789".utf8), // Standard CRC-16/IBM-SDLC test vector -> 0x906E
+        ]
+
+        for sample in samples {
+            // Bitwise reference (poly 0x8408, init 0xFFFF, final XOR 0xFFFF)
+            var reg: UInt16 = 0xFFFF
+            for byte in sample {
+                reg ^= UInt16(byte)
+                for _ in 0..<8 {
+                    if (reg & 1) != 0 {
+                        reg = (reg >> 1) ^ 0x8408
+                    } else {
+                        reg >>= 1
+                    }
+                }
+            }
+            let expectedFCS = reg ^ 0xFFFF
+            #expect(LocalTalkFCS.compute(sample) == expectedFCS)
+
+            let withFCS = LocalTalkFCS.appendFCS(to: sample)
+            #expect(withFCS.count == sample.count + 2)
+            #expect(withFCS[withFCS.count - 2] == UInt8(expectedFCS & 0xFF))
+            #expect(withFCS[withFCS.count - 1] == UInt8(expectedFCS >> 8))
+
+            // Feeding frame + FCS bytes yields SDLC residue 0xF0B8 (61624)
+            var acc = LocalTalkFCS.Accumulator()
+            acc.feed(withFCS)
+            #expect(acc.register == LocalTalkFCS.validResidue)
+            #expect(acc.register == 0xF0B8)
+            #expect(LocalTalkFCS.verify(frameWithFCS: withFCS))
+
+            // Flipping any single bit must invalidate the FCS
+            var corrupted = withFCS
+            corrupted[0] ^= 0x01
+            #expect(!LocalTalkFCS.verify(frameWithFCS: corrupted))
+        }
+
+        // Standard CRC-16/X-25 / IBM-SDLC check value for "123456789" is 0x906E
+        #expect(LocalTalkFCS.compute(Data("123456789".utf8)) == 0x906E)
+    }
+
+    // MARK: - 256-Bit Node ID Bitmap
+
+    @Test("256-bit node-ID bitmap encodes LSB-first bits and always masks out 0x00 and 0xFF")
+    func nodeBitmapEncoding() {
+        var bitmap = TashTalkNodeBitmap(nodeIDs: [0, 1, 7, 8, 42, 127, 128, 254, 255])
+
+        // 0x00 and 0xFF MUST never be set (protocol.md)
+        #expect(!bitmap.contains(0))
+        #expect(!bitmap.contains(255))
+
+        for id: UInt8 in [1, 7, 8, 42, 127, 128, 254] {
+            #expect(bitmap.contains(id))
+        }
+
+        let bytes = bitmap.bytes
+        #expect(bytes.count == 32)
+        // Byte 0: bits 1 and 7 set (bit 0 clear) -> 0b1000_0010 = 0x82
+        #expect(bytes[0] == 0x82)
+        // Byte 1: bit 0 set (node 8) -> 0x01
+        #expect(bytes[1] == 0x01)
+        // Byte 5: node 42 -> 42/8 = 5, 42%8 = 2 -> 0x04
+        #expect(bytes[5] == 0x04)
+        // Byte 15: node 127 -> 127/8 = 15, 127%8 = 7 -> 0x80
+        #expect(bytes[15] == 0x80)
+        // Byte 16: node 128 -> 128/8 = 16, 128%8 = 0 -> 0x01
+        #expect(bytes[16] == 0x01)
+        // Byte 31: node 254 -> bit 6 set (bit 7 / node 255 clear) -> 0x40
+        #expect(bytes[31] == 0x40)
+
+        // Command encoding: [0x02][32-byte bitmap]
+        let cmd = TashTalkFrameCodec.encodeSetNodeIDs(bitmap)
+        #expect(cmd.count == 33)
+        #expect(cmd[0] == TashTalkConstants.cmdSetNodeIDs)
+        #expect(Data(cmd.dropFirst()) == bytes)
+
+        // Multi-node allValidNodes helper sets 1...254 minus excluded
+        let allExcept = TashTalkNodeBitmap.allValidNodes(excluding: [42, 128])
+        #expect(!allExcept.contains(0))
+        #expect(!allExcept.contains(255))
+        #expect(!allExcept.contains(42))
+        #expect(!allExcept.contains(128))
+        #expect(allExcept.contains(1))
+        #expect(allExcept.contains(254))
+        #expect(allExcept.nodeIDs.count == 252)
+
+        bitmap.remove(42)
+        #expect(!bitmap.contains(42))
+    }
+
+    // MARK: - Host -> TashTalk Command Encoding & Validation
+
+    @Test("Host command encoding produces exact wire bytes and enforces LLAP length rules")
+    func hostCommandEncoding() throws {
+        // Reset sequence: 1024 x 0x00
+        let reset = TashTalkFrameCodec.encodeResetSequence()
+        #expect(reset.count == 1024)
+        #expect(reset.allSatisfy { $0 == 0x00 })
+
+        // Single NOP
+        #expect(TashTalkFrameCodec.encodeNOP() == Data([0x00]))
+
+        // Set Features (v2.1+): bits 7 & 6 only
+        #expect(TashTalkFrameCodec.encodeSetFeatures(.crcCalculation) == Data([0x03, 0x80]))
+        #expect(TashTalkFrameCodec.encodeSetFeatures([.crcCalculation, .crcChecking]) == Data([0x03, 0xC0]))
+        #expect(TashTalkFrameCodec.encodeSetFeatures(TashTalkFeatures(rawValue: 0xFF)) == Data([0x03, 0xC0]))
+
+        // Control frame TX: [0x01][dst][src][type][fcs1][fcs2]
+        let enq = LLAPFrame.enq(node: 55)
+        let txEnq = try TashTalkFrameCodec.encodeTransmit(enq)
+        #expect(txEnq.count == 6)
+        #expect(txEnq[0] == TashTalkConstants.cmdTransmitFrame)
+        #expect(txEnq[1] == 55)
+        #expect(txEnq[2] == 55)
+        #expect(txEnq[3] == TashTalkConstants.lapENQ)
+        #expect(LocalTalkFCS.verify(frameWithFCS: Data(txEnq.dropFirst())))
+
+        // Invalid control frame with non-empty payload must throw
+        let badControl = LLAPFrame(destinationNode: 1, sourceNode: 1, lapType: TashTalkConstants.lapENQ, payload: Data([0x01]))
+        #expect(throws: TashTalkWireError.self) {
+            _ = try TashTalkFrameCodec.encodeTransmit(badControl)
+        }
+
+        // Invalid data frame with mismatched LLAP length field must throw
+        let badDataLen = LLAPFrame(
+            destinationNode: 2,
+            sourceNode: 1,
+            lapType: TashTalkConstants.lapDDPShort,
+            payload: Data([0x00, 0x10, 0x02, 0x20, 0x04]) // claims length 16, actual 5
+        )
+        #expect(throws: TashTalkWireError.self) {
+            _ = try TashTalkFrameCodec.encodeTransmit(badDataLen)
+        }
+    }
+
+    // MARK: - TashTalk -> Host RX Escape State Machine
+
+    @Test("RXDecoder handles literal zero (0x00 0xFF), fragmented byte-by-byte delivery, and all error escapes")
+    func rxEscapeStateMachine() throws {
+        // Build a Long DDP frame guaranteed to contain many 0x00 bytes (net 0, checksum 0, payload with 0x00)
+        let ddpPayload = Data([0x00, 0x01, 0x00, 0xFF, 0xFD, 0xFE, 0xFA, 0xFC, 0x00])
+        let frame1 = LLAPFrame.fromDDP(
+            destination: AppleTalkAddress(network: 0, node: 42, socket: 4),
+            source: AppleTalkAddress(network: 0, node: 10, socket: 0x20),
+            nextHopNode: 42,
+            protocolType: DDPConstants.protocolAEP,
+            payload: ddpPayload,
+            preferShortDDP: false
+        )
+        let frame2 = LLAPFrame.enq(node: 99)
+
+        let escaped1 = try TashTalkFrameCodec.encodeEscapedRXFrame(frame1)
+        let escaped2 = try TashTalkFrameCodec.encodeEscapedRXFrame(frame2)
+
+        // Verify escaped1 actually contains 0x00 0xFF sequences and ends with 0x00 0xFD
+        #expect(escaped1.suffix(2) == Data([0x00, 0xFD]))
+        var sawLiteralZeroEscape = false
+        for i in 0..<(escaped1.count - 1) {
+            if escaped1[i] == 0x00 && escaped1[i + 1] == 0xFF {
+                sawLiteralZeroEscape = true
+                break
+            }
+        }
+        #expect(sawLiteralZeroEscape)
+
+        // Construct a nasty combined UART stream with:
+        // 1. Valid frame1
+        // 2. Partial garbage + Framing Error (0x00 0xFE)
+        // 3. Partial garbage + Frame Aborted (0x00 0xFA)
+        // 4. Partial garbage + Firmware CRC Failed (0x00 0xFC)
+        // 5. Frame with corrupted FCS + Frame Done (0x00 0xFD) -> local CRC error
+        // 6. Valid frame2
+        var badFCSWithCRC = try frame2.encodeWithFCS()
+        badFCSWithCRC[badFCSWithCRC.count - 1] ^= 0xFF
+        let escapedBadFCS = TashTalkFrameCodec.encodeEscapedRXBytes(badFCSWithCRC)
+
+        var stream = Data()
+        stream.append(escaped1)
+        stream.append(Data([0xAA, 0xBB, 0x00, 0xFE])) // framing error
+        stream.append(Data([0xCC, 0x00, 0xFF, 0xDD, 0x00, 0xFA])) // aborted
+        stream.append(Data([0x11, 0x22, 0x33, 0x44, 0x55, 0x00, 0xFC])) // firmware CRC fail
+        stream.append(escapedBadFCS) // local CRC fail
+        stream.append(escaped2)
+
+        // Feed ONE BYTE AT A TIME to test arbitrary UART fragmentation!
+        var decoder = TashTalkFrameCodec.RXDecoder()
+        var events: [TashTalkFrameCodec.RXEvent] = []
+        for byte in stream {
+            events.append(contentsOf: decoder.feed([byte]))
+        }
+
+        #expect(events.count == 6)
+        #expect(events[0] == .frame(frame1))
+        #expect(events[1] == .framingError)
+        #expect(events[2] == .frameAborted)
+        if case .crcError = events[3] { } else { Issue.record("Expected firmware .crcError at index 3, got \(events[3])") }
+        if case .crcError = events[4] { } else { Issue.record("Expected local .crcError at index 4, got \(events[4])") }
+        #expect(events[5] == .frame(frame2))
+
+        #expect(decoder.framesReceived == 2)
+        #expect(decoder.framingErrors == 1)
+        #expect(decoder.abortedFrames == 1)
+        #expect(decoder.crcErrors == 2)
+    }
+
+    // MARK: - Short & Long DDP Conversion
+
+    @Test("LLAP Short DDP (0x01) and Long DDP (0x02) encode and decode cleanly")
+    func shortAndLongDDPConversion() throws {
+        let payload = Data("Hello Classic Mac".utf8)
+
+        // Short DDP (unrouted local network 0)
+        let shortFrame = LLAPFrame.fromDDP(
+            destination: AppleTalkAddress(network: 0, node: 88, socket: 250),
+            source: AppleTalkAddress(network: 0, node: 12, socket: 0x30),
+            nextHopNode: 88,
+            protocolType: DDPConstants.protocolATP,
+            payload: payload,
+            preferShortDDP: true
+        )
+        #expect(shortFrame.lapType == TashTalkConstants.lapDDPShort)
+        #expect(shortFrame.payload.count == 5 + payload.count)
+        let wireShort = try shortFrame.encodeWithFCS()
+        let decodedShort = try #require(LLAPFrame.decodeVerified(frameWithFCS: wireShort))
+        let ddpShort = try #require(decodedShort.toDDPDatagram(localNetwork: 300))
+        #expect(ddpShort.isShortHeader)
+        #expect(ddpShort.source == AppleTalkAddress(network: 300, node: 12, socket: 0x30))
+        #expect(ddpShort.destination == AppleTalkAddress(network: 300, node: 88, socket: 250))
+        #expect(ddpShort.protocolType == DDPConstants.protocolATP)
+        #expect(ddpShort.payload == payload)
+
+        // Long DDP (routed networks 100 -> 300)
+        let longFrame = LLAPFrame.fromDDP(
+            destination: AppleTalkAddress(network: 300, node: 88, socket: 250),
+            source: AppleTalkAddress(network: 100, node: 12, socket: 0x30),
+            nextHopNode: 128, // router node
+            protocolType: DDPConstants.protocolATP,
+            payload: payload,
+            hopCount: 1,
+            preferShortDDP: true // must still use Long DDP because networks != 0!
+        )
+        #expect(longFrame.lapType == TashTalkConstants.lapDDPLong)
+        #expect(longFrame.destinationNode == 128)
+        let wireLong = try longFrame.encodeWithFCS()
+        let decodedLong = try #require(LLAPFrame.decodeVerified(frameWithFCS: wireLong))
+        let ddpLong = try #require(decodedLong.toDDPDatagram(localNetwork: 300))
+        #expect(!ddpLong.isShortHeader)
+        #expect(ddpLong.source == AppleTalkAddress(network: 100, node: 12, socket: 0x30))
+        #expect(ddpLong.destination == AppleTalkAddress(network: 300, node: 88, socket: 250))
+        #expect(ddpLong.hopCount == 1)
+        #expect(ddpLong.payload == payload)
+    }
+
+    // MARK: - URI Parsing & Serial Port Discovery
+
+    @Test("TashTalkConstants spec parser & serial device directory scanner")
+    func specParsingAndDiscovery() throws {
+        #expect(TashTalkConstants.parseSpec("tashtalk:///dev/cu.usbserial-FT1234") == "/dev/cu.usbserial-FT1234")
+        #expect(TashTalkConstants.parseSpec("tashtalk:/dev/ttyUSB0") == "/dev/ttyUSB0")
+        #expect(TashTalkConstants.parseSpec("/dev/cu.usbmodem14101") == "/dev/cu.usbmodem14101")
+        #expect(TashTalkConstants.parseSpec("en0") == nil)
+        #expect(TashTalkConstants.isTashTalkInterface("tashtalk:///dev/ttyUSB0"))
+        #expect(TashTalkConstants.isTashTalkInterface("/dev/cu.usbserial-123"))
+        #expect(TashTalkConstants.isTashTalkInterface("/dev/ttyACM0"))
+        #expect(!TashTalkConstants.isTashTalkInterface("en0"))
+        #expect(TashTalkConstants.shortDeviceName(for: "tashtalk:///dev/cu.usbserial-FT1234") == "cu.usbserial-FT1234")
+
+        // Deterministic fake /dev scan
+        #if !os(WASI)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-serial-scan-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fakeFiles = [
+            "cu.usbserial-FT999",
+            "cu.usbserial-A100",
+            "cu.usbmodem14101",
+            "cu.Bluetooth-Incoming-Port",
+            "ttyUSB0",
+            "ttyUSB1",
+            "ttyACM0",
+            "ttyS0",
+        ]
+        for f in fakeFiles {
+            FileManager.default.createFile(atPath: tempDir.appendingPathComponent(f).path, contents: nil)
+        }
+
+        let discovered = SerialPortDiscovery.scanDirectory(at: tempDir.path)
+        #if os(macOS)
+        #expect(discovered.map(\.name) == ["cu.usbserial-A100", "cu.usbserial-FT999", "cu.usbmodem14101"])
+        #elseif os(Linux)
+        #expect(discovered.map(\.name) == ["ttyUSB0", "ttyUSB1", "ttyACM0"])
+        #endif
+        #endif
+    }
+
+    // MARK: - Virtual Serial Loopback: Node Acquisition, DDP, AEP Ping & NBP
+
+    @Test("VirtualTashTalkBus node acquisition, firmware ENQ/ACK collision avoidance, and multi-node bitmap")
+    func virtualLoopbackNodeAcquisitionAndBitmap() async throws {
+        let bus = VirtualTashTalkBus()
+        let portA = bus.attachPort(name: "mac-plus")
+        let portB = bus.attachPort(name: "se30")
+
+        let nodeA = TashTalkService(
+            preferredNode: 42,
+            probeCount: 3,
+            probeInterval: .milliseconds(5),
+            serialStream: portA
+        )
+        try await nodeA.open(interface: "tashtalk://virtual-a", promiscuous: true)
+        defer { Task { await nodeA.close() } }
+
+        let addrA = try #require(await nodeA.acquiredLocalAddress())
+        #expect(addrA.node == 42)
+        // Verify node A programmed bit 42 into TashTalk's 256-bit bitmap
+        let bitmapA = try #require(await bus.nodeBitmap(for: portA.id))
+        #expect(bitmapA.contains(42))
+        #expect(!bitmapA.contains(0))
+        #expect(!bitmapA.contains(255))
+
+        // Node B requests the SAME preferred node 42 -> portA's simulated PIC auto-replies lapACK -> B picks a new node!
+        let nodeB = TashTalkService(
+            preferredNode: 42,
+            probeCount: 3,
+            probeInterval: .milliseconds(5),
+            serialStream: portB
+        )
+        try await nodeB.open(interface: "tashtalk://virtual-b", promiscuous: true)
+        defer { Task { await nodeB.close() } }
+
+        let addrB = try #require(await nodeB.acquiredLocalAddress())
+        #expect(addrB.node != 42)
+        #expect((1...127).contains(addrB.node))
+
+        // Update claimed nodes dynamically for multi-node / bridging mode
+        try await nodeA.setClaimedNodeIDs([100, 101, 255])
+        let updatedBitmap = try #require(await bus.nodeBitmap(for: portA.id))
+        #expect(updatedBitmap.contains(42))
+        #expect(updatedBitmap.contains(100))
+        #expect(updatedBitmap.contains(101))
+        #expect(!updatedBitmap.contains(255))
+    }
+
+    @Test("Two TashTalkService endpoints exchange Short/Long DDP, AEP Ping, and NBP over byte-fragmented virtual serial")
+    func virtualLoopbackDDPAEPAndNBP() async throws {
+        // Use rxChunkSize = 1 to stress-test single-byte UART framing delivery end-to-end!
+        let bus = VirtualTashTalkBus(rxChunkSize: 1)
+        let portA = bus.attachPort(name: "nodeA")
+        let portB = bus.attachPort(name: "nodeB")
+
+        let nodeA = TashTalkService(
+            preferredNode: 15,
+            probeCount: 2,
+            probeInterval: .milliseconds(5),
+            preferShortDDP: true,
+            serialStream: portA
+        )
+        let nodeB = TashTalkService(
+            isServerNode: true,
+            preferredNode: 140,
+            probeCount: 2,
+            probeInterval: .milliseconds(5),
+            serialStream: portB
+        )
+
+        try await nodeA.open(interface: "tashtalk://a", promiscuous: true)
+        try await nodeB.open(interface: "tashtalk://b", promiscuous: true)
+        defer {
+            Task {
+                await nodeA.close()
+                await nodeB.close()
+            }
+        }
+
+        let addrA = try #require(await nodeA.acquiredLocalAddress())
+        let addrB = try #require(await nodeB.acquiredLocalAddress())
+        #expect(addrA.node == 15)
+        #expect(addrB.node == 140)
+
+        // 1. Short DDP A -> B
+        let shortPayload = Data("ShortDDP over TashTalk".utf8)
+        try await nodeA.sendShortDDP(
+            destination: AppleTalkAddress(network: 0, node: addrB.node, socket: 0x40),
+            sourceSocket: 0x30,
+            protocolType: DDPConstants.protocolATP,
+            payload: shortPayload
+        )
+        let rxShort = try #require(await readUntilMatch(from: nodeB) { $0.destinationSocket == 0x40 })
+        #expect(rxShort.sourceNode == 15)
+        #expect(rxShort.destinationNode == 140)
+        #expect(rxShort.payload == shortPayload)
+
+        // 2. Long DDP B -> A
+        let longPayload = Data("LongDDP over TashTalk".utf8)
+        try await nodeB.sendLongDDP(
+            destination: AppleTalkAddress(network: 0, node: addrA.node, socket: 0x31),
+            sourceSocket: 0x41,
+            protocolType: DDPConstants.protocolATP,
+            payload: longPayload
+        )
+        let rxLong = try #require(await readUntilMatch(from: nodeA) { $0.destinationSocket == 0x31 })
+        #expect(rxLong.sourceNode == 140)
+        #expect(rxLong.destinationNode == 15)
+        #expect(rxLong.payload == longPayload)
+
+        // 3. Always-on AEP Echo Ping: A pings B on socket 4, B's built-in AEP responder replies!
+        let pingClient = AEPPingClient(io: nodeA)
+        let pingConfig = AEPPingConfiguration(
+            count: 2,
+            interval: .milliseconds(20),
+            timeout: .seconds(1),
+            payloadSize: 16,
+            sourceSocket: 0x55
+        )
+        let pingResult = try await pingClient.ping(
+            target: AppleTalkAddress(network: 0, node: addrB.node, socket: DDPConstants.aepSocket),
+            configuration: pingConfig
+        )
+        #expect(pingResult.replies.count == 2)
+        #expect(pingResult.replies.allSatisfy { $0.responder?.node == addrB.node })
+
+        // 4. NBP Broadcast Lookup A -> B, Reply B -> A
+        let lookupPkt = NBPBuilder.lookupPacket(
+            object: "=",
+            type: "AFPServer",
+            zone: "*",
+            id: 7,
+            address: AppleTalkAddress(network: 0, node: addrA.node, socket: 0x20)
+        )
+        try await nodeA.sendDDP(
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+            sourceSocket: 0x20,
+            protocolType: DDPConstants.protocolNBP,
+            payload: lookupPkt
+        )
+        let rxNBP = try #require(await readUntilMatch(from: nodeB) { $0.protocolType == DDPConstants.protocolNBP })
+        let parsedReq = try #require(NBPParser.parseLookupRequest(rxNBP.payload))
+        #expect(parsedReq.tuple.type == "AFPServer")
+
+        let replyTuple = NBPTuple(
+            network: 0,
+            node: addrB.node,
+            socket: 254,
+            object: "Macintosh SE",
+            type: "AFPServer",
+            zone: "*"
+        )
+        let nbpReply = NBPBuilder.lookupReplyPacket(id: parsedReq.id, tuples: [replyTuple])
+        let replyDest = AppleTalkAddress(
+            network: parsedReq.tuple.network,
+            node: parsedReq.tuple.node,
+            socket: parsedReq.tuple.socket
+        )
+        try await nodeB.sendDDP(
+            destination: replyDest,
+            sourceSocket: NBPConstants.nisSocket,
+            protocolType: DDPConstants.protocolNBP,
+            payload: nbpReply
+        )
+        let rxReply = try #require(await readUntilMatch(from: nodeA) { $0.protocolType == DDPConstants.protocolNBP })
+        let tuples = NBPParser.parseLookupReply(rxReply.payload)
+        #expect(tuples.count == 1)
+        #expect(tuples[0].object == "Macintosh SE")
+        #expect(tuples[0].node == 140)
+    }
+
+    private func readUntilMatch(
+        from service: TashTalkService,
+        maxAttempts: Int = 40,
+        predicate: (AppleTalkDatagram) -> Bool
+    ) async throws -> AppleTalkDatagram? {
+        for _ in 0..<maxAttempts {
+            if let d = try await service.readDDP(), predicate(d) {
+                return d
+            }
+        }
+        return nil
+    }
+}

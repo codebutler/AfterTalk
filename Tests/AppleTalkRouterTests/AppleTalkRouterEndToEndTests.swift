@@ -710,4 +710,121 @@ struct AppleTalkRouterEndToEndTests {
         await routerJoin.stop()
         await routerAlone.stop()
     }
+
+    // MARK: - 7. EtherTalk <-> TashTalk USB LocalTalk Bridging
+
+    @Test("EtherTalk and TashTalk Phase 1 LocalTalk ports bridge RTMP, ZIP, and cross-zone DDP/AEP traffic")
+    func etherTalkToTashTalkBridging() async throws {
+        let lanEth = RouterTestSwitch()
+        let ttBus = VirtualTashTalkBus()
+
+        let cfgEth = RouterPortConfig(
+            id: "ethEng",
+            kind: .etherTalk,
+            interface: "ethEng",
+            seedMode: .seed,
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            zones: ["Engineering"],
+            preferredNode: 1
+        )
+        let cfgTT = RouterPortConfig(
+            id: "tashtalk:cu.usbserial-test",
+            kind: .tashTalk,
+            interface: "/dev/cu.usbserial-test",
+            seedMode: .seed,
+            networkRange: AppleTalkNetworkRange(start: 300, end: 300),
+            zones: ["LocalTalk"],
+            preferredNode: 128
+        )
+
+        let ethMac: [UInt8] = [0x02, 0xCC, 0x01, 0, 0, 1]
+        let ethDev = lanEth.attachDevice(mac: ethMac)
+        defer { ethDev.close() }
+        let routerTTStream = ttBus.attachPort(name: "router-tashtalk")
+
+        let portEth = EtherTalkRouterPort(config: cfgEth, device: ethDev, mac: ethMac, probeCount: 2, probeInterval: .milliseconds(5))
+        let portTT = TashTalkRouterPort(config: cfgTT, serialStream: routerTTStream, probeCount: 2, probeInterval: .milliseconds(5))
+
+        let router = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [cfgEth, cfgTT]),
+            ports: [portEth, portTT]
+        )
+        try await router.start()
+        defer { Task { await router.stop() } }
+
+        // Verify router programmed its server node (128) into TashTalk's 256-bit bitmap
+        let routerBitmap = try #require(await ttBus.nodeBitmap(for: routerTTStream.id))
+        #expect(routerBitmap.contains(128))
+        #expect(!routerBitmap.contains(0))
+        #expect(!routerBitmap.contains(255))
+
+        // Classic Mac on TashTalk LocalTalk segment discovers router, learns Net 300 and zones!
+        let macTTStream = ttBus.attachPort(name: "mac-se")
+        let macTTService = TashTalkService(
+            preferredNode: 42,
+            probeCount: 2,
+            probeInterval: .milliseconds(5),
+            serialStream: macTTStream
+        )
+        try await macTTService.open(interface: "tashtalk:///dev/cu.usbserial-test", promiscuous: true)
+        defer { Task { await macTTService.close() } }
+
+        let (macAddr, ttDiscovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: "tashtalk:///dev/cu.usbserial-test",
+            io: macTTService,
+            replySocket: 0x20,
+            fetchZoneList: true,
+            probeTimeout: .milliseconds(400),
+            queryTimeout: .milliseconds(800)
+        )
+        #expect(macAddr.network == 300)
+        #expect(macAddr.node == 42)
+        #expect(ttDiscovery.myZone == "LocalTalk")
+        #expect(Set(ttDiscovery.zones) == Set(["Engineering", "LocalTalk"]))
+
+        // EtherTalk workstation on Net 100 discovers router and sends AEP Ping to Classic Mac on Net 300!
+        let ethClientMac: [UInt8] = [0x02, 0xCC, 0x01, 0, 0, 0x42]
+        let ethClientDev = lanEth.attachDevice(mac: ethClientMac)
+        defer { ethClientDev.close() }
+        let ethClientService = LocalAppleTalkService(device: ethClientDev, mac: ethClientMac)
+        try await ethClientService.open(interface: "ethEng", promiscuous: true)
+        defer { Task { await ethClientService.close() } }
+
+        let (ethAddr, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: "ethEng",
+            io: ethClientService,
+            replySocket: 0x22,
+            fetchZoneList: false,
+            probeTimeout: .milliseconds(400)
+        )
+        #expect((100...105).contains(ethAddr.network))
+
+        // Keep macTTService's reader active so its built-in AEP echoer answers the routed ping!
+        let pumpTask = Task {
+            while !Task.isCancelled {
+                _ = try? await macTTService.readDDP()
+            }
+        }
+        defer { pumpTask.cancel() }
+
+        let pingClient = AEPPingClient(io: ethClientService)
+        let pingResult = try await pingClient.ping(
+            target: AppleTalkAddress(network: 300, node: 42, socket: DDPConstants.aepSocket),
+            configuration: AEPPingConfiguration(
+                count: 2,
+                interval: .milliseconds(30),
+                timeout: .seconds(1),
+                payloadSize: 16,
+                sourceSocket: 0x55
+            )
+        )
+        #expect(pingResult.replies.count == 2)
+        #expect(pingResult.replies.allSatisfy { $0.responder == AppleTalkAddress(network: 300, node: 42, socket: DDPConstants.aepSocket) })
+
+        let snap = await router.snapshot()
+        #expect(snap.ports.contains(where: { $0.kind == .tashTalk && $0.isActive }))
+        #expect(snap.stats.totalForwarded >= 4)
+
+        await router.stop()
+    }
 }

@@ -41,6 +41,7 @@ enum ServerAddressTransport: Int32, CaseIterable {
     case appleTalk = 1
     case ltoUDP = 2
     case aurp = 3
+    case tashTalk = 4
 }
 
 /// A unified row inside the Chooser's server list.
@@ -91,6 +92,7 @@ struct ServerSelection {
     enum Transport {
         case etherTalk(interface: String, address: AppleTalkAddress)
         case ltoUDP(group: String, port: UInt16, address: AppleTalkAddress)
+        case tashTalk(device: String, address: AppleTalkAddress)
         case aurp(peerHost: String, peerPort: UInt16, localPort: UInt16, address: AppleTalkAddress)
         case tcp(host: String, port: UInt16)
     }
@@ -114,6 +116,9 @@ struct ServerSelection {
             return "\(addr.network).\(addr.node).\(addr.socket) · AppleTalk (\(iface))"
         case .ltoUDP(let group, let port, let addr):
             return "\(addr.network).\(addr.node).\(addr.socket) · LToUDP (\(group):\(port))"
+        case .tashTalk(let device, let addr):
+            let short = TashTalkConstants.shortDeviceName(for: device)
+            return "\(addr.network).\(addr.node).\(addr.socket) · TashTalk (\(short))"
         case .aurp(let peerHost, let peerPort, _, let addr):
             return "\(addr.network).\(addr.node).\(addr.socket) · AURP (\(peerHost):\(peerPort))"
         }
@@ -252,6 +257,8 @@ final class AppState {
     private static let browsingActiveDefaultsKey = "AfterTalkGUI.AppleTalkBrowsingActive"
     private static let addressTransportDefaultsKey = "AfterTalkGUI.ServerAddressTransport"
     private static let enableLToUDPDefaultsKey = "AfterTalkGUI.EnableLToUDP"
+    private static let enableTashTalkDefaultsKey = "AfterTalkGUI.EnableTashTalk"
+    private static let tashTalkDeviceDefaultsKey = "AfterTalkGUI.TashTalkDevice"
     private static let aurpPeersDefaultsKey = "AfterTalkGUI.AURPPeers"
     private static let autoDecodeArchivesDefaultsKey = "AfterTalkGUI.AutoDecodeArchivesOnUpload"
 
@@ -264,6 +271,7 @@ final class AppState {
     @State var showWidgetGallery: Bool = false
     @State var showSettings: Bool = false
     @State var selectedSettingsTab: Int32 = 0
+    @State var showAppleTalkTashTalkSection: Bool = false
     @State var showAppleTalkAURPSection: Bool = false
     @State var showAppleTalkAdvancedSection: Bool = false
     @State var showAppleShareActivity: Bool = false
@@ -286,6 +294,8 @@ final class AppState {
     @State var addressDraftLToUDPTarget: String = ""
     @State var addressDraftAURPPeer: String = ""
     @State var addressDraftAURPTarget: String = ""
+    @State var addressDraftTashTalkDevice: String = ""
+    @State var addressDraftTashTalkTarget: String = ""
     @State var addressDraftError: String = ""
 
     /// When set, the widget gallery captures itself to this path after a few frames.
@@ -324,6 +334,9 @@ final class AppState {
     @State var nbpZone: String = "*"
     @State var appleTalkBrowsingMode: Int32 = 1  // 1 = Active, 0 = Inactive
     @State var enableLToUDP: Bool = true
+    @State var enableTashTalk: Bool = false
+    @State var tashTalkDevicePath: String = ""
+    @State var availableSerialDevices: [SerialPortDevice] = []
     @State var aurpPeers: [String] = []
     @State var aurpPeerDraft: String = ""
     @State var selectedAURPPeerIndex: Int32 = -1
@@ -432,6 +445,14 @@ final class AppState {
         if defaults.object(forKey: Self.enableLToUDPDefaultsKey) != nil {
             enableLToUDP = defaults.bool(forKey: Self.enableLToUDPDefaultsKey)
         }
+        if defaults.object(forKey: Self.enableTashTalkDefaultsKey) != nil {
+            enableTashTalk = defaults.bool(forKey: Self.enableTashTalkDefaultsKey)
+            if enableTashTalk { showAppleTalkTashTalkSection = true }
+        }
+        if let storedSerial = defaults.string(forKey: Self.tashTalkDeviceDefaultsKey) {
+            tashTalkDevicePath = storedSerial
+            addressDraftTashTalkDevice = storedSerial
+        }
         if let storedPeers = defaults.stringArray(forKey: Self.aurpPeersDefaultsKey) {
             aurpPeers = storedPeers
             selectedAURPPeerIndex = storedPeers.isEmpty ? -1 : 0
@@ -495,6 +516,8 @@ final class AppState {
         defaults.set(globalLocalNode, forKey: Self.localNodeDefaultsKey)
         defaults.set(appleTalkBrowsingMode == 1, forKey: Self.browsingActiveDefaultsKey)
         defaults.set(enableLToUDP, forKey: Self.enableLToUDPDefaultsKey)
+        defaults.set(enableTashTalk, forKey: Self.enableTashTalkDefaultsKey)
+        defaults.set(tashTalkDevicePath, forKey: Self.tashTalkDeviceDefaultsKey)
         defaults.set(aurpPeers, forKey: Self.aurpPeersDefaultsKey)
     }
 
@@ -564,9 +587,10 @@ final class AppState {
         guard mountLabels.supportsHelperDaemon else { return false }
         if let iface = interface {
             let lower = iface.lowercased()
-            // LToUDP and AURP are pure userspace UDP transports; never route through BPF Helper.
+            // LToUDP, AURP, and TashTalk are direct userspace transports; never route through BPF Helper.
             if lower.hasPrefix(LToUDPConstants.interfacePrefix)
-                || lower.hasPrefix(AURPConstants.interfacePrefix) {
+                || lower.hasPrefix(AURPConstants.interfacePrefix)
+                || TashTalkConstants.isTashTalkInterface(iface) {
                 return false
             }
         }
@@ -843,6 +867,10 @@ final class AppState {
     }
 
     private func makeDatagramIO(forInterface iface: String, replySocket: UInt8, useXPC: Bool) -> AppleTalkDatagramIO {
+        if TashTalkConstants.isTashTalkInterface(iface),
+           let devPath = TashTalkConstants.parseSpec(iface) {
+            return TashTalkService(devicePath: devPath)
+        }
         if iface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) {
             let parsed = LToUDPConstants.parseSpec(iface)
             return LToUDPService(
@@ -1327,6 +1355,7 @@ final class AppState {
     func openAppleTalkRouterWindow() {
         if availableInterfaces.isEmpty { refreshInterfaces() }
         routerService.ensureDefaultPorts(defaultInterface: selectedInterfaceName)
+        refreshSerialDevices()
         showAppleTalkRouter = true
         SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
     }
@@ -1352,8 +1381,14 @@ final class AppState {
     /// Open the standalone Server Address window
     func openServerAddressModal() {
         addressDraftError = ""
+        refreshSerialDevices()
         if addressDraftInterface.isEmpty || !availableInterfaces.contains(addressDraftInterface) {
             addressDraftInterface = selectedInterfaceName
+        }
+        if addressDraftTashTalkDevice.isEmpty {
+            addressDraftTashTalkDevice = !tashTalkDevicePath.isEmpty
+                ? tashTalkDevicePath
+                : (availableSerialDevices.first?.path ?? "")
         }
         showServerAddressModal = true
         SetWindowFocus.now(AfterTalkWindowID.serverAddress)
@@ -1400,7 +1435,19 @@ final class AppState {
 
     // MARK: - Interfaces & Discovery
 
+    func refreshSerialDevices() {
+        let found = SerialPortDiscovery.availableDevices()
+        availableSerialDevices = found
+        if tashTalkDevicePath.isEmpty, let first = found.first {
+            tashTalkDevicePath = first.path
+        }
+        if addressDraftTashTalkDevice.isEmpty, let first = found.first {
+            addressDraftTashTalkDevice = first.path
+        }
+    }
+
     func refreshInterfaces() {
+        refreshSerialDevices()
         let found = PlatformFactory.activeEthernetInterfaces()
         availableInterfaces = found
         interfaceItems = NetworkInterfaceDisplay.items(for: found)
@@ -1442,10 +1489,14 @@ final class AppState {
     }
 
     /// Interfaces available for Virtual LaserWriter (PAP) sharing:
-    /// active Ethernet interfaces, LocalTalk over UDP (LToUDP), and configured AURP peers.
+    /// active Ethernet interfaces, LocalTalk over UDP (LToUDP), TashTalk, and configured AURP peers.
     var printSharingInterfaces: [String] {
         var list = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
         list.append(LToUDPConstants.interfaceString())
+        let trimmedSerial = tashTalkDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if enableTashTalk && !trimmedSerial.isEmpty {
+            list.append(TashTalkConstants.interfaceString(device: trimmedSerial))
+        }
         for peer in aurpPeers {
             if let parsed = AURPConstants.parseSpec(peer) {
                 list.append(AURPConstants.interfaceString(
@@ -1478,6 +1529,10 @@ final class AppState {
         }
         if enableLToUDP {
             targets.append(LToUDPConstants.interfaceString())
+        }
+        let trimmedSerial = tashTalkDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if enableTashTalk && !trimmedSerial.isEmpty {
+            targets.append(TashTalkConstants.interfaceString(device: trimmedSerial))
         }
         for peer in aurpPeers {
             if let parsed = AURPConstants.parseSpec(peer) {
@@ -1528,9 +1583,38 @@ final class AppState {
         }
     }
 
-    /// Build a `ServerSelection` for a Chooser NBP entity (EtherTalk, LToUDP, or AURP).
+    func setEnableTashTalk(_ enabled: Bool) {
+        guard enableTashTalk != enabled else { return }
+        enableTashTalk = enabled
+        if enabled && tashTalkDevicePath.isEmpty {
+            refreshSerialDevices()
+        }
+        persistAppleTalkPreferences()
+        if appleTalkBrowsingMode == 1 && showChooser {
+            restartDiscovery()
+        }
+    }
+
+    func setTashTalkDevicePath(_ path: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tashTalkDevicePath != trimmed else { return }
+        tashTalkDevicePath = trimmed
+        persistAppleTalkPreferences()
+        if enableTashTalk && appleTalkBrowsingMode == 1 && showChooser {
+            restartDiscovery()
+        }
+    }
+
+    /// Build a `ServerSelection` for a Chooser NBP entity (EtherTalk, LToUDP, TashTalk, or AURP).
     func serverSelection(for server: DiscoveredServer) -> ServerSelection? {
         let addr = AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
+        if TashTalkConstants.isTashTalkInterface(server.interface),
+           let devPath = TashTalkConstants.parseSpec(server.interface) {
+            return ServerSelection(
+                name: server.displayName,
+                transport: .tashTalk(device: devPath, address: addr)
+            )
+        }
         if server.interface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) {
             let parsed = LToUDPConstants.parseSpec(server.interface)
             return ServerSelection(
@@ -1788,7 +1872,7 @@ final class AppState {
         let useXPC: Bool = {
             switch selection.transport {
             case .etherTalk(let iface, _): return shouldUseHelper(forInterface: iface)
-            case .ltoUDP, .aurp: return false
+            case .ltoUDP, .tashTalk, .aurp: return false
             case .tcp: return shouldUseHelper(forInterface: nil)
             }
         }()
@@ -1818,6 +1902,15 @@ final class AppState {
                         localNode: localNode,
                         ioFactory: { @Sendable () -> AppleTalkDatagramIO in
                             LToUDPService(group: group, port: port)
+                        }
+                    )
+                case .tashTalk(let device, let address):
+                    transport = AppleTalkTransport(
+                        interface: TashTalkConstants.interfaceString(device: device),
+                        serverSLS: address,
+                        localNode: localNode,
+                        ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                            TashTalkService(devicePath: device)
                         }
                     )
                 case .aurp(let peerHost, let peerPort, let localPort, let address):
@@ -2291,6 +2384,11 @@ final class AppState {
             host = "\(addr.network).\(addr.node).\(addr.socket)"
             port = p
             iface = group
+        case .tashTalk(let device, let addr):
+            transportType = "tashtalk"
+            host = "\(addr.network).\(addr.node).\(addr.socket)"
+            port = 0
+            iface = device
         case .aurp(let peerHost, let peerPort, _, let addr):
             transportType = "aurp"
             host = "\(addr.network).\(addr.node).\(addr.socket)"
@@ -2345,6 +2443,11 @@ final class AppState {
                 && saved.port == p
             if !baseMatches { return false }
             return saved.interface == nil || saved.interface == group
+        case .tashTalk(let device, let addr):
+            let baseMatches = saved.transportType == "tashtalk"
+                && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
+            if !baseMatches { return false }
+            return saved.interface == nil || saved.interface == device
         case .aurp(let peerHost, let peerPort, _, let addr):
             let baseMatches = saved.transportType == "aurp"
                 && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
@@ -2405,6 +2508,20 @@ final class AppState {
             selection = ServerSelection(
                 name: saved.name,
                 transport: .ltoUDP(group: group, port: port, address: addr)
+            )
+        case "tashtalk":
+            guard let addr = try? PlatinumForm.parseAppleTalkAddress(saved.host) else {
+                showError(title: "Invalid Server Address", message: "Invalid saved TashTalk AppleTalk address: \(saved.host)")
+                return
+            }
+            let device = (saved.interface?.isEmpty == false) ? saved.interface! : tashTalkDevicePath
+            guard !device.isEmpty else {
+                showError(title: "No Serial Device", message: "Configure a TashTalk USB serial device in Settings → AppleTalk.")
+                return
+            }
+            selection = ServerSelection(
+                name: saved.name,
+                transport: .tashTalk(device: device, address: addr)
             )
         case "aurp":
             guard let addr = try? PlatinumForm.parseAppleTalkAddress(saved.host) else {

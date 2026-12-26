@@ -154,7 +154,14 @@ final class TimeServerService {
         let timeLordIO: AppleTalkDatagramIO?
         if startTimeLord {
             let lowerIface = effectiveInterface.lowercased()
-            if lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
+            if TashTalkConstants.isTashTalkInterface(effectiveInterface) {
+                guard let devPath = TashTalkConstants.parseSpec(effectiveInterface) else {
+                    isStarting = false
+                    errorMessage = "Invalid TashTalk serial device: \(effectiveInterface)"
+                    return
+                }
+                timeLordIO = TashTalkService(devicePath: devPath, isServerNode: true)
+            } else if lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
                 let spec = LToUDPConstants.parseSpec(effectiveInterface)
                 timeLordIO = LToUDPService(
                     group: spec?.group ?? LToUDPConstants.defaultMulticastGroup,

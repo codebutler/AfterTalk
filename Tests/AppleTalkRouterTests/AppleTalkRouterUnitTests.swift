@@ -44,12 +44,31 @@ struct AppleTalkRouterUnitTests {
         #expect(aurp.kind == .aurp)
         #expect(aurp.interface == "air.example.com:387")
         #expect(aurp.localPort == 1387)
+
+        let ttSeed = try RouterPortConfig.parseCLISpec("tashtalk@/dev/cu.usbserial-FT1234:300:LocalTalk")
+        #expect(ttSeed.kind == .tashTalk)
+        #expect(ttSeed.isExtended == false)
+        #expect(ttSeed.interface == "/dev/cu.usbserial-FT1234")
+        #expect(ttSeed.networkRange == AppleTalkNetworkRange(start: 300, end: 300))
+        #expect(ttSeed.zones == ["LocalTalk"])
+
+        let ttShorthand = try RouterPortConfig.parseCLISpec("/dev/ttyUSB0:301:PhoneNET")
+        #expect(ttShorthand.kind == .tashTalk)
+        #expect(ttShorthand.interface == "/dev/ttyUSB0")
+        #expect(ttShorthand.networkRange == AppleTalkNetworkRange(start: 301, end: 301))
+
+        let ttNonSeed = try RouterPortConfig.parseCLISpec("tashtalk@/dev/ttyUSB0:nonseed")
+        #expect(ttNonSeed.kind == .tashTalk)
+        #expect(ttNonSeed.seedMode == .nonSeed)
     }
 
-    @Test("Reject invalid LToUDP multi-net range and overlapping port ranges")
+    @Test("Reject invalid LToUDP/TashTalk multi-net range and overlapping port ranges")
     func validateInvalidConfigs() throws {
         #expect(throws: RouterConfigError.self) {
             _ = try RouterPortConfig.parseCLISpec("ltoudp:200-205:LocalTalk")
+        }
+        #expect(throws: RouterConfigError.self) {
+            _ = try RouterPortConfig.parseCLISpec("tashtalk@/dev/ttyUSB0:300-305:LocalTalk")
         }
 
         let p1 = try RouterPortConfig.parseCLISpec("en0:100-110:ZoneA")

@@ -38,7 +38,10 @@ struct PrintCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
     var aurpLocalPort: UInt16 = AURPConstants.defaultPort
 
-    @Option(name: .long, help: "Transport: ethertalk, ltoudp, aurp, or lpr (serve only)")
+    @Option(name: .long, help: "TashTalk USB serial device path (e.g. /dev/cu.usbserial-... or /dev/ttyUSB0)")
+    var serialDevice: String?
+
+    @Option(name: .long, help: "Transport: ethertalk, ltoudp, tashtalk, aurp, or lpr (serve only)")
     var transport: String?
 
     func resolveInterface() -> String {
@@ -64,6 +67,16 @@ struct PrintCommand: AsyncParsableCommand {
                 peerPort: parsed.peerPort,
                 localPort: aurpLocalPort
             )
+        } else if serialDevice != nil
+                    || transport?.lowercased() == "tashtalk"
+                    || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
+            let rawDev = serialDevice ?? interface ?? SerialPortDiscovery.availableDevices().first?.path ?? ""
+            let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !devPath.isEmpty else {
+                throw ValidationError("--serial-device <path> (or --interface /dev/cu.usbserial-...) is required for --transport tashtalk.")
+            }
+            iface = TashTalkConstants.interfaceString(device: devPath)
+            io = TashTalkService(devicePath: devPath, isServerNode: isServerNode)
         } else if ltoudp || ltoudpGroup != nil || transport?.lowercased() == "ltoudp" {
             let parsed = ltoudpGroup.flatMap { LToUDPConstants.parseSpec($0) }
             let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup

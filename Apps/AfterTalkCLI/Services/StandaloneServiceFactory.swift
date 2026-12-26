@@ -44,6 +44,9 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
         case .aurp(let peerHost, let peerPort, let localPort):
             interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
             io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        case .tashTalk(let device):
+            interface = TashTalkConstants.interfaceString(device: device)
+            io = TashTalkService(devicePath: device)
         }
 
         // Build interface spec with optional receive interface (EtherTalk only)
@@ -123,6 +126,9 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                     case .aurp(let peerHost, let peerPort, let localPort):
                         interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
                         io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                    case .tashTalk(let device):
+                        interface = TashTalkConstants.interfaceString(device: device)
+                        io = TashTalkService(devicePath: device)
                     }
 
                     // Build interface spec with optional receive interface (EtherTalk only)
@@ -323,6 +329,19 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                 serverSLS: serverAddress,
                 localNode: localNode ?? 1,
                 ioFactory: { AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort) }
+            )
+
+        case .tashTalk(let device):
+            guard let serverAddress = serverAddress else {
+                fatalError("TashTalk transport requires serverAddress")
+            }
+            let spec = TashTalkConstants.interfaceString(device: device)
+            let preferred = localNode
+            return AppleTalkTransport(
+                interface: spec,
+                serverSLS: serverAddress,
+                localNode: localNode ?? 1,
+                ioFactory: { TashTalkService(devicePath: device, preferredNode: preferred) }
             )
         }
     }

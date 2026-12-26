@@ -65,6 +65,8 @@ enum ScreenshotCapture {
                 await runProxyCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_INSPECTOR_CAPTURE"] == "1" {
                 await runInspectorCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_TASHTALK_CAPTURE"] == "1" {
+                await runTashTalkCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
                 await runMacIPCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_TIME_CAPTURE"] == "1" {
@@ -1682,6 +1684,7 @@ enum ScreenshotCapture {
         await waitFrames(150)
         Application.quit()
     }
+
     private static func runInspectorCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showChooser = false
         appState.showToolbar = false
@@ -1724,6 +1727,95 @@ enum ScreenshotCapture {
         Application.quit()
     }
 
+    private static func runTashTalkCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let savedEnableTT = appState.enableTashTalk
+        let savedPath = appState.tashTalkDevicePath
+        let savedDevices = appState.availableSerialDevices
+        let savedShowTT = appState.showAppleTalkTashTalkSection
+        let savedShowAURP = appState.showAppleTalkAURPSection
+        let savedShowAdv = appState.showAppleTalkAdvancedSection
+
+        // 1. Settings -> AppleTalk with detected USB serial adapter enabled
+        let demoDevices = [
+            SerialPortDevice(path: "/dev/cu.usbserial-FT8A1B2C", name: "cu.usbserial-FT8A1B2C", kind: .usbSerial),
+            SerialPortDevice(path: "/dev/cu.usbmodem14101", name: "cu.usbmodem14101", kind: .usbModem),
+        ]
+        appState.availableSerialDevices = demoDevices
+        appState.tashTalkDevicePath = demoDevices[0].path
+        appState.enableTashTalk = true
+        appState.showAppleTalkTashTalkSection = true
+        appState.showAppleTalkAURPSection = false
+        appState.showAppleTalkAdvancedSection = false
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Macintosh SE", type: "AFPServer", zone: "LocalTalk", network: 300, node: 42, socket: 254, interface: TashTalkConstants.interfaceString(device: demoDevices[0].path)),
+            ],
+            statuses: [
+                InterfaceBrowseStatus(interface: "en0", state: .browsing),
+                InterfaceBrowseStatus(interface: TashTalkConstants.interfaceString(device: demoDevices[0].path), state: .browsing),
+            ]
+        )
+        appState.selectedSettingsTab = 0
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("tashtalk-settings-detected.png", in: outputDir, focusedOnly: true)
+
+        // 2. Settings -> AppleTalk with graceful "No USB serial devices detected" state
+        appState.availableSerialDevices = []
+        appState.tashTalkDevicePath = ""
+        appState.enableTashTalk = false
+        appState.nbpBrowser.seedDemo(
+            entries: [],
+            statuses: [
+                InterfaceBrowseStatus(interface: "en0", state: .browsing),
+            ]
+        )
+        await waitFrames(350)
+        await snap("tashtalk-settings-empty.png", in: outputDir, focusedOnly: true)
+        appState.showSettings = false
+        await waitFrames(150)
+
+        // 3. AppleTalk Router with TashTalk LocalTalk port selected in Port Settings editor
+        appState.availableSerialDevices = demoDevices
+        let iface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+        appState.routerService.seedDemo(primaryInterface: iface)
+        // Add a TashTalk port and select it in the editable stopped state so the full Port Settings editor is visible
+        appState.routerService.isRunning = false
+        appState.routerService.ports.append(
+            RouterPortDraft(
+                kind: .tashTalk,
+                interface: demoDevices[0].path,
+                seedMode: .seed,
+                rangeStart: "300",
+                rangeEnd: "300",
+                zones: "PhoneNET"
+            )
+        )
+        appState.routerService.selectedPortIndex = Int32(appState.routerService.ports.count - 1)
+        appState.routerService.selectedTabIndex = 0
+        appState.showAppleTalkRouter = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+        await waitFrames(450)
+        await snap("tashtalk-router-port.png", in: outputDir, focusedOnly: true)
+        appState.showAppleTalkRouter = false
+
+        // Restore persisted state
+        appState.routerService.clearDemo()
+        appState.availableSerialDevices = savedDevices
+        appState.tashTalkDevicePath = savedPath
+        appState.enableTashTalk = savedEnableTT
+        appState.showAppleTalkTashTalkSection = savedShowTT
+        appState.showAppleTalkAURPSection = savedShowAURP
+        appState.showAppleTalkAdvancedSection = savedShowAdv
+        await waitFrames(150)
+        Application.quit()
+    }
     private static func runPacketMonitorCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showChooser = false
         appState.showToolbar = false

@@ -17,6 +17,8 @@ public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
     case etherTalk = "ethertalk"
     /// Zero-privilege LocalTalk over UDP multicast (239.192.76.84:1954).
     case ltoUDP = "ltoudp"
+    /// Native TashTalk USB serial LocalTalk (1 Mbps UART, RTS/CTS, Phase 1 LocalTalk).
+    case tashTalk = "tashtalk"
     /// RFC 1504 AURP exterior-router tunnel (UDP 387).
     case aurp = "aurp"
     /// Encrypted P2P Trusted Peer tunnel (WebRTC / STUN-UDP over Trystero/Nostr).
@@ -26,6 +28,7 @@ public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
         switch self {
         case .etherTalk: return "EtherTalk"
         case .ltoUDP: return "LocalTalk over UDP"
+        case .tashTalk: return "TashTalk (LocalTalk)"
         case .aurp: return "AURP"
         case .p2p: return "Peer-to-Peer"
         }
@@ -165,6 +168,7 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     /// Interface or endpoint identifier:
     /// - `.etherTalk`: BSD/Linux interface name (e.g. `"en0"`, `"vmenet0"`).
     /// - `.ltoUDP`: multicast `"group:port"` (default `"239.192.76.84:1954"`).
+    /// - `.tashTalk`: serial device path (e.g. `"/dev/cu.usbserial-FT1234"`, `"/dev/ttyUSB0"`).
     /// - `.aurp`: peer `"host:port"` (default port `387`).
     public var interface: String
     public var seedMode: RouterSeedMode
@@ -180,9 +184,9 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     public var forwardingPolicy: PortForwardingPolicy
 
     /// Whether this port uses Phase 2 extended addressing (EtherTalk, AURP, P2P) or
-    /// non-extended LocalTalk addressing (LToUDP).
+    /// non-extended Phase 1 LocalTalk addressing (LToUDP, TashTalk).
     public var isExtended: Bool {
-        kind != .ltoUDP
+        kind != .ltoUDP && kind != .tashTalk
     }
 
     /// Effective default zone (explicit `defaultZone` if present in `zones`, else first zone).
@@ -226,13 +230,19 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         if kind.isExterior {
             return
         }
+        if kind == .tashTalk {
+            let dev = TashTalkConstants.parseSpec(interface) ?? interface.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !dev.isEmpty else {
+                throw RouterConfigError.invalidPortSpec("TashTalk port '\(id)' requires a serial device path.")
+            }
+        }
         switch seedMode {
         case .seed, .softSeed:
             guard let range = networkRange, range.start >= 1, range.end <= 0xFEFF else {
                 throw RouterConfigError.missingSeedRange(id)
             }
-            if kind == .ltoUDP && range.start != range.end {
-                throw RouterConfigError.invalidNetworkRange("\(range.start)-\(range.end) (LToUDP is non-extended and uses a single network number)")
+            if !isExtended && range.start != range.end {
+                throw RouterConfigError.invalidNetworkRange("\(range.start)-\(range.end) (\(kind.displayName) is non-extended and uses a single network number)")
             }
             let nonEmptyZones = zones.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             guard !nonEmptyZones.isEmpty else {
@@ -252,13 +262,16 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     /// - `en0:softseed:100-105:Engineering` (EtherTalk soft-seed)
     /// - `ltoudp:200-200:LocalTalk` or `ltoudp:200:LocalTalk` (LToUDP default multicast group)
     /// - `ltoudp@239.192.76.84:1954:200:LocalTalk` (LToUDP custom multicast group/port)
+    /// - `tashtalk@/dev/cu.usbserial-FT1234:300:LocalTalk` (TashTalk USB LocalTalk seed)
+    /// - `tashtalk@/dev/ttyUSB0:nonseed` (TashTalk non-seed)
+    /// - `/dev/cu.usbserial-FT1234:300:LocalTalk` (TashTalk shorthand by serial device path)
     public static func parseCLISpec(_ spec: String) throws -> RouterPortConfig {
         let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw RouterConfigError.invalidPortSpec(spec)
         }
 
-        // Handle optional `ltoudp@group:port:...` prefix cleanly before splitting on ":"
+        // Handle optional `ltoudp@group:port:...` and `tashtalk@/dev/...:...` prefixes cleanly
         var head: String
         var tailParts: [String]
         if trimmed.lowercased().hasPrefix("ltoudp@") {
@@ -270,6 +283,14 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
             }
             head = "ltoudp@\(parts[0]):\(parts[1])"
             tailParts = Array(parts.dropFirst(2))
+        } else if trimmed.lowercased().hasPrefix("tashtalk@") {
+            let afterAt = String(trimmed.dropFirst("tashtalk@".count))
+            let parts = afterAt.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count >= 2, !parts[0].isEmpty else {
+                throw RouterConfigError.invalidPortSpec(spec)
+            }
+            head = "tashtalk@\(parts[0])"
+            tailParts = Array(parts.dropFirst())
         } else {
             let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
             guard parts.count >= 2 else {
@@ -281,10 +302,12 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
 
         let kind: RouterPortKind
         let iface: String
+        let portID: String
         let lowerHead = head.lowercased()
         if lowerHead == "ltoudp" {
             kind = .ltoUDP
             iface = "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
+            portID = "ltoudp"
         } else if lowerHead.hasPrefix("ltoudp@") {
             kind = .ltoUDP
             let rest = String(head.dropFirst("ltoudp@".count))
@@ -292,14 +315,28 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
                 throw RouterConfigError.invalidPortSpec(spec)
             }
             iface = "\(parsed.group):\(parsed.port)"
+            portID = "ltoudp"
+        } else if lowerHead.hasPrefix("tashtalk@") {
+            kind = .tashTalk
+            let rest = String(head.dropFirst("tashtalk@".count))
+            guard let devPath = TashTalkConstants.parseSpec(rest) ?? (rest.isEmpty ? nil : rest) else {
+                throw RouterConfigError.invalidPortSpec(spec)
+            }
+            iface = devPath
+            portID = "tashtalk:\(TashTalkConstants.shortDeviceName(for: devPath))"
+        } else if TashTalkConstants.isSerialDevicePath(head) {
+            kind = .tashTalk
+            iface = head
+            portID = "tashtalk:\(TashTalkConstants.shortDeviceName(for: head))"
         } else {
             kind = .etherTalk
             iface = head
+            portID = iface
         }
 
         if tailParts.count == 1 && tailParts[0].lowercased() == "nonseed" {
             return RouterPortConfig(
-                id: kind == .ltoUDP ? "ltoudp" : iface,
+                id: portID,
                 kind: kind,
                 interface: iface,
                 seedMode: .nonSeed
@@ -323,7 +360,7 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         let zonesRaw = tailParts[(idx + 1)...].joined(separator: ":")
 
         let range = try parseNetworkRange(rangeRaw)
-        if kind == .ltoUDP && range.start != range.end {
+        if (kind == .ltoUDP || kind == .tashTalk) && range.start != range.end {
             throw RouterConfigError.invalidNetworkRange(rangeRaw)
         }
 
@@ -336,7 +373,7 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         }
 
         let port = RouterPortConfig(
-            id: kind == .ltoUDP ? "ltoudp" : iface,
+            id: portID,
             kind: kind,
             interface: iface,
             seedMode: mode,

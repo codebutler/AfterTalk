@@ -245,7 +245,14 @@ final class PrintSharingService {
         let papIO: AppleTalkDatagramIO?
         if useAppleTalk {
             let lowerIface = interfaceName.lowercased()
-            if lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
+            if TashTalkConstants.isTashTalkInterface(interfaceName) {
+                guard let devPath = TashTalkConstants.parseSpec(interfaceName) else {
+                    isStarting = false
+                    errorMessage = "Invalid TashTalk serial device: \(interfaceName)"
+                    return
+                }
+                papIO = TashTalkService(devicePath: devPath, isServerNode: true)
+            } else if lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
                 let spec = LToUDPConstants.parseSpec(interfaceName)
                 papIO = LToUDPService(
                     group: spec?.group ?? LToUDPConstants.defaultMulticastGroup,

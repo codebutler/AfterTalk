@@ -18,7 +18,7 @@ struct NetworkInterfaceItem: Equatable {
     var label: String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
         let lower = bsdName.lowercased()
-        if lower.hasPrefix("ltoudp://") || lower.hasPrefix("aurp://") {
+        if lower.hasPrefix("ltoudp://") || lower.hasPrefix("aurp://") || lower.hasPrefix("tashtalk://") {
             return displayName.isEmpty ? bsdName : displayName
         }
         if displayName.isEmpty || displayName == bsdName {
@@ -46,7 +46,7 @@ enum NetworkInterfaceDisplay {
                 return NetworkInterfaceItem(bsdName: "", displayName: "No Interface")
             }
             let lower = bsd.lowercased()
-            if lower.hasPrefix("ltoudp://") || lower.hasPrefix("aurp://") {
+            if lower.hasPrefix("ltoudp://") || lower.hasPrefix("aurp://") || lower.hasPrefix("tashtalk://") {
                 return NetworkInterfaceItem(bsdName: bsd, displayName: label(for: bsd))
             }
             if let name = scMap[bsd], !name.isEmpty {
@@ -65,6 +65,11 @@ enum NetworkInterfaceDisplay {
             let host = String(bsdName.dropFirst("aurp://".count))
             return "AURP (\(host))"
         }
+        if bsdName.lowercased().hasPrefix("tashtalk://") {
+            let raw = String(bsdName.dropFirst("tashtalk://".count))
+            let short = raw.split(separator: "/").last.map(String.init) ?? raw
+            return "TashTalk (\(short))"
+        }
         let scMap = systemConfigurationNames()
         let display = scMap[bsdName].flatMap { $0.isEmpty ? nil : $0 } ?? heuristicName(for: bsdName)
         return NetworkInterfaceItem(bsdName: bsdName, displayName: display).label
@@ -78,6 +83,9 @@ enum NetworkInterfaceDisplay {
         if bsdName.lowercased().hasPrefix("aurp://") {
             let host = String(bsdName.dropFirst("aurp://".count))
             return "AURP (\(host))"
+        }
+        if bsdName.lowercased().hasPrefix("tashtalk://") {
+            return "TashTalk"
         }
         let scMap = systemConfigurationNames()
         if let name = scMap[bsdName], !name.isEmpty {
