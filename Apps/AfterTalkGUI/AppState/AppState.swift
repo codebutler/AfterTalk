@@ -166,6 +166,21 @@ final class AppState {
     var pendingErrorAlerts: [(title: String, message: String)] = []
     @State var connectingServerName: String = ""
 
+    // Classic AppleShare "Change Password..." capability & modal state (FPChangePassword 0x24)
+    @State var loginServerSupportsChangePassword: Bool = false
+    @State var showChangePasswordModal: Bool = false
+    @State var changePasswordOld: String = ""
+    @State var changePasswordNew: String = ""
+    @State var changePasswordVerify: String = ""
+    @State var changePasswordError: String = ""
+    @State var changePasswordPromptNote: String = ""
+    @State var isChangingPassword: Bool = false
+    @State var loginStatusNote: String = ""
+    var loginProbeTask: Task<Void, Never>?
+    var changePasswordTask: Task<Void, Never>?
+    /// Active authenticated/restricted AFPClient kept open when login returns -5041/-5042/-5045.
+    var pendingPasswordChangeClient: AFPClient?
+
     // Pending password remembered across Login -> VolumeSelect for Keychain save
     var pendingVolumePassword: String = ""
 

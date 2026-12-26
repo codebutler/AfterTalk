@@ -66,7 +66,24 @@ extension AppState {
 
     func beginLogin(for selection: ServerSelection) {
         stopAppleTalkDiscovery()
+        loginProbeTask?.cancel()
+        loginProbeTask = nil
+        changePasswordTask?.cancel()
+        changePasswordTask = nil
+        if let stale = pendingPasswordChangeClient {
+            pendingPasswordChangeClient = nil
+            Task { await stale.disconnect() }
+        }
         connectionError = ""
+        loginStatusNote = ""
+        loginServerSupportsChangePassword = false
+        showChangePasswordModal = false
+        changePasswordOld = ""
+        changePasswordNew = ""
+        changePasswordVerify = ""
+        changePasswordError = ""
+        changePasswordPromptNote = ""
+        isChangingPassword = false
         loginServer = selection
 
         // Always reset auth state cleanly before optionally restoring matching saved credentials
@@ -86,12 +103,30 @@ extension AppState {
             }
         }
         SetWindowFocus.now(AfterTalkWindowID.login)
+        probeLoginServerCapabilities(for: selection)
     }
 
     func cancelLogin() {
+        loginProbeTask?.cancel()
+        loginProbeTask = nil
+        changePasswordTask?.cancel()
+        changePasswordTask = nil
+        if let stale = pendingPasswordChangeClient {
+            pendingPasswordChangeClient = nil
+            Task { await stale.disconnect() }
+        }
         connectTask?.cancel()
         connectTask = nil
         isConnecting = false
+        isChangingPassword = false
+        showChangePasswordModal = false
+        loginServerSupportsChangePassword = false
+        changePasswordOld = ""
+        changePasswordNew = ""
+        changePasswordVerify = ""
+        changePasswordError = ""
+        changePasswordPromptNote = ""
+        loginStatusNote = ""
         loginServer = nil
         password = ""
         pendingVolumePassword = ""
@@ -105,17 +140,8 @@ extension AppState {
         }
     }
 
-    func connectToServer(_ selection: ServerSelection) {
-        connectTask?.cancel()
-        isConnecting = true
-        connectionError = ""
-        showErrorAlert = false
-        connectingServerName = selection.name
-
-        let currentLoginMode = loginMode
-        let currentUsername = username
-        let currentPassword = password
-        let currentSavePassword = savePassword
+    /// Construct the appropriate `AFPTransport` for `selection` honoring XPC helper settings.
+    private func makeAFPTransport(for selection: ServerSelection) -> AFPTransport {
         let localNode = parsedGlobalLocalNode
         let useXPC: Bool = {
             switch selection.transport {
@@ -124,66 +150,259 @@ extension AppState {
             case .tcp: return shouldUseHelper(forInterface: nil)
             }
         }()
+        switch selection.transport {
+        case .etherTalk(let interface, let address):
+            return AppleTalkTransport(
+                interface: interface,
+                serverSLS: address,
+                localNode: localNode,
+                ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                    #if os(macOS)
+                    if useXPC { return XPCDDPDatagramIO() }
+                    #endif
+                    return LocalAppleTalkService()
+                }
+            )
+        case .ltoUDP(let group, let port, let address):
+            return AppleTalkTransport(
+                interface: LToUDPConstants.interfaceString(group: group, port: port),
+                serverSLS: address,
+                localNode: localNode,
+                ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                    LToUDPService(group: group, port: port)
+                }
+            )
+        case .tashTalk(let device, let address):
+            return AppleTalkTransport(
+                interface: TashTalkConstants.interfaceString(device: device),
+                serverSLS: address,
+                localNode: localNode,
+                ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                    TashTalkService(devicePath: device)
+                }
+            )
+        case .aurp(let peerHost, let peerPort, let localPort, let address):
+            return AppleTalkTransport(
+                interface: AURPConstants.interfaceString(
+                    peerHost: peerHost,
+                    peerPort: peerPort,
+                    localPort: localPort
+                ),
+                serverSLS: address,
+                localNode: localNode,
+                ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                    AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                }
+            )
+        case .tcp(let host, let port):
+            #if os(macOS)
+            return useXPC
+                ? DSITransport(frameTransport: XPCDSIFrameTransport(host: host, port: port))
+                : DSITransport(host: host, port: port)
+            #else
+            return DSITransport(host: host, port: port)
+            #endif
+        }
+    }
+
+    /// Lightweight `FPGetSrvrInfo` (`GetStatus`) probe when `LoginScreen` opens so the classic
+    /// AppleShare Chooser "Change Password..." button appears whenever the server advertises
+    /// `SupportsChgPwd` (`0x0002`, *Inside AppleTalk* p. 13-95 / `ASIP 6.2.0 @ 1006ff9c`).
+    private func probeLoginServerCapabilities(for selection: ServerSelection) {
+        loginProbeTask?.cancel()
+        let transport = makeAFPTransport(for: selection)
+        let targetName = selection.name
+        let targetSubtitle = selection.subtitle
+        loginProbeTask = Task { @MainActor [weak self] in
+            do {
+                try await transport.connect()
+                let statusData = try await transport.getServerStatus()
+                await transport.disconnect()
+                guard !Task.isCancelled, let self else { return }
+                let info = try AFPServerInfo(data: statusData)
+                if let current = self.loginServer,
+                   current.name == targetName,
+                   current.subtitle == targetSubtitle {
+                    self.loginServerSupportsChangePassword = info.serverFlags.contains(.supportsChangeablePasswords)
+                }
+            } catch {
+                await transport.disconnect()
+            }
+        }
+    }
+
+    /// Open the Classic Mac OS 9 Platinum "Change Password" modal dialog over `LoginScreen`.
+    func openChangePasswordDialog(forcedReason: String = "") {
+        changePasswordTask?.cancel()
+        changePasswordTask = nil
+        changePasswordOld = password
+        changePasswordNew = ""
+        changePasswordVerify = ""
+        changePasswordError = ""
+        changePasswordPromptNote = forcedReason
+        isChangingPassword = false
+        showChangePasswordModal = true
+        SetWindowFocus.now(AfterTalkWindowID.changePassword)
+    }
+
+    /// Dismiss the "Change Password" modal and clear sensitive buffers.
+    func cancelChangePassword() {
+        changePasswordTask?.cancel()
+        changePasswordTask = nil
+        if let pending = pendingPasswordChangeClient {
+            pendingPasswordChangeClient = nil
+            Task { await pending.disconnect() }
+        }
+        changePasswordOld = ""
+        changePasswordNew = ""
+        changePasswordVerify = ""
+        changePasswordError = ""
+        changePasswordPromptNote = ""
+        isChangingPassword = false
+        showChangePasswordModal = false
+        if loginServer != nil {
+            SetWindowFocus.now(AfterTalkWindowID.login)
+        }
+    }
+
+    /// Execute AFP `FPChangePassword` (`0x24`) from the Platinum "Change Password" modal.
+    func submitChangePassword() {
+        guard let selection = loginServer else { return }
+        let currentUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !currentUsername.isEmpty else {
+            changePasswordError = "Enter your user name before changing your password."
+            return
+        }
+        guard !changePasswordNew.isEmpty else {
+            changePasswordError = "Enter a new password."
+            return
+        }
+        guard changePasswordNew == changePasswordVerify else {
+            changePasswordError = "The new passwords do not match."
+            return
+        }
+
+        changePasswordTask?.cancel()
+        isChangingPassword = true
+        changePasswordError = ""
+
+        let oldPwd = changePasswordOld
+        let newPwd = changePasswordNew
+        let currentSavePassword = savePassword
+        let existingClient = pendingPasswordChangeClient
+        let isForcedFlow = existingClient != nil
+
+        changePasswordTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var temporaryClient: AFPClient?
+            do {
+                let client: AFPClient
+                if let existing = existingClient {
+                    client = existing
+                } else {
+                    let transport = self.makeAFPTransport(for: selection)
+                    let created = AFPClient(transport: transport)
+                    temporaryClient = created
+                    try await created.connect()
+                    try Task.checkCancellation()
+                    do {
+                        try await created.login(username: currentUsername, password: oldPwd)
+                    } catch let err as AFPError {
+                        guard await created.requiresPasswordChange else { throw err }
+                    }
+                    try Task.checkCancellation()
+                    client = created
+                }
+
+                try await client.changePassword(
+                    username: currentUsername,
+                    oldPassword: oldPwd,
+                    newPassword: newPwd
+                )
+                try Task.checkCancellation()
+
+                // Success: update LoginScreen password field & clear modal buffers
+                self.password = newPwd
+                self.changePasswordOld = ""
+                self.changePasswordNew = ""
+                self.changePasswordVerify = ""
+                self.changePasswordError = ""
+                self.changePasswordPromptNote = ""
+                self.isChangingPassword = false
+                self.showChangePasswordModal = false
+
+                if isForcedFlow {
+                    self.pendingPasswordChangeClient = nil
+                    try await self.finishAuthenticatedLogin(
+                        client: client,
+                        selection: selection,
+                        username: currentUsername,
+                        password: newPwd,
+                        isGuest: false,
+                        savePassword: currentSavePassword
+                    )
+                } else {
+                    await client.disconnect()
+                    self.loginStatusNote = "Password changed. Click Connect to sign in."
+                    SetWindowFocus.now(AfterTalkWindowID.login)
+                }
+            } catch is CancellationError {
+                if let tmp = temporaryClient {
+                    await tmp.disconnect()
+                }
+                self.isChangingPassword = false
+            } catch {
+                if let tmp = temporaryClient {
+                    await tmp.disconnect()
+                }
+                self.isChangingPassword = false
+                self.changePasswordError = Self.friendlyChangePasswordError(error)
+            }
+        }
+    }
+
+    private static func friendlyChangePasswordError(_ error: Error) -> String {
+        if let afp = error as? AFPError, let code = afp.resultCode {
+            switch AFPResultCode(rawValue: code) {
+            case .userNotAuth:
+                return "Your current password is incorrect."
+            case .pwdSameErr:
+                return "Your new password must be different from your old password."
+            case .pwdTooShortErr:
+                return "Your new password is too short for this server."
+            case .accessDenied:
+                return "You are not allowed to change your password on this server."
+            case .callNotSupported:
+                return "This server does not support changing passwords."
+            case .badUAM:
+                return "This server does not support password changes with its authentication method."
+            default:
+                break
+            }
+        }
+        return error.localizedDescription
+    }
+
+    func connectToServer(_ selection: ServerSelection) {
+        loginProbeTask?.cancel()
+        loginProbeTask = nil
+        connectTask?.cancel()
+        isConnecting = true
+        connectionError = ""
+        loginStatusNote = ""
+        showErrorAlert = false
+        connectingServerName = selection.name
+
+        let currentLoginMode = loginMode
+        let currentUsername = username
+        let currentPassword = password
+        let currentSavePassword = savePassword
 
         connectTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var createdClient: AFPClient?
             do {
-                let transport: AFPTransport
-                switch selection.transport {
-                case .etherTalk(let interface, let address):
-                    transport = AppleTalkTransport(
-                        interface: interface,
-                        serverSLS: address,
-                        localNode: localNode,
-                        ioFactory: { @Sendable () -> AppleTalkDatagramIO in
-                            #if os(macOS)
-                            if useXPC { return XPCDDPDatagramIO() }
-                            #endif
-                            return LocalAppleTalkService()
-                        }
-                    )
-                case .ltoUDP(let group, let port, let address):
-                    transport = AppleTalkTransport(
-                        interface: LToUDPConstants.interfaceString(group: group, port: port),
-                        serverSLS: address,
-                        localNode: localNode,
-                        ioFactory: { @Sendable () -> AppleTalkDatagramIO in
-                            LToUDPService(group: group, port: port)
-                        }
-                    )
-                case .tashTalk(let device, let address):
-                    transport = AppleTalkTransport(
-                        interface: TashTalkConstants.interfaceString(device: device),
-                        serverSLS: address,
-                        localNode: localNode,
-                        ioFactory: { @Sendable () -> AppleTalkDatagramIO in
-                            TashTalkService(devicePath: device)
-                        }
-                    )
-                case .aurp(let peerHost, let peerPort, let localPort, let address):
-                    transport = AppleTalkTransport(
-                        interface: AURPConstants.interfaceString(
-                            peerHost: peerHost,
-                            peerPort: peerPort,
-                            localPort: localPort
-                        ),
-                        serverSLS: address,
-                        localNode: localNode,
-                        ioFactory: { @Sendable () -> AppleTalkDatagramIO in
-                            AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-                        }
-                    )
-                case .tcp(let host, let port):
-                    #if os(macOS)
-                    transport = useXPC
-                        ? DSITransport(frameTransport: XPCDSIFrameTransport(host: host, port: port))
-                        : DSITransport(host: host, port: port)
-                    #else
-                    transport = DSITransport(host: host, port: port)
-                    #endif
-                }
-
+                let transport = self.makeAFPTransport(for: selection)
                 let client = AFPClient(transport: transport)
                 createdClient = client
                 try await client.connect()
@@ -192,78 +411,40 @@ extension AppState {
                 if currentLoginMode == 0 {
                     try await client.loginGuest()
                 } else {
-                    try await client.login(username: currentUsername, password: currentPassword)
+                    do {
+                        try await client.login(username: currentUsername, password: currentPassword)
+                    } catch let err as AFPError {
+                        // AFP 2.1 p. 9 / AppleShare 3.8.8 PACK -4096 @ 0x0c62:
+                        // -5041/-5042/-5045 keep the session open for immediate FPChangePassword.
+                        if await client.requiresPasswordChange {
+                            let reason: String
+                            switch err.resultCode.flatMap(AFPResultCode.init(rawValue:)) {
+                            case .pwdExpiredErr:
+                                reason = "Your password has expired and must be changed."
+                            case .pwdTooShortErr:
+                                reason = "Your password is too short and must be changed."
+                            default:
+                                reason = "You must change your password before connecting."
+                            }
+                            self.pendingPasswordChangeClient = client
+                            self.loginServerSupportsChangePassword = true
+                            self.isConnecting = false
+                            self.openChangePasswordDialog(forcedReason: reason)
+                            return
+                        }
+                        throw err
+                    }
                 }
                 try Task.checkCancellation()
 
-                // Get volumes & server metadata
-                let vols = try await client.getVolumes()
-                try Task.checkCancellation()
-
-                let reportedName = await client.serverName
-                let resolvedServerName = (!reportedName.isEmpty && reportedName != "Unknown")
-                    ? reportedName
-                    : selection.name
-                let machineType = await client.machineType
-                let afpVersionStr = await client.afpVersion.rawValue
-
-                let matchingSaved = savedServerStore.servers.first(where: { s in
-                    self.matchesSavedServer(s, selection: selection)
-                })
-
-                var preselectedIdx: Int32 = 0
-                if let saved = matchingSaved, !saved.lastVolume.isEmpty,
-                   let idx = vols.firstIndex(where: { $0.name == saved.lastVolume }) {
-                    preselectedIdx = Int32(idx)
-                }
-
-                let defaultDest: Int32
-                if preferFinderDestinationOnNextConnect && fskitService.extensionStatus.isWorking {
-                    defaultDest = 1
-                } else if let saved = matchingSaved, saved.preferredOpenInFinder && fskitService.extensionStatus.isWorking {
-                    defaultDest = 1
-                } else {
-                    defaultDest = 0
-                }
-                let defaultReadOnly = matchingSaved?.preferredReadOnly ?? false
-                preferFinderDestinationOnNextConnect = false
-
-                // If another VolumeSelect window was open and unused, clean it up first
-                if let oldVolSelect = volumeSelectState {
-                    releaseClientIfUnused(oldVolSelect.client)
-                }
-
-                managedClients[ObjectIdentifier(client)] = client
-                clientContexts[ObjectIdentifier(client)] = ClientConnectionContext(
+                try await self.finishAuthenticatedLogin(
+                    client: client,
                     selection: selection,
                     username: currentUsername,
                     password: currentPassword,
                     isGuest: currentLoginMode == 0,
                     savePassword: currentSavePassword
                 )
-                startListeningForServerEvents(
-                    client: client,
-                    serverName: resolvedServerName,
-                    machineType: machineType,
-                    afpVersionString: afpVersionStr
-                )
-                loginServer = nil
-                volumeSelectState = VolumeSelectState(
-                    client: client,
-                    serverName: resolvedServerName,
-                    machineType: machineType,
-                    selection: selection,
-                    username: currentUsername,
-                    password: currentPassword,
-                    isGuest: currentLoginMode == 0,
-                    savePassword: currentSavePassword,
-                    volumes: vols,
-                    selectedVolumeIndex: preselectedIdx,
-                    volumePassword: pendingVolumePassword,
-                    openDestination: defaultDest,
-                    openReadOnly: defaultReadOnly
-                )
-                SetWindowFocus.now(AfterTalkWindowID.volumeSelect)
             } catch is CancellationError {
                 if let client = createdClient {
                     await client.disconnect()
@@ -276,6 +457,86 @@ extension AppState {
             }
             isConnecting = false
         }
+    }
+
+    private func finishAuthenticatedLogin(
+        client: AFPClient,
+        selection: ServerSelection,
+        username currentUsername: String,
+        password currentPassword: String,
+        isGuest: Bool,
+        savePassword currentSavePassword: Bool
+    ) async throws {
+        // Get volumes & server metadata
+        let vols = try await client.getVolumes()
+        try Task.checkCancellation()
+
+        let reportedName = await client.serverName
+        let resolvedServerName = (!reportedName.isEmpty && reportedName != "Unknown")
+            ? reportedName
+            : selection.name
+        let machineType = await client.machineType
+        let afpVersionStr = await client.afpVersion.rawValue
+
+        let matchingSaved = savedServerStore.servers.first(where: { s in
+            self.matchesSavedServer(s, selection: selection)
+        })
+
+        var preselectedIdx: Int32 = 0
+        if let saved = matchingSaved, !saved.lastVolume.isEmpty,
+           let idx = vols.firstIndex(where: { $0.name == saved.lastVolume }) {
+            preselectedIdx = Int32(idx)
+        }
+
+        let defaultDest: Int32
+        if preferFinderDestinationOnNextConnect && fskitService.extensionStatus.isWorking {
+            defaultDest = 1
+        } else if let saved = matchingSaved, saved.preferredOpenInFinder && fskitService.extensionStatus.isWorking {
+            defaultDest = 1
+        } else {
+            defaultDest = 0
+        }
+        let defaultReadOnly = matchingSaved?.preferredReadOnly ?? false
+        preferFinderDestinationOnNextConnect = false
+
+        // If another VolumeSelect window was open and unused, clean it up first
+        if let oldVolSelect = volumeSelectState {
+            releaseClientIfUnused(oldVolSelect.client)
+        }
+
+        managedClients[ObjectIdentifier(client)] = client
+        clientContexts[ObjectIdentifier(client)] = ClientConnectionContext(
+            selection: selection,
+            username: currentUsername,
+            password: currentPassword,
+            isGuest: isGuest,
+            savePassword: currentSavePassword
+        )
+        startListeningForServerEvents(
+            client: client,
+            serverName: resolvedServerName,
+            machineType: machineType,
+            afpVersionString: afpVersionStr
+        )
+        loginServer = nil
+        loginServerSupportsChangePassword = false
+        loginStatusNote = ""
+        volumeSelectState = VolumeSelectState(
+            client: client,
+            serverName: resolvedServerName,
+            machineType: machineType,
+            selection: selection,
+            username: currentUsername,
+            password: currentPassword,
+            isGuest: isGuest,
+            savePassword: currentSavePassword,
+            volumes: vols,
+            selectedVolumeIndex: preselectedIdx,
+            volumePassword: pendingVolumePassword,
+            openDestination: defaultDest,
+            openReadOnly: defaultReadOnly
+        )
+        SetWindowFocus.now(AfterTalkWindowID.volumeSelect)
     }
 
     func openVolume(keepDialogOpen: Bool = false) {

@@ -25,6 +25,7 @@ public actor AFPSession {
     // Session state
     private var _isConnected = false
     private var _isLoggedIn = false
+    private var _loggedInUsername: String?
     private var openVolumes: [String: OpenVolume] = [:]
     private var currentVolumeName: String?
     private var currentPath: [String] = []
@@ -48,6 +49,7 @@ public actor AFPSession {
     /// Login with username and password
     public func login(username: String, password: String) async throws {
         guard _isConnected else { throw AFPSessionError.notConnected }
+        _loggedInUsername = username
         try await client.login(username: username, password: password)
         _isLoggedIn = true
         if readOnly {
@@ -60,6 +62,7 @@ public actor AFPSession {
     /// verbatim (see `AFPClient.login(method:user:password:)`).
     public func login(method: AFPLoginMethod, user: [UInt8], password: [UInt8]) async throws {
         guard _isConnected else { throw AFPSessionError.notConnected }
+        _loggedInUsername = MacRomanCodec.decode(user) ?? String(decoding: user, as: UTF8.self)
         try await client.login(method: method, user: user, password: password)
         _isLoggedIn = true
         if readOnly {
@@ -71,6 +74,7 @@ public actor AFPSession {
     public func loginGuest() async throws {
         guard _isConnected else { throw AFPSessionError.notConnected }
         try await client.loginGuest()
+        _loggedInUsername = nil
         _isLoggedIn = true
         if readOnly {
             await client.setReadOnly(true)
@@ -103,6 +107,7 @@ public actor AFPSession {
         await client.disconnect()
         _isConnected = false
         _isLoggedIn = false
+        _loggedInUsername = nil
         logger.info("Disconnected")
     }
 
@@ -114,6 +119,48 @@ public actor AFPSession {
     /// Whether the session is logged in
     public var isLoggedIn: Bool {
         _isLoggedIn
+    }
+
+    /// Username of the currently authenticated registered user, or `nil` for guest / unauthenticated sessions.
+    public var loggedInUsername: String? {
+        _loggedInUsername
+    }
+
+    /// True if the connected server advertised `SupportsChgPwd` (`0x0002`) in `FPGetSrvrInfo`.
+    public var supportsChangePassword: Bool {
+        get async { await client.supportsChangePassword }
+    }
+
+    /// True if login returned `-5041`/`-5042`/`-5045` and the session requires `FPChangePassword` (`0x24`).
+    public var requiresPasswordChange: Bool {
+        get async { await client.requiresPasswordChange }
+    }
+
+    /// Change the authenticated user's password via `FPChangePassword` (`0x24`).
+    ///
+    /// Supports Cleartext, Randnum (with automatic 2-Way fallback), and 2-round-trip DHCAST128.
+    /// Completing a password change after a forced `-5041`/`-5042`/`-5045` login unlocks the session.
+    public func changePassword(
+        username: String,
+        oldPassword: String,
+        newPassword: String,
+        uam: String? = nil
+    ) async throws {
+        guard _isConnected else { throw AFPSessionError.notConnected }
+        let needsChange = await client.requiresPasswordChange
+        guard _isLoggedIn || needsChange else { throw AFPSessionError.notLoggedIn }
+        try await client.changePassword(
+            username: username,
+            oldPassword: oldPassword,
+            newPassword: newPassword,
+            uam: uam
+        )
+        if needsChange {
+            _isLoggedIn = true
+            if readOnly {
+                await client.setReadOnly(true)
+            }
+        }
     }
 
     /// Whether the session is in read-only mode

@@ -337,6 +337,16 @@ AFTERTALK_PASSWORD="<password>" aft afp connect \
   --command "get RemoteFile.txt /tmp/local.txt"
 ```
 
+**Change password (`FPChangePassword` `0x24`, DHCAST128 / Randnum / Cleartext):**
+```bash
+# Standalone subcommand (supports normal and expired-password accounts)
+AFTERTALK_PASSWORD="<old>" AFTERTALK_NEW_PASSWORD="<new>" \
+  aft afp passwd --host 192.168.1.100 --user <username>
+
+# Or inside an interactive `aft afp connect` REPL session:
+# afp:/Macintosh HD> passwd
+```
+
 AFP login greetings, live server broadcast messages, and server shutdown countdown warnings (`FPGetSrvrMsg` and ASP/DSI Attention) are emitted cleanly to `stderr` so `stdout` stays script-safe when piping or running `--command`.
 
 ### AFP Server (`aft afp serve`)

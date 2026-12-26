@@ -130,6 +130,9 @@ extension AppState {
         case .login:
             cancelLogin()
             _focusedWindow = nil
+        case .changePassword:
+            cancelChangePassword()
+            _focusedWindow = .login
         case .chooser:
             stopDiscovery()
             showChooser = false

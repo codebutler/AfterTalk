@@ -88,6 +88,28 @@ final class CLIState: @unchecked Sendable {
         try await session.login(username: username, password: password)
     }
 
+    var loggedInUsername: String? {
+        get async { await session.loggedInUsername }
+    }
+
+    var supportsChangePassword: Bool {
+        get async { await session.supportsChangePassword }
+    }
+
+    func changePassword(
+        username: String,
+        oldPassword: String,
+        newPassword: String,
+        uam: String? = nil
+    ) async throws {
+        try await session.changePassword(
+            username: username,
+            oldPassword: oldPassword,
+            newPassword: newPassword,
+            uam: uam
+        )
+    }
+
     // MARK: - Volumes (delegate to session)
 
     func getVolumes() async throws -> [VolumeListEntry] {
