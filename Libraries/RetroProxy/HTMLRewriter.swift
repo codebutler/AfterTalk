@@ -251,7 +251,10 @@ public enum HTMLRewriter {
     /// `SwiftSoup`, rewrites `https://` (and optionally Wayback) URLs across all URL
     /// attributes, `srcset` lists, `<meta http-equiv="refresh">`, inline `style`
     /// attributes, and `<style>` blocks, normalizes `<meta charset>` declarations to
-    /// `utf-8` when `normalizeCharsetToUTF8` is `true`, and serializes clean HTML.
+    /// `utf-8` when `normalizeCharsetToUTF8` is `true`, and serializes clean HTML
+    /// without reusing raw source entity slices (so modern hexadecimal character
+    /// references such as `&#x2F;` and `&#x27;` are emitted as decoded characters
+    /// compatible with HTML 3.2 browsers like Mac OS 8.1 Internet Explorer 4.01).
     public static func rewriteHTMLForTLSDowngrade(
         _ html: String,
         unwrapWayback: Bool = false,
@@ -270,6 +273,15 @@ public enum HTMLRewriter {
             )
             if normalizeCharsetToUTF8 {
                 try normalizeDocumentMetaCharsetToUTF8(doc)
+            }
+            // When the source HTML contains HTML 4.0+ hexadecimal numeric references
+            // (`&#x...;` / `&#X...;`), serialize without SwiftSoup's raw source-range
+            // reuse optimization so parsed characters (e.g. `&#x2F;` -> `/`, `&#x27;` -> `'`)
+            // are emitted cleanly instead of being copied verbatim into Classic browsers
+            // (such as Mac OS 8.1 IE 4.01) that mangle `&#x...;` into `x2F;` / `x27;`.
+            if html.contains("&#x") || html.contains("&#X") {
+                let utf8Bytes = try doc.outerHtmlUTF8WithoutSourceReuse()
+                return String(decoding: utf8Bytes, as: UTF8.self)
             }
             return try doc.outerHtml()
         } catch {
@@ -347,11 +359,13 @@ public enum HTMLRewriter {
             // 2. Remove executable, stylesheet, vector, and media elements via DOM selectors.
             try body.select(retroRemovedSelector).remove()
 
-            // 3. Unwrap <picture> (preserving fallback <img>) and <noscript> fallback markup.
+            // 3. Unwrap <picture> (preserving fallback <img>) and <noscript> fallback markup,
+            //    then re-prune any forbidden tags that were nested inside <noscript>.
             try body.select("picture source").remove()
             for el in try body.select("picture, noscript").array() {
                 try el.unwrap()
             }
+            try body.select(retroRemovedSelector).remove()
 
             // 4. Strip HTML comment nodes recursively from the DOM tree.
             removeCommentNodes(in: body)
@@ -366,11 +380,11 @@ public enum HTMLRewriter {
                     try el.tagName("div")
                 } else if tagLower == "figcaption" {
                     try el.tagName("p")
-                    let inner = try el.html()
+                    let inner = String(decoding: try el.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
                     try el.html("<i>\(inner)</i>")
                 } else if tagLower == "summary" {
                     try el.tagName("p")
-                    let inner = try el.html()
+                    let inner = String(decoding: try el.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
                     try el.html("<b>\(inner)</b>")
                 }
 
@@ -391,6 +405,20 @@ public enum HTMLRewriter {
                         try el.removeAttr(key)
                     }
                 }
+
+                // Neutralize `javascript:` and `vbscript:` pseudo-protocol URLs (RFC 3986 §3.1)
+                // so clicking links or submitting forms in Classic IE 4.01 / Netscape never
+                // triggers JScript runtime errors.
+                for attrName in singleURLAttributes where el.hasAttr(attrName) {
+                    let val = try el.attr(attrName)
+                    if isScriptSchemeURL(val) {
+                        if attrName == "href" {
+                            try el.attr("href", "#")
+                        } else {
+                            try el.removeAttr(attrName)
+                        }
+                    }
+                }
             }
 
             // 6. Rewrite remaining https:// URLs across all surviving DOM elements.
@@ -400,10 +428,15 @@ public enum HTMLRewriter {
                 onDowngradedAuthority: onDowngradedAuthority
             )
 
-            // 7. Convert smart typography to HTML entities and encode any remaining non-ASCII
-            //    scalars as `&#...;` numeric character references so the byte stream strictly
-            //    conforms to the declared `charset=iso-8859-1`.
-            let normalized = normalizeTypographyForClassicMac(try body.html())
+            // 7. Serialize WITHOUT SwiftSoup raw source-range reuse so that EVERY parsed
+            //    hex/decimal/named HTML entity (`&#x2F;`, `&#x27;`, `&ndash;`, `&mdash;`,
+            //    `&ldquo;`, `&rdquo;`, `&apos;`, etc.) is emitted from the decoded DOM tree
+            //    with only minimal HTML 2.0/3.2 escaping (`&amp;`, `&lt;`, `&gt;`, `&quot;`,
+            //    `&nbsp;`). Then map Unicode typographic scalars to Classic Mac–safe ASCII
+            //    or HTML 3.2 entities and encode remaining non-ASCII scalars as decimal
+            //    `&#...;` references for strict `charset=iso-8859-1` byte agreement.
+            let freshBodyHTML = String(decoding: try body.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
+            let normalized = normalizeTypographyForClassicMac(freshBodyHTML)
             let asciiSafeBody = encodeNonASCIIAsNumericEntities(normalized)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -426,31 +459,94 @@ public enum HTMLRewriter {
             .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
-    /// Converts common UTF-8 typographic punctuation (em/en dashes, curly quotes,
-    /// ellipsis, bullet, NBSP, copyright/trademark) into ASCII or ISO-8859-1 HTML
-    /// named character references so Classic MacRoman browsers render them cleanly.
+    /// Converts modern Unicode typographic punctuation into pure 7-bit ASCII or
+    /// universal HTML 2.0/3.2 ISO-8859-1 named character references (RFC 1866 / W3C
+    /// REC-html32) in a single O(n) Unicode scalar pass.
+    ///
+    /// Classic Mac OS browsers such as Internet Explorer 4.01 (Mac OS 8.1) and
+    /// Netscape Navigator 3–4 do NOT recognize HTML 4.0 named entities (`&ndash;`,
+    /// `&mdash;`, `&ldquo;`, `&rdquo;`, `&bull;`, `&hellip;`) or hexadecimal numeric
+    /// references (`&#x2F;`, `&#x27;`), rendering them literally as mangled fragments
+    /// (`&ndash`, `x2F;`, `x27;`). Emitting plain ASCII (`-`, `--`, `'`, `...`, `*`)
+    /// and universal HTML 2.0/3.2 entities (`&quot;`, `&nbsp;`, `&copy;`, `&reg;`,
+    /// `&times;`, `&middot;`, `&lt;`, `&gt;`) guarantees crisp rendering on every 68k
+    /// and PowerPC browser while remaining safe inside both HTML text and double-quoted
+    /// attributes.
     public static func normalizeTypographyForClassicMac(_ text: String) -> String {
-        let replacements: [(String, String)] = [
-            ("\u{2014}", "&mdash;"),
-            ("\u{2013}", "&ndash;"),
-            ("\u{2018}", "'"),
-            ("\u{2019}", "'"),
-            ("\u{201C}", "&quot;"),
-            ("\u{201D}", "&quot;"),
-            ("\u{2026}", "..."),
-            ("\u{2022}", "&bull;"),
-            ("\u{00A0}", "&nbsp;"),
-            ("\u{00A9}", "&copy;"),
-            ("\u{00AE}", "&reg;"),
-            ("\u{2122}", "(TM)"),
-        ]
-        var out = text
-        for (src, dst) in replacements {
-            if out.contains(src) {
-                out = out.replacingOccurrences(of: src, with: dst)
+        var out = ""
+        out.reserveCapacity(text.utf8.count)
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x2014, 0x2015: // em dash (—), horizontal bar (―)
+                out.append("--")
+            case 0x2010, 0x2011, 0x2012, 0x2013, 0x2212: // hyphens, figure dash, en dash (–), minus (−)
+                out.append("-")
+            case 0x2018, 0x2019, 0x201A, 0x201B, 0x2032: // curly single quotes (‘ ’ ‚ ‛) & prime
+                out.append("'")
+            case 0x201C, 0x201D, 0x201E, 0x201F, 0x2033: // curly double quotes (“ ” „ ‟) & double prime
+                out.append("&quot;")
+            case 0x2026: // horizontal ellipsis (…)
+                out.append("...")
+            case 0x2022, 0x2023, 0x25AA, 0x25CF: // bullets (• ‣ ▪ ●)
+                out.append("*")
+            case 0x00A0: // non-breaking space (ISO-8859-1 / HTML 2.0)
+                out.append("&nbsp;")
+            case 0x00A9: // copyright sign (ISO-8859-1 / HTML 3.2)
+                out.append("&copy;")
+            case 0x00AE: // registered sign (ISO-8859-1 / HTML 3.2)
+                out.append("&reg;")
+            case 0x00B7: // middle dot (ISO-8859-1 / HTML 3.2)
+                out.append("&middot;")
+            case 0x00D7: // multiplication sign (ISO-8859-1 / HTML 3.2)
+                out.append("&times;")
+            case 0x2122: // trademark sign (™)
+                out.append("(TM)")
+            case 0x20AC: // euro sign (€)
+                out.append("EUR")
+            case 0x2190: // leftwards arrow (←)
+                out.append("&lt;-")
+            case 0x2192: // rightwards arrow (→)
+                out.append("-&gt;")
+            case 0x2194: // left right arrow (↔)
+                out.append("&lt;-&gt;")
+            case 0x2039: // single left-pointing angle quotation mark (‹)
+                out.append("&lt;")
+            case 0x203A: // single right-pointing angle quotation mark (›)
+                out.append("&gt;")
+            case 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x202F, 0x205F:
+                // Typographic spaces (en/em/thin/narrow NBSP) -> standard ASCII space.
+                out.append(" ")
+            case 0x200B, 0x200C, 0x200D, 0xFEFF:
+                // Zero-width spaces/joiners and BOM -> omit (HTML 3.2 browsers render as `?`).
+                break
+            default:
+                out.unicodeScalars.append(scalar)
             }
         }
         return out
+    }
+
+    /// Returns `true` when `rawURL` uses an executable script pseudo-scheme (`javascript:`
+    /// or `vbscript:`), ignoring leading ASCII whitespace and control characters per
+    /// WHATWG URL Standard §4.3.
+    private static func isScriptSchemeURL(_ rawURL: String) -> Bool {
+        var scheme = ""
+        for scalar in rawURL.unicodeScalars {
+            // WHATWG URL §4.3: ignore ASCII tabs, newlines, and leading C0 controls/spaces.
+            if scalar.value <= 0x20 {
+                if scheme.isEmpty { continue }
+                if scalar.value == 0x09 || scalar.value == 0x0A || scalar.value == 0x0D { continue }
+                return false
+            }
+            if scalar == ":" {
+                let lower = scheme.lowercased()
+                return lower == "javascript" || lower == "vbscript"
+            }
+            // Limit scan to the longest scheme prefix we care about ("javascript").
+            if scheme.count >= 12 { return false }
+            scheme.unicodeScalars.append(scalar)
+        }
+        return false
     }
 
     /// Encodes every non-ASCII Unicode scalar (`> 0x7F`) as a decimal HTML numeric

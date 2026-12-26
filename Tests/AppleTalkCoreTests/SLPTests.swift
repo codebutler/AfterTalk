@@ -592,6 +592,71 @@ struct SLPTests {
         #expect(attrs.first(where: { $0.tag == "NAME" })?.firstValue == "Loopback Mac")
     }
 
+    @Test("Live loopback multicast-mode UA (unicastHost == nil) discovers local SA across SLPv2, SLPv1, and SrvTypeRqst")
+    func liveLoopbackMulticastModeDiscoversLocalSA() async throws {
+        // Mirrors `aft talk discover --slp` against a same-host `SLPServiceAgent` on macOS/Linux:
+        // `unicastHost` is `nil` (multicast mode), so discovery exercises `lo0` multicast membership,
+        // `IP_MULTICAST_LOOP`, `SO_REUSEPORT`, and the `127.0.0.1` unicast fallback when macOS
+        // Application Firewall blocks `en0` inbound UDP on unsigned local binaries.
+        let sa = SLPServiceAgent(
+            port: 0,
+            localAddresses: ["127.0.0.1"]
+        )
+        await sa.register(SLPServiceRegistration.afpOverTCP(
+            name: "Localhost AFP Server",
+            host: "127.0.0.1",
+            port: 10548
+        ))
+        await sa.register(SLPServiceRegistration.lpr(
+            name: "Localhost LaserWriter",
+            host: "127.0.0.1",
+            queue: "lp"
+        ))
+        try await sa.start()
+        defer { Task { await sa.stop() } }
+
+        let boundPort = await sa.boundPort
+        #expect(boundPort > 0)
+
+        // Default multicast-mode User Agent (unicastHost == nil), targeting the SA's ephemeral port.
+        let ua = SLPUserAgent(targetPort: boundPort)
+
+        let discoveredV2 = try await ua.discoverAFPServers(
+            versions: [.v2],
+            timeout: .seconds(1),
+            retries: 1
+        )
+        #expect(discoveredV2.count == 1)
+        #expect(discoveredV2.first?.name == "Localhost AFP Server")
+        #expect(discoveredV2.first?.host == "127.0.0.1")
+        #expect(discoveredV2.first?.port == 10548)
+        #expect(discoveredV2.first?.slpVersion == .v2)
+
+        let discoveredV1 = try await ua.discoverAFPServers(
+            versions: [.v1],
+            timeout: .seconds(1),
+            retries: 1
+        )
+        #expect(discoveredV1.count == 1)
+        #expect(discoveredV1.first?.name == "Localhost AFP Server")
+        #expect(discoveredV1.first?.slpVersion == .v1)
+
+        let combined = try await ua.discoverAFPServers(
+            versions: [.v2, .v1],
+            timeout: .seconds(1),
+            retries: 2
+        )
+        #expect(combined.count == 1)
+        #expect(combined.first?.slpVersion == .v2)
+
+        let serviceTypes = try await ua.discoverServiceTypes(
+            versions: [.v2, .v1],
+            timeout: .seconds(1)
+        )
+        #expect(serviceTypes.contains("service:afpovertcp"))
+        #expect(serviceTypes.contains("service:lpr"))
+    }
+
     @Test("SLPServiceAgent.startGracefully() returns false without crashing on invalid bind configuration")
     func gracefulFallbackDoesNotThrow() async {
         // Invalid multicast group address triggers open() failure and exercises graceful fallback path

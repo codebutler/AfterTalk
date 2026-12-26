@@ -1,10 +1,14 @@
 // ImageTranscoder.swift
 // RetroProxy
 //
-// Transcodes modern web image formats (WebP RFC 9649, AVIF, PNG RFC 2083, HEIC)
-// into vintage-compatible JPEG (ISO/IEC 10918-1) or GIF89a (CompuServe GIF89a)
-// using Apple ImageIO/CoreGraphics on macOS, with graceful passthrough fallback
-// on Linux and WASI where native codecs are absent.
+// Transcodes modern web image formats (WebP RFC 9649, AVIF, PNG RFC 2083, HEIC,
+// and SVG W3C REC-SVG11) into vintage-compatible JPEG (ISO/IEC 10918-1) or
+// GIF89a (CompuServe GIF89a):
+// - `image/svg+xml` / `image/svg` are rasterized cross-platform via `SVGRasterizer`
+//   into CompuServe GIF89a on macOS, Linux, and WASI.
+// - Raster formats (`image/webp`, `image/avif`, `image/png`, `image/heic`, `image/heif`)
+//   are transcoded via Apple `ImageIO`/`CoreGraphics` on macOS, with graceful
+//   passthrough fallback on Linux and WASI where native codecs are absent.
 
 import Foundation
 #if canImport(ImageIO) && canImport(CoreGraphics)
@@ -45,10 +49,13 @@ public enum RetroImageTranscoder {
         "image/png",
         "image/heic",
         "image/heif",
+        "image/svg+xml",
+        "image/svg",
     ]
 
-    /// Returns `true` when native image codecs (`ImageIO` + `CoreGraphics`) are compiled
-    /// into this platform build.
+    /// Returns `true` when native raster image codecs (`ImageIO` + `CoreGraphics`) are
+    /// compiled into this platform build. Note that SVG-to-GIF transcoding via
+    /// ``SVGRasterizer`` is always available on every platform (macOS, Linux, and WASI).
     public static var isPlatformTranscodingAvailable: Bool {
         #if canImport(ImageIO) && canImport(CoreGraphics)
         return true
@@ -61,19 +68,68 @@ public enum RetroImageTranscoder {
     /// `; parameter=value` suffixes per RFC 9110 §8.3.1) and returns `true` if it belongs
     /// to ``modernImageContentTypes``.
     public static func shouldTranscode(contentType: String?) -> Bool {
-        guard let raw = contentType else { return false }
-        let mediaType = raw
-            .split(separator: ";", maxSplits: 1)
-            .first?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() ?? ""
+        let mediaType = normalizedMediaType(from: contentType)
         return modernImageContentTypes.contains(mediaType)
     }
 
-    /// Transcodes modern image formats (`image/webp`, `image/avif`, `image/png`,
-    /// `image/heic`) into GIF89a (when alpha transparency is present) or baseline JPEG
-    /// (opaque graphics/photos), optionally downscaling wider images to `maxWidth` while
-    /// preserving aspect ratio.
+    /// Sniffs modern image formats from magic bytes per WHATWG MIME Sniffing Standard §6
+    /// (PNG, WebP, ISO BMFF AVIF/HEIC, and XML `<svg>` payloads) when an upstream server
+    /// omits `Content-Type` or responds with a generic `application/octet-stream`.
+    ///
+    /// - Parameters:
+    ///   - data: Raw HTTP response payload bytes.
+    ///   - pathAndQuery: Optional request URI path used only as a tie-breaker for SVG text.
+    /// - Returns: Normalized MIME type from ``modernImageContentTypes``, or `nil`.
+    public static func sniffModernImageContentType(data: Data, pathAndQuery: String? = nil) -> String? {
+        guard data.count >= 4 else { return nil }
+        let bytes = Array(data.prefix(64))
+
+        // PNG signature (RFC 2083 §12.11 / WHATWG MIME Sniffing §6.1): 89 50 4E 47 0D 0A 1A 0A
+        if bytes.count >= 8 &&
+           bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
+           bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A {
+            return "image/png"
+        }
+
+        // WebP signature (RFC 9649 / WHATWG MIME Sniffing §6.1): "RIFF" <4 bytes> "WEBP"
+        if bytes.count >= 12 &&
+           bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 &&
+           bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50 {
+            return "image/webp"
+        }
+
+        // ISO BMFF `ftyp` box (ISO/IEC 14496-12) for AVIF and HEIC/HEIF.
+        if bytes.count >= 12 &&
+           bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70 {
+            let brand = String(decoding: bytes[8..<12], as: UTF8.self).lowercased()
+            if brand == "avif" || brand == "avis" { return "image/avif" }
+            if brand == "heic" || brand == "heix" || brand == "hevc" || brand == "hevx" || brand == "mif1" || brand == "msf1" {
+                return "image/heic"
+            }
+        }
+
+        // SVG XML signature: optional UTF-8 BOM / whitespace / XML prolog followed by `<svg`.
+        let headText = String(decoding: data.prefix(512), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if headText.hasPrefix("<svg") ||
+           ((headText.hasPrefix("<?xml") || headText.hasPrefix("<!doctype svg") || headText.hasPrefix("<!--")) &&
+            headText.contains("<svg")) {
+            return "image/svg+xml"
+        }
+        if let path = pathAndQuery?.split(separator: "?", maxSplits: 1).first?.lowercased(),
+           path.hasSuffix(".svg"),
+           headText.contains("<svg") {
+            return "image/svg+xml"
+        }
+
+        return nil
+    }
+
+    /// Transcodes modern image formats (`image/svg+xml`, `image/webp`, `image/avif`,
+    /// `image/png`, `image/heic`) into GIF89a (for SVG vectors and images with alpha
+    /// transparency) or baseline JPEG (opaque raster photos), optionally downscaling
+    /// wider images to `maxWidth` while preserving aspect ratio.
     ///
     /// - Parameters:
     ///   - data: Raw image bytes from the upstream HTTP response.
@@ -90,6 +146,16 @@ public enum RetroImageTranscoder {
         jpegQuality: Double = 0.80
     ) -> ImageTranscodeResult {
         guard shouldTranscode(contentType: contentType), !data.isEmpty else {
+            return ImageTranscodeResult(data: data, contentType: contentType, wasTranscoded: false)
+        }
+
+        // Rasterize SVG vector images cross-platform (macOS, Linux, and WASI) into crisp
+        // CompuServe GIF89a so Classic Mac browsers never show broken icons or raw XML.
+        let mediaType = normalizedMediaType(from: contentType)
+        if mediaType == "image/svg+xml" || mediaType == "image/svg" {
+            if let gifData = SVGRasterizer.rasterizeToGIF(data: data, maxWidth: maxWidth), !gifData.isEmpty {
+                return ImageTranscodeResult(data: gifData, contentType: "image/gif", wasTranscoded: true)
+            }
             return ImageTranscodeResult(data: data, contentType: contentType, wasTranscoded: false)
         }
 
@@ -141,6 +207,17 @@ public enum RetroImageTranscoder {
         #else
         return ImageTranscodeResult(data: data, contentType: contentType, wasTranscoded: false)
         #endif
+    }
+
+    /// Extracts the lowercased `type/subtype` media type from an HTTP `Content-Type` header
+    /// value per RFC 9110 §8.3.1.
+    private static func normalizedMediaType(from contentType: String?) -> String {
+        guard let raw = contentType else { return "" }
+        return raw
+            .split(separator: ";", maxSplits: 1)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
     }
 
     #if canImport(ImageIO) && canImport(CoreGraphics)

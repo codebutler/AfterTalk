@@ -443,6 +443,99 @@ struct LPRServerTests {
         #expect(smBadTerm.feed(Data([0x41, 0x42, 0x43, 0x44, 0xFF])) == [.sendNak, .closeConnection])
     }
 
+    @Test("State machine accepts any queue name ('l', 'lp', empty) and recovers Mac OS 8.1 LW 8.5.1 shortfall on idle")
+    func testStateMachineMacOS81LaserWriter851ShortfallIdleRecovery() {
+        // Exact wire pattern observed live in PR #142 from Mac OS 8.1 LaserWriter 8.5.1 (PCFSharedLib68K):
+        // 1. `\x02l\n` (queue `"l"` instead of `"lp"`)
+        // 2. `\x03 <declaredLen> dfA102ownersCompute\n` (data file FIRST)
+        // 3. `<declaredLen - 2>` PostScript bytes ending in `%%EO\r` + `0x00` terminator
+        //    (total = `declaredLen - 1`, leaving 2 wire bytes short of `declaredLen + 1`)
+        // 4. Client blocks in `send_LPRHandshake(conn, 1)` waiting for server `0x00` ACK
+        // 5. After idle recovery emits `0x00` ACK, client sends `\x02 <ctrlLen> cfA102ownersCompute\n`
+        //    and control file (also tested with a 1-byte shortfall + `0x00`!) before closing TCP.
+        var sm = LPRSessionStateMachine()
+        let psPayload = Data("%!PS-Adobe-3.0\r%%Title: (Quadra 800 Test)\r%%Creator: LaserWriter 8.5.1\rshowpage\r%%EO\r".utf8)
+        let declaredDataLen = psPayload.count + 2 // e.g. 314073 declared vs 314071 data + 0x00 = 314072
+
+        #expect(sm.feed(Data([0x02] + Array("l\n".utf8))) == [.sendAck])
+        #expect(sm.feed(Data([0x03] + Array("\(declaredDataLen) dfA102ownersCompute\n".utf8))) == [.sendAck])
+
+        // Feed the shortened PostScript payload + RFC 1179 §6.3 0x00 terminator
+        #expect(sm.feed(psPayload + Data([0x00])) == [])
+        #expect(sm.isAwaitingShortfallIdleConfirmation == true)
+
+        // Idle timeout fires -> strips absorbed 0x00, commits data file, sends 0x00 ACK, awaits next subcommand
+        #expect(sm.finishShortfallOnIdle() == [.sendAck])
+        #expect(sm.isAwaitingShortfallIdleConfirmation == false)
+
+        // Mac OS 8.1 now sends the control file (also test 1-byte shortfall on control file + 0x00)
+        let cfPayload = Data("HownersCompute\nPowner\nldfA102ownersComputer\nUdfA102ownersComputer\nNTest.ps\nJTest Doc\n".utf8)
+        let declaredCtrlLen = cfPayload.count + 1
+        #expect(sm.feed(Data([0x02] + Array("\(declaredCtrlLen) cfA102ownersCompute\n".utf8))) == [.sendAck])
+        #expect(sm.feed(cfPayload + Data([0x00])) == [])
+        #expect(sm.isAwaitingShortfallIdleConfirmation == true)
+        #expect(sm.finishShortfallOnIdle() == [.sendAck])
+
+        // Client closes TCP -> server emits the complete job with stripped clean PS data + parsed control file
+        let eofActions = sm.finishEOF()
+        let emitted = eofActions.compactMap { action -> LPRCompletedRawJob? in
+            if case .emitJob(let job) = action { return job }
+            return nil
+        }
+        #expect(emitted.count == 1)
+        #expect(emitted[0].queue == "l")
+        #expect(emitted[0].dataFileName == "dfA102ownersCompute")
+        #expect(emitted[0].data == psPayload)
+        #expect(emitted[0].controlFile?.jobName == "Test Doc")
+        #expect(emitted[0].controlFile?.user == "owner")
+        #expect(eofActions.last == .closeConnection)
+    }
+
+    @Test("State machine salvages 1-byte and 2-byte shortfalls cleanly on peer TCP FIN without corrupting binary data")
+    func testStateMachineShortfallEOFAndBinarySafety() {
+        // 1. Peer closes TCP after sending (expectedBytes - 1) PostScript bytes + 0x00 (1-byte shortfall)
+        var sm1 = LPRSessionStateMachine()
+        let ps1 = Data("%!PS-Adobe-2.0\rshowpage\r%%EOF\r".utf8)
+        #expect(sm1.feed(Data([0x02] + Array("\n".utf8))) == [.sendAck]) // empty queue name accepted cleanly
+        #expect(sm1.feed(Data([0x03] + Array("\(ps1.count + 1) dfA001mac81\n".utf8))) == [.sendAck])
+        #expect(sm1.feed(ps1 + Data([0x00])) == [])
+        #expect(sm1.isAwaitingShortfallIdleConfirmation == true)
+
+        let eof1 = sm1.finishEOF()
+        #expect(eof1.contains(.sendAck))
+        let emitted1 = eof1.compactMap { action -> LPRCompletedRawJob? in
+            if case .emitJob(let j) = action { return j }
+            return nil
+        }
+        #expect(emitted1.count == 1)
+        #expect(emitted1[0].queue == "")
+        #expect(emitted1[0].data == ps1)
+
+        // 2. Arbitrary binary payload pausing on a 0x00 byte 1 byte before expectedBytes MUST NOT
+        //    false-trigger idle shortfall recovery, and must complete verbatim when final bytes arrive!
+        var smBin = LPRSessionStateMachine()
+        let binaryHead = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]) // ends with 0x00!
+        let binaryTail = Data([0x42])
+        let fullBinary = binaryHead + binaryTail // 10 bytes total
+
+        #expect(smBin.feed(Data([0x02] + Array("lp\n".utf8))) == [.sendAck])
+        #expect(smBin.feed(Data([0x03] + Array("\(fullBinary.count) dfA002bin\n".utf8))) == [.sendAck])
+        #expect(smBin.feed(binaryHead) == [])
+        // Must NOT arm shortfall idle confirmation for arbitrary binary data!
+        #expect(smBin.isAwaitingShortfallIdleConfirmation == false)
+        #expect(smBin.finishShortfallOnIdle().isEmpty)
+
+        // Remaining binary byte + RFC 1179 0x00 terminator arrive -> exact intact binary job
+        #expect(smBin.feed(binaryTail + Data([0x00])) == [.sendAck])
+        let eofBin = smBin.finishEOF()
+        let emittedBin = eofBin.compactMap { action -> LPRCompletedRawJob? in
+            if case .emitJob(let j) = action { return j }
+            return nil
+        }
+        #expect(emittedBin.count == 1)
+        #expect(emittedBin[0].data == fullBinary)
+    }
+
     // MARK: - 4. End-to-End TCP Loopback Tests (Ephemeral Port + Mock PrintOutputBackend)
 
     #if !os(WASI)
@@ -702,6 +795,127 @@ struct LPRServerTests {
         #expect(out.format == "PostScript")
         #expect(out.outputURL != nil)
         #expect(try Data(contentsOf: out.outputURL!) == revPS)
+
+        await server.stop()
+    }
+
+    @Test("End-to-end TCP loopback: Mac OS 8.1 LaserWriter 8.5.1 ESTABLISHED shortfall unblocks via idle ACK and receives control file")
+    func testLoopbackMacOS81LaserWriter851ShortfallDeadlockFix() async throws {
+        let collector = LPRJobCollector()
+        let server = LPRServer(
+            configuration: LPRServerConfiguration(
+                printerName: "AfterTalk LW 8.5.1",
+                bindHost: "127.0.0.1",
+                port: 0,
+                shortfallIdleTimeout: 0.15
+            ),
+            onJobReceived: { job in
+                collector.append(job)
+            }
+        )
+        let port = try await server.start()
+
+        // Simulate exact PR #142 Mac OS 8.1 LaserWriter 8.5.1 wire exchange:
+        // `\x02l\n`, `\x03 <N+2> dfA102ownersCompute\n`, `N` bytes ending in `%%EO\r` + `0x00`,
+        // then client stays ESTABLISHED waiting for `0x00` ACK before sending `cfA102ownersCompute`.
+        var psString = "%!PS-Adobe-3.0\r%%Title: (Mac OS 8.1 LPR Print)\r%%Creator: LaserWriter 8.5.1\r%%For: Owner\r%%EndComments\r"
+        for i in 0..<120 {
+            psString += "72 \(700 - (i % 40) * 12) moveto (Quadra 800 Line \(i)) show\r"
+        }
+        psString += "showpage\r%%EO\r"
+        let psPayload = Data(psString.utf8)
+        let declaredDataLen = psPayload.count + 2
+        let cfPayload = Data("HownersCompute\nPowner\nldfA102ownersCompute\nUdfA102ownersCompute\nNSimpleText Doc\nJSimpleText Doc\n".utf8)
+
+        let client = try await LoopbackLPRClient.connect(port: port)
+        do {
+            // 1. Queue `"l"` (1-char truncated `"lp"`)
+            try await client.send(Data([0x02] + Array("l\n".utf8)))
+            #expect(try await client.readAck() == 0x00)
+
+            // 2. Data file FIRST with declared length 2 bytes larger than actual payload
+            try await client.send(Data([0x03] + Array("\(declaredDataLen) dfA102ownersCompute\n".utf8)))
+            #expect(try await client.readAck() == 0x00)
+
+            // Stream payload + 0x00 terminator and DO NOT close TCP — wait for server 0x00 ACK!
+            try await client.send(psPayload + Data([0x00]))
+            #expect(try await client.readAck() == 0x00)
+
+            // 3. Unblocked! Now send the RFC 1179 §6.2 control file and close TCP
+            try await client.send(Data([0x02] + Array("\(cfPayload.count) cfA102ownersCompute\n".utf8)))
+            #expect(try await client.readAck() == 0x00)
+            try await client.send(cfPayload + Data([0x00]))
+            #expect(try await client.readAck() == 0x00)
+
+            await client.close()
+        } catch {
+            await client.close()
+            await server.stop()
+            throw error
+        }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline && collector.all.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let jobs = collector.all
+        #expect(jobs.count == 1)
+        #expect(jobs[0].queue == "l")
+        #expect(jobs[0].effectiveQueue == "l")
+        #expect(jobs[0].dataFileName == "dfA102ownersCompute")
+        #expect(jobs[0].data == psPayload)
+        #expect(jobs[0].title == "SimpleText Doc")
+        #expect(jobs[0].userHostDisplay == "owner@ownersCompute")
+
+        await server.stop()
+    }
+
+    @Test("End-to-end TCP loopback: peer TCP FIN half-close salvages 2-byte shortfall and sends 0x00 ACK")
+    func testLoopbackPeerFINShortfallSalvage() async throws {
+        let collector = LPRJobCollector()
+        let server = LPRServer(
+            configuration: LPRServerConfiguration(
+                printerName: "AfterTalk FIN Salvage",
+                bindHost: "127.0.0.1",
+                port: 0,
+                shortfallIdleTimeout: 5.0 // long idle timeout to verify FIN path triggers immediately
+            ),
+            onJobReceived: { job in
+                collector.append(job)
+            }
+        )
+        let port = try await server.start()
+
+        let psPayload = Data("%!PS-Adobe-2.0\r%%Title: (FIN Shortfall)\rshowpage\r%%EO\r".utf8)
+        let declaredLen = psPayload.count + 2
+
+        let client = try await LoopbackLPRClient.connect(port: port)
+        do {
+            try await client.send(Data([0x02] + Array("lp\n".utf8)))
+            #expect(try await client.readAck() == 0x00)
+            try await client.send(Data([0x03] + Array("\(declaredLen) dfA103mac81\n".utf8)))
+            #expect(try await client.readAck() == 0x00)
+            try await client.send(psPayload + Data([0x00]))
+            // Immediately half-close write (peer FIN) without waiting for idle timeout
+            try await client.halfCloseWrite()
+            #expect(try await client.readAck() == 0x00)
+            await client.close()
+        } catch {
+            await client.close()
+            await server.stop()
+            throw error
+        }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline && collector.all.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let jobs = collector.all
+        #expect(jobs.count == 1)
+        #expect(jobs[0].data == psPayload)
+        #expect(jobs[0].title == "FIN Shortfall")
 
         await server.stop()
     }

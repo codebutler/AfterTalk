@@ -58,7 +58,7 @@ Boot a golden image directly (e.g., via `~/macemu/macos81/boot.sh`) once to conf
    - **AppleTalk** Control Panel -> Connect via **Ethernet**.
    - **TCP/IP** Control Panel -> Connect via **Ethernet** (DHCP) for DSI/TCP tests (plus a saved **MacIP** configuration for `MIP-*` tests).
 2. **Accounts & Services:**
-   - Create user `testuser` / password `aftertalk` in **Users & Groups** with File Sharing & **Program Linking** enabled, plus **Guest** access enabled.
+   - Create user `testuser` / password `afttest1` (8 characters max — Classic Mac OS Users & Groups / Sharing Setup truncates longer passwords) in **Users & Groups** with File Sharing & **Program Linking** enabled, plus **Guest** access enabled.
    - Share `Macintosh HD` and start **File Sharing** and **Program Linking**.
 3. **Install `AfterTalkTestAgent` (via ClassicVirtIO `Shared` folder):**
    - Copy `scripts/vm-lab/AfterTalkTestAgent.applescript` into `~/macemu/macos*/shared/`.

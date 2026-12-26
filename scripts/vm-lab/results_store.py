@@ -402,11 +402,12 @@ _XCTEST_LINUX_RE = re.compile(
     r"(?P<outcome>passed|failed|skipped) \((?P<secs>[0-9.]+) seconds\)"
 )
 _SWIFT_TESTING_SUITE_RE = re.compile(
-    r"(?:◇|✔|✘)\s+Suite\s+(?:\"([^\"]+)\"|'([^']+)'|(\S+))\s+(started|passed|failed)"
+    r"^\s*\S+\s+Suite\s+(?:\"([^\"]+)\"|'([^']+)'|(\S+))\s+"
+    r"(started|passed|failed)(?:\s+after\s+(?P<secs>[0-9.]+)\s+seconds)?\.\s*$"
 )
 _SWIFT_TESTING_CASE_RE = re.compile(
-    r"(?P<icon>✔|✘|⊘)\s+Test\s+(?P<name>\"[^\"]+\"|'[^']+'|\S+)\s+"
-    r"(?P<outcome>passed|failed|skipped)(?:\s+after\s+(?P<secs>[0-9.]+)\s+seconds)?"
+    r"^\s*(?P<icon>\S+)\s+Test\s+(?P<name>\"[^\"]+\"|'[^']+'|\S+)\s+"
+    r"(?P<outcome>passed|failed|skipped)(?:\s+after\s+(?P<secs>[0-9.]+)\s+seconds)?\.\s*$"
 )
 
 
@@ -415,8 +416,8 @@ def parse_swift_test_log(log_text: str) -> Dict[str, Dict[str, Any]]:
     suites: Dict[str, Dict[str, Any]] = {}
     current_swift_suite = "SwiftTesting"
 
-    def record(suite_name: str, case_name: str, outcome: str, secs: float, raw_line: str) -> None:
-        agg = suites.setdefault(
+    def ensure_suite(suite_name: str) -> Dict[str, Any]:
+        return suites.setdefault(
             suite_name,
             {
                 "suite": suite_name,
@@ -428,6 +429,9 @@ def parse_swift_test_log(log_text: str) -> Dict[str, Dict[str, Any]]:
                 "failureLines": [],
             },
         )
+
+    def record(suite_name: str, case_name: str, outcome: str, secs: float, raw_line: str) -> None:
+        agg = ensure_suite(suite_name)
         if outcome == "passed":
             agg["passed"] += 1
         elif outcome == "failed":
@@ -452,8 +456,22 @@ def parse_swift_test_log(log_text: str) -> Dict[str, Dict[str, Any]]:
         ms = _SWIFT_TESTING_SUITE_RE.search(line)
         if ms:
             suite_name = ms.group(1) or ms.group(2) or ms.group(3)
-            if ms.group(4) == "started" and suite_name:
-                current_swift_suite = suite_name
+            state = ms.group(4)
+            if suite_name:
+                if state == "started":
+                    current_swift_suite = suite_name
+                elif state in ("passed", "failed"):
+                    agg = ensure_suite(suite_name)
+                    secs = float(ms.group("secs")) if ms.group("secs") else 0.0
+                    if state == "passed" and agg["passed"] == 0:
+                        agg["passed"] = 1
+                        agg["durationMs"] = round(secs * 1000.0, 2)
+                    elif state == "failed":
+                        if agg["failed"] == 0:
+                            agg["failed"] = 1
+                        agg["failureLines"].append(line.strip())
+                        if agg["durationMs"] == 0.0:
+                            agg["durationMs"] = round(secs * 1000.0, 2)
             continue
 
         mc = _SWIFT_TESTING_CASE_RE.search(line)
@@ -490,10 +508,21 @@ def import_swift_test_log(
         if not filters:
             continue
 
+        def _norm(s: str) -> str:
+            return re.sub(r"[^a-z0-9]+", "", s.lower())
+
         matched_suites: List[Dict[str, Any]] = []
         for suite_name, agg in suites.items():
+            sn_norm = _norm(suite_name)
             for flt in filters:
-                if flt.lower() in suite_name.lower() or suite_name.lower() in flt.lower():
+                flt_norm = _norm(flt)
+                flt_stem = flt_norm[:-5] if flt_norm.endswith("tests") and len(flt_norm) > 7 else flt_norm
+                if (
+                    flt.lower() in suite_name.lower()
+                    or suite_name.lower() in flt.lower()
+                    or (flt_norm and (flt_norm in sn_norm or sn_norm in flt_norm))
+                    or (flt_stem and flt_stem in sn_norm)
+                ):
                     matched_suites.append(agg)
                     break
 

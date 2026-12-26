@@ -135,8 +135,9 @@ def plan_vm_launch(
         pid_file = vm_run_dir / f"{profile.id}.pid"
         log_file = vm_run_dir / f"{profile.id}.log"
 
-        # If ClassicVirtIO declrom is present but no shared dir exists yet, use an isolated runtime shared folder
-        if declrom_path is not None and shared_dir is None:
+        # Always use an isolated throwaway shared folder under vm_run_dir when ClassicVirtIO
+        # declrom is present so golden ~/macemu/*/shared folders are NEVER mutated by guest VMs.
+        if declrom_path is not None:
             shared_dir = vm_run_dir / "shared"
 
         backing_fmt = detect_backing_format(base_disk)
