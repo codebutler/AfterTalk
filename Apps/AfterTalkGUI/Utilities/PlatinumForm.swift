@@ -291,7 +291,7 @@ enum PlatinumForm {
             return "The connection to the server was closed."
         }
         if lower.contains("eacces") || lower.contains("eperm") || lower.contains("permission denied") || lower.contains("operation not permitted") {
-            return "AfterTalk Helper is needed to access this network interface. Enable it in Settings → Finder."
+            return MountPlatformLabels.current.permissionDeniedError
         }
         if lower.contains("connection refused") {
             return "The server refused the connection. Make sure File Sharing is turned on."
@@ -300,7 +300,7 @@ enum PlatinumForm {
             return "The server did not respond in time."
         }
         if lower.contains("xpc") && (lower.contains("invalidat") || lower.contains("interrupt") || lower.contains("couldn't communicate")) {
-            return "Could not reach AfterTalk Helper. Make sure it is enabled in Settings → Finder."
+            return MountPlatformLabels.current.helperUnavailableError
         }
         return trimmed
     }

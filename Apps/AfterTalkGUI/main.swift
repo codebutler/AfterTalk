@@ -62,12 +62,14 @@ struct AfterTalkScene: Scene {
         if state.showPeers {
             PeersScreen(appState: state).render()
         }
+        #if os(macOS)
         if state.showHelperMonitor {
             HelperMonitorScreen(appState: state).render()
             if !state.showHelperMonitor {
                 state.helperMonitor.disconnect()
             }
         }
+        #endif
         if state.showRetroProxyLog {
             RetroProxyLogScreen(appState: state).render()
         }

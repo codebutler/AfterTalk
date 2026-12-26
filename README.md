@@ -10,7 +10,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder, AppleShare, Printing, MacIP, Time Server, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
 - **Serverless P2P Trusted Peers (`Libraries/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
 - **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
 - **MacIP Gateway (`Libraries/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk
@@ -22,7 +22,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **WebAssembly / WASI Embed & Browser P2P Client (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend static browser P2P client (`Embed/web/`) pairing `trystero/nostr` with WASM
 - **Classic Mac Archives & HFS Disk Images (`Libraries/ClassicMacArchives`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode on drag/upload, context-menu decode/extract/export actions, and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
-- **Linux FUSE 3 (`Libraries/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and `AfterTalkGUI` (zero `libfuse3-dev` dependency)
+- **Linux FUSE 3 (`Libraries/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and `AfterTalkGUI` (zero `libfuse3-dev` dependency) with automatic single-flight session reconnection, volume/fork recovery, and native Linux **Settings → FUSE Mounts** status and mount management
 
 ## AfterTalkGUI (Classic Mac OS 9 Platinum Finder)
 
@@ -256,18 +256,21 @@ aft afp serve --ltoudp --name "AfterTalk" --volume /path/to/share:Share
 
 ### Mounting AFP Volumes on Linux (FUSE 3)
 
-Mount an AFP volume directly into the Linux VFS (requires `fuse3` / `fusermount3`, no root required for TCP/IP, LToUDP, or AURP):
+Mount an AFP volume directly into the Linux VFS (requires `fuse3` / `fusermount3` and `/dev/fuse`, no root required for TCP/IP, LToUDP, or AURP). `AFPFuse` automatically detects transport/session loss, runs a single-flight reconnect with bounded exponential backoff, reopens the AFP volume, clears stale open forks, and transparently reopens forks on subsequent reads:
 
 ```bash
 mkdir -p /tmp/mac-share
 aft afp mount /tmp/mac-share --host 192.168.1.100 --user <username> --password-stdin --volume "Macintosh HD"
 
+# Optional flags: --read-only, --allow-other, --ltoudp, --aurp <peer[:387]>
 # Classic Mac resource forks and FinderInfo are exposed as Linux extended attributes:
 getfattr -d /tmp/mac-share/SimpleText   # user.com.apple.ResourceFork, user.com.apple.FinderInfo
 
 # Unmount:
 fusermount3 -u /tmp/mac-share
 ```
+
+In `AfterTalkGUI` on Linux, open **Settings → FUSE Mounts** to inspect `/dev/fuse` and `fusermount3` availability, configure the default mount base directory (default `~/AfterTalk`), and open (`xdg-open`) or unmount active `fuse.aftertalk` mounts.
 
 ### Interactive REPL Commands
 

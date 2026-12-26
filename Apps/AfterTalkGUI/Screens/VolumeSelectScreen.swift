@@ -110,7 +110,8 @@ struct VolumeSelectScreen: Screen {
 
             Spacing()
 
-            // Destination selection: AfterTalk vs macOS Finder
+            // Destination selection: AfterTalk vs host OS mount (macOS Finder / Linux FUSE)
+            let labels = state.mountLabels
             Text("Open with:")
             let destBinding = Binding<Int32>(
                 get: { effectiveDestination },
@@ -121,14 +122,14 @@ struct VolumeSelectScreen: Screen {
             RadioButtonInt("AfterTalk", value: destBinding, buttonValue: 0)
             SameLine(spacing: 16)
             BeginDisabled(!canMountFinder) {
-                RadioButtonInt("macOS Finder", value: destBinding, buttonValue: 1)
+                RadioButtonInt(labels.mountDestinationName, value: destBinding, buttonValue: 1)
             }
 
             if !state.fskitService.extensionStatus.isWorking {
                 Spacing()
-                Caption("Finder Integration is not enabled.").alignTextToFramePadding()
+                Caption(labels.volumeSelectDisabledCaption).alignTextToFramePadding()
                 SameLine(spacing: 10)
-                Button("Finder Settings...", size: ImVec2(126, 0)) { [self] in
+                Button(labels.volumeSelectSettingsButton, size: ImVec2(126, 0)) { [self] in
                     state.openFinderIntegrationWindow()
                 }
             }

@@ -17,15 +17,32 @@ public enum AFPFuseXattrName {
 }
 
 /// Configuration for a mounted AFP FUSE volume.
+///
+/// Carries the initial `FPOpenVol` volume identifier (*Inside AppleTalk, 2nd Ed.*
+/// Ch. 13, p. 13-65), Linux FUSE attribute/entry cache TTLs (`include/uapi/linux/fuse.h`
+/// `fuse_entry_out.entry_valid` / `attr_valid`), and optional auto-reconnect
+/// credentials + bounded backoff policy.
 public struct AFPFuseConfiguration: Sendable {
+    /// Initial AFP `volumeID` returned by `FPOpenVol` when mounting.
     public let volumeID: UInt16
+    /// AFP volume name used both for the FUSE root entry and for reopening via `FPOpenVol` after reconnect.
     public let volumeName: String
+    /// When `true`, all mutating FUSE opcodes immediately fail with `-EROFS` (Linux errno 30).
     public let readOnly: Bool
+    /// POSIX owner UID reported in `fuse_attr.uid`.
     public let uid: UInt32
+    /// POSIX group GID reported in `fuse_attr.gid`.
     public let gid: UInt32
+    /// Kernel dentry cache timeout in seconds (`fuse_entry_out.entry_valid`).
     public let entryTimeoutSeconds: UInt64
+    /// Kernel inode attribute cache timeout in seconds (`fuse_attr_out.attr_valid`).
     public let attrTimeoutSeconds: UInt64
+    /// Optional reconnect credentials; when non-nil, transport/session loss triggers automatic recovery.
+    public let credentials: AFPFuseReconnectCredentials?
+    /// Bounded retry and exponential backoff policy used when `credentials != nil`.
+    public let reconnectPolicy: AFPFuseReconnectPolicy
 
+    /// Creates a FUSE mount configuration for an open AFP volume.
     public init(
         volumeID: UInt16,
         volumeName: String,
@@ -33,7 +50,9 @@ public struct AFPFuseConfiguration: Sendable {
         uid: UInt32 = 0,
         gid: UInt32 = 0,
         entryTimeoutSeconds: UInt64 = 1,
-        attrTimeoutSeconds: UInt64 = 1
+        attrTimeoutSeconds: UInt64 = 1,
+        credentials: AFPFuseReconnectCredentials? = nil,
+        reconnectPolicy: AFPFuseReconnectPolicy = .default
     ) {
         self.volumeID = volumeID
         self.volumeName = volumeName
@@ -42,30 +61,58 @@ public struct AFPFuseConfiguration: Sendable {
         self.gid = gid
         self.entryTimeoutSeconds = entryTimeoutSeconds
         self.attrTimeoutSeconds = attrTimeoutSeconds
+        self.credentials = credentials
+        self.reconnectPolicy = reconnectPolicy
     }
 }
 
 /// Complete FUSE 3 filesystem dispatcher backed by an `AFPClient` and open AFP volume.
+///
+/// Implements the Linux FUSE 7.31 kernel wire ABI (`include/uapi/linux/fuse.h`) over
+/// AFP 2.x/3.x (*Inside AppleTalk, 2nd Ed.* Ch. 13; *AFP 2.1*). When initialized with
+/// `AFPFuseReconnectCredentials`, transport or session drops automatically trigger
+/// single-flight reconnection via `AFPFuseReconnectController`, updating `currentVolumeID`,
+/// invalidating session-scoped AFP `OForkRefNum` bindings (*Inside AppleTalk*, p. 13-63),
+/// and transparently reopening forks on subsequent I/O while keeping kernel FUSE file
+/// handles (`fh`) and inode mappings (`AFPFuseItemCache`) intact.
 public actor AFPFuseFileSystem {
     private let client: AFPClient
+    /// Immutable mount configuration supplied at initialization.
     public let config: AFPFuseConfiguration
     private let logger = Logger(label: "com.codebutler.aftertalk.fuse")
 
     private var cache = AFPFuseItemCache()
+    private var currentVolumeID: UInt16
+    private var reconnectGeneration: UInt64 = 0
+    private var needsReconnect: Bool = false
+    private let reconnectController: AFPFuseReconnectController<UInt16>
+    private let reconnectHandler: (@Sendable () async throws -> UInt16)?
 
-    private struct OpenFileHandle {
+    /// Kernel-visible FUSE open file handle descriptor persisted from `FUSE_OPEN`/`FUSE_CREATE`
+    /// until `FUSE_RELEASE` so an open handle can transparently reopen its AFP fork after reconnect.
+    private struct OpenFileDescriptor {
         let fh: UInt64
         let fuseNodeID: UInt64
-        let forkRefNum: UInt16
+        let parentDirectoryID: UInt32
+        let name: String
         let writable: Bool
     }
 
+    /// Ephemeral server-side AFP fork reference (`OForkRefNum`, *Inside AppleTalk* Ch. 13, p. 13-63)
+    /// tagged with the reconnect `generation` on which it was opened; cleared on any session loss.
+    private struct OpenForkBinding {
+        let forkRefNum: UInt16
+        let generation: UInt64
+    }
+
+    /// Snapshot of directory entries enumerated during `FUSE_OPENDIR` and served across `FUSE_READDIR(PLUS)` calls.
     private struct OpenDirHandle {
         let fh: UInt64
         let fuseNodeID: UInt64
         let entries: [DirSnapshotEntry]
     }
 
+    /// Single cached directory entry inside an `OpenDirHandle`.
     private struct DirSnapshotEntry {
         let ino: UInt64
         let type: UInt32
@@ -73,14 +120,77 @@ public actor AFPFuseFileSystem {
         let item: AFPFuseItem?
     }
 
+    /// Internal error wrapper carrying an explicit Linux `FuseErrno` to bypass generic `EIO` mapping.
+    private struct FuseErrnoError: Error {
+        let errno: FuseErrno
+    }
+
     private var nextHandleID: UInt64 = 1
-    private var openFiles: [UInt64: OpenFileHandle] = [:]
+    private var openFileDescriptors: [UInt64: OpenFileDescriptor] = [:]
+    private var openForks: [UInt64: OpenForkBinding] = [:]
     private var openDirs: [UInt64: OpenDirHandle] = [:]
 
-    public init(client: AFPClient, config: AFPFuseConfiguration) {
+    /// Creates a FUSE dispatcher bound to an already-connected `AFPClient` and open AFP volume.
+    ///
+    /// - Parameters:
+    ///   - client: Connected and authenticated `AFPClient`.
+    ///   - config: Volume ID, mount permissions, cache TTLs, and optional reconnect credentials/policy.
+    ///   - reconnectSleep: Injectable backoff sleep function (defaults to `Task.sleep(for:)`).
+    public init(
+        client: AFPClient,
+        config: AFPFuseConfiguration,
+        reconnectSleep: @escaping AFPFuseReconnectController<UInt16>.SleepFunction = { try await Task.sleep(for: $0) }
+    ) {
         self.client = client
         self.config = config
+        self.currentVolumeID = config.volumeID
+        self.reconnectController = AFPFuseReconnectController<UInt16>(
+            policy: config.reconnectPolicy,
+            sleep: reconnectSleep
+        )
+        if let creds = config.credentials {
+            let volumeName = config.volumeName
+            let readOnly = config.readOnly
+            self.reconnectHandler = {
+                // Re-apply read-only guard before opening a fresh session and reopening the AFP volume
+                // via FPOpenVol (Inside AppleTalk Ch. 13, p. 13-65), which may return a new volumeID.
+                await client.setReadOnly(readOnly)
+                try await client.reconnect(
+                    username: creds.username,
+                    password: creds.password,
+                    isGuest: creds.isGuest
+                )
+                return try await client.openVolume(
+                    name: volumeName,
+                    password: creds.volumePassword
+                )
+            }
+        } else {
+            self.reconnectHandler = nil
+        }
         self.cache.upsert(AFPFuseItem.root(name: config.volumeName))
+    }
+
+    /// Current AFP volume ID (may change after an automatic reconnect via `FPOpenVol`).
+    public var activeVolumeID: UInt16 { currentVolumeID }
+
+    /// Current reconnect generation counter (increments on every successful reconnect).
+    public var currentReconnectGeneration: UInt64 { reconnectGeneration }
+
+    /// Number of currently bound server-side AFP forks (`OForkRefNum`s; cleared on reconnect).
+    public var activeOpenForkCount: Int { openForks.count }
+
+    /// Number of open FUSE file handles tracked until `FUSE_RELEASE`.
+    public var openFileHandleCount: Int { openFileDescriptors.count }
+
+    /// Total number of successful automatic reconnects completed by this filesystem.
+    public func reconnectCount() async -> Int {
+        await reconnectController.reconnectCount
+    }
+
+    /// Total reconnect attempts executed by this filesystem's reconnect controller.
+    public func reconnectAttemptCount() async -> Int {
+        await reconnectController.attemptCount
     }
 
     // MARK: - Top-Level Wire Request Dispatch
@@ -196,12 +306,133 @@ public actor AFPFuseFileSystem {
 
     /// Closes all currently open AFP forks cleanly (e.g. on unmount or shutdown).
     public func closeAllOpenForks() async {
-        let handles = Array(openFiles.values)
-        openFiles.removeAll()
+        let bindings = Array(openForks.values)
+        let currentGen = reconnectGeneration
+        openForks.removeAll()
+        openFileDescriptors.removeAll()
         openDirs.removeAll()
-        for h in handles {
-            try? await client.closeFork(h.forkRefNum)
+        for b in bindings where b.generation == currentGen {
+            try? await client.closeFork(b.forkRefNum)
         }
+    }
+
+    // MARK: - Auto-Reconnect Helpers
+
+    /// True when reconnect credentials were provided in `AFPFuseConfiguration`.
+    private var isReconnectEnabled: Bool {
+        reconnectHandler != nil
+    }
+
+    /// Runs a serialized single-flight reconnect via `reconnectController` and applies the new volume state.
+    private func performSingleFlightReconnect(seenGeneration: UInt64) async throws {
+        guard let handler = reconnectHandler else {
+            throw AFPFuseReconnectError.reconnectDisabled
+        }
+        let outcome = try await reconnectController.reconnect(seenGeneration: seenGeneration) {
+            try await handler()
+        }
+        applyReconnectOutcome(outcome)
+    }
+
+    /// Applies a completed reconnect outcome idempotently on the actor.
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.* Ch. 13 (`FPOpenVol` / `FPOpenFork`, pp. 13-63–13-65),
+    /// server-assigned `OForkRefNum` values are scoped to a single AFP session and become
+    /// invalid on disconnect, so `openForks` is cleared immediately while `cache` (FUSE inode
+    /// to AFP `(parentDirectoryID, name)` bindings) and `openFileDescriptors` remain intact
+    /// so kernel-held inodes and `fh` descriptors continue working without spurious `-ENOENT`/`-EBADF`.
+    private func applyReconnectOutcome(_ outcome: AFPFuseReconnectOutcome<UInt16>) {
+        guard outcome.generation > reconnectGeneration else { return }
+        let clearedForks = openForks.count
+        currentVolumeID = outcome.value
+        reconnectGeneration = outcome.generation
+        needsReconnect = false
+        // Invalidate all session-scoped AFP OForkRefNums from the previous session;
+        // ensureValidFork() will lazily reopen them via FPOpenFork on the next I/O.
+        openForks.removeAll()
+        logger.info("AFPFuse auto-reconnected volume '\(config.volumeName)' (volumeID=\(outcome.value), generation=\(outcome.generation), clearedForks=\(clearedForks))")
+    }
+
+    /// Executes an AFP operation with automatic single-flight reconnection on transport/session loss.
+    ///
+    /// - Parameters:
+    ///   - policy: `.safeToRepeat` for idempotent reads/metadata queries (retried once after recovery),
+    ///     or `.mustNotRepeat` for mutations (heals the session and throws `.connectionLostDuringMutation`
+    ///     so the FUSE reply returns `-EIO` without risking duplicate server-side mutations).
+    ///   - operation: Closure executing one or more AFP client calls on the active volume.
+    private func performWithReconnect<T>(
+        _ policy: AFPFuseRetryPolicy,
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        // If a previous reconnect flight failed after AFPClient.disconnect() cleared its local
+        // openVolumes map, calling AFPClient directly would throw kFPParamErr (-5019 / -EINVAL)
+        // instead of a transport error. Proactively heal before dispatching the operation.
+        if needsReconnect && isReconnectEnabled {
+            try await performSingleFlightReconnect(seenGeneration: reconnectGeneration)
+        }
+        let genBefore = reconnectGeneration
+        do {
+            return try await operation()
+        } catch {
+            guard isReconnectEnabled, AFPFuseReconnect.isConnectionLossError(error) else {
+                throw error
+            }
+            // Mark dirty and clear stale server fork bindings immediately before awaiting reconnect
+            // so concurrent tasks never reuse dead OForkRefNums from the broken session.
+            needsReconnect = true
+            openForks.removeAll()
+            logger.warning("AFPFuse detected connection loss (\(error)); triggering single-flight reconnect")
+            try await performSingleFlightReconnect(seenGeneration: genBefore)
+
+            switch policy {
+            case .safeToRepeat:
+                return try await operation()
+            case .mustNotRepeat:
+                throw AFPFuseReconnectError.connectionLostDuringMutation
+            }
+        }
+    }
+
+    /// Returns a valid server-side AFP fork reference (`OForkRefNum`) for FUSE handle `fh`,
+    /// transparently reopening the data fork via `FPOpenFork` (*Inside AppleTalk*, p. 13-63)
+    /// on `currentVolumeID` if a previous reconnect invalidated stale fork handles.
+    private func ensureValidFork(for fh: UInt64, requireWrite: Bool) async throws -> UInt16 {
+        guard let descriptor = openFileDescriptors[fh] else {
+            throw FuseErrnoError(errno: .ebadf)
+        }
+        if requireWrite && !descriptor.writable {
+            throw FuseErrnoError(errno: .ebadf)
+        }
+        if let binding = openForks[fh], binding.generation == reconnectGeneration {
+            return binding.forkRefNum
+        }
+
+        // Prefer the latest cached (parentDirectoryID, name) in case the file was renamed
+        // while open, falling back to the original descriptor captured at FUSE_OPEN/CREATE.
+        let parentID: UInt32
+        let afpName: String
+        if let cached = cache.get(fuseNodeID: descriptor.fuseNodeID) {
+            parentID = cached.parentDirectoryID
+            afpName = cached.name
+        } else {
+            parentID = descriptor.parentDirectoryID
+            afpName = descriptor.name
+        }
+
+        let openGen = reconnectGeneration
+        let forkRef = try await client.openFork(
+            volumeID: currentVolumeID,
+            directoryID: parentID,
+            path: afpName,
+            resourceFork: false,
+            accessMode: descriptor.writable ? .readWrite : .readOnly
+        )
+        // Guard against actor reentrancy: only cache the new fork binding if `FUSE_RELEASE`
+        // did not close `fh` and no newer reconnect generation superseded `openGen` while suspended.
+        if openFileDescriptors[fh] != nil && reconnectGeneration == openGen {
+            openForks[fh] = OpenForkBinding(forkRefNum: forkRef, generation: openGen)
+        }
+        return forkRef
     }
 
     // MARK: - INIT
@@ -241,11 +472,13 @@ public actor AFPFuseFileSystem {
         let afpName = posixNameToAFP(rawName)
 
         do {
-            var info = try await client.getFileDirParams(
-                volumeID: config.volumeID,
-                directoryID: parentAFPDirID,
-                path: afpName
-            )
+            var info = try await performWithReconnect(.safeToRepeat) {
+                try await client.getFileDirParams(
+                    volumeID: currentVolumeID,
+                    directoryID: parentAFPDirID,
+                    path: afpName
+                )
+            }
             if info.parentDirectoryID == 0 {
                 info.parentDirectoryID = parentAFPDirID
             }
@@ -257,7 +490,9 @@ public actor AFPFuseFileSystem {
             let entry = makeEntryOut(for: item)
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: entry.encode())
         } catch {
-            cache.remove(parentAFPDirID: parentAFPDirID, name: afpName)
+            if !AFPFuseReconnect.isConnectionLossError(error) && !(error is AFPFuseReconnectError) {
+                cache.remove(parentAFPDirID: parentAFPDirID, name: afpName)
+            }
             return encodeAFPError(error, unique: header.unique)
         }
     }
@@ -279,11 +514,13 @@ public actor AFPFuseFileSystem {
         }
 
         do {
-            var info = try await client.getFileDirParams(
-                volumeID: config.volumeID,
-                directoryID: cached.parentDirectoryID,
-                path: cached.name
-            )
+            var info = try await performWithReconnect(.safeToRepeat) {
+                try await client.getFileDirParams(
+                    volumeID: currentVolumeID,
+                    directoryID: cached.parentDirectoryID,
+                    path: cached.name
+                )
+            }
             if info.parentDirectoryID == 0 { info.parentDirectoryID = cached.parentDirectoryID }
             if info.name.isEmpty { info.name = cached.name }
             let refreshed = AFPFuseItem(from: info, parentDirectoryID: cached.parentDirectoryID)
@@ -296,11 +533,13 @@ public actor AFPFuseFileSystem {
     }
 
     private func refreshRootItem() async throws -> AFPFuseItem {
-        let info = try await client.getFileDirParams(
-            volumeID: config.volumeID,
-            directoryID: 2,
-            path: ""
-        )
+        let info = try await performWithReconnect(.safeToRepeat) {
+            try await client.getFileDirParams(
+                volumeID: currentVolumeID,
+                directoryID: 2,
+                path: ""
+            )
+        }
         let root = AFPFuseItem(from: info, parentDirectoryID: 1)
         cache.upsert(root)
         return root
@@ -327,23 +566,28 @@ public actor AFPFuseFileSystem {
                 }
                 let newSize = Int64(req.size)
                 if (req.valid & FuseProtocolConstants.fattrFH) != 0,
-                   let openHandle = openFiles[req.fh],
-                   openHandle.writable {
-                    try await client.setForkParams(openHandle.forkRefNum, length: newSize, resourceFork: false)
+                   let openDesc = openFileDescriptors[req.fh],
+                   openDesc.writable {
+                    try await performWithReconnect(.mustNotRepeat) {
+                        let forkRef = try await ensureValidFork(for: req.fh, requireWrite: true)
+                        try await client.setForkParams(forkRef, length: newSize, resourceFork: false)
+                    }
                 } else {
-                    let ref = try await client.openFork(
-                        volumeID: config.volumeID,
-                        directoryID: item.parentDirectoryID,
-                        path: item.name,
-                        resourceFork: false,
-                        accessMode: .readWrite
-                    )
-                    do {
-                        try await client.setForkParams(ref, length: newSize, resourceFork: false)
-                        try await client.closeFork(ref)
-                    } catch {
-                        try? await client.closeFork(ref)
-                        throw error
+                    try await performWithReconnect(.mustNotRepeat) {
+                        let ref = try await client.openFork(
+                            volumeID: currentVolumeID,
+                            directoryID: item.parentDirectoryID,
+                            path: item.name,
+                            resourceFork: false,
+                            accessMode: .readWrite
+                        )
+                        do {
+                            try await client.setForkParams(ref, length: newSize, resourceFork: false)
+                            try await client.closeFork(ref)
+                        } catch {
+                            try? await client.closeFork(ref)
+                            throw error
+                        }
                     }
                 }
                 item.dataForkLength = newSize
@@ -357,12 +601,14 @@ public actor AFPFuseFileSystem {
                     : Date(timeIntervalSince1970: TimeInterval(req.mtime))
                 let afpDirID = item.afpNodeID == 2 ? UInt32(2) : item.parentDirectoryID
                 let afpPath = item.afpNodeID == 2 ? "" : item.name
-                try await client.setFileDirParams(
-                    volumeID: config.volumeID,
-                    directoryID: afpDirID,
-                    path: afpPath,
-                    modificationDate: newMtime
-                )
+                try await performWithReconnect(.mustNotRepeat) {
+                    try await client.setFileDirParams(
+                        volumeID: currentVolumeID,
+                        directoryID: afpDirID,
+                        path: afpPath,
+                        modificationDate: newMtime
+                    )
+                }
                 item.modificationDate = newMtime
                 cache.upsert(item)
             }
@@ -372,14 +618,16 @@ public actor AFPFuseFileSystem {
                 let wantWritable = (req.mode & 0o200) != 0
                 let currentlyLocked = item.attributes.contains(.writeInhibit)
                 if wantWritable == currentlyLocked {
-                    try await client.setAttributes(
-                        volumeID: config.volumeID,
-                        directoryID: item.parentDirectoryID,
-                        path: item.name,
-                        isDirectory: false,
-                        attributes: .writeInhibit,
-                        set: !wantWritable
-                    )
+                    try await performWithReconnect(.mustNotRepeat) {
+                        try await client.setAttributes(
+                            volumeID: currentVolumeID,
+                            directoryID: item.parentDirectoryID,
+                            path: item.name,
+                            isDirectory: false,
+                            attributes: .writeInhibit,
+                            set: !wantWritable
+                        )
+                    }
                     if wantWritable {
                         item.attributes.remove(.writeInhibit)
                     } else {
@@ -414,7 +662,9 @@ public actor AFPFuseFileSystem {
         }()
 
         do {
-            let children = try await client.enumerate(volumeID: config.volumeID, directoryID: afpDirID)
+            let children = try await performWithReconnect(.safeToRepeat) {
+                try await client.enumerate(volumeID: currentVolumeID, directoryID: afpDirID)
+            }
             var entries: [DirSnapshotEntry] = [
                 DirSnapshotEntry(ino: header.nodeid, type: FuseProtocolConstants.dtDir, name: ".", item: nil),
                 DirSnapshotEntry(ino: parentFuseID, type: FuseProtocolConstants.dtDir, name: "..", item: nil),
@@ -530,28 +780,44 @@ public actor AFPFuseFileSystem {
         }
 
         let afpMode: ForkAccessMode = wantsWrite ? .readWrite : .readOnly
+        let wantsTrunc = wantsWrite && (req.flags & FuseProtocolConstants.oTrunc) != 0
         do {
-            let forkRef = try await client.openFork(
-                volumeID: config.volumeID,
-                directoryID: item.parentDirectoryID,
-                path: item.name,
-                resourceFork: false,
-                accessMode: afpMode
-            )
-
-            if wantsWrite && (req.flags & FuseProtocolConstants.oTrunc) != 0 {
-                do {
-                    try await client.setForkParams(forkRef, length: 0, resourceFork: false)
-                    item.dataForkLength = 0
-                    cache.upsert(item)
-                } catch {
-                    try? await client.closeFork(forkRef)
-                    throw error
+            let (forkRef, openGen): (UInt16, UInt64) = try await performWithReconnect(.safeToRepeat) {
+                let gen = reconnectGeneration
+                let ref = try await client.openFork(
+                    volumeID: currentVolumeID,
+                    directoryID: item.parentDirectoryID,
+                    path: item.name,
+                    resourceFork: false,
+                    accessMode: afpMode
+                )
+                if wantsTrunc {
+                    do {
+                        try await client.setForkParams(ref, length: 0, resourceFork: false)
+                    } catch {
+                        try? await client.closeFork(ref)
+                        throw error
+                    }
                 }
+                return (ref, gen)
+            }
+
+            if wantsTrunc {
+                item.dataForkLength = 0
+                cache.upsert(item)
             }
 
             let fh = allocateHandleID()
-            openFiles[fh] = OpenFileHandle(fh: fh, fuseNodeID: header.nodeid, forkRefNum: forkRef, writable: wantsWrite)
+            openFileDescriptors[fh] = OpenFileDescriptor(
+                fh: fh,
+                fuseNodeID: header.nodeid,
+                parentDirectoryID: item.parentDirectoryID,
+                name: item.name,
+                writable: wantsWrite
+            )
+            if reconnectGeneration == openGen {
+                openForks[fh] = OpenForkBinding(forkRefNum: forkRef, generation: openGen)
+            }
             let out = FuseOpenOut(fh: fh)
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: out.encode())
         } catch {
@@ -571,23 +837,36 @@ public actor AFPFuseFileSystem {
         let afpName = posixNameToAFP(req.name)
 
         do {
-            try await client.createFile(volumeID: config.volumeID, directoryID: parentAFPDirID, name: afpName)
-            var info = try await client.getFileDirParams(volumeID: config.volumeID, directoryID: parentAFPDirID, path: afpName)
+            let (infoRaw, forkRef, openGen): (AFPFileInfo, UInt16, UInt64) = try await performWithReconnect(.mustNotRepeat) {
+                let gen = reconnectGeneration
+                try await client.createFile(volumeID: currentVolumeID, directoryID: parentAFPDirID, name: afpName)
+                let info = try await client.getFileDirParams(volumeID: currentVolumeID, directoryID: parentAFPDirID, path: afpName)
+                let ref = try await client.openFork(
+                    volumeID: currentVolumeID,
+                    directoryID: parentAFPDirID,
+                    path: afpName,
+                    resourceFork: false,
+                    accessMode: .readWrite
+                )
+                return (info, ref, gen)
+            }
+            var info = infoRaw
             if info.parentDirectoryID == 0 { info.parentDirectoryID = parentAFPDirID }
             if info.name.isEmpty { info.name = afpName }
             let item = AFPFuseItem(from: info, parentDirectoryID: parentAFPDirID)
             cache.upsert(item)
 
-            let forkRef = try await client.openFork(
-                volumeID: config.volumeID,
-                directoryID: parentAFPDirID,
-                path: afpName,
-                resourceFork: false,
-                accessMode: .readWrite
-            )
-
             let fh = allocateHandleID()
-            openFiles[fh] = OpenFileHandle(fh: fh, fuseNodeID: item.fuseNodeID, forkRefNum: forkRef, writable: true)
+            openFileDescriptors[fh] = OpenFileDescriptor(
+                fh: fh,
+                fuseNodeID: item.fuseNodeID,
+                parentDirectoryID: item.parentDirectoryID,
+                name: item.name,
+                writable: true
+            )
+            if reconnectGeneration == openGen {
+                openForks[fh] = OpenForkBinding(forkRefNum: forkRef, generation: openGen)
+            }
 
             var body = makeEntryOut(for: item).encode()
             body.append(FuseOpenOut(fh: fh).encode())
@@ -601,7 +880,7 @@ public actor AFPFuseFileSystem {
         guard let req = FuseReadIn.decode(from: payload) else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .einval)
         }
-        guard let handle = openFiles[req.fh] else {
+        guard openFileDescriptors[req.fh] != nil else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .ebadf)
         }
         guard req.offset <= UInt64(Int32.max) else {
@@ -613,11 +892,14 @@ public actor AFPFuseFileSystem {
         }
 
         do {
-            let data = try await client.read(
-                forkRefNum: handle.forkRefNum,
-                offset: Int32(req.offset),
-                length: readLen
-            )
+            let data = try await performWithReconnect(.safeToRepeat) {
+                let forkRef = try await ensureValidFork(for: req.fh, requireWrite: false)
+                return try await client.read(
+                    forkRefNum: forkRef,
+                    offset: Int32(req.offset),
+                    length: readLen
+                )
+            }
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: data)
         } catch {
             return encodeAFPError(error, unique: header.unique)
@@ -631,10 +913,10 @@ public actor AFPFuseFileSystem {
         guard let req = FuseWriteIn.decode(from: payload) else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .einval)
         }
-        guard let handle = openFiles[req.fh] else {
+        guard let descriptor = openFileDescriptors[req.fh] else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .ebadf)
         }
-        guard handle.writable else {
+        guard descriptor.writable else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .ebadf)
         }
         guard req.offset <= UInt64(Int32.max),
@@ -643,21 +925,25 @@ public actor AFPFuseFileSystem {
         }
 
         do {
-            let maxChunk = max(512, await client.maximumWriteSize)
-            var written = 0
-            while written < req.data.count {
-                let end = min(written + maxChunk, req.data.count)
-                let slice = Data(req.data[written..<end])
-                _ = try await client.write(
-                    forkRefNum: handle.forkRefNum,
-                    offset: Int32(req.offset) + Int32(written),
-                    data: slice
-                )
-                written = end
+            let written: Int = try await performWithReconnect(.mustNotRepeat) {
+                let forkRef = try await ensureValidFork(for: req.fh, requireWrite: true)
+                let maxChunk = max(512, await client.maximumWriteSize)
+                var totalWritten = 0
+                while totalWritten < req.data.count {
+                    let end = min(totalWritten + maxChunk, req.data.count)
+                    let slice = Data(req.data[totalWritten..<end])
+                    _ = try await client.write(
+                        forkRefNum: forkRef,
+                        offset: Int32(req.offset) + Int32(totalWritten),
+                        data: slice
+                    )
+                    totalWritten = end
+                }
+                return totalWritten
             }
 
             // Keep cached data fork length fresh for immediate getattr
-            if var item = cache.get(fuseNodeID: handle.fuseNodeID) {
+            if var item = cache.get(fuseNodeID: descriptor.fuseNodeID) {
                 let newEnd = Int64(req.offset) + Int64(written)
                 if newEnd > item.dataForkLength {
                     item.dataForkLength = newEnd
@@ -677,15 +963,18 @@ public actor AFPFuseFileSystem {
         guard let req = FuseFlushIn.decode(from: payload) else {
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         }
-        guard let handle = openFiles[req.fh] else {
+        guard let descriptor = openFileDescriptors[req.fh],
+              descriptor.writable,
+              let binding = openForks[req.fh],
+              binding.generation == reconnectGeneration else {
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         }
-        if handle.writable {
-            do {
-                try await client.flushFork(handle.forkRefNum)
-            } catch {
-                return encodeAFPError(error, unique: header.unique)
+        do {
+            try await performWithReconnect(.mustNotRepeat) {
+                try await client.flushFork(binding.forkRefNum)
             }
+        } catch {
+            return encodeAFPError(error, unique: header.unique)
         }
         return FuseOutHeader.encodeSuccess(unique: header.unique)
     }
@@ -694,8 +983,10 @@ public actor AFPFuseFileSystem {
         guard let req = FuseReleaseIn.decode(from: payload) else {
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         }
-        if let handle = openFiles.removeValue(forKey: req.fh) {
-            try? await client.closeFork(handle.forkRefNum)
+        openFileDescriptors.removeValue(forKey: req.fh)
+        if let binding = openForks.removeValue(forKey: req.fh),
+           binding.generation == reconnectGeneration {
+            try? await client.closeFork(binding.forkRefNum)
         }
         return FuseOutHeader.encodeSuccess(unique: header.unique)
     }
@@ -714,13 +1005,17 @@ public actor AFPFuseFileSystem {
         let afpName = posixNameToAFP(req.name)
 
         do {
-            let newDirID = try await client.createDirectory(
-                volumeID: config.volumeID,
-                directoryID: parentAFPDirID,
-                name: afpName
-            )
+            let newDirID = try await performWithReconnect(.mustNotRepeat) {
+                try await client.createDirectory(
+                    volumeID: currentVolumeID,
+                    directoryID: parentAFPDirID,
+                    name: afpName
+                )
+            }
             let item: AFPFuseItem
-            if var info = try? await client.getFileDirParams(volumeID: config.volumeID, directoryID: parentAFPDirID, path: afpName) {
+            if var info = try? await performWithReconnect(.safeToRepeat, {
+                try await client.getFileDirParams(volumeID: currentVolumeID, directoryID: parentAFPDirID, path: afpName)
+            }) {
                 if info.parentDirectoryID == 0 { info.parentDirectoryID = parentAFPDirID }
                 if info.name.isEmpty { info.name = afpName }
                 item = AFPFuseItem(from: info, parentDirectoryID: parentAFPDirID)
@@ -758,7 +1053,9 @@ public actor AFPFuseFileSystem {
         }
 
         do {
-            try await client.delete(volumeID: config.volumeID, directoryID: parentAFPDirID, path: afpName)
+            try await performWithReconnect(.mustNotRepeat) {
+                try await client.delete(volumeID: currentVolumeID, directoryID: parentAFPDirID, path: afpName)
+            }
             if let existing = cache.get(parentAFPDirID: parentAFPDirID, name: afpName), existing.isDirectory {
                 cache.removeChildren(ofParentAFPDirID: existing.afpNodeID)
             }
@@ -787,30 +1084,32 @@ public actor AFPFuseFileSystem {
         let dstAFPName = posixNameToAFP(req.newName)
 
         do {
-            // POSIX rename overwrites existing destination unless RENAME_NOREPLACE is set.
-            if (req.flags & FuseProtocolConstants.renameNoReplace) == 0 {
-                if (try? await client.getFileDirParams(volumeID: config.volumeID, directoryID: dstDirID, path: dstAFPName)) != nil {
-                    try await client.delete(volumeID: config.volumeID, directoryID: dstDirID, path: dstAFPName)
-                    cache.remove(parentAFPDirID: dstDirID, name: dstAFPName)
+            try await performWithReconnect(.mustNotRepeat) {
+                // POSIX rename overwrites existing destination unless RENAME_NOREPLACE is set.
+                if (req.flags & FuseProtocolConstants.renameNoReplace) == 0 {
+                    if (try? await client.getFileDirParams(volumeID: currentVolumeID, directoryID: dstDirID, path: dstAFPName)) != nil {
+                        try await client.delete(volumeID: currentVolumeID, directoryID: dstDirID, path: dstAFPName)
+                        cache.remove(parentAFPDirID: dstDirID, name: dstAFPName)
+                    }
                 }
-            }
 
-            if srcDirID == dstDirID {
-                try await client.rename(
-                    volumeID: config.volumeID,
-                    directoryID: srcDirID,
-                    oldPath: srcAFPName,
-                    newName: dstAFPName
-                )
-            } else {
-                try await client.moveAndRename(
-                    volumeID: config.volumeID,
-                    sourceDirectoryID: srcDirID,
-                    destDirectoryID: dstDirID,
-                    sourcePath: srcAFPName,
-                    destPath: "",
-                    newName: dstAFPName
-                )
+                if srcDirID == dstDirID {
+                    try await client.rename(
+                        volumeID: currentVolumeID,
+                        directoryID: srcDirID,
+                        oldPath: srcAFPName,
+                        newName: dstAFPName
+                    )
+                } else {
+                    try await client.moveAndRename(
+                        volumeID: currentVolumeID,
+                        sourceDirectoryID: srcDirID,
+                        destDirectoryID: dstDirID,
+                        sourcePath: srcAFPName,
+                        destPath: "",
+                        newName: dstAFPName
+                    )
+                }
             }
 
             if var moved = cache.get(parentAFPDirID: srcDirID, name: srcAFPName) {
@@ -831,7 +1130,9 @@ public actor AFPFuseFileSystem {
 
     private func handleStatfs(header: FuseInHeader) async -> Data {
         do {
-            let vol = try await client.getVolumeParams(config.volumeID)
+            let vol = try await performWithReconnect(.safeToRepeat) {
+                try await client.getVolumeParams(currentVolumeID)
+            }
             let bsize = max(UInt32(512), vol.blockSize)
             let totalBlocks = vol.totalBytes / UInt64(bsize)
             let freeBlocks = vol.freeBytes / UInt64(bsize)
@@ -923,20 +1224,23 @@ public actor AFPFuseFileSystem {
                 return FuseOutHeader.encodeSuccess(unique: header.unique, payload: out)
             }
             do {
-                let ref = try await client.openFork(
-                    volumeID: config.volumeID,
-                    directoryID: item.parentDirectoryID,
-                    path: item.name,
-                    resourceFork: true,
-                    accessMode: .readOnly
-                )
-                do {
-                    let length = Int32(clamping: item.resourceForkLength)
-                    xattrData = try await client.read(forkRefNum: ref, offset: 0, length: length)
-                    try await client.closeFork(ref)
-                } catch {
-                    try? await client.closeFork(ref)
-                    throw error
+                xattrData = try await performWithReconnect(.safeToRepeat) {
+                    let ref = try await client.openFork(
+                        volumeID: currentVolumeID,
+                        directoryID: item.parentDirectoryID,
+                        path: item.name,
+                        resourceFork: true,
+                        accessMode: .readOnly
+                    )
+                    do {
+                        let length = Int32(clamping: item.resourceForkLength)
+                        let data = try await client.read(forkRefNum: ref, offset: 0, length: length)
+                        try await client.closeFork(ref)
+                        return data
+                    } catch {
+                        try? await client.closeFork(ref)
+                        throw error
+                    }
                 }
             } catch {
                 return encodeAFPError(error, unique: header.unique)
@@ -978,12 +1282,14 @@ public actor AFPFuseFileSystem {
                 let fi = FinderInfo(data: req.value)
                 let afpDirID = item.afpNodeID == 2 ? UInt32(2) : item.parentDirectoryID
                 let afpPath = item.afpNodeID == 2 ? "" : item.name
-                try await client.setFileDirParams(
-                    volumeID: config.volumeID,
-                    directoryID: afpDirID,
-                    path: afpPath,
-                    finderInfo: fi
-                )
+                try await performWithReconnect(.mustNotRepeat) {
+                    try await client.setFileDirParams(
+                        volumeID: currentVolumeID,
+                        directoryID: afpDirID,
+                        path: afpPath,
+                        finderInfo: fi
+                    )
+                }
                 item.finderInfo = fi
                 cache.upsert(item)
                 return FuseOutHeader.encodeSuccess(unique: header.unique)
@@ -992,28 +1298,30 @@ public actor AFPFuseFileSystem {
                 guard !item.isDirectory else {
                     return FuseOutHeader.encodeError(unique: header.unique, errno: .eisdir)
                 }
-                let ref = try await client.openFork(
-                    volumeID: config.volumeID,
-                    directoryID: item.parentDirectoryID,
-                    path: item.name,
-                    resourceFork: true,
-                    accessMode: .readWrite
-                )
-                do {
-                    try await client.setForkParams(ref, length: 0, resourceFork: true)
-                    let maxChunk = max(512, await client.maximumWriteSize)
-                    var written = 0
-                    while written < req.value.count {
-                        let end = min(written + maxChunk, req.value.count)
-                        let slice = Data(req.value[written..<end])
-                        _ = try await client.write(forkRefNum: ref, offset: Int32(written), data: slice)
-                        written = end
+                try await performWithReconnect(.mustNotRepeat) {
+                    let ref = try await client.openFork(
+                        volumeID: currentVolumeID,
+                        directoryID: item.parentDirectoryID,
+                        path: item.name,
+                        resourceFork: true,
+                        accessMode: .readWrite
+                    )
+                    do {
+                        try await client.setForkParams(ref, length: 0, resourceFork: true)
+                        let maxChunk = max(512, await client.maximumWriteSize)
+                        var written = 0
+                        while written < req.value.count {
+                            let end = min(written + maxChunk, req.value.count)
+                            let slice = Data(req.value[written..<end])
+                            _ = try await client.write(forkRefNum: ref, offset: Int32(written), data: slice)
+                            written = end
+                        }
+                        try await client.flushFork(ref)
+                        try await client.closeFork(ref)
+                    } catch {
+                        try? await client.closeFork(ref)
+                        throw error
                     }
-                    try await client.flushFork(ref)
-                    try await client.closeFork(ref)
-                } catch {
-                    try? await client.closeFork(ref)
-                    throw error
                 }
                 item.resourceForkLength = Int64(req.value.count)
                 cache.upsert(item)
@@ -1043,19 +1351,21 @@ public actor AFPFuseFileSystem {
         }
 
         do {
-            let ref = try await client.openFork(
-                volumeID: config.volumeID,
-                directoryID: item.parentDirectoryID,
-                path: item.name,
-                resourceFork: true,
-                accessMode: .readWrite
-            )
-            do {
-                try await client.setForkParams(ref, length: 0, resourceFork: true)
-                try await client.closeFork(ref)
-            } catch {
-                try? await client.closeFork(ref)
-                throw error
+            try await performWithReconnect(.mustNotRepeat) {
+                let ref = try await client.openFork(
+                    volumeID: currentVolumeID,
+                    directoryID: item.parentDirectoryID,
+                    path: item.name,
+                    resourceFork: true,
+                    accessMode: .readWrite
+                )
+                do {
+                    try await client.setForkParams(ref, length: 0, resourceFork: true)
+                    try await client.closeFork(ref)
+                } catch {
+                    try? await client.closeFork(ref)
+                    throw error
+                }
             }
             item.resourceForkLength = 0
             cache.upsert(item)
@@ -1131,6 +1441,9 @@ public actor AFPFuseFileSystem {
     }
 
     private func encodeAFPError(_ error: Error, unique: UInt64) -> Data {
+        if let errnoErr = error as? FuseErrnoError {
+            return FuseOutHeader.encodeError(unique: unique, errno: errnoErr.errno)
+        }
         if let afpErr = error as? AFPError {
             switch afpErr {
             case .readOnlyMode:

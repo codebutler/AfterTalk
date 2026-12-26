@@ -7,6 +7,7 @@
 
 import Foundation
 import SwiftImGui
+import AfterTalkClient
 import AFPProtocol
 import AppleTalkCore
 import ClassicMacArchives
@@ -545,8 +546,22 @@ final class AppState {
         }
     }
 
+    /// Optional override used by automated screenshot capture to preview Linux FUSE UI on macOS.
+    var mountUIPlatformOverride: MountPlatformKind? = nil
+
+    var mountUIPlatform: MountPlatformKind {
+        mountUIPlatformOverride ?? .current
+    }
+
+    var mountLabels: MountPlatformLabels {
+        MountPlatformLabels(platform: mountUIPlatform)
+    }
     /// Resolve whether to route a connection or discovery socket through AfterTalkHelper (XPC).
     func shouldUseHelper(forInterface interface: String? = nil) -> Bool {
+        #if !os(macOS)
+        return false
+        #else
+        guard mountLabels.supportsHelperDaemon else { return false }
         if let iface = interface {
             let lower = iface.lowercased()
             // LToUDP and AURP are pure userspace UDP transports; never route through BPF Helper.
@@ -567,6 +582,7 @@ final class AppState {
             }
             return interface != nil
         }
+        #endif
     }
 
     var isGlobalLocalNodeValid: Bool {
@@ -1316,6 +1332,7 @@ final class AppState {
     }
 
     func openHelperMonitorWindow() {
+        guard mountLabels.supportsHelperDaemon else { return }
         showHelperMonitor = true
         helperMonitor.connectAndRefresh()
         SetWindowFocus.now(AfterTalkWindowID.helperMonitor)
@@ -2121,13 +2138,13 @@ final class AppState {
         }
     }
 
-    /// Mount the active Platinum Finder browser session's volume in macOS Finder via FSKit.
+    /// Mount the active Platinum Finder browser session's volume in the host OS (FSKit on macOS, FUSE on Linux).
     func mountFocusedSessionInFinder() {
         guard fskitService.extensionStatus.isWorking else {
             openFinderIntegrationWindow()
             showError(
-                title: "Finder Integration Is Not Enabled",
-                message: "Enable AfterTalk File System in System Settings → Login Items & Extensions to mount volumes in macOS Finder."
+                title: mountLabels.mountUnavailableAlertTitle,
+                message: mountLabels.mountUnavailableAlertMessage
             )
             return
         }
