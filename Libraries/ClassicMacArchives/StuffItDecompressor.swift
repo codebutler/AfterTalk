@@ -357,10 +357,12 @@ public enum StuffItDecompressor {
 
     // MARK: - Method 13: LZSS + Dynamic/Static Huffman
 
-    /// Canonical LSB-first prefix code tree used by StuffIt Method 13.
+    /// Canonical/explicit LSB-first prefix code tree used by StuffIt Method 13.
     ///
-    /// Assigns canonical bit codes by ascending `(codeLength, symbol)` order and inserts them into
-    /// a binary trie decoded LSB-first from `BitReaderLSB`.
+    /// Verified against `StuffIt Expander 5.5` (`UnStuffEnginePPC.pef`, `FUN_10013b94`, `FUN_10013c68`,
+    /// `FUN_10013d08`, `FUN_100140cc`). Supports both canonical code-length construction (lengths
+    /// `1...31`, `0` = unused) and explicit LSB-first `(code, length)` insertion (used for the fixed
+    /// 37-symbol meta Huffman table at `0x10038548`).
     private struct PrefixCodeLSB {
         private struct Entry {
             var left: Int = -1
@@ -369,22 +371,28 @@ public enum StuffItDecompressor {
         }
         private var nodes: [Entry] = [Entry()]
 
-        /// Build a canonical prefix tree from per-symbol bit lengths (`0` = symbol unused).
+        /// Build a canonical LSB-first prefix tree from per-symbol bit lengths (`0` = unused).
+        ///
+        /// Matches `FUN_10013b94` + `FUN_10013c68`: assigns canonical MSB codes in ascending
+        /// `(codeLength, symbol)` order and inserts each code bit-reversed into the LSB-first trie.
         init(codeLengths: [Int]) throws {
             let maxLen = codeLengths.max() ?? 0
-            guard maxLen > 0, maxLen <= 24 else {
-                throw ClassicMacArchiveError.corruptedStructure("Invalid Huffman code length table")
+            guard maxLen > 0, maxLen <= 31 else {
+                throw ClassicMacArchiveError.corruptedStructure("Invalid Method 13 Huffman code length table")
             }
 
             var blCount = [Int](repeating: 0, count: maxLen + 1)
             for len in codeLengths where len > 0 {
+                guard len <= 31 else {
+                    throw ClassicMacArchiveError.corruptedStructure("Invalid Method 13 Huffman code length \(len)")
+                }
                 blCount[len] += 1
             }
 
-            var nextCode = [UInt32](repeating: 0, count: maxLen + 1)
-            var code: UInt32 = 0
+            var nextCode = [UInt64](repeating: 0, count: maxLen + 1)
+            var code: UInt64 = 0
             for bits in 1...maxLen {
-                code = (code + UInt32(blCount[bits - 1])) << 1
+                code = (code + UInt64(blCount[bits - 1])) << 1
                 nextCode[bits] = code
             }
 
@@ -392,8 +400,36 @@ public enum StuffItDecompressor {
                 let canonical = nextCode[len]
                 nextCode[len] += 1
                 var nodeIdx = 0
+                // Insert MSB of canonical code at depth 0 so LSB-first reading matches FUN_10013c68 bit-reversal.
                 for bitPos in 0..<len {
                     let bit = (canonical >> (len - 1 - bitPos)) & 1
+                    if bit == 0 {
+                        if nodes[nodeIdx].left == -1 {
+                            nodes[nodeIdx].left = nodes.count
+                            nodes.append(Entry())
+                        }
+                        nodeIdx = nodes[nodeIdx].left
+                    } else {
+                        if nodes[nodeIdx].right == -1 {
+                            nodes[nodeIdx].right = nodes.count
+                            nodes.append(Entry())
+                        }
+                        nodeIdx = nodes[nodeIdx].right
+                    }
+                }
+                nodes[nodeIdx].symbol = sym
+            }
+        }
+
+        /// Build an LSB-first prefix tree directly from explicit `(lsbCode, length)` entries.
+        ///
+        /// Matches `FUN_100140cc` loading `UnStuffEnginePPC.pef @ 0x10038548`: bit 0 of `lsbCode`
+        /// is the first bit consumed from the LSB bitstream.
+        init(lsbCodes: [(code: UInt32, length: Int)]) {
+            for (sym, entry) in lsbCodes.enumerated() where entry.length > 0 {
+                var nodeIdx = 0
+                for bitPos in 0..<entry.length {
+                    let bit = (entry.code >> bitPos) & 1
                     if bit == 0 {
                         if nodes[nodeIdx].left == -1 {
                             nodes[nodeIdx].left = nodes.count
@@ -431,17 +467,28 @@ public enum StuffItDecompressor {
         }
     }
 
+    /// Prebuilt LSB-first trie for Method 13's fixed 37-symbol meta Huffman table (`0x10038548`).
+    private static let method13MetaTree = PrefixCodeLSB(lsbCodes: method13MetaTable)
+
     /// Decompress a StuffIt Method 13 stream (LSB-first LZSS + canonical dynamic/static Huffman).
     ///
-    /// Leading `meta` byte layout:
-    /// - Low nibble (`meta & 0x0F`): `0` = dynamic tables transmitted via a 37-symbol meta-code;
-    ///   `1..3` = built-in static preset Huffman tables.
-    /// - High bit (`meta & 0x80`): when set, uses a single literal/length table (`secondCode = firstCode`);
-    ///   when clear, switches to `secondCode` immediately following each LZSS match.
-    ///
-    /// Literal/length alphabet (326 symbols): `0..255` literals, `256` EOF, `257..317` match lengths
-    /// `3..63`, `318..325` extended match lengths (`64..1595` with 2..10 extra bits).
-    /// Distance alphabet (51 symbols): `0..3` distances `1..4`, `4..50` base + `(sym - 2) / 2` extra bits.
+    /// Verified against `StuffIt Expander 5.5` (`UnStuffEnginePPC.pef`, SHA-256 `3f72716e...`,
+    /// `FUN_100143a0`, `FUN_100140cc`, `FUN_10013e3c`, `FUN_10013024`, `FUN_100134c8`):
+    /// - Leading `meta` byte:
+    ///   - High nibble (`meta >> 4`): `0` = dynamic tables decoded with the built-in 37-symbol meta
+    ///     table (`0x10038548`); `1...5` = Aladdin built-in static preset tables (`Pset` ID 128).
+    ///   - Bit 3 (`meta & 0x08`, dynamic mode only): `1` = single literal/length table (`second = first`);
+    ///     `0` = separate 321-symbol `first` and `second` tables.
+    ///   - Low 3 bits (`meta & 0x07`, dynamic mode only): offset alphabet size `(meta & 0x07) + 10` (`10...17`).
+    /// - Literal/length alphabet (`321` symbols = `0x141`):
+    ///   - `0...255`: literal byte (resets active table to `firstCode`)
+    ///   - `256...317`: match length `sym - 253` (`3...64`)
+    ///   - `318`: match length `readBits(10) + 65` (`65...1088`)
+    ///   - `319`: match length `readBits(15) + 65` (`65...32832`)
+    ///   - `320` (`0x140`): end-of-stream marker
+    /// - Offset alphabet (`10...17` symbols):
+    ///   - `0` -> distance `1`
+    ///   - `s >= 1` -> `((1 << (s - 1)) | readBits(s - 1)) + 1`
     public static func decompressMethod13(
         _ input: Data,
         expectedLength: Int,
@@ -459,72 +506,88 @@ public enum StuffItDecompressor {
         let meta = input[input.startIndex]
         var reader = BitReaderLSB(data: input.dropFirst())
 
-        let tableMode = meta & 0x0F
-        let useSingleTable = (meta & 0x80) != 0
+        // FUN_100143a0: high nibble selects preset (0 = dynamic, 1..5 = static Pset tables);
+        // bit 3 selects single-table mode only in dynamic mode; low 3 bits + 10 = offset count.
+        let preset = Int(meta >> 4)
+        let useSingleTable = (preset == 0) && ((meta & 0x08) != 0)
 
         let firstCode: PrefixCodeLSB
         let secondCode: PrefixCodeLSB
         let offsetCode: PrefixCodeLSB
 
-        switch tableMode {
-        case 0:
-            // Mode 0: decode 37-symbol meta tree, then dynamic first/second (326) and offset (51) trees.
-            let metaTree = try readMethod13MetaCode(&reader)
-            firstCode = try readMethod13DynamicTable(&reader, metaTree: metaTree, symbolCount: 326)
+        if preset == 0 {
+            let offsetSymbolCount = Int(meta & 0x07) + 10
+            firstCode = try readMethod13DynamicTable(&reader, symbolCount: 321)
             if useSingleTable {
                 secondCode = firstCode
             } else {
-                secondCode = try readMethod13DynamicTable(&reader, metaTree: metaTree, symbolCount: 326)
+                secondCode = try readMethod13DynamicTable(&reader, symbolCount: 321)
             }
-            offsetCode = try readMethod13DynamicTable(&reader, metaTree: metaTree, symbolCount: 51)
-        case 1, 2, 3:
-            let (firstLens, secondLens, offsetLens) = Self.method13StaticLengths(preset: tableMode)
+            offsetCode = try readMethod13DynamicTable(&reader, symbolCount: offsetSymbolCount)
+        } else if let (firstLens, secondLens, offsetLens) = Self.method13StaticPresetLengths(preset: preset) {
             firstCode = try PrefixCodeLSB(codeLengths: firstLens)
-            secondCode = useSingleTable ? firstCode : try PrefixCodeLSB(codeLengths: secondLens)
+            secondCode = try PrefixCodeLSB(codeLengths: secondLens)
             offsetCode = try PrefixCodeLSB(codeLengths: offsetLens)
-        default:
-            throw ClassicMacArchiveError.corruptedStructure("Unsupported Method 13 header mode 0x\(String(meta, radix: 16))")
+        } else {
+            throw ClassicMacArchiveError.corruptedStructure(
+                "Unsupported Method 13 preset \(preset) in header byte 0x\(String(meta, radix: 16))"
+            )
         }
 
         var output = Data()
         output.reserveCapacity(expectedLength)
         var useSecond = false
 
-        // Extra-bit base lengths and bit widths for symbols 318..325.
-        let lengthBase = [64, 68, 76, 92, 124, 188, 316, 572]
-        let lengthExtraBits = [2, 3, 4, 5, 6, 7, 8, 10]
-
         while output.count < expectedLength {
             let sym = try (useSecond ? secondCode : firstCode).decode(&reader)
             if sym < 256 {
+                // Literal byte: emit and switch active table back to firstCode (FUN_10013024).
                 output.append(UInt8(sym))
                 useSecond = false
-            } else if sym == 256 {
-                break // End-of-stream marker
+            } else if sym == 320 {
+                // 0x140: authentic Method 13 end-of-stream marker (FUN_10013024).
+                break
             } else {
+                // Match length decode (FUN_10013024):
+                // 256..317 -> sym - 253 (3..64); 318 -> 10b + 65; 319 -> 15b + 65.
                 let matchLen: Int
                 if sym <= 317 {
-                    matchLen = sym - 254 // Direct match lengths 3..63
-                } else {
-                    let idx = sym - 318
-                    guard idx >= 0 && idx < lengthBase.count else {
-                        throw ClassicMacArchiveError.corruptedStructure("Invalid Method 13 length symbol \(sym)")
+                    matchLen = sym - 253
+                } else if sym == 318 {
+                    guard let extra = reader.readBits(10) else {
+                        throw ClassicMacArchiveError.truncatedData("Unexpected EOF reading Method 13 10-bit length")
                     }
-                    let extra = Int(reader.readBits(lengthExtraBits[idx]) ?? 0)
-                    matchLen = lengthBase[idx] + extra
+                    matchLen = Int(extra) + 65
+                } else if sym == 319 {
+                    guard let extra = reader.readBits(15) else {
+                        throw ClassicMacArchiveError.truncatedData("Unexpected EOF reading Method 13 15-bit length")
+                    }
+                    matchLen = Int(extra) + 65
+                } else {
+                    throw ClassicMacArchiveError.corruptedStructure("Invalid Method 13 symbol \(sym)")
                 }
 
+                // Match offset decode (FUN_10013024):
+                // 0 -> 1; s >= 1 -> ((1 << (s - 1)) | readBits(s - 1)) + 1.
                 let offSym = try offsetCode.decode(&reader)
                 let distance: Int
-                if offSym < 4 {
-                    distance = offSym + 1
+                if offSym == 0 {
+                    distance = 1
                 } else {
-                    let extraBits = (offSym - 2) / 2
-                    let base = ((2 + (offSym & 1)) << extraBits) + 1
-                    guard let extra = reader.readBits(extraBits) else {
-                        throw ClassicMacArchiveError.truncatedData("Unexpected EOF reading Method 13 match offset")
+                    let extraBits = offSym - 1
+                    guard extraBits <= 16 else {
+                        throw ClassicMacArchiveError.corruptedStructure("Invalid Method 13 offset symbol \(offSym)")
                     }
-                    distance = base + Int(extra)
+                    let extra: UInt32
+                    if extraBits == 0 {
+                        extra = 0
+                    } else {
+                        guard let bits = reader.readBits(extraBits) else {
+                            throw ClassicMacArchiveError.truncatedData("Unexpected EOF reading Method 13 match offset")
+                        }
+                        extra = bits
+                    }
+                    distance = ((1 << extraBits) | Int(extra)) + 1
                 }
 
                 guard distance > 0 && distance <= output.count else {
@@ -533,7 +596,7 @@ public enum StuffItDecompressor {
                     )
                 }
 
-                // Copy byte-by-byte to handle overlapping LZSS matches (where matchLen > distance).
+                // Copy byte-by-byte to support overlapping LZSS matches (matchLen > distance).
                 for _ in 0..<matchLen {
                     if output.count >= expectedLength { break }
                     let byte = output[output.count - distance]
@@ -551,83 +614,77 @@ public enum StuffItDecompressor {
         return output
     }
 
-    /// Read the 37-symbol 4-bit-per-length meta Huffman table preceding dynamic Method 13 trees.
-    private static func readMethod13MetaCode(_ reader: inout BitReaderLSB) throws -> PrefixCodeLSB {
-        var metaLengths = [Int](repeating: 0, count: 37)
-        for i in 0..<37 {
-            guard let bits = reader.readBits(4) else {
-                throw ClassicMacArchiveError.truncatedData("Truncated Method 13 meta Huffman table")
-            }
-            metaLengths[i] = Int(bits)
-        }
-        return try PrefixCodeLSB(codeLengths: metaLengths)
-    }
-
-    /// Decode a run-length-compressed dynamic Method 13 code-length table of `symbolCount` entries.
+    /// Decode a dynamic Method 13 code-length table of `symbolCount` entries using the fixed 37-symbol
+    /// meta Huffman table (`UnStuffEnginePPC.pef` `FUN_10013e3c`).
+    ///
+    /// Meta symbol semantics (`0...36`):
+    /// - `0...30`: explicit bit length `sym + 1` (`1...31`)
+    /// - `31` (`0x1F`): unused symbol (`0xFF` in binary, mapped to `0` here)
+    /// - `32` (`0x20`): `lastLen + 1`
+    /// - `33` (`0x21`): `lastLen - 1`
+    /// - `34` (`0x22`): repeat `lastLen` `1 + readBits(1)` times (`1...2`)
+    /// - `35` (`0x23`): repeat `lastLen` `3 + readBits(3)` times (`3...10`)
+    /// - `36` (`0x24`): repeat `lastLen` `11 + readBits(6)` times (`11...74`)
     private static func readMethod13DynamicTable(
         _ reader: inout BitReaderLSB,
-        metaTree: PrefixCodeLSB,
         symbolCount: Int
     ) throws -> PrefixCodeLSB {
         var lengths = [Int](repeating: 0, count: symbolCount)
         var i = 0
-        var lastLen = 0
+        // Mirrors cVar8 (UInt8, where 0xFF represents an unused symbol) in FUN_10013e3c.
+        var lastRaw: UInt8 = 0
+
+        func writeRaw(_ raw: UInt8) throws {
+            guard i < symbolCount else { return }
+            if raw == 0xFF {
+                lengths[i] = 0
+            } else {
+                guard raw >= 1 && raw <= 31 else {
+                    throw ClassicMacArchiveError.corruptedStructure("Invalid Method 13 decoded code length \(raw)")
+                }
+                lengths[i] = Int(raw)
+            }
+            i += 1
+        }
+
         while i < symbolCount {
-            let sym = try metaTree.decode(&reader)
-            if sym <= 16 {
-                lengths[i] = sym
-                lastLen = sym
-                i += 1
-            } else if sym == 31 {
-                // Short zero-run: 3 + 3 extra bits (3..10 zeros)
+            let sym = try method13MetaTree.decode(&reader)
+            switch sym {
+            case 0...30:
+                lastRaw = UInt8(sym + 1)
+                try writeRaw(lastRaw)
+            case 31:
+                lastRaw = 0xFF
+                try writeRaw(lastRaw)
+            case 32:
+                lastRaw = lastRaw &+ 1
+                try writeRaw(lastRaw)
+            case 33:
+                lastRaw = lastRaw &- 1
+                try writeRaw(lastRaw)
+            case 34:
+                guard let extra = reader.readBits(1) else {
+                    throw ClassicMacArchiveError.truncatedData("Truncated Method 13 code length RLE (sym 34)")
+                }
+                let count = min(symbolCount - i, Int(extra) + 1)
+                for _ in 0..<count { try writeRaw(lastRaw) }
+            case 35:
                 guard let extra = reader.readBits(3) else {
-                    throw ClassicMacArchiveError.truncatedData("Truncated Method 13 code length RLE")
+                    throw ClassicMacArchiveError.truncatedData("Truncated Method 13 code length RLE (sym 35)")
                 }
                 let count = min(symbolCount - i, Int(extra) + 3)
-                for _ in 0..<count { lengths[i] = 0; i += 1 }
-                lastLen = 0
-            } else if sym == 32 {
-                // Long zero-run: 11 + 7 extra bits (11..138 zeros)
-                guard let extra = reader.readBits(7) else {
-                    throw ClassicMacArchiveError.truncatedData("Truncated Method 13 code length RLE")
+                for _ in 0..<count { try writeRaw(lastRaw) }
+            case 36:
+                guard let extra = reader.readBits(6) else {
+                    throw ClassicMacArchiveError.truncatedData("Truncated Method 13 code length RLE (sym 36)")
                 }
                 let count = min(symbolCount - i, Int(extra) + 11)
-                for _ in 0..<count { lengths[i] = 0; i += 1 }
-                lastLen = 0
-            } else if sym == 33 {
-                // Repeat previous code length: 3 + 2 extra bits (3..6 copies)
-                guard let extra = reader.readBits(2) else {
-                    throw ClassicMacArchiveError.truncatedData("Truncated Method 13 code length RLE")
-                }
-                let count = min(symbolCount - i, Int(extra) + 3)
-                for _ in 0..<count { lengths[i] = lastLen; i += 1 }
-            } else {
-                let len = min(16, sym)
-                lengths[i] = len
-                lastLen = len
-                i += 1
+                for _ in 0..<count { try writeRaw(lastRaw) }
+            default:
+                throw ClassicMacArchiveError.corruptedStructure("Invalid Method 13 meta symbol \(sym)")
             }
         }
         return try PrefixCodeLSB(codeLengths: lengths)
-    }
-
-    /// Return balanced canonical static preset code lengths for Method 13 modes `1..3`.
-    private static func method13StaticLengths(preset: UInt8) -> ([Int], [Int], [Int]) {
-        var first = [Int](repeating: 9, count: 326)
-        for i in 0..<186 { first[i] = 8 }
-        first[256] = 10
-        for i in 257..<318 { first[i] = 9 }
-        for i in 318..<326 { first[i] = 10 }
-
-        var second = first
-        if preset == 2 {
-            for i in 0..<128 { second[i] = 8 }
-            for i in 128..<256 { second[i] = 9 }
-        }
-
-        var offset = [Int](repeating: 6, count: 51)
-        for i in 0..<13 { offset[i] = 5 }
-        return (first, second, offset)
     }
 
     // MARK: - Method 15: Arsenic (Arithmetic + MTF + Zero-RLE + Inverse BWT + RLE4)
@@ -713,9 +770,13 @@ public enum StuffItDecompressor {
             }
             let target = code / renormFactor
 
+            // When the last symbol absorbed the division remainder (range % total), target can
+            // reach or exceed total; stop at the final index BEFORE advancing `cumulative` so
+            // `cumulative` holds `total - frequencies.last` and `cumulative + symFreq == total`.
             var cumulative: UInt64 = 0
-            var chosenIndex = model.frequencies.count - 1
-            for i in 0..<model.frequencies.count {
+            let lastIndex = model.frequencies.count - 1
+            var chosenIndex = lastIndex
+            for i in 0..<lastIndex {
                 let next = cumulative + UInt64(model.frequencies[i])
                 if next > target {
                     chosenIndex = i
@@ -726,7 +787,13 @@ public enum StuffItDecompressor {
 
             let symFreq = UInt64(model.frequencies[chosenIndex])
             code &-= renormFactor &* cumulative
-            range = renormFactor &* symFreq
+            // StuffIt Expander 5.5 (UnStuffEnginePPC.pef FUN_1002b9d4): the last symbol in the model
+            // absorbs the integer-division remainder (range % total) rather than truncating range!
+            if cumulative + symFreq == total {
+                range &-= renormFactor &* cumulative
+            } else {
+                range = renormFactor &* symFreq
+            }
 
             // Renormalize until range exceeds half (1 << 24).
             while range <= Self.half {
@@ -752,8 +819,11 @@ public enum StuffItDecompressor {
         }
     }
 
-    /// Standard 256-entry Arsenic/bzip2 randomization interval table (toggles bit 0 when `randomized == 1`).
-    private static let arsenicRandomTable: [Int] = [
+    /// Authentic 256-entry Arsenic randomization interval table (toggles bit 0 when `randomized == 1`).
+    ///
+    /// Verified entry-for-entry against `StuffIt Expander 5.5` (`UnStuffEnginePPC.pef`, SHA-256
+    /// `3f72716e...`, table at `0x1003BE6C`, applied in `FUN_1002d970`).
+    internal static let arsenicRandomTable: [Int] = [
         0xee, 0x56, 0xf8, 0xc3, 0x9d, 0x9f, 0xae, 0x2c,
         0xad, 0xcd, 0x24, 0x9d, 0xa6, 0x101, 0x18, 0xb9,
         0xa1, 0x82, 0x75, 0xe9, 0x9f, 0x55, 0x66, 0x6a,
@@ -761,31 +831,31 @@ public enum StuffItDecompressor {
         0x84, 0x78, 0xb7, 0x32, 0x6a, 0x03, 0xe3, 0x02,
         0x11, 0x101, 0x08, 0x44, 0x83, 0x100, 0x43, 0xe3,
         0x1c, 0xf0, 0x86, 0x6a, 0x6b, 0x0f, 0x03, 0x2d,
-        0x86, 0x17, 0x7b, 0x10, 0xf6, 0x80, 0x78, 0xbc,
-        0x4a, 0x52, 0x75, 0x94, 0x14, 0xd4, 0x23, 0x76,
-        0xc4, 0x0a, 0x68, 0x26, 0xc8, 0x41, 0x2a, 0x9a,
-        0x2e, 0x16, 0x64, 0x56, 0x87, 0x07, 0x8a, 0xd4,
-        0x07, 0x100, 0x09, 0x78, 0x1e, 0x0f, 0x25, 0x45,
-        0x6e, 0x9a, 0x35, 0x22, 0x6c, 0x36, 0x6e, 0xd2,
-        0x2a, 0x6e, 0x44, 0x99, 0x55, 0x15, 0x80, 0x92,
-        0x78, 0x32, 0xc2, 0x92, 0x02, 0x7b, 0x96, 0x34,
-        0xd6, 0x92, 0x55, 0x3c, 0x6a, 0x59, 0x13, 0x9a,
-        0x1d, 0x3b, 0x6d, 0x54, 0x54, 0x34, 0x24, 0xc5,
-        0x2b, 0x68, 0x2a, 0x2a, 0x48, 0x09, 0x24, 0x48,
-        0x36, 0x96, 0x25, 0x79, 0x4a, 0x2a, 0x78, 0x72,
-        0x92, 0x2a, 0x15, 0x12, 0x69, 0x1a, 0x54, 0x3a,
-        0x3b, 0x95, 0x22, 0x59, 0x3b, 0x13, 0x2b, 0x2a,
-        0x52, 0x12, 0x96, 0x13, 0x4a, 0x24, 0x6a, 0x48,
-        0x35, 0x2a, 0x4a, 0x29, 0x65, 0x19, 0x4a, 0x65,
-        0x1d, 0x34, 0x48, 0x44, 0x4a, 0x2a, 0x16, 0x4a,
-        0x25, 0x12, 0x6c, 0x15, 0x24, 0x49, 0x24, 0x22,
-        0x48, 0x15, 0x24, 0x24, 0x35, 0x12, 0x24, 0x48,
-        0x25, 0x12, 0x24, 0x24, 0x25, 0x12, 0x24, 0x48,
-        0x25, 0x12, 0x24, 0x24, 0x25, 0x12, 0x24, 0x48,
-        0x25, 0x12, 0x24, 0x24, 0x25, 0x12, 0x24, 0x48,
-        0x25, 0x12, 0x24, 0x24, 0x25, 0x12, 0x24, 0x48,
-        0x25, 0x12, 0x24, 0x24, 0x25, 0x12, 0x24, 0x48,
-        0x25, 0x12, 0x24, 0x24, 0x25, 0x12, 0x24, 0x48,
+        0x86, 0x17, 0x7b, 0x10, 0xf6, 0x80, 0x78, 0x7a,
+        0xa1, 0xe1, 0xef, 0x8c, 0xf6, 0x87, 0x4b, 0xa7,
+        0xe2, 0x77, 0xfa, 0xb8, 0x81, 0xee, 0x77, 0xc0,
+        0x9d, 0x29, 0x20, 0x27, 0x71, 0x12, 0xe0, 0x6b,
+        0xd1, 0x7c, 0x0a, 0x89, 0x7d, 0x87, 0xc4, 0x101,
+        0xc1, 0x31, 0xaf, 0x38, 0x03, 0x68, 0x1b, 0x76,
+        0x79, 0x3f, 0xdb, 0xc7, 0x1b, 0x36, 0x7b, 0xe2,
+        0x63, 0x81, 0xee, 0x0c, 0x63, 0x8b, 0x78, 0x38,
+        0x97, 0x9b, 0xd7, 0x8f, 0xdd, 0xf2, 0xa3, 0x77,
+        0x8c, 0xc3, 0x39, 0x20, 0xb3, 0x12, 0x11, 0x0e,
+        0x17, 0x42, 0x80, 0x2c, 0xc4, 0x92, 0x59, 0xc8,
+        0xdb, 0x40, 0x76, 0x64, 0xb4, 0x55, 0x1a, 0x9e,
+        0xfe, 0x5f, 0x06, 0x3c, 0x41, 0xef, 0xd4, 0xaa,
+        0x98, 0x29, 0xcd, 0x1f, 0x02, 0xa8, 0x87, 0xd2,
+        0xa0, 0x93, 0x98, 0xef, 0x0c, 0x43, 0xed, 0x9d,
+        0xc2, 0xeb, 0x81, 0xe9, 0x64, 0x23, 0x68, 0x1e,
+        0x25, 0x57, 0xde, 0x9a, 0xcf, 0x7f, 0xe5, 0xba,
+        0x41, 0xea, 0xea, 0x36, 0x1a, 0x28, 0x79, 0x20,
+        0x5e, 0x18, 0x4e, 0x7c, 0x8e, 0x58, 0x7a, 0xef,
+        0x91, 0x02, 0x93, 0xbb, 0x56, 0xa1, 0x49, 0x1b,
+        0x79, 0x92, 0xf3, 0x58, 0x4f, 0x52, 0x9c, 0x02,
+        0x77, 0xaf, 0x2a, 0x8f, 0x49, 0xd0, 0x99, 0x4d,
+        0x98, 0x101, 0x60, 0x93, 0x100, 0x75, 0x31, 0xce,
+        0x49, 0x20, 0x56, 0x57, 0xe2, 0xf5, 0x26, 0x2b,
+        0x8a, 0xbf, 0xde, 0xd0, 0x83, 0x34, 0xf4, 0x17,
     ]
 
     /// Decompress a StuffIt 5 Arsenic (Method 15) stream and verify its trailing IEEE 802.3 CRC-32.

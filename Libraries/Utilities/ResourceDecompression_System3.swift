@@ -404,14 +404,14 @@ extension ResourceDecompression {
         let bits: Int
         if maxValue <= 0x282 { bits = 1 }
         else if maxValue <= 0x284 { bits = 2 }
-        else if maxValue <= 0x288 { bits = 4 }  // C++ uses 4 bits, not 3
+        else if maxValue <= 0x288 { bits = 3 }  // Authentic System 7.6.1/8.1/9.2.2 dcmp 3 FUN_00000CA0 reads 3 bits
         else if maxValue <= 0x290 { bits = 4 }
         else if maxValue <= 0x2A0 { bits = 5 }
         else if maxValue <= 0x2C0 { bits = 6 }
         else if maxValue <= 0x300 { bits = 7 }
         else if maxValue <= 0x380 { bits = 8 }
         else if maxValue <= 0x480 { bits = 9 }
-        else if maxValue <= 0x66C { bits = 10 }  // C++ has 0x66C, not 0x680 (noted as bug in original)
+        else if maxValue <= 0x66C { bits = 10 }  // Authentic Apple dcmp 3 FUN_00000CA0 threshold (0x66D, not 0x680)
         else { bits = 11 }
         guard let v = reader.readBits(bits) else { return nil }
         return v + 0x281

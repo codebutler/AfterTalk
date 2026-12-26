@@ -273,11 +273,13 @@ public enum MacSoundDecoder {
         }
 
         // Classic Mac quirk: some HyperCard Format 2 resources omit an explicit bufferCmd
-        // and place the SoundHeader immediately after the command table.
+        // and place the SoundHeader immediately after the command table. Restrict to Format 2
+        // so non-sampled Format 1 synthesizer-only 'snd ' resources (e.g. square-wave Simple Beep)
+        // cannot falsely match trailing data as a SoundHeader.
         let headerOffset: Int
         if let found = soundHeaderOffset {
             headerOffset = found
-        } else if offset + 22 <= data.count {
+        } else if format == 2 && offset + 22 <= data.count {
             headerOffset = offset
         } else {
             return nil

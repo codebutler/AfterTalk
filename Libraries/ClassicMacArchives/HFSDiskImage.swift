@@ -383,15 +383,18 @@ public struct HFSVolume: Sendable {
             )
         }
 
-        // 1. Disk Copy 4.2: 84-byte header (nameLen 1..63 at +0, dataSize at +64, checksum at +72, magic 0x0100 at +82).
+        // 1. Disk Copy 4.2: 84-byte header (Apple Disk Copy 4.2 CODE 1, SHA-256 a22b8d1f...,
+        //    FUN_00000566, FUN_000008ea, FUN_00001c5c):
+        //    +0 nameLen (1..63), +64 dataSize, +68 tagSize, +72 dataChecksum, +76 tagChecksum, +82 magic 0x0100.
         if data.count >= 84 + 1536,
            let nameLen = data.byte(at: 0), nameLen >= 1, nameLen <= 63,
            data.readUInt16(at: 82) == dc42PrivateMagic {
             let dataSize = Int(data.readUInt32(at: 64))
+            let tagSize = Int(data.readUInt32(at: 68))
             if dataSize >= 1536 && 84 + dataSize <= data.count,
                let payload = data.safeSubdata(offset: 84, length: dataSize) {
                 let storedChecksum = data.readUInt32(at: 72)
-                let checksumValid: Bool?
+                var checksumValid: Bool?
                 if storedChecksum != 0 {
                     let actualChecksum = ClassicMacCRC.diskCopy42Checksum(payload)
                     guard actualChecksum == storedChecksum else {
@@ -402,8 +405,29 @@ public struct HFSVolume: Sendable {
                         )
                     }
                     checksumValid = true
-                } else {
-                    checksumValid = nil
+                }
+
+                // Disk Copy 4.2 tag checksum quirk (CODE 1 FUN_00000566 / FUN_000008ea):
+                // tagChecksum (+76) is computed over (tagPtr + 12, tagSize - 12), skipping sector 0's 12-byte tag!
+                let storedTagChecksum = data.readUInt32(at: 76)
+                if tagSize > 12 && storedTagChecksum != 0 {
+                    guard 84 + dataSize + tagSize <= data.count,
+                          let tagPayload = data.safeSubdata(offset: 84 + dataSize + 12, length: tagSize - 12) else {
+                        throw ClassicMacArchiveError.truncatedData(
+                            "Disk Copy 4.2 tag payload truncated (expected \(tagSize) tag bytes)"
+                        )
+                    }
+                    let actualTagChecksum = ClassicMacCRC.diskCopy42Checksum(tagPayload)
+                    guard actualTagChecksum == storedTagChecksum else {
+                        throw ClassicMacArchiveError.checksumMismatch(
+                            context: "Disk Copy 4.2 tag payload",
+                            expected: storedTagChecksum,
+                            actual: actualTagChecksum
+                        )
+                    }
+                    if checksumValid == nil {
+                        checksumValid = true
+                    }
                 }
 
                 if payload.readUInt16(at: 1024) == hfsSignature {

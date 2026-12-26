@@ -282,6 +282,33 @@ import Testing
         #expect(dec?.pcm16.contains(where: { $0 != 0 }) == true)
     }
 
+    @Test func format1WithoutBufferCmdDoesNotUseFormat2Fallback() {
+        // Format 1 square-wave synthesizer resource (no bufferCmd/soundCmd with dataOffsetFlag),
+        // with trailing bytes that happen to look like a stdSH header (byte +20 == 0x00).
+        // Must return nil because headerless fallback is a Format 2 (HyperCard) quirk only.
+        var d = Data()
+        d.appendUInt16BE(1)       // Format 1
+        d.appendUInt16BE(1)       // 1 synth record
+        d.appendUInt16BE(1)       // squareWaveSynth
+        d.appendUInt32BE(0)       // initOption
+        d.appendUInt16BE(1)       // 1 command
+        d.appendUInt16BE(40)      // freqDurationCmd (no dataOffsetFlag)
+        d.appendUInt16BE(200)
+        d.appendUInt32BE(60)
+
+        // Append a valid-looking stdSH header immediately after the command table.
+        d.appendUInt32BE(0)
+        d.appendUInt32BE(4)          // length = 4
+        d.appendUInt32BE(0x56EE8BA3) // 22254.545 Hz
+        d.appendUInt32BE(0)
+        d.appendUInt32BE(0)
+        d.append(0x00)               // encode = stdSH
+        d.append(60)
+        d.append(contentsOf: [0x80, 0xA0, 0x60, 0x80])
+
+        #expect(MacSoundDecoder.decode(d) == nil)
+    }
+
     @Test func malformedInputsReturnNil() {
         #expect(MacSoundDecoder.decode(Data()) == nil)
         #expect(MacSoundDecoder.decode(Data([0x00, 0x03, 0x00, 0x00, 0x00, 0x00])) == nil) // invalid format 3

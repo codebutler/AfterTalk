@@ -287,6 +287,128 @@ import Testing
         #expect(img.embeddedImageData?.prefix(3) == Data([0xFF, 0xD8, 0xFF]))
     }
 
+    @Test func decodeDirectBitsRectDefaultPackType0UsesPackBits() {
+        // Inside Macintosh: Imaging with QuickDraw, Ch. 4 p. 4-53 & App. A p. A-19:
+        // packType == 0 with rowBytes >= 8 selects default packing (packType 3 for 16-bit,
+        // packType 4 for 32-bit), NOT uncompressed raw pixels.
+
+        // 1. 16-bit RGB555 with packType = 0, rowBytes = 8 (4 px * 2 B -> uses packType 3)
+        var d16 = Data()
+        d16.appendUInt16BE(0)
+        appendRect(&d16, top: 0, left: 0, bottom: 1, right: 4)
+        d16.appendUInt16BE(0x0011); d16.appendUInt16BE(0x02FF)
+        d16.appendUInt16BE(0x009A)
+        d16.appendUInt32BE(0x000000FF)
+        d16.appendUInt16BE(0x8008) // rowBytes = 8
+        appendRect(&d16, top: 0, left: 0, bottom: 1, right: 4)
+        d16.appendUInt16BE(0) // pmVersion
+        d16.appendUInt16BE(0) // packType = 0 (default -> packType 3)
+        d16.appendUInt32BE(0); d16.appendUInt32BE(0x00480000); d16.appendUInt32BE(0x00480000)
+        d16.appendUInt16BE(16); d16.appendUInt16BE(16); d16.appendUInt16BE(3); d16.appendUInt16BE(5)
+        d16.appendUInt32BE(0); d16.appendUInt32BE(0); d16.appendUInt32BE(0)
+        appendRect(&d16, top: 0, left: 0, bottom: 1, right: 4)
+        appendRect(&d16, top: 0, left: 0, bottom: 1, right: 4)
+        d16.appendUInt16BE(0)
+        // 4x pure green (0x03E0) via word PackBits RLE: control -3 (0xFD), word 0x03E0
+        let packed16: [UInt8] = [0xFD, 0x03, 0xE0]
+        d16.append(UInt8(packed16.count))
+        d16.append(contentsOf: packed16)
+        if d16.count % 2 != 0 { d16.append(0) }
+        d16.appendUInt16BE(0x00FF)
+
+        let img16 = MacPICTDecoder.decode(d16)
+        #expect(img16 != nil)
+        if let img16 {
+            for x in 0..<4 {
+                #expect(pixel(in: img16, x: x, y: 0) == (0, 255, 0, 255))
+            }
+        }
+
+        // 2. 32-bit RGB with packType = 0, rowBytes = 16 (4 px * 4 B -> uses packType 4)
+        var d32 = Data()
+        d32.appendUInt16BE(0)
+        appendRect(&d32, top: 0, left: 0, bottom: 1, right: 4)
+        d32.appendUInt16BE(0x0011); d32.appendUInt16BE(0x02FF)
+        d32.appendUInt16BE(0x009A)
+        d32.appendUInt32BE(0x000000FF)
+        d32.appendUInt16BE(0x8010) // rowBytes = 16
+        appendRect(&d32, top: 0, left: 0, bottom: 1, right: 4)
+        d32.appendUInt16BE(0) // pmVersion
+        d32.appendUInt16BE(0) // packType = 0 (default -> packType 4)
+        d32.appendUInt32BE(0); d32.appendUInt32BE(0x00480000); d32.appendUInt32BE(0x00480000)
+        d32.appendUInt16BE(16); d32.appendUInt16BE(32); d32.appendUInt16BE(3); d32.appendUInt16BE(8)
+        d32.appendUInt32BE(0); d32.appendUInt32BE(0); d32.appendUInt32BE(0)
+        appendRect(&d32, top: 0, left: 0, bottom: 1, right: 4)
+        appendRect(&d32, top: 0, left: 0, bottom: 1, right: 4)
+        d32.appendUInt16BE(0)
+        let planar32: [UInt8] = [11, 11, 22, 33, 44, 55, 66, 77, 88, 99, 110, 121, 132]
+        d32.append(UInt8(planar32.count))
+        d32.append(contentsOf: planar32)
+        if d32.count % 2 != 0 { d32.append(0) }
+        d32.appendUInt16BE(0x00FF)
+
+        let img32 = MacPICTDecoder.decode(d32)
+        #expect(img32 != nil)
+        if let img32 {
+            #expect(pixel(in: img32, x: 0, y: 0) == (11, 55, 99, 255))
+            #expect(pixel(in: img32, x: 3, y: 0) == (44, 88, 132, 255))
+        }
+    }
+
+    @Test func skipReservedPICTV2OpcodesAndDuplicateVersionOpWithoutDesync() {
+        // Exercises Appendix A Table A-2 reserved opcode lengths (0B, 4B, 8B, 12B, self-inclusive Poly/Rgn)
+        // plus duplicate v2 VersionOp (0x0011 0x02FF), followed by a PaintRect whose pixels prove sync!
+        var d = Data()
+        d.appendUInt16BE(0)
+        appendRect(&d, top: 0, left: 0, bottom: 16, right: 16)
+        d.appendUInt16BE(0x0011); d.appendUInt16BE(0x02FF)
+
+        // Duplicate v2 VersionOp (0x0011 + 2-byte 0x02FF)
+        d.appendUInt16BE(0x0011); d.appendUInt16BE(0x02FF)
+
+        // 0-byte reserved opcodes: 0x0017, 0x003D, 0x007D, 0x008D
+        d.appendUInt16BE(0x0017)
+        d.appendUInt16BE(0x003D)
+        d.appendUInt16BE(0x007D)
+        d.appendUInt16BE(0x008D)
+
+        // 8-byte Rect reserved opcode: 0x0035
+        d.appendUInt16BE(0x0035)
+        appendRect(&d, top: 1, left: 1, bottom: 5, right: 5)
+
+        // 12-byte Arc reserved opcode: 0x0065
+        d.appendUInt16BE(0x0065)
+        appendRect(&d, top: 0, left: 0, bottom: 8, right: 8)
+        d.appendUInt16BE(0); d.appendUInt16BE(90)
+
+        // 4-byte SameArc reserved opcode: 0x006D
+        d.appendUInt16BE(0x006D)
+        d.appendUInt16BE(45); d.appendUInt16BE(90)
+
+        // Self-inclusive 2-byte Poly reserved opcode: 0x0075 (total 10 bytes = 2B size + 8B bbox)
+        d.appendUInt16BE(0x0075)
+        d.appendUInt16BE(10)
+        appendRect(&d, top: 0, left: 0, bottom: 4, right: 4)
+
+        // Self-inclusive 2-byte Rgn reserved opcode: 0x0085 (total 10 bytes = 2B size + 8B bbox)
+        d.appendUInt16BE(0x0085)
+        d.appendUInt16BE(10)
+        appendRect(&d, top: 0, left: 0, bottom: 4, right: 4)
+
+        // Trailing RGBFgCol (magenta) + PaintRect (2,2,12,12) — only renders if stream stayed aligned!
+        d.appendUInt16BE(0x001A)
+        d.appendUInt16BE(0xFF00); d.appendUInt16BE(0x0000); d.appendUInt16BE(0xFF00)
+        d.appendUInt16BE(0x0031)
+        appendRect(&d, top: 2, left: 2, bottom: 12, right: 12)
+        d.appendUInt16BE(0x00FF)
+
+        let img = MacPICTDecoder.decode(d)
+        #expect(img != nil)
+        if let img {
+            #expect(pixel(in: img, x: 6, y: 6) == (0xFF, 0x00, 0xFF, 255))
+        }
+    }
+
     @Test func invalidInputsReturnNil() {
         #expect(!MacPICTDecoder.looksLikePICT(Data()))
         #expect(MacPICTDecoder.decode(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) == nil)
