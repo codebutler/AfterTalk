@@ -105,20 +105,21 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
     }
 
     /// Rewrite an inbound DDP datagram from the remote peer (`remoteRange -> localAliasRange`).
+    ///
+    /// On ingress (Remote -> Local), `source` and inbound NBP tuples belong to the remote peer's
+    /// address space and are mapped into our local alias range (`40000...64999`). `destination`
+    /// already names a host on our local LAN (rewritten back by the remote peer's egress remapper)
+    /// and MUST remain untouched even when both LANs share the same colliding network range.
     public func rewriteIngress(_ datagram: DDPDatagram) -> DDPDatagram {
         let current = lock.withLock { aliases.filter { !$0.isIdentity } }
         guard !current.isEmpty else { return datagram }
 
         var changed = false
         var src = datagram.source
-        var dst = datagram.destination
+        let dst = datagram.destination
         for alias in current {
             if let mapped = alias.toLocal(src.network) {
                 src = AppleTalkAddress(network: mapped, node: src.node, socket: src.socket)
-                changed = true
-            }
-            if let mapped = alias.toLocal(dst.network) {
-                dst = AppleTalkAddress(network: mapped, node: dst.node, socket: dst.socket)
                 changed = true
             }
         }
@@ -141,18 +142,18 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
     }
 
     /// Rewrite an outbound DDP datagram heading to the remote peer (`localAliasRange -> remoteRange`).
+    ///
+    /// On egress (Local -> Remote), `destination` names the remote peer's local alias and is
+    /// mapped back to the remote peer's real network range. `source` names our local LAN and MUST
+    /// remain untouched so the remote peer's ingress remapper maps it into its own alias space.
     public func rewriteEgress(_ datagram: DDPDatagram) -> DDPDatagram {
         let current = lock.withLock { aliases.filter { !$0.isIdentity } }
         guard !current.isEmpty else { return datagram }
 
         var changed = false
-        var src = datagram.source
+        let src = datagram.source
         var dst = datagram.destination
         for alias in current {
-            if let mapped = alias.toRemote(src.network) {
-                src = AppleTalkAddress(network: mapped, node: src.node, socket: src.socket)
-                changed = true
-            }
             if let mapped = alias.toRemote(dst.network) {
                 dst = AppleTalkAddress(network: mapped, node: dst.node, socket: dst.socket)
                 changed = true
