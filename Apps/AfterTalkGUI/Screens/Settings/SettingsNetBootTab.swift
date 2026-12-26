@@ -160,13 +160,19 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: Discovered NetBoot Images (.nbi / Mac OS ROM + .img)
+        let nbEmptyReserve: Float = netBoot.discoveredImages.isEmpty ? 20 : 0
+        let nb1Reserve: Float = netBoot.enableNetBoot1 ? 156 : 78
+        let nbErrorReserve: Float = netBoot.errorMessage.isEmpty ? 0 : 24
+        // NetBoot Images box chrome (~34) + NetBoot 1.0 box + summary caption (~26) + spacings (~20)
+        let nbImagesTableH = max(78, (UI.contentRegionAvail.y - 80 - nbEmptyReserve - nb1Reserve - nbErrorReserve).rounded(.down))
+
         PlatinumGroupBox("NetBoot Images", width: width) { [self] in
             ListFontScope { [self] in
                 Table(
                     "##netboot_images_table",
                     columns: 4,
                     flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, 78)
+                    outerSize: ImVec2(boxInnerWidth, nbImagesTableH)
                 ) { [self] in
                     TableSetupColumn("Image Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
                     TableSetupColumn("Kind / Arch", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)

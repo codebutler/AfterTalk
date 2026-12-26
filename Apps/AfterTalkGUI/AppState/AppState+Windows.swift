@@ -162,8 +162,8 @@ extension AppState {
             networkInspector.stopAll()
             packetMonitor.stop()
             _focusedWindow = nil
-        case .appleTalkRouter:
-            showAppleTalkRouter = false
+        case .routerActivity:
+            showRouterActivity = false
             _focusedWindow = nil
         case .programLinking:
             showProgramLinking = false
@@ -173,8 +173,8 @@ extension AppState {
             showHelperMonitor = false
             helperMonitor.disconnect()
             _focusedWindow = nil
-        case .peers:
-            showPeers = false
+        case .p2pActivity:
+            showP2PActivity = false
             _focusedWindow = nil
         case .retroProxyLog:
             showRetroProxyLog = false
@@ -214,7 +214,7 @@ extension AppState {
 
     var hasAnyUtilityWindowOpen: Bool {
         showWidgetGallery || showSetupWizard || showSettings || showAppleShareActivity || showPrinters
-            || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter
+            || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
             || showProgramLinking || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity
             || showNetworkAssistant || anaService.remoteWindows.contains(where: \.isOpen)
@@ -242,10 +242,10 @@ extension AppState {
 
     func selectSettingsPane(_ tab: Int32) {
         selectedSettingsTab = tab
-        if (tab == 0 || tab == 2 || tab == 3 || tab == 4 || tab == 5) && availableInterfaces.isEmpty {
+        if (tab == 0 || tab == 2 || tab == 3 || tab == 4 || tab == 5 || tab == 12) && availableInterfaces.isEmpty {
             refreshInterfaces()
         }
-        if tab == 0 || tab == 8 {
+        if tab == 0 || tab == 8 || tab == 12 {
             refreshSerialDevices()
         }
         if tab == 1 {
@@ -256,8 +256,11 @@ extension AppState {
             netBootService.rescanImages()
         } else if tab == 9 {
             refreshOmarchyThemeAccent()
+            refreshLoginItemState()
         } else if tab == 10 {
             Task { await mcpService.refreshApprovalSnapshot() }
+        } else if tab == 12 {
+            routerService.ensureDefaultPorts(defaultInterface: selectedInterfaceName)
         }
     }
 
@@ -343,12 +346,18 @@ extension AppState {
         openAppleTalkToolsWindow(tab: 5)
     }
 
-    func openAppleTalkRouterWindow() {
+    func openRouterSettingsWindow() {
+        openSettingsWindow(tab: 12)
+    }
+
+    func openRouterActivityWindow(tab: Int32? = nil) {
         if availableInterfaces.isEmpty { refreshInterfaces() }
         routerService.ensureDefaultPorts(defaultInterface: selectedInterfaceName)
-        refreshSerialDevices()
-        showAppleTalkRouter = true
-        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+        if let tab {
+            routerService.selectedTabIndex = tab
+        }
+        showRouterActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
     }
 
     func openHelperMonitorWindow() {
@@ -358,10 +367,19 @@ extension AppState {
         SetWindowFocus.now(AfterTalkWindowID.helperMonitor)
     }
 
-    func openPeersWindow(tab: Int32 = 0) {
-        p2pService.selectedPeersTab = tab
-        showPeers = true
-        SetWindowFocus.now(AfterTalkWindowID.peers)
+    func openP2PSettingsWindow(tab: Int32? = nil) {
+        if let tab {
+            p2pService.selectedPeersTab = tab
+        }
+        openSettingsWindow(tab: 11)
+    }
+
+    func openP2PActivityWindow(tab: Int32? = nil) {
+        if let tab {
+            p2pService.selectedActivityTab = tab
+        }
+        showP2PActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.p2pActivity)
     }
 
     func openChooserForP2PPeer(peerID: String, displayName: String) {

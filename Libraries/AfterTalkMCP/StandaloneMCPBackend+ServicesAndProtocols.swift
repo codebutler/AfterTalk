@@ -845,6 +845,18 @@ extension StandaloneMCPBackend {
             "zone_name": .string(cfg.zoneName),
             "visibility": .string(snap.visibility.rawValue),
             "connected_relays": .int(snap.connectedRelayCount),
+            "relays": .array(snap.relayStatuses.map { r in
+                var relayObj: [String: Value] = [
+                    "url": .string(r.url),
+                    "state": .string(r.state.rawValue),
+                    "events_received": .int(r.eventsReceived),
+                    "events_published": .int(r.eventsPublished),
+                ]
+                if let err = r.lastError {
+                    relayObj["error"] = .string(err)
+                }
+                return .object(relayObj)
+            }),
             "trusted_peers": .array(snap.trustedPeers.map { p in
                 let connState = snap.connectionStates[p.peerID].map { "\($0)" } ?? "offline"
                 return .object([

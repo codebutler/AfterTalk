@@ -86,6 +86,7 @@ public struct P2PSnapshot: Equatable, Sendable {
     public let virtualNetwork: UInt16
     public let visibility: PeerVisibility
     public let connectedRelayCount: Int
+    public let relayStatuses: [SignalingRelayStatus]
     public let trustedPeers: [TrustedPeerRecord]
     public let incomingRequests: [PendingTrustRequest]
     public let outgoingRequests: [PendingTrustRequest]
@@ -109,6 +110,7 @@ public struct P2PSnapshot: Equatable, Sendable {
         virtualNetwork: UInt16 = 0,
         visibility: PeerVisibility = .unlisted,
         connectedRelayCount: Int = 0,
+        relayStatuses: [SignalingRelayStatus] = [],
         trustedPeers: [TrustedPeerRecord] = [],
         incomingRequests: [PendingTrustRequest] = [],
         outgoingRequests: [PendingTrustRequest] = [],
@@ -125,6 +127,7 @@ public struct P2PSnapshot: Equatable, Sendable {
         self.virtualNetwork = virtualNetwork
         self.visibility = visibility
         self.connectedRelayCount = connectedRelayCount
+        self.relayStatuses = relayStatuses
         self.trustedPeers = trustedPeers
         self.incomingRequests = incomingRequests
         self.outgoingRequests = outgoingRequests
@@ -623,6 +626,8 @@ public actor P2PManager {
             .filter { now.timeIntervalSince($0.seenAt) <= Self.directoryTTLSeconds && $0.peerID != identity.peerID }
             .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
 
+        let relays = await signaling.relayStatuses()
+        let connectedCount = await signaling.connectedRelayCount()
         return P2PSnapshot(
             isRunning: isRunning,
             peerID: identity.peerID,
@@ -630,7 +635,8 @@ public actor P2PManager {
             fingerprint: identity.fingerprint,
             virtualNetwork: identity.defaultVirtualNetwork,
             visibility: config.visibility,
-            connectedRelayCount: await signaling.connectedRelayCount(),
+            connectedRelayCount: connectedCount,
+            relayStatuses: relays,
             trustedPeers: trustStore.trustedPeers,
             incomingRequests: trustStore.incomingRequests,
             outgoingRequests: trustStore.outgoingRequests,

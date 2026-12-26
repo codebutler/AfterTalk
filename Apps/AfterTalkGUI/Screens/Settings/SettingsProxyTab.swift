@@ -47,7 +47,7 @@ extension SettingsScreen {
 
         renderPaneHeader(
             id: "proxy",
-            icon: SystemIconTextures.shared.tools32,
+            icon: SystemIconTextures.shared.proxy32,
             title: title,
             subtitle: subtitle,
             width: width,
@@ -161,6 +161,11 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: Retro TLS Bridge (Mini stunnel)
+        let tlsRunningReserve: Float = proxy.isTLSRunning ? 20 : 0
+        let tlsErrorReserve: Float = proxy.tlsErrorMessage.isEmpty ? 0 : 24
+        // TLS Bridge box chrome + checkbox (~62) + add/remove row (~32) + ClassicSoftwareLinks (~26)
+        let tlsRulesTableH = max(114, (UI.contentRegionAvail.y - 120 - tlsRunningReserve - tlsErrorReserve).rounded(.down))
+
         PlatinumGroupBox("Retro TLS Bridge", width: width) { [self] in
             BeginDisabled(locked) { [self] in
                 let enableTLSBinding = Binding<Bool>(
@@ -176,7 +181,7 @@ extension SettingsScreen {
                         "##proxy_tls_rules",
                         columns: 4,
                         flags: PlatinumForm.tableFlags,
-                        outerSize: ImVec2(boxInnerWidth, 114)
+                        outerSize: ImVec2(boxInnerWidth, tlsRulesTableH)
                     ) { [self] in
                         TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 30)
                         TableSetupColumn("Local", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
@@ -300,10 +305,8 @@ extension SettingsScreen {
             renderPaneError(proxy.tlsErrorMessage)
         }
 
-        Spacing()
-
-        ClassicSoftwareLinks(
-            prefix: "Classic Mac internet apps:",
+        renderBottomSoftwareLinks(
+            prefix: "Classic Mac software:",
             links: [
                 ExternalLinkItem(label: "Netscape 4", url: "https://macintoshgarden.org/apps/netscape-communicator-4x"),
                 ExternalLinkItem(label: "Classilla", url: "https://macintoshgarden.org/apps/classilla"),

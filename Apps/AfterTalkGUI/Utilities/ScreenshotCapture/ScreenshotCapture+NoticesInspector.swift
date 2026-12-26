@@ -202,11 +202,12 @@ extension ScreenshotCapture {
         NativeWindowManager.shared.dismissAllPopups()
         appState.showToolbar = false
 
-        // 2. Peers — Trusted tab (clean list only) + Trusted Peer detail modal
+        // 2. Settings → P2P — Trusted tab + Trusted Peer detail modal
         appState.p2pService.selectedPeersTab = 0
         appState.p2pService.selectedTrustedIndex = 0
-        appState.showPeers = true
-        SetWindowFocus.now(AfterTalkWindowID.peers)
+        appState.selectedSettingsTab = 11
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(450)
         await snap("02-peers-trusted.png", in: outputDir, focusedOnly: true)
 
@@ -273,21 +274,35 @@ extension ScreenshotCapture {
         appState.p2pService.addPeerCodeDraft = ""
         appState.p2pService.addPeerNoteDraft = ""
         await waitFrames(250)
-        appState.showPeers = false
+        appState.showSettings = false
 
-        // 5. Settings — AppleTalk tab (Setup + Peer-to-Peer + Router visible; AURP & Advanced collapsed)
-        appState.showAppleTalkAURPSection = false
-        appState.showAppleTalkAdvancedSection = false
+        // 4e. P2P Activity window (Peers, Relays, Log)
+        appState.p2pService.selectedActivityTab = 0
+        appState.showP2PActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.p2pActivity)
+        await waitFrames(350)
+        await snap("04e-p2p-activity-peers.png", in: outputDir, focusedOnly: true)
+        appState.p2pService.selectedActivityTab = 1
+        await waitFrames(250)
+        await snap("04f-p2p-activity-relays.png", in: outputDir, focusedOnly: true)
+        appState.p2pService.selectedActivityTab = 2
+        await waitFrames(250)
+        await snap("04g-p2p-activity-log.png", in: outputDir, focusedOnly: true)
+        appState.p2pService.selectedActivityTab = 0
+        appState.showP2PActivity = false
+
+        // 5. Settings — Network pane (Interfaces & Advanced tabs)
+        appState.selectedNetworkSettingsTab = 0
         appState.selectedSettingsTab = 0
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
-        await snap("05-settings-appletalk-p2p.png", in: outputDir, focusedOnly: true)
+        await snap("05-settings-network-interfaces.png", in: outputDir, focusedOnly: true)
 
-        appState.showAppleTalkAURPSection = true
+        appState.selectedNetworkSettingsTab = 2
         await waitFrames(300)
-        await snap("05b-settings-appletalk-expanded.png", in: outputDir, focusedOnly: true)
-        appState.showAppleTalkAURPSection = false
+        await snap("05b-settings-network-advanced.png", in: outputDir, focusedOnly: true)
+        appState.selectedNetworkSettingsTab = 0
 
         // 6. Settings — AppleShare tab (multi-column Shared Folders list) + Shared Folder edit modal
         appState.selectedSettingsTab = 2
@@ -389,11 +404,11 @@ extension ScreenshotCapture {
         )
         appState.routerService.selectedPortIndex = Int32(appState.routerService.ports.count - 1)
         appState.routerService.selectedTabIndex = 0
-        appState.showAppleTalkRouter = true
-        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+        appState.showRouterActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
         await waitFrames(400)
         await snap("08-appletalk-router-p2p.png", in: outputDir, focusedOnly: true)
-        appState.showAppleTalkRouter = false
+        appState.showRouterActivity = false
         appState.routerService.clearDemo()
 
         appState.fileSharingService.volumes = savedVolumes

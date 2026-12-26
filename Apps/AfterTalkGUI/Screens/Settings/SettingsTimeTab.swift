@@ -58,7 +58,7 @@ extension SettingsScreen {
 
         renderPaneHeader(
             id: "time",
-            icon: SystemIconTextures.shared.appleTalk32,
+            icon: SystemIconTextures.shared.time32,
             title: title,
             subtitle: subtitle,
             width: width,
@@ -172,14 +172,18 @@ extension SettingsScreen {
 
         Spacing()
 
-        // Group 3: Recent syncs table
+        // Group 3: Recent syncs table (stretches to fill remaining height)
+        let timeErrorReserve: Float = timeServer.errorMessage.isEmpty ? 0 : 24
+        // Recent Syncs box chrome + caption (~58) + Spacing + ClassicSoftwareLinks (~26)
+        let syncsTableH = max(104, (UI.contentRegionAvail.y - 84 - timeErrorReserve).rounded(.down))
+
         PlatinumGroupBox("Recent Syncs", width: width) { [self] in
             ListFontScope { [self] in
                 Table(
                     "##time_recent_syncs",
                     columns: 3,
                     flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, 104)
+                    outerSize: ImVec2(boxInnerWidth, syncsTableH)
                 ) { [self] in
                     TableSetupColumn("Protocol", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
                     TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.48)
@@ -215,15 +219,14 @@ extension SettingsScreen {
             }
         }
 
-        Spacing()
-        ClassicSoftwareLinks(
+        renderPaneError(timeServer.errorMessage)
+
+        renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",
             links: [
                 ExternalLinkItem(label: "Tardis (System 6–8.1)", url: "https://macintoshgarden.org/apps/tardis"),
             ]
         )
-
-        renderPaneError(timeServer.errorMessage)
     }
 
 }

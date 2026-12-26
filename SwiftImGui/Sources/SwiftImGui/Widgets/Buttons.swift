@@ -491,8 +491,23 @@ public struct PlatinumBevelButton: UIComponent {
         }
     }
 
+    /// Tiny, sharp-cornered Classic Mac OS 9 pixel-art badge with crisp 3x5 bitmap digits,
+    /// positioned by its left edge (for inline use right after a list row label).
+    public static func drawClassicPixelBadge(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        label: String,
+        leftEdge: Float,
+        topEdge: Float,
+        active: Bool
+    ) {
+        let chars = Array(label)
+        let textW = Float(chars.count * 3 + max(0, chars.count - 1))
+        let w = max(9.0, textW + 6.0)
+        drawClassicPixelBadge(dl: dl, label: label, rightEdge: leftEdge + w, topEdge: topEdge, active: active)
+    }
+
     /// Tiny, sharp-cornered Classic Mac OS 9 pixel-art corner badge with crisp 3x5 bitmap digits.
-    private static func drawClassicPixelBadge(
+    public static func drawClassicPixelBadge(
         dl: UnsafeMutablePointer<ImDrawList>,
         label: String,
         rightEdge: Float,

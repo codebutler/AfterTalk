@@ -583,7 +583,7 @@ struct SetupWizardScreen: Screen {
             get: { wizard.draft.enableP2P },
             set: { wizard.draft.enableP2P = $0 }
         )
-        Checkbox("Enable Peer-to-Peer Sharing", value: enableP2P)
+        Checkbox("Enable Peer Sharing", value: enableP2P)
 
         Spacing()
 
@@ -839,7 +839,7 @@ struct SetupWizardScreen: Screen {
                 let p2pSummary = d.enableP2P
                     ? "On — \"\(d.p2pDisplayName)\" (\(wizard.p2pVisibility.displayLabel))"
                     : "Off"
-                PlatinumKeyValueRow(label: "Peer-to-Peer:", value: p2pSummary, labelRightX: labelRightX)
+                PlatinumKeyValueRow(label: "Peer Sharing:", value: p2pSummary, labelRightX: labelRightX)
 
                 let mcpSummary: String = {
                     guard d.enableMCP else { return "Off" }

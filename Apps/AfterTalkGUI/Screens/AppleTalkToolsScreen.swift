@@ -524,8 +524,8 @@ struct AppleTalkToolsScreen: Screen {
             }
             SameLine(spacing: 0)
             SetCursorPosX(max(UI.cursorPos.x + 12, originX + avail.x - btnW))
-            Button("Open Router...", size: ImVec2(btnW, 0)) { [self] in
-                appState.openAppleTalkRouterWindow()
+            Button("Router Activity...", size: ImVec2(btnW, 0)) { [self] in
+                appState.openRouterActivityWindow()
             }
         }
 

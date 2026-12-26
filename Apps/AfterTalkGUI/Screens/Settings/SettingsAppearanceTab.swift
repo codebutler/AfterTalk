@@ -1,9 +1,9 @@
 // SettingsAppearanceTab.swift
 // AfterTalkGUI
 //
-// Settings Tab 7: Appearance (Light / Dark Platinum mode, plus Classic Mac OS 9
-// Platinum color variation picker with unified System accent color support on
-// macOS and Linux / Omarchy).
+// Settings Tab 9: Application (General startup / login item preferences +
+// Appearance Light / Dark Platinum mode and Classic Mac OS 9 Platinum color
+// variation picker with unified System accent color support on macOS and Linux).
 
 import Foundation
 import RetroProxy
@@ -14,8 +14,34 @@ import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
 
+extension AppState {
+    func refreshLoginItemState() {
+        loginItemState = PlatformBridge.loginItemState()
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        loginItemError = ""
+        do {
+            loginItemState = try PlatformBridge.setLaunchAtLogin(enabled)
+        } catch {
+            loginItemState = PlatformBridge.loginItemState()
+            loginItemError = PlatinumForm.friendlyError(error.localizedDescription)
+        }
+    }
+
+    func setOpenChooserOnLaunch(_ enabled: Bool) {
+        openChooserOnLaunch = enabled
+        UserDefaults.standard.set(enabled, forKey: "AfterTalkGUI.OpenChooserOnLaunch")
+    }
+
+    func setOpenToolbarOnLaunch(_ enabled: Bool) {
+        openToolbarOnLaunch = enabled
+        UserDefaults.standard.set(enabled, forKey: "AfterTalkGUI.OpenToolbarOnLaunch")
+    }
+}
+
 extension SettingsScreen {
-    // MARK: - Pane 9: Appearance
+    // MARK: - Pane 9: Application
 
     @UIBuilder func renderAppearanceHeader(width: Float) -> Void {
         let activeMode = appState.effectiveAppearanceMode
@@ -26,17 +52,115 @@ extension SettingsScreen {
             let idx = min(max(0, appState.currentSchemeIndex), platinumSchemes.count - 1)
             return platinumSchemes[idx].name
         }()
+        let loginPart = appState.loginItemState == .enabled ? " · Launch at Login" : ""
 
         renderPaneHeader(
-            id: "appearance",
-            icon: SystemIconTextures.shared.monitor32,
-            title: "Appearance",
-            subtitle: "\(activeMode.label) Platinum · \(schemeName)",
+            id: "application",
+            icon: SystemIconTextures.shared.application32,
+            title: "Application",
+            subtitle: "\(activeMode.label) Platinum · \(schemeName)\(loginPart)",
             width: width
         )
     }
 
     @UIBuilder func renderAppearanceBody(width: Float) -> Void {
+        let tabInnerWidth = max(320, width - 24)
+
+        PlatinumTabView(
+            "##settings_application_tabs",
+            tabs: ["General", "Appearance"],
+            selection: appState.$selectedApplicationSettingsTab,
+            width: width,
+            height: -2
+        ) { [self] in
+            switch appState.selectedApplicationSettingsTab {
+            case 0:
+                renderApplicationGeneralTab(innerWidth: tabInnerWidth)
+            default:
+                renderApplicationAppearanceTab(innerWidth: tabInnerWidth)
+            }
+        }
+    }
+
+    // MARK: - Tab 0: General (Startup & Setup Assistant)
+
+    @UIBuilder private func renderApplicationGeneralTab(innerWidth: Float) -> Void {
+        let loginState = appState.loginItemState
+        let loginAvailable: Bool = {
+            if case .unavailable = loginState { return false }
+            return true
+        }()
+        let launchAtLoginBinding = Binding<Bool>(
+            get: { appState.loginItemState.isEnabled },
+            set: { newValue in
+                guard newValue != appState.loginItemState.isEnabled else { return }
+                appState.setLaunchAtLogin(newValue)
+            }
+        )
+        let openChooserBinding = Binding<Bool>(
+            get: { appState.openChooserOnLaunch },
+            set: { newValue in
+                guard newValue != appState.openChooserOnLaunch else { return }
+                appState.setOpenChooserOnLaunch(newValue)
+            }
+        )
+        let openToolbarBinding = Binding<Bool>(
+            get: { appState.openToolbarOnLaunch },
+            set: { newValue in
+                guard newValue != appState.openToolbarOnLaunch else { return }
+                appState.setOpenToolbarOnLaunch(newValue)
+            }
+        )
+
+        PlatinumGroupBox("Startup", width: innerWidth) { [self] in
+            BeginDisabled(!loginAvailable) {
+                Checkbox("Launch AfterTalk automatically at login", value: launchAtLoginBinding)
+            }
+
+            switch loginState {
+            case .enabled:
+                Caption("AfterTalk will open automatically when you sign in, restoring any running services.", wrapped: true)
+            case .disabled:
+                Caption("Automatically starts AfterTalk when you log in so background services stay available.", wrapped: true)
+            case .requiresApproval:
+                Caption("Approval required in System Settings → General → Login Items.", wrapped: true)
+                if appState.mountLabels.supportsHelperDaemon {
+                    Spacing()
+                    Button("Open System Settings...", size: ImVec2(164, 0)) { [self] in
+                        fskit.openSystemExtensionSettings()
+                    }
+                }
+            case .unavailable(let reason):
+                Caption(reason, wrapped: true)
+            }
+
+            if !appState.loginItemError.isEmpty {
+                Spacing()
+                Text(appState.loginItemError)
+                    .wrapped()
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+            }
+
+            Spacing()
+            Checkbox("Open floating toolbar on launch", value: openToolbarBinding)
+            Checkbox("Open Chooser window on launch", value: openChooserBinding)
+            Caption("When unchecked, AfterTalk launches quietly into the menu bar.", wrapped: true)
+        }
+
+        Spacing()
+
+        PlatinumGroupBox("Setup Assistant", width: innerWidth) { [self] in
+            Caption("Re-run the guided First-Time Setup Assistant to configure system integration, sharing services, virtual printers, Peers, and MCP.", wrapped: true)
+            Spacing()
+            Button("Open Setup Assistant...", size: ImVec2(168, 0)) { [self] in
+                appState.openSetupWizard()
+            }
+        }
+    }
+
+    // MARK: - Tab 1: Appearance (Light/Dark Mode & Classic Platinum Variation)
+
+    @UIBuilder private func renderApplicationAppearanceTab(innerWidth: Float) -> Void {
         let isLinuxUI = appState.mountUIPlatform == .linux
         let activeMode = appState.effectiveAppearanceMode
         let appearanceBinding = Binding<Int32>(
@@ -48,7 +172,7 @@ extension SettingsScreen {
             }
         )
 
-        PlatinumGroupBox("Appearance", width: width) {
+        PlatinumGroupBox("Theme", width: innerWidth) {
             ForEachIndex(AppearanceMode.allCases.indices) { i in
                 if i > 0 {
                     SameLine(spacing: 18)
@@ -87,12 +211,14 @@ extension SettingsScreen {
             }
         )
 
-        let listHeight: Float = isLinuxUI ? 248 : 284
+        let availForBox = UI.contentRegionAvail.y
+        let boxChromeAndCaption: Float = isLinuxUI ? 86 : 56
+        let listHeight: Float = max(140, (availForBox - boxChromeAndCaption).rounded(.down))
 
-        PlatinumGroupBox("Platinum Variation", width: width) {
+        PlatinumGroupBox("Platinum Variation", width: innerWidth) {
             Caption("Choose the Classic Mac OS 9 highlight and accent color scheme:", wrapped: true)
             Spacing()
-            let boxInnerWidth = width - 20
+            let boxInnerWidth = innerWidth - 20
             Child(
                 "##settings_schemes_list",
                 size: ImVec2(boxInnerWidth, listHeight),

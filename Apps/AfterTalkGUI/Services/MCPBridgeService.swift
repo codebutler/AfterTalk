@@ -56,7 +56,6 @@ final class MCPBridgeService {
 
     @State var selectedPendingIndex: Int32 = -1
     @State var selectedApprovedIndex: Int32 = -1
-    @State var selectedActivityTab: Int32 = 0
     @State var copyFeedback: String = ""
 
     private let approvalStore: MCPApprovalStore
@@ -263,7 +262,7 @@ final class MCPBridgeService {
             notifiedPendingIDs.insert(item.id)
             PlatformBridge.postNotification(
                 title: "AfterTalk MCP Access Request",
-                body: "\(item.displayName) wants to connect via \(item.transportDescription). Open MCP Activity to approve."
+                body: "\(item.displayName) wants to connect via \(item.transportDescription). Open Settings → MCP to approve."
             )
         }
         pendingApprovals = snap.pendingApprovals

@@ -62,7 +62,7 @@ struct ARAPActivityScreen: Screen {
 
                 ServiceHeaderBar(
                     id: "arap_act",
-                    icon: SystemIconTextures.shared.chooser32,
+                    icon: SystemIconTextures.shared.modem32,
                     title: headerTitle,
                     subtitle: headerSubtitle,
                     width: avail.x,

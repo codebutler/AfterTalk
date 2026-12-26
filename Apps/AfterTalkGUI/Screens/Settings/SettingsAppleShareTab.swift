@@ -154,15 +154,13 @@ extension SettingsScreen {
             if sharing.isRunning && !sharing.boundTCPAddress.isEmpty {
                 Caption("TCP/IP active at afp://\(sharing.boundTCPAddress)")
             }
-            ClassicSoftwareLinks(
-                prefix: "Classic Mac TCP/IP client:",
-                links: [
-                    ExternalLinkItem(label: "AppleShare Client 3.x", url: "https://macintoshgarden.org/apps/appleshare-client-372"),
-                ]
-            )
         }
 
         Spacing()
+
+        let shareErrorReserve: Float = sharing.errorMessage.isEmpty ? 0 : 24
+        // Shared Folders box chrome + button row (~68) + Spacing (10) + Access box (~90) + software links (~24)
+        let foldersTableH = max(96, (UI.contentRegionAvail.y - 192 - shareErrorReserve).rounded(.down))
 
         PlatinumGroupBox("Shared Folders", width: width) { [self] in
             ListFontScope { [self] in
@@ -170,11 +168,11 @@ extension SettingsScreen {
                     "##shared_folders_table",
                     columns: 3,
                     flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, 108)
+                    outerSize: ImVec2(boxInnerWidth, foldersTableH)
                 ) { [self] in
                     TableSetupColumn("Folder", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
                     TableSetupColumn("Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
-                    TableSetupColumn("P2P Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                    TableSetupColumn("Peer Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
                     TableSetupScrollFreeze(cols: 0, rows: 1)
                     TableHeadersRow()
 
@@ -318,6 +316,13 @@ extension SettingsScreen {
         }
 
         renderPaneError(sharing.errorMessage)
+
+        renderBottomSoftwareLinks(
+            prefix: "Classic Mac software:",
+            links: [
+                ExternalLinkItem(label: "AppleShare Client 3.x", url: "https://macintoshgarden.org/apps/appleshare-client-372"),
+            ]
+        )
     }
 
 
@@ -336,7 +341,7 @@ extension SettingsScreen {
                 let vol = sharing.volumes[idx]
                 let modalW: Float = 420
                 let lblX = PlatinumForm.labelColumnX(
-                    labels: ["Volume Name:", "Path:", "P2P Access:"],
+                    labels: ["Volume Name:", "Path:", "Peer Access:"],
                     startX: PlatinumForm.windowPadX,
                     gap: 10
                 )
@@ -372,7 +377,7 @@ extension SettingsScreen {
                 SameLine(offsetFromStartX: lblX)
                 Text(vol.path).alignTextToFramePadding()
 
-                Text("P2P Access:").alignTextToFramePadding()
+                Text("Peer Access:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: lblX)
                 Combo(
                     "##fs_modal_p2p_audience",
@@ -385,7 +390,7 @@ extension SettingsScreen {
                 let peers = p2p.snapshot.trustedPeers
                 PlatinumGroupBox("Peer Overrides", width: modalW) {
                     if peers.isEmpty {
-                        TextDisabled("No trusted peers yet. Add peers in the Peers window.")
+                        TextDisabled("No trusted peers yet. Add peers in Settings → Peers.")
                     } else {
                         let innerW = modalW - 20
                         let comboW: Float = 144

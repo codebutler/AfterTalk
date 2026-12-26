@@ -11,13 +11,105 @@ import SwiftImGui
 #if os(macOS)
 import AppKit
 import Darwin
+import ServiceManagement
 import UserNotifications
 #elseif os(Linux)
 import Glibc
 #endif
 
+/// Cross-platform state for the "Launch automatically at login" toggle.
+enum LoginItemState: Equatable {
+    case disabled
+    case enabled
+    case requiresApproval
+    case unavailable(String)
+
+    var isEnabled: Bool {
+        self == .enabled || self == .requiresApproval
+    }
+}
+
 @MainActor
 enum PlatformBridge {
+    /// Query whether AfterTalk is registered to launch automatically at login.
+    static func loginItemState() -> LoginItemState {
+        #if os(macOS)
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            return .unavailable("Available when running AfterTalk.app (bundled app).")
+        }
+        switch SMAppService.mainApp.status {
+        case .enabled:
+            return .enabled
+        case .requiresApproval:
+            return .requiresApproval
+        case .notRegistered, .notFound:
+            return .disabled
+        @unknown default:
+            return .disabled
+        }
+        #elseif os(Linux)
+        let desktopFile = linuxAutostartFileURL()
+        return FileManager.default.fileExists(atPath: desktopFile.path) ? .enabled : .disabled
+        #else
+        return .unavailable("Not supported on this platform.")
+        #endif
+    }
+
+    /// Register or unregister AfterTalk as a login item (macOS SMAppService / Linux XDG autostart).
+    static func setLaunchAtLogin(_ enabled: Bool) throws -> LoginItemState {
+        #if os(macOS)
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            return .unavailable("Move or build AfterTalk.app to enable Launch at Login.")
+        }
+        if enabled {
+            try SMAppService.mainApp.register()
+        } else {
+            try SMAppService.mainApp.unregister()
+        }
+        return loginItemState()
+        #elseif os(Linux)
+        let fileURL = linuxAutostartFileURL()
+        if enabled {
+            let dirURL = fileURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let execPath = ProcessInfo.processInfo.arguments.first ?? "AfterTalkGUI"
+            let desktopContent = """
+            [Desktop Entry]
+            Type=Application
+            Name=AfterTalk
+            Comment=Classic Mac AppleTalk & AFP Suite
+            Exec=\(execPath)
+            Icon=aftertalk
+            Terminal=false
+            X-GNOME-Autostart-enabled=true
+            """
+            try desktopContent.write(to: fileURL, atomically: true, encoding: .utf8)
+            return .enabled
+        } else {
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                try FileManager.default.removeItem(at: fileURL)
+            }
+            return .disabled
+        }
+        #else
+        return .unavailable("Not supported on this platform.")
+        #endif
+    }
+
+    #if os(Linux)
+    private static func linuxAutostartFileURL() -> URL {
+        let configHome: URL = {
+            if let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"], !xdg.isEmpty {
+                return URL(fileURLWithPath: xdg, isDirectory: true)
+            }
+            return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config", isDirectory: true)
+        }()
+        return configHome
+            .appendingPathComponent("autostart", isDirectory: true)
+            .appendingPathComponent("aftertalk.desktop")
+    }
+    #endif
+
     /// Copy plain text to the system clipboard.
     static func copyToClipboard(_ text: String) {
         #if os(macOS)

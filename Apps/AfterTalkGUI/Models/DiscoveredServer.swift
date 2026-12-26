@@ -10,21 +10,36 @@ import Foundation
 /// Which network interfaces AppleTalk Chooser discovery scans.
 enum AppleTalkBrowseScope: Equatable {
     case automatic
-    case interface(String)
+    case interfaces(Set<String>)
+
+    /// Convenience constructor for single-interface callers.
+    static func interface(_ bsd: String) -> AppleTalkBrowseScope {
+        .interfaces(bsd.isEmpty ? [] : [bsd])
+    }
 
     var persistedValue: String {
         switch self {
-        case .automatic: return "__automatic__"
-        case .interface(let bsd): return bsd
+        case .automatic:
+            return "__automatic__"
+        case .interfaces(let set):
+            return set.sorted().joined(separator: ",")
         }
     }
 
     init(persistedValue: String?) {
-        guard let raw = persistedValue, !raw.isEmpty, raw != "__automatic__" else {
+        guard let raw = persistedValue, raw != "__automatic__" else {
             self = .automatic
             return
         }
-        self = .interface(raw)
+        if raw.isEmpty {
+            self = .interfaces([])
+            return
+        }
+        let parts = raw
+            .split(separator: ",")
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        self = .interfaces(Set(parts))
     }
 }
 
