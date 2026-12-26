@@ -451,9 +451,21 @@ struct P2PRouterIntegrationTests {
         ]))
         try await linkA.sendControl(routesA)
         try await linkB.sendControl(routesB)
-        try await Task.sleep(for: .milliseconds(100))
 
-        let snap = await router.snapshot()
+        // Wait for both asynchronous P2P control route advertisements to reach the router
+        // (avoids fixed-sleep races under heavy parallel Swift Testing load on Linux/CI).
+        let routeDeadline = ContinuousClock.now + .seconds(2)
+        var snap = await router.snapshot()
+        while ContinuousClock.now < routeDeadline {
+            if snap.ports.count == 3,
+               snap.routes.contains(where: { $0.networkRange.start == 200 }),
+               snap.routes.contains(where: { $0.networkRange.start == 300 }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+            snap = await router.snapshot()
+        }
+
         #expect(snap.ports.count == 3)
         #expect(snap.routes.contains { $0.networkRange.start == 200 })
         #expect(snap.routes.contains { $0.networkRange.start == 300 })
