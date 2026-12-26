@@ -1,10 +1,15 @@
 // imgui_impl_opengl3_bridge.cpp
-// C-callable OpenGL3 texture and libpng helpers for Linux SwiftImGui.
+// C-callable OpenGL3 / OpenGL ES 3.0 loader, framebuffer, texture, and libpng helpers for Linux SwiftImGui.
+//
+// Routing all GL calls through Dear ImGui's imgl3w function table populated by SDL_GL_GetProcAddress
+// ensures identical dispatch on both Desktop OpenGL 3.3 Core (GLX/EGL + libOpenGL/libGL) and
+// OpenGL ES 3.0 fallback contexts (EGL + libGLESv2 on Raspberry Pi 4/5 V3D and similar GPUs).
 
 #if !defined(__APPLE__)
 
 #include "imgui.h"
-#include <GL/gl.h>
+#include "imgui_impl_opengl3_loader.h"
+#include <SDL3/SDL.h>
 #include <png.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -12,11 +17,47 @@
 
 static const int kMaxGLTextureDimension = 16384;
 
+static GL3WglProc sdl3_gl_get_proc_address(const char* proc) {
+    return (GL3WglProc)SDL_GL_GetProcAddress(proc);
+}
+
+static bool ensure_gl_loader_ready(void) {
+    if (glGetIntegerv != nullptr) {
+        return true;
+    }
+    return imgl3wInit2(sdl3_gl_get_proc_address) == GL3W_OK;
+}
+
 extern "C" {
+
+bool CImGui_InitOpenGLLoaderForSDL3(void) {
+    return imgl3wInit2(sdl3_gl_get_proc_address) == GL3W_OK;
+}
+
+const char* CImGui_GLGetVersionString(void) {
+    if (!ensure_gl_loader_ready() || glGetString == nullptr) {
+        return nullptr;
+    }
+    return (const char*)glGetString(GL_VERSION);
+}
+
+void CImGui_GLClearViewport(int width, int height, float r, float g, float b, float a) {
+    if (!ensure_gl_loader_ready()) return;
+    glViewport(0, 0, (GLsizei)width, (GLsizei)height);
+    glClearColor(r, g, b, a);
+    glClear(GL_COLOR_BUFFER_BIT);
+}
+
+void CImGui_GLReadPixelsRGBA(int width, int height, void* outPixels) {
+    if (!outPixels || width <= 0 || height <= 0) return;
+    if (!ensure_gl_loader_ready()) return;
+    glReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_RGBA, GL_UNSIGNED_BYTE, outPixels);
+}
 
 ImTextureID CImGui_CreateTextureRGBA(const void* pixels, int width, int height) {
     if (!pixels || width <= 0 || height <= 0) return ImTextureID_Invalid;
     if (width > kMaxGLTextureDimension || height > kMaxGLTextureDimension) return ImTextureID_Invalid;
+    if (!ensure_gl_loader_ready()) return ImTextureID_Invalid;
 
     GLint prevTex = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
@@ -39,6 +80,7 @@ ImTextureID CImGui_CreateTextureRGBA(const void* pixels, int width, int height) 
 
 void CImGui_DestroyTexture(ImTextureID texID) {
     if (texID == ImTextureID_Invalid) return;
+    if (!ensure_gl_loader_ready()) return;
     GLuint tex = (GLuint)(intptr_t)texID;
     if (tex != 0) {
         glDeleteTextures(1, &tex);

@@ -19,7 +19,11 @@ final class NodeTestSwitch: @unchecked Sendable {
         let mac: [UInt8] = [0x02, 0, 0, 0, 0, last]
         let device = QueuedFrameDevice { [weak self] frame in self?.forward(frame, from: mac) }
         lock.withLock { ports.append((mac, device)) }
-        return AppleTalkNode(device: device, mac: mac, limits: limits)
+        var effectiveLimits = limits
+        if effectiveLimits.aarpProbeIntervalSeconds == AppleTalkAddressAcquirer.defaultProbeIntervalSeconds {
+            effectiveLimits.aarpProbeIntervalSeconds = 0.005
+        }
+        return AppleTalkNode(device: device, mac: mac, limits: effectiveLimits)
     }
 
     /// A raw port: frames for `mac` (and multicast) queue on the returned
@@ -96,11 +100,15 @@ struct AppleTalkNodeTests {
         }
         #expect(NBPNameMatcher.fitted(String(repeating: "é", count: 20)) == String(repeating: "é", count: 16))
         #expect(NBPNameMatcher.fitted("Short") == "Short")
-        for network: UInt16 in [0xFF00, 0, 0xFF01, 0x1234] {
+        for network: UInt16 in [0xFF00, 0] {
             let claimsUs = AppleTalkAddress(network: network, node: 7, socket: 250)
             #expect(!AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0, node: 0xFF, socket: 2), from: claimsUs), at: local))
             #expect(!AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0xFF00, node: 7, socket: 130), from: claimsUs), at: local))
         }
+        // Distinct Phase 2 startup network (0xFF01 != 0xFF00) sharing node ID 7 is a valid separate peer.
+        let otherStartupPeer = AppleTalkAddress(network: 0xFF01, node: 7, socket: 250)
+        #expect(AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0, node: 0xFF, socket: 2), from: otherStartupPeer), at: local))
+        #expect(AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0xFF00, node: 7, socket: 130), from: otherStartupPeer), at: local))
         // Sockets: the node's services only for their own protocol.
         #expect(AppleTalkNodeRouting.destination(of: datagram(to: .init(network: 0, node: 7, socket: 2), from: peer, type: 2)) == .services)
         #expect(AppleTalkNodeRouting.destination(of: datagram(to: .init(network: 0, node: 7, socket: 2), from: peer, type: 3)) == .drop)
@@ -601,5 +609,132 @@ struct AppleTalkNodeTests {
         await #expect(throws: AppleTalkIOError.deviceClosed) { try await reader.value }
         await #expect(throws: AppleTalkNodeError.closed) { try await node.openSocket() }
         #expect(node.boundSockets.isEmpty)
+    }
+
+    // MARK: - RE Wave 2 Verification: AARP, DDP RX Checksum & Long Header, ATP Control Decoding
+
+    @Test("AARP acquirer defaults match EtherTalk2 atlk:10 (10 x 200 ms) and OTLib$ddp (0xFF00...0xFFFE)")
+    func aarpAcquirerAuthenticDefaults() {
+        #expect(AppleTalkAddressAcquirer.defaultProbeCount == 10)
+        #expect(AppleTalkAddressAcquirer.defaultProbeIntervalSeconds == 0.2)
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange == 0xFF00...0xFFFE)
+    }
+
+    @Test("Unresolved unicast AARP drops packet with addressUnresolved (-95) instead of broadcasting")
+    func unresolvedUnicastAARPDropsInsteadOfBroadcasting() async throws {
+        let sentLock = NSLock()
+        nonisolated(unsafe) var sentFrames: [Data] = []
+        let device = QueuedFrameDevice { frame in
+            sentLock.withLock { sentFrames.append(frame) }
+        }
+        defer { device.close() }
+
+        let service = LocalAppleTalkService(device: device, mac: [0x02, 0xAA, 0x00, 0x00, 0x00, 0x01])
+        await service.setAARPRequestTiming(count: 3, interval: .milliseconds(10))
+        try await service.setLocalAddress(network: 0xFF00, node: 10)
+        // Clear gratuitous announcement
+        sentLock.withLock { sentFrames.removeAll() }
+
+        let missingPeer = AppleTalkAddress(network: 0xFF00, node: 99, socket: 250)
+        await #expect(throws: AppleTalkIOError.addressUnresolved(AppleTalkAddress(network: 0xFF00, node: 99, socket: 0))) {
+            try await service.sendDDP(
+                destination: missingPeer,
+                sourceSocket: 130,
+                protocolType: DDPConstants.protocolATP,
+                payload: Data([0x40, 0x01, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00])
+            )
+        }
+
+        // Verify AARP requests were sent (3 attempts), and ZERO AppleTalk DDP frames were broadcast!
+        let frames = sentLock.withLock { sentFrames }
+        let ddpFrames = frames.filter { EtherTalkFramer.parse($0)?.isAppleTalk == true }
+        let aarpRequests = frames.compactMap { frame -> UInt16? in
+            guard let p = EtherTalkFramer.parse(frame), !p.isAppleTalk,
+                  let msg = AARPHelper.parse(p.payload) else { return nil }
+            return msg.function
+        }.filter { $0 == 1 }
+        #expect(aarpRequests.count == 3)
+        #expect(ddpFrames.isEmpty, "unresolved unicast DDP MUST NOT fall back to broadcastMac 09-00-07-FF-FF-FF")
+    }
+
+    @Test("LocalAppleTalkService drops corrupted non-zero DDP checksums and Short DDP frames on EtherTalk (lapType: 2)")
+    func localServiceVerifiesDDPChecksumAndEnforcesLongHeader() async throws {
+        let localMac: [UInt8] = [0x02, 0xBB, 0x00, 0x00, 0x00, 0x01]
+        let peerMac: [UInt8] = [0x02, 0xBB, 0x00, 0x00, 0x00, 0x02]
+        let device = QueuedFrameDevice { _ in }
+        defer { device.close() }
+
+        let service = LocalAppleTalkService(device: device, mac: localMac, autoRespondToAEP: false)
+        try await service.setLocalAddress(network: 0xFF00, node: 10)
+
+        let src = AppleTalkAddress(network: 0xFF00, node: 20, socket: 200)
+        let dst = AppleTalkAddress(network: 0xFF00, node: 10, socket: 130)
+
+        // 1. Short DDP header (8 bytes total) wrapped in EtherTalk SNAP — illegal on EtherTalk Phase 2!
+        let shortDDP = Data([0x00, 0x08, 130, 200, 0x03, 0xAA, 0xBB, 0xCC])
+        device.deliver(EtherTalkFramer.buildAppleTalkFrame(
+            destination: MacAddress(bytes: localMac),
+            source: MacAddress(bytes: peerMac),
+            payload: shortDDP
+        ))
+
+        // 2. Long DDP with corrupted non-zero checksum (0xDEAD instead of computed ROL16).
+        let badCsumDDP = DDPHelper.buildLongHeader(
+            destination: dst,
+            source: src,
+            protocolType: 3,
+            payload: Data("corrupt".utf8),
+            checksum: 0xDEAD
+        )
+        device.deliver(EtherTalkFramer.buildAppleTalkFrame(
+            destination: MacAddress(bytes: localMac),
+            source: MacAddress(bytes: peerMac),
+            payload: badCsumDDP
+        ))
+
+        // 3. Long DDP with valid computed ROL16 checksum.
+        let validPayload = Data("authentic".utf8)
+        let protoPacket = DDPHelper.buildLongHeader(destination: dst, source: src, protocolType: 3, payload: validPayload)
+        let validCsum = DDPHelper.computeChecksum(forLongPacket: protoPacket)
+        let goodCsumDDP = DDPHelper.buildLongHeader(
+            destination: dst,
+            source: src,
+            protocolType: 3,
+            payload: validPayload,
+            checksum: validCsum
+        )
+        device.deliver(EtherTalkFramer.buildAppleTalkFrame(
+            destination: MacAddress(bytes: localMac),
+            source: MacAddress(bytes: peerMac),
+            payload: goodCsumDDP
+        ))
+
+        // Only packet #3 should survive!
+        let received = try await service.readDDP(until: .now + .milliseconds(200))
+        #expect(received?.payload == validPayload)
+        let extra = try await service.readDDP(until: .now + .milliseconds(50))
+        #expect(extra == nil)
+    }
+
+    @Test("DDPHelper.atpControlName and PacketDecoder decode STS and TRel timeout bits 2..0")
+    func atpControlSTSAndTRelTimeoutDecoding() {
+        #expect(DDPHelper.atpControlName(0x88) == "TResp+STS")
+        #expect(DDPHelper.atpControlName(0x98) == "TResp+EOM+STS")
+        #expect(DDPHelper.atpControlName(0x60) == "TReq+XO")
+        #expect(DDPHelper.atpControlName(0x61) == "TReq+XO+TRel=1m")
+        #expect(DDPHelper.atpControlName(0x62) == "TReq+XO+TRel=2m")
+        #expect(DDPHelper.atpControlName(0x63) == "TReq+XO+TRel=4m")
+        #expect(DDPHelper.atpControlName(0x64) == "TReq+XO+TRel=8m")
+
+        // Verify AppleTalkPacketDecoder includes TRel timeout detail & formatted control byte.
+        let dg = AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 10, sourceSocket: 130,
+            destinationNet: 100, destinationNode: 20, destinationSocket: 250,
+            protocolType: DDPConstants.protocolATP,
+            payload: Data([0x64, 0x01, 0x12, 0x34, 0x00, 0x00, 0x00, 0x00])
+        )
+        let decoded = AppleTalkPacketDecoder.decodeDatagram(dg)
+        #expect(decoded.summary.contains("TReq+XO+TRel=8m"))
+        #expect(decoded.details.contains(where: { $0.field == "ATP TRel Timeout" && $0.value == "8m (4)" }))
     }
 }

@@ -62,6 +62,12 @@ extension AppleTalkPacketDecoder {
             ("ATP TID", "\(tid) (0x\(tid.hex(4)))"),
             ("ATP User Bytes", userBytesHex),
         ]
+        // Inside AppleTalk Ch. 9 pp. 9-15–9-16; Classic .ATP (DRVR:10, 0x854..0x86a);
+        // OTLib$atp (CD25:25, FUN_10002188): TReq bits 2..0 carry the TRel timeout indicator.
+        if isTReq && (xo || (ctrl & 0x07) != 0) {
+            let tRelBits = ctrl & 0x07
+            atpDetails.append(("ATP TRel Timeout", "\(DDPHelper.atpReleaseTimeoutName(tRelBits)) (\(tRelBits))"))
+        }
 
         // 1. ZIP-over-ATP (Socket 6 = ZIS)
         if datagram.sourceSocket == ZIPConstants.socket || datagram.destinationSocket == ZIPConstants.socket {
@@ -131,8 +137,9 @@ extension AppleTalkPacketDecoder {
     }
 
     private static func formatATPControl(_ ctrl: UInt8) -> String {
+        let ctrlType = ctrl & 0xC0
         let base: String
-        switch ctrl & 0xC0 {
+        switch ctrlType {
         case 0x40: base = "TReq"
         case 0x80: base = "TResp"
         case 0xC0: base = "TRel"
@@ -142,6 +149,12 @@ extension AppleTalkPacketDecoder {
         if (ctrl & 0x20) != 0 { flags.append("XO") }
         if (ctrl & 0x10) != 0 { flags.append("EOM") }
         if (ctrl & 0x08) != 0 { flags.append("STS") }
+        if ctrlType == 0x40 {
+            let tRelBits = ctrl & 0x07
+            if tRelBits != 0 {
+                flags.append("TRel=\(DDPHelper.atpReleaseTimeoutName(tRelBits))")
+            }
+        }
         return flags.joined(separator: "+")
     }
 

@@ -36,6 +36,8 @@ extension StandaloneMCPBackend {
             return (isUser ? "user_disconnect_cancelled" : "shutdown_cancelled", m ?? "Shutdown cancelled.", false, nil)
         case .serverCrash:
             return ("server_crash", "Server disconnected unexpectedly.", true, 0)
+        case .serverNotification:
+            return ("server_notification", "Server volume notification received (0x3001).", false, nil)
         case .attention(let code):
             return ("attention", "Attention 0x\(String(format: "%04x", code.rawValue))", false, nil)
         }

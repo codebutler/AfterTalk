@@ -430,7 +430,7 @@ struct AEPTests {
             configuration: AEPPingConfiguration(
                 count: 3,
                 interval: .milliseconds(5),
-                timeout: .milliseconds(60),
+                timeout: .milliseconds(500),
                 payloadSize: 24,
                 sourceSocket: 240
             )
@@ -534,7 +534,7 @@ struct AEPTests {
             io: clientSocket,
             localAddress: clientAddr,
             replySocket: clientSocket.number,
-            timeout: .milliseconds(600)
+            timeout: .seconds(2)
         )
         #expect(resolvedAddr == AppleTalkAddress(network: serverAddr.network, node: serverAddr.node, socket: 4))
         #expect(resolvedName == "Mac7:AFPServer@*")

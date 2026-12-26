@@ -23,87 +23,115 @@ public enum ResourceDecompression {
     /// Maximum allowed decompressed resource size (16 MiB — Classic Mac OS Resource Manager limit)
     public static let maxDecompressedSize: Int = 16 * 1024 * 1024
 
-    /// Parsed compressed resource header
+    /// Parsed compressed resource header (`0xA89F6572`, Type 8 or Type 9).
+    ///
+    /// Verified against authentic System 7.6.1 `System` `PTCH 0` (`0x00DA`–`0x030A`, Resource
+    /// Manager compressed-resource loader) and `dcmp 2` (`dcmp_2.bin`, SHA-256 `0f3a74b1...`,
+    /// `0x0034`/`0x003E`/`0x005E`).
     public struct CompressedHeader: Sendable {
-        public let headerType: UInt8        // 8 for dcmp 0/1, 9 for dcmp 2/3
-        public let decompressorID: Int16    // dcmp resource ID (0, 1, 2, or 3)
+        /// Header format type (`8` for `dcmp 0`/`1`, `9` for `dcmp 2`/`3`).
+        public let headerType: UInt8
+        /// Extended resource attributes byte at header offset `+7` (bit 0 = `0x01` compressed).
+        public let extendedAttributes: UInt8
+        /// Decompressor `'dcmp'` resource ID (`0`, `1`, `2`, or `3`).
+        public let decompressorID: Int16
+        /// Declared uncompressed resource size in bytes (offset `+8..+11`, `UInt32 BE`).
         public let decompressedSize: Int
-        public let workingBufferSize: Int   // Working buffer hint
-        public let param1: UInt8            // Header type 9 param1
-        public let param2: UInt8            // Header type 9 param2
-        public let dataOffset: Int          // Where compressed data starts
+        /// Expansion buffer size hint (`UInt8` at `+13` in Type 8; `UInt16 BE` at `+14..+15` in Type 9).
+        public let expansionSize: UInt16
+        /// Computed total working buffer size hint (`PTCH 0` `0x01E2`).
+        public let workingBufferSize: Int
+        /// Type 9 decompressor-specific `param1` at offset `+16` (`dcmp 2` `0x003E`: `customTableWords - 1`).
+        public let param1: UInt8
+        /// Type 9 decompressor-specific `param2` at offset `+17` (`dcmp 2` `0x0034`/`0x005E`: bit 0 = custom table, bit 1 = tagged mode).
+        public let param2: UInt8
+        /// Byte offset where the compressed payload begins (`headerLength`, typically `18`).
+        public let dataOffset: Int
     }
 
-    /// Check if data is a compressed resource (slice-safe)
+    /// Check if data begins with the Classic Mac compressed resource magic `0xA89F6572` (slice-safe).
     public static func isCompressed(_ data: Data) -> Bool {
         guard data.count >= 4 else { return false }
         return data.readUInt32(at: 0) == compressedMagic
     }
 
-    /// Parse compressed resource header (slice-safe, bounds-checked)
+    /// Parse a Classic Mac OS Type 8 or Type 9 compressed resource header (slice-safe, bounds-checked).
+    ///
+    /// Verified against System 7.6.1 `PTCH 0` (`0x00DA`–`0x01E2`) and `dcmp 2` (`0x0034`/`0x003E`/`0x005E`):
+    /// - Common prefix: `+0..+3` magic `0xA89F6572`, `+4..+5` `headerLength` (`>= 18`), `+6` `headerType` (`8` or `9`),
+    ///   `+7` `extendedAttributes` (bit 0 = compressed), `+8..+11` `decompressedSize` (`UInt32 BE`).
+    /// - **Type 8 (`dcmp 0`/`1`):** `+12` `workingBufferFrac` (`UInt8`), `+13` `expansionSize` (`UInt8`),
+    ///   `+14..+15` `decompressorID` (`Int16 BE`), `+16..+17` reserved (`0x0000`).
+    /// - **Type 9 (`dcmp 2`/`3`):** `+12..+13` `decompressorID` (`Int16 BE`), `+14..+15` `expansionSize`
+    ///   (`UInt16 BE`, added to `decompressedSize` at `PTCH 0` `0x01E2`), `+16` `param1` (`UInt8`),
+    ///   `+17` `param2` (`UInt8`).
     public static func parseHeader(_ data: Data) -> CompressedHeader? {
         guard data.count >= 18,
               data.readUInt32(at: 0) == compressedMagic else {
             return nil
         }
 
-        // Common header format:
+        // Common header prefix (PTCH 0 0x00DA..0x012A):
         // Offset 0-3: Magic (A8 9F 65 72)
-        // Offset 4-5: Header length (big-endian uint16)
+        // Offset 4-5: Header length (big-endian uint16; 18 for compressed, 12 for uncompressed extended)
         // Offset 6: Header type (8 or 9)
+        // Offset 7: Extended attributes (bit 0 = compressed)
         let headerLength = Int(data.readUInt16(at: 4))
         guard headerLength >= 18, headerLength <= data.count else { return nil }
         guard let headerType = data.byte(at: 6) else { return nil }
+        let extendedAttributes = data.byte(at: 7) ?? 0
 
         if headerType == 8 {
-            // Classic Mac OS Type 8 header (18 bytes): used by dcmp 0 and 1
+            // Classic Mac OS Type 8 header (18 bytes): used by dcmp 0 and 1 (PTCH 0 0x01A0..0x01D0)
             // Offset 7: Extended attributes (typically 0x01)
             // Offset 8-11: Decompressed size (32-bit big-endian)
-            // Offset 12: Working buffer fractional size
-            // Offset 13: Expansion buffer size
+            // Offset 12: Working buffer fractional size (UInt8)
+            // Offset 13: Expansion buffer size (UInt8)
             // Offset 14-15: Decompressor ID (signed 16-bit big-endian)
-            // Offset 16-17: Reserved
+            // Offset 16-17: Reserved (UInt16)
             let decompressedSizeU32 = data.readUInt32(at: 8)
             guard decompressedSizeU32 <= UInt32(maxDecompressedSize) else { return nil }
             let decompressedSize = Int(decompressedSizeU32)
             let workingBufferFrac = Int(data.byte(at: 12) ?? 0)
-            let expansionSize = Int(data.byte(at: 13) ?? 0)
+            let expansionSizeByte = data.byte(at: 13) ?? 0
             let decompressorID = Int16(bitPattern: data.readUInt16(at: 14))
-            let workingBufferSize = decompressedSize + (decompressedSize * workingBufferFrac + 255) / 256 + expansionSize + 2
+            let workingBufferSize = decompressedSize + (decompressedSize * workingBufferFrac + 255) / 256 + Int(expansionSizeByte) + 2
 
             return CompressedHeader(
                 headerType: 8,
+                extendedAttributes: extendedAttributes,
                 decompressorID: decompressorID,
                 decompressedSize: decompressedSize,
+                expansionSize: UInt16(expansionSizeByte),
                 workingBufferSize: workingBufferSize,
                 param1: 0,
                 param2: 0,
                 dataOffset: headerLength
             )
         } else if headerType == 9 {
-            // Type 9 header (18 bytes): used by dcmp 2 and 3
-            // Offset 7: Decompressor-specific param1
+            // Classic Mac OS Type 9 header (18 bytes): used by dcmp 2 and 3
+            // Verified in System 7.6.1 PTCH 0 (0x0124, 0x0140, 0x01E2) and dcmp 2 (0x0034, 0x003E, 0x005E):
+            // Offset 7: Extended attributes (bit 0 = compressed)
             // Offset 8-11: Decompressed size (32-bit big-endian)
             // Offset 12-13: Decompressor ID (signed 16-bit big-endian)
-            // Offset 14: Decompressor-specific param2
-            // Offset 15: Reserved
-            // Offset 16: Working buffer fractional size
-            // Offset 17: Expansion buffer size
-            let param1 = data.byte(at: 7) ?? 0
+            // Offset 14-15: Expansion buffer size (16-bit big-endian, added to decompressedSize at PTCH 0 0x01E2)
+            // Offset 16: param1 (dcmp 2 0x003E: move.b 0x10(a3), d0 -> customTableWords - 1)
+            // Offset 17: param2 (dcmp 2 0x0034/0x005E: btst #0/#1, 0x11(a3) -> bit 0 = custom table, bit 1 = tagged)
             let decompressedSizeU32 = data.readUInt32(at: 8)
             guard decompressedSizeU32 <= UInt32(maxDecompressedSize) else { return nil }
             let decompressedSize = Int(decompressedSizeU32)
             let decompressorID = Int16(bitPattern: data.readUInt16(at: 12))
-            let param2 = data.byte(at: 14) ?? 0
-
-            let workingBufferFrac = Int(data.byte(at: 16) ?? 0)
-            let expansionSize = Int(data.byte(at: 17) ?? 0)
-            let workingBufferSize = decompressedSize + (decompressedSize * workingBufferFrac + 255) / 256 + expansionSize + 2
+            let expansionSize = data.readUInt16(at: 14)
+            let param1 = data.byte(at: 16) ?? 0
+            let param2 = data.byte(at: 17) ?? 0
+            let workingBufferSize = decompressedSize + Int(expansionSize)
 
             return CompressedHeader(
                 headerType: 9,
+                extendedAttributes: extendedAttributes,
                 decompressorID: decompressorID,
                 decompressedSize: decompressedSize,
+                expansionSize: expansionSize,
                 workingBufferSize: workingBufferSize,
                 param1: param1,
                 param2: param2,

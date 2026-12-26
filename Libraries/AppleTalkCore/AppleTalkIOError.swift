@@ -15,6 +15,10 @@ public enum AppleTalkIOError: Error, Sendable, Equatable, CustomStringConvertibl
     case hardwareAddressUnavailable
     /// Every AARP probe for a node address met a conflict.
     case addressAcquisitionFailed
+    /// Unicast AARP address resolution failed after all retries (Classic Mac OS
+    /// `EtherTalk Phase 2` `atlk:10` `0x5d8..0x632` error `-95`: packet dropped rather
+    /// than broadcast to `09-00-07-FF-FF-FF`).
+    case addressUnresolved(AppleTalkAddress)
 
     public var description: String {
         switch self {
@@ -23,6 +27,8 @@ public enum AppleTalkIOError: Error, Sendable, Equatable, CustomStringConvertibl
         case .rawDevicesUnavailable: "No raw Ethernet devices on this platform; inject a frame device"
         case .hardwareAddressUnavailable: "The IO has no hardware address"
         case .addressAcquisitionFailed: "Unable to acquire AppleTalk node ID via AARP"
+        case .addressUnresolved(let address):
+            "AARP address resolution failed for \(address.network).\(address.node) (dropped; error -95)"
         }
     }
 }

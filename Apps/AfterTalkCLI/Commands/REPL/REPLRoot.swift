@@ -28,7 +28,7 @@ enum REPLCommands {
                 Ls.self, Cd.self, Cat.self, Get.self, Put.self,
                 Rm.self, Mkdir.self, Mv.self, Size.self, Stat.self, Df.self,
                 Settype.self, Detecttype.self, Ldetecttype.self,
-                Resdump.self, Dtdb.self,
+                Resdump.self, Dtdb.self, Passwd.self,
                 Help.self, Quit.self, Exit.self,
             ]
         )

@@ -442,13 +442,44 @@ public actor DSISession: AFPTransport {
             }
 
         case .attention:
-            // Server attention - usually shutdown warning
+            // Only server-initiated DSIAttention REQUESTS (flags == 0x00) are valid notifications;
+            // ignore stray replies. Verified against AppleShare Client 3.8.8 (mDog 128 AppleShareCFM,
+            // TSession::DoReadPacket @ 10000c10 & TSession::DoSendAttnReply @ 10003724): client MUST
+            // immediately transmit a 16-byte DSI Reply (flags=1, cmd=8, reqID=serverReqID, err=0, len=0, res=0)
+            // before dispatching the 2-byte AFPUserBytes payload to upper layers.
+            guard header.isRequest else {
+                logger.debug("Ignoring unexpected DSIAttention reply id=\(header.requestID)")
+                return
+            }
+            let replyPacket = DSIPacketBuilder.attentionReplyPacket(requestID: header.requestID)
+            let transport = self.frameTransport
+            let reqID = header.requestID
+            Task {
+                do {
+                    try await transport.send(replyPacket)
+                    logger.trace("Sent 16-byte DSIAttention reply for server reqID=\(reqID)")
+                } catch {
+                    logger.warning("Failed to send DSIAttention reply for reqID=\(reqID): \(error)")
+                }
+            }
             handleAttention(payload: payload)
 
         case .closeSession:
-            // Server closed the session
-            logger.info("Server closed DSI session")
-            Task { await handleConnectionError(DSIError.sessionClosed) }
+            // Verified against AppleShare Client 3.8.8 (mDog 128 AppleShareCFM, TSession::DoReadPacket @ 10000c10
+            // -> DoSendCloseReply): if server sent a DSICloseSession REQUEST (flags == 0x00, cmd == 1),
+            // immediately send the 16-byte DSICloseSession Reply (flags=1, cmd=1, reqID=serverReqID)
+            // before tearing down local session state.
+            guard header.isRequest else {
+                logger.trace("Ignoring DSICloseSession reply id=\(header.requestID)")
+                return
+            }
+            logger.info("Server closed DSI session (reqID=\(header.requestID))")
+            let closeReply = DSIPacketBuilder.closeSessionReplyPacket(requestID: header.requestID)
+            let transport = self.frameTransport
+            Task {
+                try? await transport.send(closeReply)
+                await handleConnectionError(DSIError.sessionClosed)
+            }
 
         default:
             // Only match pending requests for DSI replies (flags == 0x01)
@@ -470,12 +501,13 @@ public actor DSISession: AFPTransport {
         }
     }
 
-    /// Process a server-initiated `DSIAttention` frame (DSI command `8`).
+    /// Process a server-initiated `DSIAttention` frame (DSI command `8`, `flags = 0x00`).
     ///
-    /// Spec (*Apple Filing Protocol Reference*, DSI): unlike ASP `SPAttention` (which uses
-    /// connectionless ATP-ALO and requires an `AttentionReply` `TResp`), DSI runs over reliable
-    /// TCP and `DSIAttention` is a one-way notification carrying the 2-byte big-endian
-    /// `AFPUserBytes` attention quantum — no DSI reply packet is sent back to the server.
+    /// Verified from AppleShare Client 3.8.8 (`AppleShare` `mDog 128` `AppleShareCFM`,
+    /// `TSession::DoSendAttnReply @ 10003724` & `TSession::DoReadPacket @ 10000c10`): the caller
+    /// sends the mandatory 16-byte DSI Reply (`flags=1, cmd=8, reqID=serverReqID, err=0, len=0, res=0`)
+    /// immediately upon receiving the header, and then passes the 2-byte big-endian `AFPUserBytes`
+    /// attention code (AFP 2.1 pp. 10–12) to registered upper-layer handlers.
     private func handleAttention(payload: Data) {
         // AFP attention quantum is 2 bytes (big-endian UInt16); drop truncated frames instead of
         // synthesizing 0x0000 (reserved / illegal attention code per AFP 2.1 p. 12).

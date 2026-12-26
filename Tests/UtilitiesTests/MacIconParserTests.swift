@@ -427,10 +427,10 @@ import Testing
 
         #expect(icon != nil)
         if let icon = icon {
-            // Index 3 = Red (221, 9, 7)
+            // Index 3 = Red (221, 8, 6) per authentic Macintosh Quadra ROM clut 4 (0xDD6B, 0x08C2, 0x06A2)
             #expect(icon.rgba[0] == 221)
-            #expect(icon.rgba[1] == 9)
-            #expect(icon.rgba[2] == 7)
+            #expect(icon.rgba[1] == 8)
+            #expect(icon.rgba[2] == 6)
         }
     }
 
@@ -1101,5 +1101,46 @@ import Testing
         result.append(mapData)
 
         return result
+    }
+
+    @Test func palette4BitMatchesAuthenticQuadraROMClut4() {
+        // Authentic Macintosh Quadra ROM clut 4 (quadra.rom @ 0x737D0, top 8 bits of 16-bit RGB):
+        let expected: [(UInt8, UInt8, UInt8)] = [
+            (255, 255, 255),  //  0: White
+            (252, 243,   5),  //  1: Yellow
+            (255, 100,   2),  //  2: Orange
+            (221,   8,   6),  //  3: Red
+            (242,   8, 132),  //  4: Magenta
+            ( 70,   0, 165),  //  5: Purple
+            (  0,   0, 212),  //  6: Blue
+            (  2, 171, 234),  //  7: Cyan
+            ( 31, 183,  20),  //  8: Bright Green
+            (  0, 100,  17),  //  9: Dark Green
+            ( 86,  44,   5),  // 10: Brown
+            (144, 113,  58),  // 11: Tan
+            (192, 192, 192),  // 12: Light Gray
+            (128, 128, 128),  // 13: Medium Gray
+            ( 64,  64,  64),  // 14: Dark Gray
+            (  0,   0,   0),  // 15: Black
+        ]
+
+        // Place indices 0..15 across the first row (16 pixels = 8 bytes) of an ics4 icon.
+        var data = Data(count: 128)
+        for pair in 0..<8 {
+            data[pair] = UInt8((pair * 2) << 4) | UInt8(pair * 2 + 1)
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics4")
+        #expect(icon != nil)
+        guard let icon else { return }
+
+        for idx in 0..<16 {
+            let base = idx * 4
+            #expect(
+                (icon.rgba[base], icon.rgba[base + 1], icon.rgba[base + 2]) == expected[idx],
+                "clut 4 mismatch at index \(idx)"
+            )
+            #expect(icon.rgba[base + 3] == 255)
+        }
     }
 }

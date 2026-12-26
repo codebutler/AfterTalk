@@ -250,13 +250,17 @@ struct StopOrderTests {
         task.cancel()
     }
 
-    @Test("Shutdown attention minutes: whole minutes left, rounded down; 0 under a minute")
+    @Test("Shutdown attention minutes: AppleShare 4.0.2 nearest-minute rounding (seconds + 30) / 60")
     func attentionMinutes() {
         #expect(AFPAttention.shutdown(in: .zero, withMessage: false) == 0x8000)
         #expect(AFPAttention.shutdown(in: .seconds(5), withMessage: true) == 0xA000)
-        #expect(AFPAttention.shutdown(in: .seconds(59), withMessage: false) == 0x8000)
+        #expect(AFPAttention.shutdown(in: .seconds(29), withMessage: false) == 0x8000)
+        #expect(AFPAttention.shutdown(in: .seconds(30), withMessage: false) == 0x8001)
+        #expect(AFPAttention.shutdown(in: .seconds(59), withMessage: false) == 0x8001)
         #expect(AFPAttention.shutdown(in: .seconds(60), withMessage: false) == 0x8001)
-        #expect(AFPAttention.shutdown(in: .seconds(119), withMessage: false) == 0x8001)
+        #expect(AFPAttention.shutdown(in: .seconds(89), withMessage: false) == 0x8001)
+        #expect(AFPAttention.shutdown(in: .seconds(90), withMessage: false) == 0x8002)
+        #expect(AFPAttention.shutdown(in: .seconds(119), withMessage: false) == 0x8002)
         #expect(AFPAttention.shutdown(in: .seconds(10 * 24 * 3600), withMessage: false) == 0x8FFE)
     }
 }

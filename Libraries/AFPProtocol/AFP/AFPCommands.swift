@@ -71,6 +71,13 @@ enum AFPCommand: UInt8 {
     case closeDT = 49     // 0x31 - Close desktop database
     case getIcon = 51     // 0x33 - Get icon by creator/type/iconType
     case getIconInfo = 52 // 0x34 - Enumerate icons for a creator
+    case addAPPL = 53     // 0x35 - Add APPL mapping to desktop database
+    case removeAPPL = 54  // 0x36 - Remove APPL mapping from desktop database
+    case getAPPL = 55     // 0x37 - Get APPL mapping for a creator
+    case addComment = 56  // 0x38 - Add Finder comment to desktop database
+    case removeComment = 57 // 0x39 - Remove Finder comment from desktop database
+    case getComment = 58  // 0x3A - Get Finder comment from desktop database
+    case addIcon = 192    // 0xC0 - Add icon bitmap to desktop database (ASP/DSI Write)
 }
 
 // MARK: - AFP Command Builder
@@ -373,6 +380,98 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(contID)
         cmd.writeBytes(encryptedCredentials)
         return cmd.build()
+    }
+
+    /// Build an `FPChangePassword` (`0x24` / `36`) command with raw `UserAuthInfo`.
+    ///
+    /// Wire layout (*Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-58–13-59; *AFP 2.1* pp. 4–5;
+    /// verified against `ASIP 5.0.3/6.2.0/6.3.3` `1006d158`/`1007a9e8`/`1007d014` and
+    /// `AppleShare Client 3.8.8/3.9.4` `AppleShareClientAPI @ 100009b0` & `uamc -4096 :: FUN_00000ba2`):
+    /// - Byte 0: `0x24` (`FPChangePassword`)
+    /// - Byte 1: `0x00` (Pad)
+    /// - `UAM`: Pascal string (MacRoman) + pad to even offset
+    /// - `UserName`: Pascal string (MacRoman, 1–31 bytes) + pad to even offset
+    /// - `UserAuthInfo`: UAM-specific payload
+    public static func changePassword(
+        uamName: String,
+        username: String,
+        userAuthInfo: Data
+    ) -> Data {
+        var cmd = AFPCommandBuilder(command: .changePassword)
+        cmd.writePascalString(uamName)
+        cmd.padToEven()
+        cmd.writePascalString(username)
+        cmd.padToEven()
+        cmd.writeData(userAuthInfo)
+        return cmd.build()
+    }
+
+    /// Build an `FPChangePassword` (`0x24`) command for `"Cleartxt Passwrd"`.
+    ///
+    /// `UserAuthInfo` (16 bytes): `oldPassword[8] || newPassword[8]`, each MacRoman NUL-padded
+    /// (`ASIP 6.2.0 @ 1007a9e8` & `10103fe4`, *Inside AppleTalk* p. 13-59).
+    public static func changePasswordCleartext(
+        uamName: String = "Cleartxt Passwrd",
+        username: String,
+        oldPassword: String,
+        newPassword: String
+    ) -> Data {
+        var authInfo = Data(capacity: 16)
+        authInfo.append(AFPBinaryEncoder.encodePassword(oldPassword))
+        authInfo.append(AFPBinaryEncoder.encodePassword(newPassword))
+        return changePassword(uamName: uamName, username: username, userAuthInfo: authInfo)
+    }
+
+    /// Build an `FPChangePassword` (`0x24`) command for `"Randnum Exchange"`.
+    ///
+    /// `UserAuthInfo` (16 bytes): `DES_ECB(key=unshifted(newPwd), oldPwd[8]) || DES_ECB(key=unshifted(oldPwd), newPwd[8])`.
+    /// Note: `"2-Way Randnum exchange"` is rejected with `-5002` by AppleShare IP 5.0.3–6.3.3;
+    /// clients MUST fall back to `"Randnum Exchange"` with unshifted DES keys (*AFP 2.1* pp. 4–5;
+    /// `PACK -4096 @ 0x403f`, `ascd 43 @ 0x2c45`, `RandnumUAM.pef :: FUN_10000114(..., 1)`).
+    public static func changePasswordRandNum(
+        uamName: String = "Randnum Exchange",
+        username: String,
+        oldPassword: String,
+        newPassword: String
+    ) throws -> Data {
+        let authInfo = try RandNumAuth.encryptChangePassword(
+            oldPassword: oldPassword,
+            newPassword: newPassword
+        )
+        return changePassword(uamName: uamName, username: username, userAuthInfo: authInfo)
+    }
+
+    /// Build Round-Trip 1 of `FPChangePassword` (`0x24`) for `"DHCAST128"`.
+    ///
+    /// Verified from `AppleShare Client 3.8.8/3.9.4` `uamc -4096 :: FUN_00000ba2`:
+    /// BOTH DHCAST128 password-change round trips use command `0x24` (`FPChangePassword`), NOT `FPLoginCont`.
+    /// RT 1 `UserAuthInfo` (18 bytes): `ID = 0x0000` (BE16) || `Ma = 7^Ra mod p` (16B BE).
+    public static func changePasswordDHCAST128Stage1(
+        uamName: String = "DHCAST128",
+        username: String,
+        ma: [UInt8]
+    ) -> Data {
+        var authInfo = Data(capacity: 18)
+        authInfo.append(contentsOf: [0x00, 0x00]) // ID = 0x0000 signals Round-Trip 1
+        authInfo.append(contentsOf: ma)
+        return changePassword(uamName: uamName, username: username, userAuthInfo: authInfo)
+    }
+
+    /// Build Round-Trip 2 of `FPChangePassword` (`0x24`) for `"DHCAST128"`.
+    ///
+    /// Verified from `AppleShare Client 3.8.8/3.9.4` `uamc -4096 :: FUN_00000ba2 @ 0x0d40..0x0d66`:
+    /// RT 2 `UserAuthInfo` (146 bytes): `ID` (BE16 echoed from RT 1) ||
+    /// `CAST128-CBC(K, IV="LWallace", (serverNonce+1)[16] || newPassword[64] || oldPassword[64])`.
+    public static func changePasswordDHCAST128Stage2(
+        uamName: String = "DHCAST128",
+        username: String,
+        contID: UInt16,
+        encryptedPayload: [UInt8]
+    ) -> Data {
+        var authInfo = Data(capacity: 2 + encryptedPayload.count)
+        authInfo.append(contentsOf: contID.bigEndianBytes)
+        authInfo.append(contentsOf: encryptedPayload)
+        return changePassword(uamName: uamName, username: username, userAuthInfo: authInfo)
     }
 
     /// FPLogout
@@ -776,6 +875,123 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(dtRefNum)
         cmd.writeData(creator.data)
         cmd.writeUInt16(iconIndex)
+        return cmd.build()
+    }
+
+    /// Build an `FPAddIcon` (`0xC0` / `192`) 20-byte command block (bitmap travels via ASP/DSI Write).
+    ///
+    /// Spec: *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-53–13-54; verified against `ASIP 6.2.0 AddIcon @ 10079a28`
+    /// (`1 <= bitmapSize <= 1024`).
+    static func addIcon(
+        dtRefNum: UInt16,
+        creator: Utilities.FourCharCode,
+        fileType: Utilities.FourCharCode,
+        iconType: UInt8,
+        iconTag: UInt32,
+        bitmapSize: UInt16
+    ) -> Data {
+        var cmd = AFPCommandBuilder(command: .addIcon)
+        cmd.writeUInt16(dtRefNum)
+        cmd.writeData(creator.data)
+        cmd.writeData(fileType.data)
+        cmd.writeUInt8(iconType)
+        cmd.writeUInt8(0) // Pad
+        cmd.writeUInt32(iconTag)
+        cmd.writeUInt16(bitmapSize)
+        return cmd.build()
+    }
+
+    /// Build an `FPAddAPPL` (`0x35` / `53`) command block (*Inside AppleTalk* Ch. 13 pp. 13-51–13-52).
+    static func addAPPL(
+        dtRefNum: UInt16,
+        directoryID: UInt32,
+        creator: Utilities.FourCharCode,
+        applTag: UInt32,
+        path: String
+    ) -> Data {
+        var cmd = AFPCommandBuilder(command: .addAPPL)
+        cmd.writeUInt16(dtRefNum)
+        cmd.writeUInt32(directoryID)
+        cmd.writeData(creator.data)
+        cmd.writeUInt32(applTag)
+        cmd.writePathname(path, type: .longName)
+        return cmd.build()
+    }
+
+    /// Build an `FPRemoveAPPL` (`0x36` / `54`) command block (*Inside AppleTalk* Ch. 13 pp. 13-128–13-129).
+    static func removeAPPL(
+        dtRefNum: UInt16,
+        directoryID: UInt32,
+        creator: Utilities.FourCharCode,
+        path: String
+    ) -> Data {
+        var cmd = AFPCommandBuilder(command: .removeAPPL)
+        cmd.writeUInt16(dtRefNum)
+        cmd.writeUInt32(directoryID)
+        cmd.writeData(creator.data)
+        cmd.writePathname(path, type: .longName)
+        return cmd.build()
+    }
+
+    /// Build an `FPGetAPPL` (`0x37` / `55`) command block (*Inside AppleTalk* Ch. 13 pp. 13-79–13-80;
+    /// verified against `ASIP 6.2.0 GetAPPL @ 1007d6fc`: `applIndex == 0` retrieves first mapping, `>= 1` enumerates).
+    static func getAPPL(
+        dtRefNum: UInt16,
+        creator: Utilities.FourCharCode,
+        applIndex: UInt16,
+        bitmap: FileBitmap
+    ) -> Data {
+        var cmd = AFPCommandBuilder(command: .getAPPL)
+        cmd.writeUInt16(dtRefNum)
+        cmd.writeData(creator.data)
+        cmd.writeUInt16(applIndex)
+        cmd.writeUInt16(bitmap.rawValue)
+        return cmd.build()
+    }
+
+    /// Build an `FPAddComment` (`0x38` / `56`) command block (*Inside AppleTalk* Ch. 13 pp. 13-52–13-53;
+    /// verified against `ASIP 6.2.0 AddComment @ 100792b8`: comment Pascal string aligned to even offset, max 199 bytes).
+    static func addComment(
+        dtRefNum: UInt16,
+        directoryID: UInt32,
+        path: String,
+        comment: String
+    ) -> Data {
+        var cmd = AFPCommandBuilder(command: .addComment)
+        cmd.writeUInt16(dtRefNum)
+        cmd.writeUInt32(directoryID)
+        cmd.writePathname(path, type: .longName)
+        cmd.padToEven()
+        let encoded = MacRomanCodec.encodeWithReplacement(comment).prefix(199)
+        cmd.writeUInt8(UInt8(encoded.count))
+        cmd.writeData(encoded)
+        return cmd.build()
+    }
+
+    /// Build an `FPRemoveComment` (`0x39` / `57`) command block (*Inside AppleTalk* Ch. 13 pp. 13-129–13-130).
+    static func removeComment(
+        dtRefNum: UInt16,
+        directoryID: UInt32,
+        path: String
+    ) -> Data {
+        var cmd = AFPCommandBuilder(command: .removeComment)
+        cmd.writeUInt16(dtRefNum)
+        cmd.writeUInt32(directoryID)
+        cmd.writePathname(path, type: .longName)
+        return cmd.build()
+    }
+
+    /// Build an `FPGetComment` (`0x3A` / `58`) command block (*Inside AppleTalk* Ch. 13 pp. 13-81–13-82;
+    /// verified against `ASIP 6.2.0 GetComment @ 1007dce4`).
+    static func getComment(
+        dtRefNum: UInt16,
+        directoryID: UInt32,
+        path: String
+    ) -> Data {
+        var cmd = AFPCommandBuilder(command: .getComment)
+        cmd.writeUInt16(dtRefNum)
+        cmd.writeUInt32(directoryID)
+        cmd.writePathname(path, type: .longName)
         return cmd.build()
     }
 }

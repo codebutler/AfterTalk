@@ -133,6 +133,42 @@ actor ATPClient {
         throw ATPResponseTimeout(attempts: retryPolicy.totalAttempts)
     }
 
+    /// Allocate the next non-zero 16-bit ATP transaction identifier for a caller managing
+    /// its own transaction registration and retry loop (e.g., ``ASPClient`` `SPWrite` retries).
+    func allocateTransactionID() -> UInt16 {
+        tidGenerator.next()
+    }
+
+    /// Transmit an ATP `TReq` for an already-registered `transactionID` without allocating a
+    /// new TID, preserving XO idempotency across retries (*Inside AppleTalk, 2nd Ed.* Ch. 9,
+    /// p. 9-22; System 7.6.1 `.XPP` `DRVR:40` `0x724`).
+    func sendExistingTransactionRequest(
+        destination: AppleTalkAddress,
+        transactionID: UInt16,
+        userBytes: UInt32,
+        payload: Data,
+        exactlyOnce: Bool = true,
+        bitmap: UInt8 = ATPPacketBuilder.bitmapAll,
+        tRelTimeout: ATPReleaseTimeout = .seconds30
+    ) async throws {
+        let ctrl = ATPPacketBuilder.requestControlByte(exactlyOnce: exactlyOnce, tRelTimeout: tRelTimeout)
+        logger.debug("TX TReq: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(ctrl.hex(2)) bitmap=0x\(bitmap.hex(2)) TID=0x\(transactionID.hex(4)) ub=0x\(userBytes.hex(8)) payload=\(payload.count) bytes")
+        let packet = ATPPacketBuilder.requestPacket(
+            transactionID: transactionID,
+            userBytes: userBytes,
+            payload: payload,
+            exactlyOnce: exactlyOnce,
+            bitmap: bitmap,
+            tRelTimeout: tRelTimeout
+        )
+        try await dispatcher.sendDDP(
+            destination: destination,
+            sourceSocket: sourceSocket,
+            protocolType: ATPConstants.protocolType,
+            payload: packet
+        )
+    }
+
     /// Send a request once without waiting. With `expectsResponse` the
     /// transaction is registered (wait with `waitForResponse`); without it
     /// (a Tickle, a CloseSess sent once) any response is ignored.

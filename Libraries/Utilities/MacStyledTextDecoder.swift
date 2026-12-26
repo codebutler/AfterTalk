@@ -351,13 +351,15 @@ public enum MacStyledTextDecoder {
 
     /// Maps a Classic Macintosh Font Manager family ID (`scrpFont`) to its standard font name.
     ///
-    /// Reference: *Inside Macintosh: Text*, Chapter 4 ("Font Manager") and Mac OS 8/9 standard
-    /// Appearance/FOND family IDs (`0` = `systemFont`/Chicago, `1` = `applFont`/Geneva,
-    /// `2` = New York, `3` = Geneva, `4` = Monaco, `20` = Times, `21` = Helvetica, `22` = Courier,
-    /// `23` = Symbol, `2001` = Charcoal).
+    /// Reference: *Inside Macintosh: Text*, Chapter 4 ("Font Manager"), Apple Universal Interfaces
+    /// `Fonts.h`, and authentic System 7.6.1 / Mac OS 8.1 / Mac OS 9.2.2 `FOND` suitcases
+    /// (`0` = `systemFont`/Chicago, `1` = `applFont`/Geneva, `2` = New York, `3` = Geneva,
+    /// `4` = Monaco, `20` = Times, `21` = Helvetica, `22` = Courier, `23` = Symbol,
+    /// `1792` (`0x0700`) = `:System Folder:Fonts:Charcoal` `FOND 1792`,
+    /// `16383` (`0x3FFF`) = `System` suitcase `Chicago` `FOND 16383`).
     public static func fontName(for fontID: Int16) -> String {
         switch fontID {
-        case 0: return "Chicago"
+        case 0, 16383: return "Chicago"
         case 1: return "Geneva"
         case 2: return "New York"
         case 3: return "Geneva"
@@ -381,13 +383,7 @@ public enum MacStyledTextDecoder {
         case 24: return "Taliesin"
         case 33: return "Avant Garde"
         case 34: return "New Century Schlbk"
-        case 2001: return "Charcoal"
-        case 2002: return "Sand"
-        case 2003: return "Techno"
-        case 2004: return "Textile"
-        case 2005: return "Hoefler Text"
-        case 2006: return "Skia"
-        case 2007: return "Capitals"
+        case 1792: return "Charcoal"
         default: return "Font #\(fontID)"
         }
     }
@@ -395,11 +391,11 @@ public enum MacStyledTextDecoder {
     /// Classifies a Classic Macintosh QuickDraw font family ID into a GUI rendering category.
     public static func fontCategory(for fontID: Int16) -> MacFontCategory {
         switch fontID {
-        case 0, 2001, 2007:
+        case 0, 1792, 16383:
             return .system
         case 4, 22:
             return .monospace
-        case 2, 5, 6, 7, 14, 16, 18, 20, 34, 2005:
+        case 2, 5, 6, 7, 14, 16, 18, 20, 34:
             return .serif
         case 11, 13, 23:
             return .symbol

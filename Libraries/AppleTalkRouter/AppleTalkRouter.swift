@@ -457,13 +457,23 @@ public actor AppleTalkRouter {
         await broadcastRTMPData(outPort: portID)
     }
 
+    /// Broadcast initial RTMP Route Data Request (`0x02`) and (on extended ports) ZIP `GetNetInfo`
+    /// discovery probes when bringing up a non-seed or soft-seed port.
+    ///
+    /// Per *Inside AppleTalk, Second Edition*, Chapter 5 (pp. 5-16–5-17) and verified in
+    /// `Apple Internet Router 3.0.1` (`Router` `CODE 2` `actChkNet` `0x1086..0x1112` & `SENDRDR`
+    /// `0x3a46`), sending Route Data Request with split horizon (`0x02`) rather than bare RTMP
+    /// Request (`0x01`) elicits the cable range AND remote routing table immediately instead of
+    /// waiting up to 10 seconds for the next periodic RTMP broadcast.
     private func sendInitialDiscoveryProbes(on portID: String) async {
         guard let active = activePorts[portID] else { return }
+        // AIR 3.0.1 CODE 2 actChkNet (0x10da) & SENDRDR (0x3a46): DDP type 5 payload [0x02]
+        // (Route Data Request with split horizon) to (0, 0xFF, socket 1).
         let rtmpReq = DDPDatagram(
             source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: RTMPConstants.socket),
             destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
             protocolType: RTMPConstants.requestProtocolType,
-            payload: RTMPBuilder.requestPacket()
+            payload: RTMPBuilder.routeDataRequestPacket(splitHorizon: true)
         )
         await transmit(rtmpReq, outPort: portID, target: .broadcast)
 

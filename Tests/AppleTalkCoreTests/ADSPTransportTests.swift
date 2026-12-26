@@ -18,7 +18,9 @@ final class ADSPTestSwitch: @unchecked Sendable {
         let mac: [UInt8] = [0x02, 0xAD, 0x50, 0x00, 0x00, last]
         let device = QueuedFrameDevice { [weak self] frame in self?.forward(frame, from: mac) }
         lock.withLock { ports.append((mac, device)) }
-        return AppleTalkNode(device: device, mac: mac)
+        var limits = AppleTalkNode.Limits()
+        limits.aarpProbeIntervalSeconds = 0.005
+        return AppleTalkNode(device: device, mac: mac, limits: limits)
     }
 
     func setDropPredicate(_ predicate: (@Sendable (Data) -> Bool)?) {

@@ -117,6 +117,11 @@ import Testing
 
     @Test func classicFontIDMapping() {
         #expect(MacStyledTextDecoder.fontName(for: 0) == "Chicago")
+        #expect(MacStyledTextDecoder.fontName(for: 16383) == "Chicago")
+        #expect(MacStyledTextDecoder.fontCategory(for: 16383) == .system)
+        #expect(MacStyledTextDecoder.fontName(for: 1792) == "Charcoal")
+        #expect(MacStyledTextDecoder.fontCategory(for: 1792) == .system)
+        #expect(MacStyledTextDecoder.fontName(for: 2001) == "Font #2001")
         #expect(MacStyledTextDecoder.fontName(for: 1) == "Geneva")
         #expect(MacStyledTextDecoder.fontName(for: 2) == "New York")
         #expect(MacStyledTextDecoder.fontName(for: 3) == "Geneva")

@@ -185,7 +185,7 @@ struct StuffItTests {
     }
 
     /// Reference Method 15 (Arsenic) encoder matching the StuffIt 5 Arsenic spec for round-trip verification.
-    private static func encodeArsenic(_ input: Data) -> Data {
+    private static func encodeArsenic(_ input: Data, randomized: Bool = false) -> Data {
         // 1. Apply RLE4 pre-pass (after 4 identical bytes, emit count of extra copies 0..255)
         var rle4: [UInt8] = []
         let bytes = Array(input)
@@ -203,6 +203,21 @@ struct StuffItTests {
                 for _ in 0..<run { rle4.append(b) }
             }
             idx += run
+        }
+
+        // Optional randomization pre-pass matching UnStuffEnginePPC.pef FUN_1002d970 (table @ 0x1003BE6C).
+        if randomized {
+            let randTable = StuffItDecompressor.arsenicRandomTable
+            var rIdx = 0
+            var rCount = randTable[0]
+            for i in 0..<rle4.count {
+                if rCount == 0 {
+                    rle4[i] ^= 1
+                    rIdx = (rIdx + 1) & 0xFF
+                    rCount = randTable[rIdx]
+                }
+                rCount -= 1
+            }
         }
 
         // 2. Forward BWT on rle4
@@ -277,8 +292,14 @@ struct StuffItTests {
                 var cum: UInt64 = 0
                 for i in 0..<idx { cum += UInt64(model.freq[i]) }
                 let renorm = range / UInt64(model.total)
+                let symFreq = UInt64(model.freq[idx])
                 low += renorm * cum
-                range = renorm * UInt64(model.freq[idx])
+                // Authentic StuffIt Expander 5.5 (UnStuffEnginePPC.pef FUN_1002b9d4) last-symbol remainder rule:
+                if cum + symFreq == UInt64(model.total) {
+                    range -= renorm * cum
+                } else {
+                    range = renorm * symFreq
+                }
 
                 while range <= Self.half {
                     let outBit = UInt8((low >> 25) & 1)
@@ -355,10 +376,10 @@ struct StuffItTests {
 
         enc.writeBitString(0x41, bitCount: 8, model: &initialModel) // 'A'
         enc.writeBitString(0x73, bitCount: 8, model: &initialModel) // 's'
-        let blockBits = 12 // 4096-byte block
+        let blockBits = 14 // 16384-byte block
         enc.writeBitString(UInt32(blockBits - 9), bitCount: 4, model: &initialModel)
         enc.writeSymbol(0, model: &initialModel) // endOfBlocks = false
-        enc.writeSymbol(0, model: &initialModel) // randomized = false
+        enc.writeSymbol(randomized ? 1 : 0, model: &initialModel) // randomized flag
         enc.writeBitString(UInt32(primaryIndex), bitCount: blockBits, model: &initialModel)
 
         var pos = 0
@@ -640,8 +661,8 @@ struct StuffItTests {
         let hdrCRC = ClassicMacCRC.ibm(entryHdr)
         entryHdr[32] = UInt8(hdrCRC >> 8); entryHdr[33] = UInt8(hdrCRC & 0xFF)
 
-        // Secondary header (32 bytes base for v1 + 14 bytes rsrc metadata)
-        var sec = Data(count: 32 + 14)
+        // Secondary header (36 bytes base for v1 Mac + 14 bytes rsrc metadata per FUN_1000d334/FUN_1000ef30)
+        var sec = Data(count: 36 + 14)
         sec[1] = 0x01 // flags2: has resource fork
         let tb = Utilities.FourCharCode("APPL").bytes
         let cb = Utilities.FourCharCode("SIT!").bytes
@@ -649,12 +670,14 @@ struct StuffItTests {
         sec[12] = 0x20 // hasBundle
         let rULen = UInt32(rsrcPayload.count).bigEndianBytes
         for i in 0..<4 {
-            sec[32 + i] = rULen[i]
             sec[36 + i] = rULen[i]
+            sec[40 + i] = rULen[i]
         }
         let rCRC = ClassicMacCRC.ibm(rsrcPayload)
-        sec[40] = UInt8(rCRC >> 8); sec[41] = UInt8(rCRC & 0xFF)
-        sec[44] = 0 // Stored resource fork
+        sec[44] = UInt8(rCRC >> 8); sec[45] = UInt8(rCRC & 0xFF)
+        sec[48] = 0 // Stored resource fork
+        let secCRC = ClassicMacCRC.ibm(sec)
+        sec[2] = UInt8(secCRC >> 8); sec[3] = UInt8(secCRC & 0xFF)
 
         archive.append(entryHdr)
         archive.append(sec)
@@ -663,6 +686,9 @@ struct StuffItTests {
 
         let totalBytes = UInt32(archive.count).bigEndianBytes
         for i in 0..<4 { archive[84 + i] = totalBytes[i] }
+        // Archive header CRC-16-IBM over bytes 0..<firstEntryOffset with bytes 98..99 zeroed (FUN_1000f8c0)
+        let archCRC = ClassicMacCRC.ibm(archive.subdata(in: 0..<100))
+        archive[98] = UInt8(archCRC >> 8); archive[99] = UInt8(archCRC & 0xFF)
 
         let parsed = try StuffItArchive.parse(archive)
         #expect(parsed.version == .stuffIt5)
@@ -675,19 +701,8 @@ struct StuffItTests {
         #expect(extracted.resourceFork == rsrcPayload)
     }
 
-    @Test("StuffIt Method 13 (LZSS + Huffman static preset) decompresses literals and back-references")
+    @Test("StuffIt Method 13 (authentic static preset 1 + dynamic meta-table RLE) decompresses literals, matches, and extended lengths")
     func stuffItMethod13Decompression() throws {
-        // Build a Method 13 preset-1 stream (meta = 0x81: single table, preset 1)
-        // Compute exact canonical codes matching method13StaticLengths(preset: 1)
-        var first = [Int](repeating: 9, count: 326)
-        for i in 0..<186 { first[i] = 8 }
-        first[256] = 10
-        for i in 257..<318 { first[i] = 9 }
-        for i in 318..<326 { first[i] = 10 }
-
-        var offsetLens = [Int](repeating: 6, count: 51)
-        for i in 0..<13 { offsetLens[i] = 5 }
-
         func buildCanonicalCodes(_ lengths: [Int]) -> [(code: UInt32, len: Int)] {
             let maxLen = lengths.max()!
             var blCount = [Int](repeating: 0, count: maxLen + 1)
@@ -702,7 +717,6 @@ struct StuffItTests {
                 guard len > 0 else { return (0, 0) }
                 let c = nextCode[len]
                 nextCode[len] += 1
-                // Bit-reverse for LSB-first stream
                 var rev: UInt32 = 0
                 for b in 0..<len {
                     if ((c >> (len - 1 - b)) & 1) != 0 {
@@ -713,30 +727,127 @@ struct StuffItTests {
             }
         }
 
-        let litCodes = buildCanonicalCodes(first)
-        let offCodes = buildCanonicalCodes(offsetLens)
+        // 1. Static Preset 1 (meta = 0x10: preset = meta >> 4 = 1, 321-sym first/second + 11-sym offset)
+        let preset1 = try #require(StuffItDecompressor.method13StaticPresetLengths(preset: 1))
+        let p1First = buildCanonicalCodes(preset1.first)
+        let p1Second = buildCanonicalCodes(preset1.second)
+        let p1Offset = buildCanonicalCodes(preset1.offset)
 
-        // Encode "ABCD" literals, then back-reference (length=8, distance=4) -> "ABCDABCDABCD", then EOF (256)
-        var writer = BitWriterLSB()
+        var presetWriter = BitWriterLSB()
+        // Emit "ABCD" literals using firstCode
         for ch in Array("ABCD".utf8) {
-            let c = litCodes[Int(ch)]
-            writer.writeBits(c.code, count: c.len)
+            let c = p1First[Int(ch)]
+            presetWriter.writeBits(c.code, count: c.len)
         }
-        // Length 8 -> symbol 254 + 8 = 262
-        let lenSym = litCodes[262]
-        writer.writeBits(lenSym.code, count: lenSym.len)
-        // Distance 4 -> offset symbol 3 (0 extra bits)
-        let offSym = offCodes[3]
-        writer.writeBits(offSym.code, count: offSym.len)
-        // EOF -> symbol 256
-        let eofSym = litCodes[256]
-        writer.writeBits(eofSym.code, count: eofSym.len)
+        // Match length 8 -> symbol 253 + 8 = 261 (using firstCode because previous was literal)
+        let len8 = p1First[261]
+        presetWriter.writeBits(len8.code, count: len8.len)
+        // Distance 4 -> offset symbol 2 (((1 << 1) | 1) + 1 = 4) + 1 extra bit (1)
+        let off4 = p1Offset[2]
+        presetWriter.writeBits(off4.code, count: off4.len)
+        presetWriter.writeBits(1, count: 1)
+        // Next token uses secondCode! Emit match length 3 -> symbol 256, distance 1 -> offset symbol 0
+        let len3 = p1Second[256]
+        presetWriter.writeBits(len3.code, count: len3.len)
+        let off1 = p1Offset[0]
+        presetWriter.writeBits(off1.code, count: off1.len)
+        // EOF -> authentic symbol 320 (0x140) using secondCode
+        let eofP1 = p1Second[320]
+        presetWriter.writeBits(eofP1.code, count: eofP1.len)
 
-        var stream = Data([0x81])
-        stream.append(writer.flush())
+        var presetStream = Data([0x10]) // meta >> 4 == 1
+        presetStream.append(presetWriter.flush())
+        let presetResult = try StuffItDecompressor.decompress(presetStream, method: 13, uncompressedLength: 15)
+        #expect(presetResult == Data("ABCDABCDABCDDDD".utf8))
 
-        let result = try StuffItDecompressor.decompress(stream, method: 13, uncompressedLength: 12)
-        #expect(result == Data("ABCDABCDABCD".utf8))
+        // 2. Dynamic single-table mode (meta = 0x08: preset 0, single table bit 3, 10 offset symbols)
+        // Encode a 321-symbol literal/length table & 10-symbol offset table using the fixed 37-symbol meta table!
+        let metaTable = StuffItDecompressor.method13MetaTable
+        func writeMeta(_ w: inout BitWriterLSB, _ sym: Int) {
+            let entry = metaTable[sym]
+            w.writeBits(entry.code, count: entry.length)
+        }
+        func writeDynamicLengths(_ w: inout BitWriterLSB, _ lengths: [Int]) {
+            var i = 0
+            var last = -1 // -1 = none yet; 0 = unused (0xFF)
+            while i < lengths.count {
+                let target = lengths[i]
+                // Count run of identical values if equal to last
+                if i > 0 && target == last {
+                    var run = 0
+                    while i + run < lengths.count && lengths[i + run] == target && run < 74 {
+                        run += 1
+                    }
+                    if run >= 11 {
+                        writeMeta(&w, 36) // repeat 11 + 6b
+                        w.writeBits(UInt32(run - 11), count: 6)
+                        i += run
+                        continue
+                    } else if run >= 3 {
+                        writeMeta(&w, 35) // repeat 3 + 3b
+                        w.writeBits(UInt32(run - 3), count: 3)
+                        i += run
+                        continue
+                    } else {
+                        writeMeta(&w, 34) // repeat 1 + 1b
+                        w.writeBits(UInt32(run - 1), count: 1)
+                        i += run
+                        continue
+                    }
+                }
+                if target == 0 {
+                    writeMeta(&w, 31) // unused (0xFF)
+                } else if last > 0 && target == last + 1 {
+                    writeMeta(&w, 32) // last + 1
+                } else if last > 0 && target == last - 1 {
+                    writeMeta(&w, 33) // last - 1
+                } else {
+                    writeMeta(&w, target - 1) // 0..30 -> len 1..31
+                }
+                last = target
+                i += 1
+            }
+        }
+
+        // Complete canonical table: 'X'(88)=2, 'Y'(89)=3, 'Z'(90)=2, 318=3, 319=3, 320(EOF)=3
+        var dynLitLens = [Int](repeating: 0, count: 321)
+        dynLitLens[88] = 2  // 'X'
+        dynLitLens[89] = 3  // 'Y'
+        dynLitLens[90] = 2  // 'Z'
+        dynLitLens[318] = 3 // 10-bit + 65
+        dynLitLens[319] = 3 // 15-bit + 65
+        dynLitLens[320] = 3 // EOF
+
+        // Active offset symbols (10 total): 0 (dist 1)=len 1, 1 (dist 2)=len 1
+        var dynOffLens = [Int](repeating: 0, count: 10)
+        dynOffLens[0] = 1
+        dynOffLens[1] = 1
+
+        let dynLitCodes = buildCanonicalCodes(dynLitLens)
+        let dynOffCodes = buildCanonicalCodes(dynOffLens)
+
+        var dynWriter = BitWriterLSB()
+        writeDynamicLengths(&dynWriter, dynLitLens)
+        writeDynamicLengths(&dynWriter, dynOffLens)
+
+        // Emit 'X', 'Y', then sym 318 with extra=5 (length 70) at dist 2 (offSym 1, 0 extra bits)
+        // -> "XY" + 35x"XY" = 72 bytes; then sym 319 with extra=2 (length 67) at dist 1 (offSym 0) -> 67x'Y'; then EOF 320!
+        dynWriter.writeBits(dynLitCodes[88].code, count: dynLitCodes[88].len)
+        dynWriter.writeBits(dynLitCodes[89].code, count: dynLitCodes[89].len)
+        dynWriter.writeBits(dynLitCodes[318].code, count: dynLitCodes[318].len)
+        dynWriter.writeBits(5, count: 10) // len = 5 + 65 = 70
+        dynWriter.writeBits(dynOffCodes[1].code, count: dynOffCodes[1].len) // dist = (1 << 0) + 1 = 2
+        dynWriter.writeBits(dynLitCodes[319].code, count: dynLitCodes[319].len)
+        dynWriter.writeBits(2, count: 15) // len = 2 + 65 = 67
+        dynWriter.writeBits(dynOffCodes[0].code, count: dynOffCodes[0].len) // dist = 1
+        dynWriter.writeBits(dynLitCodes[320].code, count: dynLitCodes[320].len) // EOF
+
+        var dynStream = Data([0x08]) // preset 0, single table, 10 offset symbols
+        dynStream.append(dynWriter.flush())
+
+        let expectedDyn = Data((String(repeating: "XY", count: 36) + String(repeating: "Y", count: 67)).utf8)
+        let dynResult = try StuffItDecompressor.decompress(dynStream, method: 13, uncompressedLength: expectedDyn.count)
+        #expect(dynResult == expectedDyn)
     }
 
     @Test("StuffIt reports clear descriptive errors for encrypted entries, unknown methods, and StuffIt X")
@@ -822,25 +933,263 @@ struct StuffItTests {
         let hdrCRC = ClassicMacCRC.ibm(entryHdr)
         entryHdr[32] = UInt8(hdrCRC >> 8); entryHdr[33] = UInt8(hdrCRC & 0xFF)
 
-        var sec = Data(count: 32 + 14)
+        var sec = Data(count: 36 + 14)
         sec[1] = 0x01 // has resource fork
         for (i, b) in UInt32(rsrcPayload.count).bigEndianBytes.enumerated() {
-            sec[32 + i] = b; sec[36 + i] = b
+            sec[36 + i] = b; sec[40 + i] = b
         }
         // Deliberately corrupt resource fork CRC-16-IBM while using Method 0 (stored)
         let badRsrcCRC = ClassicMacCRC.ibm(rsrcPayload) ^ 0xFFFF
-        sec[40] = UInt8(badRsrcCRC >> 8); sec[41] = UInt8(badRsrcCRC & 0xFF)
-        sec[44] = 0 // Resource fork = Method 0 (Stored)
+        sec[44] = UInt8(badRsrcCRC >> 8); sec[45] = UInt8(badRsrcCRC & 0xFF)
+        sec[48] = 0 // Resource fork = Method 0 (Stored)
+        let secCRC = ClassicMacCRC.ibm(sec)
+        sec[2] = UInt8(secCRC >> 8); sec[3] = UInt8(secCRC & 0xFF)
 
         archive.append(entryHdr)
         archive.append(sec)
         archive.append(rsrcPayload)
         archive.append(arsenicData)
         for (i, b) in UInt32(archive.count).bigEndianBytes.enumerated() { archive[84 + i] = b }
+        let archCRC = ClassicMacCRC.ibm(archive.subdata(in: 0..<100))
+        archive[98] = UInt8(archCRC >> 8); archive[99] = UInt8(archCRC & 0xFF)
 
         let parsed = try StuffItArchive.parse(archive)
         #expect(throws: ClassicMacArchiveError.self) {
             _ = try parsed.extract(parsed.entries[0])
+        }
+    }
+
+    @Test("StuffIt 5 traverses nested folders via cursor+34, handles dataPassInfoLen/rsrcPassInfoLen, OS versions 2/3/4, and verifies archive & secondary CRCs")
+    func stuffIt5FolderOffsetsPassInfoAndCRCs() throws {
+        func makeSit5Banner(firstEntryOffset: Int = 100) -> Data {
+            var d = Data()
+            let banner = "StuffIt (c)1997-2002 Aladdin Systems, Inc., http://www.aladdinsys.com/StuffIt/\r\n"
+            d.append(contentsOf: banner.utf8)
+            if d.count < 80 { d.append(Data(count: 80 - d.count)) }
+            d.append(contentsOf: [0x1A, 0x00, 0x05, 0x00]) // 80..83
+            d.appendUInt32BE(0)                             // 84..87 totalSize placeholder
+            d.appendUInt32BE(UInt32(firstEntryOffset))      // 88..91 headerSize
+            d.appendUInt16BE(1)                             // 92..93 rootItemCount
+            d.appendUInt32BE(UInt32(firstEntryOffset))      // 94..97 firstEntryOffset
+            d.appendUInt16BE(0)                             // 98..99 archive CRC placeholder
+            if d.count < firstEntryOffset { d.append(Data(count: firstEntryOffset - d.count)) }
+            return d
+        }
+
+        // 1. Folder with firstChildOffset at +34 (and distinct uncompressedFolderSize at +38)
+        //    containing a v1 Mac file with non-zero dataPassInfoLen (+44) and rsrcPassInfoLen (+10),
+        //    plus a v3 Unix sibling file (32B secondary header).
+        let dirOffset = 100
+        let dirName = Data("Apps".utf8)
+        let dirHdrSize = 48 + dirName.count
+        let dirSecSize = 36
+        let child1Offset = dirOffset + dirHdrSize + dirSecSize
+
+        let file1Name = Data("MacApp".utf8)
+        let dataPassInfo = Data([0xDE, 0xAD, 0xBE, 0xEF]) // 4 bytes before filename at +48
+        let rsrcPassInfo = Data([0x11, 0x22, 0x33])       // 3 bytes after 14B rsrc descriptor
+        let file1Data = Data("Hello Mac!".utf8)
+        let file1Rsrc = Data([0x01, 0x02, 0x03, 0x04])
+        let file1HdrSize = 48 + dataPassInfo.count + file1Name.count
+        let file1SecSize = 36 + 14 + rsrcPassInfo.count
+        let child2Offset = child1Offset + file1HdrSize + file1SecSize + file1Rsrc.count + file1Data.count
+
+        let file2Name = Data("unix.txt".utf8)
+        let file2Data = Data("POSIX text".utf8)
+        let file2HdrSize = 48 + file2Name.count
+        let file2SecSize = 32 // version == 3 (Unix) secondary header is 32 bytes
+
+        var dirHdr = Data(count: dirHdrSize)
+        for (i, b) in UInt32(0xA5A5_A5A5).bigEndianBytes.enumerated() { dirHdr[i] = b }
+        dirHdr[4] = 1
+        dirHdr[6] = UInt8(dirHdrSize >> 8); dirHdr[7] = UInt8(dirHdrSize & 0xFF)
+        dirHdr[9] = 0x40 // directory
+        dirHdr[30] = UInt8(dirName.count >> 8); dirHdr[31] = UInt8(dirName.count & 0xFF)
+        // +34 = firstChildOffset, +38 = uncompressedFolderSize (deliberately bogus offset!)
+        for (i, b) in UInt32(child1Offset).bigEndianBytes.enumerated() { dirHdr[34 + i] = b }
+        for (i, b) in UInt32(999_999).bigEndianBytes.enumerated() { dirHdr[38 + i] = b }
+        for (i, b) in dirName.enumerated() { dirHdr[48 + i] = b }
+        let dirCRC = ClassicMacCRC.ibm(dirHdr)
+        dirHdr[32] = UInt8(dirCRC >> 8); dirHdr[33] = UInt8(dirCRC & 0xFF)
+
+        var dirSec = Data(count: dirSecSize)
+        let dirSecCRC = ClassicMacCRC.ibm(dirSec)
+        dirSec[2] = UInt8(dirSecCRC >> 8); dirSec[3] = UInt8(dirSecCRC & 0xFF)
+
+        var f1Hdr = Data(count: file1HdrSize)
+        for (i, b) in UInt32(0xA5A5_A5A5).bigEndianBytes.enumerated() { f1Hdr[i] = b }
+        f1Hdr[4] = 1
+        f1Hdr[6] = UInt8(file1HdrSize >> 8); f1Hdr[7] = UInt8(file1HdrSize & 0xFF)
+        f1Hdr[9] = 0x00 // file (unencrypted for extraction check while still testing dataPassInfoLen skip)
+        for (i, b) in UInt32(child2Offset).bigEndianBytes.enumerated() { f1Hdr[22 + i] = b }
+        for (i, b) in UInt32(dirOffset).bigEndianBytes.enumerated() { f1Hdr[26 + i] = b }
+        f1Hdr[30] = UInt8(file1Name.count >> 8); f1Hdr[31] = UInt8(file1Name.count & 0xFF)
+        for (i, b) in UInt32(file1Data.count).bigEndianBytes.enumerated() {
+            f1Hdr[34 + i] = b; f1Hdr[38 + i] = b
+        }
+        let f1DataCRC = ClassicMacCRC.ibm(file1Data)
+        f1Hdr[42] = UInt8(f1DataCRC >> 8); f1Hdr[43] = UInt8(f1DataCRC & 0xFF)
+        f1Hdr[44] = UInt8(dataPassInfo.count) // dataPassInfoLen before filename!
+        f1Hdr[46] = 0 // Stored
+        for (i, b) in dataPassInfo.enumerated() { f1Hdr[48 + i] = b }
+        for (i, b) in file1Name.enumerated() { f1Hdr[48 + dataPassInfo.count + i] = b }
+        let f1CRC = ClassicMacCRC.ibm(f1Hdr)
+        f1Hdr[32] = UInt8(f1CRC >> 8); f1Hdr[33] = UInt8(f1CRC & 0xFF)
+
+        var f1Sec = Data(count: file1SecSize)
+        f1Sec[1] = 0x01 // flags2: has resource fork
+        for (i, b) in Utilities.FourCharCode("APPL").bytes.enumerated() { f1Sec[4 + i] = b }
+        for (i, b) in Utilities.FourCharCode("MACS").bytes.enumerated() { f1Sec[8 + i] = b }
+        for (i, b) in UInt32(file1Rsrc.count).bigEndianBytes.enumerated() {
+            f1Sec[36 + i] = b; f1Sec[40 + i] = b
+        }
+        let f1RsrcCRC = ClassicMacCRC.ibm(file1Rsrc)
+        f1Sec[44] = UInt8(f1RsrcCRC >> 8); f1Sec[45] = UInt8(f1RsrcCRC & 0xFF)
+        f1Sec[46] = UInt8(rsrcPassInfo.count) // rsrcPassInfoLen at secStart+36+10!
+        f1Sec[48] = 0                         // rsrcMethod = Stored
+        f1Sec[49] = 0x77                      // rsrcPassLen (+13) intentionally non-zero; must NOT be added to offset!
+        for (i, b) in rsrcPassInfo.enumerated() { f1Sec[50 + i] = b }
+        let f1SecCRC = ClassicMacCRC.ibm(f1Sec)
+        f1Sec[2] = UInt8(f1SecCRC >> 8); f1Sec[3] = UInt8(f1SecCRC & 0xFF)
+
+        var f2Hdr = Data(count: file2HdrSize)
+        for (i, b) in UInt32(0xA5A5_A5A5).bigEndianBytes.enumerated() { f2Hdr[i] = b }
+        f2Hdr[4] = 3 // Unix (version 3 -> 32-byte secondary header)
+        f2Hdr[6] = UInt8(file2HdrSize >> 8); f2Hdr[7] = UInt8(file2HdrSize & 0xFF)
+        f2Hdr[9] = 0x00
+        for (i, b) in UInt32(dirOffset).bigEndianBytes.enumerated() { f2Hdr[26 + i] = b }
+        f2Hdr[30] = UInt8(file2Name.count >> 8); f2Hdr[31] = UInt8(file2Name.count & 0xFF)
+        for (i, b) in UInt32(file2Data.count).bigEndianBytes.enumerated() {
+            f2Hdr[34 + i] = b; f2Hdr[38 + i] = b
+        }
+        let f2DataCRC = ClassicMacCRC.ibm(file2Data)
+        f2Hdr[42] = UInt8(f2DataCRC >> 8); f2Hdr[43] = UInt8(f2DataCRC & 0xFF)
+        f2Hdr[46] = 0
+        for (i, b) in file2Name.enumerated() { f2Hdr[48 + i] = b }
+        let f2CRC = ClassicMacCRC.ibm(f2Hdr)
+        f2Hdr[32] = UInt8(f2CRC >> 8); f2Hdr[33] = UInt8(f2CRC & 0xFF)
+        let f2Sec = Data(count: file2SecSize)
+
+        var archive = makeSit5Banner(firstEntryOffset: dirOffset)
+        archive.append(dirHdr)
+        archive.append(dirSec)
+        archive.append(f1Hdr)
+        archive.append(f1Sec)
+        archive.append(file1Rsrc)
+        archive.append(file1Data)
+        archive.append(f2Hdr)
+        archive.append(f2Sec)
+        archive.append(file2Data)
+        for (i, b) in UInt32(archive.count).bigEndianBytes.enumerated() { archive[84 + i] = b }
+        let archCRC = ClassicMacCRC.ibm(archive.subdata(in: 0..<dirOffset))
+        archive[98] = UInt8(archCRC >> 8); archive[99] = UInt8(archCRC & 0xFF)
+
+        let parsed = try StuffItArchive.parse(archive)
+        #expect(parsed.entries.count == 3)
+        #expect(parsed.entries[0].isDirectory && parsed.entries[0].pathComponents == ["Apps"])
+        #expect(parsed.entries[1].pathComponents == ["Apps", "MacApp"])
+        #expect(parsed.entries[2].pathComponents == ["Apps", "unix.txt"])
+
+        let macFile = try parsed.extract(parsed.entries[1])
+        #expect(macFile.dataFork == file1Data)
+        #expect(macFile.resourceFork == file1Rsrc)
+        #expect(macFile.fileType == Utilities.FourCharCode("APPL"))
+
+        let unixFile = try parsed.extract(parsed.entries[2])
+        #expect(unixFile.dataFork == file2Data)
+
+        // 1b. Verify StuffIt 5 OS version 2 (DOS = 4B secondary header) and version 4 (Win32 = 14B secondary header)
+        for (osVer, secLen) in [(UInt8(2), 4), (UInt8(4), 14)] {
+            let fname = Data("os\(osVer).bin".utf8)
+            let fdata = Data("payload-\(osVer)".utf8)
+            let hSize = 48 + fname.count
+            var hdr = Data(count: hSize)
+            for (i, b) in UInt32(0xA5A5_A5A5).bigEndianBytes.enumerated() { hdr[i] = b }
+            hdr[4] = osVer
+            hdr[6] = UInt8(hSize >> 8); hdr[7] = UInt8(hSize & 0xFF)
+            hdr[30] = UInt8(fname.count >> 8); hdr[31] = UInt8(fname.count & 0xFF)
+            for (i, b) in UInt32(fdata.count).bigEndianBytes.enumerated() {
+                hdr[34 + i] = b; hdr[38 + i] = b
+            }
+            let dCRC = ClassicMacCRC.ibm(fdata)
+            hdr[42] = UInt8(dCRC >> 8); hdr[43] = UInt8(dCRC & 0xFF)
+            hdr[46] = 0
+            for (i, b) in fname.enumerated() { hdr[48 + i] = b }
+            let hCRC = ClassicMacCRC.ibm(hdr)
+            hdr[32] = UInt8(hCRC >> 8); hdr[33] = UInt8(hCRC & 0xFF)
+
+            var a = makeSit5Banner(firstEntryOffset: 100)
+            a.append(hdr)
+            a.append(Data(count: secLen))
+            a.append(fdata)
+            for (i, b) in UInt32(a.count).bigEndianBytes.enumerated() { a[84 + i] = b }
+            let aCRC = ClassicMacCRC.ibm(a.subdata(in: 0..<100))
+            a[98] = UInt8(aCRC >> 8); a[99] = UInt8(aCRC & 0xFF)
+
+            let p = try StuffItArchive.parse(a)
+            #expect(p.entries.count == 1)
+            let ex = try p.extract(p.entries[0])
+            #expect(ex.dataFork == fdata)
+        }
+
+        // 2. Corrupting archive header CRC (98..99) must throw checksumMismatch
+        var badArchCRC = archive
+        badArchCRC[98] ^= 0xFF
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try StuffItArchive.parse(badArchCRC)
+        }
+
+        // 3. Corrupting v1 secondary header CRC (+2..+3) must throw checksumMismatch
+        var badSecCRC = archive
+        badSecCRC[child1Offset + file1HdrSize + 2] ^= 0xFF
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try StuffItArchive.parse(badSecCRC)
+        }
+    }
+
+    @Test("StuffIt Classic detects bit 4 (0x10) encryption and encrypted folder markers 48/49 (0x30/0x31)")
+    func stuffItClassicBit4EncryptionAndEncryptedFolders() throws {
+        func makeClassicHdr(rMethod: UInt8, dMethod: UInt8, name: String, dataLen: Int = 0) -> Data {
+            var hdr = Data(count: 112)
+            hdr[0] = rMethod
+            hdr[1] = dMethod
+            let nb = Array(name.utf8.prefix(63))
+            hdr[2] = UInt8(nb.count)
+            for (i, b) in nb.enumerated() { hdr[3 + i] = b }
+            for (i, b) in UInt32(dataLen).bigEndianBytes.enumerated() {
+                hdr[88 + i] = b; hdr[96 + i] = b
+            }
+            let crc = ClassicMacCRC.ibm(hdr.subdata(in: 0..<110))
+            hdr[110] = UInt8(crc >> 8); hdr[111] = UInt8(crc & 0xFF)
+            return hdr
+        }
+
+        let payload = Data("secret".utf8)
+        var body = Data()
+        body.append(makeClassicHdr(rMethod: 48, dMethod: 48, name: "Vault")) // 0x30 encrypted start folder
+        body.append(makeClassicHdr(rMethod: 0x10, dMethod: 0x10, name: "Key.txt", dataLen: payload.count)) // bit 4 encrypted stored file
+        body.append(payload)
+        body.append(makeClassicHdr(rMethod: 49, dMethod: 49, name: "")) // 0x31 encrypted end folder
+
+        var archive = Data()
+        archive.append(contentsOf: "SIT!".utf8)
+        archive.appendUInt16BE(1)
+        archive.appendUInt32BE(UInt32(22 + body.count))
+        archive.append(contentsOf: "rLau".utf8)
+        archive.append(2)
+        archive.append(Data(count: 7))
+        archive.append(body)
+
+        let parsed = try StuffItArchive.parse(archive)
+        #expect(parsed.entries.count == 2)
+        #expect(parsed.entries[0].isDirectory)
+        #expect(parsed.entries[0].isEncrypted)
+        #expect(parsed.entries[0].pathComponents == ["Vault"])
+        #expect(!parsed.entries[1].isDirectory)
+        #expect(parsed.entries[1].isEncrypted)
+        #expect(parsed.entries[1].pathComponents == ["Vault", "Key.txt"])
+        #expect(throws: ClassicMacArchiveError.encryptedArchive("Entry 'Key.txt' is password-protected")) {
+            _ = try parsed.extract(parsed.entries[1])
         }
     }
 
@@ -877,6 +1226,26 @@ struct StuffItTests {
         #expect(throws: ClassicMacArchiveError.self) {
             _ = try StuffItArchive.parse(unclosed)
         }
+    }
+
+    @Test("StuffIt Method 15 (Arsenic) randomized block and authentic 0x1003BE6C randomization table round-trip")
+    func stuffItArsenicRandomizedBlock() throws {
+        // Verify key entries of arsenicRandomTable past index 62 against UnStuffEnginePPC.pef @ 0x1003BE6C
+        let table = StuffItDecompressor.arsenicRandomTable
+        #expect(table.count == 256)
+        #expect(table[0] == 0xEE)
+        #expect(table[63] == 0x7A)
+        #expect(table[255] == 0x17)
+        #expect(table.reduce(0, +) == 32_740)
+
+        // Build a 10 KB payload (> 75 randomization intervals) to exercise indices past 63 in randomized mode
+        var payload = Data(capacity: 10_000)
+        for i in 0..<10_000 {
+            payload.append(UInt8((i &* 31 &+ (i / 17)) & 0xFF))
+        }
+        let encoded = Self.encodeArsenic(payload, randomized: true)
+        let decoded = try StuffItDecompressor.decompressArsenic(encoded, expectedLength: payload.count)
+        #expect(decoded == payload)
     }
 
     @Test("StuffItDecompressor enforces maxOutputBytes and guards Arsenic against 63-zero-selector overflow")
@@ -926,8 +1295,14 @@ struct StuffItTests {
                 var cum: UInt64 = 0
                 for i in 0..<idx { cum += UInt64(model.freq[i]) }
                 let renorm = range / UInt64(model.total)
+                let symFreq = UInt64(model.freq[idx])
                 low += renorm * cum
-                range = renorm * UInt64(model.freq[idx])
+                // Authentic StuffIt Expander 5.5 (UnStuffEnginePPC.pef FUN_1002b9d4) last-symbol remainder rule:
+                if cum + symFreq == UInt64(model.total) {
+                    range -= renorm * cum
+                } else {
+                    range = renorm * symFreq
+                }
                 while range <= Self.half {
                     let outBit = UInt8((low >> 25) & 1)
                     if (low >> 26) != 0 {

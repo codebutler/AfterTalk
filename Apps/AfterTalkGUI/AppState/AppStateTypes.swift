@@ -206,6 +206,7 @@ enum FocusedWindowKind {
     case chooser
     case serverAddress
     case login
+    case changePassword
     case volumeSelect
     case browser(BrowserSession)
     case diskImage(DiskImageSession)
@@ -240,6 +241,7 @@ enum AfterTalkWindowID {
     static let chooser = "###chooser"
     static let serverAddress = "###server_address"
     static let login = "###login_dialog"
+    static let changePassword = "###change_password"
     static let volumeSelect = "###volume_select"
     static let settings = "###settings"
     static let appleShareActivity = "###appleshare_activity"

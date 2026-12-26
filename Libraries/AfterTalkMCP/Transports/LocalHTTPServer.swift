@@ -339,8 +339,9 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
                 for try await chunk in stream {
                     var buf = channel.allocator.buffer(capacity: chunk.count)
                     buf.writeBytes(chunk)
+                    let immutableBuf = buf
                     try await channel.eventLoop.submit {
-                        channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(buf)), promise: nil)
+                        channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(immutableBuf)), promise: nil)
                     }.get()
                 }
             } catch {}

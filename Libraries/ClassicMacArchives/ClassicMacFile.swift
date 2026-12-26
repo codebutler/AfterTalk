@@ -130,9 +130,13 @@ public enum ClassicMacArchiveFormat: String, Equatable, Hashable, Sendable {
 
     /// Lightweight format detection combining HFS Type/Creator codes with filename extension fallback.
     ///
-    /// Inspects classic Mac OSType/Creator pairs per Apple's Finder Type/Creator registry:
+    /// Inspects classic Mac OSType/Creator pairs per Apple's Finder Type/Creator registry and
+    /// `Disk Copy 6.3.2` (`Disk_Copy_6.3.2.pef`, SHA-256 `0535fe8a...`, resource `hdi6` ID `32`,
+    /// `FUN_1003ecf4`, `FUN_100528d4`):
     /// - StuffIt: types `'SITD'`, `'SIT!'`, `'SIT5'`, `'SIT2'`, `'SIT '`, `'SITx'`, or `'disk'` created by `'SIT!'`/`'SITx'`.
-    /// - Disk Copy / ShrinkWrap images: types `'dImg'`, `'ROhd'`, `'rohd'`, `'UDIF'`, `'ndif'`, or non-StuffIt `'disk'`.
+    /// - Disk Copy 4.2 / 6.x / NDIF / ShrinkWrap images: types `'dimg'` (NDIF R/W), `'rohd'` (NDIF R/O),
+    ///   `'hdro'` (legacy NDIF R/O), `'hdc '` (legacy NDIF compressed), `'hdcm'` (Disk Copy 6.x compressed/SMI),
+    ///   `'hdrv'` / `'DDim'` (raw images), `'dImg'` (Disk Copy 4.2), `'UDIF'`, `'ndif'`, or non-StuffIt `'disk'`.
     /// - BinHex 4.0: `'TEXT'` created by `'BnHq'`.
     /// - MacBinary: type `'mBIN'`.
     public static func detect(
@@ -145,7 +149,8 @@ public enum ClassicMacArchiveFormat: String, Equatable, Hashable, Sendable {
             switch typeStr {
             case "SITD", "SIT!", "SIT5", "SIT2", "SIT ", "SITx":
                 return .stuffIt
-            case "dImg", "ROhd", "rohd", "UDIF", "ndif":
+            // Authentic Disk Copy 6.3.2 (hdi6 ID 32) and Disk Copy 4.2 ('dImg') image file types.
+            case "dimg", "rohd", "hdro", "hdc ", "hdcm", "hdrv", "DDim", "dImg", "UDIF", "ndif":
                 return .diskImage
             case "disk":
                 // StuffIt Deluxe self-mounting/archive disk types reuse 'disk' with a StuffIt creator.

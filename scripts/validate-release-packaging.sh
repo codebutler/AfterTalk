@@ -45,10 +45,13 @@ for req_job in ("prepare", "macos-dmg", "linux-packages", "wasm-embed", "github-
     assert req_job in jobs, f"Missing required job: {req_job}"
 runners = [item["runner"] for item in jobs["linux-packages"]["strategy"]["matrix"]["include"]]
 assert "ubuntu-24.04" in runners and "ubuntu-24.04-arm" in runners, f"Unexpected Linux runners: {runners}"
+linux_container = jobs["linux-packages"].get("container", "")
+assert "bookworm" in str(linux_container), f"linux-packages must build in Debian 12 bookworm container for glibc 2.36 portability: {linux_container!r}"
 macos_steps = jobs["macos-dmg"]["steps"]
 assert any(step.get("if") == "always()" and "delete-keychain" in step.get("run", "") for step in macos_steps), \
     "macos-dmg must clean up temporary keychain with if: always()"
 text = open(sys.argv[1], "r", encoding="utf-8").read()
+assert "aftertalk-cli_*.deb" in text, "release.yml must upload and publish aftertalk-cli_*.deb"
 for secret in (
     "MACOS_CERT_P12",
     "MACOS_CERT_PASSWORD",
@@ -71,10 +74,13 @@ elif command -v ruby >/dev/null 2>&1; then
     end
     runners = jobs["linux-packages"]["strategy"]["matrix"]["include"].map { |i| i["runner"] }
     raise "Unexpected Linux runners: #{runners}" unless runners.include?("ubuntu-24.04") && runners.include?("ubuntu-24.04-arm")
+    linux_container = jobs["linux-packages"]["container"].to_s
+    raise "linux-packages must build in Debian 12 bookworm container: #{linux_container}" unless linux_container.include?("bookworm")
     macos_steps = jobs["macos-dmg"]["steps"]
     has_cleanup = macos_steps.any? { |s| s["if"] == "always()" && s["run"].to_s.include?("delete-keychain") }
     raise "macos-dmg must clean up temporary keychain with if: always()" unless has_cleanup
     text = File.read(path)
+    raise "release.yml must upload and publish aftertalk-cli_*.deb" unless text.include?("aftertalk-cli_*.deb")
     %w[MACOS_CERT_P12 MACOS_CERT_PASSWORD APPLE_NOTARY_KEY_P8 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID APPLE_TEAM_ID].each do |sec|
       raise "Missing expected secret reference: #{sec}" unless text.include?(sec)
     end
@@ -92,13 +98,30 @@ echo "==> 4. Verifying macOS packaging dry-run & entitlements expansion..."
   --team-id ZJ9GEQ36AH \
   --out-dir "${WORK_DIR}/macos-out"
 
-echo "==> 5. Verifying Linux .tar.gz, .deb control/postinst generation, and PKGBUILD-bin alignment..."
+echo "==> 5. Verifying Linux .tar.gz, .deb (desktop & headless CLI), --static-swift-stdlib, and PKGBUILD-bin alignment..."
+# Verify package-linux.sh defaults to --static-swift-stdlib and exposes opt-out / --cli-only flags
+if ! grep -Fq "STATIC_SWIFT_STDLIB=1" "${ROOT_DIR}/scripts/package-linux.sh"; then
+  echo "FAIL: scripts/package-linux.sh must default to STATIC_SWIFT_STDLIB=1" >&2
+  exit 1
+fi
+for req_flag in "--static-swift-stdlib" "--dynamic-swift-stdlib" "--cli-only"; do
+  if ! grep -Fq -- "$req_flag" "${ROOT_DIR}/scripts/package-linux.sh"; then
+    echo "FAIL: scripts/package-linux.sh missing expected flag ${req_flag}" >&2
+    exit 1
+  fi
+done
+
 MOCK_BIN="${WORK_DIR}/mock-bin"
 mkdir -p "${MOCK_BIN}/AfterTalk_AfterTalkGUI.resources/Fonts"
 printf '#!/bin/sh\necho aft\n' > "${MOCK_BIN}/aft"
 printf '#!/bin/sh\necho AfterTalkGUI\n' > "${MOCK_BIN}/AfterTalkGUI"
 printf 'mock-font\n' > "${MOCK_BIN}/AfterTalk_AfterTalkGUI.resources/Fonts/Charcoal.ttf"
 chmod 755 "${MOCK_BIN}/aft" "${MOCK_BIN}/AfterTalkGUI"
+
+MOCK_CLI_BIN="${WORK_DIR}/mock-cli-only-bin"
+mkdir -p "$MOCK_CLI_BIN"
+printf '#!/bin/sh\necho aft\n' > "${MOCK_CLI_BIN}/aft"
+chmod 755 "${MOCK_CLI_BIN}/aft"
 
 TEST_VER="1.2.3"
 for arch_pair in "x86_64:amd64" "aarch64:arm64"; do
@@ -117,12 +140,17 @@ for arch_pair in "x86_64:amd64" "aarch64:arm64"; do
     --out-dir "$out_dir"
 
   tar_file="${out_dir}/AfterTalk-${TEST_VER}-linux-${arch}.tar.gz"
+  cli_tar_file="${out_dir}/AfterTalk-CLI-${TEST_VER}-linux-${arch}.tar.gz"
   if [[ ! -f "$tar_file" ]]; then
-    echo "FAIL: Missing expected tarball ${tar_file}" >&2
+    echo "FAIL: Missing expected desktop tarball ${tar_file}" >&2
+    exit 1
+  fi
+  if [[ ! -f "$cli_tar_file" ]]; then
+    echo "FAIL: Missing expected headless CLI tarball ${cli_tar_file}" >&2
     exit 1
   fi
 
-  # Verify tarball contents & PKGBUILD-bin expected layout
+  # Verify desktop tarball contents & PKGBUILD-bin expected layout
   tar_entries="$(tar -tzf "$tar_file")"
   for expected in \
     "AfterTalk-${TEST_VER}-linux-${arch}/bin/aft" \
@@ -142,7 +170,23 @@ for arch_pair in "x86_64:amd64" "aarch64:arm64"; do
     fi
   done
 
-  # Verify .deb DEBIAN/control & DEBIAN/postinst metadata
+  # Verify headless CLI tarball contents (zero GUI files)
+  cli_tar_entries="$(tar -tzf "$cli_tar_file")"
+  for expected in \
+    "AfterTalk-CLI-${TEST_VER}-linux-${arch}/bin/aft" \
+    "AfterTalk-CLI-${TEST_VER}-linux-${arch}/README.md" \
+    "AfterTalk-CLI-${TEST_VER}-linux-${arch}/LICENSE"; do
+    if ! printf '%s\n' "$cli_tar_entries" | grep -Fxq "$expected"; then
+      echo "FAIL: CLI tarball ${cli_tar_file} missing entry: ${expected}" >&2
+      exit 1
+    fi
+  done
+  if printf '%s\n' "$cli_tar_entries" | grep -Eq 'AfterTalkGUI|\.desktop|icons/'; then
+    echo "FAIL: CLI tarball ${cli_tar_file} unexpectedly contains GUI files!" >&2
+    exit 1
+  fi
+
+  # Verify desktop .deb DEBIAN/control & DEBIAN/postinst metadata
   control_file="${stage_dir}/deb/DEBIAN/control"
   postinst_file="${stage_dir}/deb/DEBIAN/postinst"
   for needle in \
@@ -150,7 +194,7 @@ for arch_pair in "x86_64:amd64" "aarch64:arm64"; do
     "Version: ${TEST_VER}" \
     "Architecture: ${deb_arch}" \
     "Depends: libsdl3-0 | libsdl3, libgl1, libpng16-16t64 | libpng16-16, fuse3" \
-    "Recommends: ghostscript, cups-client, xdg-utils"; do
+    "Recommends: libgles2, ghostscript, cups-client, xdg-utils"; do
     if ! grep -Fq "$needle" "$control_file"; then
       echo "FAIL: ${control_file} missing '${needle}'" >&2
       exit 1
@@ -171,7 +215,77 @@ for arch_pair in "x86_64:amd64" "aarch64:arm64"; do
   fi
   sh -n "$postinst_file"
   sh -n "${stage_dir}/deb/DEBIAN/postrm"
-  echo "  OK: Linux ${arch} (.tar.gz + .deb control/postinst) verified."
+
+  # Verify headless CLI .deb DEBIAN/control & DEBIAN/postinst (ZERO GUI deps!)
+  cli_control_file="${stage_dir}/deb-cli/DEBIAN/control"
+  cli_postinst_file="${stage_dir}/deb-cli/DEBIAN/postinst"
+  for needle in \
+    "Package: aftertalk-cli" \
+    "Version: ${TEST_VER}" \
+    "Architecture: ${deb_arch}" \
+    "Depends: libc6 (>= 2.36)" \
+    "Recommends: fuse3, ghostscript, cups-client"; do
+    if ! grep -Fq "$needle" "$cli_control_file"; then
+      echo "FAIL: ${cli_control_file} missing '${needle}'" >&2
+      exit 1
+    fi
+  done
+  if grep -Eq 'libsdl3|libgl1|libpng' "$cli_control_file"; then
+    echo "FAIL: ${cli_control_file} must have ZERO GUI dependencies!" >&2
+    exit 1
+  fi
+  if [[ ! -x "${stage_dir}/deb-cli/usr/bin/aft" ]]; then
+    echo "FAIL: ${stage_dir}/deb-cli/usr/bin/aft missing or not executable" >&2
+    exit 1
+  fi
+  if [[ -e "${stage_dir}/deb-cli/usr/bin/AfterTalkGUI" ]]; then
+    echo "FAIL: Headless CLI .deb must not install AfterTalkGUI" >&2
+    exit 1
+  fi
+  if [[ ! -x "$cli_postinst_file" ]]; then
+    echo "FAIL: ${cli_postinst_file} is not executable" >&2
+    exit 1
+  fi
+  if ! grep -Fq "setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft" "$cli_postinst_file"; then
+    echo "FAIL: ${cli_postinst_file} missing setcap command for /usr/bin/aft" >&2
+    exit 1
+  fi
+  if grep -Fq "AfterTalkGUI" "$cli_postinst_file"; then
+    echo "FAIL: ${cli_postinst_file} must not reference AfterTalkGUI" >&2
+    exit 1
+  fi
+  if ! grep -Fq "|| true" "$cli_postinst_file"; then
+    echo "FAIL: ${cli_postinst_file} missing graceful || true fallback" >&2
+    exit 1
+  fi
+  sh -n "$cli_postinst_file"
+
+  # Verify --cli-only mode works with NO AfterTalkGUI binary/resources present
+  cli_only_out="${WORK_DIR}/linux-cli-only-out-${arch}"
+  cli_only_stage="${WORK_DIR}/linux-cli-only-stage-${arch}"
+  "${ROOT_DIR}/scripts/package-linux.sh" \
+    --cli-only \
+    --version "v${TEST_VER}" \
+    --arch "$arch" \
+    --bin-dir "$MOCK_CLI_BIN" \
+    --skip-build \
+    --stage-only \
+    --stage-dir "$cli_only_stage" \
+    --out-dir "$cli_only_out"
+
+  if [[ ! -f "${cli_only_out}/AfterTalk-CLI-${TEST_VER}-linux-${arch}.tar.gz" ]]; then
+    echo "FAIL: --cli-only mode did not emit CLI tarball for ${arch}" >&2
+    exit 1
+  fi
+  if [[ -f "${cli_only_out}/AfterTalk-${TEST_VER}-linux-${arch}.tar.gz" ]]; then
+    echo "FAIL: --cli-only mode unexpectedly emitted desktop tarball for ${arch}" >&2
+    exit 1
+  fi
+  if [[ ! -f "${cli_only_stage}/deb-cli/DEBIAN/control" ]] || [[ -d "${cli_only_stage}/deb" ]]; then
+    echo "FAIL: --cli-only mode staged unexpected .deb tree for ${arch}" >&2
+    exit 1
+  fi
+  echo "  OK: Linux ${arch} (desktop + headless CLI .tar.gz/.deb & --cli-only) verified."
 done
 
 # Verify PKGBUILD-bin URL pattern and extraction root match scripts/package-linux.sh 100%

@@ -121,6 +121,10 @@ public final class AppleTalkNode: @unchecked Sendable {
         /// other hardware address can open a session with that protocol
         /// address: give stations (emulated ones included) stable MACs.
         public var trustLifetime: Duration = .seconds(300)
+        /// Interval between AARP Probes during node address acquisition
+        /// (defaults to `0.2 s` per *Inside AppleTalk* Ch. 2 p. 2-15 and
+        /// `EtherTalk Phase 2` `atlk:10` `0x7d8..0x816`; unit tests may lower this).
+        public var aarpProbeIntervalSeconds: Double = AppleTalkAddressAcquirer.defaultProbeIntervalSeconds
         public init() {}
     }
 
@@ -256,7 +260,11 @@ public final class AppleTalkNode: @unchecked Sendable {
     }
 
     private func acquire() async throws -> AppleTalkAddress {
-        let acquired = try await AppleTalkAddressAcquirer.acquire(interface: "node", io: service)
+        let acquired = try await AppleTalkAddressAcquirer.acquire(
+            interface: "node",
+            io: service,
+            probeIntervalSeconds: limits.aarpProbeIntervalSeconds
+        )
         try await service.setLocalAddress(network: acquired.network, node: acquired.node)
         try lock.withLock {
             if isClosed { throw AppleTalkNodeError.closed }
@@ -680,10 +688,12 @@ public enum AppleTalkNodeRouting {
     ) -> Bool {
         if datagram.sourceNode == 0 || datagram.sourceNode == 0xFF { return false }
         if datagram.sourceNode == local.node {
-            // Without a router (`networkRange == nil`), every network number is local, so any
-            // wire frame claiming our node ID is an echo or impersonation. With a router, only
-            // our own network (or net 0) is an echo; remote networks may legitimately reuse our node ID.
-            if networkRange == nil || datagram.sourceNet == local.network || datagram.sourceNet == 0 {
+            // An extended-network Phase 2 AppleTalk address is the full 24-bit (network, node) pair
+            // (Inside AppleTalk Ch. 2 p. 2-12, Ch. 4 p. 4-15; OTLib$ddp CD20:20 FUN_10007d44).
+            // Two stations on a routerless Phase 2 cable legitimately pick distinct startup networks
+            // across 0xFF00...0xFFFE and may share a node ID; drop only frames claiming our own
+            // network or wildcard network 0.
+            if local.network == 0 || datagram.sourceNet == local.network || datagram.sourceNet == 0 {
                 return false
             }
         }

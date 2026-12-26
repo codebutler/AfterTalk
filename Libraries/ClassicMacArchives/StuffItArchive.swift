@@ -76,6 +76,8 @@ public struct StuffItEntry: Equatable, Sendable {
 /// Pure-Swift parser and extractor for StuffIt Classic (`.sit`, 1.5–4.x) and StuffIt 5 archives.
 ///
 /// ### StuffIt Classic (1.5–4.x) Binary Layout (Raymond Lau / Aladdin Systems)
+/// Verified against `StuffIt Expander 5.5` (`UnStuffEnginePPC.pef`, SHA-256 `3f72716e...`,
+/// `FUN_1000f8c0` archive header & `FUN_1000ce6c` 112-byte entry decoder).
 /// **22-byte Archive Header:**
 /// ```
 /// Offset  Size  Field
@@ -89,10 +91,12 @@ public struct StuffItEntry: Equatable, Sendable {
 /// **112-byte Entry Header** (followed immediately by compressed resource fork, then compressed data fork):
 /// ```
 /// Offset  Size  Field
-///   0       1   Resource fork method (bits 0..3 = method, bit 7 = encrypted; 32 = start dir, 33 = end dir)
-///   1       1   Data fork method     (bits 0..3 = method, bit 7 = encrypted; 32 = start dir, 33 = end dir)
-///   2       1   Filename length (1..63)
-///   3..65  63   MacRoman filename
+///   0       1   Resource fork method (bits 0..3 = method, bit 4 (0x10) & bit 7 (0x80) = encrypted;
+///               32 (0x20) = start dir, 33 (0x21) = end dir, 48 (0x30) = encrypted start dir,
+///               49 (0x31) = encrypted end dir)
+///   1       1   Data fork method     (same bit flags and folder markers)
+///   2       1   Filename length (1..63; Classic HFS uses 1..31)
+///   3..65  63   MacRoman filename (34..65 may hold StuffIt 2+/3+ extended metadata)
 ///  66..69   4   HFS File Type
 ///  70..73   4   HFS File Creator
 ///  74..75   2   Finder flags (UInt16 BE)
@@ -104,17 +108,27 @@ public struct StuffItEntry: Equatable, Sendable {
 ///  96..99   4   Data fork compressed length (UInt32 BE)
 /// 100..101  2   Resource fork CRC-16-IBM (UInt16 BE)
 /// 102..103  2   Data fork CRC-16-IBM (UInt16 BE)
-/// 104..109  6   Reserved / extended
+/// 104..109  6   Encryption metadata / reserved
 /// 110..111  2   Header CRC-16-IBM over bytes 0..<110 (UInt16 BE)
 /// ```
 ///
 /// ### StuffIt 5 (`"StuffIt (c)1997-..."`) Binary Layout
-/// - **100-byte Archive Header:** 80-byte ASCII copyright banner, 4-byte version/flags (`80..83`),
-///   4-byte total length (`84..87`), 4-byte root/header field (`88..91`), 2-byte root count (`92..93`),
-///   4-byte first entry offset (`94..97`).
-/// - **Linked Entry Records (`0xA5A5A5A5`):** 48-byte fixed primary header + MacRoman filename +
-///   secondary Finder/resource-fork header (`32B` in v1, `36B` in v3, plus `14B` resource fork header
-///   when `flags2 & 0x01 != 0`), followed by compressed resource fork and compressed data fork.
+/// Verified against `StuffIt Expander 5.5` (`UnStuffEnginePPC.pef`, `FUN_1000f8c0`,
+/// `FUN_1000d334`, `FUN_1000dc44`, `FUN_1000ef30`):
+/// - **100+ byte Archive Header:** 80-byte ASCII copyright banner, 4-byte version/flags (`80..83`),
+///   4-byte total length (`84..87`), 4-byte header/root field (`88..91`), 2-byte root count (`92..93`),
+///   4-byte `firstEntryOffset` (`94..97`), and 2-byte Archive Header CRC-16-IBM (`98..99`, over
+///   `0..<firstEntryOffset` with bytes `98..99` zeroed).
+/// - **Linked Entry Records (`0xA5A5A5A5`):** 48-byte fixed primary header (for files: `dataPassInfoLen`
+///   at `+44` precedes the filename at `+48`; for folders: `firstChildOffset` at `+34` or `0xFFFFFFFF`
+///   EndFolder sentinel, `uncompressedFolderSize` at `+38`, `compressedFolderSize` at `+42`,
+///   `itemCount` at `+46`) + filename + optional comment, followed by the OS-specific secondary header:
+///   - `version == 1` (Classic Mac OS): `36` bytes (`+0..+1` `flags2`, `+2..+3` secondary CRC-16-IBM,
+///     `+4..+19` `FInfo`, `+20..+35` `FXInfo`) + optional `14 + rsrcPassInfoLen` (`+36+10`) byte
+///     resource fork descriptor when `(flags2 & 0x01) != 0`.
+///   - `version == 2` (DOS/Windows): `4` bytes.
+///   - `version == 3` (Unix/POSIX): `32` bytes.
+///   - `version == 4` (Win32): `14` bytes.
 public struct StuffItArchive: Sendable {
     /// Detected archive format version (Classic or StuffIt 5).
     public let version: StuffItFormatVersion
@@ -318,15 +332,18 @@ public struct StuffItArchive: Sendable {
                 )
             }
 
-            // Bytes 0..1: resource/data fork method bytes; bit 7 (0x80) flags password encryption.
+            // Bytes 0..1: resource/data fork method bytes (UnStuffEnginePPC.pef FUN_1000ce6c):
+            // Both bit 4 (0x10, StuffIt 1.5–4.x encryption) and bit 7 (0x80, StuffIt 3+ extended encryption)
+            // mark an entry as encrypted.
             let rawRsrcMethod = header[0]
             let rawDataMethod = header[1]
-            let isEncrypted = ((rawRsrcMethod & 0x80) != 0) || ((rawDataMethod & 0x80) != 0)
+            let isEncrypted = ((rawRsrcMethod & 0x90) != 0) || ((rawDataMethod & 0x90) != 0)
             let rsrcMethod = rawRsrcMethod & 0x7F
             let dataMethod = rawDataMethod & 0x7F
 
-            // Pseudo-method 33 marks the end of the innermost open folder (no payload bytes follow).
-            if rsrcMethod == 33 || dataMethod == 33 {
+            // Pseudo-methods 33 (0x21) and 49 (0x31, encrypted) mark the end of the innermost open folder
+            // (UnStuffEnginePPC.pef FUN_1000ce6c; no payload bytes follow).
+            if rsrcMethod == 33 || rsrcMethod == 49 || dataMethod == 33 || dataMethod == 49 {
                 if !folderStack.isEmpty {
                     folderStack.removeLast()
                 }
@@ -357,8 +374,9 @@ public struct StuffItArchive: Sendable {
 
             cursor += entryHeaderSize
 
-            // Pseudo-method 32 opens a nested folder; subsequent entries belong to this folder until method 33.
-            if rsrcMethod == 32 || dataMethod == 32 {
+            // Pseudo-methods 32 (0x20) and 48 (0x30, encrypted) open a nested folder
+            // (UnStuffEnginePPC.pef FUN_1000ce6c); subsequent entries belong to this folder until 33/49.
+            if rsrcMethod == 32 || rsrcMethod == 48 || dataMethod == 32 || dataMethod == 48 {
                 if folderStack.isEmpty { topLevelCount += 1 }
                 let path = folderStack + [name]
                 entries.append(StuffItEntry(
@@ -453,10 +471,29 @@ public struct StuffItArchive: Sendable {
             throw ClassicMacArchiveError.truncatedData("StuffIt 5 header requires at least 100 bytes")
         }
 
-        // Offset 94..97: absolute byte offset of the first 0xA5A5A5A5 entry record (per StuffIt 5 header spec).
+        // Offset 94..97: absolute byte offset of the first 0xA5A5A5A5 entry record
+        // (UnStuffEnginePPC.pef FUN_1000f8c0).
         let firstEntryOffset = Int(data.readUInt32(at: 94))
         guard firstEntryOffset >= 84 && firstEntryOffset < data.count else {
             throw ClassicMacArchiveError.corruptedStructure("Invalid StuffIt 5 first entry offset \(firstEntryOffset)")
+        }
+
+        // Offset 98..99: Archive Header CRC-16-IBM over 0..<firstEntryOffset with bytes 98..99 zeroed
+        // (UnStuffEnginePPC.pef FUN_1000f8c0). Verify when non-zero.
+        if firstEntryOffset >= 100 {
+            let storedArchiveCRC = data.readUInt16(at: 98)
+            if storedArchiveCRC != 0, var archiveHeaderCopy = data.safeSubdata(offset: 0, length: firstEntryOffset) {
+                archiveHeaderCopy[98] = 0
+                archiveHeaderCopy[99] = 0
+                let computedArchiveCRC = ClassicMacCRC.ibm(archiveHeaderCopy)
+                if computedArchiveCRC != storedArchiveCRC {
+                    throw ClassicMacArchiveError.checksumMismatch(
+                        context: "StuffIt 5 archive header",
+                        expected: UInt32(storedArchiveCRC),
+                        actual: UInt32(computedArchiveCRC)
+                    )
+                }
+            }
         }
 
         // Map directory entry offset -> full ancestor path components for child path reconstruction.
@@ -509,8 +546,11 @@ public struct StuffItArchive: Sendable {
                 }
             }
 
-            // Primary header fields: flags (+9: 0x40=dir, 0x20=encrypted), dates (+10..+17),
-            // links (+22=next sibling, +26=parent dir), nameLen (+30), fork lengths/CRC (+34..+43).
+            // Primary header fields (UnStuffEnginePPC.pef FUN_1000d334 / FUN_1000dc44):
+            // flags (+9: 0x40=dir, 0x20=encrypted), dates (+10..+17), links (+18=prev, +22=next sibling,
+            // +26=parent dir), nameSize (+30), and type-dependent fields at +34..+47:
+            // - Files: +34 dataUncompLen, +38 dataCompLen, +42 dataCRC, +44 dataPassInfoLen, +46 dataMethod.
+            // - Folders: +34 firstChildOffset (0xFFFFFFFF = EndFolder), +38 uncompSize, +42 compSize, +46 itemCount.
             let flags = data.byte(at: cursor + 9) ?? 0
             let isDir = (flags & 0x40) != 0
             let isEncrypted = (flags & 0x20) != 0
@@ -519,12 +559,23 @@ public struct StuffItArchive: Sendable {
             let nextOffset = Int(data.readUInt32(at: cursor + 22))
             let parentOffset = Int(data.readUInt32(at: cursor + 26))
             let nameSize = Int(data.readUInt16(at: cursor + 30))
-            let dataUncompLen = Int(data.readUInt32(at: cursor + 34))
+            let field34 = data.readUInt32(at: cursor + 34)
+            let dataUncompLen = Int(field34)
             let dataCompLen = Int(data.readUInt32(at: cursor + 38))
             let dataCRC = data.readUInt16(at: cursor + 42)
 
-            guard 48 + nameSize <= headerSize,
-                  let nameData = data.safeSubdata(offset: cursor + 48, length: nameSize) else {
+            // StuffIt 5 EndFolder sentinel: directory record with +34 == 0xFFFFFFFF has no name or secondary header.
+            if isDir && field34 == 0xFFFF_FFFF {
+                cursor = popNextCursor(preferred: nextOffset)
+                continue
+            }
+
+            // For file records, non-zero dataPassInfoLen at +44 places encryption info bytes at +48
+            // immediately BEFORE the filename (UnStuffEnginePPC.pef FUN_1000dc44 / FUN_1000ef30).
+            let dataPassInfoLen = isDir ? 0 : Int(data.byte(at: cursor + 44) ?? 0)
+            let nameStart = 48 + dataPassInfoLen
+            guard nameStart + nameSize <= headerSize,
+                  let nameData = data.safeSubdata(offset: cursor + nameStart, length: nameSize) else {
                 throw ClassicMacArchiveError.corruptedStructure("StuffIt 5 filename exceeds header bounds")
             }
             let rawName = MacRomanCodec.decode(nameData) ?? "Untitled"
@@ -533,15 +584,13 @@ public struct StuffItArchive: Sendable {
             let parentPath = dirPaths[parentOffset] ?? []
             let fullPath = parentPath + [name]
 
-            // StuffIt 5 sentinel: a directory record with dataUncompLen == 0xFFFFFFFF marks end-of-folder.
-            if isDir && data.readUInt32(at: cursor + 34) == 0xFFFF_FFFF {
-                cursor = popNextCursor(preferred: nextOffset)
-                continue
-            }
-
-            // Secondary header begins immediately at cursor + headerSize:
-            // flags2 (2B, bit 0 = has resource fork), unknown (2B), Type (4B), Creator (4B), FinderFlags (2B).
-            // Base length is 32 bytes for entry version 1, or 36 bytes for version 3.
+            // Secondary header begins immediately at cursor + headerSize
+            // (UnStuffEnginePPC.pef FUN_1000d334 / FUN_1000dc44 / FUN_1000ef30):
+            // Base length by entry OS version (+4):
+            //   1 (Classic Mac OS) = 36 B (0x24): +0 flags2, +2 secCRC, +4..+19 FInfo, +20..+35 FXInfo
+            //   2 (DOS/Windows)    =  4 B (0x04)
+            //   3 (Unix/POSIX)     = 32 B (0x20)
+            //   4 (Win32)          = 14 B (0x0E)
             let secStart = cursor + headerSize
             var secPos = secStart
             var fileType = Utilities.FourCharCode(0)
@@ -553,25 +602,71 @@ public struct StuffItArchive: Sendable {
             var rsrcMethod: UInt8 = 0
             var hasRsrcFork = false
 
-            if secPos + 2 <= data.count {
-                let flags2 = data.readUInt16(at: secPos)
-                hasRsrcFork = (flags2 & 0x01) != 0
-                let baseSecSize = (version == 1) ? 32 : 36
-                if secPos + baseSecSize <= data.count {
-                    fileType = Utilities.FourCharCode(data.readUInt32(at: secPos + 4))
-                    creator = Utilities.FourCharCode(data.readUInt32(at: secPos + 8))
-                    finderFlags = FinderFlags(rawValue: data.readUInt16(at: secPos + 12))
-                    secPos += baseSecSize
+            let baseSecSize: Int
+            switch version {
+            case 1: baseSecSize = 36
+            case 2: baseSecSize = 4
+            case 3: baseSecSize = 32
+            case 4: baseSecSize = 14
+            default: baseSecSize = 36
+            }
+
+            if version == 1 {
+                if secStart + baseSecSize <= data.count {
+                    let flags2 = data.readUInt16(at: secStart)
+                    hasRsrcFork = !isDir && ((flags2 & 0x01) != 0)
+
+                    // Determine full secondary header span so secondary CRC-16-IBM covers
+                    // both the 36-byte Mac header and any 14 + rsrcPassInfoLen resource fork descriptor.
+                    var secTotalLen = baseSecSize
+                    var rsrcPassInfoLen = 0
+                    if hasRsrcFork {
+                        guard secStart + baseSecSize + 14 <= data.count else {
+                            throw ClassicMacArchiveError.truncatedData(
+                                "StuffIt 5 resource fork descriptor truncated at offset \(secStart)"
+                            )
+                        }
+                        // Resource descriptor +10 (secStart + 46 = +0x2E) is rsrcPassInfoLen, NOT +13 (rsrcPassLen).
+                        rsrcPassInfoLen = Int(data.byte(at: secStart + baseSecSize + 10) ?? 0)
+                        secTotalLen = baseSecSize + 14 + rsrcPassInfoLen
+                        guard secStart + secTotalLen <= data.count else {
+                            throw ClassicMacArchiveError.truncatedData(
+                                "StuffIt 5 secondary header truncated at offset \(secStart)"
+                            )
+                        }
+                    }
+
+                    // Verify secondary header CRC-16-IBM at +2..+3 (zeroed over 0..<secTotalLen) when non-zero
+                    // (UnStuffEnginePPC.pef FUN_1000dc44).
+                    let storedSecCRC = data.readUInt16(at: secStart + 2)
+                    if storedSecCRC != 0, var secCopy = data.safeSubdata(offset: secStart, length: secTotalLen) {
+                        secCopy[2] = 0
+                        secCopy[3] = 0
+                        let computedSecCRC = ClassicMacCRC.ibm(secCopy)
+                        if computedSecCRC != storedSecCRC {
+                            throw ClassicMacArchiveError.checksumMismatch(
+                                context: "StuffIt 5 secondary header at offset \(secStart)",
+                                expected: UInt32(storedSecCRC),
+                                actual: UInt32(computedSecCRC)
+                            )
+                        }
+                    }
+
+                    fileType = Utilities.FourCharCode(data.readUInt32(at: secStart + 4))
+                    creator = Utilities.FourCharCode(data.readUInt32(at: secStart + 8))
+                    finderFlags = FinderFlags(rawValue: data.readUInt16(at: secStart + 12))
+
+                    if hasRsrcFork {
+                        let rsrcDesc = secStart + baseSecSize
+                        rsrcUncompLen = Int(data.readUInt32(at: rsrcDesc))
+                        rsrcCompLen = Int(data.readUInt32(at: rsrcDesc + 4))
+                        rsrcCRC = data.readUInt16(at: rsrcDesc + 8)
+                        rsrcMethod = data.byte(at: rsrcDesc + 12) ?? 0
+                    }
+                    secPos = secStart + secTotalLen
                 }
-                // Optional 14-byte resource fork descriptor when flags2 bit 0 is set.
-                if !isDir && hasRsrcFork && secPos + 14 <= data.count {
-                    rsrcUncompLen = Int(data.readUInt32(at: secPos))
-                    rsrcCompLen = Int(data.readUInt32(at: secPos + 4))
-                    rsrcCRC = data.readUInt16(at: secPos + 8)
-                    rsrcMethod = data.byte(at: secPos + 12) ?? 0
-                    let rsrcPassLen = Int(data.byte(at: secPos + 13) ?? 0)
-                    secPos += 14 + rsrcPassLen
-                }
+            } else if secStart + baseSecSize <= data.count {
+                secPos = secStart + baseSecSize
             }
 
             if isDir {
@@ -599,8 +694,9 @@ public struct StuffItArchive: Sendable {
                     verifyDataCRC: false,
                     verifyResourceCRC: false
                 ))
-                // For directory entries, field +38..+41 stores the byte offset of the first child entry.
-                let firstChildOffset = Int(data.readUInt32(at: cursor + 38))
+                // For directory entries, field +34..+37 (+0x22) stores firstChildOffset
+                // (UnStuffEnginePPC.pef FUN_1000d334; +38..+41 is uncompressedFolderSize).
+                let firstChildOffset = Int(field34)
                 if firstChildOffset > cursor && firstChildOffset < data.count {
                     if nextOffset > 0 && nextOffset < data.count {
                         pendingSiblings.append(nextOffset)

@@ -116,6 +116,9 @@ struct AfterTalkScene: Scene {
         // Render Login dialog if connecting to a new server
         if let server = state.loginServer {
             LoginScreen(state: state, server: server).render()
+            if state.showChangePasswordModal {
+                ChangePasswordDialog(state: state, server: server).render()
+            }
         }
 
         // Render Volume Select window if choosing volumes on an authenticated server

@@ -394,4 +394,32 @@ struct ADSPWireTests {
         #expect(malformed.protocolKind == .adsp)
         #expect(malformed.summary.contains("Malformed"))
     }
+
+    @Test("Attention (0x50) and AttentionAck (0x90) reject non-zero PktAttnRecvWdw (.DSP FUN_0000185a / OTLib$adsp FUN_10002c4c)")
+    func attentionRejectsNonZeroRecvWindowOnDecode() throws {
+        // Build valid Attention Data (0x50), then mutate bytes 10..11 (PktAttnRecvWdw) to non-zero 0x0001.
+        var attnBytes = try ADSPWire.encode(ADSPPacket.attention(
+            sourceConnID: 42,
+            attnSendSeq: 1,
+            attnRecvSeq: 0,
+            message: ADSPAttentionMessage(code: 0x0100, data: Data([0xAA]))
+        ))
+        attnBytes[10] = 0x00
+        attnBytes[11] = 0x01
+        #expect(throws: ADSPWireError.nonZeroAttentionRecvWindow(0x0001)) {
+            _ = try ADSPWire.decode(attnBytes)
+        }
+
+        // Build valid Attention Ack (0x90), then mutate bytes 10..11 to non-zero 0x1000.
+        var ackBytes = try ADSPWire.encode(ADSPPacket.attentionAck(
+            sourceConnID: 42,
+            attnSendSeq: 1,
+            attnRecvSeq: 2
+        ))
+        ackBytes[10] = 0x10
+        ackBytes[11] = 0x00
+        #expect(throws: ADSPWireError.nonZeroAttentionRecvWindow(0x1000)) {
+            _ = try ADSPWire.decode(ackBytes)
+        }
+    }
 }

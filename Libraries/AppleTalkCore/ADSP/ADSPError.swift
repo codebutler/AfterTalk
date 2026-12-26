@@ -94,27 +94,52 @@ extension ADSPError: LocalizedError {
 
 /// Timing and buffer configuration for ADSP connections and listeners.
 ///
-/// Defaults match *Inside AppleTalk, Second Edition*, Chapter 12:
-/// - Connection probe timer: 30 s interval, 4 expirations (3 probes + teardown at 120 s;
-///   "Half-open connections and the connection timer", p. 12-5; Figs. 12-5 & 12-6 pp. 12-18–12-19).
+/// Defaults match *Inside AppleTalk, Second Edition*, Chapter 12 and verified Classic Mac OS
+/// System 7.6.1 `.DSP` (`DRVR:126`, `FUN_0000238e`, `FUN_000019a4`, `FUN_00000f5c`) & Open
+/// Transport 1.1.2 `OTLib$adsp` (`CD30:30`, `FUN_10002b8c`):
+/// - Connection probe timer: 30 s interval (`0xB4` × 1/6 s), 4 expirations (3 probes + teardown
+///   at 120 s; "Half-open connections and the connection timer", p. 12-5; Figs. 12-5 & 12-6).
+/// - Initial data retransmit interval: `5.0 s` (`0x1E` × 1/6 s in `.DSP` `FUN_0000238e`),
+///   dynamically updated via Jacobson SRTT/RTTVAR estimation (`.DSP` `FUN_000019a4`,
+///   `OTLib$adsp` `FUN_10002b8c`) with adaptive congestion window (`1...50` packets).
 /// - Receive buffer window: 16-bit byte count (`1...65535`; "Flow control and windows", p. 12-9).
 /// - Open retry interval and count are client-specified ("Error recovery in the
 ///   connection-opening dialog", p. 12-30).
 ///
-/// Tests may inject shorter `Duration` values for deterministic, fast verification.
+/// Tests may inject shorter `Duration` values or wider initial congestion windows for
+/// deterministic, fast verification.
 public struct ADSPConfiguration: Sendable, Equatable {
     /// Interval between keepalive Probes (`0xC0`) when no packet is received from the peer
-    /// ("Half-open connections and the connection timer", p. 12-5 default: 30 s).
+    /// ("Half-open connections and the connection timer", p. 12-5; `.DSP` `FUN_0000238e`: 30 s).
     public var probeInterval: Duration
 
     /// Number of consecutive probe-timer expirations before declaring the connection
     /// half-open, sending Close Connection Advice (`0x85`), and tearing down
-    /// (p. 12-5 & Fig. 12-6 p. 12-19 default: 4, i.e., 3 probes then teardown at 2 minutes).
+    /// (p. 12-5 & Fig. 12-6 p. 12-19; `.DSP` `FUN_00000f5c` default: 4, teardown at 2 minutes).
     public var maxProbeRetries: Int
 
-    /// Interval before retransmitting unacknowledged data (starting at `FirstRtmtSeq`;
+    /// Initial interval before retransmitting unacknowledged data (starting at `FirstRtmtSeq`;
     /// "Error recovery and acknowledgments", p. 12-8) or probing a zero remote receive window.
+    /// Defaults to `5.0 s` (`0x1E` × 1/6 s in `.DSP` `FUN_0000238e`) and adapts dynamically via
+    /// Jacobson SRTT/RTTVAR (`.DSP` `FUN_000019a4`, `OTLib$adsp` `FUN_10002b8c`).
     public var retransmitInterval: Duration
+
+    /// Lower bound on the dynamically computed retransmission timeout (`RTO`).
+    /// Defaults to `min(retransmitInterval, .milliseconds(167))` (one 1/6 s `.DSP` tick) so
+    /// fast test configurations with small `retransmitInterval` are not clamped upwards.
+    public var minRetransmitInterval: Duration
+
+    /// Upper bound on the dynamically backed-off retransmission timeout (`RTO`).
+    /// Defaults to `max(retransmitInterval, .seconds(60))`.
+    public var maxRetransmitInterval: Duration
+
+    /// Initial adaptive congestion window in ADSP data packets (`1` packet per `.DSP`
+    /// `FUN_000019a4` / `OTLib$adsp` `FUN_10002b8c`, growing by 1 per cleanly ACKed burst).
+    public var initialCongestionWindowPackets: Int
+
+    /// Maximum adaptive congestion window in ADSP data packets (`50` packets per `.DSP`
+    /// `FUN_000019a4` & `OTLib$adsp` `CD30:30` `FUN_10002b8c`).
+    public var maxCongestionWindowPackets: Int
 
     /// Interval between Open Connection Request / Open Request+Ack retransmissions
     /// ("Error recovery in the connection-opening dialog", p. 12-30, Figs. 12-12 & 12-13).
@@ -146,7 +171,7 @@ public struct ADSPConfiguration: Sendable, Equatable {
     public var maxSendBufferSize: Int
 
     /// Number of consecutive out-of-order Data packets received before emitting
-    /// Retransmit Advice (`0x88`; "Control packets", p. 12-15).
+    /// Retransmit Advice (`0x88`; "Control packets", p. 12-15; `.DSP` `FUN_0000238e`: `badSeqMax = 3`).
     public var retransmitAdviceThreshold: Int
 
     /// Maximum number of unread incoming Attention messages buffered locally before
@@ -158,7 +183,11 @@ public struct ADSPConfiguration: Sendable, Equatable {
     public init(
         probeInterval: Duration = .seconds(30),
         maxProbeRetries: Int = 4,
-        retransmitInterval: Duration = .milliseconds(500),
+        retransmitInterval: Duration = .seconds(5),
+        minRetransmitInterval: Duration? = nil,
+        maxRetransmitInterval: Duration? = nil,
+        initialCongestionWindowPackets: Int = 1,
+        maxCongestionWindowPackets: Int = 50,
         openRetryInterval: Duration = .seconds(2),
         maxOpenRetries: Int = 5,
         attentionRetransmitInterval: Duration = .seconds(1),
@@ -172,6 +201,13 @@ public struct ADSPConfiguration: Sendable, Equatable {
         self.probeInterval = probeInterval
         self.maxProbeRetries = max(1, maxProbeRetries)
         self.retransmitInterval = retransmitInterval
+        let resolvedMin = minRetransmitInterval ?? min(retransmitInterval, .milliseconds(167))
+        let resolvedMax = maxRetransmitInterval ?? max(retransmitInterval, .seconds(60))
+        self.minRetransmitInterval = resolvedMin
+        self.maxRetransmitInterval = max(resolvedMin, resolvedMax)
+        let clampedMaxCwnd = max(1, maxCongestionWindowPackets)
+        self.maxCongestionWindowPackets = clampedMaxCwnd
+        self.initialCongestionWindowPackets = min(clampedMaxCwnd, max(1, initialCongestionWindowPackets))
         self.openRetryInterval = openRetryInterval
         self.maxOpenRetries = max(0, maxOpenRetries)
         self.attentionRetransmitInterval = attentionRetransmitInterval
@@ -183,6 +219,7 @@ public struct ADSPConfiguration: Sendable, Equatable {
         self.maxBufferedAttentions = max(1, maxBufferedAttentions)
     }
 
-    /// Standard Inside AppleTalk Chapter 12 defaults (30 s × 4 probe timer, 16 KB receive window).
+    /// Standard Inside AppleTalk Chapter 12 & Classic `.DSP` defaults (30 s × 4 probe timer,
+    /// 5.0 s initial RTO with Jacobson SRTT/RTTVAR, adaptive cwnd 1...50, 16 KB receive window).
     public static let standard = ADSPConfiguration()
 }

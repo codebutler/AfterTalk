@@ -30,13 +30,13 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 ## AfterTalkGUI (Classic Mac OS 9 Platinum Finder)
 
-Build and launch the native multi-window Platinum Finder/Chooser GUI on macOS (Metal) or Linux (SDL3 + OpenGL 3.3, native Wayland & X11):
+Build and launch the native multi-window Platinum Finder/Chooser GUI on macOS (Metal) or Linux (SDL3 + OpenGL 3.3 Core with automatic OpenGL ES 3.0 fallback for Raspberry Pi 4/5 V3D GPUs, native Wayland & X11):
 
 ```bash
 swift run AfterTalkGUI
 ```
 
-On Linux, install SDL3 (`sdl3.pc` via `pkg-config`), OpenGL 3.3, and `libpng-dev`. `Package.swift` automatically enables `AfterTalkGUI` on Linux when `sdl3.pc` is detected (or when `AFTERTALK_ENABLE_LINUX_GUI=1` is set). Under native Wayland (`SDL_VIDEODRIVER=wayland`), each AfterTalk window is an independent `xdg_shell` toplevel with overflowing `xdg_popup` menus and automatic floating hints for fixed-size toolbars and dialogs on tiling compositors (Sway, Hyprland, Omarchy).
+On Linux, install SDL3 (`sdl3.pc` via `pkg-config`), OpenGL 3.3 (or OpenGL ES 3.0+ on Raspberry Pi 4/5 V3D), and `libpng-dev`. `Package.swift` automatically enables `AfterTalkGUI` on Linux when `sdl3.pc` is detected (or when `AFTERTALK_ENABLE_LINUX_GUI=1` is set). Under native Wayland (`SDL_VIDEODRIVER=wayland`), each AfterTalk window is an independent `xdg_shell` toplevel with overflowing `xdg_popup` menus and automatic floating hints for fixed-size toolbars and dialogs on tiling compositors (Sway, Hyprland, Omarchy).
 
 When connected to an AFP server, login greetings, live server broadcast messages, and shutdown countdown warnings appear as dismissible inline Platinum CDEF 21 placards directly below the Finder window status bar (never as focus-stealing modal popups), with native OS notifications (`UNUserNotificationCenter` on macOS, `notify-send` on Linux) when `AfterTalkGUI` is in the background. Open **Connection & Volume Info** via **File → Connection Info…**, `⌘I` with no item selected in a Finder window, or right-clicking empty space → **Connection & Volume Info…** to view server details, active shutdown status, and the full recorded message history (including dismissed messages).
 
@@ -47,7 +47,7 @@ When connected to an AFP server, login greetings, live server broadcast messages
 - **Swift 6.2+** (uses `swift-binary-parsing` which requires Swift 6.2)
 - **macOS 14+** for CLI tool and `AfterTalkGUI`
 - **macOS 26 (Tahoe)** for the FSKit extension app
-- **Linux** - Swift 6.2+ (Ubuntu 22.04+, Arch Linux / Omarchy on `x86_64` & `aarch64`); root privileges or `setcap cap_net_raw,cap_net_admin=eip` required for raw EtherTalk (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges); SDL3, OpenGL 3.3, `libpng`, and `fuse3` for `AfterTalkGUI`
+- **Linux** - Building from source requires Swift 6.2+; prebuilt release packages statically link the Swift runtime (`--static-swift-stdlib`) with a **Debian 12 Bookworm (`glibc 2.36`) compatibility floor** so they run with zero Swift installation on Raspberry Pi OS Bookworm (Debian 12, glibc 2.36) and Trixie (Debian 13, glibc 2.41), Debian 12+, Ubuntu 22.04/24.04+, and Arch Linux / Omarchy (`x86_64` & `aarch64`). Root privileges or `setcap cap_net_raw,cap_net_admin=eip` are required for raw EtherTalk (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges). `AfterTalkGUI` uses SDL3, OpenGL 3.3 Core (or automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), `libpng`, and `fuse3`.
 
 ## Installation
 
@@ -58,17 +58,36 @@ Tagged releases (`v*`) publish prebuilt, checksummed artifacts on the [GitHub Re
 | Platform | Artifact | Notes |
 | --- | --- | --- |
 | **macOS** | `AfterTalk-<version>-macOS.dmg` | Developer ID signed, hardened runtime, Apple notarized & stapled (required for `AfterTalkFS.appex` FSKit extension). Includes `AfterTalk.app` (`AfterTalkFS.appex`, `AfterTalkHelper`, and bundled `aft` CLI at `AfterTalk.app/Contents/MacOS/aft`). |
-| **Debian / Ubuntu** (`amd64`, `arm64`) | `aftertalk_<version>_<amd64\|arm64>.deb` | Installs `aft`, `AfterTalkGUI`, resources, desktop entry, icons, `fuse3` & SDL3 dependencies, and grants rootless EtherTalk capabilities (`setcap cap_net_raw,cap_net_admin=eip`) in `postinst`. |
-| **Linux Tarball / Arch** (`x86_64`, `aarch64`) | `AfterTalk-<version>-linux-<arch>.tar.gz` | Prebuilt binaries, resources, desktop entry, and hicolor icons; consumed directly by `packaging/arch/PKGBUILD-bin` (`aftertalk-bin`). |
+| **Raspberry Pi / Headless Linux** (`arm64`, `amd64`) | `aftertalk-cli_<version>_<arm64\|amd64>.deb` / `AfterTalk-CLI-<version>-linux-<arch>.tar.gz` | Headless `aft` CLI only with **zero GUI dependencies** (`libsdl3`/`libgl1`/`libpng` not required), statically linked Swift runtime (`--static-swift-stdlib`), Debian 12 Bookworm **glibc 2.36+ floor** (runs on Raspberry Pi OS Bookworm & Trixie, Debian 12+, Ubuntu 22.04+/24.04+), and `setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft` in `postinst`. |
+| **Desktop Debian / Ubuntu / Raspberry Pi OS** (`amd64`, `arm64`) | `aftertalk_<version>_<amd64\|arm64>.deb` | Installs `aft`, `AfterTalkGUI` (OpenGL 3.3 Core + automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), resources, desktop entry, icons, statically linked Swift runtime (glibc 2.36+ floor), `fuse3` & SDL3 dependencies, and rootless EtherTalk capabilities (`setcap`) in `postinst`. |
+| **Linux Tarball / Arch** (`x86_64`, `aarch64`) | `AfterTalk-<version>-linux-<arch>.tar.gz` | Prebuilt statically linked Swift runtime binaries, resources, desktop entry, and hicolor icons; consumed directly by `packaging/arch/PKGBUILD-bin` (`aftertalk-bin`). |
 | **WebAssembly** | `AfterTalkEmbed-<version>.wasm` | Optimized (`wasm-opt -Oz`) WASI station reactor module verified against all station proofs. |
 | **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum -c SHA256SUMS.txt --ignore-missing` (or `shasum -a 256 -c`). |
 
 **Local packaging & release signing secrets:**
-- Local packaging scripts: `scripts/package-macos.sh` (supports `--unsigned`, `--dry-run`, `--arch arm64|x86_64|universal`), `scripts/package-linux.sh` (`.tar.gz`, `.deb`, and optional `.AppImage` when `appimagetool` is installed), and `scripts/package-wasm.sh`.
+- Local packaging scripts: `scripts/package-macos.sh` (supports `--unsigned`, `--dry-run`, `--arch arm64|x86_64|universal`), `scripts/package-linux.sh` (statically links Swift runtime by default with `--static-swift-stdlib`, emits desktop + headless CLI `.tar.gz`/`.deb` packages, supports `--cli-only` and `--dynamic-swift-stdlib`, plus optional `.AppImage` when `appimagetool` is installed), and `scripts/package-wasm.sh`.
 - Validate packaging scripts, `.deb` metadata, workflow YAML, and `PKGBUILD-bin` alignment with `./scripts/validate-release-packaging.sh`.
 - Automated macOS Developer ID signing and notarization in `.github/workflows/release.yml` uses the following GitHub Actions repository secrets (gracefully skipped on `workflow_dispatch` dry-runs when unset):
   - `MACOS_CERT_P12` (base64-encoded Developer ID Application `.p12` certificate) and `MACOS_CERT_PASSWORD`
   - `APPLE_NOTARY_KEY_P8` (App Store Connect API `.p8` key, raw PEM or base64), `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID`, and `APPLE_TEAM_ID` (default `ZJ9GEQ36AH`)
+
+### Raspberry Pi (64-bit `aarch64`: Pi 3, 4, 5, Zero 2 W)
+
+Prebuilt `arm64` / `aarch64` release packages are compiled inside Debian 12 Bookworm (`glibc 2.36` floor) with `--static-swift-stdlib`, so **no Swift installation is required** and the same binaries run on both **Raspberry Pi OS Bookworm (Debian 12, glibc 2.36)** and **Raspberry Pi OS Trixie (Debian 13, glibc 2.41)**:
+
+- **Headless / Raspberry Pi OS Lite (`aftertalk-cli` — recommended for dedicated bridges, AFP/PAP/NetBoot/Router/ARAP appliances):**
+  Zero GUI dependencies (`libsdl3`, `libgl1`, and `libpng` are not required) and automatic `setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft` for rootless EtherTalk:
+  ```bash
+  sudo apt install ./aftertalk-cli_<version>_arm64.deb
+  # Or extract the standalone tarball:
+  tar xzf AfterTalk-CLI-<version>-linux-aarch64.tar.gz
+  ```
+- **Raspberry Pi OS Desktop (`aftertalk` — full Platinum GUI + CLI):**
+  `AfterTalkGUI` automatically falls back from Desktop OpenGL 3.3 Core to **OpenGL ES 3.0 (`#version 300 es`)** on Broadcom V3D GPUs (Raspberry Pi 4 / Pi 5), and runs natively on Wayland or X11:
+  ```bash
+  sudo apt install ./aftertalk_<version>_arm64.deb
+  ```
+  *(On Bookworm where `libsdl3-0` is not yet in Debian's apt repository, install SDL3 or use the headless `aftertalk-cli` package.)*
 
 ### Arch Linux & Omarchy (`x86_64` / `aarch64`)
 
@@ -407,6 +426,16 @@ AFTERTALK_PASSWORD="<password>" aft afp connect \
   --command "get RemoteFile.txt /tmp/local.txt"
 ```
 
+**Change password (`FPChangePassword` `0x24`, DHCAST128 / Randnum / Cleartext):**
+```bash
+# Standalone subcommand (supports normal and expired-password accounts)
+AFTERTALK_PASSWORD="<old>" AFTERTALK_NEW_PASSWORD="<new>" \
+  aft afp passwd --host 192.168.1.100 --user <username>
+
+# Or inside an interactive `aft afp connect` REPL session:
+# afp:/Macintosh HD> passwd
+```
+
 AFP login greetings, live server broadcast messages, and server shutdown countdown warnings (`FPGetSrvrMsg` and ASP/DSI Attention) are emitted cleanly to `stderr` so `stdout` stays script-safe when piping or running `--command`.
 
 ### AFP Server (`aft afp serve`)
@@ -505,7 +534,8 @@ When connected to an AFP server, the following commands are available:
 - Cleartext Password (`Cleartxt Passwrd`)
 - Randnum Exchange (`Randnum Exchange`)
 - 2-Way Randnum Exchange (`2-Way Randnum exchange`)
-- DHCAST128 (`DHCAST128`) & DHX2 (`DHX2`) for AFP 3.x servers (client)
+- DHCAST128 (`DHCAST128`, client & server) and DHX2 (`DHX2`, client for AFP 3.x servers)
+- Password change (`FPChangePassword` `0x24`, client & server across Cleartext, Randnum, and 2-round-trip DHCAST128)
 
 ### Transport & Discovery Protocols
 - **TCP/DSI** - AFP over TCP/IP (port 548) client & server, with Bonjour (`_afpovertcp._tcp`) and SLPv1/SLPv2 (UDP 427) discovery and advertisement
@@ -533,7 +563,7 @@ When connected to an AFP server, the following commands are available:
 
 ### Protocol Support
 - AFP 2.0, 2.1, 2.2 (client & server) and AFP 3.x (client: UTF-8 filenames, `FPLoginExt`, DHX2/DHCAST128)
-- AFP server messages (`FPGetSrvrMsg`, MacRoman & AFP 3.0+ UTF-8) and asynchronous ASP/DSI Attention notifications (login greetings, live server broadcasts, shutdown countdowns, cancellations, and disconnect/crash notices)
+- AFP server messages (`FPGetSrvrMsg`, MacRoman & AFP 3.0+ UTF-8) and asynchronous ASP/DSI Attention notifications (login greetings, live server broadcasts, ASIP 6.2.0 shutdown countdown cadence, cancellations, targeted user disconnect, `0x3001` server notifications, and disconnect/crash notices)
 - MacRoman filename encoding and AppleDouble format
 
 ### Not Yet Supported

@@ -33,6 +33,7 @@ extension AppState {
             case .chooser: return "chooser"
             case .serverAddress: return "server_address"
             case .login: return "login"
+            case .changePassword: return "change_password"
             case .volumeSelect: return "volume_select"
             case .browser(let s): return "browser:\(s.id.uuidString)"
             case .diskImage(let d): return "disk_image:\(d.id.uuidString)"

@@ -74,7 +74,7 @@ private let linuxPlatinumHitTestCallback: SDL_HitTest = { _, areaPtr, userData i
 
 // MARK: - LinuxNativeWindowHost
 
-/// Native Linux SDL3 + OpenGL 3.3 multi-window host (Wayland `xdg_toplevel` / `xdg_popup` & X11).
+/// Native Linux SDL3 + OpenGL 3.3 / OpenGL ES 3.0 multi-window host (Wayland `xdg_toplevel` / `xdg_popup` & X11).
 ///
 /// Each top-level Platinum window owns a borderless `SDL_Window` and its own `ImGuiContext` sharing
 /// one `ImFontAtlas` and one `SDL_GLContext`. Overflowing menus, Combo dropdowns, and tooltips are
@@ -84,6 +84,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
     let bootstrapWindow: OpaquePointer
     let sharedGLContext: SDL_GLContext
     let dpiScale: Float
+    let glslVersion: String
 
     private var handlesByKey: [String: LinuxNativeWindowHandle] = [:]
     private var handlesByWindowID: [SDL_WindowID: LinuxNativeWindowHandle] = [:]
@@ -95,10 +96,16 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         hasAnyFocusedWindow
     }
 
-    init(bootstrapWindow: OpaquePointer, sharedGLContext: SDL_GLContext, dpiScale: Float) {
+    init(
+        bootstrapWindow: OpaquePointer,
+        sharedGLContext: SDL_GLContext,
+        dpiScale: Float,
+        glslVersion: String = OpenGLContextProfile.desktopGL33.glslVersion
+    ) {
         self.bootstrapWindow = bootstrapWindow
         self.sharedGLContext = sharedGLContext
         self.dpiScale = dpiScale
+        self.glslVersion = glslVersion
     }
 
     /// Routes an SDL3 event to the owning window's `ImGuiContext` and updates focus/resize/close/popup state.
@@ -289,6 +296,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         }
 
         _ = SDL_GL_MakeCurrent(sdlWindow, sharedGLContext)
+        _ = CImGui_InitOpenGLLoaderForSDL3()
 
         let prevCtx = ImGui.GetCurrentContext()
         guard let ctx = ImGuiBootstrap.configureContext(
@@ -304,7 +312,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         }
 
         _ = ImGui_ImplSDL3_InitForOpenGL(sdlWindow, UnsafeMutableRawPointer(sharedGLContext))
-        _ = ImGui_ImplOpenGL3_Init("#version 330")
+        _ = ImGui_ImplOpenGL3_Init(glslVersion)
         ImGui.SetCurrentContext(prevCtx)
 
         let handle = LinuxNativeWindowHandle(
@@ -356,6 +364,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         }
 
         _ = SDL_GL_MakeCurrent(sdlWindow, sharedGLContext)
+        _ = CImGui_InitOpenGLLoaderForSDL3()
 
         let prevCtx = ImGui.GetCurrentContext()
         guard let ctx = ImGuiBootstrap.configureContext(
@@ -371,7 +380,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         }
 
         _ = ImGui_ImplSDL3_InitForOpenGL(sdlWindow, UnsafeMutableRawPointer(sharedGLContext))
-        _ = ImGui_ImplOpenGL3_Init("#version 330")
+        _ = ImGui_ImplOpenGL3_Init(glslVersion)
         ImGui.SetCurrentContext(prevCtx)
 
         let constraints = WindowSizeConstraints.compute(
@@ -425,8 +434,11 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         }
 
         SDL_DestroyWindow(linux.sdlWindow)
-        // Re-bind shared GL context to the hidden bootstrap window so GL calls remain valid if zero windows are open.
+        // Re-bind shared GL context to the hidden bootstrap window and restore SDL3-backed GL
+        // function pointers (ImGui_ImplOpenGL3_Shutdown clears imgl3wProcs; reloading via
+        // SDL_GL_GetProcAddress keeps OpenGL ES 3.0 dispatch intact for remaining windows).
         _ = SDL_GL_MakeCurrent(bootstrapWindow, sharedGLContext)
+        _ = CImGui_InitOpenGLLoaderForSDL3()
         linux.isVisible = false
     }
 
@@ -463,9 +475,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         SDL_GetWindowSizeInPixels(linux.sdlWindow, &pixelW, &pixelH)
         guard pixelW > 0, pixelH > 0 else { return }
 
-        glViewport(0, 0, pixelW, pixelH)
-        glClearColor(0.0, 0.0, 0.0, 0.0)
-        glClear(UInt32(GL_COLOR_BUFFER_BIT))
+        CImGui_GLClearViewport(pixelW, pixelH, 0.0, 0.0, 0.0, 0.0)
         ImGui_ImplOpenGL3_RenderDrawData(ImGui.GetDrawData())
         _ = SDL_GL_SwapWindow(linux.sdlWindow)
     }
@@ -579,7 +589,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
 
         var pixels = [UInt8](repeating: 0, count: Int(pixelW * pixelH * 4))
         pixels.withUnsafeMutableBytes { ptr in
-            glReadPixels(0, 0, pixelW, pixelH, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), ptr.baseAddress)
+            CImGui_GLReadPixelsRGBA(pixelW, pixelH, ptr.baseAddress)
         }
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),

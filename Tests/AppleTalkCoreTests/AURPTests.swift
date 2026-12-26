@@ -375,4 +375,270 @@ struct AURPTests {
         }
         return nil
     }
+
+    // MARK: - RE Wave 2 Verification: AIR 3.0.1 AURP Wire & State Machine Fixes
+
+    @Test("Zone-Req subcode 2 accepted, RI-Rsp len%3 != 0 rejected, ZI-Rsp 32B limit & subcode 1/2 count semantics")
+    func aurpWireValidationAgainstAIR301() {
+        // 1. Zone-Req subcode 2 (zoneInfoExtended) must decode identically to subcode 1 (CODE:3 0x51a4..0x51ca).
+        let zReqSub2 = Data([0x00, 0x02, 0x00, 0xC8, 0x01, 0x2C]) // subcode=2, nets 200 & 300
+        #expect(AURPCommand.decode(commandCode: .zoneReq, body: zReqSub2) == .ziReq(networks: [200, 300]))
+
+        // 2. RI-Rsp body whose length is not a multiple of 3 is rejected (CODE:1 RTMPOSTNETFUNC 0x5f78..0x5f9c).
+        #expect(AURPCommand.decode(commandCode: .riRsp, body: Data([0x00, 0x64, 0x01, 0xFF])) == nil)
+        // Truncated extended tuple (3 bytes with bit 7 set) is also rejected.
+        #expect(AURPCommand.decode(commandCode: .riRsp, body: Data([0x00, 0x64, 0x81])) == nil)
+
+        // 3. ZI-Rsp subcode 1 honors declaredCount (stops at count; early-exits when count == 0).
+        var sub1Body = Data([0x00, 0x01, 0x00, 0x01]) // subcode=1, count=1
+        sub1Body.append(contentsOf: [0x00, 0x64, 0x03])
+        sub1Body.append(Data("One".utf8))
+        sub1Body.append(contentsOf: [0x00, 0xC8, 0x03])
+        sub1Body.append(Data("Two".utf8))
+        if case .ziRsp(let ext, let count, let tuples) = AURPCommand.decode(commandCode: .zoneRsp, body: sub1Body) {
+            #expect(!ext && count == 1)
+            #expect(tuples == [AURPZoneTuple(network: 100, zoneName: "One")])
+        } else {
+            Issue.record("Expected subcode 1 ziRsp")
+        }
+
+        // 4. ZI-Rsp rejects raw zone name length > 32 bytes (CODE:1 RTMPOSTZONEFUNC 0x6ce8 -1200).
+        var overlongZone = Data([0x00, 0x01, 0x00, 0x01, 0x00, 0x64, 33])
+        overlongZone.append(Data(repeating: 0x41, count: 33))
+        #expect(AURPCommand.decode(commandCode: .zoneRsp, body: overlongZone) == nil)
+    }
+
+    @Test("RI-Upd ZC (event 5) refreshes zones via SZI, hop >= 15 filtered, Router-Down seq=0 sends RI-Ack, close() sends sender RD")
+    func aurpStateMachineZCAndRouterDownAndHopFilter() async throws {
+        let (linkA, linkB) = AURPLoopbackWireLink.makePair()
+        let recordedFromRemote = NSLock()
+        nonisolated(unsafe) var packetsToClient: [AURPPacket] = []
+        nonisolated(unsafe) var packetsToRemote: [AURPPacket] = []
+
+        final class SpyLink: AURPWireLink, @unchecked Sendable {
+            let inner: AURPLoopbackWireLink
+            let onSend: @Sendable (AURPPacket) -> Void
+            init(_ inner: AURPLoopbackWireLink, onSend: @escaping @Sendable (AURPPacket) -> Void) {
+                self.inner = inner
+                self.onSend = onSend
+            }
+            func open(onPacket: @escaping @Sendable (Data) -> Void) async throws -> (localDI: AURPDomainIdentifier, peerDI: AURPDomainIdentifier) {
+                try await inner.open(onPacket: onPacket)
+            }
+            func send(_ data: Data) async throws {
+                if let pkt = AURPPacket.decode(data) { onSend(pkt) }
+                try await inner.send(data)
+            }
+            func close() async { await inner.close() }
+        }
+
+        let spyClientLink = SpyLink(linkA) { pkt in recordedFromRemote.withLock { packetsToRemote.append(pkt) } }
+        let spyRemoteLink = SpyLink(linkB) { pkt in recordedFromRemote.withLock { packetsToClient.append(pkt) } }
+
+        // Remote exports 1 valid route (dist 1) + 1 unreachable route (dist 15, must be filtered!).
+        let remotePeer = AURPTunnelService(
+            peerHost: "10.0.0.1",
+            localNetwork: 1000,
+            localNode: 254,
+            exportedRoutes: [
+                AURPRouteTuple(rangeStart: 200, rangeEnd: 205, isExtended: true, distance: 1),
+                AURPRouteTuple(rangeStart: 999, rangeEnd: 999, isExtended: true, distance: 15)
+            ],
+            exportedZones: [200: ["OldZone"]],
+            link: spyRemoteLink
+        )
+        try await remotePeer.startListenerOnly()
+
+        let localPeer = AURPTunnelService(
+            peerHost: "10.0.0.2",
+            localNetwork: 0xFE01,
+            localNode: 1,
+            handshakeTimeout: .seconds(2),
+            tickleInterval: .seconds(60),
+            link: spyClientLink
+        )
+        try await localPeer.open(interface: "aurp://10.0.0.2:387", promiscuous: true)
+
+        // Hop >= 15 route (999) MUST be filtered out on RI-Rsp!
+        #expect(await localPeer.learnedRoutes().map(\.rangeStart) == [200])
+        #expect(await localPeer.learnedZones() == ["OldZone"])
+
+        // Push RI-Upd with ZC (event 5) after updating remote's exported zone -> local must set SZI on RI-Ack & refresh zone!
+        await remotePeer.setExportedZones([200: ["NewZone"]])
+        try await remotePeer.pushRouteUpdate([
+            AURPEventTuple(eventCode: .netZoneChange, route: AURPRouteTuple(rangeStart: 200, rangeEnd: 205, isExtended: true, distance: 1))
+        ])
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(await localPeer.learnedZones() == ["NewZone"])
+
+        // Verify RI-Ack sent in response to RI-Upd had SZI (0x4000) set (AIR 3.0.1 CODE:3 0x46c6).
+        let riAcks = recordedFromRemote.withLock { packetsToRemote }.compactMap { pkt -> AURPHeader? in
+            if case .routing(let hdr, .riAck) = pkt.body { return hdr }
+            return nil
+        }
+        #expect(riAcks.allSatisfy { $0.flags.contains(.sendZoneInfo) })
+
+        // Verify corrupted DDP checksum is dropped over AURP tunnel (OTLib$ddp FUN_10003f24).
+        let badDDP = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 0xFE01, node: 1, socket: 200),
+            source: AppleTalkAddress(network: 200, node: 10, socket: 200),
+            protocolType: 3,
+            payload: Data("bad".utf8),
+            hopCount: 1,
+            checksum: 0xBEEF
+        )
+        try await linkB.send(AURPPacket.appleTalkDDP(destinationDI: .null, sourceDI: .null, ddpBytes: badDDP).encode())
+        #expect(try await localPeer.readDDP() == nil)
+
+        // Close localPeer -> sends Router-Down(seq=0) to remotePeer's senderConnID -> remotePeer MUST reply RI-Ack(seq=0)!
+        recordedFromRemote.withLock { packetsToClient.removeAll() }
+        await localPeer.close()
+        try await Task.sleep(for: .milliseconds(40))
+        let remoteReplies = recordedFromRemote.withLock { packetsToClient }
+        let sawRDAck = remoteReplies.contains { pkt in
+            if case .routing(let hdr, .riAck) = pkt.body, hdr.sequenceNumber == 0 { return true }
+            return false
+        }
+        #expect(sawRDAck, "inbound Router-Down (seq=0) on senderConnID MUST reply with RI-Ack(seq=0)")
+
+        await remotePeer.close()
+    }
+
+    @Test("AURP Open-Req validation, MTU pagination (RI-Rsp/ZI-Rsp subcode 2/GDZL), RI-Req retries, LastHeard timeout, and sender close RD")
+    func aurpPaginationRetriesAndLastHeard() async throws {
+        // 1. Test MTU pagination across RI-Rsp, ZI-Rsp subcode 2 (single network many zones), and GDZL-Rsp.
+        let (linkClient, linkRouter) = AURPLoopbackWireLink.makePair()
+        var manyZones: [String] = []
+        for idx in 1...8 {
+            manyZones.append("ZoneNumber_\(idx)")
+        }
+        var manyRoutes: [AURPRouteTuple] = []
+        var zonesMap: [UInt16: [String]] = [100: manyZones]
+        for idx: UInt16 in 1...6 {
+            let startNet: UInt16 = idx * 100
+            let endNet: UInt16 = startNet + 5
+            manyRoutes.append(AURPRouteTuple(rangeStart: startNet, rangeEnd: endNet, isExtended: true, distance: 1))
+            if idx >= 2 {
+                zonesMap[startNet] = ["Zone_\(idx)"]
+            }
+        }
+
+        // Small maxPacketSize (72 B -> ~42 B command body) forces multi-packet RI-Rsp, subcode 2 ZI-Rsp, and paginated GDZL-Rsp!
+        let remotePeer = AURPTunnelService(
+            peerHost: "10.0.0.1",
+            localNetwork: 1000,
+            localNode: 254,
+            exportedRoutes: manyRoutes,
+            exportedZones: zonesMap,
+            maxPacketSize: 72,
+            link: linkRouter
+        )
+        try await remotePeer.startListenerOnly()
+
+        let localPeer = AURPTunnelService(
+            peerHost: "10.0.0.2",
+            localNetwork: 0xFE01,
+            localNode: 1,
+            handshakeTimeout: .seconds(2),
+            tickleInterval: .milliseconds(40),
+            lastHeardTimeout: .milliseconds(120),
+            link: linkClient
+        )
+        try await localPeer.open(interface: "aurp://10.0.0.2:387", promiscuous: true)
+
+        // All 6 routes learned across paginated RI-Rsp packets, and all 8 subcode-2 zones for net 100 collected!
+        #expect(await localPeer.learnedRoutes().count == 6)
+        let learned = await localPeer.learnedZones()
+        for z in manyZones {
+            #expect(learned.contains(z), "missing multi-packet ZI-Rsp subcode 2 zone \(z)")
+        }
+
+        // Closing remotePeer MUST emit Router-Down for its active senderConnID (with seq != 0) -> localPeer tears down!
+        await remotePeer.close()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await localPeer.isPeerConnected == false, "remote close() must emit sender Router-Down")
+        await localPeer.close()
+
+        // 2. Verify RI-Req retries when first RI-Req is dropped + LastHeard dead-peer timeout + Open-Req connID=0/seq!=0 ignored.
+        let (cLink, sLink) = AURPLoopbackWireLink.makePair()
+        let riReqCountLock = NSLock()
+        nonisolated(unsafe) var riReqSeen = 0
+        nonisolated(unsafe) var rxConnID: UInt16 = 0
+
+        _ = try await sLink.open { raw in
+            guard let pkt = AURPPacket.decode(raw),
+                  case .routing(let hdr, let cmd) = pkt.body else { return }
+            switch cmd {
+            case .openReq:
+                riReqCountLock.withLock { rxConnID = hdr.connectionID }
+                let rsp = AURPPacket.routing(
+                    destinationDI: .null, sourceDI: .null,
+                    connectionID: hdr.connectionID, sequenceNumber: 0,
+                    command: .openRsp(updateRateOrError: 3, options: [])
+                ).encode()
+                Task { try? await sLink.send(rsp) }
+            case .riReq:
+                let count = riReqCountLock.withLock { riReqSeen += 1; return riReqSeen }
+                if count >= 2 {
+                    let rsp = AURPPacket.routing(
+                        destinationDI: .null, sourceDI: .null,
+                        connectionID: hdr.connectionID, sequenceNumber: 1, flags: .last,
+                        command: .riRsp(routes: [AURPRouteTuple(nonExtendedNetwork: 77, distance: 1)])
+                    ).encode()
+                    Task { try? await sLink.send(rsp) }
+                }
+            default:
+                // Ignore Tickles so LastHeard dead-peer timeout triggers!
+                break
+            }
+        }
+
+        let retryingPeer = AURPTunnelService(
+            peerHost: "10.0.0.9",
+            handshakeTimeout: .seconds(2),
+            tickleInterval: .milliseconds(30),
+            lastHeardTimeout: .milliseconds(100),
+            riReqMaxRetries: 3,
+            riReqRetryInterval: .milliseconds(50),
+            link: cLink
+        )
+        try await retryingPeer.open(interface: "aurp://10.0.0.9:387", promiscuous: true)
+        #expect(riReqCountLock.withLock { riReqSeen } >= 2, "RI-Req must retry when first attempt is dropped")
+        #expect(await retryingPeer.learnedRoutes().map(\.rangeStart) == [77])
+        #expect(await retryingPeer.isPeerConnected == true)
+
+        // Wait for LastHeard dead-peer timeout (100 ms) while peer ignores Tickles.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await retryingPeer.isPeerConnected == false, "LastHeard timeout must tear down silent peer")
+        #expect(await retryingPeer.learnedRoutes().isEmpty)
+
+        // 3. Verify Open-Req with connID == 0 or seq != 0 is rejected (AIR 3.0.1 CODE:3 0x4ee0/0x4ee8).
+        let (p1, p2) = AURPLoopbackWireLink.makePair()
+        let probeRepliesLock = NSLock()
+        nonisolated(unsafe) var probeReplies: [AURPPacket] = []
+        _ = try await p1.open { raw in
+            if let pkt = AURPPacket.decode(raw) {
+                probeRepliesLock.withLock { probeReplies.append(pkt) }
+            }
+        }
+        let guardServer = AURPTunnelService(peerHost: "10.0.0.1", link: p2)
+        try await guardServer.startListenerOnly()
+        // connID == 0
+        try await p1.send(AURPPacket.routing(
+            destinationDI: .null, sourceDI: .null, connectionID: 0, sequenceNumber: 0,
+            command: .openReq(version: 1, options: [])
+        ).encode())
+        // seq != 0
+        try await p1.send(AURPPacket.routing(
+            destinationDI: .null, sourceDI: .null, connectionID: 42, sequenceNumber: 1,
+            command: .openReq(version: 1, options: [])
+        ).encode())
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(probeRepliesLock.withLock { probeReplies }.isEmpty, "Open-Req with connID==0 or seq!=0 must be dropped")
+
+        await guardServer.close()
+        await p1.close()
+        await retryingPeer.close()
+        await sLink.close()
+    }
 }

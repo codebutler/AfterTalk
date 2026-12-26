@@ -605,24 +605,28 @@ public enum MacIconParser {
         }
     }
 
-    /// Standard Mac OS 4-bit (16 color) palette
+    /// Standard Mac OS 4-bit (16-color) system palette (`clut 4`).
+    ///
+    /// Verified entry-for-entry against authentic Macintosh Quadra ROM `clut 4` (`quadra.rom`,
+    /// SHA-256 `05ad753f...`, data at `0x737D0`), taking the top 8 bits (`>> 8`) of each 16-bit
+    /// Color QuickDraw `RGBColor` component.
     private static let palette4Bit: [RGBA] = [
-        RGBA(255, 255, 255),  // 0: White
-        RGBA(252, 243,   5),  // 1: Yellow
-        RGBA(255, 100,   2),  // 2: Orange
-        RGBA(221,   9,   7),  // 3: Red
-        RGBA(242,   8, 132),  // 4: Magenta
-        RGBA( 71,   0, 165),  // 5: Purple
-        RGBA(  0,   0, 212),  // 6: Blue
-        RGBA(  2, 171, 234),  // 7: Cyan
-        RGBA(  0, 100,   0),  // 8: Dark Green
-        RGBA(  0, 135,   0),  // 9: Green
-        RGBA(152,  88,  55),  // 10: Brown
-        RGBA(152, 127,  97),  // 11: Tan
-        RGBA(199, 199, 199),  // 12: Light Gray
-        RGBA(128, 128, 128),  // 13: Medium Gray
-        RGBA( 79,  79,  79),  // 14: Dark Gray
-        RGBA(  0,   0,   0),  // 15: Black
+        RGBA(255, 255, 255),  //  0: White        (0xFFFF, 0xFFFF, 0xFFFF)
+        RGBA(252, 243,   5),  //  1: Yellow       (0xFC00, 0xF37D, 0x052F)
+        RGBA(255, 100,   2),  //  2: Orange       (0xFFFF, 0x648A, 0x028C)
+        RGBA(221,   8,   6),  //  3: Red          (0xDD6B, 0x08C2, 0x06A2)
+        RGBA(242,   8, 132),  //  4: Magenta      (0xF2D7, 0x0856, 0x84EC)
+        RGBA( 70,   0, 165),  //  5: Purple       (0x46E3, 0x0000, 0xA53E)
+        RGBA(  0,   0, 212),  //  6: Blue         (0x0000, 0x0000, 0xD400)
+        RGBA(  2, 171, 234),  //  7: Cyan         (0x0241, 0xAB54, 0xEAFF)
+        RGBA( 31, 183,  20),  //  8: Bright Green (0x1F21, 0xB793, 0x1431)
+        RGBA(  0, 100,  17),  //  9: Dark Green   (0x0000, 0x64AF, 0x11B0)
+        RGBA( 86,  44,   5),  // 10: Brown        (0x5600, 0x2C9D, 0x0524)
+        RGBA(144, 113,  58),  // 11: Tan          (0x90D7, 0x7160, 0x3A34)
+        RGBA(192, 192, 192),  // 12: Light Gray   (0xC000, 0xC000, 0xC000)
+        RGBA(128, 128, 128),  // 13: Medium Gray  (0x8000, 0x8000, 0x8000)
+        RGBA( 64,  64,  64),  // 14: Dark Gray    (0x4000, 0x4000, 0x4000)
+        RGBA(  0,   0,   0),  // 15: Black        (0x0000, 0x0000, 0x0000)
     ]
 
     /// Standard Mac OS 8-bit (256 color) palette

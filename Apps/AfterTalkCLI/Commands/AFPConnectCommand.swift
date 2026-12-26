@@ -24,7 +24,7 @@ struct AFPCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "afp",
         abstract: "AFP operations",
-        subcommands: [Connect.self, Serve.self, AFPMountCommand.self]
+        subcommands: [Connect.self, Passwd.self, Serve.self, AFPMountCommand.self]
     )
 
     @OptionGroup var root: AFTCommand
@@ -408,6 +408,201 @@ struct AFPCommand: AsyncParsableCommand {
                 .joined(separator: "\n")
             let line = "[AFP \(notice.categoryLabel) — \(safeServer)] \(sanitizedLines)\n"
             FileHandle.standardError.write(Data(line.utf8))
+        }
+    }
+
+    // MARK: - Passwd Subcommand (`aft afp passwd`)
+
+    /// Change an AFP user's password via `FPChangePassword` (`0x24`, closes #91).
+    ///
+    /// Supports both normal password changes and forced password-change logins
+    /// (`kFPPwdExpiredErr -5042`, `kFPPwdNeedsChangeErr -5045`, `kFPPwdTooShortErr -5041`)
+    /// across DHCAST128 (2-round-trip `0x24`), Randnum Exchange (with automatic 2-Way fallback),
+    /// and Cleartext Password.
+    struct Passwd: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "passwd",
+            abstract: "Change an AFP user's password (FPChangePassword)"
+        )
+
+        @OptionGroup var parent: AFPCommand
+
+        @Option(
+            name: [.customShort("H"), .long],
+            help: "AFP server hostname/IP (tcp) or AppleTalk net.node.socket (ethertalk/ltoudp/aurp)"
+        )
+        var host: String
+
+        @Option(name: .shortAndLong, help: "Port number (default: 548)")
+        var port: UInt16 = 548
+
+        @Option(name: .long, help: "Transport: tcp, ethertalk, ltoudp, tashtalk, or aurp (auto-detected from host format)")
+        var transport: String?
+
+        @Flag(name: .long, help: "Shortcut for --transport ltoudp (LocalTalk over UDP 239.192.76.84:1954)")
+        var ltoudp: Bool = false
+
+        @Option(name: .long, help: "LToUDP multicast group (default: 239.192.76.84)")
+        var ltoudpGroup: String = LToUDPConstants.defaultMulticastGroup
+
+        @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
+        var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
+
+        @Option(name: .long, help: "TashTalk USB serial device path (implies --transport tashtalk)")
+        var serialDevice: String?
+
+        @Option(name: .long, help: "AURP tunnel peer host[:port] (implies --transport aurp, default port 387)")
+        var aurp: String?
+
+        @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
+        var aurpLocalPort: UInt16 = AURPConstants.defaultPort
+
+        @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
+        var interface: String?
+
+        @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/ltoudp (default: auto)")
+        var localNode: UInt8?
+
+        @Option(name: .shortAndLong, help: "Username whose password to change")
+        var user: String
+
+        @Option(name: .long, help: "Current password (prefer AFTERTALK_PASSWORD env var or interactive prompt)")
+        var oldPassword: String?
+
+        @Option(name: .long, help: "New password (prefer AFTERTALK_NEW_PASSWORD env var or interactive prompt)")
+        var newPassword: String?
+
+        @Option(name: .long, help: "Specific UAM to use (DHCAST128, Randnum Exchange, Cleartxt Passwrd)")
+        var uam: String?
+
+        func validate() throws {
+            if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "ltoudp" && t != "tashtalk" && t != "aurp" {
+                throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', 'ltoudp', 'tashtalk', or 'aurp'.")
+            }
+            if transport?.lowercased() == "ethertalk" && interface == nil {
+                throw ValidationError("--interface is required when using --transport ethertalk.")
+            }
+            if transport?.lowercased() == "aurp" && aurp == nil {
+                throw ValidationError("--aurp <peer-host[:387]> is required when using --transport aurp.")
+            }
+            if user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw ValidationError("--user must not be empty.")
+            }
+        }
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+
+            let currentPwd: String
+            if let p = oldPassword {
+                currentPwd = p
+            } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
+                currentPwd = envPass
+            } else {
+                FileHandle.standardOutput.write(Data("Current password for \(user.sanitizedForDisplay()): ".utf8))
+                guard let prompted = TerminalHelpers.readPassword() else {
+                    throw ValidationError("Cancelled.")
+                }
+                currentPwd = prompted
+            }
+
+            let updatedPwd: String
+            if let p = newPassword {
+                updatedPwd = p
+            } else if let envNew = ProcessInfo.processInfo.environment["AFTERTALK_NEW_PASSWORD"] {
+                updatedPwd = envNew
+            } else {
+                FileHandle.standardOutput.write(Data("New password: ".utf8))
+                guard let first = TerminalHelpers.readPassword() else {
+                    throw ValidationError("Cancelled.")
+                }
+                FileHandle.standardOutput.write(Data("Verify new password: ".utf8))
+                guard let second = TerminalHelpers.readPassword() else {
+                    throw ValidationError("Cancelled.")
+                }
+                guard first == second else {
+                    throw ValidationError("New passwords do not match.")
+                }
+                updatedPwd = first
+            }
+
+            let transportMode: String
+            if aurp != nil {
+                transportMode = "aurp"
+            } else if serialDevice != nil || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
+                transportMode = "tashtalk"
+            } else if ltoudp {
+                transportMode = "ltoudp"
+            } else {
+                transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
+            }
+
+            let factory = try parent.root.globalOptions.makeServiceFactory()
+            let networkTransport: NetworkTransport
+            let serverAddress: AppleTalkAddress?
+            let node: UInt8?
+
+            switch transportMode {
+            case "ethertalk":
+                let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
+                networkTransport = .etherTalk(interface: interfaceName)
+                serverAddress = try AddressParser.parseAddress(host)
+                node = localNode ?? 1
+            case "ltoudp":
+                networkTransport = .ltoUDP(group: ltoudpGroup, port: ltoudpPort)
+                serverAddress = try AddressParser.parseAddress(host)
+                node = localNode
+            case "tashtalk":
+                let rawDev = serialDevice ?? interface ?? SerialPortDiscovery.availableDevices().first?.path ?? ""
+                let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !devPath.isEmpty else {
+                    throw ValidationError("--serial-device <path> is required for --transport tashtalk.")
+                }
+                networkTransport = .tashTalk(device: devPath)
+                serverAddress = try AddressParser.parseAddress(host)
+                node = localNode
+            case "aurp":
+                guard let aurpSpec = aurp, let parsed = AURPConstants.parseSpec(aurpSpec) else {
+                    throw ValidationError("Invalid --aurp peer specification.")
+                }
+                networkTransport = .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: aurpLocalPort)
+                serverAddress = try AddressParser.parseAddress(host)
+                node = localNode ?? 1
+            default:
+                networkTransport = .tcp(host: host, port: port)
+                serverAddress = nil
+                node = nil
+            }
+
+            let afpTransport = factory.createTransport(
+                transport: networkTransport,
+                serverAddress: serverAddress,
+                localNode: node
+            )
+            let client = AFPClient(transport: afpTransport)
+            try await client.connect()
+            do {
+                let serverDisplayName = await client.serverName
+                do {
+                    try await client.login(username: user, password: currentPwd)
+                } catch let error as AFPError {
+                    // AFP 2.1 p. 9: -5041/-5042/-5045 establish a restricted session allowing FPChangePassword
+                    guard await client.requiresPasswordChange else {
+                        throw error
+                    }
+                }
+                try await client.changePassword(
+                    username: user,
+                    oldPassword: currentPwd,
+                    newPassword: updatedPwd,
+                    uam: uam
+                )
+                print("Password changed for \(user.sanitizedForDisplay()) on \(serverDisplayName.sanitizedForDisplay()).")
+                await client.disconnect()
+            } catch {
+                await client.disconnect()
+                throw error
+            }
         }
     }
 

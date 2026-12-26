@@ -21,6 +21,10 @@ public actor AFPClient {
     private let transport: AFPTransport
     private let transportKind: TransportKind
     private var isLoggedIn = false
+    /// True when the server returned `-5041` (`pwdTooShortErr`), `-5042` (`pwdExpiredErr`), or
+    /// `-5045` (`pwdNeedsChangeErr`) on login, establishing the AFP 2.1 p. 9 restricted session
+    /// where only `FPChangePassword` (`0x24`) and `FPLogout` (`0x14`) are accepted.
+    public private(set) var requiresPasswordChange = false
     private var negotiatedVersion: AFPVersion = .afp22
     private var negotiatedVersionString: String = "AFP2.2"  // Exact string server advertised
     public private(set) var serverInfo: AFPServerInfo?
@@ -32,6 +36,14 @@ public actor AFPClient {
     public private(set) var serverMessages: [AFPServerNotice] = []
     /// Currently active server shutdown or crash notice, if any.
     public private(set) var activeShutdown: AFPShutdownState?
+    /// Mirrors AppleShare Client 3.8.8 `DRVR 41` `flags & 0x40` (dead-server guard @ `0x0cde`):
+    /// set on immediate `0`-minute shutdown (`(code & 0x8000) && (code & 0x0FFF) == 0`) so the
+    /// client skips issuing `FPGetSrvrMsg` against a server that has already stopped serving.
+    private var isServerDead = false
+    /// Mirrors AppleShare Client 3.8.8 `DRVR 41` `flags & 0x10` (latched disconnect state @ `0x103e`):
+    /// ASIP 6.2.0 (`ShutOffTimer @ 10136cfc`) always sends `0x8FFF`/`0xAFFF` (bit 12 clear) even when
+    /// cancelling a targeted `0x9xxx`/`0xBxxx` user disconnect; the client uses this latched flag.
+    private var latchedDisconnectMode = false
     private var eventContinuations: [UUID: AsyncStream<AFPServerNotice>.Continuation] = [:]
     private var attentionWired = false
     private let attentionRelay = AttentionStreamRelay()
@@ -98,6 +110,9 @@ public actor AFPClient {
     public func connect() async throws {
         logger.info("Connecting to AFP server...")
         activeShutdown = nil
+        requiresPasswordChange = false
+        isServerDead = false
+        latchedDisconnectMode = false
 
         // Start a single serial FIFO worker for asynchronous ASP/DSI attention packets so
         // concurrent FPGetSrvrMsg fetches never complete out of order or overwrite newer
@@ -164,6 +179,9 @@ public actor AFPClient {
         openForks.removeAll()
         openVolumes.removeAll()
         isLoggedIn = false
+        requiresPasswordChange = false
+        isServerDead = false
+        latchedDisconnectMode = false
         if !keepEventStreams {
             attentionRelay.finish()
             attentionWorkerTask?.cancel()
@@ -235,6 +253,12 @@ public actor AFPClient {
     /// (`FPGetSrvrInfo` Flags word bit 3 = `0x0008`, per *AFP Version 2.1* p. 7 & *Inside AppleTalk* Ch. 13 p. 13-96).
     public var supportsServerMessages: Bool {
         negotiatedVersion >= .afp21 && (serverInfo?.serverFlags.contains(.supportsServerMessages) ?? false)
+    }
+
+    /// True if the server negotiated AFP 2.0+ and advertised `SupportsChgPwd`
+    /// (`FPGetSrvrInfo` Flags word bit 1 = `0x0002`, per *Inside AppleTalk* Ch. 13 p. 13-95 & `ASIP 6.2.0 @ 1006ff9c`).
+    public var supportsChangePassword: Bool {
+        negotiatedVersion >= .afp20 && (serverInfo?.serverFlags.contains(.supportsChangeablePasswords) ?? false)
     }
 
     // MARK: - Server Messages & Attention Events
@@ -334,19 +358,43 @@ public actor AFPClient {
     /// Decode and dispatch an asynchronous 16-bit `AFPUserBytes` attention code received over
     /// ASP `SPAttention` (`SPFunction = 8`) or `DSIAttention` (command `8`).
     ///
-    /// Spec: *AFP Version 2.1* pp. 10–12 ("New AFPUserBytes definitions"):
-    /// - Bit 13 (`0x2000`): fetch `FPGetSrvrMsg(type: .server)` immediately before it goes stale.
+    /// Spec: *AFP Version 2.1* pp. 10–12 ("New AFPUserBytes definitions") and verified against
+    /// AppleShare Client 3.8.8 (`DRVR 41 :: FUN_00000cde`, `FUN_0000103e`, `FUN_0000282e`) &
+    /// AppleShare IP 6.2.0 (`ServerControlTimer @ 10136cfc`/`10137460`):
+    /// - `0x3001` (`kSupportsSrvrNotify`, `DRVR 41 @ 0x0cde` → `FUN_0000282e`): AFP 2.2+ Server
+    ///   Notification (volume/directory change cache invalidation); MUST NOT trigger `FPGetSrvrMsg`.
+    /// - `(code & 0x8000) && (code & 0x0FFF) == 0` (`DRVR 41` 3.8.8 @ `0x0cde`): immediate shutdown
+    ///   latches `isServerDead = true` (`flags |= 0x40`) and skips `FPGetSrvrMsg` even if `0x2000` is set.
+    /// - Bit 13 (`0x2000`): fetch `FPGetSrvrMsg(type: .server)` immediately unless `isServerDead`.
     /// - Bit 14 (`0x4000`): server crash / immediate disconnect with minimal flushing.
     /// - Bit 15 (`0x8000`): server shutdown (or targeted user disconnect if bit 12 `0x1000` is also set),
     ///   with low 12 bits (`0x0FFF`) carrying minutes `0...4094` or `0x0FFF` to cancel.
+    ///   Cancellation uses `latchedDisconnectMode` (`DRVR 41 @ 0x103e`) because ASIP 6.2.0 always
+    ///   clears bit 12 (`0x8FFF`/`0xAFFF`) when cancelling either shutdown or disconnect.
     internal func handleAttention(rawCode: UInt16) async {
         let code = AFPAttentionCode(rawValue: rawCode)
         let now = Date()
 
-        // AFP 2.1 p. 11–12: Whenever bit 13 (0x2000) is set on a logged-in session, immediately
-        // query FPGetSrvrMsg with MessageType = 1 (server) before the message becomes outdated.
+        // AppleShare Client 3.8.8 DRVR 41 @ 0x0cde -> FUN_0000282e:
+        // Recognize 0x3001 (upper nibble 0x3, bit 0 set) as AFP 2.2+ Server Notification
+        // before testing bit 13 (0x2000) so it never triggers a spurious FPGetSrvrMsg.
+        if code.isServerNotification {
+            recordNotice(AFPServerNotice(kind: .serverNotification, receivedAt: now, attentionCode: code))
+            return
+        }
+
+        // AppleShare Client 3.8.8 DRVR 41 @ 0x0cde dead-server guard (3.8.8 fix over 3.7.4):
+        // Immediate 0-minute shutdown/disconnect (0x8000/0x9000/0xA000/0xB000) sets flags |= 0x40
+        // and skips issuing FPGetSrvrMsg to prevent deadlocking against a halted server.
+        let isImmediateShutdown = code.isShutdown && code.rawMinutes == 0
+        if isImmediateShutdown {
+            isServerDead = true
+        }
+
+        // AFP 2.1 pp. 11–12: Whenever bit 13 (0x2000) is set on a logged-in, live session,
+        // immediately query FPGetSrvrMsg with MessageType = 1 (server).
         var fetchedMessage: String?
-        if code.hasServerMessage && isLoggedIn {
+        if code.hasServerMessage && isLoggedIn && !isServerDead {
             do {
                 let msg = try await getServerMessage(type: .server)
                 let trimmed = Self.trimWhitespaceAndNewlines(msg)
@@ -360,6 +408,8 @@ public actor AFPClient {
 
         // Dispatch in priority order: ServerCrash (0x4000) -> ShutDown/Cancel (0x8000) -> ServerMessage (0x2000)
         if code.isServerCrash {
+            isServerDead = true
+            latchedDisconnectMode = false
             activeShutdown = AFPShutdownState(
                 minutesRemaining: 0,
                 isUserDisconnect: code.isDisconnect,
@@ -370,16 +420,21 @@ public actor AFPClient {
             recordNotice(AFPServerNotice(kind: .serverCrash, receivedAt: now, attentionCode: code))
         } else if code.isShutdown {
             if code.isShutdownCancelled {
-                // Low 12 bits == 0x0FFF (4095) cancels any previously announced shutdown/disconnect
+                // Low 12 bits == 0x0FFF (4095) cancels any previously announced shutdown/disconnect.
+                // ASIP 6.2.0 (ShutOffTimer @ 10136cfc) sends 0x8FFF/0xAFFF (bit 12 clear) even for
+                // targeted 0x9xxx user disconnects; DRVR 41 @ 0x103e uses prior latched bit 0x10.
+                let wasUserDisconnect = code.isDisconnect || latchedDisconnectMode
+                latchedDisconnectMode = false
                 activeShutdown = nil
                 recordNotice(AFPServerNotice(
-                    kind: .shutdownCancelled(isUserDisconnect: code.isDisconnect, message: fetchedMessage),
+                    kind: .shutdownCancelled(isUserDisconnect: wasUserDisconnect, message: fetchedMessage),
                     receivedAt: now,
                     attentionCode: code
                 ))
             } else {
                 // Low 12 bits == 0...4094 minutes until shutdown (or user disconnect when bit 12 = 0x1000 set)
                 let minutes = code.shutdownMinutes ?? 0
+                latchedDisconnectMode = code.isDisconnect
                 activeShutdown = AFPShutdownState(
                     minutesRemaining: minutes,
                     isUserDisconnect: code.isDisconnect,
@@ -447,36 +502,193 @@ public actor AFPClient {
     /// Login with username and password.
     /// Always prefers Diffie-Hellman (DHX2 -> DHCAST128) and challenge-response UAMs
     /// (2-Way Randnum -> Randnum) over cleartext across all transports.
+    ///
+    /// If the server replies with `kFPPwdTooShortErr (-5041)`, `kFPPwdExpiredErr (-5042)`, or
+    /// `kFPPwdNeedsChangeErr (-5045)` (AFP 2.1 p. 9; AppleShare 3.8.8 `PACK -4096 @ 0x0c62`),
+    /// sets `requiresPasswordChange = true` before rethrowing so the caller can immediately
+    /// invoke `changePassword(username:oldPassword:newPassword:)` on the established session.
     public func login(username: String, password: String) async throws {
         let uams = serverInfo?.uamList ?? []
 
-        if let uamName = getMatchingUAM("DHX2") {
-            try await loginDHX2(username: username, password: password, uamName: uamName)
-            await fetchLoginMessageIfSupported()
-            return
-        }
-        if let uamName = getMatchingUAM("DHCAST128") {
-            try await loginDHCAST128(username: username, password: password, uamName: uamName)
-            await fetchLoginMessageIfSupported()
-            return
-        }
-        if let uamName = getMatchingUAM("2-Way Randnum exchange") {
-            try await loginTwoWayRandNum(username: username, password: password, uamName: uamName)
-            await fetchLoginMessageIfSupported()
-            return
-        }
-        if let uamName = getMatchingUAM("Randnum Exchange") {
-            try await loginRandNum(username: username, password: password, uamName: uamName)
-            await fetchLoginMessageIfSupported()
-            return
-        }
-        if let uamName = getMatchingUAM("Cleartxt Passwrd") {
-            try await loginCleartext(username: username, password: password, uamName: uamName)
-            await fetchLoginMessageIfSupported()
-            return
+        do {
+            if let uamName = getMatchingUAM("DHX2") {
+                try await loginDHX2(username: username, password: password, uamName: uamName)
+                await fetchLoginMessageIfSupported()
+                return
+            }
+            if let uamName = getMatchingUAM("DHCAST128") {
+                try await loginDHCAST128(username: username, password: password, uamName: uamName)
+                await fetchLoginMessageIfSupported()
+                return
+            }
+            if let uamName = getMatchingUAM("2-Way Randnum exchange") {
+                try await loginTwoWayRandNum(username: username, password: password, uamName: uamName)
+                await fetchLoginMessageIfSupported()
+                return
+            }
+            if let uamName = getMatchingUAM("Randnum Exchange") {
+                try await loginRandNum(username: username, password: password, uamName: uamName)
+                await fetchLoginMessageIfSupported()
+                return
+            }
+            if let uamName = getMatchingUAM("Cleartxt Passwrd") {
+                try await loginCleartext(username: username, password: password, uamName: uamName)
+                await fetchLoginMessageIfSupported()
+                return
+            }
+        } catch let error as AFPError {
+            if let code = error.resultCode, Self.passwordChangeLoginCodes.contains(code) {
+                requiresPasswordChange = true
+            }
+            throw error
         }
 
         throw AFPError.unsupportedUAM("No supported authentication method. Server UAMs: \(uams)")
+    }
+
+    /// AFP login result codes that establish a restricted password-change session
+    /// (AFP 2.1 p. 9; AppleShare 3.8.8 `PACK -4096 :: FUN_00000c62`).
+    private static let passwordChangeLoginCodes: Set<Int32> = [
+        AFPResultCode.pwdTooShortErr.rawValue,
+        AFPResultCode.pwdExpiredErr.rawValue,
+        AFPResultCode.pwdNeedsChangeErr.rawValue,
+    ]
+
+    /// Change the current user's password via `FPChangePassword` (`0x24` / `36`).
+    ///
+    /// Verified against *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-58–13-59, *AFP Version 2.1* pp. 4–5 & 9,
+    /// `AppleShare Client 3.8.8/3.9.4` (`AppleShareClientAPI @ 100009b0`, `PACK -4096 @ 0x403f`,
+    /// `ascd 43 @ 0x2c45`, `uamc -4096 :: FUN_00000ba2`), and `ASIP 5.0.3/6.2.0/6.3.3`
+    /// (`1006d158`/`1007a9e8`/`1007d014`):
+    /// - **`DHCAST128`**: 2-round-trip `0x24` (`RT1: ID=0 || Ma[16]`; `RT2: ID || CAST128-CBC(K, "LWallace", (nonce+1)[16] || newPwd[64] || oldPwd[64])` — **`newPwd` FIRST!**).
+    /// - **`Randnum Exchange`**: 1-round-trip `0x24` (`DES_ECB(unshifted(newPwd), oldPwd) || DES_ECB(unshifted(oldPwd), newPwd)`).
+    /// - **`2-Way Randnum exchange`**: **NEVER sent on wire** (ASIP rejects with `-5002`); automatically falls back to `"Randnum Exchange"` with unshifted DES keys.
+    /// - **`Cleartxt Passwrd`**: 1-round-trip `0x24` (`oldPwd[8] || newPwd[8]`).
+    ///
+    /// Calling this after a forced password-change login (`-5041`/`-5042`/`-5045`) upgrades the
+    /// session to fully authenticated (`isLoggedIn = true`, `requiresPasswordChange = false`) upon success.
+    public func changePassword(
+        username: String,
+        oldPassword: String,
+        newPassword: String,
+        uam: String? = nil
+    ) async throws {
+        guard isLoggedIn || requiresPasswordChange else {
+            throw AFPError.notConnected
+        }
+
+        // Resolve UAM: explicit caller choice (falling back 2-Way -> Randnum) or automatic preference order
+        let selectedUAM: String
+        if let requested = uam {
+            if MacRomanFastRelString.equal(requested, "2-Way Randnum exchange") {
+                // Classic Mac OS clients MUST fall back to "Randnum Exchange" (PACK -4096 @ 0x403f)
+                selectedUAM = getMatchingUAM("Randnum Exchange") ?? "Randnum Exchange"
+            } else {
+                selectedUAM = getMatchingUAM(requested) ?? requested
+            }
+        } else if let dhx = getMatchingUAM("DHCAST128") {
+            selectedUAM = dhx
+        } else if let randnum = getMatchingUAM("Randnum Exchange") {
+            selectedUAM = randnum
+        } else if getMatchingUAM("2-Way Randnum exchange") != nil {
+            // Server advertises 2-Way Randnum: fall back to "Randnum Exchange" per AFP 2.1 p. 4 & PACK -4096 @ 0x403f
+            selectedUAM = "Randnum Exchange"
+        } else if let clear = getMatchingUAM("Cleartxt Passwrd") {
+            selectedUAM = clear
+        } else {
+            throw AFPError.unsupportedUAM("No supported FPChangePassword UAM. Server UAMs: \(serverInfo?.uamList ?? [])")
+        }
+
+        if MacRomanFastRelString.equal(selectedUAM, "DHCAST128") {
+            try await changePasswordDHCAST128(
+                username: username,
+                oldPassword: oldPassword,
+                newPassword: newPassword,
+                uamName: selectedUAM
+            )
+        } else if MacRomanFastRelString.equal(selectedUAM, "Randnum Exchange") {
+            let cmd = try AFPCommandBuilder.changePasswordRandNum(
+                uamName: selectedUAM,
+                username: username,
+                oldPassword: oldPassword,
+                newPassword: newPassword
+            )
+            _ = try await transport.sendAFPCommand(cmd)
+        } else if MacRomanFastRelString.equal(selectedUAM, "Cleartxt Passwrd") {
+            let cmd = AFPCommandBuilder.changePasswordCleartext(
+                uamName: selectedUAM,
+                username: username,
+                oldPassword: oldPassword,
+                newPassword: newPassword
+            )
+            _ = try await transport.sendAFPCommand(cmd)
+        } else {
+            throw AFPError.unsupportedUAM("Unsupported FPChangePassword UAM '\(selectedUAM)'")
+        }
+
+        // AFP 2.1 p. 9: once password change succeeds in a restricted session, full commands unlock.
+        if requiresPasswordChange {
+            requiresPasswordChange = false
+            isLoggedIn = true
+            await fetchLoginMessageIfSupported()
+        }
+        logger.info("Changed password for '\(username)' using '\(selectedUAM)'")
+    }
+
+    /// Execute the 2-round-trip `DHCAST128` `FPChangePassword` (`0x24`) exchange
+    /// (`AppleShare Client 3.8.8/3.9.4` `uamc -4096 :: FUN_00000ba2`).
+    private func changePasswordDHCAST128(
+        username: String,
+        oldPassword: String,
+        newPassword: String,
+        uamName: String
+    ) async throws {
+        var session = DHCAST128Auth.createSession()
+        defer { session.zeroFill() }
+
+        // Round-Trip 1: FPChangePassword (0x24) with UserAuthInfo = ID(0x0000) || Ma[16]
+        let rt1Cmd = AFPCommandBuilder.changePasswordDHCAST128Stage1(
+            uamName: uamName,
+            username: username,
+            ma: session.ma
+        )
+        let rt1Payload: Data
+        do {
+            _ = try await transport.sendAFPCommand(rt1Cmd)
+            throw AFPError.authenticationFailed("DHCAST128 FPChangePassword RT 1 succeeded without kFPAuthContinue")
+        } catch let error as AFPError {
+            if error.isAuthContinue, let payload = error.responsePayload {
+                rt1Payload = payload
+            } else {
+                throw error
+            }
+        }
+
+        // Parse exact 50-byte reply and verify decrypted bytes 16..31 == 0x00*16 (uamc -4096 @ 0x0f58)
+        let reply = try DHCAST128Auth.parseStage1Reply(rt1Payload)
+        let useUTF8 = negotiatedVersion >= .afp30
+        var oldBytes = DHXConstants.encodePasswordBytes(oldPassword, useUTF8: useUTF8)
+        var newBytes = DHXConstants.encodePasswordBytes(newPassword, useUTF8: useUTF8)
+        defer {
+            oldBytes.zeroFill()
+            newBytes.zeroFill()
+        }
+
+        let encrypted = try DHCAST128Auth.encryptChangePasswordStage2(
+            reply: reply,
+            oldPasswordBytes: oldBytes,
+            newPasswordBytes: newBytes,
+            session: session
+        )
+
+        // Round-Trip 2: FPChangePassword (0x24) with UserAuthInfo = ID || ciphertext[144]
+        let rt2Cmd = AFPCommandBuilder.changePasswordDHCAST128Stage2(
+            uamName: uamName,
+            username: username,
+            contID: reply.id,
+            encryptedPayload: encrypted
+        )
+        _ = try await transport.sendAFPCommand(rt2Cmd)
     }
 
     /// Login with DHX2 (Diffie-Hellman Exchange 2 with CAST-128-CBC and MD5 key derivation)
@@ -1446,6 +1658,183 @@ public actor AFPClient {
 
         logger.debug("Found \(infos.count) icon registrations for creator \(creator.stringValue)")
         return infos
+    }
+
+    /// Add or replace an icon bitmap in the desktop database (`FPAddIcon`, `0xC0`).
+    ///
+    /// Spec: *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-53–13-54; verified against
+    /// `ASIP 6.2.0 AddIcon @ 10079a28` (`1 <= bitmap.count <= 1024`).
+    public func addIcon(
+        dtRefNum: UInt16,
+        creator: Utilities.FourCharCode,
+        fileType: Utilities.FourCharCode,
+        iconType: UInt8,
+        iconTag: UInt32,
+        bitmap: Data
+    ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+        guard !bitmap.isEmpty else {
+            throw AFPError.afpError(code: AFPResultCode.iconTypeErr.rawValue)
+        }
+        guard bitmap.count <= 1024 else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
+        let cmd = AFPCommandBuilder.addIcon(
+            dtRefNum: dtRefNum,
+            creator: creator,
+            fileType: fileType,
+            iconType: iconType,
+            iconTag: iconTag,
+            bitmapSize: UInt16(bitmap.count)
+        )
+        _ = try await transport.sendAFPWrite(cmd, writeData: bitmap)
+    }
+
+    /// Register an application mapping in the desktop database (`FPAddAPPL`, `0x35`).
+    ///
+    /// Spec: *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-51–13-52.
+    public func addAPPL(
+        dtRefNum: UInt16,
+        directoryID: UInt32,
+        creator: Utilities.FourCharCode,
+        applTag: UInt32 = 0,
+        path: String
+    ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+        let cmd = AFPCommandBuilder.addAPPL(
+            dtRefNum: dtRefNum,
+            directoryID: directoryID,
+            creator: creator,
+            applTag: applTag,
+            path: path
+        )
+        _ = try await transport.sendAFPCommand(cmd)
+    }
+
+    /// Remove an application mapping from the desktop database (`FPRemoveAPPL`, `0x36`).
+    ///
+    /// Spec: *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-128–13-129.
+    public func removeAPPL(
+        dtRefNum: UInt16,
+        directoryID: UInt32,
+        creator: Utilities.FourCharCode,
+        path: String
+    ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+        let cmd = AFPCommandBuilder.removeAPPL(
+            dtRefNum: dtRefNum,
+            directoryID: directoryID,
+            creator: creator,
+            path: path
+        )
+        _ = try await transport.sendAFPCommand(cmd)
+    }
+
+    /// Retrieve an application mapping from the desktop database (`FPGetAPPL`, `0x37`).
+    ///
+    /// Spec: *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-79–13-80; `ASIP 6.2.0 GetAPPL @ 1007d6fc`.
+    /// Pass `index: 0` for the first/most-recent APPL mapping, or `1...N` to enumerate.
+    /// Returns `nil` when `kFPItemNotFound (-5012)` indicates no mapping exists at `index`.
+    public func getAPPL(
+        dtRefNum: UInt16,
+        creator: Utilities.FourCharCode,
+        index: UInt16 = 0
+    ) async throws -> (tag: UInt32, file: AFPFileInfo)? {
+        let bitmap: FileBitmap = .classicFile
+        let cmd = AFPCommandBuilder.getAPPL(
+            dtRefNum: dtRefNum,
+            creator: creator,
+            applIndex: index,
+            bitmap: bitmap
+        )
+        do {
+            let response = try await transport.sendAFPCommand(cmd)
+            guard response.count >= 6 else {
+                throw AFPError.protocolError("Invalid FPGetAPPL reply (\(response.count) bytes, need at least 6)")
+            }
+            let returnedBitmap = FileBitmap(rawValue: response.readUInt16(at: 0))
+            let tag = response.readUInt32(at: 2)
+            // Construct a synthetic file-entry buffer prefixed with FileDirFlag = 0x00 so parseFileInfo
+            // reuses the canonical AFP file-parameter decoder with offsets relative to offset 6.
+            var entryBuf = Data([0x00])
+            entryBuf.append(response.subdata(in: 6..<response.count))
+            let info = try entryBuf.withParserSpan { span in
+                try parseFileInfo(
+                    input: &span,
+                    bitmap: returnedBitmap,
+                    isDirectory: false,
+                    hasPadByte: false,
+                    baseOffset: 0
+                )
+            }
+            return (tag: tag, file: info)
+        } catch AFPError.afpError(let code, _) where code == AFPResultCode.itemNotFound.rawValue {
+            return nil
+        }
+    }
+
+    /// Store a Finder comment in the desktop database (`FPAddComment`, `0x38`, max 199 bytes MacRoman).
+    ///
+    /// Spec: *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-52–13-53; `ASIP 6.2.0 AddComment @ 100792b8`.
+    public func addComment(
+        dtRefNum: UInt16,
+        directoryID: UInt32,
+        path: String,
+        comment: String
+    ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+        let cmd = AFPCommandBuilder.addComment(
+            dtRefNum: dtRefNum,
+            directoryID: directoryID,
+            path: path,
+            comment: comment
+        )
+        _ = try await transport.sendAFPCommand(cmd)
+    }
+
+    /// Remove a Finder comment from the desktop database (`FPRemoveComment`, `0x39`).
+    ///
+    /// Spec: *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-129–13-130.
+    public func removeComment(
+        dtRefNum: UInt16,
+        directoryID: UInt32,
+        path: String
+    ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+        let cmd = AFPCommandBuilder.removeComment(
+            dtRefNum: dtRefNum,
+            directoryID: directoryID,
+            path: path
+        )
+        _ = try await transport.sendAFPCommand(cmd)
+    }
+
+    /// Retrieve a Finder comment from the desktop database (`FPGetComment`, `0x3A`).
+    ///
+    /// Spec: *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-81–13-82; `ASIP 6.2.0 GetComment @ 1007dce4`.
+    /// Returns `nil` when `kFPItemNotFound (-5012)` indicates no comment is stored.
+    public func getComment(
+        dtRefNum: UInt16,
+        directoryID: UInt32,
+        path: String
+    ) async throws -> String? {
+        let cmd = AFPCommandBuilder.getComment(
+            dtRefNum: dtRefNum,
+            directoryID: directoryID,
+            path: path
+        )
+        do {
+            let response = try await transport.sendAFPCommand(cmd)
+            guard !response.isEmpty else { return "" }
+            let length = Int(response[response.startIndex])
+            guard response.count >= 1 + length else {
+                throw AFPError.protocolError("Truncated FPGetComment reply (expected \(length) bytes)")
+            }
+            let commentBytes = response[(response.startIndex + 1)..<(response.startIndex + 1 + length)]
+            return MacRomanCodec.decode(Data(commentBytes)) ?? String(decoding: commentBytes, as: UTF8.self)
+        } catch AFPError.afpError(let code, _) where code == AFPResultCode.itemNotFound.rawValue {
+            return nil
+        }
     }
 
     // MARK: - Response Parsing

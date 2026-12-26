@@ -63,15 +63,21 @@ public enum AFPServerSessionEvent: Sendable, Equatable {
     case closed(id: UInt32, reason: AFPServerSessionEndReason)
 }
 
-/// Server-wide state the session handlers read: the server message and
-/// whether the server is going down.
+/// Server-wide state the session handlers read: the server message,
+/// whether the server is going down (blocking new logins with `-5027`),
+/// and the live user table (updated when `FPChangePassword` succeeds).
 final class AFPServerSharedState: @unchecked Sendable {
     private let lock = ServerLock()
     private var message = ""
     private var loginGreeting = ""
     private var goingDown = false
+    private var updatedUsers: [AFPServerUser]?
     private var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
     let loginThrottle = AFPLoginThrottle()
+
+    init(users: [AFPServerUser]? = nil) {
+        self.updatedUsers = users
+    }
 
     /// The server's in-memory Desktop database for a volume (one per volume
     /// for as long as the server runs, shared by every session).
@@ -98,6 +104,32 @@ final class AFPServerSharedState: @unchecked Sendable {
         get { lock.withLock { goingDown } }
         set { lock.withLock { goingDown = newValue } }
     }
+
+    /// Return the live user list, falling back to `fallback` (`config.users`) when no
+    /// in-memory password changes have occurred yet (preserving direct `AFPSessionHandler`
+    /// construction with a default `AFPServerSharedState()`).
+    func users(fallback: [AFPServerUser]) -> [AFPServerUser] {
+        lock.withLock { updatedUsers ?? fallback }
+    }
+
+    /// Update a user's stored password bytes in memory and clear any expired/needs-change flags.
+    func updateUserPassword(username: String, newPasswordBytes: [UInt8], fallbackUsers: [AFPServerUser]) {
+        lock.withLock {
+            var list = updatedUsers ?? fallbackUsers
+            guard let index = list.firstIndex(where: { MacRomanFastRelString.equal($0.username, username) }) else {
+                return
+            }
+            let existing = list[index]
+            list[index] = AFPServerUser(
+                username: existing.username,
+                passwordBytes: newPasswordBytes,
+                canChangePassword: existing.canChangePassword,
+                passwordExpired: false,
+                passwordNeedsChange: false
+            )
+            updatedUsers = list
+        }
+    }
 }
 
 /// A lock; WASI has no threads, so there it is a no-op.
@@ -114,26 +146,106 @@ final class ServerLock: @unchecked Sendable {
     #endif
 }
 
-/// AFP attention codes (AFP 2.1, "New AFPUserBytes definitions"): the top
-/// four bits say what, the low twelve carry minutes (0-4094; 4095 cancels).
+/// AFP attention codes (*AFP Version 2.1* pp. 10–12, "New AFPUserBytes definitions")
+/// and authentic AppleShare 4.0.2 / AppleShare IP 6.2.0 shutdown countdown helpers.
+///
+/// Verified directly from Apple's original binaries:
+/// - **AppleShare 4.0.2** (`File Server Extension` `CODE 16 :: FUN_00000a12`): rounds remaining
+///   seconds to nearest whole minute via `(seconds + 30) / 60`.
+/// - **AppleShare IP 6.2.0** (`ServerControlTimer::TimerProc @ 10137064`, `UpdateTimer @ 10137270`,
+///   `SendMessage @ 10137460`, `ShutOffTimer @ 10136cfc`):
+///   - Cadence: hourly (`> 60m`) → every 10m (`60..10m`) → `5m` (blocks new logins `-5027`) →
+///     `2m` → `1m` → `0m` (drain pause → close).
+///   - Cancellation: **always sends `0x8FFF` or `0xAFFF` (bit 12 clear)** even when cancelling a
+///     targeted `0x9xxx`/`0xBxxx` user disconnect.
 public enum AFPAttention {
     public static let shutDown: UInt16 = 0x8000
     public static let serverCrash: UInt16 = 0x4000
     public static let serverMessage: UInt16 = 0x2000
     public static let disconnect: UInt16 = 0x1000
+    public static let serverNotification: UInt16 = 0x3001
     public static let maxMinutes: UInt16 = 4094
     public static let cancel: UInt16 = 0x0FFF
+    /// ASIP 6.2.0 (`ServerControlTimer::TimerProc @ 10137064`): at `<= 5` minutes remaining,
+    /// the server blocks new logins with `kFPServerGoingDown (-5027)` while existing sessions drain.
+    public static let loginBlockThresholdMinutes: UInt16 = 5
 
-    /// "Shutting down in N minutes": the whole minutes left, rounded down
-    /// and clamped, so the warning never promises more time than there is.
-    /// Under a minute that is 0, which AFP 2.1 allows (0-4094; "New
-    /// AFPUserBytes definitions"): ShutDown with 0 minutes says the server
-    /// is shutting down now, without the ServerCrash code's "internal
-    /// error, minimal flushing", which would not be true.
-    public static func shutdown(in grace: Duration, withMessage: Bool) -> UInt16 {
+    /// Convert a remaining duration to AFP shutdown minutes using AppleShare 4.0.2's
+    /// nearest-minute rounding (`(seconds + 30) / 60`, clamped to `0...4094`;
+    /// `File Server Extension` `CODE 16 :: FUN_00000a12`).
+    public static func shutdownMinutes(for grace: Duration) -> UInt16 {
         let seconds = max(0, grace.components.seconds)
-        let minutes = UInt16(clamping: min(Int64(maxMinutes), seconds / 60))
-        return shutDown | (withMessage ? serverMessage : 0) | minutes
+        let rounded = (seconds + 30) / 60
+        return UInt16(clamping: min(Int64(maxMinutes), rounded))
+    }
+
+    /// Encode a server shutdown attention code (`0x8000` or `0xA000` | `minutes`)
+    /// using AppleShare 4.0.2 `(seconds + 30) / 60` rounding (`CODE 16 :: FUN_00000a12`).
+    public static func shutdown(in grace: Duration, withMessage: Bool) -> UInt16 {
+        shutdown(minutes: shutdownMinutes(for: grace), withMessage: withMessage)
+    }
+
+    /// Encode a server shutdown attention code (`0x8xxx` / `0xAxxx`) for an explicit minute count.
+    public static func shutdown(minutes: UInt16, withMessage: Bool) -> UInt16 {
+        let clamped = min(minutes, maxMinutes)
+        return shutDown | (withMessage ? serverMessage : 0) | clamped
+    }
+
+    /// Encode a targeted user disconnect attention code (`0x9xxx` / `0xBxxx`;
+    /// `ASIP 6.2.0 ServerControlTimer::SendMessage @ 10137460`, types `2`/`3`).
+    public static func disconnect(minutes: UInt16, withMessage: Bool) -> UInt16 {
+        let clamped = min(minutes, maxMinutes)
+        return shutDown | disconnect | (withMessage ? serverMessage : 0) | clamped
+    }
+
+    /// Encode a shutdown or disconnect cancellation attention code (`0x8FFF` / `0xAFFF`).
+    ///
+    /// Verified from `ASIP 6.2.0` (`ShutOffTimer @ 10136cfc`, `SendMessage @ 10137460`):
+    /// bit 12 (`0x1000`) is ALWAYS cleared on cancellation, even when cancelling a `0x9xxx`
+    /// targeted user disconnect (clients use latched disconnect mode per `DRVR 41 @ 0x103e`).
+    public static func cancelShutdown(withMessage: Bool = false) -> UInt16 {
+        shutDown | (withMessage ? serverMessage : 0) | cancel
+    }
+
+    /// Compute the next announcement milestone in the authentic AppleShare IP 6.2.0 shutdown
+    /// countdown cadence (`ServerControlTimer::TimerProc @ 10137064`, `UpdateTimer @ 10137270`):
+    /// - `minutes >= 61` → previous multiple of 60 (e.g. `135 → 120 → 60`)
+    /// - `11 <= minutes <= 60` → previous multiple of 10 (e.g. `60 → 50 → … → 10`)
+    /// - `6 <= minutes <= 10` → `5`
+    /// - `3 <= minutes <= 5` → `2`
+    /// - `minutes == 2` → `1`
+    /// - `minutes == 1` → `0`
+    /// - `minutes == 0` → `nil` (final announcement already reached)
+    public static func nextShutdownStep(from minutes: UInt16) -> UInt16? {
+        guard minutes > 0 else { return nil }
+        if minutes >= 61 {
+            return ((minutes - 1) / 60) * 60
+        }
+        if minutes >= 11 {
+            return ((minutes - 1) / 10) * 10
+        }
+        if minutes >= 6 {
+            return 5
+        }
+        if minutes >= 3 {
+            return 2
+        }
+        if minutes == 2 {
+            return 1
+        }
+        return 0
+    }
+
+    /// Return the full sequence of minute milestones announced from `startingMinutes` down to `0`
+    /// (inclusive) under the authentic ASIP 6.2.0 countdown cadence.
+    public static func shutdownCadenceSchedule(startingMinutes: UInt16) -> [UInt16] {
+        var current = min(startingMinutes, maxMinutes)
+        var schedule = [current]
+        while let next = nextShutdownStep(from: current) {
+            schedule.append(next)
+            current = next
+        }
+        return schedule
     }
 }
 
@@ -160,16 +272,21 @@ public actor AFPServerCore {
     private var sessionHandlers: [UInt32: Running] = [:]
     private var nextSessionID: UInt32 = 0
     private var observer: (@Sendable (AFPServerSessionEvent) -> Void)?
-    private let shared = AFPServerSharedState()
+    private let shared: AFPServerSharedState
 
     private var isRunning = false
     private var stopping = false
+    private var inGraceCountdown = false
+    private var shutdownCancelled = false
     private var stopped = false
     private var graceWaiter: CheckedContinuation<Void, Never>?
     private var graceCut = false
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     private var readyWaiters: [CheckedContinuation<Void, Never>] = []
     private var transportsStarted = false
+    /// Active per-session targeted disconnect countdowns (session ID → wake continuation + cancelled flag).
+    private var disconnectWaiters: [UInt32: CheckedContinuation<Bool, Never>] = [:]
+    private var disconnectCancelled: Set<UInt32> = []
 
     /// - Parameter ioFactory: the link the AppleTalk server runs on. Nil opens
     ///   `config.interface` with the platform's raw Ethernet device (NIO).
@@ -181,6 +298,7 @@ public actor AFPServerCore {
         self.config = config
         self.volumes = volumes
         self.serverSignature = Self.makeServerSignature(name: config.serverName)
+        self.shared = AFPServerSharedState(users: config.users)
         self.shared.loginMessage = config.loginMessage
 
         if config.enableAppleTalk {
@@ -285,31 +403,182 @@ public actor AFPServerCore {
     }
 
     /// Set the server message and tell every logged-in client one is
-    /// available (attention code: Server Message). An empty message clears
-    /// it and sends nothing. Returns how many sessions acknowledged.
+    /// available (attention code: Server Message `0x2000`). An empty message clears
+    /// it and sends nothing. Returns how many logged-in sessions acknowledged.
     @discardableResult
     public func sendServerMessage(_ message: String) async -> Int {
         shared.serverMessage = message
         guard !message.isEmpty else { return 0 }
-        return await sendAttentionToAll(AFPAttention.serverMessage)
+        return await sendAttentionToLoggedIn(AFPAttention.serverMessage)
+    }
+
+    /// Cancel an in-progress graceful server shutdown countdown, restoring login acceptance
+    /// (`isGoingDown = false`) and sending `0x8FFF` (or `0xAFFF` when `message` is non-empty;
+    /// bit 12 ALWAYS clear per `ASIP 6.2.0 ShutOffTimer @ 10136cfc`) to every logged-in session.
+    ///
+    /// Returns the number of sessions that acknowledged the cancellation, or `0` if no grace
+    /// countdown is currently active.
+    @discardableResult
+    public func cancelShutdown(message: String? = nil) async -> Int {
+        guard stopping, inGraceCountdown, !stopped else { return 0 }
+        shutdownCancelled = true
+        inGraceCountdown = false
+        stopping = false
+        graceCut = false
+        shared.isGoingDown = false
+        if let message, !message.isEmpty {
+            shared.serverMessage = message
+        }
+        graceWaiter?.resume()
+        graceWaiter = nil
+        let hasMessage = !(message ?? "").isEmpty
+        let code = AFPAttention.cancelShutdown(withMessage: hasMessage)
+        logger.info("Server shutdown cancelled; sending attention 0x\(code.hex(4))")
+        return await sendAttentionToLoggedIn(code)
+    }
+
+    /// Gracefully disconnect a single user session (`id` from `sessions()`), sending authentic
+    /// `0x9xxx` / `0xBxxx` targeted user disconnect attentions (`ASIP 6.2.0 @ 10137460`, types 2/3)
+    /// along the ASIP 6.2.0 cadence down to `0m` before draining and closing only that session.
+    ///
+    /// Unlike `stop(grace:)`, this does NOT block new logins server-wide. Can be cancelled while
+    /// counting down via `cancelDisconnect(sessionID:message:)`.
+    /// Returns `true` if the session was disconnected, `false` if not found or cancelled.
+    @discardableResult
+    public func disconnectSession(
+        id: UInt32,
+        grace: Duration = .zero,
+        message: String? = nil,
+        replyTimeout: Duration = .seconds(10)
+    ) async -> Bool {
+        guard let running = sessionHandlers[id] else { return false }
+        let hasMessage = !(message ?? "").isEmpty
+        if let message, !message.isEmpty {
+            shared.serverMessage = message
+        }
+        disconnectCancelled.remove(id)
+
+        if grace > .zero {
+            let initialMinutes = AFPAttention.shutdownMinutes(for: grace)
+            let deadline = ContinuousClock.now + grace
+            if initialMinutes == 0 {
+                let code = AFPAttention.disconnect(minutes: 0, withMessage: hasMessage)
+                try? await running.handler.session.sendAttention(code)
+                let cancelled = await waitForSessionDisconnect(id: id, duration: grace)
+                if cancelled { return false }
+            } else {
+                var currentMinutes = initialMinutes
+                while true {
+                    let code = AFPAttention.disconnect(minutes: currentMinutes, withMessage: hasMessage)
+                    try? await running.handler.session.sendAttention(code)
+                    guard let nextMinutes = AFPAttention.nextShutdownStep(from: currentMinutes) else { break }
+                    let targetInstant = deadline - .seconds(Int64(nextMinutes) * 60)
+                    let sleepDuration = max(.zero, targetInstant - ContinuousClock.now)
+                    let cancelled = await waitForSessionDisconnect(id: id, duration: sleepDuration)
+                    if cancelled { return false }
+                    currentMinutes = nextMinutes
+                }
+            }
+        } else {
+            let code = AFPAttention.disconnect(minutes: 0, withMessage: hasMessage)
+            try? await running.handler.session.sendAttention(code)
+        }
+
+        if disconnectCancelled.remove(id) != nil {
+            return false
+        }
+        guard let stillRunning = sessionHandlers[id] else { return false }
+        await stillRunning.handler.drain(replyTimeout: replyTimeout)
+        sessionEnded(id, reason: await stillRunning.handler.session.closeReason())
+        return true
+    }
+
+    /// Cancel an active targeted user disconnect countdown for session `sessionID` and notify
+    /// the client with `0x8FFF` / `0xAFFF` (bit 12 ALWAYS clear per `ASIP 6.2.0 ShutOffTimer @ 10136cfc`).
+    @discardableResult
+    public func cancelDisconnect(sessionID: UInt32, message: String? = nil) async -> Bool {
+        guard let running = sessionHandlers[sessionID] else { return false }
+        disconnectCancelled.insert(sessionID)
+        if let waiter = disconnectWaiters.removeValue(forKey: sessionID) {
+            waiter.resume(returning: true)
+        }
+        let hasMessage = !(message ?? "").isEmpty
+        if let message, !message.isEmpty {
+            shared.serverMessage = message
+        }
+        let code = AFPAttention.cancelShutdown(withMessage: hasMessage)
+        try? await running.handler.session.sendAttention(code)
+        return true
+    }
+
+    private func waitForSessionDisconnect(id: UInt32, duration: Duration) async -> Bool {
+        guard duration > .zero else { return disconnectCancelled.contains(id) }
+        if disconnectCancelled.contains(id) { return true }
+        let sleeper = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            await self?.finishSessionDisconnectWait(id: id)
+        }
+        let cancelled = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            if disconnectCancelled.contains(id) {
+                cont.resume(returning: true)
+            } else {
+                disconnectWaiters[id] = cont
+            }
+        }
+        sleeper.cancel()
+        return cancelled
+    }
+
+    private func finishSessionDisconnectWait(id: UInt32) {
+        if let waiter = disconnectWaiters.removeValue(forKey: id) {
+            waiter.resume(returning: disconnectCancelled.contains(id))
+        }
+    }
+
+    /// Send an attention code to every currently logged-in session (ignoring pre-login sessions).
+    private func sendAttentionToLoggedIn(_ code: UInt16) async -> Int {
+        var loggedInASP = Set<UInt8>()
+        var loggedInDSI = Set<UInt8>()
+        for running in sessionHandlers.values {
+            let snap = await running.handler.snapshot()
+            guard snap.isLoggedIn else { continue }
+            if running.handler.session.workstationAddress != nil {
+                loggedInASP.insert(snap.aspSessionID)
+            } else {
+                loggedInDSI.insert(snap.aspSessionID)
+            }
+        }
+        return await sendAttentionToSessions(code, aspIDs: loggedInASP, dsiIDs: loggedInDSI)
     }
 
     private func sendAttentionToAll(_ code: UInt16) async -> Int {
-        var acknowledged = 0
+        var aspIDs = Set<UInt8>()
+        var dsiIDs = Set<UInt8>()
         if let aspTransport {
-            let ids = await aspTransport.sessionIDs
+            aspIDs = Set(await aspTransport.sessionIDs)
+        }
+        #if !os(WASI)
+        if let dsiTransport {
+            dsiIDs = Set(await dsiTransport.sessionIDs)
+        }
+        #endif
+        return await sendAttentionToSessions(code, aspIDs: aspIDs, dsiIDs: dsiIDs)
+    }
+
+    private func sendAttentionToSessions(_ code: UInt16, aspIDs: Set<UInt8>, dsiIDs: Set<UInt8>) async -> Int {
+        var acknowledged = 0
+        if let aspTransport, !aspIDs.isEmpty {
             acknowledged += await withTaskGroup(of: Bool.self) { group in
-                for id in ids { group.addTask { await aspTransport.sendAttention(sessionID: id, code: code) } }
+                for id in aspIDs { group.addTask { await aspTransport.sendAttention(sessionID: id, code: code) } }
                 var count = 0
                 for await ok in group where ok { count += 1 }
                 return count
             }
         }
         #if !os(WASI)
-        if let dsiTransport {
-            let ids = await dsiTransport.sessionIDs
+        if let dsiTransport, !dsiIDs.isEmpty {
             acknowledged += await withTaskGroup(of: Bool.self) { group in
-                for id in ids { group.addTask { await dsiTransport.sendAttention(sessionID: id, code: code) } }
+                for id in dsiIDs { group.addTask { await dsiTransport.sendAttention(sessionID: id, code: code) } }
                 var count = 0
                 for await ok in group where ok { count += 1 }
                 return count
@@ -451,21 +720,18 @@ public actor AFPServerCore {
         }
     }
 
-    /// Stop the server. With a grace period every session is first told the
-    /// server is shutting down (AFP 2.1 attention: ShutDown, the whole
-    /// minutes of grace left, 0 under a minute; with `message`, also that a
-    /// server message is available, which FPGetSrvrMsg returns), and the
-    /// server keeps serving until the grace period ends.
+    /// Stop the server. With a grace period, runs the authentic AppleShare IP 6.2.0
+    /// `ServerControlTimer` countdown cadence (`10137064`): hourly (`> 60m`) → every 10m
+    /// (`60..10m`) → `5m` (blocks new logins with `-5027 kFPServerGoingDown`) → `2m` → `1m` →
+    /// `0m` (final attention → drain → `CloseSess`). May be cancelled during the grace countdown
+    /// via `cancelShutdown(message:)`, which sends `0x8FFF`/`0xAFFF` and returns cleanly without
+    /// stopping the server.
     ///
-    /// Then every session is ended in the order ASP needs (`AFPSessionHandler
-    /// .drain`; Inside AppleTalk 11-36: a workstation cancels everything
-    /// pending once CloseSess arrives): new commands are answered
-    /// ServerGoingDown; the command in progress finishes and sends its reply
-    /// (a volume that does not answer within `replyTimeout` gets the client
-    /// a ServerGoingDown reply instead); the session's forks close, in
-    /// order; only then CloseSess. Sessions drain concurrently. A second
-    /// call during the grace period ends it at once; every call returns once
-    /// the server stopped.
+    /// Then every session is ended in the order ASP needs (`AFPSessionHandler.drain`; Inside
+    /// AppleTalk 11-36): new commands are answered `ServerGoingDown`; the command in progress
+    /// finishes and sends its reply; open forks close in order; only then `CloseSess`.
+    /// A second `stop()` call during the grace period cuts the countdown short at once; every
+    /// call returns once the server has stopped (or shutdown was cancelled).
     public func stop(grace: Duration = .zero, message: String? = nil, replyTimeout: Duration = .seconds(10)) async {
         if stopped { return }
         if stopping {
@@ -476,33 +742,67 @@ public actor AFPServerCore {
             return
         }
         stopping = true
-        shared.isGoingDown = true
+        shutdownCancelled = false
+        graceCut = false
 
         if isRunning {
+            let hasMessage = !(message ?? "").isEmpty
             if let message, !message.isEmpty { shared.serverMessage = message }
-            let code = AFPAttention.shutdown(in: grace, withMessage: !(message ?? "").isEmpty)
+
             if grace > .zero {
-                // The grace period starts now; the attentions (each retried
-                // until acknowledged) go out meanwhile.
-                let attentions = Task { await self.sendAttentionToAll(code) }
-                let sleeper = Task { [weak self] in
-                    try? await Task.sleep(for: grace)
-                    await self?.endGrace()
+                inGraceCountdown = true
+                let initialMinutes = AFPAttention.shutdownMinutes(for: grace)
+                let deadline = ContinuousClock.now + grace
+
+                if initialMinutes == 0 {
+                    // Sub-30s grace (rounds to 0m): block new logins immediately and send 0m warning
+                    shared.isGoingDown = true
+                    let code = AFPAttention.shutdown(minutes: 0, withMessage: hasMessage)
+                    let attentions = Task { await self.sendAttentionToAll(code) }
+                    await waitForGraceStep(grace)
+                    _ = attentions
+                } else {
+                    var currentMinutes = initialMinutes
+                    while !shutdownCancelled && !graceCut && !stopped {
+                        // ASIP 6.2.0 @ 10137064: block new logins once <= 5 minutes remain
+                        if currentMinutes <= AFPAttention.loginBlockThresholdMinutes {
+                            shared.isGoingDown = true
+                        }
+                        let code = AFPAttention.shutdown(minutes: currentMinutes, withMessage: hasMessage)
+                        let attentions = Task { await self.sendAttentionToAll(code) }
+
+                        guard let nextMinutes = AFPAttention.nextShutdownStep(from: currentMinutes) else {
+                            // Final 0m step reached: brief drain pause (ASIP 3 * 15 ticks) before closing
+                            _ = attentions
+                            if !graceCut && !shutdownCancelled {
+                                await waitForGraceStep(.milliseconds(50))
+                            }
+                            break
+                        }
+
+                        let targetInstant = deadline - .seconds(Int64(nextMinutes) * 60)
+                        let sleepDuration = max(.zero, targetInstant - ContinuousClock.now)
+                        await waitForGraceStep(sleepDuration)
+                        _ = attentions
+                        currentMinutes = nextMinutes
+                    }
                 }
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    // A second stop while the attentions went out ends it at once.
-                    if stopped || graceCut { continuation.resume() } else { graceWaiter = continuation }
+                inGraceCountdown = false
+
+                // If cancelShutdown() aborted this countdown, leave the server running cleanly.
+                if shutdownCancelled {
+                    shutdownCancelled = false
+                    for waiter in stopWaiters { waiter.resume() }
+                    stopWaiters.removeAll()
+                    return
                 }
-                sleeper.cancel()
-                // Not awaited: attentions still being retried end when their
-                // sessions close below.
-                _ = attentions
             }
             // Without a grace period no attention is sent: it could only
             // race the replies the sessions still owe (a workstation that
             // took "shutting down now" as the end of the session would drop
             // them). CloseSess follows those replies instead.
         }
+        shared.isGoingDown = true
 
         #if os(macOS)
         bonjourAdvertiser?.stop()
@@ -549,6 +849,22 @@ public actor AFPServerCore {
         logger.info("AFPServer stopped")
     }
 
+    private func waitForGraceStep(_ duration: Duration) async {
+        guard duration > .zero, !stopped, !graceCut, !shutdownCancelled else { return }
+        let sleeper = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            await self?.endGrace()
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            if stopped || graceCut || shutdownCancelled {
+                continuation.resume()
+            } else {
+                graceWaiter = continuation
+            }
+        }
+        sleeper.cancel()
+    }
+
     private func endGrace() {
         graceWaiter?.resume()
         graceWaiter = nil
@@ -572,12 +888,23 @@ public actor AFPServerCore {
 
     // MARK: - Server Info Building
 
-    /// The Flags word: what the configuration asks for, less what this
-    /// server cannot do (it never supports FPChangePassword).
+    /// The `FPGetSrvrInfo` Flags word:
+    /// - Sets `supportsChangePassword` (`0x0002`) iff backed by a mutable `userStore` or `passwordChangeHandler`.
+    /// - Sets `supportsServerSignature | supportsTCP` (`0x0030`) iff `config.enableTCP` is enabled;
+    ///   when `enableTCP == false` (`includeTCPMeta == false`), explicitly clears both bits so the
+    ///   server never advertises `supportsServerSignature` without writing the 16-byte signature
+    ///   (verified against `ASIP 6.2.0 SetupGetStatus @ 1006ff9c`).
     var advertisedFlags: UInt16 {
-        var flags = config.serverFlags & ~AFPServerFlags.supportsChangePassword
+        var flags = config.serverFlags
+        if config.supportsPasswordChange {
+            flags |= AFPServerFlags.supportsChangePassword
+        } else {
+            flags &= ~AFPServerFlags.supportsChangePassword
+        }
         if config.enableTCP {
             flags |= AFPServerFlags.supportsServerSignature | AFPServerFlags.supportsTCP
+        } else {
+            flags &= ~(AFPServerFlags.supportsServerSignature | AFPServerFlags.supportsTCP)
         }
         return flags
     }

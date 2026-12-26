@@ -232,8 +232,12 @@ jobs:
           path: dist/macos/AfterTalk-*.dmg
           if-no-files-found: error
 
+  # Built inside Debian 12 (bookworm, glibc 2.36) with `--static-swift-stdlib` so both
+  # the headless `aftertalk-cli` and desktop `aftertalk` binaries run without Swift
+  # installed on Raspberry Pi OS Bookworm (glibc 2.36), Raspberry Pi OS Trixie (glibc 2.41),
+  # Debian 12+, Ubuntu 22.04/24.04+, Arch Linux / Omarchy, and Fedora.
   linux-packages:
-    name: Linux packages (${{ matrix.arch }})
+    name: Linux packages (${{ matrix.arch }}, glibc 2.36+ Bookworm floor)
     needs: prepare
     strategy:
       fail-fast: false
@@ -244,7 +248,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: aarch64
     runs-on: ${{ matrix.runner }}
-    container: swift:6.2.4-noble
+    container: swift:6.2-bookworm
     env:
       SDL3_VERSION: "3.2.8"
       DEBIAN_FRONTEND: noninteractive
@@ -252,11 +256,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check Swift and glibc versions
+        run: |
+          swift --version
+          ldd --version | head -n 1
       - name: Install Linux GUI, FUSE3 & packaging dependencies
         run: |
           apt-get update -qq
           apt-get install -y --no-install-recommends \
-            ca-certificates curl cmake ninja-build pkg-config dpkg-dev \
+            ca-certificates curl cmake ninja-build pkg-config dpkg-dev binutils \
             libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
             libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
@@ -265,47 +273,61 @@ jobs:
       - name: Cache SDL3
         uses: actions/cache@v4
         with:
-          path: ~/.local/sdl3
-          key: linux-sdl3-${{ env.SDL3_VERSION }}-${{ runner.arch }}
+          path: /root/.local/sdl3
+          key: linux-bookworm-sdl3-${{ env.SDL3_VERSION }}-${{ runner.arch }}
 
       - name: Build & install SDL3
         run: |
-          if [ ! -f "$HOME/.local/sdl3/lib/pkgconfig/sdl3.pc" ]; then
+          if [ ! -f "/root/.local/sdl3/lib/pkgconfig/sdl3.pc" ]; then
             curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz" \
               | tar -xz -C /tmp
             cmake -S "/tmp/SDL3-${SDL3_VERSION}" -B /tmp/sdl3-build -G Ninja \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_INSTALL_PREFIX=/usr/local \
-              -DSDL_WAYLAND=ON -DSDL_X11=ON -DSDL_OPENGL=ON \
+              -DSDL_WAYLAND=ON -DSDL_X11=ON -DSDL_OPENGL=ON -DSDL_OPENGLES=ON \
               -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
             cmake --build /tmp/sdl3-build -j
             DESTDIR=/tmp/sdl3-install cmake --install /tmp/sdl3-build
-            mkdir -p "$HOME/.local/sdl3"
-            cp -a /tmp/sdl3-install/usr/local/. "$HOME/.local/sdl3/"
+            mkdir -p /root/.local/sdl3
+            cp -a /tmp/sdl3-install/usr/local/. /root/.local/sdl3/
             rm -rf "/tmp/SDL3-${SDL3_VERSION}" /tmp/sdl3-build /tmp/sdl3-install
           fi
-          cp -a "$HOME/.local/sdl3/." /usr/local/
+          cp -a /root/.local/sdl3/. /usr/local/
           ldconfig
           pkg-config --modversion sdl3
 
-      - name: Cache SwiftPM dependencies (Linux Release ${{ matrix.arch }})
+      - name: Cache SwiftPM dependencies (Linux Bookworm Release ${{ matrix.arch }})
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-release-${{ matrix.arch }}-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
+          key: linux-bookworm-release-${{ matrix.arch }}-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-release-${{ matrix.arch }}-${{ github.repository }}-spm-
+            linux-bookworm-release-${{ matrix.arch }}-${{ github.repository }}-spm-
 
-      - name: Build & package Linux artifacts (.tar.gz & .deb)
+      - name: Build & package Linux desktop and headless CLI artifacts (.tar.gz & .deb)
         run: |
           ./scripts/package-linux.sh \
             --version "${{ needs.prepare.outputs.version }}" \
             --arch "${{ matrix.arch }}" \
             --out-dir dist/linux
 
-      - name: Inspect generated Debian package metadata
+      - name: Verify glibc 2.36 compatibility floor & inspect generated Debian packages
         run: |
+          BIN_DIR="$(AFTERTALK_ENABLE_LINUX_GUI=1 swift build -c release --static-swift-stdlib --show-bin-path)"
+          for bin in "${BIN_DIR}/aft" "${BIN_DIR}/AfterTalkGUI"; do
+            echo "=== Max GLIBC symbols in $(basename "$bin") ==="
+            max_glibc="$(readelf --version-info "$bin" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 1 || true)"
+            echo "  Highest symbol: ${max_glibc:-none}"
+            if [ -n "$max_glibc" ]; then
+              ver="${max_glibc#GLIBC_}"
+              if [ "$(printf '%s\n2.36\n' "$ver" | sort -V | tail -n 1)" != "2.36" ]; then
+                echo "::error::$(basename "$bin") requires ${max_glibc}, exceeding the Debian 12 Bookworm glibc 2.36 floor!"
+                exit 1
+              fi
+            fi
+          done
           for deb in dist/linux/*.deb; do
+            echo "=== ${deb} ==="
             dpkg-deb --info "$deb"
             dpkg-deb --contents "$deb" | head -n 40
           done
@@ -317,6 +339,7 @@ jobs:
           path: |
             dist/linux/AfterTalk-*.tar.gz
             dist/linux/aftertalk_*.deb
+            dist/linux/aftertalk-cli_*.deb
             dist/linux/AfterTalk-*.AppImage
           if-no-files-found: error
 
@@ -383,7 +406,7 @@ jobs:
           set -euo pipefail
           cd release-assets
           shopt -s nullglob
-          files=(AfterTalk-*.dmg AfterTalk-*.tar.gz aftertalk_*.deb AfterTalk-*.AppImage AfterTalkEmbed-*.wasm)
+          files=(AfterTalk-*.dmg AfterTalk-*.tar.gz aftertalk_*.deb aftertalk-cli_*.deb AfterTalk-*.AppImage AfterTalkEmbed-*.wasm)
           if [ "${#files[@]}" -eq 0 ]; then
             echo "::error::No release assets found to publish."
             exit 1
@@ -408,7 +431,12 @@ jobs:
           ### Downloads & Installation
 
           - **macOS (Developer ID Signed & Notarized):** Download \`AfterTalk-${VERSION}-macOS.dmg\`, drag **AfterTalk.app** to **Applications**, and enable **AfterTalk File System** in **System Settings → General → Login Items & Extensions → File System Extensions** for native Finder FSKit mounting. The \`aft\` CLI is bundled at \`/Applications/AfterTalk.app/Contents/MacOS/aft\`.
-          - **Debian / Ubuntu (\`amd64\` & \`arm64\`):**
+          - **Raspberry Pi (64-bit) & Headless Debian / Ubuntu (\`arm64\` & \`amd64\`, glibc 2.36+ — Bookworm, Trixie, Ubuntu 22.04+/24.04+):** Zero GUI dependencies, statically linked Swift runtime (no Swift install required):
+            \`\`\`bash
+            sudo apt install ./aftertalk-cli_${DEB_VERSION}_arm64.deb   # or _amd64.deb
+            \`\`\`
+            Or extract the standalone CLI tarball \`AfterTalk-CLI-${VERSION}-linux-aarch64.tar.gz\` / \`AfterTalk-CLI-${VERSION}-linux-x86_64.tar.gz\`.
+          - **Desktop Debian / Ubuntu / Raspberry Pi OS Desktop (\`amd64\` & \`arm64\`, glibc 2.36+):** Includes both Platinum GUI (\`AfterTalkGUI\` with OpenGL 3.3 Core + automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D) and \`aft\` CLI:
             \`\`\`bash
             sudo apt install ./aftertalk_${DEB_VERSION}_amd64.deb   # or _arm64.deb
             \`\`\`
@@ -424,7 +452,7 @@ jobs:
           EOF
 
           shopt -s nullglob
-          assets=(release-assets/AfterTalk-*.dmg release-assets/AfterTalk-*.tar.gz release-assets/aftertalk_*.deb release-assets/AfterTalk-*.AppImage release-assets/AfterTalkEmbed-*.wasm release-assets/SHA256SUMS.txt)
+          assets=(release-assets/AfterTalk-*.dmg release-assets/AfterTalk-*.tar.gz release-assets/aftertalk_*.deb release-assets/aftertalk-cli_*.deb release-assets/AfterTalk-*.AppImage release-assets/AfterTalkEmbed-*.wasm release-assets/SHA256SUMS.txt)
 
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists; uploading assets with --clobber..."

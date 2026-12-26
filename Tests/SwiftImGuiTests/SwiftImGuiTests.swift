@@ -1049,3 +1049,28 @@ struct SystemTrayTests {
         #expect(TrayMenuItem.signature(for: base) != TrayMenuItem.signature(for: submenuChanged))
     }
 }
+
+@Suite("Linux OpenGL Context Fallback")
+struct OpenGLContextProfileTests {
+    @Test("Default fallback tries Desktop OpenGL 3.3 Core then OpenGL ES 3.0 (#version 300 es)")
+    func defaultFallbackOrder() {
+        let profiles = OpenGLContextProfile.fallbackOrder()
+        #expect(profiles == [.desktopGL33, .gles30])
+
+        #expect(profiles[0].isES == false)
+        #expect(profiles[0].majorVersion == 3)
+        #expect(profiles[0].minorVersion == 3)
+        #expect(profiles[0].glslVersion == "#version 330")
+
+        #expect(profiles[1].isES == true)
+        #expect(profiles[1].majorVersion == 3)
+        #expect(profiles[1].minorVersion == 0)
+        #expect(profiles[1].glslVersion == "#version 300 es")
+    }
+
+    @Test("forceGLES selects OpenGL ES 3.0 directly")
+    func forceGLESSelection() {
+        let profiles = OpenGLContextProfile.fallbackOrder(forceGLES: true)
+        #expect(profiles == [.gles30])
+    }
+}

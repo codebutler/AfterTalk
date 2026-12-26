@@ -434,6 +434,65 @@ struct HFSDiskImageTests {
         }
     }
 
+    @Test("Disk Copy 4.2 tag checksum skips first 12 tag bytes per CODE 1 FUN_00000566/08ea")
+    func diskCopy42TagChecksumSkipsFirst12Bytes() throws {
+        let rawHFS = Self.buildSyntheticHFSVolume(volumeName: "TagCheck", fragmentedPayload: Data(repeating: 0x44, count: 600))
+        var dc42 = Self.wrapInDiskCopy42(rawHFS, name: "TagCheck")
+
+        // Build 36 bytes of tag data (3 sectors x 12 bytes/sector).
+        // Sector 0's 12 bytes are deliberately non-zero; DC42 tagChecksum only covers bytes 12..<36!
+        var tags = Data(repeating: 0xA5, count: 12)
+        tags.append(contentsOf: [
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C,
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC,
+        ])
+        let tagSizeB = UInt32(tags.count).bigEndianBytes
+        let tagCsumB = ClassicMacCRC.diskCopy42Checksum(tags.subdata(in: 12..<tags.count)).bigEndianBytes
+        for i in 0..<4 {
+            dc42[68 + i] = tagSizeB[i]
+            dc42[76 + i] = tagCsumB[i]
+        }
+        dc42.append(tags)
+
+        let vol = try HFSVolume.parse(dc42)
+        #expect(vol.containerFormat == .diskCopy42)
+        #expect(vol.diskCopyChecksumValid == true)
+
+        // Mutating sector 0's tag (first 12 bytes) does NOT invalidate the authentic DC42 tag checksum
+        var mutatedSector0Tag = dc42
+        mutatedSector0Tag[84 + rawHFS.count + 3] ^= 0xFF
+        let vol2 = try HFSVolume.parse(mutatedSector0Tag)
+        #expect(vol2.containerFormat == .diskCopy42)
+
+        // Mutating a byte at or after tag offset 12 MUST fail checksum verification
+        var corruptedTag = dc42
+        corruptedTag[84 + rawHFS.count + 14] ^= 0xFF
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try HFSVolume.parse(corruptedTag)
+        }
+    }
+
+    @Test("Disk Copy 6.3.2 authentic file types (hdi6 ID 32) classify as disk images")
+    func diskCopy6FileTypeDetection() {
+        let authenticTypes = ["dimg", "rohd", "hdro", "hdc ", "hdcm", "hdrv", "DDim", "dImg"]
+        for t in authenticTypes {
+            let detected = ClassicMacArchiveFormat.detect(
+                filename: "Archive",
+                fileType: Utilities.FourCharCode(t),
+                creator: Utilities.FourCharCode("ddsk")
+            )
+            #expect(detected == .diskImage, "Expected '\(t)' to be detected as .diskImage")
+        }
+
+        // Legacy typo "ROhd" is NOT a valid Disk Copy 6 file type (authentic type is "hdro" / "rohd").
+        let bogus = ClassicMacArchiveFormat.detect(
+            filename: "Archive",
+            fileType: Utilities.FourCharCode("ROhd"),
+            creator: Utilities.FourCharCode("ddsk")
+        )
+        #expect(bogus == nil)
+    }
+
     @Test("HFS rejects forged huge Catalog or Fork logical lengths before reserving memory")
     func hfsHugeForkLengthRejectedBeforeOOM() throws {
         // 1. Forge a 2 GB drCTFlSize inside MDB (offset 1024 + 146)
