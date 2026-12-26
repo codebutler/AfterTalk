@@ -238,7 +238,8 @@ public actor PPCSession {
     public func sendAppleEvent(
         _ event: AppleEvent,
         expectReply: Bool = true,
-        throwOnReplyError: Bool = false
+        throwOnReplyError: Bool = false,
+        replyTimeout: Duration = .seconds(30)
     ) async throws -> AppleEvent? {
         let returnID = event.returnID == 0 ? allocateReturnID() : event.returnID
         var attributes = event.attributes
@@ -270,12 +271,33 @@ public actor PPCSession {
 
         guard expectReply else { return nil }
 
-        let replyBlock = try await readBlock()
+        let replyBlock = try await readBlockWithTimeout(replyTimeout)
         let replyEvent = try AEDescCodec.decodePPCAppleEventPayload(replyBlock.data)
         if throwOnReplyError, let errn = replyEvent.errorNumber, errn != 0 {
             throw PPCError.appleEventError(code: errn, message: replyEvent.errorString)
         }
         return replyEvent
+    }
+
+    /// Read the next reply block bounded by `timeout`, throwing ``PPCError/timedOut`` and closing
+    /// the underlying ADSP stream if a Classic Mac target stalls (for example, while a modal dialog
+    /// blocks `WaitNextEvent` -> `AEProcessAppleEvent`).
+    private func readBlockWithTimeout(_ timeout: Duration) async throws -> PPCMessageBlock {
+        try await withThrowingTaskGroup(of: PPCMessageBlock.self) { group in
+            group.addTask {
+                try await self.readBlock()
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                await self.end()
+                throw PPCError.timedOut
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else {
+                throw PPCError.timedOut
+            }
+            return first
+        }
     }
 
     /// Query the connected application's live scripting dictionary via `GetAETE` (`'ascr'` / `'gdte'`,
@@ -1001,7 +1023,8 @@ public actor EPPCClient {
     public func sendAppleEvent(
         _ event: AppleEvent,
         expectReply: Bool = true,
-        throwOnReplyError: Bool = false
+        throwOnReplyError: Bool = false,
+        replyTimeout: Duration = .seconds(30)
     ) async throws -> AppleEvent? {
         let returnID = event.returnID == 0 ? allocateReturnID() : event.returnID
         var attributes = event.attributes
@@ -1030,12 +1053,32 @@ public actor EPPCClient {
         try await writeBlock(block)
 
         guard expectReply else { return nil }
-        let replyBlock = try await readBlock()
+        let replyBlock = try await readBlockWithTimeout(replyTimeout)
         let replyEvent = try AEDescCodec.decodePPCAppleEventPayload(replyBlock.data)
         if throwOnReplyError, let errn = replyEvent.errorNumber, errn != 0 {
             throw PPCError.appleEventError(code: errn, message: replyEvent.errorString)
         }
         return replyEvent
+    }
+
+    /// Read the next `eppc://` reply block bounded by `timeout`, closing the TCP connection and
+    /// throwing ``PPCError/timedOut`` if the remote Classic Mac does not reply in time.
+    private func readBlockWithTimeout(_ timeout: Duration) async throws -> PPCMessageBlock {
+        try await withThrowingTaskGroup(of: PPCMessageBlock.self) { group in
+            group.addTask {
+                try await self.readBlock()
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                await self.close()
+                throw PPCError.timedOut
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else {
+                throw PPCError.timedOut
+            }
+            return first
+        }
     }
 
     /// Close the TCP connection directly (`PPCEnd` / `OTCloseProvider`, `nlib -20987` `FUN_10002864`)
