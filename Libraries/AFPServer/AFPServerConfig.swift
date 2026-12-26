@@ -183,8 +183,16 @@ public struct AFPServerConfig: Sendable {
         username: String?,
         password: String
     ) -> (users: [AFPServerUser], userStore: InMemoryAFPUserStore?) {
-        guard let trimmed = username?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else {
+        guard let rawUsername = username else {
+            return ([], nil)
+        }
+        let trimmedScalars = rawUsername.unicodeScalars
+            .drop(while: { $0.properties.isWhitespace })
+            .reversed()
+            .drop(while: { $0.properties.isWhitespace })
+            .reversed()
+        let trimmed = String(String.UnicodeScalarView(trimmedScalars))
+        guard !trimmed.isEmpty else {
             return ([], nil)
         }
         let user = AFPServerUser(username: trimmed, password: password)
