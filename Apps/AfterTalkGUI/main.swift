@@ -73,6 +73,9 @@ struct AfterTalkScene: Scene {
         if state.showRetroProxyLog {
             RetroProxyLogScreen(appState: state).render()
         }
+        if state.showARAPActivity {
+            ARAPActivityScreen(appState: state).render()
+        }
 
         // Render Chooser window if open
         if state.showChooser {
@@ -603,6 +606,9 @@ MainActor.assumeIsolated {
             NativeMenuItem("ARAP Dial-In Settings...") {
                 appState.openARAPSettingsWindow()
             }
+            NativeMenuItem("ARAP Activity...") {
+                appState.openARAPActivityWindow()
+            }
             NativeMenuSeparator()
             NativeMenuItem("Network Inspector...") {
                 appState.openNetworkInspectorWindow()
@@ -709,6 +715,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+                    }
+                }
+                if appState.showARAPActivity {
+                    NativeMenuItem("ARAP Activity", isChecked: {
+                        if case .arapActivity = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.arapActivity)
                     }
                 }
                 if appState.showHelperMonitor {

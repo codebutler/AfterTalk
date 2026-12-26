@@ -167,6 +167,9 @@ struct ToolbarScreen: Screen {
                 MenuItem("ARAP Dial-In Settings...") {
                     appState.openARAPSettingsWindow()
                 }
+                MenuItem("ARAP Activity...") {
+                    appState.openARAPActivityWindow()
+                }
             }
 
             SameLine(spacing: 0)

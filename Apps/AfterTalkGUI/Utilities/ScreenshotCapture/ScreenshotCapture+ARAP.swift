@@ -21,7 +21,7 @@ extension ScreenshotCapture {
             SerialPortDevice(path: "/dev/cu.usbmodem14201", name: "cu.usbmodem14201", kind: .usbModem),
         ]
 
-        // 1. Settings -> ARAP (Active with connected PowerBook & WiModem232 clients)
+        // 1. Settings -> ARAP (Config-only, Running state with compact status + Show ARAP Activity...)
         appState.arapService.seedDemo(active: true)
         appState.selectedSettingsTab = 7
         appState.showSettings = true
@@ -29,8 +29,19 @@ extension ScreenshotCapture {
         await waitFrames(400)
         await snap("arap-settings-active.png", in: outputDir, focusedOnly: true)
 
-        // 2. Settings -> ARAP (Idle / Off state)
+        // 2. Dedicated ARAP Activity monitor window (live connected dial-in clients + session log)
+        appState.showSettings = false
+        appState.showARAPActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.arapActivity)
+        await waitFrames(400)
+        await snap("arap-activity.png", in: outputDir, focusedOnly: true)
+        appState.showARAPActivity = false
+
+        // 3. Settings -> ARAP (Idle / Off configuration state)
         appState.arapService.seedDemo(active: false)
+        appState.selectedSettingsTab = 7
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
         await snap("arap-settings-off.png", in: outputDir, focusedOnly: true)
 

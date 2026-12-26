@@ -50,6 +50,7 @@ final class AppState {
     @State var showHelperMonitor: Bool = false
     @State var showPeers: Bool = false
     @State var showRetroProxyLog: Bool = false
+    @State var showARAPActivity: Bool = false
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
     @State var showServerAddressModal: Bool = false

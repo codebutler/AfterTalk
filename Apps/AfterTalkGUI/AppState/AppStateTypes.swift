@@ -225,6 +225,7 @@ enum FocusedWindowKind {
     case helperMonitor
     case peers
     case retroProxyLog
+    case arapActivity
 }
 
 /// Stable ImGui window IDs so renaming visible titles never breaks focus routing
@@ -242,5 +243,6 @@ enum AfterTalkWindowID {
     static let helperMonitor = "###helper_monitor"
     static let peers = "###peers"
     static let retroProxyLog = "###retro_proxy_log"
+    static let arapActivity = "###arap_activity"
 }
 

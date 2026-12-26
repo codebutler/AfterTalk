@@ -12,6 +12,32 @@ import AppleTalkRouter
 import ARAPServer
 import SwiftImGui
 
+/// A single timestamped runtime event recorded for the dedicated `ARAPActivityScreen` log.
+struct ARAPActivityLogEntry: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let event: String
+    let clientLabel: String
+    let detail: String
+    let isError: Bool
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        event: String,
+        clientLabel: String,
+        detail: String,
+        isError: Bool = false
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.event = event
+        self.clientLabel = clientLabel
+        self.detail = detail
+        self.isError = isError
+    }
+}
+
 private struct PersistedARAPConfig: Codable {
     var enableSerial: Bool
     var serialDevicePath: String
@@ -90,9 +116,13 @@ final class ARAPSharingService {
     @State var errorMessage: String = ""
     @State var snapshot: ARAPServerSnapshot = .stopped
     @State var selectedClientIndex: Int32 = -1
+    @State var logEntries: [ARAPActivityLogEntry] = []
 
     private var server: ARAPServer?
     private var serviceTask: Task<Void, Never>?
+    private var lastClientPhases: [String: ARAPSessionPhase] = [:]
+    private var lastClientLabels: [String: String] = [:]
+    private static let maxLogEntries = 200
 
     init() {
         loadPersistedConfig()
@@ -242,6 +272,11 @@ final class ARAPSharingService {
                     self.isStarting = false
                     self.isRunning = true
                     self.applySnapshot(snap)
+                    self.appendLog(
+                        event: "Started",
+                        clientLabel: "Server",
+                        detail: self.statusMessage
+                    )
                 }
             } catch {
                 await MainActor.run {
@@ -251,12 +286,19 @@ final class ARAPSharingService {
                     self.server = nil
                     self.errorMessage = error.localizedDescription
                     self.statusMessage = "ARAP Dial-In Server failed to start."
+                    self.appendLog(
+                        event: "Error",
+                        clientLabel: "Server",
+                        detail: error.localizedDescription,
+                        isError: true
+                    )
                 }
             }
         }
     }
 
     func stop() {
+        let wasRunning = isRunning || isStarting
         serviceTask?.cancel()
         serviceTask = nil
         let running = server
@@ -265,12 +307,31 @@ final class ARAPSharingService {
         isRunning = false
         snapshot = .stopped
         selectedClientIndex = -1
+        lastClientPhases.removeAll()
+        lastClientLabels.removeAll()
         statusMessage = "ARAP Dial-In Server is off."
+        if wasRunning {
+            appendLog(event: "Stopped", clientLabel: "Server", detail: "ARAP Dial-In Server stopped.")
+        }
 
         if let running {
             Task {
                 await running.stop()
             }
+        }
+    }
+
+    func clearLog() {
+        logEntries.removeAll()
+    }
+
+    private func appendLog(event: String, clientLabel: String, detail: String, isError: Bool = false) {
+        logEntries.insert(
+            ARAPActivityLogEntry(event: event, clientLabel: clientLabel, detail: detail, isError: isError),
+            at: 0
+        )
+        if logEntries.count > Self.maxLogEntries {
+            logEntries.removeLast(logEntries.count - Self.maxLogEntries)
         }
     }
 
@@ -288,6 +349,38 @@ final class ARAPSharingService {
         if Int(selectedClientIndex) >= snap.clients.count {
             selectedClientIndex = snap.clients.isEmpty ? -1 : 0
         }
+
+        // Diff client phases to populate the live ARAP Activity session log.
+        var currentPhases: [String: ARAPSessionPhase] = [:]
+        var currentLabels: [String: String] = [:]
+        for client in snap.clients {
+            currentPhases[client.id] = client.phase
+            currentLabels[client.id] = "\(client.userDisplay) (\(client.transportDescription))"
+            if lastClientPhases[client.id] != client.phase {
+                let ver = client.arapVersion?.displayName ?? "ARAP"
+                let detail: String
+                switch client.phase {
+                case .active:
+                    detail = "\(ver) authenticated · assigned \(client.addressDisplay)"
+                case .mnpNegotiation:
+                    let speed = client.connectSpeed.map { "\($0) bps" } ?? "carrier up"
+                    detail = "Carrier established (\(speed)) · MNP4 LR handshake"
+                default:
+                    detail = "\(ver) · \(client.phase.rawValue)"
+                }
+                appendLog(
+                    event: client.phase.rawValue,
+                    clientLabel: client.transportDescription,
+                    detail: "\(client.userDisplay): \(detail)"
+                )
+            }
+        }
+        for (oldID, _) in lastClientPhases where currentPhases[oldID] == nil {
+            let label = lastClientLabels[oldID] ?? "Session \(oldID.prefix(8))"
+            appendLog(event: "Disconnected", clientLabel: label, detail: "Dial-in session closed.")
+        }
+        lastClientPhases = currentPhases
+        lastClientLabels = currentLabels
     }
 
     // MARK: - Demo Seed for Automated Platinum Screenshot QA
@@ -358,12 +451,45 @@ final class ARAPSharingService {
             )
             statusMessage = "cu.usbserial-FT232R + TCP :2323 · Net 500 · Zone \"Dial-In\""
             selectedClientIndex = 0
+            logEntries = [
+                ARAPActivityLogEntry(
+                    timestamp: now.addingTimeInterval(-95),
+                    event: "Connected",
+                    clientLabel: "tcp://192.168.1.94:51422",
+                    detail: "Guest: ARAP 2.0 authenticated · assigned 500.3 (Zone \"Dial-In\")"
+                ),
+                ARAPActivityLogEntry(
+                    timestamp: now.addingTimeInterval(-96),
+                    event: "MNP4 Handshake",
+                    clientLabel: "tcp://192.168.1.94:51422",
+                    detail: "ATDT accepted (57,600 bps) · MNP4 LR k=8 N401=256"
+                ),
+                ARAPActivityLogEntry(
+                    timestamp: now.addingTimeInterval(-420),
+                    event: "Connected",
+                    clientLabel: "/dev/cu.usbserial-FT232R",
+                    detail: "eric: ARAP 2.0 DES mutual auth · assigned 500.2 (Zone \"Dial-In\")"
+                ),
+                ARAPActivityLogEntry(
+                    timestamp: now.addingTimeInterval(-421),
+                    event: "MNP4 Handshake",
+                    clientLabel: "/dev/cu.usbserial-FT232R",
+                    detail: "Direct MNP4 detected (57,600 bps) · MNP4 LR k=8 N401=256"
+                ),
+                ARAPActivityLogEntry(
+                    timestamp: now.addingTimeInterval(-600),
+                    event: "Started",
+                    clientLabel: "Server",
+                    detail: "cu.usbserial-FT232R + TCP :2323 · Net 500 · Zone \"Dial-In\""
+                ),
+            ]
         } else {
             isRunning = false
             isStarting = false
             snapshot = .stopped
             statusMessage = "ARAP Dial-In Server is off."
             selectedClientIndex = -1
+            logEntries = []
         }
     }
 
@@ -373,6 +499,7 @@ final class ARAPSharingService {
         snapshot = .stopped
         statusMessage = "ARAP Dial-In Server is off."
         selectedClientIndex = -1
+        logEntries = []
         errorMessage = ""
     }
 }

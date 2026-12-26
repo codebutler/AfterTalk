@@ -259,61 +259,19 @@ extension SettingsScreen {
 
         Spacing()
 
-        // Group 3: Connected Dial-In Clients
-        PlatinumGroupBox("Connected Dial-In Clients", width: tabInnerWidth) { [self] in
-            ListFontScope { [self] in
-                Table(
-                    "##arap_connected_clients",
-                    columns: 4,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, 96)
-                ) { [self] in
-                    TableSetupColumn("User", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
-                    TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.16)
-                    TableSetupColumn("Link", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
-                    TableSetupColumn("Traffic", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.26)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
-
-                    let rows = arap.snapshot.clients
-                    ForEachIndex(0..<rows.count) { i in
-                        let row = rows[i]
-                        TableNextRow()
-
-                        TableNextColumn()
-                        let ver = row.arapVersion?.displayName ?? row.phase.rawValue
-                        Text("\(row.userDisplay) (\(ver))")
-
-                        TableNextColumn()
-                        Text(row.addressDisplay)
-
-                        TableNextColumn()
-                        Text(row.transportDescription)
-
-                        TableNextColumn()
-                        Text("\(row.rxPackets) rx / \(row.txPackets) tx")
-                    }
-                }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
-            }
-
-            Spacing()
-            if arap.isRunning {
-                Caption("Total sessions served: \(arap.snapshot.totalSessionsServed) · Routed into AppleTalk Router when active.")
-            } else {
-                Caption("Start the ARAP server to accept dial-in connections from PowerBooks and Classic Macs.")
-            }
-        }
-
-        Spacing()
+        // Footer bar: Classic Mac software link on left + dedicated ARAP Activity monitor button on right.
+        // Live connected clients and session logs live in ARAPActivityScreen (Settings = config only).
+        let activityBtnW: Float = 152
         ClassicSoftwareLinks(
             prefix: "Classic Mac software:",
             links: [
                 ExternalLinkItem(label: "Apple Remote Access Client 2.1", url: "https://macintoshgarden.org/apps/apple-remote-access"),
             ]
         )
+        SameLine(offsetFromStartX: tabInnerWidth - activityBtnW)
+        Button("Show ARAP Activity...", size: ImVec2(activityBtnW, 0)) { [self] in
+            appState.openARAPActivityWindow()
+        }
 
         if !arap.errorMessage.isEmpty {
             Spacing()

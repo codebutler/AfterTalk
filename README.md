@@ -129,7 +129,7 @@ AFTERTALK_ARAP_PASSWORD="<password>" aft talk arap \
 aft talk arap --serial /dev/ttyUSB0 --baud 57600 --modem-answer --guest
 ```
 
-In `AfterTalkGUI`, configure serial/TCP dial-in ports, DES user accounts, virtual network/zone, and monitor live connected dial-in Macs in **Settings → ARAP**.
+In `AfterTalkGUI`, configure serial/TCP dial-in ports, DES user accounts, and virtual network/zone in **Settings → ARAP**, and monitor live connected dial-in Macs and session logs in the dedicated **ARAP Activity** window.
 
 ### Serverless P2P Trusted Peers (`aft p2p`)
 

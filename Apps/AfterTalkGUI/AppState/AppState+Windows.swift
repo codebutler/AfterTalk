@@ -169,6 +169,9 @@ extension AppState {
         case .retroProxyLog:
             showRetroProxyLog = false
             _focusedWindow = nil
+        case .arapActivity:
+            showARAPActivity = false
+            _focusedWindow = nil
         case nil:
             if let entry = _focusedGetInfo {
                 entry.isOpen = false
@@ -186,7 +189,8 @@ extension AppState {
 
     var hasAnyUtilityWindowOpen: Bool {
         showWidgetGallery || showSettings || showAppleShareActivity
-            || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter || showHelperMonitor || showRetroProxyLog
+            || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter
+            || showHelperMonitor || showRetroProxyLog || showARAPActivity
     }
 
     /// Show (or bring to front) the floating AfterTalk Toolbar palette.
