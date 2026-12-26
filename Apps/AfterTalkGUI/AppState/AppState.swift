@@ -284,9 +284,8 @@ final class AppState {
         if let storedNode = defaults.string(forKey: Self.localNodeDefaultsKey), !storedNode.isEmpty {
             globalLocalNode = storedNode
         }
-        if defaults.object(forKey: Self.browsingActiveDefaultsKey) != nil {
-            appleTalkBrowsingMode = defaults.bool(forKey: Self.browsingActiveDefaultsKey) ? 1 : 0
-        }
+        // AppleTalk browsing is always active by default now that Chooser no longer exposes an Inactive toggle.
+        appleTalkBrowsingMode = 1
         if defaults.object(forKey: Self.enableLToUDPDefaultsKey) != nil {
             enableLToUDP = defaults.bool(forKey: Self.enableLToUDPDefaultsKey)
         }

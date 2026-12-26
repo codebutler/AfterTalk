@@ -12,8 +12,8 @@
 //   - Network Assistant: multi-interface ANA / ARD computer list (AppleTalk "MLS 2.0"
 //     across all Settings-selected interfaces + IPv4 UDP 3283) with Observe, Control,
 //     Add IP, Info, Message, Lock/Unlock, and Admin actions.
-// - Lower-right AppleTalk Active / Inactive radio buttons and responsive footer button bar
-//   pinned cleanly above the Platinum WDEF grow box (`PlatinumForm.resizableBottomGutter`).
+// - Responsive footer button bar pinned cleanly above the Platinum WDEF grow box
+//   (`PlatinumForm.resizableBottomGutter`).
 
 import Foundation
 import SwiftImGui
@@ -309,11 +309,11 @@ struct ChooserScreen: Screen {
         .onTap { onSelect() }
     }
 
-    // MARK: - Right Column (Service List + Status + Lower-Right AppleTalk Active/Inactive)
+    // MARK: - Right Column (Service List + Status / Classic Software Links)
 
     @UIBuilder private func renderRightColumn(rows: [ChooserServerRow], width: Float, bodyHeight: Float) -> Void {
-        // Vertical chrome inside right column: header (22) + spacing (4) + status (22) + spacing (4) + radios (22) = 74pt
-        let listHeight = max(100, bodyHeight - 74)
+        // Vertical chrome inside right column: header (~21) + spacing (4) + status/links child (18) + bottom pad (3) = 46pt
+        let listHeight = max(100, bodyHeight - 46)
 
         switch state.selectedChooserService {
         case .appleShare:
@@ -329,7 +329,7 @@ struct ChooserScreen: Screen {
 
         Spacing()
 
-        // Reserved single-line status area (fixed height, black Geneva caption)
+        // Reserved single-line status / Classic Mac software links area
         Child(
             "##chooser_status",
             size: ImVec2(width, 18),
@@ -355,21 +355,6 @@ struct ChooserScreen: Screen {
                 }
             }
         }
-
-        Spacing()
-
-        // Authentic Mac OS 9 lower-right AppleTalk Active / Inactive toggle
-        let browsingBinding = Binding<Int32>(
-            get: { state.appleTalkBrowsingMode },
-            set: { newValue in
-                state.setAppleTalkBrowsingActive(newValue == 1)
-            }
-        )
-        Text("AppleTalk:").alignTextToFramePadding()
-        SameLine(spacing: 10)
-        RadioButtonInt("Active", value: browsingBinding, buttonValue: 1)
-        SameLine(spacing: 12)
-        RadioButtonInt("Inactive", value: browsingBinding, buttonValue: 0)
     }
 
     // MARK: - AppleShare Server List
