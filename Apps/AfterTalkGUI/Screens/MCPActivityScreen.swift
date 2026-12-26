@@ -233,10 +233,10 @@ struct MCPActivityScreen: Screen {
 
             Spacing()
             let footerOriginX = UI.cursorPos.x
-            let denyW: Float = 74
             let approveW: Float = 84
+            let denyW: Float = 74
             let revokeW: Float = 78
-            let buttonsW = denyW + approveW + revokeW + 16
+            let buttonsW = approveW + denyW + revokeW + 16
 
             let footerHint: String = {
                 if hasPendingSelection {
@@ -255,12 +255,12 @@ struct MCPActivityScreen: Screen {
             SameLine(spacing: 0)
             SetCursorPosX(max(footerOriginX + 240, footerOriginX + tableW - buttonsW))
             BeginDisabled(!hasPendingSelection) { [self] in
-                Button("Deny##mcp_deny", size: ImVec2(denyW, 0)) {
-                    mcp.denySelectedPending()
-                }
-                SameLine(spacing: 8)
                 Button("Approve##mcp_approve", size: ImVec2(approveW, 0)) {
                     mcp.approveSelectedPending()
+                }
+                SameLine(spacing: 8)
+                Button("Deny##mcp_deny", size: ImVec2(denyW, 0)) {
+                    mcp.denySelectedPending()
                 }
             }
             SameLine(spacing: 8)
