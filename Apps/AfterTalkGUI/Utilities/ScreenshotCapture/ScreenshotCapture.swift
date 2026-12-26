@@ -57,6 +57,8 @@ enum ScreenshotCapture {
                 await runRichViewersCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ARCHIVES_CAPTURE"] == "1" {
                 await runArchivesCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_OMARCHY_CAPTURE"] == "1" {
+                await runOmarchyAppearanceCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_FUSE_CAPTURE"] == "1" {
                 await runFuseSettingsCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ROUTER_CAPTURE"] == "1" {

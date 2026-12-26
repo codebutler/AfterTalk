@@ -1,0 +1,82 @@
+# Maintainer: Eric Butler <eric@codebutler.com>
+#
+# AfterTalk (prebuilt release binary) — Classic Mac OS AppleTalk, AFP, and PAP toolkit
+# Supports x86_64 and aarch64 (Apple Silicon Asahi/VMs, Raspberry Pi, etc.).
+
+pkgname=aftertalk-bin
+_pkgname=aftertalk
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Classic Mac OS AppleTalk, AFP, and PAP toolkit with Platinum GUI and CLI (prebuilt binary)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/codebutler/AfterTalk"
+license=('MIT')
+depends=(
+  'sdl3'
+  'libgl'
+  'libpng'
+  'fuse3'
+)
+optdepends=(
+  'ghostscript: Virtual LaserWriter PDF output'
+  'cups: forward print jobs to CUPS'
+  'xdg-utils: open FUSE-mounted AFP volumes in the default file manager'
+  'zenity: native file chooser dialogs in AfterTalkGUI'
+  'libnotify: desktop notifications for server messages and P2P requests'
+)
+provides=('aftertalk')
+conflicts=('aftertalk' 'aftertalk-git')
+install=aftertalk.install
+options=('!debug' '!strip')
+source=('aftertalk.desktop')
+source_x86_64=("${_pkgname}-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("${_pkgname}-${pkgver}-linux-aarch64.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-linux-aarch64.tar.gz")
+sha256sums=('SKIP')
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  local root="${srcdir}/${_pkgname}-${pkgver}-linux-${CARCH}"
+  if [[ ! -d "${root}" ]]; then
+    root="${srcdir}"
+  fi
+
+  install -Dm755 "${root}/bin/aft" "${pkgdir}/usr/bin/aft"
+  install -Dm755 "${root}/bin/AfterTalkGUI" "${pkgdir}/usr/bin/AfterTalkGUI"
+
+  if [[ -d "${root}/share/aftertalk/AfterTalk_AfterTalkGUI.resources" ]]; then
+    install -dm755 "${pkgdir}/usr/share/aftertalk"
+    cp -a "${root}/share/aftertalk/AfterTalk_AfterTalkGUI.resources" \
+      "${pkgdir}/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources"
+    find "${pkgdir}/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources" -type d -exec chmod 755 {} +
+    find "${pkgdir}/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources" -type f -exec chmod 644 {} +
+  fi
+
+  if [[ -f "${root}/share/applications/aftertalk.desktop" ]]; then
+    install -Dm644 "${root}/share/applications/aftertalk.desktop" \
+      "${pkgdir}/usr/share/applications/aftertalk.desktop"
+  else
+    install -Dm644 "${srcdir}/aftertalk.desktop" \
+      "${pkgdir}/usr/share/applications/aftertalk.desktop"
+  fi
+
+  local size icon_src
+  for size in 16 32 128 256 512; do
+    if [[ -f "${root}/share/icons/hicolor/${size}x${size}/apps/aftertalk.png" ]]; then
+      icon_src="${root}/share/icons/hicolor/${size}x${size}/apps/aftertalk.png"
+    elif [[ -f "${srcdir}/icons/hicolor/${size}x${size}/apps/aftertalk.png" ]]; then
+      icon_src="${srcdir}/icons/hicolor/${size}x${size}/apps/aftertalk.png"
+    else
+      continue
+    fi
+    install -Dm644 "${icon_src}" \
+      "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/aftertalk.png"
+  done
+
+  if [[ -f "${root}/LICENSE" ]]; then
+    install -Dm644 "${root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  elif [[ -f "${root}/share/licenses/${_pkgname}/LICENSE" ]]; then
+    install -Dm644 "${root}/share/licenses/${_pkgname}/LICENSE" \
+      "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}

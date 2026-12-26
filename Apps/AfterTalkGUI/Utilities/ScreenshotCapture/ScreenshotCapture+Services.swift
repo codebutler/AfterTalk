@@ -487,4 +487,57 @@ extension ScreenshotCapture {
         await waitFrames(150)
         PlatformBridge.exitProcess(0)
     }
+
+    /// Captures macOS Settings → Appearance (regression check) and Linux/Omarchy
+    /// Settings → Appearance (both active matched accent and no-theme-detected state).
+    static func runOmarchyAppearanceCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        await waitFrames(250)
+
+        let savedPlatformOverride = appState.mountUIPlatformOverride
+        let savedMatch = appState.matchOmarchyThemeAccent
+        let savedAccent = appState.omarchyThemeAccent
+
+        // 1. macOS Settings -> Appearance (confirm zero regression on macOS)
+        appState.mountUIPlatformOverride = .macOS
+        appState.matchOmarchyThemeAccent = false
+        appState.omarchyThemeAccent = nil
+        appState.applyCurrentScheme()
+        appState.selectedSettingsTab = 7
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("01-settings-appearance-macos.png", in: outputDir, focusedOnly: true)
+
+        // 2. Linux / Omarchy Settings -> Appearance (Tokyo Night accent matched)
+        appState.mountUIPlatformOverride = .linux
+        appState.omarchyThemeAccent = OmarchyThemeAccent(
+            color: RGBColor(red: 0x7A, green: 0xA2, blue: 0xF7),
+            source: .colorsToml,
+            themeName: "Tokyo Night"
+        )
+        appState.matchOmarchyThemeAccent = true
+        appState.applyCurrentScheme()
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("02-settings-appearance-omarchy-active.png", in: outputDir, focusedOnly: true)
+
+        // 3. Linux / Omarchy Settings -> Appearance (Unchecked / no theme detected)
+        appState.matchOmarchyThemeAccent = false
+        appState.omarchyThemeAccent = nil
+        appState.applyCurrentScheme()
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(300)
+        await snap("03-settings-appearance-linux-no-theme.png", in: outputDir, focusedOnly: true)
+
+        appState.showSettings = false
+        appState.mountUIPlatformOverride = savedPlatformOverride
+        appState.matchOmarchyThemeAccent = savedMatch
+        appState.omarchyThemeAccent = savedAccent
+        appState.applyCurrentScheme()
+        await waitFrames(150)
+        PlatformBridge.exitProcess(0)
+    }
 }

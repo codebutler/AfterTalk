@@ -140,4 +140,21 @@ struct MountPlatformSupportTests {
         #expect(LinuxFuseMountBaseDirectory.sanitizedVolumeDirectoryName(".") == "AFPVolume")
         #expect(LinuxFuseMountBaseDirectory.sanitizedVolumeDirectoryName("   ") == "AFPVolume")
     }
+
+    @Test("LinuxDesktopOpenCommand builds clean xdg-open argv for FUSE mount paths and web URLs")
+    func linuxDesktopOpenCommandFormatting() {
+        #expect(LinuxDesktopOpenCommand.executablePath == "/usr/bin/env")
+
+        let fuseMountURL = URL(fileURLWithPath: "/home/eric/AfterTalk/Macintosh HD-a1b2c3d4", isDirectory: true)
+        #expect(
+            LinuxDesktopOpenCommand.arguments(for: fuseMountURL) ==
+            ["xdg-open", "/home/eric/AfterTalk/Macintosh HD-a1b2c3d4"]
+        )
+
+        let webURL = URL(string: "https://github.com/codebutler/AfterTalk")!
+        #expect(
+            LinuxDesktopOpenCommand.arguments(for: webURL) ==
+            ["xdg-open", "https://github.com/codebutler/AfterTalk"]
+        )
+    }
 }

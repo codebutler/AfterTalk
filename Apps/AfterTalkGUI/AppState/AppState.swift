@@ -111,6 +111,8 @@ final class AppState {
     @State var selectedAURPPeerIndex: Int32 = -1
     @State var globalLocalNode: String = "1"
     @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
+    @State var matchOmarchyThemeAccent: Bool = false
+    @State var omarchyThemeAccent: OmarchyThemeAccent? = nil
     @State var autoDecodeArchivesOnUpload: Bool = true
 
     // MARK: - Chooser State
@@ -197,6 +199,12 @@ final class AppState {
            stored >= 0, stored < platinumSchemes.count {
             currentSchemeIndex = stored
         }
+        if defaults.object(forKey: OmarchyThemeParser.matchAccentUserDefaultsKey) != nil {
+            matchOmarchyThemeAccent = defaults.bool(forKey: OmarchyThemeParser.matchAccentUserDefaultsKey)
+        }
+        #if os(Linux)
+        omarchyThemeAccent = OmarchyThemeParser.loadCurrentLinuxAccent()
+        #endif
         if let storedAccess = defaults.object(forKey: Self.networkAccessDefaultsKey) as? Int,
            let mode = NetworkAccessMode(rawValue: Int32(storedAccess)) {
             networkAccessMode = mode.rawValue
@@ -369,11 +377,35 @@ final class AppState {
     func selectScheme(_ index: Int) {
         guard index >= 0, index < platinumSchemes.count else { return }
         currentSchemeIndex = index
-        platinumSchemes[index].apply()
         UserDefaults.standard.set(index, forKey: Self.schemeDefaultsKey)
+        if !(matchOmarchyThemeAccent && omarchyThemeAccent != nil) {
+            platinumSchemes[index].apply()
+        }
+    }
+
+    func setMatchOmarchyThemeAccent(_ enabled: Bool) {
+        matchOmarchyThemeAccent = enabled
+        UserDefaults.standard.set(enabled, forKey: OmarchyThemeParser.matchAccentUserDefaultsKey)
+        if enabled && omarchyThemeAccent == nil {
+            refreshOmarchyThemeAccent(applyIfMatched: false)
+        }
+        applyCurrentScheme()
+    }
+
+    func refreshOmarchyThemeAccent(applyIfMatched: Bool = true) {
+        #if os(Linux)
+        omarchyThemeAccent = OmarchyThemeParser.loadCurrentLinuxAccent()
+        #endif
+        if applyIfMatched {
+            applyCurrentScheme()
+        }
     }
 
     func applyCurrentScheme() {
+        if matchOmarchyThemeAccent, let accent = omarchyThemeAccent {
+            PlatinumScheme(name: accent.themeName ?? "Omarchy", ramp: accent.platinumRamp).apply()
+            return
+        }
         guard currentSchemeIndex >= 0, currentSchemeIndex < platinumSchemes.count else { return }
         platinumSchemes[currentSchemeIndex].apply()
     }

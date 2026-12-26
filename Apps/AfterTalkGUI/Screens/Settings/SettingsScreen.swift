@@ -62,6 +62,8 @@ struct SettingsScreen: Screen {
                     }
                     if newValue == 3 {
                         appState.printSharingService.refreshCUPSPrinters()
+                    } else if newValue == 7 {
+                        appState.refreshOmarchyThemeAccent()
                     }
                 }
             )

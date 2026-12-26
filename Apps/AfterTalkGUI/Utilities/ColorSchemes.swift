@@ -3,6 +3,7 @@
 //
 // Mac OS 9 Platinum color schemes — all 21 from the Appearance Manager
 
+import AfterTalkClient
 import CImGui
 
 struct PlatinumScheme {
@@ -12,6 +13,31 @@ struct PlatinumScheme {
     let c2: (UInt8, UInt8, UInt8)
     let c3: (UInt8, UInt8, UInt8)
     let c4: (UInt8, UInt8, UInt8)
+
+    init(
+        name: String,
+        c0: (UInt8, UInt8, UInt8),
+        c1: (UInt8, UInt8, UInt8),
+        c2: (UInt8, UInt8, UInt8),
+        c3: (UInt8, UInt8, UInt8),
+        c4: (UInt8, UInt8, UInt8)
+    ) {
+        self.name = name
+        self.c0 = c0
+        self.c1 = c1
+        self.c2 = c2
+        self.c3 = c3
+        self.c4 = c4
+    }
+
+    init(name: String, ramp: PlatinumAccentRamp) {
+        self.name = name
+        self.c0 = (ramp.c0.red, ramp.c0.green, ramp.c0.blue)
+        self.c1 = (ramp.c1.red, ramp.c1.green, ramp.c1.blue)
+        self.c2 = (ramp.c2.red, ramp.c2.green, ramp.c2.blue)
+        self.c3 = (ramp.c3.red, ramp.c3.green, ramp.c3.blue)
+        self.c4 = (ramp.c4.red, ramp.c4.green, ramp.c4.blue)
+    }
 
     func apply() {
         PlatinumSetColorScheme(

@@ -515,14 +515,29 @@ final class FSKitMountService {
                 }
                 self.activeFuseSessions[mountPath] = (session, runTask)
 
-                // Give fusermount3 a moment to register in /proc/mounts
-                try? await Task.sleep(for: .milliseconds(250))
-                self.statusMessage = readOnly
-                    ? "Mounted \"\(volumeName)\" read-only at \(mountPath)."
-                    : "Mounted \"\(volumeName)\" at \(mountPath)."
-                self.refreshMountedVolumes()
-                if revealInFinder {
-                    PlatformBridge.openURL(mountPointURL)
+                // Wait until fusermount3 registers the new mount in /proc/mounts
+                // (up to 1.5 s) before launching xdg-open so the host file manager
+                // always opens the mounted AFP volume instead of an empty directory.
+                var mountReady = false
+                for _ in 0..<30 {
+                    if self.activeFuseSessions[mountPath] == nil {
+                        break
+                    }
+                    let active = await Task.detached { FuseMountSession.listActiveMounts() }.value
+                    if active.contains(where: { $0.mountPoint == mountPath }) {
+                        mountReady = true
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                if self.activeFuseSessions[mountPath] != nil {
+                    self.statusMessage = readOnly
+                        ? "Mounted \"\(volumeName)\" read-only at \(mountPath)."
+                        : "Mounted \"\(volumeName)\" at \(mountPath)."
+                    self.refreshMountedVolumes()
+                    if revealInFinder && mountReady {
+                        PlatformBridge.openURL(mountPointURL)
+                    }
                 }
             } catch {
                 self.errorMessage = PlatinumForm.friendlyError(error)
