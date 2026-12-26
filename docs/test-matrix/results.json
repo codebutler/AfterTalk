@@ -1,39 +1,39 @@
 {
   "schemaVersion": 1,
-  "runId": "20261226-linux-wasm",
-  "timestamp": "2026-12-26T13:46:12Z",
-  "gitSha": "76d100d",
-  "gitBranch": "test/verify-phase1-fixes-live",
+  "runId": "20261226-wasm-p2p-xcode",
+  "timestamp": "2026-12-26T15:12:21Z",
+  "gitSha": "d2cbf5d",
+  "gitBranch": "test/wasm-p2p-100pct-and-xcode-fskit",
   "host": {
     "os": "darwin",
     "arch": "arm64",
-    "hostname": "local"
+    "hostname": "local+docker-swift-6.4.2-wasm"
   },
-  "label": "Phase 1 Fixes Live Verification (PRs #143/#144/#145/#146 + AFPServer follow-ups on headless Mac OS 8.1 & System 7.5.5)",
-  "notes": "Live zero-sudo re-verification of all 5 Phase 1 bug groups against headless QEMU Mac OS 8.1 (macos81) and read-only System 7.5.5 image (sys755): AFP 2.2 mount & FPChangePassword (#146), LaserWriter 8.5.1 LPR shortfall recovery & macOS SLP loopback (#145), Retro HTTP Proxy HTML entities/SVG->GIF/local HTML5+PNG (#144), and AfterTalkMCP mac_get_icon + client displayName + GUI mirroring (#143), plus two live-discovered AFPServer follow-up fixes (LocalFilesystemVolume FinderInfo persistence + FPByteRangeLock 0x01 for Mac OS 8.1 Network Trash).",
+  "label": "Wave 3C: WebAssembly P2P TR-007 (wasm 9/9 = 100%) & Xcode / Live macOS FSKit Verification (FS-002..004)",
+  "notes": "Verified WebAssembly TR-007 end-to-end with two isolated AfterTalkEmbed.wasm stations over an encrypted X25519+HKDF-SHA256+AES-256-GCM P2P link with RFC 1504 net-range collision remapping (65280..65534 -> 40000..40254), bringing wasm to 9/9 (100% PASS) across all 93/93 WASI proof steps in Docker swift:6.4.2-noble. Also fixed project.yml and LogHandler.log(event:) so AfterTalk.app, AfterTalkFS.appex, and AfterTalkHelper build in Xcode with 0 warnings under SWIFT_TREAT_WARNINGS_AS_ERRORS=YES, and live-verified macOS FSKit mount/POSIX ops (FS-002), FinderInfo+ResourceFork xattrs (FS-003), and transient-drop auto-reconnect (FS-004) without sudo. All prior results for every other target preserved untouched.",
   "summary": {
     "totalTests": 106,
     "totalCells": 848,
     "applicableCells": 542,
     "counts": {
-      "pass": 213,
+      "pass": 217,
       "fail": 0,
-      "skip": 184,
+      "skip": 180,
       "untested": 145,
       "na": 306,
       "planned": 0
     },
-    "passRate": 39.3,
+    "passRate": 40.04,
     "byTarget": {
       "host-macos": {
-        "pass": 93,
+        "pass": 96,
         "fail": 0,
-        "skip": 8,
+        "skip": 5,
         "untested": 0,
         "na": 5,
         "planned": 0,
         "applicable": 101,
-        "passRate": 92.08
+        "passRate": 95.05
       },
       "host-linux": {
         "pass": 99,
@@ -96,14 +96,14 @@
         "passRate": 0.0
       },
       "wasm": {
-        "pass": 8,
+        "pass": 9,
         "fail": 0,
-        "skip": 1,
+        "skip": 0,
         "untested": 0,
         "na": 97,
         "planned": 0,
         "applicable": 9,
-        "passRate": 88.89
+        "passRate": 100.0
       }
     }
   },
@@ -1662,18 +1662,18 @@
         "notes": ""
       },
       "wasm": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "node --check Embed/web/p2p-client.js + Embed/build.sh (live two-tab WebRTC browser test skipped)",
-        "stdout": "node --check Embed/web/p2p-client.js: OK\nAfterTalkEmbed.wasm 85/85 WASI station proofs passed.",
+        "status": "pass",
+        "durationMs": 7917.0,
+        "command": "Embed/build.sh (Docker swift:6.4.2-noble + swift-6.4.2-RELEASE_wasm + Node v22: node --check Embed/web/p2p-client.js + node Embed/test/p2p-ops.mjs AfterTalkEmbed.wasm)",
+        "stdout": "/build-wasm/dist/AfterTalkEmbed.wasm: raw 10.37 MB (10366036 B), brotli 2.64 MB (2641858 B)\n    55ms PASS Pairwise topic & ephemeral X25519 ECDH + HKDF-SHA256 handshake \u2014 topic=b789af84296a\u2026 fpA=F542-34C9 fpB=5737-FC95 (26 ms)\n    58ms PASS Encrypted ctrl hello + routesSync with colliding 65280..65534 \u2192 alias 40000..40254 \u2014 65280..65534 \u2192 40000..40254 (200..202 kept identity) (2 ms)\n    59ms PASS AES-256-GCM tamper detection & 64-bit ReplayWindow reject forged/replayed wire frames \u2014 tampered tag rejected; duplicate seq rejected by 64-bit ReplayWindow (1 ms)\n  4545ms PASS Boot Bob (WASM AFP server on LAN-B) & Alice (WASM client on LAN-A) + RTMP router learning \u2014 Bob at 65418.160 on LAN-B; both stations learned A-ROUTER 65280.254 (4486 ms)\n  7108ms PASS Alice discovers Bob over encrypted P2P with remapped network in 40000..64999 \u2014 Bob P2P Server:AFPServer@* at 40138.160.250 (remapped from 65418.160) (2559 ms)\n  7774ms PASS Alice clientConnect + Guest login to Bob's remapped P2P alias address \u2014 Bob P2P Server / AfterTalk / AFPVersion 2.1, AFPVersion 2.0 (664 ms)\n  7803ms PASS AFP over encrypted P2P: list volumes, enumerate, download 10 KB, upload 7 KB, rename, delete \u2014 Read Me (48 B), Big File (10000 B), Upload/Rename/Delete (7000 B), Locked \u2192 -5031 (29 ms)\n  7915ms PASS Encrypted wire audit + clean P2P teardown & goodbye \u2014 AES-256-GCM DDP pkts A\u2192B=74, B\u2192A=52; remapped ingress/egress A=(52/71), B=(74/52) (113 ms)\n  7916ms \u2500\u2500 summary: 8/8 passed \u2500\u2500\n  7917ms wire packets: A\u2192B=81, B\u2192A=59",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "Punch [0xAF 0x50 pub32 tag16] -> HKDF-SHA256 (lo->hi/hi->lo) -> AES-256-GCM [0xAF 0x54 seq8 ct tag16]; 65280..65534 -> 40000..40254; 81/59 encrypted P2P packets",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T13:46:12Z",
-        "notes": "AfterTalkEmbed.wasm station proofs (85/85) and Embed/web/p2p-client.js syntax verified; live two-tab browser WebRTC + Trystero Nostr signaling requires interactive browser environment."
+        "updatedAt": "2026-12-26T15:12:21Z",
+        "notes": "End-to-end two-station WebAssembly P2P proof (Embed/test/p2p-ops.mjs, 8/8 passed) inside Docker swift:6.4.2-noble + Node v22, plus all 6 Embed/test/*.mjs proofs (93/93 steps total) and node --check Embed/web/p2p-client.js. Two isolated AfterTalkEmbed.wasm stations on colliding 65280..65534 LANs completed X25519+HKDF-SHA256 handshake, AES-256-GCM framing with tamper & 64-bit ReplayWindow rejection, RFC 1504 NetworkNumberRemapper allocation (40000..40254), passive RTMP router learning, NBP BrRq->LkUp->LkUp-Reply discovery at remapped 40000..40254, and full AFP read/write/rename/delete/read-only checks."
       }
     },
     "TR-008": {
@@ -3838,18 +3838,18 @@
     },
     "FS-002": {
       "host-macos": {
-        "status": "skip",
-        "durationMs": 3.0,
-        "command": "mount -F -t aft",
-        "stdout": "Mount Platform Support & Linux FUSE Helpers: 1 passed, 0 failed, 0 skipped (3.0ms)",
+        "status": "pass",
+        "durationMs": 4200.0,
+        "command": "xcodegen generate && xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalk -configuration Debug CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build && mount -F -t aft 'aft://guest@127.0.0.1:24549/LiveVol' /tmp/fskit-live-mnt",
+        "stdout": "=== FS-002: mount -F -t aft + POSIX ops ===\naft://guest@127.0.0.1:24549/LiveVol on /private/tmp/fskit-live-mnt-66168 (aft, nodev, nosuid, noowners, noatime, fskit, mounted by eric)\nFS-002 read sha: orig=095d065769989e19582afc2a3f716f24d8f3b8ece6939a1fe0f00251a6de6183 mnt=095d065769989e19582afc2a3f716f24d8f3b8ece6939a1fe0f00251a6de6183\nFS-002 write sha: mnt=3243f26f14330ec9b70939a9526df916d2ffcc51495ecaeb5aacb966ee6d11f2 disk=3243f26f14330ec9b70939a9526df916d2ffcc51495ecaeb5aacb966ee6d11f2\nFS-002 PASS (POSIX read/write/mkdir/rename/delete verified)\nUMOUNT PASS",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Unit tests passed; live macOS FSKit mount requires installed AfterTalk.app + AfterTalkHelper launchd system daemon (zero-sudo phase)."
+        "updatedAt": "2026-12-26T15:12:21Z",
+        "notes": "Xcode Debug build of AfterTalk.app, AfterTalkFS.appex, and AfterTalkHelper succeeded with 0 target warnings under SWIFT_TREAT_WARNINGS_AS_ERRORS=YES (after fixing project.yml swift-nio C modulemaps, adding AFPFuse/NIOHTTP1/NIOWebSocket/CYaml, and implementing LogHandler.log(event:) in AfterTalkHelper & AfterTalkFS). Live unprivileged macOS FSKit mount via active AfterTalkFS + AfterTalkHelper against local aft afp serve --tcp-only passed: mount -F -t aft, POSIX read/write SHA-256 verified, mkdir, mv rename, rm, rmdir, and clean umount."
       },
       "host-linux": {
         "status": "na"
@@ -3908,18 +3908,18 @@
     },
     "FS-003": {
       "host-macos": {
-        "status": "skip",
-        "durationMs": 39.0,
-        "command": "xattr -l /tmp/afpmount/*",
-        "stdout": "DataWriterTests: 1 passed, 0 failed, 0 skipped (27.0ms)\nMetadataWriterTests: 1 passed, 0 failed, 0 skipped (12.0ms)",
+        "status": "pass",
+        "durationMs": 500.0,
+        "command": "xattr -l /tmp/fskit-live-mnt/Fixture.txt && xattr -px com.apple.FinderInfo && xattr -px com.apple.ResourceFork",
+        "stdout": "=== FS-003: FSKit xattr (FinderInfo + ResourceFork) ===\ncom.apple.FinderInfo: TEXTttxt\ncom.apple.ResourceFork: \nFS-003 FinderInfo: expected=5445585474747874000000000000000000000000000000000000000000000000 got=5445585474747874000000000000000000000000000000000000000000000000\nFS-003 ResourceFork: expected=0000010000000110000000100000001e414654455254414c4b20525352432100 got=0000010000000110000000100000001e414654455254414c4b20525352432100\nFS-003 PASS (FinderInfo & ResourceFork match byte-for-byte)",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "MetadataWriter unit tests passed; live FSKit xattr check requires installed AfterTalkFS extension."
+        "updatedAt": "2026-12-26T15:12:21Z",
+        "notes": "Live macOS FSKit xattr verification on mounted aft:// share passed byte-for-byte: com.apple.FinderInfo (32 bytes, TEXT/ttxt) and com.apple.ResourceFork (32 bytes) matched backing fixtures exactly."
       },
       "host-linux": {
         "status": "na"
@@ -3978,18 +3978,18 @@
     },
     "FS-004": {
       "host-macos": {
-        "status": "skip",
-        "durationMs": 114.0,
-        "command": "FSKit reconnect",
-        "stdout": "XPCTransportFixesTests: 1 passed, 0 failed, 0 skipped (114.0ms)",
+        "status": "pass",
+        "durationMs": 2500.0,
+        "command": "kill aft afp serve -> restart aft afp serve -> ls & shasum & cat on existing FSKit mount",
+        "stdout": "=== FS-004: FSKit auto-reconnect after transient server drop ===\n-rw-r--r--     1 eric  staff     30 Dec 26 10:11 AfterReconnect.txt\nFS-004 post-reconnect read sha: 095d065769989e19582afc2a3f716f24d8f3b8ece6939a1fe0f00251a6de6183 (expected 095d065769989e19582afc2a3f716f24d8f3b8ece6939a1fe0f00251a6de6183)\nFS-004 new file text: Post-reconnect file contents!\nFS-004 PASS (transparent reconnect without remount)\nUMOUNT PASS",
         "stderr": "",
         "packetSnippet": "",
         "screenshots": {
           "guest": null,
           "gui": null
         },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "XPCTransportFixesTests passed; live FSKit reconnect requires installed AfterTalkFS extension."
+        "updatedAt": "2026-12-26T15:12:21Z",
+        "notes": "Live macOS FSKit auto-reconnect verified: terminated local aft afp serve while mounted, added AfterReconnect.txt on backing share, restarted aft afp serve on the same port, and verified transparent recovery via the existing FSKit mount (ls, SHA-256 read of original Fixture.txt, and cat of new AfterReconnect.txt) with zero stale-handle lockups or AfterTalkFS crashes, followed by clean umount."
       },
       "host-linux": {
         "status": "na"

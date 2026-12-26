@@ -303,6 +303,18 @@ struct NetworkNumberRemapperTests {
         let mappedOut = remapper.rewriteEgress(outbound)
         #expect(mappedOut.destination.network == 102)
         #expect(mappedOut.source.network == 300)
+
+        // Symmetrical collision: when both LANs occupy 100..105, ingress must rewrite
+        // remote source 102 -> aliasStart + 2 while preserving local destination 100!
+        let symmetricIn = DDPDatagram(
+            source: AppleTalkAddress(network: 102, node: 42, socket: 250),
+            destination: AppleTalkAddress(network: 100, node: 7, socket: 128),
+            protocolType: DDPConstants.protocolATP,
+            payload: Data([0x80, 0x00, 0x00, 0x01, 0, 0, 0, 0])
+        )
+        let mappedSymIn = remapper.rewriteIngress(symmetricIn)
+        #expect(mappedSymIn.source.network == aliasStart + 2)
+        #expect(mappedSymIn.destination.network == 100)
     }
 }
 
