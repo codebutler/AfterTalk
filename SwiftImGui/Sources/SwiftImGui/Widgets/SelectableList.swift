@@ -23,6 +23,7 @@ public struct SelectableList: UIComponent {
     private var _rowIsDivider: ((Int) -> Bool)?
     private var _rowSectionHeader: ((Int) -> String?)?
     private var _sectionHeaderFont: UnsafeMutablePointer<ImFont>?
+    private var _rowHeight: Float?
 
     public init(
         count: Int,
@@ -75,6 +76,13 @@ public struct SelectableList: UIComponent {
     public func sectionHeaderFont(_ font: UnsafeMutablePointer<ImFont>?) -> SelectableList {
         var copy = self
         copy._sectionHeaderFont = font
+        return copy
+    }
+
+    /// Optional explicit minimum height in points for selectable rows.
+    public func rowHeight(_ height: Float) -> SelectableList {
+        var copy = self
+        copy._rowHeight = height
         return copy
     }
 
@@ -160,7 +168,7 @@ public struct SelectableList: UIComponent {
                 let selectableFlags = disabled
                     ? ImGuiSelectableFlags(ImGuiSelectableFlags_Disabled.rawValue)
                     : ImGuiSelectableFlags(0)
-                let minRowH = max(18.0, ImGui.GetTextLineHeight())
+                let minRowH = max(_rowHeight ?? 18.0, ImGui.GetTextLineHeight())
                 if ImGui.Selectable("##row", &isSelected, selectableFlags, ImVec2(0, minRowH)), !disabled {
                     selection.value = Int32(i)
                 }

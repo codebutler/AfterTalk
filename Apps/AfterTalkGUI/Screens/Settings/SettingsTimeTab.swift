@@ -13,75 +13,72 @@ import AppleTalkCore
 import AppleTalkP2P
 
 extension SettingsScreen {
-    // MARK: - Tab 5: Time Server
+    // MARK: - Pane 5: Time Server
 
-    @UIBuilder func renderTimeTab() -> Void {
-        let boxInnerWidth: Float = tabInnerWidth - 20
+    private var effectiveTimeInterface: String {
+        let timeInterfaces = appState.printSharingInterfaces
+        if !timeServer.selectedInterface.isEmpty && timeInterfaces.contains(timeServer.selectedInterface) {
+            return timeServer.selectedInterface
+        }
+        if !appState.selectedInterfaceName.isEmpty && timeInterfaces.contains(appState.selectedInterfaceName) {
+            return appState.selectedInterfaceName
+        }
+        return timeInterfaces.first ?? ""
+    }
+
+    @UIBuilder func renderTimeHeader(width: Float) -> Void {
+        let timeInterfaces = appState.printSharingInterfaces
+        let iface = effectiveTimeInterface
+
+        let title: String
+        let subtitle: String
+        let control: SettingsServiceControl
+
+        if timeServer.isRunning {
+            title = "Network Time Server is on."
+            subtitle = "\(timeServer.statusMessage) · \(PlatinumForm.plural(Int(min(timeServer.totalRequests, UInt64(Int.max))), "sync"))"
+            control = .running { [self] in timeServer.stop() }
+        } else if timeServer.isStarting {
+            title = "Starting Network Time Server..."
+            subtitle = "Binding TimeLord ATP and/or SNTP UDP..."
+            control = .starting { [self] in timeServer.stop() }
+        } else {
+            title = "Network Time Server is off."
+            subtitle = "Syncs Classic Mac clocks over TimeLord (ATP) and SNTP/NTP (UDP)."
+            let validTimeLord = !timeServer.enableTimeLord || !timeInterfaces.isEmpty
+            let validSNTP = !timeServer.enableSNTP || timeServer.parsedSNTPPort != nil
+            let canStart = (timeServer.enableTimeLord || timeServer.enableSNTP) && validTimeLord && validSNTP
+            control = .stopped(canStart: canStart) { [self] in
+                timeServer.start(
+                    availableInterfaces: timeInterfaces,
+                    useXPC: appState.shouldUseHelper(forInterface: iface)
+                )
+            }
+        }
+
+        renderPaneHeader(
+            id: "time",
+            icon: SystemIconTextures.shared.appleTalk32,
+            title: title,
+            subtitle: subtitle,
+            width: width,
+            serviceControl: control
+        )
+    }
+
+    @UIBuilder func renderTimeBody(width: Float) -> Void {
+        let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
             labels: ["Server Name:", "Interface:", "Time Zone:", "UDP Port:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(140, boxInnerWidth - labelColX)
-
-        // Header with icon, live summary, and Start/Stop button
-        Image(textureID: SystemIconTextures.shared.appleTalk32, size: ImVec2(32, 32))
-        SameLine(spacing: 12)
-        Group {
-            if timeServer.isRunning {
-                Text("Network Time Server is on.")
-                Caption("\(timeServer.statusMessage) · \(PlatinumForm.plural(Int(min(timeServer.totalRequests, UInt64(Int.max))), "sync"))")
-            } else if timeServer.isStarting {
-                Text("Starting Network Time Server...")
-                Caption("Binding TimeLord ATP and/or SNTP UDP...")
-            } else {
-                Text("Network Time Server is off.")
-                Caption("Syncs Classic Mac clocks over TimeLord (ATP) and SNTP/NTP (UDP).")
-            }
-        }
-
-        let timeInterfaces = appState.printSharingInterfaces
         let timeInterfaceItems = appState.printSharingInterfaceItems
-        let effectiveTimeInterface: String = {
-            if !timeServer.selectedInterface.isEmpty && timeInterfaces.contains(timeServer.selectedInterface) {
-                return timeServer.selectedInterface
-            }
-            if !appState.selectedInterfaceName.isEmpty && timeInterfaces.contains(appState.selectedInterfaceName) {
-                return appState.selectedInterfaceName
-            }
-            return timeInterfaces.first ?? ""
-        }()
-
-        let startBtnW: Float = 84
-        SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
-        if timeServer.isRunning {
-            Button("Stop", size: ImVec2(startBtnW, 0)) { [self] in
-                timeServer.stop()
-            }
-        } else if timeServer.isStarting {
-            Button("Cancel", size: ImVec2(startBtnW, 0)) { [self] in
-                timeServer.stop()
-            }
-        } else {
-            let validTimeLord = !timeServer.enableTimeLord || !timeInterfaces.isEmpty
-            let validSNTP = !timeServer.enableSNTP || timeServer.parsedSNTPPort != nil
-            let canStart = (timeServer.enableTimeLord || timeServer.enableSNTP) && validTimeLord && validSNTP
-            BeginDisabled(!canStart) { [self] in
-                Button("Start", size: ImVec2(startBtnW, 0)) { [self] in
-                    timeServer.start(
-                        availableInterfaces: timeInterfaces,
-                        useXPC: appState.shouldUseHelper(forInterface: effectiveTimeInterface)
-                    )
-                }
-            }
-        }
-
-        Spacing()
-
         let locked = timeServer.isRunning || timeServer.isStarting
 
         // Group 1: TimeLord over AppleTalk ATP
-        PlatinumGroupBox("TimeLord (AppleTalk ATP — System 6–8.1 / Apple IIgs)", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("TimeLord (AppleTalk ATP — System 6–8.1 / Apple IIgs)", width: width) { [self] in
             BeginDisabled(locked) { [self] in
                 let enableTLBinding = Binding<Bool>(
                     get: { timeServer.enableTimeLord },
@@ -142,7 +139,7 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: Local SNTP / NTP responder (UDP 123)
-        PlatinumGroupBox("SNTP / NTP Server (UDP — Mac OS 8.5–9 Date & Time)", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("SNTP / NTP Server (UDP — Mac OS 8.5–9 Date & Time)", width: width) { [self] in
             BeginDisabled(locked) { [self] in
                 let enableSNTPBinding = Binding<Bool>(
                     get: { timeServer.enableSNTP },
@@ -176,7 +173,7 @@ extension SettingsScreen {
         Spacing()
 
         // Group 3: Recent syncs table
-        PlatinumGroupBox("Recent Syncs", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Recent Syncs", width: width) { [self] in
             ListFontScope { [self] in
                 Table(
                     "##time_recent_syncs",
@@ -226,12 +223,7 @@ extension SettingsScreen {
             ]
         )
 
-        if !timeServer.errorMessage.isEmpty {
-            Spacing()
-            Text(timeServer.errorMessage)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-        }
+        renderPaneError(timeServer.errorMessage)
     }
 
 }

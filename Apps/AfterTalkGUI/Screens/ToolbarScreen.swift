@@ -139,7 +139,7 @@ struct ToolbarScreen: Screen {
                 MenuItem("Retro Proxy Settings...") {
                     appState.openRetroProxySettingsWindow()
                 }
-                MenuItem("Retro Proxy Log...") {
+                MenuItem("Proxy Activity...") {
                     appState.openRetroProxyLogWindow()
                 }
                 MenuItem("NetBoot Settings...") {
@@ -183,7 +183,7 @@ struct ToolbarScreen: Screen {
                 toggled: appState.showPrinters || printing.isRunning,
                 tooltip: printersTooltip
             ) { [self] in
-                MenuItem("Printers...") {
+                MenuItem("Printing Activity...") {
                     appState.openPrintersWindow()
                 }
                 MenuItem("Virtual Printers", selected: printingToggle, enabled: canTogglePrinting) {

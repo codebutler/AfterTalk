@@ -10,7 +10,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), dedicated **Printers**, **NetBoot Activity**, & **Dial-In Activity** monitors, **Apple Network Assistant** (Lab List, Observe Thumbnail Grid, live Observe/Control Remote Screen window, inventory, messages, and Screen Curtain), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Appearance with **System / Light / Dark Platinum** modes and **System** + 21 Classic Platinum Variations) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), dedicated **AppleShare Activity**, **Printing Activity**, **Proxy Activity**, **NetBoot Activity**, **Dial-In Activity**, & **MCP Activity** monitors, **Apple Network Assistant** (Lab List, Observe Thumbnail Grid, live Observe/Control Remote Screen window, inventory, messages, and Screen Curtain), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Appearance with **System / Light / Dark Platinum** modes and **System** + 21 Classic Platinum Variations) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
 - **Apple Network Assistant (`Libraries/AppleNetworkAssistant`, `aft ana`)** - Authentic Apple Network Assistant (ANA 3.6–4.0) & Apple Remote Desktop (ARD 1.0–1.2) `NetCommander` client over **AppleTalk DDP** (static socket `0x27`, DDP protocol type `0xAF`, NBP `"MLS 2.0"`) and **IPv4 UDP port `3283`**: unauthenticated discovery (`0x15`→`0x06`) & 226 B status polling (`0x14`→`0x01`), 4-tier `0x7D01`→`0x7D00` auth (Classic `Hash32`+`"Mike"`, ANA 3.x `Hash32`, ARD 1.2 `"DHEX"` 512-bit DH + MD5 + AES-128-ECB, ARD 1.0 `crypt`+SHA-1), inventory (`0x16`), messages (`0x1E`), Screen Curtain (`0x1F`), open apps (`0x42`), Empty Trash (`0x26`), logout (`0x41`), power (`0x3D`), Wake-on-LAN (`0x1388`), 32×32 adaptive-palette RGB555 tile streaming (`0x03`) with 4,001-slot tile cache, Classic CLUT/rects, 32-packet selective-repeat ARQ (`0x05`), and unified `0x20` mouse/keyboard input (40 B cleartext / 48 B AES-128-ECB)
 - **Serverless P2P Trusted Peers (`Libraries/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
 - **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), **TashTalk** USB LocalTalk, **ARAP Dial-In**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
@@ -255,7 +255,7 @@ Claude Desktop / Cursor configuration (`claude_desktop_config.json` or `.cursor/
 }
 ```
 
-In `AfterTalkGUI`, configure the built-in MCP bridge and copy the ready-to-paste client config in **Settings → MCP**, and review/approve first-time MCP clients, revoke access, or inspect live tool activity in the dedicated **MCP Activity** window (accessible from the toolbar Utilities menu or **Settings → MCP → Show MCP Activity…**).
+In `AfterTalkGUI`, configure the built-in MCP bridge and copy the ready-to-paste client config in **Settings → MCP**, and review/approve first-time MCP clients, revoke access, or inspect live tool activity in the dedicated **MCP Activity** window (accessible from the toolbar Utilities menu or **Settings → MCP → Activity…**).
 
 ### Built-in AppleTalk Router (`aft router`)
 
@@ -333,7 +333,7 @@ aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 aft macip start --interface ltoudp --name "AfterTalk MacIP"
 ```
 
-In `AfterTalkGUI`, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Show MacIP Leases…** button).
+In `AfterTalkGUI`, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Leases…** button in the Settings header).
 
 ### AppleTalk Printing (`aft print`)
 
@@ -363,7 +363,7 @@ aft print serve --ltoudp --name "Virtual LaserWriter" --cups-printer My_Printer
 
 > **Color StyleWriter / GrayShare scope:** Virtual Color StyleWriter / GrayShare runs over **ADSP** (`Printer Share` v1.1.3 12-opcode RPC `0x00..0x17`), advertises authentic spaceless NBP types (`ColorStyleWriter2400`, `StyleWriter1200`, `ColorStyleWriterPro`), receives dual-fork QuickDraw `strm` spool files (`Indx`/`Shpe`/`Text`/`BitM`/`PixM`/etc. + resources) preserved losslessly as `.swraw`, and renders diagnostic plain-text or PCL3 streams to PDF/PNG.
 
-In `AfterTalkGUI`, discovered AppleTalk printers appear in **Chooser → LaserWriter** with live status and file printing, simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option are configured in **Settings → Printing**, and live virtual printer status & recent print jobs are monitored in the dedicated **Printers** window (accessible from the floating toolbar or **Settings → Printing → Show Printers…**).
+In `AfterTalkGUI`, discovered AppleTalk printers appear in **Chooser → LaserWriter** with live status and file printing, simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option are configured in **Settings → Printing**, and live virtual printer status & recent print jobs are monitored in the dedicated **Printing Activity** window (accessible from the floating toolbar or **Settings → Printing → Activity…**).
 
 ### Program Linking / Remote Apple Events (`aft ppc`)
 
@@ -490,7 +490,7 @@ sudo aft netboot serve --images-dir ~/NetBoot \
   --netboot1-mask 255.255.255.0
 ```
 
-In `AfterTalkGUI`, open **Settings → NetBoot** (or **Network → NetBoot Settings...**) to select your NetBoot images folder, inspect discovered `.nbi` / `Mac OS ROM` sets, and configure optional NetBoot 1.0 BOOTP reservations, and open **NetBoot Activity** (**Network → NetBoot Activity...** or **Show NetBoot Activity...**) to monitor live BSDP, NetBoot 1.0, TFTP, and AFP boot events.
+In `AfterTalkGUI`, open **Settings → NetBoot** (or **Network → NetBoot Settings...**) to select your NetBoot images folder, inspect discovered `.nbi` / `Mac OS ROM` sets, and configure optional NetBoot 1.0 BOOTP reservations, and open **NetBoot Activity** (**Network → NetBoot Activity...** or **Activity...** in the Settings header) to monitor live BSDP, NetBoot 1.0, TFTP, and AFP boot events.
 
 ### Mounting AFP Volumes on Linux (FUSE 3)
 

@@ -38,53 +38,40 @@ struct ARAPActivityScreen: Screen {
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .arapActivity }
 
-            // Header bar: AppleTalk icon, live status summary, Start/Stop + Settings buttons
-            ContentRegion { avail in
-                let originX = UI.cursorPos.x
-                let actionW: Float = 84
-                let settingsW: Float = 88
-                let controlsW = actionW + settingsW + 8
+            // Consistent Activity window header: icon + status + Settings... + Start/Stop
+            ContentRegion { [self] avail in
+                let headerTitle: String
+                let headerSubtitle: String
+                let headerControl: ServiceHeaderControl
 
-                Image(textureID: SystemIconTextures.shared.appleTalk32, size: ImVec2(32, 32))
-                SameLine(spacing: 12)
-                Group {
-                    if arap.isRunning {
-                        Text("Dial-In Server is on.")
-                        Caption("\(arap.statusMessage) · \(PlatinumForm.plural(arap.snapshot.clients.count, "client"))")
-                    } else if arap.isStarting {
-                        Text("Starting Dial-In Server...")
-                        Caption("Opening serial / TCP ARAP dial-in listeners...")
-                    } else {
-                        Text("Dial-In Server is off.")
-                        Caption("Start the Dial-In server here or in Settings → Dial-In.")
-                    }
-                }
-
-                SameLine(spacing: 0)
-                SetCursorPosX(max(originX + 320, originX + avail.x - controlsW))
                 if arap.isRunning {
-                    Button("Stop", size: ImVec2(actionW, 0)) { [self] in
-                        arap.stop()
-                    }
+                    headerTitle = "Dial-In Server is on."
+                    headerSubtitle = "\(arap.statusMessage) · \(PlatinumForm.plural(arap.snapshot.clients.count, "client"))"
+                    headerControl = .running { [self] in arap.stop() }
                 } else if arap.isStarting {
-                    Button("Cancel", size: ImVec2(actionW, 0)) { [self] in
-                        arap.stop()
-                    }
+                    headerTitle = "Starting Dial-In Server..."
+                    headerSubtitle = "Opening serial / TCP ARAP dial-in listeners..."
+                    headerControl = .starting { [self] in arap.stop() }
                 } else {
-                    BeginDisabled(!arap.canStart) { [self] in
-                        Button("Start", size: ImVec2(actionW, 0)) { [self] in
-                            arap.start(attachedRouter: appState.routerService.activeRouter)
-                        }
+                    headerTitle = "Dial-In Server is off."
+                    headerSubtitle = "Start the Dial-In server here or in Settings → Dial-In."
+                    headerControl = .stopped(canStart: arap.canStart) { [self] in
+                        arap.start(attachedRouter: appState.routerService.activeRouter)
                     }
                 }
 
-                SameLine(spacing: 8)
-                Button("Settings...", size: ImVec2(settingsW, 0)) { [self] in
-                    appState.openARAPSettingsWindow()
-                }
+                ServiceHeaderBar(
+                    id: "arap_act",
+                    icon: SystemIconTextures.shared.chooser32,
+                    title: headerTitle,
+                    subtitle: headerSubtitle,
+                    width: avail.x,
+                    secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Dial-In Settings") { [self] in
+                        appState.openARAPSettingsWindow()
+                    },
+                    serviceControl: headerControl
+                )
             }
-
-            Spacing()
 
             ContentRegion { avail in
                 let boxWidth = avail.x

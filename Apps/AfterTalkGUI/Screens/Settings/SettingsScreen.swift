@@ -1,12 +1,15 @@
 // SettingsScreen.swift
 // AfterTalkGUI
 //
-// Single unified AfterTalk Settings window (Cmd+,) with 4 authentic Mac OS 9 Platinum CDEF 8 tabs:
-// - AppleTalk:  automatic multi-interface discovery, live interface status with inline Helper setup,
-//               and Advanced options (Network Access routing, Local Node with validation).
-// - Finder:     AfterTalk File System (FSKit) extension and AfterTalk Helper status.
-// - AppleShare: AFP 2.x local folder sharing setup (Network Identity, Shared Folders, Access).
-// - Appearance: Classic Mac OS 9 Platinum color variation picker with live color swatches.
+// Unified AfterTalk Settings window (Cmd+,) using a Classic Mac OS 9 Platinum
+// master-detail layout:
+// - Left navigation list: beveled white inset list box with Platinum CDEF 21
+//   section headers ("General" / "Services"), 16x16 Classic Mac icons, and
+//   right-aligned service status dots (green = running, amber = starting,
+//   red = error, muted = off).
+// - Right detail pane: consistent pinned header (32x32 icon, title, 1-line
+//   status subtitle, companion monitor window button, and rightmost Start/Stop
+//   button), etched separator, and scrollable configuration body.
 
 import Foundation
 import RetroProxy
@@ -16,6 +19,47 @@ import CImGui
 import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
+
+/// Stable Settings pane identifiers whose raw values match `AppState.selectedSettingsTab`
+/// (preserved for MCP `gui_dispatch`, menus, toolbar shortcuts, and screenshot QA).
+enum SettingsPane: Int32 {
+    case appleTalk = 0
+    case finder = 1
+    case appleShare = 2
+    case printing = 3
+    case macIP = 4
+    case time = 5
+    case proxy = 6
+    case netBoot = 7
+    case dialIn = 8
+    case appearance = 9
+    case mcp = 10
+}
+
+/// Service runtime indicator shown as a right-aligned status dot in the left nav list.
+enum SettingsServiceDotState {
+    case none
+    case stopped
+    case starting
+    case running
+    case error
+
+    var tooltipSuffix: String? {
+        switch self {
+        case .none: return nil
+        case .stopped: return "Off"
+        case .starting: return "Starting..."
+        case .running: return "Running"
+        case .error: return "Error"
+        }
+    }
+}
+
+/// Companion monitor / activity window button placed consistently in the pane header.
+typealias SettingsMonitorAction = ServiceHeaderAction
+
+/// Primary Start / Stop / Cancel service button placed consistently at the top-right of service panes.
+typealias SettingsServiceControl = ServiceHeaderControl
 
 @MainActor
 struct SettingsScreen: Screen {
@@ -29,87 +73,398 @@ struct SettingsScreen: Screen {
     var netBoot: NetBootSharingService { appState.netBootService }
     var proxy: RetroProxyService { appState.retroProxyService }
 
-    // Outer 856pt -> usable content width = 856 - 29 = 827pt (fits all 11 top tabs cleanly on one row)
-    private let panelWidth: Float = 856
-    private let contentWidth: Float = 827
-    // Inside PlatinumTabView (panePadX = 12 each side): 827 - 24 = 803pt
-    let tabInnerWidth: Float = 803
+    // Fixed comfortable Platinum Preferences dimensions (no vertical jump when switching panes)
+    private let panelWidth: Float = 900
+    private let panelHeight: Float = 608
+    private let navWidth: Float = 186
+    private let columnGutter: Float = 12
+    private let navRowHeight: Float = 24
+    private let headerHeight: Float = ServiceHeaderBar.height
+
+    /// Default detail-body width before scrollbar adjustment (actual panes receive exact `width`).
+    let defaultPaneWidth: Float = 672
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
         ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        ImGuiWindowFlags_NoScrollWithMouse.rawValue
     )
+
+    private enum NavRow {
+        case sectionHeader(String)
+        case pane(SettingsPane)
+    }
+
+    private static let navRows: [NavRow] = [
+        .sectionHeader("General"),
+        .pane(.appleTalk),
+        .pane(.finder),
+        .pane(.appearance),
+        .sectionHeader("Services"),
+        .pane(.appleShare),
+        .pane(.printing),
+        .pane(.macIP),
+        .pane(.time),
+        .pane(.proxy),
+        .pane(.netBoot),
+        .pane(.dialIn),
+        .pane(.mcp),
+    ]
+
+    private var activePane: SettingsPane {
+        SettingsPane(rawValue: appState.selectedSettingsTab) ?? .appleTalk
+    }
 
     @UIBuilder var body: Void {
         Window("Settings\(AfterTalkWindowID.settings)",
                open: appState.$showSettings,
-               size: ImVec2(panelWidth, 0),
+               size: ImVec2(panelWidth, panelHeight),
                sizeCondition: .always,
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .settings }
 
-            let tabBinding = Binding<Int32>(
-                get: { appState.selectedSettingsTab },
-                set: { newValue in
-                    appState.selectedSettingsTab = newValue
-                    if (newValue == 0 || newValue == 2 || newValue == 3 || newValue == 4 || newValue == 5) && appState.availableInterfaces.isEmpty {
-                        appState.refreshInterfaces()
-                    } else if newValue == 0 || newValue == 8 {
-                        appState.refreshSerialDevices()
-                    } else if newValue == 1 {
-                        appState.fskitService.refreshAll()
-                    }
-                    if newValue == 3 {
-                        appState.printSharingService.refreshCUPSPrinters()
-                    } else if newValue == 7 {
-                        appState.netBootService.rescanImages()
-                    } else if newValue == 9 {
-                        appState.refreshOmarchyThemeAccent()
-                    } else if newValue == 10 {
-                        Task { await appState.mcpService.refreshApprovalSnapshot() }
-                    }
-                }
-            )
+            ContentRegion { [self] avail in
+                let totalW = max(720, avail.x)
+                let totalH = max(440, avail.y)
+                let rightW = max(500, totalW - navWidth - columnGutter)
 
-            let labels = appState.mountLabels
-            PlatinumTabView(
-                "##aftertalk_settings_tabs",
-                tabs: ["AppleTalk", labels.settingsTabTitle, "AppleShare", "Printing", "MacIP", "Time", "Proxy", "NetBoot", "Dial-In", "Appearance", "MCP"],
-                selection: tabBinding,
-                width: contentWidth
-            ) { [self] in
-                switch appState.selectedSettingsTab {
-                case 0:
-                    renderAppleTalkTab()
-                case 1:
-                    if appState.mountUIPlatform == .linux {
-                        renderLinuxFuseTab()
-                    } else {
-                        renderFinderTab()
-                    }
-                case 2:
-                    renderAppleShareTab()
-                case 3:
-                    renderPrintingTab()
-                case 4:
-                    renderMacIPTab()
-                case 5:
-                    renderTimeTab()
-                case 6:
-                    renderProxyTab()
-                case 7:
-                    renderNetBootTab()
-                case 8:
-                    renderARAPTab()
-                case 9:
-                    renderAppearanceTab()
-                default:
-                    renderMCPTab()
+                renderLeftNavList(width: navWidth, height: totalH)
+
+                SameLine(spacing: columnGutter)
+
+                Group { [self] in
+                    renderDetailPane(pane: activePane, width: rightW, height: totalH)
                 }
             }
+        }
+    }
+
+    // MARK: - Left Navigation List
+
+    @UIBuilder private func renderLeftNavList(width: Float, height: Float) -> Void {
+        let rows = Self.navRows
+        let selectedRowIndex: Int32 = Int32(
+            rows.firstIndex(where: {
+                if case .pane(let p) = $0 { return p == activePane }
+                return false
+            }) ?? 1
+        )
+        let navSelection = Binding<Int32>(
+            get: { selectedRowIndex },
+            set: { newRow in
+                let idx = Int(newRow)
+                guard idx >= 0, idx < rows.count, case .pane(let pane) = rows[idx] else { return }
+                appState.selectSettingsPane(pane.rawValue)
+            }
+        )
+
+        Child(
+            "##settings_nav_list",
+            size: ImVec2(width, height),
+            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+        ) { [self] in
+            SelectableList(count: rows.count, selection: navSelection) { [self] i in
+                if case .pane(let pane) = rows[i] {
+                    renderNavPaneRow(pane: pane, isSelected: Int32(i) == selectedRowIndex)
+                }
+            }
+            .rowHeight(navRowHeight)
+            .rowSectionHeader { i in
+                if case .sectionHeader(let title) = rows[i] { return title }
+                return nil
+            }
+            .sectionHeaderFont(AppFonts.genevaList)
+            .rowDisabled { i in
+                if case .sectionHeader = rows[i] { return true }
+                return false
+            }
+        }
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+    }
+
+    @UIBuilder private func renderNavPaneRow(pane: SettingsPane, isSelected: Bool) -> Void {
+        let origin = UI.cursorScreenPos
+        let availW = UI.contentRegionAvail.x
+        let iconTex = navIcon16(for: pane)
+        let title = navTitle(for: pane)
+        let dotState = serviceDotState(for: pane)
+        let winActive = UI.isWindowActive
+
+        // Vertically centered 16x16 Classic Mac icon
+        let iconX = (origin.x + 2).rounded()
+        let iconY = (origin.y + (navRowHeight - 16) * 0.5).rounded()
+        DrawList(.window) { dl in
+            dl.pointee.AddImage(
+                ImTextureRef(iconTex),
+                ImVec2(iconX, iconY),
+                ImVec2(iconX + 16, iconY + 16),
+                ImVec2(0, 0),
+                ImVec2(1, 1),
+                0xFFFFFFFF
+            )
+        }
+
+        // Vertically centered Charcoal title
+        let textH = UI.fontSize
+        let textY = (origin.y + (navRowHeight - textH) * 0.5).rounded()
+        let textX = iconX + 22
+        let textCol: ImU32 = UI.colorU32(UI.platinumRowTextColor(selected: isSelected))
+        DrawList(.window) { dl in
+            title.withCString { cstr in
+                dl.pointee.AddText(ImVec2(textX, textY), textCol, cstr, nil)
+            }
+        }
+
+        // Right-aligned service status dot (only on Services rows)
+        if dotState != .none {
+            let dotCenterX = (origin.x + availW - 9).rounded()
+            let dotCenterY = (origin.y + navRowHeight * 0.5).rounded()
+            let radius: Float = 3.5
+            let (fillCol, ringCol) = statusDotColors(
+                state: dotState,
+                selected: isSelected,
+                winActive: winActive
+            )
+            DrawList(.window) { dl in
+                dl.pointee.AddCircleFilled(ImVec2(dotCenterX, dotCenterY), radius, fillCol, 16)
+                dl.pointee.AddCircle(ImVec2(dotCenterX, dotCenterY), radius, ringCol, 16, 1.0)
+            }
+        }
+
+        // Reserve row height and attach helpful hover tooltip with live status
+        if let suffix = dotState.tooltipSuffix {
+            Dummy(size: ImVec2(max(1, availW), navRowHeight))
+                .tooltip("\(title) — \(suffix)")
+        } else {
+            Dummy(size: ImVec2(max(1, availW), navRowHeight))
+        }
+    }
+
+    private func statusDotColors(
+        state: SettingsServiceDotState,
+        selected: Bool,
+        winActive: Bool
+    ) -> (fill: ImU32, ring: ImU32) {
+        let dark = UI.isDarkMode
+        let selectedRing: ImU32 = IM_COL32(0xFF, 0xFF, 0xFF, 215)
+        switch state {
+        case .running:
+            let fill = IM_COL32(0x36, 0xB5, 0x3C, 255)
+            let ring = (selected && winActive) ? selectedRing : IM_COL32(0x1C, 0x6B, 0x20, 255)
+            return (fill, ring)
+        case .starting:
+            let fill = IM_COL32(0xE8, 0xA8, 0x24, 255)
+            let ring = (selected && winActive) ? selectedRing : IM_COL32(0x8E, 0x5E, 0x08, 255)
+            return (fill, ring)
+        case .error:
+            let fill = IM_COL32(0xCC, 0x2A, 0x2A, 255)
+            let ring = (selected && winActive) ? selectedRing : IM_COL32(0x7A, 0x12, 0x12, 255)
+            return (fill, ring)
+        case .stopped, .none:
+            if selected && winActive {
+                return (IM_COL32(0xFF, 0xFF, 0xFF, 55), IM_COL32(0xFF, 0xFF, 0xFF, 165))
+            }
+            if dark {
+                return (IM_COL32(0x46, 0x46, 0x52, 255), IM_COL32(0x78, 0x78, 0x8A, 255))
+            }
+            return (IM_COL32(0xCC, 0xCC, 0xCC, 255), IM_COL32(0x88, 0x88, 0x88, 255))
+        }
+    }
+
+    private func navTitle(for pane: SettingsPane) -> String {
+        switch pane {
+        case .appleTalk: return "AppleTalk"
+        case .finder: return appState.mountLabels.settingsTabTitle
+        case .appearance: return "Appearance"
+        case .appleShare: return "AppleShare"
+        case .printing: return "Printing"
+        case .macIP: return "MacIP"
+        case .time: return "Time"
+        case .proxy: return "Proxy"
+        case .netBoot: return "NetBoot"
+        case .dialIn: return "Dial-In"
+        case .mcp: return "MCP"
+        }
+    }
+
+    private func navIcon16(for pane: SettingsPane) -> ImTextureID {
+        let icons = SystemIconTextures.shared
+        switch pane {
+        case .appleTalk: return icons.appleTalk16
+        case .finder: return appState.mountUIPlatform == .linux ? icons.volume16 : icons.finder16
+        case .appearance: return icons.monitor16
+        case .appleShare: return icons.appleShare16
+        case .printing: return icons.laserWriter16
+        case .macIP: return icons.devices16
+        case .time: return icons.appleTalk16
+        case .proxy: return icons.tools16
+        case .netBoot: return icons.volume16
+        case .dialIn: return icons.chooser16
+        case .mcp: return icons.mcp16
+        }
+    }
+
+    private func serviceDotState(for pane: SettingsPane) -> SettingsServiceDotState {
+        switch pane {
+        case .appleTalk, .finder, .appearance:
+            return .none
+        case .appleShare:
+            if sharing.isRunning { return .running }
+            if sharing.isStarting { return .starting }
+            if !sharing.errorMessage.isEmpty { return .error }
+            return .stopped
+        case .printing:
+            if printing.isRunning { return .running }
+            if printing.isStarting { return .starting }
+            if !printing.errorMessage.isEmpty { return .error }
+            return .stopped
+        case .macIP:
+            if macip.isRunning { return .running }
+            if macip.isStarting { return .starting }
+            if !macip.errorMessage.isEmpty { return .error }
+            return .stopped
+        case .time:
+            if timeServer.isRunning { return .running }
+            if timeServer.isStarting { return .starting }
+            if !timeServer.errorMessage.isEmpty { return .error }
+            return .stopped
+        case .proxy:
+            if proxy.isAnyRunning { return .running }
+            if proxy.isAnyStarting { return .starting }
+            if proxy.hasAnyError { return .error }
+            return .stopped
+        case .netBoot:
+            if netBoot.isRunning { return .running }
+            if netBoot.isStarting { return .starting }
+            if !netBoot.errorMessage.isEmpty { return .error }
+            return .stopped
+        case .dialIn:
+            let arap = appState.arapService
+            if arap.isRunning { return .running }
+            if arap.isStarting { return .starting }
+            if !arap.errorMessage.isEmpty { return .error }
+            return .stopped
+        case .mcp:
+            let mcp = appState.mcpService
+            if mcp.isListening { return .running }
+            if !mcp.errorMessage.isEmpty { return .error }
+            return .stopped
+        }
+    }
+
+    // MARK: - Right Detail Pane Dispatcher
+
+    @UIBuilder private func renderDetailPane(pane: SettingsPane, width: Float, height: Float) -> Void {
+        let bodyHeight = max(200, height - headerHeight)
+
+        // 1. Pinned consistent pane header (exact fixed height across all 11 panes)
+        renderHeaderForPane(pane, width: width)
+
+        // 2. Scrollable body container (no scrollbar unless pane overflows)
+        Child(
+            "##settings_pane_body_\(pane.rawValue)",
+            size: ImVec2(width, bodyHeight),
+            childFlags: 0
+        ) { [self] in
+            ContentRegion { [self] bodyAvail in
+                let paneWidth = max(400, bodyAvail.x - 2)
+                Dummy(size: ImVec2(0, 2))
+                switch pane {
+                case .appleTalk:
+                    renderAppleTalkBody(width: paneWidth)
+                case .finder:
+                    if appState.mountUIPlatform == .linux {
+                        renderLinuxFuseBody(width: paneWidth)
+                    } else {
+                        renderFinderBody(width: paneWidth)
+                    }
+                case .appleShare:
+                    renderAppleShareBody(width: paneWidth)
+                case .printing:
+                    renderPrintingBody(width: paneWidth)
+                case .macIP:
+                    renderMacIPBody(width: paneWidth)
+                case .time:
+                    renderTimeBody(width: paneWidth)
+                case .proxy:
+                    renderProxyBody(width: paneWidth)
+                case .netBoot:
+                    renderNetBootBody(width: paneWidth)
+                case .dialIn:
+                    renderARAPBody(width: paneWidth)
+                case .appearance:
+                    renderAppearanceBody(width: paneWidth)
+                case .mcp:
+                    renderMCPBody(width: paneWidth)
+                }
+                Dummy(size: ImVec2(0, 4))
+            }
+        }
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
+    }
+
+    @UIBuilder private func renderHeaderForPane(_ pane: SettingsPane, width: Float) -> Void {
+        switch pane {
+        case .appleTalk:
+            renderAppleTalkHeader(width: width)
+        case .finder:
+            if appState.mountUIPlatform == .linux {
+                renderLinuxFuseHeader(width: width)
+            } else {
+                renderFinderHeader(width: width)
+            }
+        case .appleShare:
+            renderAppleShareHeader(width: width)
+        case .printing:
+            renderPrintingHeader(width: width)
+        case .macIP:
+            renderMacIPHeader(width: width)
+        case .time:
+            renderTimeHeader(width: width)
+        case .proxy:
+            renderProxyHeader(width: width)
+        case .netBoot:
+            renderNetBootHeader(width: width)
+        case .dialIn:
+            renderARAPHeader(width: width)
+        case .appearance:
+            renderAppearanceHeader(width: width)
+        case .mcp:
+            renderMCPHeader(width: width)
+        }
+    }
+
+    // MARK: - Consistent Pinned Pane Header & Error Helpers
+
+    /// Renders the unified top header for every Settings pane via `ServiceHeaderBar`.
+    @UIBuilder func renderPaneHeader(
+        id: String,
+        icon: ImTextureID,
+        title: String,
+        subtitle: String,
+        width: Float,
+        monitor: SettingsMonitorAction? = nil,
+        serviceControl: SettingsServiceControl? = nil
+    ) -> Void {
+        ServiceHeaderBar(
+            id: id,
+            icon: icon,
+            title: title,
+            subtitle: subtitle,
+            width: width,
+            rightInset: 2,
+            secondaryAction: monitor,
+            serviceControl: serviceControl
+        )
+    }
+
+    /// Consistent wrapped error text footer for any Settings pane.
+    @UIBuilder func renderPaneError(_ message: String) -> Void {
+        if !message.isEmpty {
             Spacing()
+            Text(message)
+                .wrapped()
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
         }
     }
 }

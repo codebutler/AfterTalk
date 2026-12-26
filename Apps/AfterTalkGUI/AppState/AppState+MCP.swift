@@ -178,7 +178,7 @@ extension AppState {
         case "chooser": openChooserWindow()
         case "settings": openSettingsWindow()
         case "appleshare_activity": openAppleShareActivityWindow()
-        case "printers": openPrintersWindow()
+        case "printers", "printing_activity": openPrintersWindow()
         case "mounted_volumes": openMountedVolumesWindow()
         case "appletalk_tools", "network_inspector": openNetworkInspectorWindow()
         case "packet_monitor": openPacketMonitorWindow()
@@ -186,7 +186,7 @@ extension AppState {
         case "program_linking", "ppc": openProgramLinkingWindow()
         case "helper_monitor": openHelperMonitorWindow()
         case "peers", "p2p": openPeersWindow()
-        case "retro_proxy_log": openRetroProxyLogWindow()
+        case "retro_proxy_log", "proxy_activity": openRetroProxyLogWindow()
         case "netboot_activity": openNetBootActivityWindow()
         case "arap_activity": openARAPActivityWindow()
         case "mcp_activity": openMCPActivityWindow()
@@ -218,13 +218,13 @@ extension AppState {
                 case "settings": showSettings = false
                 case "mcp_activity": showMCPActivity = false
                 case "appleshare_activity": showAppleShareActivity = false
-                case "printers": showPrinters = false
+                case "printers", "printing_activity": showPrinters = false
                 case "mounted_volumes": showMountedVolumes = false
                 case "appletalk_tools", "packet_monitor": showAppleTalkTools = false
                 case "appletalk_router", "router": showAppleTalkRouter = false
                 case "program_linking": showProgramLinking = false
                 case "peers": showPeers = false
-                case "retro_proxy_log": showRetroProxyLog = false
+                case "retro_proxy_log", "proxy_activity": showRetroProxyLog = false
                 case "netboot_activity": showNetBootActivity = false
                 case "arap_activity": showARAPActivity = false
                 case "network_assistant", "ana": showNetworkAssistant = false

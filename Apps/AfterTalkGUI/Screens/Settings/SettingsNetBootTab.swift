@@ -11,59 +11,52 @@ import SwiftImGui
 import CImGui
 
 extension SettingsScreen {
-    // MARK: - Tab 7: NetBoot Server
+    // MARK: - Pane 7: NetBoot Server
 
-    @UIBuilder func renderNetBootTab() -> Void {
-        let boxInnerWidth: Float = tabInnerWidth - 20
+    @UIBuilder func renderNetBootHeader(width: Float) -> Void {
+        let title: String
+        let subtitle: String
+        let control: SettingsServiceControl
+
+        if netBoot.isRunning {
+            title = "NetBoot Server is on."
+            subtitle = "\(netBoot.statusMessage) · \(PlatinumForm.plural(netBoot.discoveredImages.count, "image")) · \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "boot"))"
+            control = .running { [self] in netBoot.stop() }
+        } else if netBoot.isStarting {
+            title = "Starting NetBoot Server..."
+            subtitle = "Binding BSDP/BOOTP, TFTP, and AFP-over-TCP..."
+            control = .starting { [self] in netBoot.stop() }
+        } else {
+            title = "NetBoot Server is off."
+            subtitle = "Boots New World PowerPC Macs (hold N) via ProxyDHCP BSDP, TFTP, and AFP."
+            control = .stopped(canStart: netBoot.canStart) { [self] in netBoot.start() }
+        }
+
+        renderPaneHeader(
+            id: "netboot",
+            icon: SystemIconTextures.shared.volume32,
+            title: title,
+            subtitle: subtitle,
+            width: width,
+            monitor: SettingsMonitorAction("Activity...", tooltip: "Open NetBoot Activity") { [self] in
+                appState.openNetBootActivityWindow()
+            },
+            serviceControl: control
+        )
+    }
+
+    @UIBuilder func renderNetBootBody(width: Float) -> Void {
+        let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
             labels: ["Images Folder:", "Server IP:", "Ports (UDP/TCP):", "IP Range:", "MAC=IP List:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(140, boxInnerWidth - labelColX)
-        let startBtnW: Float = 84
-
-        // Header with classic Mac icon, live summary, and Start/Stop button
-        Image(textureID: SystemIconTextures.shared.devices32, size: ImVec2(32, 32))
-        SameLine(spacing: 12)
-        Group {
-            if netBoot.isRunning {
-                Text("NetBoot Server is on.")
-                Caption(
-                    "\(netBoot.statusMessage) · \(PlatinumForm.plural(netBoot.discoveredImages.count, "image")) · \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "boot"))"
-                )
-            } else if netBoot.isStarting {
-                Text("Starting NetBoot Server...")
-                Caption("Binding BSDP/BOOTP, TFTP, and AFP-over-TCP...")
-            } else {
-                Text("NetBoot Server is off.")
-                Caption("Boots New World PowerPC Macs (hold N) via ProxyDHCP BSDP, TFTP, and AFP.")
-            }
-        }
-
-        SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
-        if netBoot.isRunning {
-            Button("Stop##netboot_stop", size: ImVec2(startBtnW, 0)) { [self] in
-                netBoot.stop()
-            }
-        } else if netBoot.isStarting {
-            Button("Cancel##netboot_cancel", size: ImVec2(startBtnW, 0)) { [self] in
-                netBoot.stop()
-            }
-        } else {
-            BeginDisabled(!netBoot.canStart) { [self] in
-                Button("Start##netboot_start", size: ImVec2(startBtnW, 0)) { [self] in
-                    netBoot.start()
-                }
-            }
-        }
-
-        Spacing()
-
         let locked = netBoot.isRunning || netBoot.isStarting
 
         // Group 1: Boot Server configuration (ProxyDHCP BSDP + TFTP + AFP)
-        PlatinumGroupBox("Boot Server (ProxyDHCP BSDP + TFTP + AFP)", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Boot Server (ProxyDHCP BSDP + TFTP + AFP)", width: width) { [self] in
             // Images folder row with Choose... and Rescan buttons
             let chooseW: Float = 76
             let rescanW: Float = 66
@@ -167,7 +160,7 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: Discovered NetBoot Images (.nbi / Mac OS ROM + .img)
-        PlatinumGroupBox("NetBoot Images", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("NetBoot Images", width: width) { [self] in
             ListFontScope { [self] in
                 Table(
                     "##netboot_images_table",
@@ -217,7 +210,7 @@ extension SettingsScreen {
         Spacing()
 
         // Group 3: Optional Classic NetBoot 1.0 BOOTP (macnc) — Disabled by default
-        PlatinumGroupBox("Classic NetBoot 1.0 BOOTP (macnc — 1999 B&W G3 / Early iMac G3)", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Classic NetBoot 1.0 BOOTP (macnc — 1999 B&W G3 / Early iMac G3)", width: width) { [self] in
             BeginDisabled(locked) { [self] in
                 let nb1Binding = Binding<Bool>(
                     get: { netBoot.enableNetBoot1 },
@@ -275,8 +268,7 @@ extension SettingsScreen {
 
         Spacing()
 
-        // Compact 1-line runtime status summary + dedicated NetBoot Activity monitor button
-        let activityBtnW: Float = 166
+        // Compact 1-line runtime status summary (Monitor window button lives in the consistent top header)
         let summaryText: String = {
             if netBoot.isRunning {
                 let sentText = Formatters.formatSize(Int64(min(netBoot.tftpBytesSent, UInt64(Int64.max))))
@@ -284,17 +276,8 @@ extension SettingsScreen {
             }
             return "Hold 'N' at startup on a New World PowerPC Mac to NetBoot."
         }()
-        Caption(summaryText).alignTextToFramePadding()
-        SameLine(offsetFromStartX: tabInnerWidth - activityBtnW)
-        Button("Show NetBoot Activity...", size: ImVec2(activityBtnW, 0)) { [self] in
-            appState.openNetBootActivityWindow()
-        }
+        Caption(summaryText, wrapped: true)
 
-        if !netBoot.errorMessage.isEmpty {
-            Spacing()
-            Text(netBoot.errorMessage)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
-        }
+        renderPaneError(netBoot.errorMessage)
     }
 }
