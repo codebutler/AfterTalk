@@ -1,0 +1,726 @@
+// ANACommand.swift
+// AfterTalkCLI
+//
+// Authentic Apple Network Assistant (ANA 3.6–4.0) & Apple Remote Desktop (ARD 1.0–1.2)
+// `NetCommander` admin CLI (`aft ana`) over BOTH:
+// - AppleTalk DDP (`--transport ethertalk`, static socket 0x27, DDP type 0xAF, NBP "MLS 2.0")
+// - IPv4 UDP (`--transport udp`, port 3283 / 0x0CD3)
+//
+// Subcommands:
+// - `aft ana list`                     Discover via NBP "MLS 2.0" (DDP) or 0x15->0x06 (UDP 3283)
+// - `aft ana status <host>`            Unauthenticated 0x14->0x01 226 B workstation status beacon
+// - `aft ana info <host>`              Fetch hardware & software inventory report (0x16 / 0x01 / 0x23)
+// - `aft ana message <host> <text>`    Send administrator text message dialog (0x1E)
+// - `aft ana lock <host>`              Engage Screen Curtain with optional message (0x1F)
+// - `aft ana unlock <host>`            Release Screen Curtain (0x1F)
+// - `aft ana launch <host> <app>`      Open/launch an application or item (0x42)
+// - `aft ana empty-trash <host>`       Empty the workstation Trash (0x26)
+// - `aft ana logout <host>`            Log out the current workstation user (0x41)
+// - `aft ana restart <host>`           Remotely restart (0x3D action 1/3)
+// - `aft ana shutdown <host>`          Remotely shut down (0x3D action 2/4)
+// - `aft ana sleep <host>`             Put the workstation to sleep (0x3D action 6)
+// - `aft ana wake <host>`              Wake the workstation (0x3D action 5)
+// - `aft ana wol <mac>`                Send 0x1388 Wake-on-LAN magic packet over UDP 3283
+// - `aft ana ping <host>`              Measure round-trip latency via 0x2D->0x2E echo
+
+import ArgumentParser
+import Foundation
+import AppleTalkCore
+import AFPProtocol
+import AppleNetworkAssistant
+import Shared
+
+struct ANACommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "ana",
+        abstract: "Apple Network Assistant (ANA 3.6–4.0) & ARD 1.0–1.2 NetCommander administration (DDP 0x27 & UDP 3283)",
+        subcommands: [
+            List.self,
+            Status.self,
+            Info.self,
+            Message.self,
+            Lock.self,
+            Unlock.self,
+            Launch.self,
+            EmptyTrash.self,
+            Logout.self,
+            Restart.self,
+            Shutdown.self,
+            Sleep.self,
+            Wake.self,
+            WakeOnLAN.self,
+            Ping.self,
+        ]
+    )
+
+    @OptionGroup var root: AFTCommand
+
+    // MARK: - Shared Transport & Authentication Options
+
+    enum CLITransportMode: String, ExpressibleByArgument, CaseIterable {
+        case ethertalk
+        case udp
+    }
+
+    struct TransportOptions: ParsableArguments {
+        @Option(name: .long, help: "Transport protocol: 'ethertalk' (AppleTalk DDP socket 0x27, NBP 'MLS 2.0') or 'udp' (IPv4 UDP port 3283)")
+        var transport: CLITransportMode = .ethertalk
+
+        @Option(name: [.short, .long], help: "AppleTalk interface (e.g. en0, vmenet0, ltoudp, aurp://host:port, tashtalk@/dev/...)")
+        var interface: String?
+
+        @Flag(name: .long, help: "Use LocalTalk over UDP (LToUDP, 239.192.76.84:1954)")
+        var ltoudp: Bool = false
+
+        @Option(name: .long, help: "TashTalk USB serial device path (e.g. /dev/cu.usbserial-...)")
+        var serialDevice: String?
+
+        @Option(name: .long, help: "AURP exterior router peer (host or host:port)")
+        var aurp: String?
+
+        @Option(name: .long, help: "AppleTalk zone for NBP 'MLS 2.0' lookup (default: '*')")
+        var zone: String = "*"
+
+        @Option(name: .long, help: "UDP port for --transport udp (default: 3283)")
+        var port: UInt16 = ANAConstants.udpPort
+
+        @Option(name: .long, help: "Network timeout in seconds (default: 3.0)")
+        var timeout: Double = 3.0
+
+        func makeDatagramIO(globalOptions: GlobalOptions, localSocket: UInt8) throws -> (io: any AppleTalkDatagramIO, spec: String, displayInterface: String) {
+            if let serial = serialDevice?.trimmingCharacters(in: .whitespacesAndNewlines), !serial.isEmpty {
+                let spec = TashTalkConstants.interfaceString(device: serial)
+                return (TashTalkService(devicePath: serial), spec, spec)
+            }
+            if ltoudp {
+                let spec = LToUDPConstants.interfaceString()
+                return (LToUDPService(), spec, spec)
+            }
+            if let peer = aurp?.trimmingCharacters(in: .whitespacesAndNewlines), !peer.isEmpty {
+                let raw = peer.lowercased().hasPrefix(AURPConstants.interfacePrefix) ? peer : "aurp://\(peer)"
+                guard let parsed = AURPConstants.parseSpec(raw) else {
+                    throw ValidationError("Invalid --aurp peer '\(peer)'. Expected host or host:port.")
+                }
+                let spec = AURPConstants.interfaceString(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort
+                )
+                return (
+                    AURPTunnelService(
+                        peerHost: parsed.peerHost,
+                        peerPort: parsed.peerPort,
+                        localPort: parsed.localPort
+                    ),
+                    spec,
+                    spec
+                )
+            }
+
+            let rawIface = interface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let lowerIface = rawIface.lowercased()
+            if TashTalkConstants.isTashTalkInterface(rawIface),
+               let devPath = TashTalkConstants.parseSpec(rawIface) {
+                let spec = TashTalkConstants.interfaceString(device: devPath)
+                return (TashTalkService(devicePath: devPath), spec, spec)
+            }
+            if lowerIface == "ltoudp" || lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
+                let parsed = lowerIface == "ltoudp" ? nil : LToUDPConstants.parseSpec(rawIface)
+                let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
+                let port = parsed?.port ?? LToUDPConstants.defaultPort
+                let spec = LToUDPConstants.interfaceString(group: group, port: port)
+                return (LToUDPService(group: group, port: port), spec, spec)
+            }
+            if lowerIface.hasPrefix(AURPConstants.interfacePrefix) {
+                guard let parsed = AURPConstants.parseSpec(rawIface) else {
+                    throw ValidationError("Invalid AURP interface '\(rawIface)'.")
+                }
+                let spec = AURPConstants.interfaceString(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort
+                )
+                return (
+                    AURPTunnelService(
+                        peerHost: parsed.peerHost,
+                        peerPort: parsed.peerPort,
+                        localPort: parsed.localPort
+                    ),
+                    spec,
+                    spec
+                )
+            }
+
+            let effectiveInterface = rawIface.isEmpty ? NetworkInterfaces.defaultEthernetInterface() : rawIface
+            let io: any AppleTalkDatagramIO
+            #if os(macOS)
+            if globalOptions.mode == .xpc {
+                io = XPCDDPDatagramIO(socket: localSocket)
+            } else {
+                io = LocalAppleTalkService()
+            }
+            #else
+            io = LocalAppleTalkService()
+            #endif
+            let openSpec = globalOptions.receiveInterface.map { "\(effectiveInterface),\($0)" } ?? effectiveInterface
+            return (io, openSpec, effectiveInterface)
+        }
+    }
+
+    struct AuthOptions: ParsableArguments {
+        @Option(name: [.short, .long], help: "Username for Mac OS X ARD 1.0/1.2 DHEX authentication (unused on Classic Mac OS)")
+        var user: String = ""
+
+        @Flag(name: .long, help: "Read ANA/ARD administrator password from standard input (Classic default is 'xyzzy')")
+        var passwordStdin: Bool = false
+
+        @Option(name: .long, help: "Administrator display name (default: 'Administrator')")
+        var adminName: String = "Administrator"
+
+        func resolvePassword() throws -> String {
+            if passwordStdin {
+                guard let line = readLine(strippingNewline: true) else {
+                    throw ValidationError("--password-stdin specified, but no password was received on stdin.")
+                }
+                return line
+            }
+            if let env = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
+                return env
+            }
+            return ANAConstants.defaultClassicPassword
+        }
+    }
+
+    // MARK: - Connection Helper (DDP 0x27/0xAF & UDP 3283)
+
+    private static func withConnectedSession<T>(
+        host: String,
+        transport: TransportOptions,
+        auth: AuthOptions,
+        globalOptions: GlobalOptions,
+        body: (ANASession) async throws -> T
+    ) async throws -> T {
+        let password = try auth.resolvePassword()
+        let timeoutDuration = Duration.milliseconds(max(1000, Int(transport.timeout * 1000)))
+
+        if transport.transport == .udp {
+            let session = try await ANAClient.connectUDP(
+                host: host,
+                port: transport.port,
+                username: auth.user,
+                password: password,
+                adminName: auth.adminName,
+                requestTimeout: timeoutDuration
+            )
+            do {
+                let result = try await body(session)
+                await session.disconnect()
+                return result
+            } catch {
+                await session.disconnect()
+                throw error
+            }
+        }
+
+        // AppleTalk DDP transport on authentic static socket 0x27 (39) with DDP type 0xAF (175).
+        let localSocket: UInt8 = ANAConstants.ddpSocket
+        let (io, openSpec, displayIface) = try transport.makeDatagramIO(
+            globalOptions: globalOptions,
+            localSocket: localSocket
+        )
+        try await io.open(interface: openSpec, promiscuous: true)
+
+        do {
+            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                interface: openSpec,
+                io: io,
+                replySocket: localSocket,
+                fetchZoneList: false,
+                probeTimeout: .milliseconds(350)
+            )
+            let boundLocal = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: localSocket)
+
+            let endpoint: ANAClientEndpoint
+            if let parsed = try? AddressParser.parseAddress(host) {
+                let resolvedSock = parsed.socket != 0 ? parsed.socket : ANAConstants.ddpSocket
+                endpoint = ANAClientEndpoint(
+                    name: host,
+                    nbpType: ANAConstants.primaryNBPType,
+                    zone: transport.zone,
+                    address: AppleTalkAddress(network: parsed.network, node: parsed.node, socket: resolvedSock),
+                    interface: displayIface
+                )
+            } else {
+                let discovered = try await ANAClient.discoverClients(
+                    io: io,
+                    localAddress: boundLocal,
+                    replySocket: localSocket,
+                    router: discovery.router,
+                    zones: discovery.zones,
+                    targetZone: transport.zone == "*" ? nil : transport.zone,
+                    interface: displayIface,
+                    timeout: .milliseconds(max(400, Int(transport.timeout * 1000)))
+                )
+                guard let match = discovered.first(where: {
+                    AppleTalkNameCodec.equalsCaseInsensitive($0.name, host) || $0.addressString == host
+                }) else {
+                    throw ValidationError(
+                        "Could not find ANA client '\(host)' (MLS 2.0) on \(displayIface). Run 'aft ana list' first."
+                    )
+                }
+                endpoint = match
+            }
+
+            let session = try await ANAClient.connect(
+                to: endpoint,
+                over: io,
+                localAddress: boundLocal,
+                username: auth.user,
+                password: password,
+                adminName: auth.adminName,
+                requestTimeout: timeoutDuration,
+                closeIOOnTeardown: false
+            )
+            do {
+                let result = try await body(session)
+                await session.disconnect()
+                await io.close()
+                return result
+            } catch {
+                await session.disconnect()
+                await io.close()
+                throw error
+            }
+        } catch {
+            await io.close()
+            throw error
+        }
+    }
+
+    // MARK: - aft ana list
+
+    struct List: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "list",
+            abstract: "Discover ANA/ARD workstations via AppleTalk NBP ('MLS 2.0') or UDP 3283 (0x15->0x06)"
+        )
+
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+
+        @Flag(name: .long, help: "Search all AppleTalk zones via ZIP GetZoneList (ethertalk only)")
+        var allZones: Bool = false
+
+        @Option(name: .long, help: "Target IPv4 host or broadcast address for --transport udp (default: 255.255.255.255)")
+        var target: String = "255.255.255.255"
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+
+            if transport.transport == .udp {
+                let found = try await ANAClient.discoverUDPClients(
+                    targetHost: target,
+                    port: transport.port,
+                    immediate: true,
+                    timeout: .milliseconds(max(400, Int(transport.timeout * 1000)))
+                )
+                if found.isEmpty {
+                    print("No ANA/ARD workstations responded on UDP \(target):\(transport.port).")
+                    return
+                }
+                print("Computer                         IP Address        Subnet Mask")
+                print("-------------------------------  ----------------  ----------------")
+                for (ep, disc) in found {
+                    let namePad = ep.name.padding(toLength: 31, withPad: " ", startingAt: 0)
+                    let ipPad = ep.addressString.padding(toLength: 16, withPad: " ", startingAt: 0)
+                    print("\(namePad)  \(ipPad)  \(ANANetAddress.formatIPv4(disc.subnetMask))")
+                }
+                return
+            }
+
+            let localSocket: UInt8 = ANAConstants.ddpSocket
+            let (io, openSpec, displayIface) = try transport.makeDatagramIO(
+                globalOptions: parent.root.globalOptions,
+                localSocket: localSocket
+            )
+            try await io.open(interface: openSpec, promiscuous: true)
+            defer { Task { await io.close() } }
+
+            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                interface: openSpec,
+                io: io,
+                replySocket: localSocket,
+                fetchZoneList: allZones,
+                probeTimeout: .milliseconds(350)
+            )
+
+            let targetZone: String? = allZones ? nil : transport.zone
+            let clients = try await ANAClient.discoverClients(
+                io: io,
+                localAddress: localAddr,
+                replySocket: localSocket,
+                router: discovery.router,
+                zones: discovery.zones,
+                targetZone: targetZone,
+                interface: displayIface,
+                timeout: .milliseconds(max(400, Int(transport.timeout * 1000)))
+            )
+
+            if clients.isEmpty {
+                print("No Apple Network Assistant ('MLS 2.0') clients found on \(displayIface).")
+                return
+            }
+
+            let entities = clients.compactMap { ep -> NBPZoneEntity? in
+                guard let addr = ep.appleTalkAddress else { return nil }
+                return NBPZoneEntity(
+                    object: ep.name,
+                    type: ep.nbpType,
+                    zone: ep.zone,
+                    network: addr.network,
+                    node: addr.node,
+                    socket: addr.socket,
+                    interface: ep.interface
+                )
+            }
+            print(NBPDiscoverFormatter.formatTable(entities: entities))
+        }
+    }
+
+    // MARK: - aft ana status <host>
+
+    struct Status: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "status",
+            abstract: "Poll unauthenticated 0x14->0x01 workstation status beacon (226 B)"
+        )
+
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+
+        @Argument(help: "Workstation IPv4 address (for --transport udp) or AppleTalk NBP name / net.node.socket")
+        var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let timeoutDur = Duration.milliseconds(max(1000, Int(transport.timeout * 1000)))
+            let status: ANAWorkstationStatus
+            if transport.transport == .udp {
+                status = try await ANAClient.pollStatusUDP(host: host, port: transport.port, timeout: timeoutDur)
+            } else {
+                // Over DDP, authenticate-free status poll uses a raw DDP socket on 0x27.
+                let localSocket = ANAConstants.ddpSocket
+                let (io, openSpec, displayIface) = try transport.makeDatagramIO(
+                    globalOptions: parent.root.globalOptions,
+                    localSocket: localSocket
+                )
+                try await io.open(interface: openSpec, promiscuous: true)
+                defer { Task { await io.close() } }
+                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: openSpec, io: io, replySocket: localSocket, fetchZoneList: false
+                )
+                let boundLocal = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: localSocket)
+                let targetAddr: AppleTalkAddress
+                if let parsed = try? AddressParser.parseAddress(host) {
+                    targetAddr = AppleTalkAddress(
+                        network: parsed.network,
+                        node: parsed.node,
+                        socket: parsed.socket != 0 ? parsed.socket : ANAConstants.ddpSocket
+                    )
+                } else {
+                    let found = try await ANAClient.discoverClients(
+                        io: io, localAddress: boundLocal, replySocket: localSocket,
+                        router: discovery.router, zones: discovery.zones,
+                        targetZone: transport.zone == "*" ? nil : transport.zone,
+                        interface: displayIface, timeout: timeoutDur
+                    )
+                    guard let match = found.first(where: { AppleTalkNameCodec.equalsCaseInsensitive($0.name, host) }),
+                          let at = match.appleTalkAddress else {
+                        throw ValidationError("Could not find 'MLS 2.0' client '\(host)' on \(displayIface).")
+                    }
+                    targetAddr = at
+                }
+                let wire = try ANAWireCodec.encodeDatagram(
+                    ANADatagram(handlerID: ANAOpcodes.statusPoll, payload: ANAWireCodec.encodeStatusPoll(priority: 3)),
+                    maxPayloadSize: ANAConstants.maxDDPPayloadSize
+                )
+                try await io.sendDDP(destination: targetAddr, sourceSocket: localSocket, protocolType: ANAConstants.ddpProtocolType, payload: wire)
+                let deadline = ContinuousClock.now.advanced(by: timeoutDur)
+                var decoded: ANAWorkstationStatus?
+                while ContinuousClock.now < deadline {
+                    if let raw = try await io.readDDP(),
+                       raw.protocolType == ANAConstants.ddpProtocolType,
+                       let dgram = try? ANAWireCodec.decodeDatagram(raw.payload),
+                       dgram.handlerID == ANAOpcodes.statusReply {
+                        decoded = try ANAWireCodec.decodeWorkstationStatus(dgram.payload)
+                        break
+                    }
+                }
+                guard let finalStatus = decoded else {
+                    throw ANAClientError.timeout("0x01 workstation status")
+                }
+                status = finalStatus
+            }
+
+            print("Computer:       \(status.computerName)")
+            print("Zone / Info:    \(status.zoneName)")
+            print("OS Version:     \(status.formattedOSVersion)")
+            print("Client Version: \(status.formattedClientVersion)")
+            print("Activity:       \(status.activity)")
+            print("Frontmost App:  \(status.frontmostApplication)")
+            if !status.currentUser.isEmpty { print("Current User:   \(status.currentUser)") }
+            if !status.formattedMACAddress.isEmpty { print("Ethernet MAC:   \(status.formattedMACAddress)") }
+            print("Idle Time:      \(status.idleTicks / 60)s")
+        }
+    }
+
+    // MARK: - aft ana info <host>
+
+    struct Info: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "info",
+            abstract: "Fetch hardware and software inventory report from an ANA/ARD workstation"
+        )
+
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+
+        @Argument(help: "Workstation NBP name, AppleTalk address (net.node[.39]), or IPv4 host")
+        var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let (report, tier) = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { session in
+                let inv = try await session.fetchInventory()
+                return (inv, session.authTier)
+            }
+
+            print("Computer:       \(report.computerName)")
+            print("Auth Tier:      \(tier)")
+            print("Model:          \(report.machineModel)")
+            print("Processor:      \(report.cpuDescription)")
+            if report.ramMegabytes > 0 { print("Memory:         \(report.ramMegabytes) MB") }
+            print("System:         \(report.osVersion)")
+            print("Agent:          \(report.networkAssistantVersion)")
+            if !report.appleTalkAddress.isEmpty { print("AppleTalk:      \(report.appleTalkAddress)") }
+            if !report.ipAddress.isEmpty { print("IP Address:     \(report.ipAddress)") }
+            if !report.macAddress.isEmpty { print("Ethernet MAC:   \(report.macAddress)") }
+            if report.screenWidth > 0 { print("Display:        \(report.screenWidth)x\(report.screenHeight) (\(report.colorDepthBits)-bit)") }
+            print("Screen Lock:    \(report.isScreenLocked ? "Locked" : "Unlocked")")
+            print("Frontmost App:  \(report.frontmostApplication)")
+            if !report.runningApplications.isEmpty {
+                print("Running Apps:   \(report.runningApplications.joined(separator: ", "))")
+            }
+            if !report.mountedVolumes.isEmpty {
+                print("Volumes:        \(report.mountedVolumes.joined(separator: ", "))")
+            }
+        }
+    }
+
+    // MARK: - aft ana message / lock / unlock / launch / empty-trash / logout / power / wol / ping
+
+    struct Message: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "message", abstract: "Display an administrator text message (0x1E)")
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Option(name: .long, help: "Alert dialog title") var title: String = "Message from Administrator"
+        @Argument var host: String
+        @Argument var text: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let status = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.sendMessage(text, title: title) }
+            print("Sent message to \(host): \(status)")
+        }
+    }
+
+    struct Lock: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "lock", abstract: "Engage the Screen Curtain (0x1F)")
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Option(name: [.short, .long], help: "Curtain message") var message: String = "Screen locked by Administrator."
+        @Argument var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let status = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.setScreenLocked(true, message: message) }
+            print("Locked \(host): \(status)")
+        }
+    }
+
+    struct Unlock: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "unlock", abstract: "Release the Screen Curtain (0x1F)")
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Argument var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let status = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.setScreenLocked(false, message: "") }
+            print("Unlocked \(host): \(status)")
+        }
+    }
+
+    struct Launch: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "launch", abstract: "Open/launch an application or item (0x42)")
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Argument var host: String
+        @Argument var application: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let status = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.openApplication(application) }
+            print("Open '\(application)' on \(host): \(status)")
+        }
+    }
+
+    struct EmptyTrash: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "empty-trash", abstract: "Empty the Trash on the remote workstation (0x26)")
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Argument var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let status = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.emptyTrash() }
+            print("Emptied Trash on \(host): \(status)")
+        }
+    }
+
+    struct Logout: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "logout", abstract: "Log out the current user on the remote workstation (0x41)")
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Argument var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let status = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.logoutUser() }
+            print("Logged out user on \(host): \(status)")
+        }
+    }
+
+    struct Restart: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "restart", abstract: "Remotely restart workstation (0x3D)")
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Flag(name: .long, help: "Force restart immediately (action 3)") var force: Bool = false
+        @Argument var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let status = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.restart(force: force) }
+            print("Restarted \(host): \(status)")
+        }
+    }
+
+    struct Shutdown: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "shutdown", abstract: "Remotely shut down workstation (0x3D)")
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Flag(name: .long, help: "Force shut down immediately (action 4)") var force: Bool = false
+        @Argument var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let status = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.shutDown(force: force) }
+            print("Shut down \(host): \(status)")
+        }
+    }
+
+    struct Sleep: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "sleep", abstract: "Put workstation to sleep (0x3D action 6)")
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Argument var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let status = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.sleep() }
+            print("Sleep sent to \(host): \(status)")
+        }
+    }
+
+    struct Wake: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "wake", abstract: "Wake workstation (0x3D action 5)")
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Argument var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let status = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.wake() }
+            print("Wake sent to \(host): \(status)")
+        }
+    }
+
+    struct WakeOnLAN: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "wol", abstract: "Send 0x1388 Wake-on-LAN magic packet over UDP 3283")
+        @OptionGroup var parent: ANACommand
+        @Option(name: .long, help: "Broadcast/target IPv4 address (default: 255.255.255.255)") var broadcast: String = "255.255.255.255"
+        @Option(name: .long, help: "UDP port (default: 3283)") var port: UInt16 = ANAConstants.udpPort
+        @Argument(help: "Target Ethernet MAC address (e.g. 00:0A:95:11:22:33)") var macAddress: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let parts = macAddress.split(whereSeparator: { $0 == ":" || $0 == "-" })
+            let bytes = parts.compactMap { UInt8($0, radix: 16) }
+            guard bytes.count == 6 else {
+                throw ValidationError("Invalid MAC address '\(macAddress)'. Expected 6 hex octets like 00:0A:95:11:22:33.")
+            }
+            try await ANAClient.sendWakeOnLAN(macAddress: bytes, broadcastHost: broadcast, port: port)
+            print("Sent NetCommander 0x1388 Wake-on-LAN magic packet for \(macAddress) to \(broadcast):\(port).")
+        }
+    }
+
+    struct Ping: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "ping", abstract: "Ping workstation via 0x2D->0x2E echo")
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+        @Argument var host: String
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let rtt = try await ANACommand.withConnectedSession(
+                host: host, transport: transport, auth: auth, globalOptions: parent.root.globalOptions
+            ) { try await $0.ping() }
+            let ms = Double(rtt.components.seconds) * 1000.0 + Double(rtt.components.attoseconds) / 1e15
+            print(String(format: "Ping reply from %@: %.2f ms", host, ms))
+        }
+    }
+}

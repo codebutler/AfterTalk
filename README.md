@@ -10,7 +10,8 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), dedicated **Printers**, **NetBoot Activity**, & **Dial-In Activity** monitors, Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Appearance with **System / Light / Dark Platinum** modes and **System** + 21 Classic Platinum Variations) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), dedicated **Printers**, **NetBoot Activity**, & **Dial-In Activity** monitors, **Apple Network Assistant** (Lab List, Observe Thumbnail Grid, live Observe/Control Remote Screen window, inventory, messages, and Screen Curtain), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Appearance with **System / Light / Dark Platinum** modes and **System** + 21 Classic Platinum Variations) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Apple Network Assistant (`Libraries/AppleNetworkAssistant`, `aft ana`)** - Authentic Apple Network Assistant (ANA 3.6–4.0) & Apple Remote Desktop (ARD 1.0–1.2) `NetCommander` client over **AppleTalk DDP** (static socket `0x27`, DDP protocol type `0xAF`, NBP `"MLS 2.0"`) and **IPv4 UDP port `3283`**: unauthenticated discovery (`0x15`→`0x06`) & 226 B status polling (`0x14`→`0x01`), 4-tier `0x7D01`→`0x7D00` auth (Classic `Hash32`+`"Mike"`, ANA 3.x `Hash32`, ARD 1.2 `"DHEX"` 512-bit DH + MD5 + AES-128-ECB, ARD 1.0 `crypt`+SHA-1), inventory (`0x16`), messages (`0x1E`), Screen Curtain (`0x1F`), open apps (`0x42`), Empty Trash (`0x26`), logout (`0x41`), power (`0x3D`), Wake-on-LAN (`0x1388`), 32×32 adaptive-palette RGB555 tile streaming (`0x03`) with 4,001-slot tile cache, Classic CLUT/rects, 32-packet selective-repeat ARQ (`0x05`), and unified `0x20` mouse/keyboard input (40 B cleartext / 48 B AES-128-ECB)
 - **Serverless P2P Trusted Peers (`Libraries/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
 - **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), **TashTalk** USB LocalTalk, **ARAP Dial-In**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
 - **ARAP Dial-In / Serial Server (`Libraries/ARAPServer`, `aft talk arap`)** - AppleTalk Remote Access Protocol (ARAP 1.0/2.0) server with MNP4 async framing (ITU-T V.42 Annex A `SYN DLE STX` / `DLE ETX` + CRC-16-IBM), mutual DES challenge-response & guest authentication, regex-free Hayes AT modem emulator/answerer, direct USB-to-serial (`/dev/cu.*`, `/dev/ttyUSB*`), and TCP dial-in (WiModem232 / emulator serial-over-TCP) routed directly into `AppleTalkRouter`
@@ -227,6 +228,44 @@ aft router start \
 ```
 
 In `AfterTalkGUI`, manage ports, live RTMP routing tables, and ZIP zones in **AppleTalk Router** (from the toolbar Utilities menu or **Settings → AppleTalk**).
+
+### Apple Network Assistant (`aft ana`)
+
+Discover and administer Classic Macs (ANA 3.6–4.0 & Classic ARD 1.0–1.2) and Mac OS X (ARD 1.0–1.2) workstations using the authentic **`NetCommander`** wire protocol over **AppleTalk DDP** (`--transport ethertalk`, static socket `0x27`, DDP type `0xAF`, NBP `"MLS 2.0"`, plus `--ltoudp`, `--serial-device` TashTalk, or `--aurp`) or **IPv4 UDP port `3283`** (`--transport udp`). Supply passwords via `--password-stdin` or `AFTERTALK_PASSWORD` (Classic default: `xyzzy`):
+
+```bash
+# Discover workstations via AppleTalk NBP ('MLS 2.0') or UDP 3283 subnet probe (0x15->0x06)
+aft ana list --interface vmenet0
+aft ana list --interface vmenet0 --all-zones
+aft ana list --ltoudp
+aft ana list --transport udp --target 255.255.255.255
+
+# Poll unauthenticated 226-byte workstation status beacon (0x14->0x01)
+aft ana status --interface vmenet0 "Lab PowerMac G3"
+aft ana status --transport udp 192.168.10.21
+
+# Fetch hardware & software inventory report (DDP Classic Hash32 or UDP ARD 1.2 DHEX)
+AFTERTALK_PASSWORD="xyzzy" aft ana info --interface vmenet0 "Lab PowerMac G3"
+aft ana info --transport udp --user admin --password-stdin 192.168.10.21
+
+# Send administrator text message dialog (0x1E) & Screen Curtain lock/unlock (0x1F)
+aft ana message --interface vmenet0 --password-stdin "Lab PowerMac G3" "Save your work before 3:00 PM."
+aft ana lock --interface vmenet0 --password-stdin --message "Eyes on the front of the room." "Lab PowerMac G3"
+aft ana unlock --interface vmenet0 --password-stdin "Lab PowerMac G3"
+
+# Open applications (0x42), Empty Trash (0x26), Log Out (0x41), Ping (0x2D->0x2E), Power (0x3D) & WoL (0x1388)
+aft ana launch --interface vmenet0 --password-stdin "Lab PowerMac G3" "SimpleText"
+aft ana empty-trash --interface vmenet0 --password-stdin "Lab PowerMac G3"
+aft ana logout --interface vmenet0 --password-stdin "Lab PowerMac G3"
+aft ana ping --interface vmenet0 --password-stdin "Lab PowerMac G3"
+aft ana restart --interface vmenet0 --password-stdin "Lab PowerMac G3"
+aft ana shutdown --interface vmenet0 --password-stdin "Lab PowerMac G3"
+aft ana sleep --interface vmenet0 --password-stdin "Lab PowerMac G3"
+aft ana wake --interface vmenet0 --password-stdin "Lab PowerMac G3"
+aft ana wol 00:0A:95:10:21:01
+```
+
+In `AfterTalkGUI`, open **Network → Network Assistant…** (or the Toolbar Utilities menu) for the Classic Mac OS 9 Platinum Lab List (AppleTalk `"MLS 2.0"` + UDP 3283 + **Add IP…**), Observe Thumbnail Grid, Hardware & Software Inventory sheet, and live Observe/Control Remote Screen windows.
 
 ### MacIP Gateway (`aft macip`)
 
@@ -446,6 +485,7 @@ When connected to an AFP server, the following commands are available:
 - **AURP (RFC 1504)** - AppleTalk over IP exterior-router tunneling (UDP port 387) for Apple Internet Router, `jrouter`, and GlobalTalk (including passive/wildcard LAN AURP peering for BlueSCSI Wi-Fi Macs)
 - **Serverless P2P (Trystero/Nostr)** - Mutual-consent encrypted peer-to-peer AppleTalk tunneling over UDP hole-punching / optional TURN relay, with automatic network-number collision remapping (`40000–64999`)
 - **AppleTalk Routing & Zones** - Built-in Phase 2 RTMP/ZIP router (Seed, Soft-Seed, Non-Seed), ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`
+- **Apple Network Assistant (ANA 3.6–4.0) & ARD 1.0–1.2 (`NetCommander`)** - Authentic AppleTalk DDP (`socket 0x27`, `type 0xAF`, NBP `"MLS 2.0"`) & IPv4 UDP `3283` admin client (`Libraries/AppleNetworkAssistant`, `aft ana`, and Platinum `Network Assistant` window): 4-tier auth (Classic `Hash32`+`"Mike"`, ANA 3.x `Hash32`, ARD 1.2 `"DHEX"` 512-bit DH + MD5 + AES-128-ECB, ARD 1.0 `crypt`+SHA-1), unauthenticated discovery (`0x15`→`0x06`) & 226 B status (`0x14`→`0x01`), inventory, messages, Screen Curtain, open apps, Empty Trash, logout, power, Wake-on-LAN, 32×32 adaptive-palette RGB555 tiles + 4,001-slot cache + Classic CLUT/rects + 32-packet ARQ, Observe Thumbnail Grid, and interactive Control (`0x20`)
 - **MacIP (`IPGATEWAY`)** - IP-over-AppleTalk (DDP type 22) gateway with userspace TCP/UDP/ICMP NAT for MacTCP & Open Transport
 - **Classic Mac NetBoot (`NetBootServer`)** - Read-only RFC 1350 + RFC 2347/2348/2349 TFTP (`blksize`/`tsize`/`timeout`), safe ProxyDHCP BSDP (`AAPLBSDPC`, `yiaddr = 0.0.0.0`), optional strictly-filtered NetBoot 1.0 BOOTP (`macnc`), `.nbi` discovery (`NBImageInfo.plist`), and per-client writable shadow `.img` provisioning backed by `AFPServer` over TCP/DSI
 - **PAP (Printer Access Protocol) & Vintage Printers** - Full PAP client & simultaneous multi-printer virtual server (`LaserWriter` PostScript DSC 2.0, `ImageWriter` 8-pin 72/144 dpi + 4-color CMYK ribbon + green-bar paper, `LQ` 24-pin 216 dpi, `DeskWriter` HP PCL3 modes 0–3 + CMY/KCMY/RGB, `Color StyleWriter` / `GrayShare` capture, pure-Swift PNG & multi-page PDF output, and RFC 1179 LPR)
@@ -484,7 +524,7 @@ mount -F -t aft "aft://<username>@192.168.1.100:548/" /tmp/afpmount
 AfterTalk/
 ├── Apps/
 │   ├── AfterTalk/           # SwiftUI FSKit host app
-│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy)
+│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana)
 │   ├── AfterTalkFS/         # FSKit extension
 │   ├── AfterTalkGUI/        # Classic Mac OS 9 Platinum Finder/Chooser GUI
 │   └── AfterTalkHelper/     # XPC helper daemon
@@ -494,6 +534,7 @@ AfterTalk/
 │   ├── AFPServer/           # AFP 2.x file server (ASP/EtherTalk, LToUDP, TCP/DSI, & P2P ACLs)
 │   ├── AFPSession/          # High-level AFP session management
 │   ├── AfterTalkClient/     # Shared client services (browser tree, transfers, Keychain store)
+│   ├── AppleNetworkAssistant/ # Authentic ANA 3.6–4.0 / ARD 1.0–1.2 NetCommander (DDP 0x27 & UDP 3283) client, tile/ARQ engine & mock agent
 │   ├── AppleTalkCore/       # EtherTalk/AARP/DDP/RTMP/ZIP/NBP/LToUDP/AURP & packet dissector
 │   ├── AppleTalkP2P/        # Serverless P2P Trusted Peers (Trystero/Nostr, hole-punching, remapper)
 │   ├── AppleTalkRouter/     # Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, AURP, P2P)

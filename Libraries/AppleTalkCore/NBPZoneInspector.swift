@@ -184,7 +184,7 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
             return .workstation
         case "laserwriter", "imagewriter", "deskjet", "stylewriter", "lq":
             return .printer
-        case "timbuktu", "timbuktu pro", "network assistant", "apple network assistant", "snmp agent", "appleevent":
+        case "timbuktu", "timbuktu pro", "mls 2.0", "network assistant", "apple network assistant", "snmp agent", "appleevent":
             return .remoteAdmin
         case "timelord":
             return .timeService
@@ -216,7 +216,7 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
         case "imagewriter": return "ImageWriter"
         case "timelord": return "Time Server"
         case "timbuktu": return "Timbuktu"
-        case "network assistant": return "Network Assistant"
+        case "mls 2.0", "network assistant": return "Network Assistant"
         case "ipgateway": return "MacIP Gateway"
         case "ipaddress": return "MacIP Host"
         default: return rawType
