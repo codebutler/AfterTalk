@@ -256,7 +256,7 @@ jobs:
       - name: Setup Swift
         uses: swift-actions/setup-swift@v3
         with:
-          swift-version: "6.2.3"
+          swift-version: "6.2.4"
 
       - name: Install Linux GUI, FUSE3 & packaging dependencies
         run: |

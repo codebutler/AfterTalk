@@ -37,7 +37,7 @@ struct GlobalOptions: ParsableArguments {
             #if os(macOS)
             return XPCServiceFactory()
             #else
-            throw ServiceFactoryError.unsupportedMode("XPC helper mode is only supported on macOS.")
+            throw ValidationError("--mode xpc is only supported on macOS; use --mode standalone on Linux.")
             #endif
         }
     }

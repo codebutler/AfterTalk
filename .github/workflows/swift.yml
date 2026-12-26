@@ -49,15 +49,15 @@ jobs:
       - name: Setup Swift
         uses: swift-actions/setup-swift@v3
         with:
-          swift-version: "6.2.3"
+          swift-version: "6.2.4"
 
       - name: Cache SwiftPM dependencies
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-swift624-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-
+            ${{ runner.os }}-swift624-${{ github.repository }}-spm-
 
       - name: Build
         run: swift build
@@ -80,7 +80,7 @@ jobs:
       - name: Setup Swift
         uses: swift-actions/setup-swift@v3
         with:
-          swift-version: "6.2.3"
+          swift-version: "6.2.4"
 
       - name: Install Linux GUI & Wayland dependencies
         run: |
@@ -124,9 +124,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-gui-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-gui-swift624-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-gui-${{ github.repository }}-spm-
+            ${{ runner.os }}-gui-swift624-${{ github.repository }}-spm-
 
       - name: Build AfterTalkGUI & run SwiftImGuiTests
         run: |

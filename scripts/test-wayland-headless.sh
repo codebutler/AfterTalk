@@ -66,7 +66,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
   OUT_DIR="$(dirname "$OUT_ABS")"
   OUT_BASE="$(basename "$OUT_ABS")"
 
-  echo "==> Running headless Wayland (Sway) verification in Docker (swift:6.2.3-noble)..."
+  echo "==> Running headless Wayland (Sway) verification in Docker (swift:6.2-noble)..."
   docker run --rm \
     -v "$ROOT_DIR":/src \
     -v "$OUT_DIR":/out \
@@ -74,7 +74,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
     -v aftertalk-wayland-sdl3:/opt/sdl3-cache \
     -w /src \
     -e SDL3_VERSION="$SDL3_VERSION" \
-    swift:6.2.3-noble \
+    swift:6.2-noble \
     bash -euo pipefail -c "
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -qq
