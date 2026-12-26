@@ -16,6 +16,7 @@
 import Foundation
 import Logging
 import MCP
+import AfterTalkClient
 import AfterTalkMCP
 import AFPProtocol
 import AppleTalkCore
@@ -106,8 +107,12 @@ final class MCPBridgeService {
         start(appState: appState)
     }
 
-    func start(appState: AppState) {
+    func start(appState: AppState, persistStart: Bool = true) {
         boundAppState = appState
+        if persistStart && !isEnabled {
+            isEnabled = true
+            persistConfig()
+        }
         errorMessage = ""
         let path = MCPConfiguration.defaultSocketPath()
         socketPath = path
@@ -194,7 +199,11 @@ final class MCPBridgeService {
         }
     }
 
-    func stop() {
+    func stop(persistStop: Bool = true) {
+        if persistStop && isEnabled {
+            isEnabled = false
+            persistConfig()
+        }
         Task { @MainActor [weak self] in
             await self?.stopInternal()
         }
@@ -253,7 +262,7 @@ final class MCPBridgeService {
             notifiedPendingIDs.insert(item.id)
             PlatformBridge.postNotification(
                 title: "AfterTalk MCP Access Request",
-                body: "\(item.displayName) wants to connect via \(item.transportDescription). Open MCP Activity to approve."
+                body: "\(item.displayName) wants to connect via \(item.transportDescription). Open Settings → MCP to approve."
             )
         }
         pendingApprovals = snap.pendingApprovals
@@ -335,17 +344,11 @@ final class MCPBridgeService {
 
     /// Generates a ready-to-paste Claude Desktop / Cursor MCP JSON snippet and copies it.
     func copyClientConfigJSON() {
-        let snippet = """
-        {
-          "mcpServers": {
-            "aftertalk": {
-              "command": "aft",
-              "args": ["mcp"]
-            }
-          }
-        }
-        """
-        PlatformBridge.copyToClipboard(snippet)
+        let cmdPath = CLIPathResolver.resolvedMCPCommandPath(
+            bundlePath: Bundle.main.bundlePath,
+            executablePath: Bundle.main.executablePath ?? ""
+        )
+        PlatformBridge.copyToClipboard(SetupWizardDefaults.mcpClientConfigJSON(command: cmdPath))
         copyFeedback = "Copied MCP config JSON to clipboard."
     }
 
@@ -427,7 +430,7 @@ final class MCPBridgeService {
                 ),
             ]
             selectedPendingIndex = 0
-            selectedApprovedIndex = 0
+            selectedApprovedIndex = -1
         } else {
             pendingApprovals = []
             approvedClients = []

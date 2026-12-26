@@ -177,6 +177,184 @@ struct PlatinumKeyValueRow: Screen {
     }
 }
 
+/// Secondary header button (e.g. `"Activity..."` in Settings or `"Settings..."` in Activity windows).
+struct ServiceHeaderAction {
+    let label: String
+    let tooltip: String?
+    let action: () -> Void
+
+    init(_ label: String, tooltip: String? = nil, action: @escaping () -> Void) {
+        self.label = label
+        self.tooltip = tooltip
+        self.action = action
+    }
+}
+
+/// Primary Start / Stop / Cancel service button placed consistently at the top-right edge.
+enum ServiceHeaderControl {
+    case stopped(canStart: Bool, onStart: () -> Void)
+    case starting(onCancel: () -> Void)
+    case running(onStop: () -> Void)
+}
+
+/// Consistent Classic Mac OS 9 Platinum top header shared across every Settings pane
+/// and every Service Activity window:
+/// `[32x32 Icon]  Title / 1-line Subtitle      [ Secondary... ]  [ Start / Stop ]`
+/// followed by a full-width etched separator at a fixed `52pt` height.
+@MainActor
+struct ServiceHeaderBar: Screen {
+    static let height: Float = 52
+
+    let id: String
+    let icon: ImTextureID
+    let title: String
+    let subtitle: String
+    let width: Float
+    let rightInset: Float
+    let secondaryAction: ServiceHeaderAction?
+    let serviceControl: ServiceHeaderControl?
+
+    init(
+        id: String,
+        icon: ImTextureID,
+        title: String,
+        subtitle: String,
+        width: Float,
+        rightInset: Float = 0,
+        secondaryAction: ServiceHeaderAction? = nil,
+        serviceControl: ServiceHeaderControl? = nil
+    ) {
+        self.id = id
+        self.icon = icon
+        self.title = title
+        self.subtitle = subtitle
+        self.width = width
+        self.rightInset = rightInset
+        self.secondaryAction = secondaryAction
+        self.serviceControl = serviceControl
+    }
+
+    @UIBuilder var body: Void {
+        let startBtnW: Float = 84
+        let secBtnW: Float = secondaryAction.map { max(92, ceil(UI.calcTextSize($0.label).x + 22)) } ?? 0
+        let rightEdge = max(240, width - rightInset)
+        let rightClusterW: Float = {
+            if secondaryAction != nil && serviceControl != nil { return secBtnW + 8 + startBtnW }
+            if secondaryAction != nil { return secBtnW }
+            if serviceControl != nil { return startBtnW }
+            return 0
+        }()
+
+        let textMaxW = max(140, rightEdge - 44 - (rightClusterW > 0 ? rightClusterW + 12 : 0))
+        let startLocal = UI.cursorPos
+        let startScreen = UI.cursorScreenPos
+
+        // Left: 32x32 Classic Mac icon
+        SetCursorPos(ImVec2(startLocal.x, startLocal.y + 2))
+        Image(textureID: icon, size: ImVec2(32, 32))
+
+        // Middle: Title (Charcoal) + 1-line Status Subtitle (Geneva, ellipsized cleanly if needed)
+        let textX = startLocal.x + 44
+        SetCursorPos(ImVec2(textX, startLocal.y + 2))
+        Text(title)
+
+        SetCursorPos(ImVec2(textX, startLocal.y + 20))
+        let (fittedSubtitle, wasTruncated) = Self.ellipsizeGeneva(subtitle, maxWidth: textMaxW)
+        if wasTruncated {
+            GenevaScope {
+                Text(fittedSubtitle).tooltip(subtitle)
+            }
+        } else {
+            Caption(fittedSubtitle)
+        }
+
+        // Right cluster: Secondary action immediately left of Start/Stop, vertically centered
+        let btnY = startLocal.y + 7
+        if let sec = secondaryAction {
+            let secX = serviceControl != nil
+                ? (startLocal.x + rightEdge - startBtnW - 8 - secBtnW)
+                : (startLocal.x + rightEdge - secBtnW)
+            SetCursorPos(ImVec2(secX, btnY))
+            if let tip = sec.tooltip {
+                Button("\(sec.label)##hdr_sec_\(id)", size: ImVec2(secBtnW, 0)) {
+                    sec.action()
+                }
+                .tooltip(tip)
+            } else {
+                Button("\(sec.label)##hdr_sec_\(id)", size: ImVec2(secBtnW, 0)) {
+                    sec.action()
+                }
+            }
+        }
+
+        if let control = serviceControl {
+            SetCursorPos(ImVec2(startLocal.x + rightEdge - startBtnW, btnY))
+            switch control {
+            case .running(let onStop):
+                Button("Stop##hdr_stop_\(id)", size: ImVec2(startBtnW, 0)) {
+                    onStop()
+                }
+            case .starting(let onCancel):
+                Button("Cancel##hdr_cancel_\(id)", size: ImVec2(startBtnW, 0)) {
+                    onCancel()
+                }
+            case .stopped(let canStart, let onStart):
+                BeginDisabled(!canStart) {
+                    Button("Start##hdr_start_\(id)", size: ImVec2(startBtnW, 0)) {
+                        onStart()
+                    }
+                }
+            }
+        }
+
+        // Fixed-position etched Platinum separator below the header
+        let sepY = (startScreen.y + 42).rounded()
+        DrawList(.window) { dl in
+            platinum_draw_separator(
+                dl,
+                Int32(startScreen.x.rounded()),
+                Int32(sepY),
+                Int32((startScreen.x + rightEdge).rounded()),
+                Int32(sepY + 1),
+                UI.isWindowActive
+            )
+        }
+
+        SetCursorPos(ImVec2(startLocal.x, startLocal.y + Self.height))
+    }
+
+    private static func ellipsizeGeneva(_ text: String, maxWidth: Float) -> (String, Bool) {
+        if let geneva = AppFonts.geneva {
+            ImGui.PushFont(geneva)
+        }
+        defer {
+            if AppFonts.geneva != nil {
+                ImGui.PopFont()
+            }
+        }
+        if UI.calcTextSize(text).x <= maxWidth {
+            return (text, false)
+        }
+        let ellipsis = "…"
+        let ellipsisW = UI.calcTextSize(ellipsis).x
+        let targetW = max(24, maxWidth - ellipsisW)
+        let chars = Array(text)
+        var lo = 0
+        var hi = chars.count
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            let candidate = String(chars[0..<mid])
+            if UI.calcTextSize(candidate).x <= targetW {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        let prefix = String(chars[0..<lo]).trimmingCharacters(in: .whitespaces)
+        return ("\(prefix)\(ellipsis)", true)
+    }
+}
+
 @MainActor
 enum PlatinumForm {
     /// Window-local content left inset (`WindowPadding.x = 8` in Application.swift).

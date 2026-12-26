@@ -17,6 +17,7 @@ private struct PersistedMacIPConfig: Codable {
     var selectedInterface: String
     var subnetCIDR: String
     var dnsServer: String
+    var autoStart: Bool?
 }
 
 @MainActor
@@ -27,6 +28,7 @@ final class MacIPGatewayService {
     @State var selectedInterface: String = ""
     @State var subnetCIDR: String = "192.168.199.0/24"
     @State var dnsServer: String = ""
+    @State var autoStart: Bool = false
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
@@ -101,7 +103,8 @@ final class MacIPGatewayService {
             gatewayName: gatewayName,
             selectedInterface: selectedInterface,
             subnetCIDR: subnetCIDR,
-            dnsServer: dnsServer
+            dnsServer: dnsServer,
+            autoStart: autoStart
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -120,6 +123,7 @@ final class MacIPGatewayService {
         selectedInterface = cfg.selectedInterface
         subnetCIDR = cfg.subnetCIDR
         dnsServer = cfg.dnsServer
+        autoStart = cfg.autoStart ?? false
     }
 
     func start(availableInterfaces: [String], useXPC: Bool = false) {
@@ -149,6 +153,7 @@ final class MacIPGatewayService {
 
         let cleanName = gatewayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveName = cleanName.isEmpty ? "AfterTalk MacIP" : cleanName
+        autoStart = true
         persistConfig()
 
         let config = MacIPGatewayConfiguration(
@@ -233,7 +238,11 @@ final class MacIPGatewayService {
         }
     }
 
-    func stop() {
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
         guard isRunning || isStarting || gateway != nil else {
             statusMessage = "MacIP Gateway is off."
             return

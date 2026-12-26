@@ -25,10 +25,10 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
         id: UUID = UUID(),
         kind: RouterPortKind = .etherTalk,
         interface: String = "",
-        seedMode: RouterSeedMode = .seed,
+        seedMode: RouterSeedMode = .softSeed,
         rangeStart: String = "100",
         rangeEnd: String = "105",
-        zones: String = "Engineering",
+        zones: String = RouterPortConfig.defaultZoneName,
         localPort: String = "387"
     ) {
         self.id = id
@@ -195,17 +195,52 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
     }
 }
 
+/// Timestamped AppleTalk Router lifecycle, port, route, and zone event shown in Router Activity.
+struct RouterActivityLogEntry: Identifiable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let category: String
+    let source: String
+    let message: String
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        category: String,
+        source: String,
+        message: String
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.category = category
+        self.source = source
+        self.message = message
+    }
+}
+
 @MainActor
 final class AppleTalkRouterService {
     private static let defaultsKey = "AfterTalkGUI.RouterPorts.v1"
+    private static let autoStartDefaultsKey = "AfterTalkGUI.RouterAutoStart.v1"
 
     @State var ports: [RouterPortDraft] = []
     @State var selectedPortIndex: Int32 = -1
-    @State var selectedTabIndex: Int32 = 0
+    @State var selectedSettingsTab: Int32 = 0 // 0 = Ports, 1 = AURP Tunnels
+    @State var selectedAURPIndex: Int32 = -1
+    @State var aurpPeerDraft: String = ""
+    @State var aurpLocalPortDraft: String = "\(AURPConstants.defaultPort)"
+    @State var selectedTabIndex: Int32 = 0 // 0 = Ports, 1 = Routing Table, 2 = Zones, 3 = Log
+    @State var autoStart: Bool = false
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
     @State var errorMessage: String = ""
     @State var snapshot: RouterSnapshot = .stopped
+    @State var activityLog: [RouterActivityLogEntry] = []
+
+    private static let maxLogEntries = 250
+    private var previousRouteStates: [String: RouteState] = [:]
+    private var previousZoneNames: Set<String> = []
+    private var previousActivePorts: Set<String> = []
 
     private var router: AppleTalkRouter?
     private var pollTask: Task<Void, Never>?
@@ -228,18 +263,18 @@ final class AppleTalkRouterService {
             RouterPortDraft(
                 kind: .etherTalk,
                 interface: iface,
-                seedMode: .seed,
+                seedMode: .softSeed,
                 rangeStart: "100",
                 rangeEnd: "105",
-                zones: "Engineering"
+                zones: RouterPortConfig.defaultZoneName
             ),
             RouterPortDraft(
                 kind: .ltoUDP,
                 interface: "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)",
-                seedMode: .seed,
+                seedMode: .softSeed,
                 rangeStart: "200",
                 rangeEnd: "200",
-                zones: "LocalTalk"
+                zones: RouterPortConfig.defaultZoneName
             ),
         ]
         selectedPortIndex = 0
@@ -253,6 +288,7 @@ final class AppleTalkRouterService {
     }
 
     private func loadPersistedPorts() {
+        autoStart = UserDefaults.standard.bool(forKey: Self.autoStartDefaultsKey)
         guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
               let saved = try? JSONDecoder().decode([RouterPortDraft].self, from: data),
               !saved.isEmpty else {
@@ -262,15 +298,94 @@ final class AppleTalkRouterService {
         selectedPortIndex = 0
     }
 
+    /// Indices into `ports` for non-AURP local/dynamic ports (shown in Settings -> Router -> Ports).
+    var localPortIndices: [Int] {
+        ports.indices.filter { ports[$0].kind != .aurp }
+    }
+
+    /// Indices into `ports` for AURP tunnel ports (shown in Settings -> Router -> AURP Tunnels).
+    var aurpPortIndices: [Int] {
+        ports.indices.filter { ports[$0].kind == .aurp }
+    }
+
+    /// Configured AURP peer specs (`host` or `host:port`) for direct discovery when Router is off.
+    var aurpPeerSpecs: [String] {
+        ports.compactMap { port in
+            guard port.kind == .aurp else { return nil }
+            let trimmed = port.interface.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+    }
+
+    func addAURPTunnel(peer raw: String, localPort rawLocalPort: String = "\(AURPConstants.defaultPort)") {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = AURPConstants.parseSpec(trimmed) else {
+            errorMessage = "Enter a valid AURP peer host or IP (optional :port)."
+            return
+        }
+        let normalized = parsed.peerPort == AURPConstants.defaultPort
+            ? parsed.peerHost
+            : "\(parsed.peerHost):\(parsed.peerPort)"
+        guard !ports.contains(where: { $0.kind == .aurp && $0.interface.caseInsensitiveCompare(normalized) == .orderedSame }) else {
+            aurpPeerDraft = ""
+            return
+        }
+        let cleanLocalPort = String(rawLocalPort.filter(\.isNumber).prefix(5))
+        let resolvedLocalPort = cleanLocalPort.isEmpty ? "\(AURPConstants.defaultPort)" : cleanLocalPort
+        ports.append(RouterPortDraft(
+            kind: .aurp,
+            interface: normalized,
+            seedMode: .nonSeed,
+            rangeStart: "",
+            rangeEnd: "",
+            zones: "",
+            localPort: resolvedLocalPort
+        ))
+        selectedAURPIndex = Int32(max(0, aurpPortIndices.count - 1))
+        aurpPeerDraft = ""
+        errorMessage = ""
+        persistPorts()
+    }
+
+    func removeSelectedAURPTunnel() {
+        let indices = aurpPortIndices
+        let sel = Int(selectedAURPIndex)
+        guard sel >= 0, sel < indices.count else { return }
+        let removeIdx = indices[sel]
+        ports.remove(at: removeIdx)
+        if Int(selectedPortIndex) == removeIdx {
+            selectedPortIndex = localPortIndices.first.map(Int32.init) ?? -1
+        } else if Int(selectedPortIndex) > removeIdx {
+            selectedPortIndex -= 1
+        }
+        let newCount = aurpPortIndices.count
+        if newCount == 0 {
+            selectedAURPIndex = -1
+        } else if sel >= newCount {
+            selectedAURPIndex = Int32(newCount - 1)
+        }
+        errorMessage = ""
+        persistPorts()
+    }
+
     func addPort(defaultInterface: String) {
         let nextBase = nextAvailableNetworkBase()
+        let inheritedZone = ports
+            .compactMap { draft -> String? in
+                let first = draft.zones
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first { !$0.isEmpty }
+                return first
+            }
+            .first ?? RouterPortConfig.defaultZoneName
         let draft = RouterPortDraft(
             kind: .etherTalk,
             interface: defaultInterface,
-            seedMode: .seed,
+            seedMode: .softSeed,
             rangeStart: "\(nextBase)",
             rangeEnd: "\(nextBase + 5)",
-            zones: "Zone \(ports.count + 1)"
+            zones: inheritedZone
         )
         ports.append(draft)
         selectedPortIndex = Int32(ports.count - 1)
@@ -282,10 +397,11 @@ final class AppleTalkRouterService {
         let idx = Int(selectedPortIndex)
         guard idx >= 0, idx < ports.count else { return }
         ports.remove(at: idx)
-        if ports.isEmpty {
+        let remainingLocal = localPortIndices
+        if remainingLocal.isEmpty {
             selectedPortIndex = -1
-        } else if idx >= ports.count {
-            selectedPortIndex = Int32(ports.count - 1)
+        } else if let next = remainingLocal.first(where: { $0 >= idx }) ?? remainingLocal.last {
+            selectedPortIndex = Int32(next)
         }
         errorMessage = ""
         persistPorts()
@@ -317,7 +433,17 @@ final class AppleTalkRouterService {
 
             let instance = AppleTalkRouter(config: routerConfig)
             self.router = instance
+            self.autoStart = true
+            UserDefaults.standard.set(true, forKey: Self.autoStartDefaultsKey)
             self.isStarting = true
+            self.previousRouteStates.removeAll()
+            self.previousZoneNames.removeAll()
+            self.previousActivePorts.removeAll()
+            self.appendLog(
+                category: "Router",
+                source: "Core",
+                message: "Starting AppleTalk Router with \(PlatinumForm.plural(builtConfigs.count, "port"))..."
+            )
 
             startTask = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -329,7 +455,13 @@ final class AppleTalkRouterService {
                     }
                     self.isStarting = false
                     self.isRunning = true
-                    self.snapshot = await instance.snapshot()
+                    let initialSnap = await instance.snapshot()
+                    self.applyPolledSnapshot(initialSnap, initial: true)
+                    self.appendLog(
+                        category: "Router",
+                        source: "Core",
+                        message: "Router started · \(PlatinumForm.plural(initialSnap.ports.count, "port")), \(PlatinumForm.plural(initialSnap.routes.count, "route")), \(PlatinumForm.plural(initialSnap.zones.count, "zone"))."
+                    )
                     self.onRouterStateChanged?(instance)
                     self.startPolling(instance)
                 } catch {
@@ -337,19 +469,30 @@ final class AppleTalkRouterService {
                     self.isRunning = false
                     self.router = nil
                     self.snapshot = .stopped
-                    self.errorMessage = PlatinumForm.friendlyError(error.localizedDescription)
+                    let friendly = PlatinumForm.friendlyError(error.localizedDescription)
+                    self.errorMessage = friendly
+                    self.appendLog(category: "Error", source: "Core", message: friendly)
                 }
             }
         } catch {
             errorMessage = error.localizedDescription
+            appendLog(category: "Error", source: "Config", message: error.localizedDescription)
         }
     }
 
-    func stop() {
+    func stop(persistStop: Bool = true) {
+        let wasActive = isRunning || isStarting
+        if persistStop {
+            autoStart = false
+            UserDefaults.standard.set(false, forKey: Self.autoStartDefaultsKey)
+        }
         startTask?.cancel()
         startTask = nil
         pollTask?.cancel()
         pollTask = nil
+        previousRouteStates.removeAll()
+        previousZoneNames.removeAll()
+        previousActivePorts.removeAll()
 
         let active = router
         router = nil
@@ -357,6 +500,9 @@ final class AppleTalkRouterService {
         isStarting = false
         isRunning = false
         snapshot = .stopped
+        if wasActive {
+            appendLog(category: "Router", source: "Core", message: "AppleTalk Router stopped.")
+        }
 
         if let active {
             Task.detached {
@@ -365,13 +511,93 @@ final class AppleTalkRouterService {
         }
     }
 
+    func clearActivityLog() {
+        activityLog.removeAll()
+    }
+
+    private func appendLog(category: String, source: String, message: String, timestamp: Date = Date()) {
+        activityLog.insert(
+            RouterActivityLogEntry(timestamp: timestamp, category: category, source: source, message: message),
+            at: 0
+        )
+        if activityLog.count > Self.maxLogEntries {
+            activityLog.removeLast(activityLog.count - Self.maxLogEntries)
+        }
+    }
+
+    private func applyPolledSnapshot(_ next: RouterSnapshot, initial: Bool = false) {
+        // Track port activation changes
+        let nextActivePorts = Set(next.ports.filter(\.isActive).map(\.id))
+        for port in next.ports {
+            let wasUp = previousActivePorts.contains(port.id)
+            if port.isActive && !wasUp {
+                let addrPart = port.address.map { " at \($0.network).\($0.node)" } ?? ""
+                let rangePart = port.networkRange.map { r in
+                    r.start == r.end ? " (Net \(r.start))" : " (Net \(r.start)–\(r.end))"
+                } ?? ""
+                appendLog(category: "Port", source: port.id, message: "\(port.kind.displayName) port active\(addrPart)\(rangePart).")
+            } else if !port.isActive && wasUp {
+                appendLog(category: "Port", source: port.id, message: "Port went offline.")
+            }
+        }
+        for removedPortID in previousActivePorts.subtracting(nextActivePorts) {
+            if !next.ports.contains(where: { $0.id == removedPortID }) {
+                appendLog(category: "Port", source: removedPortID, message: "Port detached.")
+            }
+        }
+        previousActivePorts = nextActivePorts
+
+        // Track route additions, state changes (good -> suspect/bad), and expirations
+        var nextRouteStates: [String: RouteState] = [:]
+        for route in next.routes {
+            let rangeStr = route.networkRange.start == route.networkRange.end
+                ? "\(route.networkRange.start)"
+                : "\(route.networkRange.start)–\(route.networkRange.end)"
+            let key = "\(rangeStr)@\(route.portID)"
+            nextRouteStates[key] = route.state
+            if let prevState = previousRouteStates[key] {
+                if prevState != route.state {
+                    appendLog(category: "Route", source: route.portID, message: "Net \(rangeStr) changed state \(prevState.rawValue) to \(route.state.rawValue).")
+                }
+            } else if !initial {
+                let hopStr = route.hops == 0 ? "direct" : "\(PlatinumForm.plural(Int(route.hops), "hop"))"
+                appendLog(category: "Route", source: route.portID, message: "Learned route to Net \(rangeStr) (\(hopStr)).")
+            }
+        }
+        if !initial {
+            for (key, _) in previousRouteStates where nextRouteStates[key] == nil {
+                let parts = key.split(separator: "@", maxSplits: 1)
+                let rangeStr = parts.first.map(String.init) ?? key
+                let portID = parts.count > 1 ? String(parts[1]) : "Router"
+                appendLog(category: "Route", source: portID, message: "Expired route to Net \(rangeStr).")
+            }
+        }
+        previousRouteStates = nextRouteStates
+
+        // Track learned / removed ZIP zones
+        let nextZones = Set(next.zones.map(\.zoneName))
+        if !initial {
+            for z in nextZones.subtracting(previousZoneNames).sorted() {
+                let portList = next.zones.first(where: { $0.zoneName == z })?.portIDs.joined(separator: ", ") ?? "ZIP"
+                appendLog(category: "Zone", source: portList, message: "Learned zone \"\(z)\".")
+            }
+            for z in previousZoneNames.subtracting(nextZones).sorted() {
+                appendLog(category: "Zone", source: "ZIP", message: "Zone \"\(z)\" removed from ZIT.")
+            }
+        }
+        previousZoneNames = nextZones
+
+        self.snapshot = next
+    }
+
     private func startPolling(_ instance: AppleTalkRouter) {
         pollTask?.cancel()
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled, let self, self.isRunning else { break }
-                self.snapshot = await instance.snapshot()
+                let polled = await instance.snapshot()
+                self.applyPolledSnapshot(polled)
             }
         }
     }
@@ -417,6 +643,7 @@ final class AppleTalkRouterService {
             ),
         ]
         selectedPortIndex = 0
+        selectedAURPIndex = 0
         isRunning = true
         isStarting = false
         errorMessage = ""
@@ -544,6 +771,16 @@ final class AppleTalkRouterService {
                 checksumDrops: 0
             )
         )
+        let now = Date()
+        activityLog = [
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-32), category: "Route", source: "aurp:air.globaltalk.example:387", message: "Net 5100 changed state Good to Suspect (missed RTMP keepalive)."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-185), category: "Zone", source: "aurp:air.globaltalk.example:387", message: "Learned zones \"GlobalTalk\", \"RetroNet\" via ZIP."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-190), category: "Route", source: "aurp:air.globaltalk.example:387", message: "Learned route to Net 4200–4210 (2 hops)."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-640), category: "Route", source: iface, message: "Learned route to Net 310–315 via 100.254 (1 hop, Zone: Media Lab)."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3836), category: "Port", source: "ltoudp", message: "LocalTalk over UDP port active at 200.128 (Net 200 · LocalTalk)."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3838), category: "Port", source: iface, message: "EtherTalk Phase 2 port active at 100.1 (Net 100–105 · Engineering, QA)."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3840), category: "Router", source: "Core", message: "Router started · 3 ports, 5 routes, 6 zones."),
+        ]
     }
 
     func clearDemo() {
@@ -551,6 +788,7 @@ final class AppleTalkRouterService {
         isStarting = false
         errorMessage = ""
         snapshot = .stopped
+        activityLog.removeAll()
         loadPersistedPorts()
     }
 }

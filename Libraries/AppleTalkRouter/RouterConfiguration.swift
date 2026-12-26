@@ -138,11 +138,15 @@ public enum RouterSeedMode: String, Codable, CaseIterable, Sendable {
 }
 
 /// Configuration validation and CLI spec parsing errors.
+///
+/// Enforces Phase 2 extended vs. Phase 1 non-extended AppleTalk invariants per
+/// *Inside AppleTalk, Second Edition*, Ch. 4 (pp. 4-6–4-7), Ch. 5 (p. 5-25), and Ch. 8 (p. 8-4).
 public enum RouterConfigError: Error, LocalizedError, Equatable, Sendable {
     case invalidPortSpec(String)
     case invalidNetworkRange(String)
     case missingSeedRange(String)
     case missingSeedZones(String)
+    case tooManyNonExtendedZones(String)
     case duplicatePortID(String)
     case overlappingRanges(String, String)
 
@@ -156,6 +160,8 @@ public enum RouterConfigError: Error, LocalizedError, Equatable, Sendable {
             return "Seed port '\(id)' requires a network range."
         case .missingSeedZones(let id):
             return "Seed port '\(id)' requires at least one zone name."
+        case .tooManyNonExtendedZones(let id):
+            return "Non-extended LocalTalk port '\(id)' supports exactly one zone name."
         case .duplicatePortID(let id):
             return "Duplicate router port ID '\(id)'."
         case .overlappingRanges(let a, let b):
@@ -228,7 +234,20 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         self.forwardingPolicy = forwardingPolicy
     }
 
-    /// Validate a single port configuration.
+    /// Default AppleTalk zone name seeded out of the box when no existing router is found.
+    ///
+    /// Multiple local ports (EtherTalk, LToUDP, TashTalk) may share the same zone name per
+    /// *Inside AppleTalk, Second Edition*, Ch. 7 (p. 7-10) and Ch. 8 (pp. 8-4, 8-8, 8-18–8-20)
+    /// as long as their network number ranges are disjoint.
+    public static let defaultZoneName: String = "AfterTalk"
+
+    /// Validate a single port configuration against AppleTalk Phase 2 / non-extended rules.
+    ///
+    /// - Extended ports (EtherTalk Phase 2): cable range `1...65279`, `1...255` zone names
+    ///   (*Inside AppleTalk, Second Edition*, Ch. 4 p. 4-6; Ch. 8 p. 8-4).
+    /// - Non-extended ports (LToUDP, TashTalk LocalTalk): single network number (`start == end`)
+    ///   and exactly 1 zone name (*Inside AppleTalk, Second Edition*, Ch. 4 p. 4-7; Ch. 7 p. 7-10;
+    ///   Ch. 8 p. 8-4).
     public func validate() throws {
         if kind.isExterior {
             return
@@ -244,12 +263,17 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
             guard let range = networkRange, range.start >= 1, range.end <= 0xFEFF else {
                 throw RouterConfigError.missingSeedRange(id)
             }
+            // Non-extended LocalTalk networks have exactly one network number (Inside AppleTalk Ch. 4 p. 4-7).
             if !isExtended && range.start != range.end {
                 throw RouterConfigError.invalidNetworkRange("\(range.start)-\(range.end) (\(kind.displayName) is non-extended and uses a single network number)")
             }
             let nonEmptyZones = zones.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             guard !nonEmptyZones.isEmpty else {
                 throw RouterConfigError.missingSeedZones(id)
+            }
+            // Non-extended LocalTalk networks can contain only 1 zone name (Inside AppleTalk Ch. 8 p. 8-4).
+            if !isExtended && nonEmptyZones.count > 1 {
+                throw RouterConfigError.tooManyNonExtendedZones(id)
             }
         case .nonSeed:
             break

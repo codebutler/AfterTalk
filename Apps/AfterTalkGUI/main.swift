@@ -31,6 +31,11 @@ struct AfterTalkScene: Scene {
             WidgetGalleryScreen(appState: state).render()
         }
 
+        // Render First-Time Setup Assistant if open
+        if state.showSetupWizard {
+            SetupWizardScreen(appState: state).render()
+        }
+
         // Render Floating AfterTalk Toolbar palette if open
         if state.showToolbar {
             ToolbarScreen(appState: state).render()
@@ -49,7 +54,7 @@ struct AfterTalkScene: Scene {
             AppleShareActivityScreen(appState: state).render()
         }
         if state.showPrinters {
-            PrintersScreen(appState: state).render()
+            PrintingActivityScreen(appState: state).render()
         }
         if state.showAppleTalkTools {
             AppleTalkToolsScreen(appState: state).render()
@@ -59,8 +64,8 @@ struct AfterTalkScene: Scene {
                 state.packetMonitor.stop()
             }
         }
-        if state.showAppleTalkRouter {
-            AppleTalkRouterScreen(appState: state).render()
+        if state.showRouterActivity {
+            RouterActivityScreen(appState: state).render()
         }
         if state.showProgramLinking {
             ProgramLinkingScreen(appState: state).render()
@@ -68,8 +73,8 @@ struct AfterTalkScene: Scene {
                 state.ppcService.stop()
             }
         }
-        if state.showPeers {
-            PeersScreen(appState: state).render()
+        if state.showP2PActivity {
+            P2PActivityScreen(appState: state).render()
         }
         #if os(macOS)
         if state.showHelperMonitor {
@@ -80,7 +85,7 @@ struct AfterTalkScene: Scene {
         }
         #endif
         if state.showRetroProxyLog {
-            RetroProxyLogScreen(appState: state).render()
+            ProxyActivityScreen(appState: state).render()
         }
         if state.showNetBootActivity {
             NetBootActivityScreen(appState: state).render()
@@ -190,6 +195,9 @@ private func parseWidgetGalleryArgs(into appState: AppState) {
     } else if args.contains("--light") {
         appState.appearanceOverride = .light
     }
+    if args.contains("--setup-wizard") {
+        appState.showSetupWizard = true
+    }
     guard args.contains("--widget-gallery") else { return }
 
     appState.showWidgetGallery = true
@@ -241,7 +249,7 @@ MainActor.assumeIsolated {
     #if os(macOS)
     // Confirm quit when File Sharing or Virtual LaserWriter is actively running
     Application.onShouldTerminate = {
-        guard appState.hasActiveBackgroundServices else { return .terminateNow }
+        guard !appState.skipQuitConfirmationForRelaunch, appState.hasActiveBackgroundServices else { return .terminateNow }
         let alert = NSAlert()
         alert.alertStyle = .warning
         let runningFile = appState.fileSharingService.isRunning
@@ -317,11 +325,9 @@ MainActor.assumeIsolated {
             appState.applyCurrentAppearance()
             appState.startObservingSystemAppearance()
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
+            let isWaylandDemo = ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1"
             if !appState.showWidgetGallery && !isCapturing {
                 statusBar.start()
-                if appState.showChooser {
-                    appState.autoStartDiscoveryIfNeeded()
-                }
             }
             if !isCapturing {
                 appState.routerService.onRouterStateChanged = { [weak appState] router in
@@ -333,8 +339,18 @@ MainActor.assumeIsolated {
                 appState.fileSharingService.p2pManagerProvider = { [weak appState] in
                     appState?.p2pService.manager
                 }
-                appState.p2pService.startIfEnabled()
-                appState.mcpService.startIfEnabled(appState: appState)
+                if !appState.showWidgetGallery && !isWaylandDemo {
+                    if let resumeStep = appState.consumePendingApplicationsResume() {
+                        appState.openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
+                    } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {
+                        appState.openSetupWizard(hideMainWindows: true)
+                    } else {
+                        if appState.showChooser {
+                            appState.autoStartDiscoveryIfNeeded()
+                        }
+                        appState.startPersistedBackgroundServices()
+                    }
+                }
             }
             ScreenshotCapture.startIfRequested(appState: appState)
         },
@@ -343,13 +359,16 @@ MainActor.assumeIsolated {
         },
         onWillTerminate: {
             statusBar.stop()
-            appState.mcpService.stop()
+            appState.mcpService.stop(persistStop: false)
             appState.disconnectAll()
         }
     ) {
         NativeMenu("File") {
             NativeMenuItem("Chooser...", shortcut: "k") {
                 appState.openChooserWindow()
+            }
+            NativeMenuItem("Setup Assistant...") {
+                appState.openSetupWizard()
             }
             NativeMenuItem("Server Address...", shortcut: "k", modifiers: [.command, .shift]) {
                 appState.openServerAddressModal()
@@ -640,7 +659,7 @@ MainActor.assumeIsolated {
             NativeMenuItem("AppleShare Activity...") {
                 appState.openAppleShareActivityWindow()
             }
-            NativeMenuItem("Printers...") {
+            NativeMenuItem("Printing Activity...") {
                 appState.openPrintersWindow()
             }
             NativeMenuItem("Printing Settings...") {
@@ -655,7 +674,7 @@ MainActor.assumeIsolated {
             NativeMenuItem("Retro Proxy Settings...") {
                 appState.openRetroProxySettingsWindow()
             }
-            NativeMenuItem("Retro Proxy Log...") {
+            NativeMenuItem("Proxy Activity...") {
                 appState.openRetroProxyLogWindow()
             }
             NativeMenuItem("NetBoot Settings...") {
@@ -670,6 +689,18 @@ MainActor.assumeIsolated {
             NativeMenuItem("Dial-In Activity...") {
                 appState.openARAPActivityWindow()
             }
+            NativeMenuItem("Peers Settings...") {
+                appState.openP2PSettingsWindow()
+            }
+            NativeMenuItem("Peers Activity...") {
+                appState.openP2PActivityWindow()
+            }
+            NativeMenuItem("Router Settings...") {
+                appState.openRouterSettingsWindow()
+            }
+            NativeMenuItem("Router Activity...") {
+                appState.openRouterActivityWindow()
+            }
             NativeMenuSeparator()
             NativeMenuItem("Network Assistant...") {
                 appState.openNetworkAssistantWindow()
@@ -679,9 +710,6 @@ MainActor.assumeIsolated {
             }
             NativeMenuItem("Packet Monitor...") {
                 appState.openPacketMonitorWindow()
-            }
-            NativeMenuItem("AppleTalk Router...") {
-                appState.openAppleTalkRouterWindow()
             }
             NativeMenuItem("Program Linking...") {
                 appState.openProgramLinkingWindow()
@@ -711,6 +739,14 @@ MainActor.assumeIsolated {
                     || appState.getInfoWindows.contains(where: \.isOpen)
                 if anyOpen {
                     NativeMenuSeparator()
+                }
+                if appState.showSetupWizard {
+                    NativeMenuItem("AfterTalk Setup Assistant", isChecked: {
+                        if case .setupWizard = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.setupWizard)
+                    }
                 }
                 if appState.showChooser {
                     NativeMenuItem("Chooser", isChecked: {
@@ -753,7 +789,7 @@ MainActor.assumeIsolated {
                     }
                 }
                 if appState.showPrinters {
-                    NativeMenuItem("Printers", isChecked: {
+                    NativeMenuItem("Printing Activity", isChecked: {
                         if case .printers = appState._focusedWindow { return true }
                         return false
                     }) {
@@ -776,16 +812,24 @@ MainActor.assumeIsolated {
                         SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
                     }
                 }
-                if appState.showAppleTalkRouter {
-                    NativeMenuItem("AppleTalk Router", isChecked: {
-                        if case .appleTalkRouter = appState._focusedWindow { return true }
+                if appState.showP2PActivity {
+                    NativeMenuItem("Peers Activity", isChecked: {
+                        if case .p2pActivity = appState._focusedWindow { return true }
                         return false
                     }) {
-                        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+                        SetWindowFocus.now(AfterTalkWindowID.p2pActivity)
+                    }
+                }
+                if appState.showRouterActivity {
+                    NativeMenuItem("Router Activity", isChecked: {
+                        if case .routerActivity = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
                     }
                 }
                 if appState.showRetroProxyLog {
-                    NativeMenuItem("Retro Proxy Log", isChecked: {
+                    NativeMenuItem("Proxy Activity", isChecked: {
                         if case .retroProxyLog = appState._focusedWindow { return true }
                         return false
                     }) {
@@ -907,11 +951,9 @@ MainActor.assumeIsolated {
             appState.applyCurrentAppearance()
             appState.startObservingSystemAppearance()
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
+            let isWaylandDemo = ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1"
             if !appState.showWidgetGallery && !isCapturing {
                 statusBar.start()
-                if appState.showChooser {
-                    appState.autoStartDiscoveryIfNeeded()
-                }
             }
             if !isCapturing {
                 appState.routerService.onRouterStateChanged = { [weak appState] router in
@@ -923,14 +965,24 @@ MainActor.assumeIsolated {
                 appState.fileSharingService.p2pManagerProvider = { [weak appState] in
                     appState?.p2pService.manager
                 }
-                appState.p2pService.startIfEnabled()
-                appState.mcpService.startIfEnabled(appState: appState)
+                if !appState.showWidgetGallery && !isWaylandDemo {
+                    if let resumeStep = appState.consumePendingApplicationsResume() {
+                        appState.openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
+                    } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {
+                        appState.openSetupWizard(hideMainWindows: true)
+                    } else {
+                        if appState.showChooser {
+                            appState.autoStartDiscoveryIfNeeded()
+                        }
+                        appState.startPersistedBackgroundServices()
+                    }
+                }
             }
             ScreenshotCapture.startIfRequested(appState: appState)
         },
         onWillTerminate: {
             statusBar.stop()
-            appState.mcpService.stop()
+            appState.mcpService.stop(persistStop: false)
             appState.disconnectAll()
         }
     )

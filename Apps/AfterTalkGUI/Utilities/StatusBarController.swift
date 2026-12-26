@@ -196,7 +196,7 @@ final class StatusBarController {
                 Application.activate()
                 appState.openAppleShareActivityWindow()
             },
-            .action(title: "Printers...") {
+            .action(title: "Printing Activity...") {
                 Application.activate()
                 appState.openPrintersWindow()
             },
@@ -204,9 +204,13 @@ final class StatusBarController {
                 Application.activate()
                 appState.openAppleTalkToolsWindow()
             },
-            .action(title: "AppleTalk Router...") {
+            .action(title: "Peers Activity...") {
                 Application.activate()
-                appState.openAppleTalkRouterWindow()
+                appState.openP2PActivityWindow()
+            },
+            .action(title: "Router Activity...") {
+                Application.activate()
+                appState.openRouterActivityWindow()
             },
             .action(title: "Helper Monitor...") {
                 Application.activate()
@@ -221,6 +225,10 @@ final class StatusBarController {
 
         // Settings & Quit
         items.append(.separator)
+        items.append(.action(title: "Setup Assistant...") {
+            Application.activate()
+            appState.openSetupWizard()
+        })
         items.append(.action(title: "Settings...") {
             Application.activate()
             appState.openSettingsWindow()

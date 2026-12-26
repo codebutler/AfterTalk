@@ -30,6 +30,29 @@ private struct PersistedP2PPreferences: Codable {
     var turnRelayOnly: Bool
 }
 
+/// Timestamped P2P lifecycle, peer connection, trust, and signaling relay event shown in P2P Activity.
+struct P2PActivityLogEntry: Identifiable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let category: String
+    let target: String
+    let message: String
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        category: String,
+        target: String,
+        message: String
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.category = category
+        self.target = target
+        self.message = message
+    }
+}
+
 @MainActor
 final class P2PService {
     private static let defaultsKey = "AfterTalkGUI.P2PPreferences.v1"
@@ -39,7 +62,7 @@ final class P2PService {
     @State var displayName: String = P2PNodeConfig.defaultLocalHostName
     @State var zoneName: String = "AfterTalk"
     @State var note: String = ""
-    @State var visibilityIndex: Int32 = 0 // 0 = Unlisted, 1 = Discoverable, 2 = Public
+    @State var visibilityIndex: Int32 = 1 // 0 = Unlisted, 1 = Discoverable, 2 = Public
     @State var privacyPolicyIndex: Int32 = 0
     @State var relaysText: String = TrysteroTopics.defaultRelays.joined(separator: "\n")
     @State var turnHost: String = ""
@@ -49,12 +72,18 @@ final class P2PService {
     @State var turnRelayOnly: Bool = false
 
     // Live UI state
+    @State var isStarting: Bool = false
     @State var snapshot: P2PSnapshot = P2PSnapshot()
     @State var selectedPeersTab: Int32 = 0 // 0 = Trusted, 1 = Requests (N), 2 = Directory (N)
+    @State var selectedActivityTab: Int32 = 0 // 0 = Peers, 1 = Relays, 2 = Log
     @State var selectedTrustedIndex: Int32 = -1
     @State var selectedRequestIndex: Int32 = -1
     @State var selectedDirectoryIndex: Int32 = -1
     @State var directorySearch: String = ""
+    @State var activityLog: [P2PActivityLogEntry] = []
+
+    private static let maxLogEntries = 250
+    private var previousRelayStates: [String: SignalingRelayStatus.State] = [:]
 
     // Modal triggers & inspected targets (consistent List -> Double-Click -> Modal Dialog pattern)
     @State var showTrustedDetailModal: Bool = false
@@ -208,10 +237,15 @@ final class P2PService {
     func start() {
         demoMode = false
         isEnabled = true
+        isStarting = true
         persistPreferences()
         errorMessage = ""
+        appendLog(category: "Service", target: displayName, message: "Starting Peer Sharing (\(visibility.displayLabel))...")
 
-        guard let mgr = manager else { return }
+        guard let mgr = manager else {
+            isStarting = false
+            return
+        }
         let cfg = buildNodeConfig()
 
         notificationTask?.cancel()
@@ -219,11 +253,19 @@ final class P2PService {
             guard let self else { return }
             await mgr.updateConfig { $0 = cfg }
             await mgr.start()
-            self.snapshot = await mgr.snapshot()
+            self.isStarting = false
+            let initialSnap = await mgr.snapshot()
+            self.applySnapshot(initialSnap)
+            self.appendLog(
+                category: "Service",
+                target: initialSnap.fingerprint,
+                message: "Peer Sharing started · \(PlatinumForm.plural(initialSnap.connectedRelayCount, "relay")) connected"
+            )
             for await event in mgr.notifications {
                 guard !Task.isCancelled else { break }
                 self.handleNotification(event)
-                self.snapshot = await mgr.snapshot()
+                let updated = await mgr.snapshot()
+                self.applySnapshot(updated)
                 if self.selectedTrustedIndex < 0 && !self.snapshot.trustedPeers.isEmpty {
                     self.selectedTrustedIndex = 0
                 }
@@ -231,11 +273,16 @@ final class P2PService {
         }
     }
 
-    func stop() {
-        isEnabled = false
-        persistPreferences()
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            isEnabled = false
+            persistPreferences()
+        }
+        isStarting = false
         notificationTask?.cancel()
         notificationTask = nil
+        previousRelayStates.removeAll()
+        appendLog(category: "Service", target: snapshot.fingerprint.isEmpty ? displayName : snapshot.fingerprint, message: "Peer Sharing stopped.")
         guard let mgr = manager else { return }
         Task { @MainActor [weak self] in
             await mgr.stop()
@@ -243,6 +290,42 @@ final class P2PService {
                 self.snapshot = await mgr.snapshot()
             }
         }
+    }
+
+    func clearActivityLog() {
+        activityLog.removeAll()
+    }
+
+    private func appendLog(category: String, target: String, message: String, timestamp: Date = Date()) {
+        activityLog.insert(
+            P2PActivityLogEntry(timestamp: timestamp, category: category, target: target, message: message),
+            at: 0
+        )
+        if activityLog.count > Self.maxLogEntries {
+            activityLog.removeLast(activityLog.count - Self.maxLogEntries)
+        }
+    }
+
+    private func applySnapshot(_ newSnapshot: P2PSnapshot) {
+        // Track per-relay transitions so the P2P Activity log shows relay connects/disconnects/errors.
+        for relay in newSnapshot.relayStatuses {
+            let prev = previousRelayStates[relay.url]
+            if prev != relay.state {
+                previousRelayStates[relay.url] = relay.state
+                switch relay.state {
+                case .connected:
+                    appendLog(category: "Relay", target: relay.url, message: "Connected to signaling relay.")
+                case .failed:
+                    let reason = relay.lastError.map { ": \($0)" } ?? ""
+                    appendLog(category: "Relay", target: relay.url, message: "Relay connection failed\(reason)")
+                case .disconnected where prev == .connected:
+                    appendLog(category: "Relay", target: relay.url, message: "Disconnected from signaling relay.")
+                default:
+                    break
+                }
+            }
+        }
+        self.snapshot = newSnapshot
     }
 
     func attachRouter(_ router: AppleTalkRouter?) {
@@ -269,6 +352,7 @@ final class P2PService {
                 virtualNetwork: snapshot.virtualNetwork,
                 visibility: vis,
                 connectedRelayCount: snapshot.connectedRelayCount,
+                relayStatuses: snapshot.relayStatuses,
                 trustedPeers: snapshot.trustedPeers,
                 incomingRequests: snapshot.incomingRequests,
                 outgoingRequests: snapshot.outgoingRequests,
@@ -588,7 +672,7 @@ final class P2PService {
     // MARK: - Identity Backup / Restore
 
     func beginExportIdentity() {
-        guard let url = PlatformBridge.chooseSaveURL(title: "Export P2P Identity", defaultName: "AfterTalk-Identity.aftkey") else {
+        guard let url = PlatformBridge.chooseSaveURL(title: "Export Peer Identity", defaultName: "AfterTalk-Identity.aftkey") else {
             return
         }
         backupTargetURL = url
@@ -598,7 +682,7 @@ final class P2PService {
     }
 
     func beginImportIdentity() {
-        let urls = PlatformBridge.chooseOpenURLs(title: "Import P2P Identity", prompt: "Import", canChooseFiles: true, canChooseDirectories: false)
+        let urls = PlatformBridge.chooseOpenURLs(title: "Import Peer Identity", prompt: "Import", canChooseFiles: true, canChooseDirectories: false)
         guard let url = urls.first else { return }
         backupTargetURL = url
         backupModalIsImport = true
@@ -656,21 +740,34 @@ final class P2PService {
         switch event {
         case .incomingTrustRequest(let req):
             let noteSuffix = req.note.isEmpty ? "" : " — \"\(req.note)\""
+            appendLog(category: "Trust", target: req.displayName, message: "Incoming trust request (\(req.fingerprint))\(noteSuffix)")
             PlatformBridge.postNotification(
                 title: "AfterTalk Peer Request",
                 body: "\(req.displayName) (\(req.fingerprint)) wants to connect\(noteSuffix)"
             )
         case .trustAutoApproved(let peer):
+            appendLog(category: "Trust", target: peer.displayName, message: "Auto-approved via one-time invite link (\(peer.fingerprint)).")
             PlatformBridge.postNotification(
                 title: "AfterTalk Peer Connected",
                 body: "\(peer.displayName) joined via your one-time invite link."
             )
         case .trustAccepted(let peer):
+            appendLog(category: "Trust", target: peer.displayName, message: "Trust request approved (\(peer.fingerprint)).")
             PlatformBridge.postNotification(
                 title: "AfterTalk Request Approved",
                 body: "\(peer.displayName) approved your request! You can now browse their shares."
             )
-        default:
+        case .peerConnected(let peerID, let displayName, let relayed):
+            let path = relayed ? "relayed (TURN)" : "direct (ICE)"
+            let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
+            appendLog(category: "Peer", target: label, message: "Peer tunnel established (\(path)).")
+        case .peerDisconnected(let peerID, let displayName):
+            let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
+            appendLog(category: "Peer", target: label, message: "Peer disconnected.")
+        case .peerRevoked(let peerID, let displayName):
+            let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
+            appendLog(category: "Trust", target: label, message: "Peer trust revoked.")
+        case .snapshotChanged:
             break
         }
     }
@@ -760,7 +857,41 @@ final class P2PService {
 
         let peerCode = identity?.peerCode ?? "aft1qpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8gf2tvdw0s3jn54khce6mua7l"
         let fp = identity?.fingerprint ?? "A7F2-91C4"
+        let now = Date()
 
+        let demoRelays: [SignalingRelayStatus] = [
+            SignalingRelayStatus(
+                url: "wss://relay.damus.io",
+                state: .connected,
+                lastConnectedAt: now.addingTimeInterval(-1840),
+                eventsReceived: 42,
+                eventsPublished: 11
+            ),
+            SignalingRelayStatus(
+                url: "wss://nos.lol",
+                state: .connected,
+                lastConnectedAt: now.addingTimeInterval(-1838),
+                eventsReceived: 37,
+                eventsPublished: 11
+            ),
+            SignalingRelayStatus(
+                url: "wss://relay.snort.social",
+                state: .connected,
+                lastConnectedAt: now.addingTimeInterval(-912),
+                eventsReceived: 19,
+                eventsPublished: 7
+            ),
+            SignalingRelayStatus(
+                url: "wss://relay.primal.net",
+                state: .connecting,
+                lastError: "WebSocket idle reconnect",
+                lastConnectedAt: now.addingTimeInterval(-640),
+                eventsReceived: 8,
+                eventsPublished: 4
+            ),
+        ]
+
+        isStarting = false
         snapshot = P2PSnapshot(
             isRunning: true,
             peerID: identity?.peerID ?? aliceID,
@@ -769,6 +900,7 @@ final class P2PService {
             virtualNetwork: identity?.defaultVirtualNetwork ?? 24810,
             visibility: .discoverable,
             connectedRelayCount: 3,
+            relayStatuses: demoRelays,
             trustedPeers: [alice, bob, retro],
             incomingRequests: [req1, req2],
             outgoingRequests: [],
@@ -778,6 +910,15 @@ final class P2PService {
             activeAliases: aliases,
             activeGuestPeerIDs: []
         )
+        activityLog = [
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-18), category: "Trust", target: "Maya's Color Classic", message: "Incoming trust request (5566-7788) — \"Testing my BlueSCSI Wi-Fi bridge with AfterTalk!\""),
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-74), category: "Peer", target: "Bob's PowerMac", message: "Peer tunnel established (relayed TURN · 38 ms)."),
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-195), category: "Peer", target: "Alice's Mac", message: "Peer tunnel established (direct ICE · 14 ms) · remapped Net 100–105 to 40000–40005."),
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-420), category: "Trust", target: "Dave's SE/30", message: "Incoming trust request (4455-6677) — \"Hey! Met on 68kMLA — want to swap System 7 fonts?\""),
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-912), category: "Relay", target: "wss://relay.snort.social", message: "Connected to signaling relay."),
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-1838), category: "Relay", target: "wss://nos.lol", message: "Connected to signaling relay."),
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-1840), category: "Service", target: fp, message: "Peer Sharing started (Discoverable) · 3 relays connected."),
+        ]
         selectedTrustedIndex = 0
         selectedDirectoryIndex = 0
     }

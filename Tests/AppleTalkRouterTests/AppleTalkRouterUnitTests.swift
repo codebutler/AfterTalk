@@ -87,7 +87,7 @@ struct AppleTalkRouterUnitTests {
         #expect(udpShorthand.networkRange == AppleTalkNetworkRange(start: 210, end: 215))
     }
 
-    @Test("Reject invalid LToUDP/TashTalk multi-net range and overlapping port ranges")
+    @Test("Reject invalid LToUDP/TashTalk multi-net range, multi-zone LocalTalk, and overlapping port ranges")
     func validateInvalidConfigs() throws {
         #expect(throws: RouterConfigError.self) {
             _ = try RouterPortConfig.parseCLISpec("ltoudp:200-205:LocalTalk")
@@ -95,6 +95,20 @@ struct AppleTalkRouterUnitTests {
         #expect(throws: RouterConfigError.self) {
             _ = try RouterPortConfig.parseCLISpec("tashtalk@/dev/ttyUSB0:300-305:LocalTalk")
         }
+        // Non-extended LocalTalk networks allow exactly one zone (Inside AppleTalk Ch. 8 p. 8-4).
+        #expect(throws: RouterConfigError.tooManyNonExtendedZones("ltoudp")) {
+            _ = try RouterPortConfig.parseCLISpec("ltoudp:200:AfterTalk,Extra")
+        }
+        #expect(throws: RouterConfigError.tooManyNonExtendedZones("tashtalk:ttyUSB0")) {
+            _ = try RouterPortConfig.parseCLISpec("tashtalk@/dev/ttyUSB0:300:AfterTalk,Extra")
+        }
+
+        // Multiple ports with disjoint network ranges MAY share the same zone name
+        // (Inside AppleTalk Ch. 7 p. 7-10 & Ch. 8 p. 8-4).
+        let sharedEth = try RouterPortConfig.parseCLISpec("en0:softseed:100-105:AfterTalk")
+        let sharedLto = try RouterPortConfig.parseCLISpec("ltoudp:softseed:200:AfterTalk")
+        let sharedTT = try RouterPortConfig.parseCLISpec("tashtalk@/dev/ttyUSB0:softseed:300:AfterTalk")
+        try AppleTalkRouterConfig(ports: [sharedEth, sharedLto, sharedTT]).validate()
 
         let p1 = try RouterPortConfig.parseCLISpec("en0:100-110:ZoneA")
         let p2 = try RouterPortConfig.parseCLISpec("en1:105-115:ZoneB")

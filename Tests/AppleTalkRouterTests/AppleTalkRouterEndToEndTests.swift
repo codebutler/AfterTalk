@@ -827,4 +827,223 @@ struct AppleTalkRouterEndToEndTests {
 
         await router.stop()
     }
+
+    // MARK: - 8. Shared "AfterTalk" Zone Across Soft-Seed EtherTalk, LToUDP & TashTalk
+
+    @Test("Share AfterTalk zone across soft-seed EtherTalk, LToUDP, and TashTalk with bidirectional NBP discovery")
+    func sharedAfterTalkZoneAcrossEtherTalkLToUDPAndTashTalk() async throws {
+        let lanEth = RouterTestSwitch()
+        let ltoBus = LToUDPPacketBus()
+        let ttBus = VirtualTashTalkBus()
+
+        let cfgEth = RouterPortConfig(
+            id: "eth0",
+            kind: .etherTalk,
+            interface: "eth0",
+            seedMode: .softSeed,
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            zones: [RouterPortConfig.defaultZoneName],
+            preferredNode: 1
+        )
+        let cfgLto = RouterPortConfig(
+            id: "ltoudp",
+            kind: .ltoUDP,
+            interface: "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)",
+            seedMode: .softSeed,
+            networkRange: AppleTalkNetworkRange(start: 200, end: 200),
+            zones: [RouterPortConfig.defaultZoneName],
+            preferredNode: 128
+        )
+        let cfgTT = RouterPortConfig(
+            id: "tashtalk:cu.usbserial-shared",
+            kind: .tashTalk,
+            interface: "/dev/cu.usbserial-shared",
+            seedMode: .softSeed,
+            networkRange: AppleTalkNetworkRange(start: 300, end: 300),
+            zones: [RouterPortConfig.defaultZoneName],
+            preferredNode: 129
+        )
+
+        let ethMac: [UInt8] = [0x02, 0xAF, 0x01, 0, 0, 1]
+        let ethDev = lanEth.attachDevice(mac: ethMac)
+        defer { ethDev.close() }
+        let routerTTStream = ttBus.attachPort(name: "router-tt-shared")
+
+        let router = AppleTalkRouter(
+            config: AppleTalkRouterConfig(
+                ports: [cfgEth, cfgLto, cfgTT],
+                softSeedProbeTimeout: .milliseconds(80)
+            ),
+            ports: [
+                EtherTalkRouterPort(config: cfgEth, device: ethDev, mac: ethMac, probeCount: 2, probeInterval: .milliseconds(5)),
+                LToUDPRouterPort(config: cfgLto, bus: ltoBus, probeCount: 2, probeInterval: .milliseconds(5)),
+                TashTalkRouterPort(config: cfgTT, serialStream: routerTTStream, probeCount: 2, probeInterval: .milliseconds(5)),
+            ]
+        )
+        try await router.start()
+        defer { Task { await router.stop() } }
+
+        // Wait for soft-seed probe fallback to seed all three ports with "AfterTalk"
+        var snap = await router.snapshot()
+        for _ in 0..<30 where !snap.ports.allSatisfy(\.isSeeded) {
+            try await Task.sleep(for: .milliseconds(25))
+            snap = await router.snapshot()
+        }
+        #expect(snap.ports.count == 3)
+        #expect(snap.ports.allSatisfy { $0.isSeeded })
+        #expect(snap.zones.count == 1)
+        #expect(snap.zones.first?.zoneName == "AfterTalk")
+        #expect(snap.zones.first?.networks == [
+            AppleTalkNetworkRange(start: 100, end: 105),
+            AppleTalkNetworkRange(start: 200, end: 200),
+            AppleTalkNetworkRange(start: 300, end: 300),
+        ])
+        #expect(Set(snap.zones.first?.portIDs ?? []) == Set(["eth0", "ltoudp", "tashtalk:cu.usbserial-shared"]))
+
+        // 1. Start AFPServer "EtherMac" on EtherTalk (Net 100, zone "AfterTalk")
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-shared-zone-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let ethServerMac: [UInt8] = [0x02, 0xAF, 0x01, 0, 0, 0x10]
+        let ethServerDev = lanEth.attachDevice(mac: ethServerMac)
+        defer { ethServerDev.close() }
+        let ethServerService = LocalAppleTalkService(device: ethServerDev, mac: ethServerMac)
+        let (ethServerAddr, ethServerDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: "eth0",
+            io: ethServerService,
+            replySocket: 0x20,
+            fetchZoneList: true,
+            probeTimeout: .milliseconds(400),
+            queryTimeout: .milliseconds(800)
+        )
+        #expect((100...105).contains(ethServerAddr.network))
+        #expect(ethServerDisc.myZone == "AfterTalk")
+        #expect(ethServerDisc.router?.onlyOneZone == true)
+        #expect(ethServerDisc.zones == ["AfterTalk"])
+
+        let ethAFP = try await AFPServerCore(
+            config: AFPServerConfig(
+                serverName: "EtherMac",
+                interface: "eth0",
+                localNode: ethServerAddr.node,
+                network: ethServerAddr.network,
+                allowGuest: true
+            ),
+            volumes: [LocalFilesystemVolume(name: "Shared", volumeID: 1, rootPath: tempRoot)],
+            ioFactory: { ethServerService }
+        )
+        let ethAFPTask = Task { try await ethAFP.start() }
+        defer {
+            ethAFPTask.cancel()
+            Task { await ethAFP.stop() }
+        }
+
+        // 2. Start AFPServer "ClassicSE" on TashTalk (Net 300, zone "AfterTalk")
+        let ttServerStream = ttBus.attachPort(name: "classic-se-shared")
+        let ttServerService = TashTalkService(
+            preferredNode: 42,
+            probeCount: 2,
+            probeInterval: .milliseconds(5),
+            serialStream: ttServerStream
+        )
+        try await ttServerService.open(interface: "tashtalk:///dev/cu.usbserial-shared", promiscuous: true)
+        defer { Task { await ttServerService.close() } }
+        let (ttServerAddr, ttServerDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: "tashtalk:///dev/cu.usbserial-shared",
+            io: ttServerService,
+            replySocket: 0x21,
+            fetchZoneList: true,
+            probeTimeout: .milliseconds(400),
+            queryTimeout: .milliseconds(800)
+        )
+        #expect(ttServerAddr.network == 300)
+        #expect(ttServerDisc.myZone == "AfterTalk")
+        #expect(ttServerDisc.zones == ["AfterTalk"])
+
+        let ttAFP = try await AFPServerCore(
+            config: AFPServerConfig(
+                serverName: "ClassicSE",
+                interface: "tashtalk:///dev/cu.usbserial-shared",
+                localNode: ttServerAddr.node,
+                network: ttServerAddr.network,
+                allowGuest: true
+            ),
+            volumes: [LocalFilesystemVolume(name: "SE HD", volumeID: 1, rootPath: tempRoot)],
+            ioFactory: { ttServerService }
+        )
+        let ttAFPTask = Task { try await ttAFP.start() }
+        defer {
+            ttAFPTask.cancel()
+            Task { await ttAFP.stop() }
+        }
+        try await Task.sleep(for: .milliseconds(60))
+
+        // 3. LToUDP client on Net 200 queries zone "*" (Classic LocalTalk OOB Chooser behavior):
+        //    Router rewrites "*" -> "AfterTalk" and fans out LkUp to EtherTalk + LToUDP + TashTalk!
+        let ltoClient = LToUDPService(probeCount: 2, probeInterval: .milliseconds(5), bus: ltoBus)
+        try await ltoClient.open(interface: "ltoudp", promiscuous: false)
+        defer { Task { await ltoClient.close() } }
+
+        let (ltoAddr, ltoDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: "ltoudp",
+            io: ltoClient,
+            replySocket: 0x31,
+            fetchZoneList: true,
+            probeTimeout: .milliseconds(500),
+            queryTimeout: .milliseconds(800)
+        )
+        #expect(ltoAddr.network == 200)
+        #expect(ltoDisc.myZone == "AfterTalk")
+        #expect(ltoDisc.zones == ["AfterTalk"])
+
+        let foundFromLToUDP = try await AppleTalkZoneDiscovery.nbpLookup(
+            io: ltoClient,
+            localAddress: ltoAddr,
+            replySocket: 0x31,
+            router: ltoDisc.router,
+            object: "=",
+            type: "AFPServer",
+            zone: "*",
+            timeout: .seconds(2),
+            retryInterval: .milliseconds(250)
+        )
+        let ltoNames = Set(foundFromLToUDP.map(\.object))
+        #expect(ltoNames.contains("EtherMac"))
+        #expect(ltoNames.contains("ClassicSE"))
+
+        // 4. EtherTalk client on Net 100 queries zone "AfterTalk" and finds both EtherMac and ClassicSE!
+        let ethClientMac: [UInt8] = [0x02, 0xAF, 0x01, 0, 0, 0x20]
+        let ethClientDev = lanEth.attachDevice(mac: ethClientMac)
+        defer { ethClientDev.close() }
+        let ethClientService = LocalAppleTalkService(device: ethClientDev, mac: ethClientMac)
+        let (ethClientAddr, ethClientDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: "eth0",
+            io: ethClientService,
+            replySocket: 0x22,
+            fetchZoneList: true,
+            probeTimeout: .milliseconds(400),
+            queryTimeout: .milliseconds(800)
+        )
+        #expect(ethClientDisc.myZone == "AfterTalk")
+        #expect(ethClientDisc.zones == ["AfterTalk"])
+
+        let foundFromEtherTalk = try await AppleTalkZoneDiscovery.nbpLookup(
+            io: ethClientService,
+            localAddress: ethClientAddr,
+            replySocket: 0x22,
+            router: ethClientDisc.router,
+            object: "=",
+            type: "AFPServer",
+            zone: "AfterTalk",
+            timeout: .seconds(2),
+            retryInterval: .milliseconds(250)
+        )
+        let ethNames = Set(foundFromEtherTalk.map(\.object))
+        #expect(ethNames.contains("EtherMac"))
+        #expect(ethNames.contains("ClassicSE"))
+
+        await router.stop()
+    }
 }

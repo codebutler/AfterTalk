@@ -51,6 +51,7 @@ private struct PersistedARAPConfig: Codable {
     var zoneName: String
     var allowGuest: Bool
     var registeredUsername: String
+    var autoStart: Bool?
 }
 
 /// Supported standard async serial baud rates for Classic Mac ARAP dial-in links.
@@ -98,6 +99,7 @@ final class ARAPSharingService {
     @State var physicalModemAnswer: Bool = false
 
     @State var enableTCP: Bool = true
+    @State var autoStart: Bool = false
     @State var tcpPortText: String = "\(ARAPConstants.defaultTCPPort)"
 
     @State var serverName: String = ARAPConstants.defaultServerName
@@ -167,7 +169,8 @@ final class ARAPSharingService {
             networkText: networkText,
             zoneName: zoneName,
             allowGuest: allowGuest,
-            registeredUsername: registeredUsername
+            registeredUsername: registeredUsername,
+            autoStart: autoStart
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -191,6 +194,7 @@ final class ARAPSharingService {
         zoneName = cfg.zoneName
         allowGuest = cfg.allowGuest
         registeredUsername = cfg.registeredUsername
+        autoStart = cfg.autoStart ?? false
     }
 
     // MARK: - Start / Stop
@@ -235,6 +239,7 @@ final class ARAPSharingService {
             return
         }
 
+        autoStart = true
         persistConfig()
         isStarting = true
         statusMessage = "Starting Dial-In Server..."
@@ -297,7 +302,11 @@ final class ARAPSharingService {
         }
     }
 
-    func stop() {
+    func stop(persistStop: Bool = true) {
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
         let wasRunning = isRunning || isStarting
         serviceTask?.cancel()
         serviceTask = nil

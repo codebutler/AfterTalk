@@ -17,9 +17,9 @@ struct AppleShareActivityScreen: Screen {
 
     private var sharing: FileSharingService { appState.fileSharingService }
 
-    // Outer 524pt -> usable content width = 524 - 29 = 495pt
-    private let panelWidth: Float = 524
-    private let contentWidth: Float = 495
+    // Outer 600pt -> usable content width = 600 - 29 = 571pt
+    private let panelWidth: Float = 600
+    private let contentWidth: Float = 571
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
@@ -36,50 +36,43 @@ struct AppleShareActivityScreen: Screen {
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .appleShareActivity }
 
-            let rightEdgeX = PlatinumForm.windowPadX + contentWidth
-
-            // Header with AppleShare icon, live status, and Start/Stop button
-            Image(textureID: SystemIconTextures.shared.appleShare32, size: ImVec2(32, 32))
-            SameLine(spacing: 12)
-            Group {
-                if sharing.isRunning {
-                    Text("AppleShare is on.")
-                    let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
-                    Caption("Sharing \(namePart) · \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user")).")
-                } else if sharing.isStarting {
-                    Text("Starting AppleShare...")
-                    Caption("Waiting for AppleTalk network registration...")
-                } else {
-                    Text("AppleShare is off.")
-                    Caption("Start AppleShare here or in Settings → AppleShare.")
-                }
-            }
-
-            let actionW: Float = 88
-            SameLine(offsetFromStartX: rightEdgeX - actionW)
-            let canStart = !sharing.isStarting && !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
+            let headerTitle: String
+            let headerSubtitle: String
+            let headerControl: ServiceHeaderControl
             if sharing.isRunning {
-                Button("Stop", size: ImVec2(actionW, 0)) { [self] in
-                    sharing.stop()
-                }
+                headerTitle = "AppleShare is on."
+                let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
+                headerSubtitle = "Sharing \(namePart) · \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
+                headerControl = .running { [self] in sharing.stop() }
             } else if sharing.isStarting {
-                Button("Cancel", size: ImVec2(actionW, 0)) { [self] in
-                    sharing.stop()
-                }
+                headerTitle = "Starting AppleShare..."
+                headerSubtitle = "Waiting for AppleTalk network registration..."
+                headerControl = .starting { [self] in sharing.stop() }
             } else {
-                BeginDisabled(!canStart) { [self] in
-                    Button("Start", size: ImVec2(actionW, 0)) { [self] in
-                        let iface = sharing.selectedInterface.isEmpty ? appState.selectedInterfaceName : sharing.selectedInterface
-                        sharing.start(
-                            availableInterfaces: appState.availableInterfaces,
-                            useXPC: appState.shouldUseHelper(forInterface: iface)
-                        )
-                    }
+                headerTitle = "AppleShare is off."
+                headerSubtitle = "Start AppleShare here or in Settings → AppleShare."
+                let canStart = !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
+                headerControl = .stopped(canStart: canStart) { [self] in
+                    let iface = sharing.selectedInterface.isEmpty ? appState.selectedInterfaceName : sharing.selectedInterface
+                    sharing.start(
+                        availableInterfaces: appState.availableInterfaces,
+                        useXPC: appState.shouldUseHelper(forInterface: iface)
+                    )
                 }
             }
 
-            Spacing()
+            ServiceHeaderBar(
+                id: "appleshare_act",
+                icon: SystemIconTextures.shared.appleShare32,
+                title: headerTitle,
+                subtitle: headerSubtitle,
+                width: contentWidth,
+                secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open AppleShare Settings") { [self] in
+                    appState.openAppleShareSettingsWindow()
+                },
+                serviceControl: headerControl
+            )
 
             let boxInnerWidth: Float = contentWidth - 20
             PlatinumGroupBox("Connected Users", width: contentWidth) { [self] in

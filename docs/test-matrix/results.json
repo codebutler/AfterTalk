@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "runId": "20261226-m68k-rootless-l2",
-  "timestamp": "2026-12-26T15:12:21Z",
+  "runId": "20261226-ppc-macos922-netboot",
+  "timestamp": "2026-12-26T15:21:26Z",
   "gitSha": "d2cbf5d",
   "gitBranch": "test/wasm-p2p-100pct-and-xcode-fskit",
   "host": {

@@ -13,71 +13,61 @@ import AppleTalkCore
 import AppleTalkP2P
 
 extension SettingsScreen {
-    // MARK: - Tab 2: AppleShare (Setup)
+    // MARK: - Pane 2: AppleShare
 
-    @UIBuilder func renderAppleShareTab() -> Void {
-        let boxInnerWidth: Float = tabInnerWidth - 20
+    @UIBuilder func renderAppleShareHeader(width: Float) -> Void {
+        let title: String
+        let subtitle: String
+        let control: SettingsServiceControl
+
+        if sharing.isRunning {
+            title = "AppleShare is on."
+            let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
+            subtitle = "Sharing \(namePart) · \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
+            control = .running { [self] in sharing.stop() }
+        } else if sharing.isStarting {
+            title = "Starting AppleShare..."
+            subtitle = "Waiting for AppleTalk network registration..."
+            control = .starting { [self] in sharing.stop() }
+        } else {
+            title = "AppleShare is off."
+            if !sharing.statusMessage.isEmpty && sharing.statusMessage != "AppleShare is off." {
+                subtitle = sharing.statusMessage
+            } else {
+                subtitle = "Shares local folders over AppleTalk and TCP/IP."
+            }
+            let canStart = !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
+            control = .stopped(canStart: canStart) { [self] in
+                let iface = sharing.selectedInterface.isEmpty ? appState.selectedInterfaceName : sharing.selectedInterface
+                sharing.start(
+                    availableInterfaces: appState.availableInterfaces,
+                    useXPC: appState.shouldUseHelper(forInterface: iface)
+                )
+            }
+        }
+
+        renderPaneHeader(
+            id: "appleshare",
+            icon: SystemIconTextures.shared.appleShare32,
+            title: title,
+            subtitle: subtitle,
+            width: width,
+            monitor: SettingsMonitorAction("Activity...", tooltip: "Open AppleShare Activity") { [self] in
+                appState.openAppleShareActivityWindow()
+            },
+            serviceControl: control
+        )
+    }
+
+    @UIBuilder func renderAppleShareBody(width: Float) -> Void {
+        let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
             labels: ["Server Name:", "Share on:", "Network:", "Volume Name:", "Username:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(120, boxInnerWidth - labelColX)
-
-        // Header with AppleShare icon, status, Activity monitor shortcut, and Start/Stop button
-        Image(textureID: SystemIconTextures.shared.appleShare32, size: ImVec2(32, 32))
-        SameLine(spacing: 12)
-        Group {
-            if sharing.isRunning {
-                Text("AppleShare is on.")
-                let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-                let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
-                Caption("Sharing \(namePart) · \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user")).")
-            } else if sharing.isStarting {
-                Text("Starting AppleShare...")
-                Caption("Waiting for AppleTalk network registration...")
-            } else {
-                Text("AppleShare is off.")
-                if !sharing.statusMessage.isEmpty && sharing.statusMessage != "AppleShare is off." {
-                    Caption(sharing.statusMessage)
-                } else {
-                    Caption("Shares local folders over AppleTalk.")
-                }
-            }
-        }
-
-        let startBtnW: Float = 84
-        let actBtnW: Float = 88
-        if sharing.isRunning {
-            SameLine(offsetFromStartX: tabInnerWidth - startBtnW - actBtnW - 8)
-            Button("Activity...", size: ImVec2(actBtnW, 0)) { [self] in
-                appState.openAppleShareActivityWindow()
-            }
-            SameLine(spacing: 8)
-            Button("Stop", size: ImVec2(startBtnW, 0)) { [self] in
-                sharing.stop()
-            }
-        } else {
-            SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
-            let canStart = !sharing.isStarting && !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
-            if sharing.isStarting {
-                Button("Cancel", size: ImVec2(startBtnW, 0)) { [self] in
-                    sharing.stop()
-                }
-            } else {
-                BeginDisabled(!canStart) { [self] in
-                    Button("Start", size: ImVec2(startBtnW, 0)) { [self] in
-                        let iface = sharing.selectedInterface.isEmpty ? appState.selectedInterfaceName : sharing.selectedInterface
-                        sharing.start(
-                            availableInterfaces: appState.availableInterfaces,
-                            useXPC: appState.shouldUseHelper(forInterface: iface)
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacing()
 
         let ifaceBinding = Binding<String>(
             get: {
@@ -92,7 +82,7 @@ extension SettingsScreen {
             }
         )
 
-        PlatinumGroupBox("Network Identity", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Network Identity", width: width) { [self] in
             BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
                 let nameBinding = Binding<String>(
                     get: { sharing.serverName },
@@ -164,27 +154,25 @@ extension SettingsScreen {
             if sharing.isRunning && !sharing.boundTCPAddress.isEmpty {
                 Caption("TCP/IP active at afp://\(sharing.boundTCPAddress)")
             }
-            ClassicSoftwareLinks(
-                prefix: "Classic Mac TCP/IP client:",
-                links: [
-                    ExternalLinkItem(label: "AppleShare Client 3.x", url: "https://macintoshgarden.org/apps/appleshare-client-372"),
-                ]
-            )
         }
 
         Spacing()
 
-        PlatinumGroupBox("Shared Folders", width: tabInnerWidth) { [self] in
+        let shareErrorReserve: Float = sharing.errorMessage.isEmpty ? 0 : 24
+        // Shared Folders box chrome + button row (~68) + Spacing (10) + Access box (~90) + software links (~24)
+        let foldersTableH = max(96, (UI.contentRegionAvail.y - 192 - shareErrorReserve).rounded(.down))
+
+        PlatinumGroupBox("Shared Folders", width: width) { [self] in
             ListFontScope { [self] in
                 Table(
                     "##shared_folders_table",
                     columns: 3,
                     flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, 108)
+                    outerSize: ImVec2(boxInnerWidth, foldersTableH)
                 ) { [self] in
                     TableSetupColumn("Folder", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
                     TableSetupColumn("Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
-                    TableSetupColumn("P2P Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                    TableSetupColumn("Peer Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
                     TableSetupScrollFreeze(cols: 0, rows: 1)
                     TableHeadersRow()
 
@@ -288,7 +276,7 @@ extension SettingsScreen {
 
         Spacing()
 
-        PlatinumGroupBox("Access", width: tabInnerWidth) { [self] in
+        PlatinumGroupBox("Access", width: width) { [self] in
             BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
                 let guestBinding = Binding<Bool>(
                     get: { sharing.allowGuest },
@@ -327,12 +315,14 @@ extension SettingsScreen {
             }
         }
 
-        if !sharing.errorMessage.isEmpty {
-            Spacing()
-            Text(sharing.errorMessage)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-        }
+        renderPaneError(sharing.errorMessage)
+
+        renderBottomSoftwareLinks(
+            prefix: "Classic Mac software:",
+            links: [
+                ExternalLinkItem(label: "AppleShare Client 3.x", url: "https://macintoshgarden.org/apps/appleshare-client-372"),
+            ]
+        )
     }
 
 
@@ -351,7 +341,7 @@ extension SettingsScreen {
                 let vol = sharing.volumes[idx]
                 let modalW: Float = 420
                 let lblX = PlatinumForm.labelColumnX(
-                    labels: ["Volume Name:", "Path:", "P2P Access:"],
+                    labels: ["Volume Name:", "Path:", "Peer Access:"],
                     startX: PlatinumForm.windowPadX,
                     gap: 10
                 )
@@ -387,7 +377,7 @@ extension SettingsScreen {
                 SameLine(offsetFromStartX: lblX)
                 Text(vol.path).alignTextToFramePadding()
 
-                Text("P2P Access:").alignTextToFramePadding()
+                Text("Peer Access:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: lblX)
                 Combo(
                     "##fs_modal_p2p_audience",
@@ -400,7 +390,7 @@ extension SettingsScreen {
                 let peers = p2p.snapshot.trustedPeers
                 PlatinumGroupBox("Peer Overrides", width: modalW) {
                     if peers.isEmpty {
-                        TextDisabled("No trusted peers yet. Add peers in the Peers window.")
+                        TextDisabled("No trusted peers yet. Add peers in Settings → Peers.")
                     } else {
                         let innerW = modalW - 20
                         let comboW: Float = 144
