@@ -36,9 +36,12 @@ struct AfterTalkScene: Scene {
             SetupWizardScreen(appState: state).render()
         }
 
-        // Render Floating AfterTalk Toolbar palette if open
+        // Render Floating AfterTalk Toolbar palette & Customize Toolbar dialog if open
         if state.showToolbar {
             ToolbarScreen(appState: state).render()
+        }
+        if state.showCustomizeToolbar {
+            CustomizeToolbarDialog(appState: state).render()
         }
 
         // Render unified Settings window
@@ -639,6 +642,10 @@ MainActor.assumeIsolated {
                 session.resort()
             }
             NativeMenuSeparator()
+            NativeMenuItem("Customize Toolbar...") {
+                appState.openCustomizeToolbarDialog()
+            }
+            NativeMenuSeparator()
             NativeMenu("Appearance") {
                 NativeMenuItem("System", isChecked: { appState.currentAppearanceMode == .system }) {
                     appState.selectAppearanceMode(.system)
@@ -774,6 +781,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.settings)
+                    }
+                }
+                if appState.showCustomizeToolbar {
+                    NativeMenuItem("Customize Toolbar", isChecked: {
+                        if case .customizeToolbar = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.customizeToolbar)
                     }
                 }
                 if appState.showAppleShareActivity {

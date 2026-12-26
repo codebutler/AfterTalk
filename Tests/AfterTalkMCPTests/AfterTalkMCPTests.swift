@@ -25,6 +25,7 @@ import AfterTalkMCP
 import AFPProtocol
 import AFPServer
 import AppleTalkCore
+import AppleNetworkAssistant
 import ClassicMacArchives
 import Utilities
 
@@ -75,6 +76,10 @@ struct AfterTalkMCPTests {
         #expect(toolNames.contains("p2p_status"))
         #expect(toolNames.contains("mount_list"))
         #expect(toolNames.contains("ppc_send_event"))
+        #expect(toolNames.contains("ana_discover"))
+        #expect(toolNames.contains("ana_command"))
+        #expect(toolNames.contains("ana_screenshot"))
+        #expect(toolNames.contains("ana_input"))
         #expect(!toolNames.contains("gui_get_state"))
 
         // Resources & URI templates
@@ -83,6 +88,7 @@ struct AfterTalkMCPTests {
         #expect(resourceURIs.contains("aftertalk://capabilities"))
         #expect(resourceURIs.contains("aftertalk://interfaces"))
         #expect(resourceURIs.contains("aftertalk://sessions"))
+        #expect(resourceURIs.contains("aftertalk://transfers"))
         #expect(resourceURIs.contains("aftertalk://services"))
         #expect(resourceURIs.contains("aftertalk://packets"))
         #expect(resourceURIs.contains("aftertalk://p2p/state"))
@@ -1005,6 +1011,253 @@ struct AfterTalkMCPTests {
         #expect(started.objectValue?["config"]?.objectValue?["supports_change_password"]?.boolValue == true)
         _ = try await backend.stopService(serviceID: serviceID, graceSeconds: nil)
     }
+
+    private static func firstText(_ content: [Tool.Content]) -> String {
+        for block in content {
+            if case .text(let s, _, _) = block {
+                return s
+            }
+        }
+        return ""
+    }
+
+    // MARK: - 14. ANA Remote Screen Capture, Input Control & Admin Commands via MCP
+
+    @Test("ANA MCP tools (ana_discover, ana_command, ana_screenshot PNG, ana_input) work end-to-end over UDP")
+    func testANAMCPToolsEndToEnd() async throws {
+        let agent = ANAMockClientAgent(
+            configuration: ANAMockClientAgent.Configuration(
+                computerName: "MCP Lab G4",
+                username: "osxadmin",
+                password: "ard12-secret",
+                authProfile: .ard12DHEX,
+                osVersionBCD: 0x0000_1028,
+                clientVersionBCD: 0x0120_8000
+            )
+        )
+        let udpPort = try await agent.startUDP(bindHost: "127.0.0.1", port: 0)
+        defer { Task { await agent.stop() } }
+
+        let config = MCPConfiguration(mode: .standalone, enabledProfiles: MCPProfile.defaultStandalone, readOnly: false)
+        let backend = StandaloneMCPBackend(configuration: config)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "ANAMCPTestClient", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+            Task {
+                await client.disconnect()
+                await server.stop()
+                await backend.shutdown()
+            }
+        }
+
+        let creds: Value = .object([
+            "mode": .string("password"),
+            "username": .string("osxadmin"),
+            "password": .string("ard12-secret"),
+        ])
+        let tx: Value = .object([
+            "type": .string("udp"),
+            "host": .string("127.0.0.1"),
+            "port": .int(Int(udpPort)),
+        ])
+
+        // 1. ana_discover over UDP loopback
+        let discRes = try await client.callTool(name: "ana_discover", arguments: [
+            "transport": tx,
+            "host": .string("127.0.0.1"),
+            "port": .int(Int(udpPort)),
+            "timeout_seconds": .double(3.0),
+        ])
+        #expect(discRes.isError != true)
+        let discText = Self.firstText(discRes.content)
+        #expect(discText.contains("MCP Lab G4"))
+
+        // 2. ana_command: status + inventory + message
+        let statusRes = try await client.callTool(name: "ana_command", arguments: [
+            "target": .string("127.0.0.1:\(udpPort)"),
+            "action": .string("status"),
+            "transport": tx,
+            "timeout_seconds": .double(3.0),
+        ])
+        #expect(statusRes.isError != true)
+        #expect(Self.firstText(statusRes.content).contains("MCP Lab G4"))
+
+        let invRes = try await client.callTool(name: "ana_command", arguments: [
+            "target": .string("127.0.0.1:\(udpPort)"),
+            "action": .string("inventory"),
+            "transport": tx,
+            "credentials": creds,
+            "timeout_seconds": .double(3.0),
+        ])
+        #expect(invRes.isError != true)
+        #expect(Self.firstText(invRes.content).contains("screen_width"))
+
+        let msgRes = try await client.callTool(name: "ana_command", arguments: [
+            "target": .string("127.0.0.1:\(udpPort)"),
+            "action": .string("message"),
+            "params": .object(["title": .string("MCP Admin"), "body": .string("Hello from AfterTalkMCP")]),
+            "transport": tx,
+            "credentials": creds,
+            "timeout_seconds": .double(3.0),
+        ])
+        #expect(msgRes.isError != true)
+
+        // 3. ana_screenshot with control_mode=true -> returns PNG ImageContent + persistent ana_session_id
+        let shotRes = try await client.callTool(name: "ana_screenshot", arguments: [
+            "target": .string("127.0.0.1:\(udpPort)"),
+            "control_mode": .bool(true),
+            "keep_session": .bool(true),
+            "timeout_seconds": .double(3.0),
+            "transport": tx,
+            "credentials": creds,
+        ])
+        #expect(shotRes.isError != true)
+        let shotText = Self.firstText(shotRes.content)
+        #expect(shotText.contains("\"ana_session_id\" : \"ana_1\""))
+        let pngBlocks = shotRes.content.compactMap { block -> Data? in
+            if case .image(let data, let mime, _, _) = block, mime == "image/png" {
+                return data
+            }
+            return nil
+        }
+        #expect(pngBlocks.count == 1)
+        #expect(pngBlocks.first?.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+
+        // 4. ana_input reusing ana_1 (click + type + post-input screenshot)
+        let clickRes = try await client.callTool(name: "ana_input", arguments: [
+            "ana_session_id": .string("ana_1"),
+            "action": .string("click"),
+            "x": .int(120),
+            "y": .int(80),
+            "keep_session": .bool(true),
+        ])
+        #expect(clickRes.isError != true)
+
+        let typeRes = try await client.callTool(name: "ana_input", arguments: [
+            "ana_session_id": .string("ana_1"),
+            "action": .string("type"),
+            "text": .string("Hi!"),
+            "capture_screenshot": .bool(true),
+            "settle_ms": .int(100),
+            "keep_session": .bool(true),
+        ])
+        #expect(typeRes.isError != true)
+        let typePNGs = typeRes.content.compactMap { block -> Data? in
+            if case .image(let data, let mime, _, _) = block, mime == "image/png" {
+                return data
+            }
+            return nil
+        }
+        #expect(typePNGs.count == 1)
+        #expect(typePNGs.first?.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+
+        // 5. Verify mock agent received message and input events (encrypted on ARD 1.2 DHEX!)
+        let log = await agent.snapshotLog()
+        #expect(log.messages.contains { $0.body == "Hello from AfterTalkMCP" })
+        #expect(log.inputEvents.count >= 5)
+        #expect(log.encryptedInputCount >= 5)
+
+        // 6. Clean disconnect of persistent session
+        let discSessRes = try await client.callTool(name: "ana_command", arguments: [
+            "action": .string("disconnect"),
+            "ana_session_id": .string("ana_1"),
+        ])
+        #expect(discSessRes.isError != true)
+        #expect(Self.firstText(discSessRes.content).contains("\"disconnected\" : true"))
+    }
+
+    // MARK: - 15. Transfer Progress Notifications & aftertalk://transfers Resource
+
+    @Test("afp_transfer streams notifications/progress and populates aftertalk://transfers")
+    func testAFPTransferProgressAndResource() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-mcp-xfer-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let srcURL = tmpDir.appendingPathComponent("payload.bin")
+        let dstURL = tmpDir.appendingPathComponent("copied.bin")
+        let payload = Data(repeating: 0x5A, count: 65_536)
+        try payload.write(to: srcURL)
+
+        let config = MCPConfiguration(mode: .standalone, enabledProfiles: MCPProfile.defaultStandalone, readOnly: false)
+        let backend = StandaloneMCPBackend(configuration: config)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+
+        let progressBox = ProgressRecorder()
+        let client = Client(name: "ProgressTestClient", version: "1.0.0")
+        await client.addNotificationHandler(for: ProgressNotification.self) { message in
+            await progressBox.record(message.params)
+        }
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+            Task {
+                await client.disconnect()
+                await server.stop()
+                await backend.shutdown()
+            }
+        }
+
+        let handle = try await client.send(
+            CallTool.request(
+                .init(
+                    name: "afp_transfer",
+                    arguments: [
+                        "source": .object(["kind": .string("local"), "path": .string(srcURL.path)]),
+                        "destination": .object(["kind": .string("local"), "path": .string(dstURL.path)]),
+                    ]
+                ),
+                meta: Metadata(progressToken: .string("xfer-tok-1"))
+            )
+        )
+        let xferRes = try await handle.value
+        #expect(xferRes.isError != true)
+        let xferText = Self.firstText(xferRes.content)
+        #expect(xferText.contains("\"transfer_id\" : \"xfer_1\""))
+        #expect(try Data(contentsOf: dstURL) == payload)
+
+        // Allow async progress notification delivery
+        try? await Task.sleep(for: .milliseconds(50))
+        let received = await progressBox.all()
+        #expect(!received.isEmpty)
+        #expect(received.allSatisfy { $0.progressToken == .string("xfer-tok-1") })
+        #expect(received.last?.progress == Double(payload.count))
+        #expect(received.last?.total == Double(payload.count))
+
+        // Read aftertalk://transfers resource
+        let res = try await client.readResource(uri: "aftertalk://transfers")
+        let text = Self.resourceText(res.contents)
+        #expect(text.contains("\"active_count\" : 0"))
+        #expect(text.contains("\"recent_count\" : 1"))
+        #expect(text.contains("\"transfer_id\" : \"xfer_1\""))
+        #expect(text.contains("\"phase\" : \"completed\""))
+        #expect(text.contains("\"percent\" : 100"))
+    }
+
+    @Test("ANAAdbKeyMapper maps Classic Mac named keys, shifted ASCII, and modifiers")
+    func testANAAdbKeyMapper() throws {
+        let ret = try ANAAdbKeyMapper.resolveKey("return")
+        #expect(ret.virtualKeyCode == ANAKeyEvent.ADBKeyCode.returnKey)
+        #expect(ret.macRomanChar == 0x0D)
+        #expect(ret.impliedModifiers.isEmpty)
+
+        let upperA = try ANAAdbKeyMapper.resolveKey("A")
+        #expect(upperA.virtualKeyCode == 0x00)
+        #expect(upperA.macRomanChar == 0x41)
+        #expect(upperA.impliedModifiers.contains(.shift))
+
+        let mods = try ANAAdbKeyMapper.parseModifiers(["cmd", "shift", "opt"])
+        #expect(mods.contains(.command))
+        #expect(mods.contains(.shift))
+        #expect(mods.contains(.option))
+    }
 }
 
 private final class FlagBox: @unchecked Sendable {
@@ -1012,6 +1265,12 @@ private final class FlagBox: @unchecked Sendable {
     private var flag = false
     func set() { lock.withLock { flag = true } }
     var value: Bool { lock.withLock { flag } }
+}
+
+private actor ProgressRecorder {
+    private var items: [ProgressNotification.Parameters] = []
+    func record(_ p: ProgressNotification.Parameters) { items.append(p) }
+    func all() -> [ProgressNotification.Parameters] { items }
 }
 
 /// Minimal mock GUI backend verifying `gui_get_state`, `gui_dispatch`, and `gui_screenshot`.
@@ -1038,6 +1297,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func packetsResourceSnapshot() async -> Value { .object([:]) }
     func sessionsSnapshot() async -> Value { .object([:]) }
     func sessionMessagesSnapshot(sessionID: String) async throws -> Value { .object([:]) }
+    func transfersSnapshot() async -> Value { .object(["active_count": .int(0), "recent_count": .int(0), "active": .array([]), "recent": .array([])]) }
     func connectAFP(savedServer: String?, transport: TransportSpec?, credentials: CredentialRef?, volume: String?, readOnly: Bool?, openInGUI: Bool) async throws -> Value { .object([:]) }
     func disconnectAFP(sessionID: String) async throws -> Value { .object([:]) }
     func manageVolumes(sessionID: String, action: String, volume: String?, volumePasswordEnv: String?) async throws -> Value { .object([:]) }
@@ -1045,7 +1305,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func statFile(target: FileTarget, includeRecursiveSize: Bool) async throws -> Value { .object([:]) }
     func readFile(target: FileTarget, fork: String, encoding: String, offset: Int?, length: Int?) async throws -> Value { .object([:]) }
     func writeFile(sessionID: String, volume: String?, path: String, content: String, encoding: String, fileType: String?, creator: String?, overwrite: Bool, createParents: Bool) async throws -> Value { .object([:]) }
-    func transferFile(source: FileTarget, destination: FileTarget, preserveMetadata: Bool, createParents: Bool, clearHasBeenInited: Bool) async throws -> Value { .object([:]) }
+    func transferFile(source: FileTarget, destination: FileTarget, preserveMetadata: Bool, createParents: Bool, clearHasBeenInited: Bool, progress: MCPProgressReporter?) async throws -> Value { .object([:]) }
     func manageEntry(sessionID: String, action: String, path: String, destination: String?, volume: String?, recursive: Bool) async throws -> Value { .object([:]) }
     func macMetadata(action: String, target: FileTarget, fileType: String?, creator: String?) async throws -> Value { .object([:]) }
     func listResources(target: FileTarget, resourceType: String?) async throws -> Value { .object([:]) }
@@ -1068,6 +1328,10 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func ppcListPorts(target: String, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object([:]) }
     func ppcGetDictionary(target: String, portName: String, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object([:]) }
     func ppcSendEvent(target: String, portName: String, eventClass: String, eventID: String, parameters: [String: Value]?, waitReply: Bool, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object([:]) }
+    func anaDiscover(transport: TransportSpec?, host: String?, port: UInt16?, zone: String?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
+    func anaCommand(target: String?, action: String, anaSessionID: String?, params: [String: Value]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
+    func anaScreenshot(target: String?, anaSessionID: String?, controlMode: Bool, keepSession: Bool, refresh: Bool, useTileProtocol: Bool?, timeoutSeconds: Double, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
+    func anaInput(target: String?, anaSessionID: String?, action: String, x: Int?, y: Int?, toX: Int?, toY: Int?, steps: Int?, key: String?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, keepSession: Bool, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
 
     func guiGetState(path: String?) async throws -> Value {
         let root: Value = .object([

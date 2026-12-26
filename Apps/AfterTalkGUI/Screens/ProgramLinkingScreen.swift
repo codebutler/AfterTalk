@@ -37,21 +37,9 @@ struct ProgramLinkingScreen: Screen {
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .programLinking }
 
-            let ifaceBinding = Binding<String>(
-                get: {
-                    if !ppc.selectedInterface.isEmpty && appState.availableInterfaces.contains(ppc.selectedInterface) {
-                        return ppc.selectedInterface
-                    }
-                    return appState.selectedInterfaceName
-                },
-                set: { newBSD in
-                    ppc.selectedInterface = newBSD
-                }
-            )
-            let activeIface = ifaceBinding.value
-
-            // Top bar: Transport selector + Interface/Host + Scan button
-            renderTransportBar(ifaceBinding: ifaceBinding, activeIface: activeIface)
+            // Top bar: Transport selector + Zone/Host + Scan button
+            // AppleTalk discovery uses the interface(s) configured in Settings -> Network.
+            renderTransportBar()
 
             Spacing()
 
@@ -63,13 +51,13 @@ struct ProgramLinkingScreen: Screen {
                 let rightWidth = max(440, avail.x - leftWidth - 10)
 
                 Child("##ppc_left_col", size: ImVec2(leftWidth, bodyHeight)) { [self] in
-                    renderLeftColumn(activeIface: activeIface, width: leftWidth, height: bodyHeight)
+                    renderLeftColumn(width: leftWidth, height: bodyHeight)
                 }
 
                 SameLine(spacing: 10)
 
                 Child("##ppc_right_col", size: ImVec2(rightWidth, bodyHeight)) { [self] in
-                    renderRightColumn(activeIface: activeIface, width: rightWidth, height: bodyHeight)
+                    renderRightColumn(width: rightWidth, height: bodyHeight)
                 }
             }
 
@@ -82,44 +70,22 @@ struct ProgramLinkingScreen: Screen {
 
     // MARK: - Top Transport Bar
 
-    @UIBuilder private func renderTransportBar(ifaceBinding: Binding<String>, activeIface: String) -> Void {
+    @UIBuilder private func renderTransportBar() -> Void {
         let modes = PPCTransportMode.allCases.map(\.label)
+        let settingsTargets = appState.programLinkingInterfaceTargets
+
         Text("Transport:").alignTextToFramePadding()
         SameLine(spacing: 6)
-        SetNextItemWidth(120)
+        SetNextItemWidth(156)
         Combo("##ppc_transport", currentItem: ppc.$transportMode, items: modes)
         SameLine(spacing: 10)
 
         switch ppc.activeTransportMode {
-        case .etherTalk:
-            Text("Interface:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            NetworkInterfacePicker(
-                "##ppc_iface",
-                items: appState.interfaceItems,
-                selectedBSDName: ifaceBinding,
-                width: 170
-            )
-            SameLine(spacing: 10)
+        case .appleTalk:
             Text("Zone:").alignTextToFramePadding()
             SameLine(spacing: 6)
-            SetNextItemWidth(100)
+            SetNextItemWidth(120)
             InputText("##ppc_zone", text: ppc.$zone)
-        case .ltoUDP:
-            Text("Group:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            SetNextItemWidth(136)
-            InputText("##ppc_ltoudp_group", text: ppc.$ltoUDPGroup)
-            SameLine(spacing: 8)
-            Text("Port:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            SetNextItemWidth(64)
-            InputText("##ppc_ltoudp_port", text: ppc.$ltoUDPPort)
-        case .aurp:
-            Text("Peer:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            SetNextItemWidth(200)
-            InputTextWithHint("##ppc_aurp_peer", hint: "host[:387]", text: ppc.$aurpPeer)
         case .eppcTCP:
             Text("Host:").alignTextToFramePadding()
             SameLine(spacing: 6)
@@ -134,23 +100,41 @@ struct ProgramLinkingScreen: Screen {
 
         SameLine(spacing: 10)
         let busy = ppc.isScanningHosts || ppc.isListingPorts
+        let noAppleTalkInterfaces = (ppc.activeTransportMode == .appleTalk && settingsTargets.isEmpty)
         let buttonTitle = ppc.activeTransportMode == .eppcTCP
             ? (busy ? "Connecting..." : "List Apps")
             : (busy ? "Scanning..." : "Scan Hosts")
-        BeginDisabled(busy) { [self] in
+        let scanTooltip: String = {
+            guard ppc.activeTransportMode == .appleTalk else {
+                return "Connect via TCP/IP (eppc://) and list linkable applications."
+            }
+            if settingsTargets.isEmpty {
+                return "No interfaces enabled in Settings -> Network."
+            }
+            let labels = settingsTargets.map { NetworkInterfaceDisplay.label(for: $0.interface) }
+            return "Scans interfaces configured in Settings: \(labels.joined(separator: ", "))"
+        }()
+
+        BeginDisabled(busy || noAppleTalkInterfaces) { [self] in
             Button(buttonTitle, size: ImVec2(96, 0)) { [self] in
-                ppc.scanHosts(
-                    interface: activeIface,
-                    availableInterfaces: appState.availableInterfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: activeIface)
-                )
+                ppc.scanHosts(targets: settingsTargets)
+            }
+            .tooltip(scanTooltip)
+        }
+
+        if noAppleTalkInterfaces {
+            SameLine(spacing: 10)
+            GenevaScope {
+                Text("No interfaces enabled in Settings")
+                    .alignTextToFramePadding()
+                    .tooltip("Enable one or more interfaces in Settings -> Network to scan over AppleTalk.")
             }
         }
     }
 
     // MARK: - Left Column: Hosts & Linkable Applications
 
-    @UIBuilder private func renderLeftColumn(activeIface: String, width: Float, height: Float) -> Void {
+    @UIBuilder private func renderLeftColumn(width: Float, height: Float) -> Void {
         let icons = SystemIconTextures.shared
         let hostsListHeight: Float = max(120, (height - 86) * 0.44)
         let appsListHeight: Float = max(140, height - hostsListHeight - 86)
@@ -171,11 +155,7 @@ struct ProgramLinkingScreen: Screen {
                     set: { newIdx in
                         if newIdx != ppc.selectedHostIndex {
                             ppc.selectedHostIndex = newIdx
-                            ppc.listPorts(
-                                interface: activeIface,
-                                availableInterfaces: appState.availableInterfaces,
-                                useXPC: appState.shouldUseHelper(forInterface: activeIface)
-                            )
+                            ppc.listPorts { appState.shouldUseHelper(forInterface: $0) }
                         }
                     }
                 )
@@ -187,6 +167,7 @@ struct ProgramLinkingScreen: Screen {
                             SameLine(spacing: 5)
                         }
                         Text("\(host.name) (\(host.addressString))")
+                            .tooltip("\(host.name)\nZone: \(host.zone)\nAddress: \(host.addressString)\nInterface: \(NetworkInterfaceDisplay.label(for: host.interface))")
                     }
                 }
             }
@@ -200,11 +181,7 @@ struct ProgramLinkingScreen: Screen {
         SameLine(offsetFromStartX: max(160, width - 74))
         BeginDisabled(ppc.isListingPorts || (ppc.activeTransportMode != .eppcTCP && ppc.selectedHost == nil)) { [self] in
             Button("Refresh##ppc_apps", size: ImVec2(72, 0)) { [self] in
-                ppc.listPorts(
-                    interface: activeIface,
-                    availableInterfaces: appState.availableInterfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: activeIface)
-                )
+                ppc.listPorts { appState.shouldUseHelper(forInterface: $0) }
             }
         }
 
@@ -248,7 +225,7 @@ struct ProgramLinkingScreen: Screen {
 
     // MARK: - Right Column: Authentication + Tabs (Remote Actions / Scripting Dictionary)
 
-    @UIBuilder private func renderRightColumn(activeIface: String, width: Float, height: Float) -> Void {
+    @UIBuilder private func renderRightColumn(width: Float, height: Float) -> Void {
         // Classic Platinum Authentication Group Box
         PlatinumGroupBox("Users & Groups Authentication", width: width) { [self] in
             RadioButtonInt("Guest", value: ppc.$authMode, buttonValue: 0)
@@ -280,16 +257,16 @@ struct ProgramLinkingScreen: Screen {
             height: -2
         ) { [self] in
             if ppc.selectedTabIndex == 0 {
-                renderRemoteActionsTab(activeIface: activeIface)
+                renderRemoteActionsTab()
             } else {
-                renderDictionaryTab(activeIface: activeIface)
+                renderDictionaryTab()
             }
         }
     }
 
     // MARK: - Tab 1: Remote Actions & Custom Apple Event Sender
 
-    @UIBuilder private func renderRemoteActionsTab(activeIface: String) -> Void {
+    @UIBuilder private func renderRemoteActionsTab() -> Void {
         let canTargetHost = ppc.activeTransportMode == .eppcTCP
             ? !ppc.eppcHost.trimmingCharacters(in: .whitespaces).isEmpty
             : ppc.selectedHost != nil
@@ -299,19 +276,19 @@ struct ProgramLinkingScreen: Screen {
         PlatinumGroupBox("Finder System Actions", width: 0) { [self] in
             BeginDisabled(!canTargetHost || busy) { [self] in
                 Button("Restart") { [self] in
-                    ppc.runAction(.restart, interface: activeIface, availableInterfaces: appState.availableInterfaces, useXPC: appState.shouldUseHelper(forInterface: activeIface))
+                    ppc.runAction(.restart) { appState.shouldUseHelper(forInterface: $0) }
                 }
                 SameLine(spacing: 8)
                 Button("Shut Down") { [self] in
-                    ppc.runAction(.shutDown, interface: activeIface, availableInterfaces: appState.availableInterfaces, useXPC: appState.shouldUseHelper(forInterface: activeIface))
+                    ppc.runAction(.shutDown) { appState.shouldUseHelper(forInterface: $0) }
                 }
                 SameLine(spacing: 8)
                 Button("Sleep") { [self] in
-                    ppc.runAction(.sleep, interface: activeIface, availableInterfaces: appState.availableInterfaces, useXPC: appState.shouldUseHelper(forInterface: activeIface))
+                    ppc.runAction(.sleep) { appState.shouldUseHelper(forInterface: $0) }
                 }
                 SameLine(spacing: 8)
                 Button("Empty Trash") { [self] in
-                    ppc.runAction(.emptyTrash, interface: activeIface, availableInterfaces: appState.availableInterfaces, useXPC: appState.shouldUseHelper(forInterface: activeIface))
+                    ppc.runAction(.emptyTrash) { appState.shouldUseHelper(forInterface: $0) }
                 }
             }
         }
@@ -324,15 +301,15 @@ struct ProgramLinkingScreen: Screen {
             let hasApp = canTargetHost && ppc.selectedPort != nil
             BeginDisabled(!hasApp || busy) { [self] in
                 Button("Open App") { [self] in
-                    ppc.runAction(.openApplication, interface: activeIface, availableInterfaces: appState.availableInterfaces, useXPC: appState.shouldUseHelper(forInterface: activeIface))
+                    ppc.runAction(.openApplication) { appState.shouldUseHelper(forInterface: $0) }
                 }
                 SameLine(spacing: 8)
                 Button("Quit App") { [self] in
-                    ppc.runAction(.quit, interface: activeIface, availableInterfaces: appState.availableInterfaces, useXPC: appState.shouldUseHelper(forInterface: activeIface))
+                    ppc.runAction(.quit) { appState.shouldUseHelper(forInterface: $0) }
                 }
                 SameLine(spacing: 8)
                 Button("Open Dictionary...") { [self] in
-                    ppc.fetchDictionary(interface: activeIface, availableInterfaces: appState.availableInterfaces, useXPC: appState.shouldUseHelper(forInterface: activeIface))
+                    ppc.fetchDictionary { appState.shouldUseHelper(forInterface: $0) }
                 }
             }
 
@@ -358,7 +335,7 @@ struct ProgramLinkingScreen: Screen {
             SameLine(spacing: 8)
             BeginDisabled(!canTargetHost || busy) { [self] in
                 Button("Send Event") { [self] in
-                    ppc.sendCustomEvent(interface: activeIface, availableInterfaces: appState.availableInterfaces, useXPC: appState.shouldUseHelper(forInterface: activeIface))
+                    ppc.sendCustomEvent { appState.shouldUseHelper(forInterface: $0) }
                 }
             }
         }
@@ -392,7 +369,7 @@ struct ProgramLinkingScreen: Screen {
 
     // MARK: - Tab 2: Live GetAETE Scripting Dictionary Inspector
 
-    @UIBuilder private func renderDictionaryTab(activeIface: String) -> Void {
+    @UIBuilder private func renderDictionaryTab() -> Void {
         let canFetch = (ppc.activeTransportMode == .eppcTCP ? !ppc.eppcHost.isEmpty : ppc.selectedHost != nil)
             && ppc.selectedPort != nil
             && !ppc.isFetchingDictionary
@@ -410,11 +387,7 @@ struct ProgramLinkingScreen: Screen {
         SameLine(spacing: 8)
         BeginDisabled(!canFetch) { [self] in
             Button(ppc.isFetchingDictionary ? "Fetching..." : "Fetch Dictionary") { [self] in
-                ppc.fetchDictionary(
-                    interface: activeIface,
-                    availableInterfaces: appState.availableInterfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: activeIface)
-                )
+                ppc.fetchDictionary { appState.shouldUseHelper(forInterface: $0) }
             }
         }
 

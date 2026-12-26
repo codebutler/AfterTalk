@@ -150,6 +150,10 @@ extension SettingsScreen {
 
             Spacing()
             Checkbox("Open floating toolbar on launch", value: openToolbarBinding)
+            SameLine(spacing: 12)
+            Button("Customize Toolbar...", size: ImVec2(148, 0)) { [self] in
+                appState.openCustomizeToolbarDialog()
+            }
             Checkbox("Open Chooser window on launch", value: openChooserBinding)
             Caption("When unchecked, AfterTalk launches quietly into the menu bar.", wrapped: true)
         }

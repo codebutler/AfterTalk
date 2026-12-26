@@ -95,6 +95,9 @@ extension AppState {
         case .toolbar:
             showToolbar = false
             _focusedWindow = nil
+        case .customizeToolbar:
+            showCustomizeToolbar = false
+            _focusedWindow = nil
         case .errorAlert:
             dismissErrorAlert()
             _focusedWindow = nil
@@ -210,7 +213,7 @@ extension AppState {
     }
 
     var hasAnyUtilityWindowOpen: Bool {
-        showWidgetGallery || showSetupWizard || showSettings || showAppleShareActivity || showPrinters
+        showWidgetGallery || showSetupWizard || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
             || showProgramLinking || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity

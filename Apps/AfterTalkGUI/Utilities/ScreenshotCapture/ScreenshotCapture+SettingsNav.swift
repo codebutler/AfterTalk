@@ -101,6 +101,40 @@ extension ScreenshotCapture {
         await waitFrames(200)
         await snap("03a2-network-interfaces-manual.png", in: outputDir, focusedOnly: true)
         appState.browseScope = .automatic
+
+        // Network error state: physical interfaces needing AfterTalk Helper
+        let savedHelperStatus = appState.fskitService.helperStatus
+        appState.fskitService.helperStatus = .notRegistered
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Mac7", type: "AFPServer", zone: "*", network: 65280, node: 226, socket: 254, interface: "vmenet0"),
+            ],
+            statuses: [
+                InterfaceBrowseStatus(interface: "en0", state: .needsHelper, serverCount: 0, deviceCount: 0),
+                InterfaceBrowseStatus(interface: "en5", state: .needsHelper, serverCount: 0, deviceCount: 0),
+                InterfaceBrowseStatus(interface: "vmenet0", state: .browsing, serverCount: 1, deviceCount: 1),
+            ]
+        )
+        await waitFrames(200)
+        await snap("03a3-network-interfaces-needs-helper.png", in: outputDir, focusedOnly: true)
+        appState.selectedSettingsTab = 9
+        await waitFrames(200)
+        await snap("03a4-network-needs-helper-unselected.png", in: outputDir, focusedOnly: true)
+        appState.selectedSettingsTab = 0
+        appState.fskitService.helperStatus = savedHelperStatus
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Mac9", type: "AFPServer", zone: "Engineering", network: 100, node: 42, socket: 254, interface: "en0"),
+                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 100, node: 88, socket: 254, interface: "en0"),
+                DiscoveredServer(object: "Mac7", type: "AFPServer", zone: "*", network: 65280, node: 226, socket: 254, interface: "vmenet0"),
+            ],
+            statuses: [
+                InterfaceBrowseStatus(interface: "en0", state: .browsing, serverCount: 2, deviceCount: 2),
+                InterfaceBrowseStatus(interface: "en5", state: .browsing, serverCount: 0, deviceCount: 0),
+                InterfaceBrowseStatus(interface: "vmenet0", state: .browsing, serverCount: 1, deviceCount: 1),
+            ]
+        )
+
         appState.selectedNetworkSettingsTab = 1
         await waitFrames(200)
         await snap("03b-network-localtalk.png", in: outputDir, focusedOnly: true)
