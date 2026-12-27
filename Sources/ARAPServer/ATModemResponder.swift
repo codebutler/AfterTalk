@@ -180,10 +180,11 @@ public struct ATModemResponder: Sendable {
                 result.trailingDataBytes.append(b)
 
             case .nullModemEmulator:
-                // Auto-detect raw Apple OTLib$AR2 `SOH ESC STX` (0x01 0x1B 0x02) when a
-                // Classic Mac uses a `Null Modem 9600/19200/57600/115200` CCL script that
-                // skips AT commands entirely (OTLib_AR2.pef FUN_100004f4).
-                if lineBuffer.isEmpty && tryAutoDetectMNP4(byte: b, result: &result) {
+                // Auto-detect raw Apple OTLib$AR2 `SOH ESC STX` (0x01 0x1B 0x02),
+                // standard ITU-T MNP4 `SYN DLE STX` (0x16 0x10 0x02), or RFC 1662
+                // PPP Flag `0x7E` when a Classic Mac uses a `Null Modem` CCL script
+                // that skips AT commands entirely.
+                if lineBuffer.isEmpty && tryAutoDetectDirectFrame(byte: b, result: &result) {
                     continue
                 }
                 processNullModemByte(b, result: &result)
@@ -195,25 +196,44 @@ public struct ATModemResponder: Sendable {
         return result
     }
 
-    // MARK: - Raw Apple AR2 / MNP4 Auto-Detection (`OTLib_AR2.pef` `FUN_100004f4`)
+    // MARK: - Raw Apple AR2 / MNP4 / PPP Auto-Detection
 
-    /// Detect the 3-byte Apple `OTLib$AR2` async header `SOH (0x01) ESC (0x1B) STX (0x02)`
-    /// at the start of a stream so `Null Modem` ARA CCLs connect without needing `ATDT`.
-    private mutating func tryAutoDetectMNP4(byte: UInt8, result: inout ATModemStepResult) -> Bool {
+    /// Detect direct binary framing without AT commands (`Null Modem` CCL scripts):
+    /// - RFC 1662 PPP Flag Sequence `0x7E`
+    /// - Apple `OTLib$AR2` start delimiter `SOH (0x01) ESC (0x1B) STX (0x02)` (`OTLib_AR2.pef` `FUN_100004f4`)
+    /// - Standard ITU-T V.42 Annex A MNP4 start delimiter `SYN (0x16) DLE (0x10) STX (0x02)`
+    private mutating func tryAutoDetectDirectFrame(byte: UInt8, result: inout ATModemStepResult) -> Bool {
+        // RFC 1662 §3.1 PPP Flag Sequence (`0x7E`, '~') never starts a Hayes AT command.
+        if byte == PPPConstants.flagSequence {
+            mnpDetectBytes.removeAll(keepingCapacity: true)
+            state = .onlineData
+            result.enteredDataMode = true
+            result.connectSpeed = advertisedBaudRate
+            result.trailingDataBytes.append(byte)
+            return true
+        }
+
         if mnpDetectBytes.isEmpty {
-            if byte == MNP4Constants.soh {
+            if byte == MNP4Constants.soh || byte == DialInProtocolDetector.standardMNP4SYN {
                 mnpDetectBytes = [byte]
                 return true
             }
             return false
         }
 
+        let isAppleAR2 = (mnpDetectBytes[0] == MNP4Constants.soh)
+        let expectedSecond = isAppleAR2 ? MNP4Constants.esc : DialInProtocolDetector.standardMNP4DLE
+        let expectedThird = isAppleAR2 ? MNP4Constants.stx : DialInProtocolDetector.standardMNP4STX
+
         if mnpDetectBytes.count == 1 {
-            if byte == MNP4Constants.esc {
+            if byte == expectedSecond {
                 mnpDetectBytes.append(byte)
                 return true
-            } else if byte == MNP4Constants.soh {
-                // Extra leading SOH sync byte.
+            } else if byte == mnpDetectBytes[0] {
+                // Extra leading sync byte.
+                return true
+            } else if byte == MNP4Constants.soh || byte == DialInProtocolDetector.standardMNP4SYN {
+                mnpDetectBytes = [byte]
                 return true
             } else {
                 mnpDetectBytes.removeAll(keepingCapacity: true)
@@ -222,18 +242,19 @@ public struct ATModemResponder: Sendable {
         }
 
         if mnpDetectBytes.count == 2 {
-            if byte == MNP4Constants.stx {
-                // Confirmed raw Apple AR2 frame start: switch immediately to onlineData and
-                // replay SOH ESC STX into trailingDataBytes for MNP4AsyncFramer.
+            if byte == expectedThird {
+                // Confirmed raw AR2/MNP4 frame start: switch immediately to onlineData and
+                // replay the 3-byte start delimiter into trailingDataBytes.
+                let prefix = mnpDetectBytes
                 mnpDetectBytes.removeAll(keepingCapacity: true)
                 state = .onlineData
                 result.enteredDataMode = true
                 result.connectSpeed = advertisedBaudRate
-                result.trailingDataBytes.append(contentsOf: [
-                    MNP4Constants.soh,
-                    MNP4Constants.esc,
-                    MNP4Constants.stx,
-                ])
+                result.trailingDataBytes.append(contentsOf: prefix)
+                result.trailingDataBytes.append(byte)
+                return true
+            } else if byte == MNP4Constants.soh || byte == DialInProtocolDetector.standardMNP4SYN {
+                mnpDetectBytes = [byte]
                 return true
             } else {
                 mnpDetectBytes.removeAll(keepingCapacity: true)

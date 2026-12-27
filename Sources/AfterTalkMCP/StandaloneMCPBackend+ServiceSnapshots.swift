@@ -219,9 +219,15 @@ extension StandaloneMCPBackend {
         let clientValues: [Value] = s.clients.map { c in
             var cDict: [String: Value] = [:]
             cDict["id"] = .string(c.id)
+            cDict["protocol"] = .string(c.dialInProtocol.rawValue)
             cDict["phase"] = .string(c.phase.rawValue)
             cDict["username"] = .string(c.username)
+            cDict["auth_method"] = c.authMethod.map { .string($0) } ?? .null
             cDict["assigned_address"] = c.assignedAddress.map { .string("\($0.network).\($0.node)") } ?? .null
+            cDict["assigned_ipv4"] = c.assignedIPv4.map { .string($0.description) } ?? .null
+            cDict["address_display"] = .string(c.addressDisplay)
+            cDict["rx_packets"] = .int(Int(c.rxPackets))
+            cDict["tx_packets"] = .int(Int(c.txPackets))
             cDict["rx_bytes"] = .int(Int(c.rxBytes))
             cDict["tx_bytes"] = .int(Int(c.txBytes))
             return .object(cDict)
@@ -230,8 +236,13 @@ extension StandaloneMCPBackend {
         dict["service_id"] = .string(serviceID)
         dict["kind"] = .string("arap")
         dict["is_running"] = .bool(s.isRunning)
+        dict["protocol_mode"] = .string(s.protocolMode.rawValue)
         dict["network"] = .int(Int(s.network))
         dict["zone"] = .string(s.zone)
+        dict["ppp_subnet"] = s.pppSubnet.map { .string($0.description) } ?? .null
+        dict["ppp_gateway_ip"] = s.pppGatewayIP.map { .string($0.description) } ?? .null
+        dict["ppp_primary_dns"] = s.pppPrimaryDNS.map { .string($0.description) } ?? .null
+        dict["ppp_secondary_dns"] = s.pppSecondaryDNS.map { .string($0.description) } ?? .null
         dict["serial_device"] = s.serialDevice.map { .string($0) } ?? .null
         dict["serial_active"] = .bool(s.serialActive)
         dict["tcp_bound_address"] = s.tcpBoundAddress.map { .string($0) } ?? .null

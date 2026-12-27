@@ -17,7 +17,7 @@ struct TalkCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "talk",
         abstract: "AppleTalk network operations",
-        subcommands: [Discover.self, Zones.self, Resolve.self, Ping.self, Sniff.self, ARAP.self]
+        subcommands: [Discover.self, Zones.self, Resolve.self, Ping.self, Sniff.self, ARAP.self, DialIn.self]
     )
 
     @OptionGroup var root: AFTCommand

@@ -1,0 +1,154 @@
+// PPPNATBridge.swift
+// ARAPServer
+//
+// Native macOS & Linux `PPPNetworkBridge` wiring PPP dial-in IPv4 packets
+// directly into `MacIPGateway`'s shared `UserspaceNATEngine` (zero duplicated
+// NAT code) alongside `PPPIPAddressPool` for per-session IPv4/DNS assignment.
+//
+// Excluded on WASI (`#if !os(WASI)`) so `PPPFraming`, `PPPWire`, `PPPIPAddressPool`,
+// and `PPPSession` remain 100% WASI-safe.
+
+#if !os(WASI)
+
+public import Foundation
+import Logging
+public import MacIPGateway
+
+private let pppNATLogger = Logger(label: "com.codebutler.aftertalk.ppp.nat")
+
+/// Bridges one or more active `PPPSession` instances directly to a single shared
+/// `MacIPGateway.UserspaceNATEngine`, handling IPv4 pool allocation, peer-to-peer
+/// PPP subnet routing, and outbound NAT reply demultiplexing by destination IPv4.
+public actor PPPNATBridge: PPPNetworkBridge {
+    private var pool: PPPIPAddressPool
+    private let maxTCPMSS: UInt16
+    private let enableICMPProxy: Bool
+
+    private var natEngine: UserspaceNATEngine?
+    private var outboundByIP: [IPv4Address: @Sendable (Data) async -> Void] = [:]
+    private var ipBySessionID: [String: IPv4Address] = [:]
+    private var isStopped = false
+
+    public init(
+        subnet: IPv4Subnet = PPPIPAddressPool.defaultSubnet,
+        gatewayIP: IPv4Address? = nil,
+        poolRange: ClosedRange<IPv4Address>? = nil,
+        primaryDNS: IPv4Address = .cloudflareDNS,
+        secondaryDNS: IPv4Address? = IPv4Address(8, 8, 8, 8),
+        mru: UInt16 = PPPConstants.defaultMRU,
+        enableICMPProxy: Bool = true
+    ) {
+        self.pool = PPPIPAddressPool(
+            subnet: subnet,
+            gatewayIP: gatewayIP,
+            poolRange: poolRange,
+            primaryDNS: primaryDNS,
+            secondaryDNS: secondaryDNS
+        )
+        // PPP links default to 1500-byte MTU (1460-byte TCP MSS).
+        let computedMSS = mru > 40 ? (mru - 40) : MacIPMTU.clampedTCPMSS
+        self.maxTCPMSS = max(MacIPMTU.clampedTCPMSS, min(computedMSS, 1460))
+        self.enableICMPProxy = enableICMPProxy
+    }
+
+    /// Lazily start the underlying `UserspaceNATEngine` when the first PPP session starts.
+    public func start() async {
+        guard !isStopped, natEngine == nil else { return }
+        let engine = UserspaceNATEngine(
+            gatewayIP: pool.gatewayIP,
+            dnsServer: pool.primaryDNS,
+            maxTCPMSS: maxTCPMSS,
+            enableICMPProxy: enableICMPProxy,
+            emitIPv4: { [weak self] packetData in
+                await self?.deliverOutboundFromNAT(packetData)
+            }
+        )
+        self.natEngine = engine
+        await engine.start()
+        pppNATLogger.info(
+            "PPP NAT bridge started (subnet=\(pool.subnet), gw=\(pool.gatewayIP), dns=\(pool.primaryDNS), mss=\(maxTCPMSS))"
+        )
+    }
+
+    /// Stop the shared `UserspaceNATEngine` and clear all active PPP IPv4 registrations.
+    public func stop() async {
+        isStopped = true
+        outboundByIP.removeAll()
+        ipBySessionID.removeAll()
+        if let engine = natEngine {
+            natEngine = nil
+            await engine.stop()
+        }
+    }
+
+    /// Live NAT flow counts (TCP connections, UDP flows, ICMP replies) from `UserspaceNATEngine`.
+    public func natSnapshot() async -> NATStatsSnapshot {
+        guard let engine = natEngine else { return NATStatsSnapshot() }
+        return await engine.snapshot()
+    }
+
+    // MARK: - PPPNetworkBridge
+
+    public func allocateIPv4(
+        sessionID: String,
+        requestedIP: IPv4Address?,
+        deliverOutboundIPv4: @escaping @Sendable (Data) async -> Void
+    ) async -> PPPIPAssignment? {
+        guard !isStopped else { return nil }
+        if natEngine == nil {
+            await start()
+        }
+        guard let assigned = pool.allocate(forSessionID: sessionID, requestedIP: requestedIP) else {
+            return nil
+        }
+        ipBySessionID[sessionID] = assigned.clientIP
+        outboundByIP[assigned.clientIP] = deliverOutboundIPv4
+        return assigned
+    }
+
+    public func releaseIPv4(sessionID: String) async {
+        if let ip = ipBySessionID.removeValue(forKey: sessionID) {
+            outboundByIP.removeValue(forKey: ip)
+        }
+        pool.release(sessionID: sessionID)
+    }
+
+    public func forwardInboundIPv4(_ packetData: Data, fromSessionID sessionID: String) async {
+        guard !isStopped else { return }
+        guard let packet = IPv4Packet.parse(packetData, validateChecksum: true) else {
+            pppNATLogger.debug("PPP NAT dropped invalid IPv4 packet (\(packetData.count) B)")
+            return
+        }
+
+        // Enforce source IP matching the session's assigned IPv4 address (anti-spoofing).
+        if let expectedIP = ipBySessionID[sessionID], packet.source != expectedIP {
+            pppNATLogger.debug("PPP NAT dropped spoofed src \(packet.source) (expected \(expectedIP))")
+            return
+        }
+
+        pppNATLogger.debug("PPP NAT inbound IPv4 proto=\(packet.protocolNumber) \(packet.source) -> \(packet.destination) (\(packet.payload.count) B)")
+
+        // Direct PPP-to-PPP forwarding if the destination belongs to another connected PPP peer.
+        if let peerDeliver = outboundByIP[packet.destination], packet.destination != packet.source {
+            await peerDeliver(packetData)
+            return
+        }
+
+        // Otherwise forward directly into `MacIPGateway`'s shared `UserspaceNATEngine`!
+        guard let engine = natEngine else { return }
+        await engine.handleInboundPacket(packet)
+    }
+
+    // MARK: - Outbound NAT Reply Demultiplexing
+
+    private func deliverOutboundFromNAT(_ packetData: Data) async {
+        guard !isStopped, packetData.count >= 20,
+              let dstIP = IPv4Address(bigEndianBytes: packetData, at: 16),
+              let deliver = outboundByIP[dstIP] else {
+            return
+        }
+        await deliver(packetData)
+    }
+}
+
+#endif // !os(WASI)

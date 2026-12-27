@@ -491,6 +491,66 @@ struct SharedConfigAndParityTests {
         _ = try await backend.stopService(serviceID: "rp_act", graceSeconds: nil, message: nil)
     }
 
+    @Test("MCPServiceConfigParser.parseARAP and StandaloneMCPBackend expose PPP dial-in config and status")
+    func testMCPPPPDialInConfigAndStatusParity() async throws {
+        let parsed = try MCPServiceConfigParser.parseARAP([
+            "protocol_mode": .string("ppp"),
+            "tcp_port": .int(0),
+            "tcp_bind_host": .string("127.0.0.1"),
+            "ppp_subnet": .string("10.77.0.0/24"),
+            "ppp_gateway": .string("10.77.0.1"),
+            "ppp_pool_start": .string("10.77.0.20"),
+            "ppp_pool_end": .string("10.77.0.40"),
+            "ppp_dns": .string("9.9.9.9"),
+            "ppp_secondary_dns": .string("1.0.0.1"),
+            "ppp_auth_mode": .string("chap"),
+            "ppp_mru": .int(1492),
+            "allow_guest": .bool(false),
+            "auth_user": .string("powerbook"),
+            "auth_pass": .string("secret"),
+        ])
+        #expect(parsed.config.protocolMode == .ppp)
+        #expect(parsed.config.pppSubnet.description == "10.77.0.0/24")
+        #expect(parsed.config.pppGatewayIP.description == "10.77.0.1")
+        #expect(parsed.config.pppPoolRange.lowerBound.description == "10.77.0.20")
+        #expect(parsed.config.pppPoolRange.upperBound.description == "10.77.0.40")
+        #expect(parsed.config.pppPrimaryDNS.description == "9.9.9.9")
+        #expect(parsed.config.pppSecondaryDNS?.description == "1.0.0.1")
+        #expect(parsed.config.pppAuthMode == .chap)
+        #expect(parsed.config.pppMRU == 1492)
+
+        #expect(throws: AfterTalkMCPError.self) {
+            _ = try MCPServiceConfigParser.parseARAP(["protocol_mode": .string("slip")])
+        }
+
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        defer { Task { await backend.shutdown() } }
+
+        let started = try await backend.startService(
+            kind: "arap",
+            config: [
+                "protocol_mode": .string("ppp"),
+                "tcp_port": .int(0),
+                "tcp_bind_host": .string("127.0.0.1"),
+                "ppp_subnet": .string("192.168.205.0/24"),
+                "ppp_dns": .string("1.1.1.1"),
+                "ppp_secondary_dns": .string("8.8.8.8"),
+            ],
+            serviceID: "dialin_ppp"
+        )
+        let obj = try #require(started.objectValue)
+        #expect(obj["kind"]?.stringValue == "arap")
+        #expect(obj["is_running"]?.boolValue == true)
+        #expect(obj["protocol_mode"]?.stringValue == "ppp")
+        #expect(obj["ppp_subnet"]?.stringValue == "192.168.205.0/24")
+        #expect(obj["ppp_gateway_ip"]?.stringValue == "192.168.205.1")
+        #expect(obj["ppp_primary_dns"]?.stringValue == "1.1.1.1")
+        #expect(obj["ppp_secondary_dns"]?.stringValue == "8.8.8.8")
+        #expect((obj["tcp_bound_port"]?.intValue ?? 0) > 0)
+
+        _ = try await backend.stopService(serviceID: "dialin_ppp", graceSeconds: nil, message: nil)
+    }
+
     @Test("MCP afp_server service_action supports live list_volumes, add_volume, update_volume, and remove_volume")
     func mcpAFPServerLiveVolumeActions() async throws {
         let dir1 = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-live-vol1-\(UUID().uuidString)")

@@ -1,9 +1,9 @@
 // SettingsARAPTab.swift
 // AfterTalkGUI
 //
-// Settings Tab 7: AppleTalk Remote Access Protocol (ARAP 1.0/2.0) Dial-In Server.
+// Settings Tab 8: Unified Dial-In Server (ARAP 1.0/2.0 & PPP RFC 1661/1662/1332).
 // Strictly follows Classic Mac OS 8/9 Appearance Manager / Platinum HIG conventions
-// (Mac OS 9 Remote Access / AppleTalk Control Panel layout).
+// (Mac OS 9 Remote Access / PPP / AppleTalk Control Panel layout).
 
 import Foundation
 import SwiftImGui
@@ -12,7 +12,7 @@ import AppleTalkCore
 import ARAPServer
 
 extension SettingsScreen {
-    // MARK: - Pane 8: ARAP Dial-In Server
+    // MARK: - Pane 8: Dial-In Server (ARAP & PPP)
 
     @UIBuilder func renderARAPHeader(width: Float) -> Void {
         let arap = appState.arapService
@@ -26,11 +26,11 @@ extension SettingsScreen {
             control = .running { arap.stop() }
         } else if arap.isStarting {
             title = "Starting Dial-In Server..."
-            subtitle = "Opening serial / TCP ARAP dial-in listeners..."
+            subtitle = "Opening serial / TCP dial-in listeners..."
             control = .starting { arap.stop() }
         } else {
             title = "Dial-In Server is off."
-            subtitle = "Accepts Classic Mac ARAP 1.0/2.0 dial-in sessions over serial, modem, or TCP."
+            subtitle = "Accepts Classic Mac ARAP & PPP dial-in sessions over serial, modem, or TCP."
             control = .stopped(canStart: arap.canStart) { [self] in
                 arap.start(attachedRouter: appState.routerService.activeRouter)
             }
@@ -53,26 +53,58 @@ extension SettingsScreen {
         let arap = appState.arapService
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Serial Port:", "Device Path:", "Baud Rate:", "TCP Port:", "Server Name:", "Network:", "Username:"],
+            labels: ["Protocol:", "Serial Port:", "Device Path:", "Baud Rate:", "TCP Port:", "Server Name:", "Network:", "PPP Subnet:", "Username:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(140, boxInnerWidth - labelColX)
         let locked = arap.isRunning || arap.isStarting
+        let mode = arap.selectedProtocolMode
 
-        // Group 1: Serial Port & TCP Transports
-        PlatinumGroupBox("Dial-In Transports (MNP4 Async Framing)", width: width) { [self] in
+        // Group 1: Protocol Mode & Serial/TCP Transports
+        PlatinumGroupBox("Dial-In Transports", width: width) { [self] in
             BeginDisabled(locked) { [self] in
+                let protocolBinding = Binding<Int32>(
+                    get: { arap.protocolModeIndex },
+                    set: { newIdx in
+                        guard arap.protocolModeIndex != newIdx else { return }
+                        arap.protocolModeIndex = newIdx
+                        arap.persistConfig()
+                    }
+                )
+                Text("Protocol:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                Combo(
+                    "##arap_protocol_mode",
+                    currentItem: protocolBinding,
+                    items: DialInProtocolMode.allCases.map(\.displayLabel)
+                )
+                .itemWidth(186)
+                SameLine(spacing: 10)
+                Caption("Auto-detects ARAP (MNP4/AR2) vs PPP (0x7E)").alignTextToFramePadding()
+
+                Spacing()
+                Separator()
+                Spacing()
+
                 let serialEnableBinding = Binding<Bool>(
                     get: { arap.enableSerial },
-                    set: { arap.enableSerial = $0; arap.persistConfig() }
+                    set: { val in
+                        guard arap.enableSerial != val else { return }
+                        arap.enableSerial = val
+                        arap.persistConfig()
+                    }
                 )
                 Checkbox("Enable Async Serial / Modem Port", value: serialEnableBinding)
 
                 BeginDisabled(!arap.enableSerial) { [self] in
                     let pathBinding = Binding<String>(
                         get: { arap.serialDevicePath },
-                        set: { arap.serialDevicePath = $0; arap.persistConfig() }
+                        set: { val in
+                            guard arap.serialDevicePath != val else { return }
+                            arap.serialDevicePath = val
+                            arap.persistConfig()
+                        }
                     )
                     SerialDevicePicker(
                         id: "arap_serial",
@@ -93,15 +125,27 @@ extension SettingsScreen {
 
                     let baudBinding = Binding<Int32>(
                         get: { arap.baudRateIndex },
-                        set: { arap.baudRateIndex = $0; arap.persistConfig() }
+                        set: { val in
+                            guard arap.baudRateIndex != val else { return }
+                            arap.baudRateIndex = val
+                            arap.persistConfig()
+                        }
                     )
                     let flowBinding = Binding<Bool>(
                         get: { arap.hardwareFlowControl },
-                        set: { arap.hardwareFlowControl = $0; arap.persistConfig() }
+                        set: { val in
+                            guard arap.hardwareFlowControl != val else { return }
+                            arap.hardwareFlowControl = val
+                            arap.persistConfig()
+                        }
                     )
                     let modemBinding = Binding<Bool>(
                         get: { arap.physicalModemAnswer },
-                        set: { arap.physicalModemAnswer = $0; arap.persistConfig() }
+                        set: { val in
+                            guard arap.physicalModemAnswer != val else { return }
+                            arap.physicalModemAnswer = val
+                            arap.persistConfig()
+                        }
                     )
                     Text("Baud Rate:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
@@ -123,7 +167,11 @@ extension SettingsScreen {
 
                 let tcpEnableBinding = Binding<Bool>(
                     get: { arap.enableTCP },
-                    set: { arap.enableTCP = $0; arap.persistConfig() }
+                    set: { val in
+                        guard arap.enableTCP != val else { return }
+                        arap.enableTCP = val
+                        arap.persistConfig()
+                    }
                 )
                 Checkbox("Enable TCP Listener (WiModem232 / Emulators)", value: tcpEnableBinding)
 
@@ -131,7 +179,9 @@ extension SettingsScreen {
                     let portBinding = Binding<String>(
                         get: { arap.tcpPortText },
                         set: { val in
-                            arap.tcpPortText = String(val.filter(\.isNumber).prefix(5))
+                            let filtered = String(val.filter(\.isNumber).prefix(5))
+                            guard arap.tcpPortText != filtered else { return }
+                            arap.tcpPortText = filtered
                             arap.persistConfig()
                         }
                     )
@@ -140,59 +190,128 @@ extension SettingsScreen {
                     SetNextItemWidth(76)
                     InputText("##arap_tcp_port", text: portBinding)
                     SameLine(spacing: 10)
-                    Caption("Default 2323 (emulates ATDT / direct MNP4 over TCP)").alignTextToFramePadding()
+                    Caption("Default 2323 (emulates ATDT / direct ARAP & PPP over TCP)").alignTextToFramePadding()
                 }
             }
         }
 
         Spacing()
 
-        // Group 2: AppleTalk Network & DES Authentication
-        PlatinumGroupBox("AppleTalk Network & Authentication", width: width) {
+        // Group 2: AppleTalk / PPP Network & Authentication
+        PlatinumGroupBox("Network & Authentication", width: width) {
             BeginDisabled(locked) {
                 let nameBinding = Binding<String>(
                     get: { arap.serverName },
-                    set: { arap.serverName = $0; arap.persistConfig() }
+                    set: { val in
+                        guard arap.serverName != val else { return }
+                        arap.serverName = val
+                        arap.persistConfig()
+                    }
                 )
                 Text("Server Name:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(fieldWidth)
                 InputText("##arap_server_name", text: nameBinding)
 
-                let netBinding = Binding<String>(
-                    get: { arap.networkText },
-                    set: { val in
-                        arap.networkText = String(val.filter(\.isNumber).prefix(5))
-                        arap.persistConfig()
-                    }
-                )
-                let zoneBinding = Binding<String>(
-                    get: { arap.zoneName },
-                    set: { arap.zoneName = $0; arap.persistConfig() }
-                )
-                let zoneLabelW = UI.calcTextSize("Zone:").x
-                let netW: Float = 84
-                let zoneW = max(120, fieldWidth - netW - zoneLabelW - 22)
+                BeginDisabled(mode == .ppp) {
+                    let netBinding = Binding<String>(
+                        get: { arap.networkText },
+                        set: { val in
+                            let filtered = String(val.filter(\.isNumber).prefix(5))
+                            guard arap.networkText != filtered else { return }
+                            arap.networkText = filtered
+                            arap.persistConfig()
+                        }
+                    )
+                    let zoneBinding = Binding<String>(
+                        get: { arap.zoneName },
+                        set: { val in
+                            guard arap.zoneName != val else { return }
+                            arap.zoneName = val
+                            arap.persistConfig()
+                        }
+                    )
+                    let zoneLabelW = UI.calcTextSize("Zone:").x
+                    let netW: Float = 84
+                    let zoneW = max(120, fieldWidth - netW - zoneLabelW - 22)
 
-                Text("Network:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(netW)
-                InputText("##arap_net", text: netBinding)
-                SameLine(spacing: 14)
-                Text("Zone:").alignTextToFramePadding()
-                SameLine(spacing: 8)
-                SetNextItemWidth(zoneW)
-                InputText("##arap_zone", text: zoneBinding)
+                    Text("Network:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(netW)
+                    InputText("##arap_net", text: netBinding)
+                    SameLine(spacing: 14)
+                    Text("Zone:").alignTextToFramePadding()
+                    SameLine(spacing: 8)
+                    SetNextItemWidth(zoneW)
+                    InputText("##arap_zone", text: zoneBinding)
+                }
+
+                BeginDisabled(mode == .arap) {
+                    let subnetBinding = Binding<String>(
+                        get: { arap.pppSubnetCIDR },
+                        set: { val in
+                            guard arap.pppSubnetCIDR != val else { return }
+                            arap.pppSubnetCIDR = val
+                            arap.persistConfig()
+                        }
+                    )
+                    let dnsBinding = Binding<String>(
+                        get: { arap.pppPrimaryDNS },
+                        set: { val in
+                            guard arap.pppPrimaryDNS != val else { return }
+                            arap.pppPrimaryDNS = val
+                            arap.persistConfig()
+                        }
+                    )
+                    let secDNSBinding = Binding<String>(
+                        get: { arap.pppSecondaryDNS },
+                        set: { val in
+                            guard arap.pppSecondaryDNS != val else { return }
+                            arap.pppSecondaryDNS = val
+                            arap.persistConfig()
+                        }
+                    )
+                    let dnsLabelW = UI.calcTextSize("DNS:").x
+                    let altLabelW = UI.calcTextSize("Alt:").x
+                    let spacingTotal: Float = 10 + 6 + 10 + 6
+                    let remainingW = max(210, fieldWidth - dnsLabelW - altLabelW - spacingTotal)
+                    let subnetW = (remainingW * 0.40).rounded(.down)
+                    let dnsW = (remainingW * 0.30).rounded(.down)
+                    let secW = max(72, remainingW - subnetW - dnsW)
+
+                    Text("PPP Subnet:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(subnetW)
+                    InputText("##arap_ppp_subnet", text: subnetBinding)
+                    SameLine(spacing: 10)
+                    Text("DNS:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(dnsW)
+                    InputText("##arap_ppp_dns", text: dnsBinding)
+                    SameLine(spacing: 10)
+                    Text("Alt:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(secW)
+                    InputTextWithHint("##arap_ppp_sec_dns", hint: "Optional", text: secDNSBinding)
+                }
 
                 let guestBinding = Binding<Bool>(
                     get: { arap.allowGuest },
-                    set: { arap.allowGuest = $0; arap.persistConfig() }
+                    set: { val in
+                        guard arap.allowGuest != val else { return }
+                        arap.allowGuest = val
+                        arap.persistConfig()
+                    }
                 )
                 Checkbox("Allow Guest Dial-In Access", value: guestBinding)
 
                 let userBinding = Binding<String>(
                     get: { arap.registeredUsername },
-                    set: { arap.registeredUsername = $0; arap.persistConfig() }
+                    set: { val in
+                        guard arap.registeredUsername != val else { return }
+                        arap.registeredUsername = val
+                        arap.persistConfig()
+                    }
                 )
                 let passBinding = Binding<String>(
                     get: { arap.registeredPassword },
@@ -206,7 +325,7 @@ extension SettingsScreen {
                 Text("Username:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(userW)
-                InputTextWithHint("##arap_user", hint: "Optional DES user", text: userBinding)
+                InputTextWithHint("##arap_user", hint: "Optional ARAP / PPP user", text: userBinding)
                 SameLine(spacing: 12)
                 Text("Password:").alignTextToFramePadding()
                 SameLine(spacing: 8)
@@ -224,7 +343,8 @@ extension SettingsScreen {
         renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",
             links: [
-                ExternalLinkItem(label: "Apple Remote Access Client 2.1", url: "https://macintoshgarden.org/apps/apple-remote-access"),
+                ExternalLinkItem(label: "Apple Remote Access 2.1", url: "https://macintoshgarden.org/apps/apple-remote-access"),
+                ExternalLinkItem(label: "FreePPP / Open Transport PPP", url: "https://macintoshgarden.org/apps/freeppp"),
             ]
         )
     }

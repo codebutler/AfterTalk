@@ -286,7 +286,8 @@ public actor UserspaceNATEngine {
     ) {
         self.gatewayIP = gatewayIP
         self.dnsServer = dnsServer
-        self.maxTCPMSS = min(maxTCPMSS, MacIPMTU.clampedTCPMSS)
+        // Clamp to valid IPv4 TCP MSS bounds (536 default for MacIP DDP, up to 1460 for PPP MTU 1500).
+        self.maxTCPMSS = max(64, min(maxTCPMSS, 1460))
         self.enableICMPProxy = enableICMPProxy
         self.emitIPv4 = emitIPv4
         self.eventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: 2)

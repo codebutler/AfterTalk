@@ -141,13 +141,14 @@ var packageTargets: [Target] = [
         ]
     ),
 
-    // AppleTalk Remote Access Protocol (ARAP 1.0/2.0) dial-in & serial server (MNP4 + AT modem + RouterPort)
+    // AppleTalk Remote Access Protocol (ARAP 1.0/2.0) & PPP (RFC 1661/1662/1332) dial-in server
     .target(
         name: "ARAPServer",
         dependencies: [
             "AppleTalkCore",
             "AppleTalkRouter",
             "AFPProtocol",
+            "MacIPGateway",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -458,7 +459,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "ARAPServerTests",
         dependencies: [
-            "ARAPServer", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "Utilities",
+            "ARAPServer", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "MacIPGateway", "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),

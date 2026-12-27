@@ -54,7 +54,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **Timbuktu Pro Remote Control (`Sources/TimbuktuProtocol`, `aft timbuktu`)** - Clean-room Farallon / Netopia Timbuktu Pro (v3.x–5.x, compatible with 68k System 7.5.5 / 7.6.1 and PowerPC Mac OS 8/9) client over **AppleTalk ATP + ADSP** (NBP `"Timbuktu Host"` / `"Timbuktu Host Windows"`) and **TCP/IP** (UDP port `407` + dynamic TCP streams): `0x0023` host info query, Guest, Legacy Scrambled & Registered User Double-Pass FIPS 46-3 DES challenge-response authentication (`0x0020`), live **Observe** QuickDraw Protocol (QDP) framebuffer decoder (1/2/4/8/16/32 bpp, `PUP_SmallCache`/`PUP_BigCache`, `PixPat` tiling, `RegionData` XOR scanlines), interactive **Control** mouse & ADB keyboard injection, and Service 2 **FlashNotes** with Mac file attachments (`'T$2a'`)
 - **Serverless P2P Trusted Peers (`Sources/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
 - **Built-in Phase 2 AppleTalk Internet Router (`Sources/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), **TashTalk** USB LocalTalk, **ARAP Dial-In**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and strict exterior-to-exterior isolation (no Peer A ↔ Peer B, P2P ↔ AURP, or AURP ↔ AURP transit)
-- **ARAP Dial-In / Serial Server (`Sources/ARAPServer`, `aft talk arap`)** - AppleTalk Remote Access Protocol (ARAP 1.0/2.0) server with MNP4 async framing (ITU-T V.42 Annex A `SYN DLE STX` / `DLE ETX` + CRC-16-IBM), mutual DES challenge-response & guest authentication, regex-free Hayes AT modem emulator/answerer, direct USB-to-serial (`/dev/cu.*`, `/dev/ttyUSB*`), and TCP dial-in (WiModem232 / emulator serial-over-TCP) routed directly into `AppleTalkRouter`
+- **ARAP & PPP Dial-In / Serial Server (`Sources/ARAPServer`, `aft talk arap` / `aft talk dialin`)** - Unified AppleTalk Remote Access Protocol (ARAP 1.0/2.0 over Apple `OTLib$AR2` `SOH ESC STX` + CRC-16-IBM & DES mutual auth) and Point-to-Point Protocol (PPP RFC 1662 async HDLC framing with 16-bit CCITT FCS, RFC 1661 LCP, RFC 1334 PAP, RFC 1994 CHAP-MD5, RFC 1332/1877 IPCP IPv4/DNS assignment wired directly into `MacIPGateway`'s `UserspaceNATEngine`) with automatic protocol detection (`Auto`, `ARAP`, or `PPP`), regex-free Hayes AT modem emulator/answerer, direct USB-to-serial (`/dev/cu.*`, `/dev/ttyUSB*`), and TCP dial-in (WiModem232 / emulator serial-over-TCP)
 - **MacIP Gateway (`Sources/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk
 - **Retro HTTP Proxy & TLS Bridge (`Sources/RetroProxy`, `aft proxy`)** - HTTP/1.0–1.1 proxy with `passthrough`, `retro` (HTML/CSS rewriting and WebP/AVIF/PNG to JPEG/GIF image transcoding), and `wayback` modes for Internet Explorer 4/5 & Netscape, plus a plaintext-to-TLS/STARTTLS bridge (`irc`, `imaps`, `pop3s`, `smtps`, `smtp-starttls`, `nntps`)
 - **Network Time Server (`Sources/TimeServer`, `aft time`)** - AppleTalk **TimeLord** (`ATP` socket `204`, NBP `TimeLord`) for System 6–8.1 / Apple IIgs and local RFC 4330 **SNTP/NTP** responder (`UDP 123`) for Mac OS 8.5–9
@@ -231,25 +231,33 @@ aft talk sniff --ltoudp --count 50
 aft talk sniff --aurp router.example.com
 ```
 
-**Run an ARAP dial-in / serial server** (MNP4 + ARAP 1.0/2.0 over USB serial, real modem, or WiModem232 TCP):
+**Run a unified ARAP & PPP dial-in / serial server** (Auto-detects Apple `AR2`/MNP4 ARAP vs RFC 1662 PPP over USB serial, real modem, or WiModem232/emulator TCP):
 ```bash
-# TCP listener on port 2323 (WiModem232 / SheepShaver / Basilisk II / Mini vMac) with Guest access
-aft talk arap --tcp-port 2323 --guest --network 500 --zone "Dial-In"
+# Auto-detect ARAP & PPP on TCP port 2323 (WiModem232 / QEMU / SheepShaver / Basilisk II)
+aft talk dialin --tcp-port 2323 --guest --network 500 --zone "Dial-In" \
+  --ppp-subnet 192.168.200.0/24 --ppp-dns 1.1.1.1 --ppp-secondary-dns 8.8.8.8
 
-# USB-to-serial null-modem cable at 57,600 bps with DES challenge-response auth + EtherTalk LAN bridge
+# PPP-only dial-in with CHAP-MD5/PAP user auth and userspace NAT
+AFTERTALK_ARAP_PASSWORD="<password>" aft talk arap --ppp \
+  --tcp-port 2323 --user powerbook --ppp-auth auto \
+  --ppp-subnet 192.168.200.0/24 --ppp-dns 1.1.1.1
+
+# USB-to-serial null-modem cable at 57,600 bps with DES/CHAP auth + EtherTalk LAN bridge
 AFTERTALK_ARAP_PASSWORD="<password>" aft talk arap \
   --serial /dev/cu.usbserial-FT232R --baud 57600 \
   --user powerbook --network 500 --zone "Dial-In" \
   --bridge-port vmenet0:100-105:Engineering
 
 # Real Hayes/V.34 modem answering incoming phone calls (RING -> ATA -> CONNECT)
-aft talk arap --serial /dev/ttyUSB0 --baud 57600 --modem-answer --guest
+aft talk dialin --serial /dev/ttyUSB0 --baud 57600 --modem-answer --guest
 
 # Discover available USB serial devices
-aft talk arap --list-serial-ports
+aft talk dialin --list-serial-ports
 ```
 
-In AfterTalk, configure serial/TCP dial-in ports, DES user accounts, and virtual network/zone in **Settings → Dial-In**, and monitor live connected dial-in Macs and session logs in the dedicated **Dial-In Activity** window.
+Supported PPP flags on `aft talk arap` / `aft talk dialin`: `--protocol <auto|arap|ppp>`, `--ppp`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip|none>`, `--ppp-auth <auto|pap|chap|none>`, `--ppp-mru <bytes>`, and `--no-icmp-proxy`.
+
+In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP Only`), serial/TCP dial-in ports, PPP IPv4 subnet/DNS, user accounts, and AppleTalk network/zone in **Settings → Dial-In**, and monitor live connected ARAP & PPP dial-in Macs (protocol, assigned address, bytes in/out) and session logs in the dedicated **Dial-In Activity** window.
 
 ### Serverless P2P Trusted Peers (`aft p2p`)
 
