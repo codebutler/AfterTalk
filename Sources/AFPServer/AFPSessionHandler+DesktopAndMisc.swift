@@ -177,7 +177,7 @@ extension AFPSessionHandler {
             return r(.paramErr)
         }
         guard let entry = desktopVolume(ref) else { return r(.paramErr) }
-        guard bitmap & ~Self.fileBitmapBits == 0 else { return r(.bitmapErr) }
+        guard bitmap & ~protocolVersion.validFileBitmapMask == 0 else { return r(.bitmapErr) }
         // ASIP 6.2.0 GetAPPL @ 1007d6fc: rejects signed negative (short)index < 0 with kFPItemNotFound
         guard Int16(bitPattern: index) >= 0 else { return r(.itemNotFound) }
         do {
@@ -288,14 +288,17 @@ extension AFPSessionHandler {
 
     // MARK: - Shared File Parameter Encoding
 
-    /// The file bitmap bits this server returns (0-10).
+    /// The AFP 1.1 file bitmap bits (0-10); AFP 2.0+ also supports bit 13 (`ProDOSInfo`, `0x2000`).
     static let fileBitmapBits: UInt16 = 0x07FF
 
     /// File parameters in bitmap order, without the File/Dir flag; name
     /// offsets are measured from the start of these parameters.
     func fileParameters(item: ServerFileInfo, bitmap: UInt16) -> Data {
         var params = Data()
-        if bitmap & 0x0001 != 0 { params.append(contentsOf: item.attributes.bigEndianBytes) }
+        if bitmap & 0x0001 != 0 {
+            let wireAttrs = protocolVersion.wireAttributes(raw: item.attributes, isDirectory: false)
+            params.append(contentsOf: wireAttrs.bigEndianBytes)
+        }
         if bitmap & 0x0002 != 0 { params.append(contentsOf: item.parentDirectoryID.bigEndianBytes) }
         if bitmap & 0x0004 != 0 { params.append(contentsOf: item.creationDate.bigEndianBytes) }
         if bitmap & 0x0008 != 0 { params.append(contentsOf: item.modificationDate.bigEndianBytes) }
@@ -308,6 +311,7 @@ extension AFPSessionHandler {
         if bitmap & 0x0100 != 0 { params.append(contentsOf: item.nodeID.bigEndianBytes) }
         if bitmap & 0x0200 != 0 { params.append(contentsOf: Self.forkLength(item.dataForkLength).bigEndianBytes) }
         if bitmap & 0x0400 != 0 { params.append(contentsOf: Self.forkLength(item.resourceForkLength).bigEndianBytes) }
+        if bitmap & 0x2000 != 0 { params.append(Self.proDOSInfo6(for: item)) }
         let name = MacRomanCodec.encodeWithReplacement(item.name)
         for (at, limit) in [(longNameAt, 31), (shortNameAt, 12)] {
             guard let at else { continue }
@@ -319,6 +323,19 @@ extension AFPSessionHandler {
             params.append(bytes)
         }
         return params
+    }
+
+    /// Resolve a 6-byte wire `ProDOS Info` block for `item` (*Inside AppleTalk, 2nd Ed.* Ch. 13
+    /// pp. 13-18–13-20, Figure 13-4): uses `item.proDOSInfo` when supplied (6 bytes), otherwise
+    /// defaults to `$0F / $0200` for directories or derives from `item.finderInfo` for files.
+    static func proDOSInfo6(for item: ServerFileInfo) -> Data {
+        if let raw = item.proDOSInfo, raw.count == AFPProDOSInfo.wireLength {
+            return raw
+        }
+        if item.isDirectory {
+            return AFPProDOSInfo.defaultDirectory.wireData
+        }
+        return AFPProDOSInfo.derivedFromFinderInfo(item.finderInfo).wireData
     }
 
     static func finderInfo32(_ info: Data) -> Data {

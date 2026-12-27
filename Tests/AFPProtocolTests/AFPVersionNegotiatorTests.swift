@@ -53,6 +53,13 @@ struct AFPVersionNegotiatorTests {
         #expect(version == .afp21)
     }
 
+    @Test("Select AFP 1.1 only as fallback when server advertises AFPVersion 1.1 exclusively")
+    func selectAFP11Fallback() {
+        #expect(AFPVersionNegotiator.selectVersion(serverVersions: ["AFPVersion 1.1"]) == .afp11)
+        #expect(AFPVersionNegotiator.versionString(for: .afp11, from: ["AFPVersion 1.1"]) == "AFPVersion 1.1")
+        #expect(AFPVersionNegotiator.selectVersion(serverVersions: ["AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"]) == .afp21)
+    }
+
     @Test("Return nil for unsupported versions")
     func returnNilForUnsupported() {
         let serverVersions = ["AFP1.0", "SomeOtherProtocol"]

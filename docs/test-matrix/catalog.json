@@ -1326,6 +1326,32 @@
       ]
     },
     {
+      "id": "AFPS-010",
+      "area": "afp-server",
+      "title": "AFP 1.1 server support (System 6.0.x / AppleShare Workstation Boot) & Apple IIgs GS/OS ProDOS Info (#200)",
+      "description": "Verifies AFPServer advertises and negotiates AFPVersion 1.1 (Guest, Cleartext, Randnum), enforces AFP 1.1 command/bitmap/attribute/error semantics (kFPCallNotSupported for AFP 2.0/2.1 commands, kFPBitmapErr for bit 13 ProDOSInfo on AFP 1.1, kFPAccessDenied for read-only volumes and ReadOnly <-> Inhibit consistency, FPGetForkParms read-access requirement, FPRead NewlineMask $00/$FF), Desktop DB / legacy Desktop file & Workstation Boot flows, and 6-byte little-endian ProDOS Info bidirectional FinderInfo mapping for Apple IIgs GS/OS under AFP 2.0+.",
+      "verification": "All AFP11ServerTests pass under strict cooperative thread pool and AFP 2.0/2.1/2.2 sessions remain unchanged.",
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "wasm"
+      ],
+      "defaultStatus": "untested",
+      "command": "swift test --filter AFP11ServerTests",
+      "swiftTestFilters": [
+        "AFP11ServerTests",
+        "AFPServerConfigTests",
+        "AFPVersionNegotiatorTests"
+      ],
+      "automation": "automated",
+      "topology": "shared",
+      "refs": [
+        "#200",
+        "Inside AppleTalk Ch. 13",
+        "docs/ReverseEngineering/06-afp-appleshare.md"
+      ]
+    },
+    {
       "id": "FS-001",
       "area": "native-mounts",
       "title": "macOS AfterTalkHelper XPC daemon & AfterTalkFS registration",

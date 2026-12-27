@@ -35,7 +35,7 @@ extension AFPSessionHandler {
         }
         logger.debug("Login: version='\(version)' UAM='\(uamName)'")
 
-        guard ["AFPVersion 2.0", "AFPVersion 2.1", "AFPVersion 2.2", "AFP2.0", "AFP2.1", "AFP2.2"].contains(version) else {
+        guard let parsedVersion = AFPServerProtocolVersion(wireString: version) else {
             return r(.badVersNum)
         }
         guard !isLoggedIn else { return r(.miscErr) }  // "User is already authenticated"
@@ -47,6 +47,11 @@ extension AFPSessionHandler {
         let origin = resolvedSessionOrigin
         guard let uam = AFPServerUAM(name: uamName),
               config.advertisedUAMs(for: origin).contains(where: { AFPServerUAM(name: $0) == uam }) else {
+            return r(.badUAM)
+        }
+        // Inside AppleTalk Ch. 13 pp. 13-29–13-30 & AFP 2.1 pp. 3–5: AFP 1.1 only defines
+        // "No User Authent", "Cleartxt Passwrd", and "Randnum Exchange".
+        if parsedVersion == .afp11 && (uam == .twoWayRandnum || uam == .dhcast128) {
             return r(.badUAM)
         }
         pendingLogin = nil
@@ -230,8 +235,8 @@ extension AFPSessionHandler {
         guard isLoggedIn || awaitingPasswordChange else { return r(.userNotAuth) }
         guard !isGuest else { return r(.accessDenied) }
         guard config.supportsPasswordChange else { return r(.callNotSupported) }
-        // AFP 1.1 does not support FPChangePassword (ASIP 6.2.0 @ 1007a9e8)
-        guard !negotiatedVersion.contains("1.1") else { return r(.callNotSupported) }
+        // AFP 1.1 does not support FPChangePassword (Inside AppleTalk p. 13-58; ASIP 6.2.0 @ 1007a9e8)
+        guard isAFP20OrLater else { return r(.callNotSupported) }
 
         var reader = AFPRequestReader(payload, at: 2)
         let uamName: String, userNameBytes: [UInt8]
@@ -447,7 +452,10 @@ extension AFPSessionHandler {
 
     // MARK: - User Info, Server Params & Server Messages
 
+    /// `FPGetUserInfo` (`0x25` / `37`, added in AFP 2.0; *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-100).
+    /// Returns `kFPCallNotSupported (-5024)` on AFP 1.1 sessions.
     func handleGetUserInfo(_ payload: Data) async -> AFPServerResponse {
+        guard isAFP20OrLater else { return r(.callNotSupported) }
         var reader = AFPRequestReader(payload, at: 1)
         let bitmap: UInt16
         do {
@@ -554,6 +562,7 @@ extension AFPSessionHandler {
         isGuest = user == nil
         username = user?.username ?? "guest"
         negotiatedVersion = version
+        protocolVersion = AFPServerProtocolVersion(wireString: version) ?? .afp21
         if let user {
             let all = await allUsers()
             if let index = all.firstIndex(where: { MacRomanFastRelString.equal($0.username, user.username) }) {

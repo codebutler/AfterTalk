@@ -14,11 +14,12 @@ public import Utilities
 // MARK: - AFP Version
 
 /// Supported AFP protocol versions
-/// Note: Classic Mac OS servers (System 7-9) use "AFPVersion X.X" format
+/// Note: Classic Mac OS servers (System 6-9) use "AFPVersion X.X" format
 /// Modern servers (Mac OS X) use "AFPX.X" format
 /// We use the classic format in rawValue since it's the common denominator
 public enum AFPVersion: String, Comparable, CaseIterable, Sendable {
-    case afp20 = "AFPVersion 2.0"  // System 7, AppleShare 2.0
+    case afp11 = "AFPVersion 1.1"  // System 6.0.x (AppleShare 1.1/2.0), Apple IIgs (GS/OS)
+    case afp20 = "AFPVersion 2.0"  // System 6/7, AppleShare 2.0
     case afp21 = "AFPVersion 2.1"  // System 7.5+, AppleShare 3.0
     case afp22 = "AFPVersion 2.2"  // Mac OS 8.5, AppleShare 3.8
     case afp30 = "AFP3.0"  // Mac OS X 10.0
@@ -28,7 +29,7 @@ public enum AFPVersion: String, Comparable, CaseIterable, Sendable {
     case afp34 = "AFP3.4"  // Mac OS X 10.5+
 
     public static func < (lhs: AFPVersion, rhs: AFPVersion) -> Bool {
-        let order: [AFPVersion] = [.afp20, .afp21, .afp22, .afp30, .afp31, .afp32, .afp33, .afp34]
+        let order: [AFPVersion] = [.afp11, .afp20, .afp21, .afp22, .afp30, .afp31, .afp32, .afp33, .afp34]
         guard let lIndex = order.firstIndex(of: lhs),
             let rIndex = order.firstIndex(of: rhs)
         else {

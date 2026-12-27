@@ -59,6 +59,9 @@ public struct ServerFileInfo: Sendable {
     public var creationDate: UInt32 = 0
     public var modificationDate: UInt32 = 0
     public var finderInfo: Data = Data(count: 32)
+    /// Optional 6-byte ProDOS Info (AFP 2.0+ bit 13 `0x2000`; *Inside AppleTalk, 2nd Ed.*
+    /// Ch. 13 p. 13-18, Figure 13-4). When `nil`, derived dynamically from `isDirectory` / `finderInfo`.
+    public var proDOSInfo: Data? = nil
 
     public var dataForkLength: Int64 = 0
     public var resourceForkLength: Int64 = 0
@@ -104,27 +107,37 @@ extension ForkHandle {
 /// The parameters FPSetFileParms, FPSetDirParms and FPSetFileDirParms carry
 /// that a volume can keep: each is set only when its `bitmap` bit is.
 public struct SettableFileDirParams: Sendable, Equatable {
-    /// The request's bitmap (AFP file and directory bitmaps share these bits:
-    /// 0 attributes, 2 creation date, 3 modification date, 4 backup date,
-    /// 5 Finder info).
+    /// The request's bitmap (AFP file and directory bitmaps share bits 0, 2, 3, 4, 5, 13;
+    /// `FPSetDirParms` additionally permits bits 10..12 for OwnerID/GroupID/AccessRights).
     public var bitmap: UInt16 = 0
     public var attributes: UInt16 = 0
     public var creationDate: UInt32 = 0
     public var modificationDate: UInt32 = 0
     public var backupDate: UInt32 = 0
     public var finderInfo: Data = Data(count: 32)
+    /// 4-byte Owner ID (bit 10 `0x0400`, `FPSetDirParms` only).
+    public var ownerID: UInt32 = 0
+    /// 4-byte Group ID (bit 11 `0x0800`, `FPSetDirParms` only).
+    public var groupID: UInt32 = 0
+    /// 4-byte Access Rights (bit 12 `0x1000`, `FPSetDirParms` only).
+    public var accessRights: UInt32 = 0
+    /// 6-byte ProDOS Info (bit 13 `0x2000`, AFP 2.0+ only; *Inside AppleTalk* p. 13-18 Figure 13-4).
+    public var proDOSInfo: Data = Data(count: AFPProDOSInfo.wireLength)
 
     public static let attributesBit: UInt16 = 1 << 0
     public static let creationDateBit: UInt16 = 1 << 2
     public static let modificationDateBit: UInt16 = 1 << 3
     public static let backupDateBit: UInt16 = 1 << 4
     public static let finderInfoBit: UInt16 = 1 << 5
+    public static let ownerIDBit: UInt16 = 1 << 10
+    public static let groupIDBit: UInt16 = 1 << 11
+    public static let accessRightsBit: UInt16 = 1 << 12
+    public static let proDOSInfoBit: UInt16 = 1 << 13
 
     public init() {}
 
-    /// Parses the parameters that follow the pathname, in bitmap order.
-    /// Parameters past Finder info (ProDOS info, access rights) are left
-    /// unread: no volume keeps them.
+    /// Parses the parameters that follow the pathname, in ascending bitmap order
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-132–13-138).
     public init(bitmap: UInt16, parameters: Data) throws {
         self.bitmap = bitmap
         var at = parameters.startIndex
@@ -140,6 +153,10 @@ public struct SettableFileDirParams: Sendable, Equatable {
         if bitmap & Self.modificationDateBit != 0 { modificationDate = try u32() }
         if bitmap & Self.backupDateBit != 0 { backupDate = try u32() }
         if bitmap & Self.finderInfoBit != 0 { finderInfo = try take(32) }
+        if bitmap & Self.ownerIDBit != 0 { ownerID = try u32() }
+        if bitmap & Self.groupIDBit != 0 { groupID = try u32() }
+        if bitmap & Self.accessRightsBit != 0 { accessRights = try u32() }
+        if bitmap & Self.proDOSInfoBit != 0 { proDOSInfo = try take(AFPProDOSInfo.wireLength) }
     }
 }
 
@@ -243,6 +260,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// ``MetadataPreserver`` so it survives server restarts without colliding with raw `._*`
     /// resource-fork sidecars on Linux.
     private var finderInfoCache: [[UInt8]: Data] = [:]
+    /// In-memory cache of 6-byte ProDOS Info (bit 13 `0x2000`; *Inside AppleTalk* p. 13-18)
+    /// for Apple IIgs GS/OS clients, keyed by folded MacRoman path.
+    private var proDOSInfoCache: [[UInt8]: AFPProDOSInfo] = [:]
+    /// In-memory cache of AFP file/directory attribute bits (bit 0 `0x0001`; *Inside AppleTalk* pp. 13-17, 13-20–13-21)
+    /// set via `FPSetFileParms`/`FPSetDirParms`/`FPSetFileDirParms`, keyed by folded MacRoman path.
+    private var attributesCache: [[UInt8]: UInt16] = [:]
     private var nextNodeID: UInt32 = 3  // 2 is root
 
     public init(
@@ -355,6 +378,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.parentDirectoryID = 1  // Parent of root is 1 (volume)
             info.isDirectory = true
             info.name = name
+            let rootKey = Self.foldedPathKey("")
+            info.attributes = attributesCache[rootKey] ?? 0
+            info.proDOSInfo = (proDOSInfoCache[rootKey] ?? AFPProDOSInfo.defaultDirectory).wireData
             info.creationDate = afpTimestamp(from: Date())
             info.modificationDate = afpTimestamp(from: Date())
             logger.debug("getFileDirParams: returning root directory info")
@@ -436,6 +462,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             }
         }
 
+        let foldedKey = Self.foldedPathKey(relativePath)
+        // Inside AppleTalk pp. 13-71: enforce DeleteInhibit (0x0100) with kFPObjectLocked (-5032)
+        // (remapped to kFPAccessDenied -5000 by AFPSessionHandler on AFP 1.1 sessions).
+        if let attrs = attributesCache[foldedKey], (attrs & 0x0100) != 0 {
+            throw AFPVolumeError(.objectLocked, "DeleteInhibit set")
+        }
+
         do {
             try FileManager.default.removeItem(at: fullPath)
         } catch {
@@ -449,12 +482,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             try? FileManager.default.removeItem(at: sidecarURL)
         }
 
-        // Remove from nodeID and FinderInfo caches
-        let foldedKey = Self.foldedPathKey(relativePath)
+        // Remove from nodeID, FinderInfo, ProDOSInfo, and attributes caches
         if let removedID = pathToNodeID.removeValue(forKey: foldedKey) {
             nodeIDToPath.removeValue(forKey: removedID)
         }
         finderInfoCache.removeValue(forKey: foldedKey)
+        proDOSInfoCache.removeValue(forKey: foldedKey)
+        attributesCache.removeValue(forKey: foldedKey)
 
         logger.debug("Deleted: \(fullPath.path)")
     }
@@ -487,6 +521,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectExists
         }
 
+        // Inside AppleTalk pp. 13-130: enforce RenameInhibit (0x0080) with kFPObjectLocked (-5032)
+        // (remapped to kFPAccessDenied -5000 by AFPSessionHandler on AFP 1.1 sessions).
+        let oldKey = Self.foldedPathKey(relativePath)
+        if let attrs = attributesCache[oldKey], (attrs & 0x0080) != 0 {
+            throw AFPVolumeError(.objectLocked, "RenameInhibit set")
+        }
+
         do {
             try FileManager.default.moveItem(at: srcPath, to: dstPath)
         } catch {
@@ -501,8 +542,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             try? FileManager.default.moveItem(at: srcFork, to: dstFork)
         }
 
-        // Update nodeID and FinderInfo caches (keyed by folded MacRoman path)
-        let oldKey = Self.foldedPathKey(relativePath)
+        // Update nodeID, FinderInfo, ProDOSInfo, and attributes caches (keyed by folded MacRoman path)
         let newKey = Self.foldedPathKey(newRelative)
         if let nodeID = pathToNodeID.removeValue(forKey: oldKey) {
             pathToNodeID[newKey] = nodeID
@@ -510,6 +550,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
         if let fi = finderInfoCache.removeValue(forKey: oldKey) {
             finderInfoCache[newKey] = fi
+        }
+        if let pd = proDOSInfoCache.removeValue(forKey: oldKey) {
+            proDOSInfoCache[newKey] = pd
+        }
+        if let attrs = attributesCache.removeValue(forKey: oldKey) {
+            attributesCache[newKey] = attrs
         }
 
         logger.debug("Renamed: \(srcPath.path) -> \(dstPath.path)")
@@ -547,7 +593,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
            let destinationFork = try? sidecar(newPath) {
             try? FileManager.default.moveItem(at: sourceFork, to: destinationFork)
         }
-        // Node IDs and cached FinderInfo follow the object and everything under it.
+        // Node IDs and cached metadata follow the object and everything under it.
         let snapshot = nodeIDToPath
         for (nodeID, oldPath) in snapshot where oldPath == relativePath || oldPath.hasPrefix(relativePath + "/") {
             let moved = newPath + oldPath.dropFirst(relativePath.count)
@@ -558,6 +604,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             nodeIDToPath[nodeID] = moved
             if let fi = finderInfoCache.removeValue(forKey: oldKey) {
                 finderInfoCache[newKey] = fi
+            }
+            if let pd = proDOSInfoCache.removeValue(forKey: oldKey) {
+                proDOSInfoCache[newKey] = pd
+            }
+            if let attrs = attributesCache.removeValue(forKey: oldKey) {
+                attributesCache[newKey] = attrs
             }
         }
     }
@@ -580,16 +632,80 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectNotFound
         }
         let resolvedURL = fullPath.resolvingSymlinksInPath()
+        let foldedKey = Self.foldedPathKey(relativePath)
+
+        // Validate directory ProDOS File Type ($0F required per Inside AppleTalk p. 13-18)
+        // before mutating any state so a failed call leaves the object unchanged.
+        let settingFinderInfo = (params.bitmap & SettableFileDirParams.finderInfoBit != 0) && params.finderInfo.count == 32
+        let settingProDOSInfo = (params.bitmap & SettableFileDirParams.proDOSInfoBit != 0) && params.proDOSInfo.count == AFPProDOSInfo.wireLength
+        var parsedProDOS: AFPProDOSInfo?
+        if settingProDOSInfo {
+            guard let decoded = AFPProDOSInfo(wireData: params.proDOSInfo) else {
+                throw AFPVolumeError(.paramErr, "invalid ProDOS info")
+            }
+            if isDir.boolValue && (decoded.fileType != AFPProDOSInfo.directoryFileType || decoded.fileTypeHigh != 0) {
+                // Inside AppleTalk p. 13-18: attempting to set a directory's ProDOS File Type
+                // to anything other than $0F returns kFPAccessDenied (-5000).
+                throw AFPVolumeError.accessDenied
+            }
+            parsedProDOS = decoded
+        }
+
+        // Bit 0 (0x0001): File/Directory Attributes (bit 15 = Set/Clear flag; Inside AppleTalk pp. 13-17, 13-20–13-21).
+        if params.bitmap & SettableFileDirParams.attributesBit != 0 {
+            let mask = params.attributes & 0x7FFF
+            var current = attributesCache[foldedKey] ?? 0
+            if (params.attributes & 0x8000) != 0 {
+                current |= mask
+            } else {
+                current &= ~mask
+            }
+            attributesCache[foldedKey] = current
+        }
+
+        // Capture existing FinderInfo before overwriting so we can apply Inside AppleTalk p. 13-19's
+        // bidirectional FinderInfo <-> ProDOSInfo derivation only when fdType/fdCreator actually change.
+        let previousFinderInfo: Data = finderInfoCache[foldedKey]
+            ?? MetadataPreserver.getFinderInfo(at: resolvedURL.path)?.data
+            ?? Data(count: 32)
 
         // Bit 5 (0x0020): 32-byte FinderInfo (FInfo + FXInfo for files, DInfo + DXInfo for folders).
-        if params.bitmap & SettableFileDirParams.finderInfoBit != 0, params.finderInfo.count == 32 {
-            finderInfoCache[Self.foldedPathKey(relativePath)] = params.finderInfo
+        if settingFinderInfo {
+            finderInfoCache[foldedKey] = params.finderInfo
             #if os(macOS)
             // Persist to native `com.apple.FinderInfo` xattr on macOS; avoids colliding with
             // Linux raw resource-fork `._*` sidecars managed by `sidecar(_:)`.
             let fi = FinderInfo(data: params.finderInfo, isDirectory: isDir.boolValue)
             MetadataPreserver.setFinderInfo(fi, at: resolvedURL.path)
             #endif
+            // Inside AppleTalk pp. 13-19–13-20: if FinderInfo is set without ProDOSInfo on a file,
+            // derive ProDOSInfo only when fdType or fdCreator actually changed.
+            if !settingProDOSInfo && !isDir.boolValue {
+                let oldTypeCreator = previousFinderInfo.prefix(8)
+                let newTypeCreator = params.finderInfo.prefix(8)
+                if oldTypeCreator != newTypeCreator {
+                    let existingAux = proDOSInfoCache[foldedKey]?.auxType ?? 0
+                    proDOSInfoCache[foldedKey] = AFPProDOSInfo.derivedFromFinderInfo(
+                        params.finderInfo,
+                        existingAuxType: existingAux
+                    )
+                }
+            }
+        }
+
+        // Bit 13 (0x2000): 6-byte ProDOS Info (AFP 2.0+ Apple IIgs GS/OS; Inside AppleTalk pp. 13-18–13-20).
+        if let pd = parsedProDOS {
+            proDOSInfoCache[foldedKey] = pd
+            if !settingFinderInfo && !isDir.boolValue {
+                // Inside AppleTalk p. 13-19: if ProDOSInfo is set without FinderInfo on a file,
+                // derive FinderInfo (fdCreator='pdos', mapped fdType) preserving bytes 8..<32.
+                let derivedFinderInfo = pd.applyingToFinderInfo(previousFinderInfo)
+                finderInfoCache[foldedKey] = derivedFinderInfo
+                #if os(macOS)
+                let fi = FinderInfo(data: derivedFinderInfo, isDirectory: false)
+                MetadataPreserver.setFinderInfo(fi, at: resolvedURL.path)
+                #endif
+            }
         }
 
         // Bits 2 & 3 (0x0004 / 0x0008): Creation and Modification dates (seconds since Jan 1, 2000 UTC).
@@ -614,6 +730,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         let readOnly = isReadOnly || (accessMode & 0x0002) == 0  // No write access
+        // Inside AppleTalk p. 13-118: enforce WriteInhibit (0x0020) when opening for write
+        // with kFPObjectLocked (-5032) (remapped to kFPAccessDenied -5000 on AFP 1.1).
+        if !readOnly, let attrs = attributesCache[Self.foldedPathKey(relativePath)], (attrs & 0x0020) != 0 {
+            throw AFPVolumeError(.objectLocked, "WriteInhibit set")
+        }
         logger.debug("openFork: isReadOnly=\(isReadOnly) accessMode=0x\(accessMode.hex(4)) calculated readOnly=\(readOnly)")
 
         if resourceFork {
@@ -813,10 +934,18 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             // Load persisted 32-byte HFS FinderInfo: check in-memory cache first (populated by
             // `FPSetFileDirParms` on both macOS and Linux), then macOS `com.apple.FinderInfo` xattr.
             let foldedKey = Self.foldedPathKey(relativePath)
+            info.attributes = attributesCache[foldedKey] ?? 0
             if let cachedFinderInfo = finderInfoCache[foldedKey], cachedFinderInfo.count == 32 {
                 info.finderInfo = cachedFinderInfo
             } else if let storedFinderInfo = MetadataPreserver.getFinderInfo(at: resolvedURL.path) {
                 info.finderInfo = storedFinderInfo.data
+            }
+
+            // Load cached 6-byte ProDOS Info or derive from FinderInfo per Inside AppleTalk p. 13-19.
+            if let cachedProDOS = proDOSInfoCache[foldedKey] {
+                info.proDOSInfo = cachedProDOS.wireData
+            } else {
+                info.proDOSInfo = AFPProDOSInfo.derivedFromFinderInfo(info.finderInfo).wireData
             }
 
             // Classic Mac OS 9 `.LANDisk` (`LANDisk_922.pef` `.OpenImageFile @ 0x10001f08`,
@@ -842,6 +971,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         } else {
             // Load cached/persisted folder FinderInfo (DInfo + DXInfo) when set via FPSetDirParms.
             let foldedKey = Self.foldedPathKey(relativePath)
+            info.attributes = attributesCache[foldedKey] ?? 0
+            info.proDOSInfo = (proDOSInfoCache[foldedKey] ?? AFPProDOSInfo.defaultDirectory).wireData
             if let cachedFinderInfo = finderInfoCache[foldedKey], cachedFinderInfo.count == 32 {
                 info.finderInfo = cachedFinderInfo
             } else {

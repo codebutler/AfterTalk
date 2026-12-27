@@ -125,7 +125,7 @@ public struct AFPServerConfig: Sendable {
         enableSLP: Bool = true,
         slpPort: UInt16 = SLPConstants.port,
         machineType: String = "AfterTalk",
-        supportedVersions: [String] = ["AFPVersion 2.1", "AFPVersion 2.0"],
+        supportedVersions: [String] = ["AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"],
         supportedUAMs: [String] = ["No User Authent"],
         serverFlags: UInt16 = AFPServerFlags.supportsCopyFile | AFPServerFlags.supportsServerMessages,
         allowGuest: Bool = true,
@@ -183,7 +183,7 @@ public struct AFPServerConfig: Sendable {
         public static let enableSLP = true
         public static let slpPort: UInt16 = SLPConstants.port
         public static let machineType = "AfterTalk"
-        public static let supportedVersions = ["AFPVersion 2.1", "AFPVersion 2.0"]
+        public static let supportedVersions = ["AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"]
         public static let allowGuest = true
         public static let allowChangePassword = true
         public static let minimumPasswordLength = 0

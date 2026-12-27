@@ -31,6 +31,7 @@ public enum AFPVersionNegotiator {
             (.afp32, ["AFP3.2"]),
             (.afp31, ["AFP3.1"]),
             (.afp30, ["AFPX03", "AFP3.0"]),
+            (.afp11, ["AFPVersion 1.1"]),
         ]
 
         for (version, possibleStrings) in clientVersions {
@@ -53,6 +54,8 @@ public enum AFPVersionNegotiator {
         // Return the exact string from server's list to ensure compatibility
         let possibleStrings: [String]
         switch version {
+        case .afp11:
+            possibleStrings = ["AFPVersion 1.1"]
         case .afp20:
             possibleStrings = ["AFP2.0", "AFPVersion 2.0"]
         case .afp21:

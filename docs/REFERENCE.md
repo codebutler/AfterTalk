@@ -765,12 +765,12 @@ When connected to an AFP server, the following commands are available:
 - Desktop database (DTDB) icon & application mapping support
 
 ### Protocol Support
-- AFP 2.0, 2.1, 2.2 (client & server) and AFP 3.x (client: UTF-8 filenames, `FPLoginExt`, DHX2/DHCAST128)
+- AFP 1.1 (System 6.0.x AppleShare, AppleShare Workstation Boot, Apple IIgs GS/OS), AFP 2.0 (including 6-byte `ProDOS Info` for Apple IIgs GS/OS), 2.1, and 2.2 (client & server), plus AFP 3.x (client: UTF-8 filenames, `FPLoginExt`, DHX2/DHCAST128)
 - AFP server messages (`FPGetSrvrMsg`, MacRoman & AFP 3.0+ UTF-8) and asynchronous ASP/DSI Attention notifications (login greetings, live server broadcasts, ASIP 6.2.0 shutdown countdown cadence, cancellations, targeted user disconnect, `0x3001` server notifications, and disconnect/crash notices)
 - MacRoman filename encoding and AppleDouble format
 
 ### Not Yet Supported
-- AFP 3.x server mode (server currently implements AFP 2.0 / 2.1 / 2.2)
+- AFP 3.x server mode (server currently implements AFP 1.1 / 2.0 / 2.1 / 2.2)
 - Kerberos (`Client Krb v2`) authentication
 
 ## FSKit Extension (macOS 26+)
@@ -788,8 +788,8 @@ mount -F -t aft "aft://<username>@192.168.1.100:548/" /tmp/afpmount
 AfterTalk/
 ├── Sources/
 │   ├── AFPFuse/               # Pure-Swift Linux FUSE 3 filesystem & /dev/fuse mount driver
-│   ├── AFPProtocol/           # AFP 2.x/3.x client, DSI, & AppleTalk ASP transport
-│   ├── AFPServer/             # AFP 2.x file server (ASP/EtherTalk, LToUDP, TashTalk, TCP/DSI, SLP, & P2P ACLs)
+│   ├── AFPProtocol/           # AFP 1.1/2.x/3.x client, DSI, & AppleTalk ASP transport
+│   ├── AFPServer/             # AFP 1.1/2.x file server (ASP/EtherTalk, LToUDP, TashTalk, TCP/DSI, SLP, ProDOS Info, & P2P ACLs)
 │   ├── AFPSession/            # High-level AFP session management
 │   ├── ARAPServer/            # ARAP 1.0/2.0 dial-in server (MNP4 async framing, DES auth, AT modem, RouterPort)
 │   ├── AfterTalkCLI/          # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana, timbuktu, mac, mcp)
