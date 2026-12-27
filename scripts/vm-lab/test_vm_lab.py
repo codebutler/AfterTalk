@@ -265,16 +265,19 @@ class QMPClientTests(unittest.TestCase):
 
 def _populate_mock_macemu(macemu_dir: Path) -> None:
     """Create a synthetic ~/macemu directory mirroring macos755, macos761, and macos81."""
+    populated_pram = b"\x00\x00OH" + (b"\x00" * 252)
+    zero_pram = b"\x00" * 256
     specs = [
-        ("macos755", "MacOS7.5.5.img", "pram-32bit.img"),
-        ("macos761", "MacOS7.6.1.hda", "pram-24bit.img"),
-        ("macos81", "MacOS8.1.img", "pram-24bit.img"),
+        ("macos755", "MacOS7.5.5.img", "pram-32bit.img", zero_pram),
+        ("macos761", "MacOS7.6.1.hda", "pram-24bit.img", zero_pram),
+        ("macos81", "MacOS8.1.img", "pram-24bit.img", populated_pram),
     ]
-    for sub, disk, pram in specs:
+    for sub, disk, pram, color_pram in specs:
         d = macemu_dir / sub
         (d / "shared").mkdir(parents=True, exist_ok=True)
         (d / disk).write_bytes(b"\x00" * 16)
-        (d / pram).write_bytes(b"\x00" * 256)
+        (d / pram).write_bytes(populated_pram)
+        (d / "pram-color.img").write_bytes(color_pram)
         (d / "quadra.rom").write_bytes(b"\x00" * 16)
         (d / "declrom").write_bytes(b"\x00" * 16)
 
@@ -328,10 +331,11 @@ class VMLabDryRunTests(unittest.TestCase):
             self.assertTrue(plan_shared["dryRun"])
             p755, p761, p81 = plan_shared["plans"]
 
-            # Exact PRAM distinction: 7.5.5 -> pram-32bit.img; 7.6.1 & 8.1 -> pram-24bit.img
+            # Exact PRAM distinction: all-zero pram-color.img on 7.5.5/7.6.1 falls through to
+            # pram-32bit.img / pram-24bit.img; populated pram-color.img on 8.1 is preferred.
             self.assertTrue(p755["basePram"].endswith("pram-32bit.img"))
             self.assertTrue(p761["basePram"].endswith("pram-24bit.img"))
-            self.assertTrue(p81["basePram"].endswith("pram-24bit.img"))
+            self.assertTrue(p81["basePram"].endswith("pram-color.img"))
 
             # CoW overlay backs onto raw golden disk (-F raw); golden disk & golden PRAM NEVER passed to QEMU
             self.assertEqual(p755["backingFormat"], "raw")
@@ -344,11 +348,13 @@ class VMLabDryRunTests(unittest.TestCase):
             self.assertIn(p755["overlayDisk"], q_str)
             self.assertIn(p755["pramCopy"], q_str)
 
-            # Exact q800 flags matching boot.sh
+            # Exact q800 flags matching boot.sh (plus 1152x870x8 Apple 21" Color Display on macos81)
             self.assertIn("-m", p755["qemuArgv"])
             self.assertEqual(p755["qemuArgv"][p755["qemuArgv"].index("-m") + 1], "64")
             self.assertIn("tcg,tb-size=256", p755["qemuArgv"])
             self.assertIn("800x600x24", p755["qemuArgv"])
+            self.assertIn("800x600x24", p761["qemuArgv"])
+            self.assertIn("1152x870x8", p81["qemuArgv"])
             self.assertIn("cache=writeback", q_str)
             self.assertIn(f"nubus-virtio-mmio,romfile={p755['declrom']}", p755["qemuArgv"])
             self.assertIn("virtio-tablet-device", p755["qemuArgv"])
@@ -387,6 +393,50 @@ class VMLabDryRunTests(unittest.TestCase):
             self.assertIn("cocoa,swap-opt-cmd=on", pu["qemuArgv"])
             self.assertIn("q800,audiodev=audio0", pu["qemuArgv"])
             self.assertIn("coreaudio,id=audio0", pu["qemuArgv"])
+
+    def test_pram_selection_skips_all_zero_and_upgrades_stale_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vm_dir = Path(tmp) / "vms"
+            macemu_dir = Path(tmp) / "macemu"
+            populated = b"\x00\x00OH" + (b"\x00" * 252)
+            zeros = b"\x00" * 256
+
+            # macos81 with all-zero pram-color.img must fall through to populated pram-24bit.img
+            d81 = macemu_dir / "macos81"
+            d81.mkdir(parents=True)
+            (d81 / "MacOS8.1.img").write_bytes(b"\x00" * 16)
+            (d81 / "quadra.rom").write_bytes(b"\x00" * 16)
+            (d81 / "pram-color.img").write_bytes(zeros)
+            (d81 / "pram-24bit.img").write_bytes(populated)
+
+            manifest_path, _ = init_vm_dir(vm_dir, macemu_dir=macemu_dir)
+            doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["vms"]["macos81"]["pram"], str(d81 / "pram-24bit.img"))
+
+            # Once pram-color.img is populated, re-running init upgrades the stale manifest entry
+            (d81 / "pram-color.img").write_bytes(populated)
+            init_vm_dir(vm_dir, macemu_dir=macemu_dir)
+            doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["vms"]["macos81"]["pram"], str(d81 / "pram-color.img"))
+
+            # An explicit custom PRAM path outside auto-discovered candidates is preserved
+            custom_pram = Path(tmp) / "custom-macos81-pram.img"
+            custom_pram.write_bytes(populated)
+            doc["vms"]["macos81"]["pram"] = str(custom_pram)
+            manifest_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+            init_vm_dir(vm_dir, macemu_dir=macemu_dir)
+            doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["vms"]["macos81"]["pram"], str(custom_pram))
+
+            # If all candidates are all-zero, fallback still returns the first existing file
+            d761 = macemu_dir / "macos761"
+            d761.mkdir(parents=True)
+            (d761 / "MacOS7.6.1.hda").write_bytes(b"\x00" * 16)
+            (d761 / "quadra.rom").write_bytes(b"\x00" * 16)
+            (d761 / "pram-24bit.img").write_bytes(zeros)
+            init_vm_dir(vm_dir, macemu_dir=macemu_dir)
+            doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["vms"]["sys761"]["pram"], str(d761 / "pram-24bit.img"))
 
     def test_multizone_and_qcow2_snapshot_and_ppc(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
