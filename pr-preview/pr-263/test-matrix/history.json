@@ -1,0 +1,423 @@
+{
+  "schemaVersion": 1,
+  "runs": [
+    {
+      "runId": "20261227-expand-matrix-10targets-125tests",
+      "timestamp": "2026-12-27T12:23:08Z",
+      "gitSha": "ba8ebbb",
+      "gitBranch": "feat/expand-test-matrix-os-and-features",
+      "label": "Expanded Matrix (10 Targets, 17 Subsystems, 125 Tests): +sys608/macosx104/a2gs, +18 Shipped Features & Live macOS Swift Test Verification",
+      "resultsFile": "runs/20261227-expand-matrix-10targets-125tests.json",
+      "summary": {
+        "pass": 481,
+        "fail": 0,
+        "skip": 0,
+        "untested": 160,
+        "planned": 0,
+        "applicable": 641,
+        "passRate": 75.04
+      }
+    },
+    {
+      "runId": "20261226-macos81-fskit-100pct",
+      "timestamp": "2026-12-27T00:16:33Z",
+      "gitSha": "9d5078e",
+      "gitBranch": "test/macos81-fskit-100pct",
+      "label": "100.0% Matrix Complete (462/462): Live macOS 8.1 FSKit EtherTalk FS-002..004 + AfterTalkFS Fixes",
+      "resultsFile": "runs/20261226-macos81-fskit-100pct.json",
+      "summary": {
+        "pass": 462,
+        "fail": 0,
+        "skip": 0,
+        "untested": 0,
+        "planned": 0,
+        "applicable": 462,
+        "passRate": 100.0
+      }
+    },
+    {
+      "runId": "20261226-wave5b",
+      "timestamp": "2026-12-26T21:00:00Z",
+      "gitSha": "3f190f1",
+      "gitBranch": "test/wave5b-922-ana-fullscreen-drop86",
+      "label": "Wave 5B: Full-Screen Mac OS 9.2.2 ANA (UDP+DDP), Clean Printer Re-Captures, host-linux 100% (101/101) & Drop macos86",
+      "resultsFile": "runs/20261226-wave5b.json",
+      "summary": {
+        "pass": 459,
+        "fail": 0,
+        "skip": 3,
+        "untested": 0,
+        "planned": 0,
+        "applicable": 462,
+        "passRate": 99.35
+      },
+      "byTarget": {
+        "host-macos": {
+          "pass": 101,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 5,
+          "planned": 0,
+          "applicable": 101,
+          "passRate": 100.0
+        },
+        "host-linux": {
+          "pass": 101,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 5,
+          "planned": 0,
+          "applicable": 101,
+          "passRate": 100.0
+        },
+        "sys755": {
+          "pass": 53,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 53,
+          "planned": 0,
+          "applicable": 53,
+          "passRate": 100.0
+        },
+        "sys761": {
+          "pass": 53,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 53,
+          "planned": 0,
+          "applicable": 53,
+          "passRate": 100.0
+        },
+        "macos81": {
+          "pass": 67,
+          "fail": 0,
+          "skip": 3,
+          "untested": 0,
+          "na": 36,
+          "planned": 0,
+          "applicable": 70,
+          "passRate": 95.71
+        },
+        "macos922": {
+          "pass": 75,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 31,
+          "planned": 0,
+          "applicable": 75,
+          "passRate": 100.0
+        },
+        "wasm": {
+          "pass": 9,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 97,
+          "planned": 0,
+          "applicable": 9,
+          "passRate": 100.0
+        }
+      }
+    },
+    {
+      "runId": "20261226-m68k-wave5a",
+      "timestamp": "2026-12-26T20:09:35Z",
+      "gitSha": "5e8a673",
+      "gitBranch": "test/m68k-final-gap-closure",
+      "label": "Wave 5A: Final Phase 1 m68k Gap Closure (+10 live PASS: sys755/sys761/macos81) + ANA Screen Curtain (0x1F) Fix",
+      "resultsFile": "runs/20261226-m68k-wave5a.json",
+      "summary": {
+        "pass": 457,
+        "fail": 0,
+        "skip": 17,
+        "untested": 68,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 84.32
+      }
+    },
+    {
+      "runId": "20261226-macos922-completion",
+      "timestamp": "2026-12-26T18:45:38Z",
+      "gitSha": "0f39a1b",
+      "gitBranch": "test/macos922-completion-sweep",
+      "label": "Wave 4B: Phase 2 PPC Mac OS 9.2.2 Completion Sweep (75/77 = 97.4% pass, 0 untested) + 6 Live Interop Fixes",
+      "resultsFile": "runs/20261226-macos922-completion.json",
+      "summary": {
+        "pass": 447,
+        "fail": 0,
+        "skip": 27,
+        "untested": 68,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 82.47
+      }
+    },
+    {
+      "runId": "20261226-m68k-completion",
+      "timestamp": "2026-12-26T18:20:00Z",
+      "gitSha": "ff64c28",
+      "gitBranch": "test/m68k-completion-sweep",
+      "label": "Wave 4A: Phase 1 m68k Completion Sweep (sys755, sys761, macos81) + 5 Classic Mac Protocol Fixes",
+      "resultsFile": "runs/20261226-m68k-completion.json",
+      "summary": {
+        "pass": 414,
+        "fail": 0,
+        "skip": 25,
+        "untested": 103,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 76.38
+      }
+    },
+    {
+      "runId": "20261226T152126Z-socket-vmnet-netboot",
+      "timestamp": "2026-12-26T15:21:26Z",
+      "gitSha": "d2cbf5d",
+      "gitBranch": "feat/socket-vmnet-and-live-netboot",
+      "label": "Wave 3B: socket_vmnet + native macOS BPF EtherTalk (TR-001/AFPS-001..002) + live Mac OS 9 NetBoot 2.0 (NBT-001..005)",
+      "resultsFile": "results.json",
+      "summary": {
+        "pass": 223,
+        "fail": 0,
+        "skip": 180,
+        "untested": 139,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 41.14
+      }
+    },
+    {
+      "runId": "20261226-wasm-p2p-xcode",
+      "timestamp": "2026-12-26T15:12:21Z",
+      "gitSha": "d2cbf5d",
+      "gitBranch": "test/wasm-p2p-100pct-and-xcode-fskit",
+      "label": "Wave 3C: WebAssembly P2P TR-007 (wasm 9/9 = 100%) & Xcode / Live macOS FSKit Verification (FS-002..004)",
+      "resultsFile": "runs/20261226-wasm-p2p-xcode.json",
+      "summary": {
+        "pass": 217,
+        "fail": 0,
+        "skip": 180,
+        "untested": 145,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 40.04
+      }
+    },
+    {
+      "runId": "20261226-m68k-rootless-l2",
+      "timestamp": "2026-12-26T15:10:06Z",
+      "gitSha": "5cf51b6",
+      "gitBranch": "test/l2-ethertalk-m68k-sweep",
+      "label": "Wave 2: Phase 1 m68k Rootless L2 EtherTalk & Multi-Zone Router Live Sweep (sys755, sys761, macos81)",
+      "resultsFile": "runs/20261226-m68k-rootless-l2.json",
+      "summary": {
+        "pass": 306,
+        "fail": 0,
+        "skip": 91,
+        "untested": 145,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 56.46
+      }
+    },
+    {
+      "runId": "20261226-linux-wasm",
+      "timestamp": "2026-12-26T13:46:12Z",
+      "gitSha": "139aa14",
+      "gitBranch": "test/matrix-linux-wayland-wasm",
+      "label": "Linux (host-linux), Headless Wayland (Sway), Bookworm Static Packaging & WebAssembly (wasm) Verification Run",
+      "resultsFile": "runs/20261226-linux-wasm.json",
+      "summary": {
+        "pass": 211,
+        "fail": 0,
+        "skip": 186,
+        "untested": 145,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 38.93
+      }
+    },
+    {
+      "runId": "20261226-phase1-fixes-live",
+      "timestamp": "2026-12-26T13:20:48Z",
+      "gitSha": "76d100d",
+      "gitBranch": "test/verify-phase1-fixes-live",
+      "label": "Phase 1 Fixes Live Verification (PRs #143/#144/#145/#146 + AFPServer follow-ups on headless Mac OS 8.1 & System 7.5.5)",
+      "resultsFile": "runs/20261226-phase1-fixes-live.json",
+      "summary": {
+        "pass": 104,
+        "fail": 0,
+        "skip": 192,
+        "untested": 246,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 19.19
+      }
+    },
+    {
+      "runId": "20261226-ppc-macos922-netboot",
+      "timestamp": "2026-12-26T13:20:48Z",
+      "gitSha": "76d100d",
+      "gitBranch": "test/verify-phase1-fixes-live",
+      "label": "Phase 2 PowerPC Mac OS 9.2.2 & NetBoot 2.0 live integration sweep (zero sudo) + 3 live wire fixes",
+      "resultsFile": "runs/20261226-ppc-macos922-netboot.json",
+      "summary": {
+        "pass": 147,
+        "fail": 0,
+        "skip": 191,
+        "untested": 204,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 27.12
+      },
+      "counts": {
+        "pass": 258,
+        "fail": 0,
+        "skip": 181,
+        "untested": 103,
+        "na": 306,
+        "planned": 0
+      },
+      "passRate": 47.6,
+      "byTarget": {
+        "host-macos": {
+          "pass": 96,
+          "fail": 0,
+          "skip": 5,
+          "untested": 0,
+          "na": 5,
+          "planned": 0,
+          "applicable": 101,
+          "passRate": 95.05
+        },
+        "host-linux": {
+          "pass": 99,
+          "fail": 0,
+          "skip": 2,
+          "untested": 0,
+          "na": 5,
+          "planned": 0,
+          "applicable": 101,
+          "passRate": 98.02
+        },
+        "sys755": {
+          "pass": 1,
+          "fail": 0,
+          "skip": 56,
+          "untested": 0,
+          "na": 49,
+          "planned": 0,
+          "applicable": 57,
+          "passRate": 1.75
+        },
+        "sys761": {
+          "pass": 0,
+          "fail": 0,
+          "skip": 57,
+          "untested": 0,
+          "na": 49,
+          "planned": 0,
+          "applicable": 57,
+          "passRate": 0.0
+        },
+        "macos81": {
+          "pass": 12,
+          "fail": 0,
+          "skip": 60,
+          "untested": 0,
+          "na": 34,
+          "planned": 0,
+          "applicable": 72,
+          "passRate": 16.67
+        },
+        "macos86": {
+          "pass": 0,
+          "fail": 0,
+          "skip": 0,
+          "untested": 68,
+          "na": 38,
+          "planned": 0,
+          "applicable": 68,
+          "passRate": 0.0
+        },
+        "macos922": {
+          "pass": 41,
+          "fail": 0,
+          "skip": 1,
+          "untested": 35,
+          "na": 29,
+          "planned": 0,
+          "applicable": 77,
+          "passRate": 53.25
+        },
+        "wasm": {
+          "pass": 9,
+          "fail": 0,
+          "skip": 0,
+          "untested": 0,
+          "na": 97,
+          "planned": 0,
+          "applicable": 9,
+          "passRate": 100.0
+        }
+      }
+    },
+    {
+      "runId": "20261226T130739Z-m68k-arap-live",
+      "timestamp": "2026-12-26T13:07:39Z",
+      "gitSha": "beb3aa7",
+      "gitBranch": "test/live-arap-and-serial-m68k",
+      "label": "Live zero-sudo ARAP 1.0/2.0 serial dial-in on System 7.6.1 (QEMU PTY + Hayes & Null Modem)",
+      "resultsFile": "results.json",
+      "summary": {
+        "pass": 90,
+        "fail": 12,
+        "skip": 194,
+        "untested": 246,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 16.61
+      }
+    },
+    {
+      "runId": "20261226-m68k-zero-sudo",
+      "timestamp": "2026-12-26T12:05:16Z",
+      "gitSha": "23c98b4",
+      "gitBranch": "test/integration-m68k-matrix-run",
+      "label": "Phase 1 m68k Zero-Sudo Integration Run (host-macos + sys755/sys761/macos81 + AfterTalkMCP)",
+      "resultsFile": "runs/20261226-m68k-zero-sudo.json",
+      "summary": {
+        "pass": 88,
+        "fail": 12,
+        "skip": 196,
+        "untested": 246,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 16.24
+      }
+    },
+    {
+      "runId": "baseline-v1",
+      "timestamp": "2026-12-26T05:53:41Z",
+      "gitSha": "23c98b4",
+      "gitBranch": "test/integration-m68k-matrix-run",
+      "label": "Initial baseline (catalog initialized)",
+      "resultsFile": "results.json",
+      "summary": {
+        "pass": 0,
+        "fail": 0,
+        "skip": 0,
+        "untested": 542,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 0.0
+      }
+    }
+  ]
+}
