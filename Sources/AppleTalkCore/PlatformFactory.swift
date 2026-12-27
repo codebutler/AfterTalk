@@ -44,6 +44,26 @@ public enum PlatformFactory {
 
     // MARK: - Device Creation
 
+    /// Create a raw Ethernet I/O device for the specified interface asynchronously,
+    /// performing any `udp://` hostname DNS resolution off Swift's cooperative thread pool.
+    public static func createRawEthernetDeviceAsync(
+        interface: String,
+        promiscuous: Bool = true,
+        enableSNAPFilter: Bool = true
+    ) async throws -> any RawEthernetIO {
+        if UDPEthernetSpec.isUDPEthernetInterface(interface) {
+            return try await UDPEthernetDevice.openAsync(
+                interfaceName: interface,
+                enableSNAPFilter: enableSNAPFilter
+            )
+        }
+        return try Platform.createRawEthernetDevice(
+            interface: interface,
+            promiscuous: promiscuous,
+            enableSNAPFilter: enableSNAPFilter
+        )
+    }
+
     /// Create a raw Ethernet I/O device for the specified interface.
     ///
     /// Returns ``UDPEthernetDevice`` when `interface` uses the rootless `udp://` (or

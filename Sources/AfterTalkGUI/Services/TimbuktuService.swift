@@ -182,7 +182,7 @@ final class TimbuktuService {
             for iface in targetInterfaces {
                 guard !Task.isCancelled else { break }
                 do {
-                    let device = try PlatformFactory.createRawEthernetDevice(
+                    let device = try await PlatformFactory.createRawEthernetDeviceAsync(
                         interface: iface,
                         promiscuous: true,
                         enableSNAPFilter: true
@@ -520,7 +520,7 @@ final class TimbuktuService {
             return (TimbuktuTCPIPTransportProvider(host: host, udpPort: port), {})
         case .appleTalk(let addr):
             let iface = endpoint.interface.isEmpty ? PlatformFactory.defaultEthernetInterface() ?? "en0" : endpoint.interface
-            let device = try PlatformFactory.createRawEthernetDevice(
+            let device = try await PlatformFactory.createRawEthernetDeviceAsync(
                 interface: iface,
                 promiscuous: true,
                 enableSNAPFilter: true

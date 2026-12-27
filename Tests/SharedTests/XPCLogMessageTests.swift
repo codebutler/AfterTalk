@@ -258,11 +258,11 @@ import Foundation
         #expect(decoded?.message == original.message)
     }
 
-    @Test func multipleMessagesPreserveIndividualTimestamps() throws {
+    @Test func multipleMessagesPreserveIndividualTimestamps() async throws {
         let message1 = XPCLogMessage(level: "debug", category: "a", message: "first")
 
-        // Small delay to ensure different timestamps
-        Thread.sleep(forTimeInterval: 0.01)
+        // Small delay to ensure different timestamps without blocking Swift's cooperative pool.
+        try await Task.sleep(for: .milliseconds(10))
 
         let message2 = XPCLogMessage(level: "debug", category: "b", message: "second")
 

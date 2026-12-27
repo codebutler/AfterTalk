@@ -265,7 +265,7 @@ struct AfterTalkMCPTests {
         let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
         #expect((perms & 0o777) == 0o600)
 
-        let clientTransport = try UnixSocketStdioProxy.connect(socketPath: sockPath)
+        let clientTransport = try await UnixSocketStdioProxy.connectAsync(socketPath: sockPath)
         let client = Client(name: "UnixBridgeTestClient", version: "1.0.0")
         let initRes = try await client.connect(transport: clientTransport)
         #expect(initRes.serverInfo?.name == "AfterTalk")

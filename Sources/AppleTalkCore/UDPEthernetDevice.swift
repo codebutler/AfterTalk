@@ -444,6 +444,44 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         hardwareAddress
     }
 
+    /// Opens a raw-Ethernet-over-UDP device from a `udp://` interface string off Swift's
+    /// cooperative thread pool so hostname DNS lookups (`getaddrinfo(3)`) never block
+    /// cooperative worker threads.
+    public static func openAsync(
+        interfaceName: String,
+        enableSNAPFilter: Bool = true
+    ) async throws -> UDPEthernetDevice {
+        guard let parsed = UDPEthernetSpec.parse(interfaceName) else {
+            throw UDPEthernetError.invalidSpec(interfaceName)
+        }
+        return try await openAsync(spec: parsed, enableSNAPFilter: enableSNAPFilter)
+    }
+
+    /// Opens and binds a non-blocking IPv4 UDP socket for exchanging raw Ethernet L2 frames,
+    /// running any hostname DNS resolution off Swift's cooperative thread pool.
+    public static func openAsync(
+        spec: UDPEthernetSpec,
+        enableSNAPFilter: Bool = true
+    ) async throws -> UDPEthernetDevice {
+        let (remoteAddr, localBindAddr): (sockaddr_in, sockaddr_in) = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let remote = try Self.resolveIPv4Address(host: spec.remoteHost, port: spec.remotePort)
+                    let local = try Self.resolveIPv4Address(host: spec.localHost, port: spec.localPort)
+                    continuation.resume(returning: (remote, local))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+        return try UDPEthernetDevice(
+            spec: spec,
+            remoteAddr: remoteAddr,
+            localBindAddr: localBindAddr,
+            enableSNAPFilter: enableSNAPFilter
+        )
+    }
+
     /// Opens a raw-Ethernet-over-UDP device from a `udp://` interface string.
     ///
     /// - Parameters:
@@ -461,11 +499,26 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
     /// - Parameters:
     ///   - spec: Parsed ``UDPEthernetSpec`` describing local bind and remote peer/hub endpoints.
     ///   - enableSNAPFilter: When `true` (default), only AppleTalk/AARP frames are returned.
-    public init(spec: UDPEthernetSpec, enableSNAPFilter: Bool = true) throws {
+    public convenience init(spec: UDPEthernetSpec, enableSNAPFilter: Bool = true) throws {
+        let remoteAddr = try Self.resolveIPv4Address(host: spec.remoteHost, port: spec.remotePort)
+        let localBindAddr = try Self.resolveIPv4Address(host: spec.localHost, port: spec.localPort)
+        try self.init(
+            spec: spec,
+            remoteAddr: remoteAddr,
+            localBindAddr: localBindAddr,
+            enableSNAPFilter: enableSNAPFilter
+        )
+    }
+
+    private init(
+        spec: UDPEthernetSpec,
+        remoteAddr: sockaddr_in,
+        localBindAddr: sockaddr_in,
+        enableSNAPFilter: Bool
+    ) throws {
         self.spec = spec
         self.enableSNAPFilter = enableSNAPFilter
-        self.remoteAddr = try Self.resolveIPv4Address(host: spec.remoteHost, port: spec.remotePort)
-        let localBindAddr = try Self.resolveIPv4Address(host: spec.localHost, port: spec.localPort)
+        self.remoteAddr = remoteAddr
 
         #if canImport(Darwin)
         let sockFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -808,7 +861,11 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
 
-        // Fast path: direct IPv4 dotted-quad literal.
+        // Fast path: direct IPv4 dotted-quad literal or "localhost" without touching DNS (`getaddrinfo`).
+        if host.lowercased() == "localhost" {
+            addr.sin_addr = in_addr(s_addr: UInt32(0x7F00_0001).bigEndian)
+            return addr
+        }
         if (unsafe withCStringCompat(host) { unsafe inet_pton(AF_INET, $0, &addr.sin_addr) }) == 1 {
             return addr
         }

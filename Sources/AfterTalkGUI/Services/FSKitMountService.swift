@@ -15,6 +15,7 @@ import AFPFuse
 import AFPProtocol
 #endif
 import Foundation
+import Dispatch
 import AfterTalkClient
 import AppleTalkCore
 import Shared
@@ -470,20 +471,30 @@ final class FSKitMountService {
 
     func refreshMountedVolumes() {
         #if os(macOS)
-        Task.detached { [weak self] in
-            let scanned = Self.scanMountedVolumes()
-            await MainActor.run {
-                guard let self else { return }
-                self.mountedVolumes = scanned
-                if let currentID = self.selectedMountID,
-                   !scanned.contains(where: { $0.id == currentID }) {
-                    self.selectedMountID = nil
+        Task { @MainActor [weak self] in
+            // Run blocking `getfsstat`/VFS resource probes on a non-cooperative GCD queue
+            // so stalled remote AFP mounts never starve Swift's cooperative thread pool.
+            let scanned: [MountedVolumeEntry] = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(returning: Self.scanMountedVolumes())
                 }
+            }
+            guard let self else { return }
+            self.mountedVolumes = scanned
+            if let currentID = self.selectedMountID,
+               !scanned.contains(where: { $0.id == currentID }) {
+                self.selectedMountID = nil
             }
         }
         #elseif os(Linux)
         Task { @MainActor [weak self] in
-            let scanned = await Task.detached { Self.scanLinuxFuseMounts() }.value
+            // Run blocking `statvfs(2)` on a non-cooperative GCD queue so probing our own
+            // in-process FUSE mountpoint cannot self-deadlock Swift's cooperative pool.
+            let scanned: [MountedVolumeEntry] = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(returning: Self.scanLinuxFuseMounts())
+                }
+            }
             guard let self else { return }
             self.mountedVolumes = scanned
             if let currentID = self.selectedMountID,
@@ -781,20 +792,23 @@ final class FSKitMountService {
         statusMessage = "Unmounting \"\(entry.name)\"..."
         let path = entry.mountPoint.path
         let mountBaseDir = resolvedLinuxMountBaseDirectory
-        if let active = activeFuseSessions[path] {
-            active.session.stop()
-        }
+        let activeSession = activeFuseSessions[path]?.session
         Task { @MainActor [weak self] in
-            let errText: String = await Task.detached {
-                var err = ""
-                do {
-                    try FuseMountSession.unmount(mountPoint: path)
-                } catch {
-                    err = error.localizedDescription
+            if let activeSession {
+                await activeSession.stopAsync()
+            }
+            let errText: String = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var err = ""
+                    do {
+                        try FuseMountSession.unmount(mountPoint: path)
+                    } catch {
+                        err = error.localizedDescription
+                    }
+                    Self.removeEmptyManagedMountPoint(path, baseDirectory: mountBaseDir)
+                    continuation.resume(returning: err)
                 }
-                Self.removeEmptyManagedMountPoint(path, baseDirectory: mountBaseDir)
-                return err
-            }.value
+            }
             guard let self else { return }
             if errText.isEmpty {
                 self.statusMessage = "Unmounted \"\(entry.name)\"."
@@ -813,10 +827,15 @@ final class FSKitMountService {
 
     func stopAllManagedMounts() {
         #if os(Linux)
-        for (_, active) in activeFuseSessions {
-            active.session.stop()
-        }
+        let sessions = Array(activeFuseSessions.values.map(\.session))
         activeFuseSessions.removeAll()
+        if !sessions.isEmpty {
+            DispatchQueue.global(qos: .userInitiated).async {
+                for session in sessions {
+                    session.stop()
+                }
+            }
+        }
         #endif
     }
 

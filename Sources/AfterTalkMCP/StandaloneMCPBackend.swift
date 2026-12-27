@@ -334,7 +334,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
 
         #if os(Linux)
         for (_, m) in fuseMounts {
-            m.session.stop()
+            await m.session.stopAsync()
             m.task.cancel()
             try? await m.client.closeVolume(m.volumeID)
             await m.client.disconnect()

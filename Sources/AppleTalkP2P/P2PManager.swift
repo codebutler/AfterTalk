@@ -37,12 +37,14 @@ public struct P2PNodeConfig: Codable, Equatable, Sendable {
     public var advertisedServices: [String]
     public var powDifficulty: Int
 
+    /// Non-blocking local host name suitable for calling from any Swift cooperative context
+    /// without invoking deprecated `Host.current()` Mach/DNS lookups.
     public static var defaultLocalHostName: String {
-        #if os(macOS)
-        return Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-        #else
-        return ProcessInfo.processInfo.hostName
-        #endif
+        let raw = ProcessInfo.processInfo.hostName
+        if raw.lowercased().hasSuffix(".local") {
+            return String(raw.dropLast(6))
+        }
+        return raw
     }
 
     public init(

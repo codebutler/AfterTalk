@@ -141,7 +141,7 @@ public actor EtherTalkRouterPort: RouterPort {
             #if os(WASI)
             throw AppleTalkIOError.rawDevicesUnavailable
             #else
-            dev = try PlatformFactory.createRawEthernetDevice(
+            dev = try await PlatformFactory.createRawEthernetDeviceAsync(
                 interface: config.interface,
                 promiscuous: true
             )

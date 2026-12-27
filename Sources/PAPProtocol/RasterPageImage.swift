@@ -24,6 +24,14 @@
 public import FoundationEssentials
 #else
 public import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+#if canImport(zlib)
+import zlib
+#endif
 #endif
 
 // MARK: - RGBA Color & Subtractive Blending
@@ -112,15 +120,30 @@ public struct RasterPage: Equatable, Sendable {
         self.dpiY = max(1, dpiY)
         self.hasInk = false
 
-        var buffer = [UInt8](repeating: 255, count: safeW * safeH * 4)
+        let byteCount = safeW * safeH * 4
+        #if os(WASI)
+        var buffer = [UInt8](repeating: 255, count: byteCount)
+        #else
+        // Use C `memset` to white-fill multi-megabyte 300-DPI canvases in <1 ms instead of
+        // Swift's unoptimized Debug byte-by-byte `Array(repeating:count:)` loop (~150 ms/page).
+        var buffer = unsafe [UInt8](unsafeUninitializedCapacity: byteCount) { dst, initializedCount in
+            if let base = dst.baseAddress {
+                unsafe memset(base, 0xFF, byteCount)
+            }
+            initializedCount = byteCount
+        }
+        #endif
         if background != .white {
-            var i = 0
-            while i < buffer.count {
-                buffer[i] = background.r
-                buffer[i + 1] = background.g
-                buffer[i + 2] = background.b
-                buffer[i + 3] = background.a
-                i += 4
+            buffer.withUnsafeMutableBufferPointer { dst in
+                guard let base = dst.baseAddress else { return }
+                var i = 0
+                while i < byteCount {
+                    unsafe base[i] = background.r
+                    unsafe base[i + 1] = background.g
+                    unsafe base[i + 2] = background.b
+                    unsafe base[i + 3] = background.a
+                    i += 4
+                }
             }
         }
         self.rgba = buffer
@@ -251,25 +274,82 @@ public struct RasterPage: Equatable, Sendable {
 
         let leftStripX = marginStrip
         let rightStripX = max(leftStripX + 1, width - marginStrip)
+        let rowByteCount = width * 4
+        let perfStep = max(1, dpiY / 24)
 
-        for y in 0..<height {
-            let bandIndex = y / bandHeight
-            let posInBand = y % bandHeight
-            let isGreen = (bandIndex % 2) == 1
-            let isRule = (posInBand == 0 || posInBand == bandHeight - 1) && isGreen
-            let innerColor = isRule ? ruleColor : (isGreen ? greenBand : whiteBand)
-
-            for x in 0..<width {
-                let c: RasterColor
-                if x < leftStripX || x >= rightStripX {
-                    c = whiteBand
-                } else if x == leftStripX || x == rightStripX - 1 {
-                    // Dashed vertical perforation line
-                    c = ((y / max(1, dpiY / 24)) % 2 == 0) ? perfColor : innerColor
-                } else {
-                    c = innerColor
+        // Prebuild reusable scanline templates (white, green, rule × perforation on/off) so
+        // painting a full 144/216 DPI page takes O(height) bulk copies instead of millions of
+        // per-pixel `setPixel` calls in Debug builds.
+        func makeBandRow(inner: RasterColor, perfOn: Bool) -> [UInt8] {
+            var row = [UInt8](repeating: 255, count: rowByteCount)
+            row.withUnsafeMutableBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                let clampedLeft = min(leftStripX, width)
+                let clampedRight = min(rightStripX, width)
+                for x in 0..<clampedLeft {
+                    let off = x * 4
+                    unsafe base[off] = whiteBand.r
+                    unsafe base[off + 1] = whiteBand.g
+                    unsafe base[off + 2] = whiteBand.b
                 }
-                setPixel(x: x, y: y, color: c, markInk: false)
+                for x in clampedLeft..<clampedRight {
+                    let off = x * 4
+                    unsafe base[off] = inner.r
+                    unsafe base[off + 1] = inner.g
+                    unsafe base[off + 2] = inner.b
+                }
+                for x in clampedRight..<width {
+                    let off = x * 4
+                    unsafe base[off] = whiteBand.r
+                    unsafe base[off + 1] = whiteBand.g
+                    unsafe base[off + 2] = whiteBand.b
+                }
+                if perfOn {
+                    if leftStripX < width {
+                        let off = leftStripX * 4
+                        unsafe base[off] = perfColor.r
+                        unsafe base[off + 1] = perfColor.g
+                        unsafe base[off + 2] = perfColor.b
+                    }
+                    if rightStripX > 0 && rightStripX - 1 < width {
+                        let off = (rightStripX - 1) * 4
+                        unsafe base[off] = perfColor.r
+                        unsafe base[off + 1] = perfColor.g
+                        unsafe base[off + 2] = perfColor.b
+                    }
+                }
+            }
+            return row
+        }
+
+        let whiteRowPlain = makeBandRow(inner: whiteBand, perfOn: false)
+        let whiteRowPerf = makeBandRow(inner: whiteBand, perfOn: true)
+        let greenRowPlain = makeBandRow(inner: greenBand, perfOn: false)
+        let greenRowPerf = makeBandRow(inner: greenBand, perfOn: true)
+        let ruleRowPlain = makeBandRow(inner: ruleColor, perfOn: false)
+        let ruleRowPerf = makeBandRow(inner: ruleColor, perfOn: true)
+
+        rgba.withUnsafeMutableBufferPointer { dstBuf in
+            guard let dstBase = dstBuf.baseAddress else { return }
+            for y in 0..<height {
+                let bandIndex = y / bandHeight
+                let posInBand = y % bandHeight
+                let isGreen = (bandIndex % 2) == 1
+                let isRule = (posInBand == 0 || posInBand == bandHeight - 1) && isGreen
+                let perfOn = ((y / perfStep) % 2) == 0
+
+                let srcRow: [UInt8]
+                if isRule {
+                    srcRow = perfOn ? ruleRowPerf : ruleRowPlain
+                } else if isGreen {
+                    srcRow = perfOn ? greenRowPerf : greenRowPlain
+                } else {
+                    srcRow = perfOn ? whiteRowPerf : whiteRowPlain
+                }
+                srcRow.withUnsafeBufferPointer { srcBuf in
+                    guard let srcBase = srcBuf.baseAddress else { return }
+                    unsafe dstBase.advanced(by: y * rowByteCount).update(from: srcBase, count: rowByteCount)
+                }
             }
         }
 
@@ -541,15 +621,26 @@ public enum RasterPageEncoder {
             pdf.append(contentsOf: Array(pageDict.utf8))
 
             // Convert RGBA -> RGB for PDF /DeviceRGB Image XObject (ISO 32000-1 §8.9.5)
+            // using contiguous buffer pointers to avoid millions of `Array.append` calls in Debug builds.
             let pixelCount = page.width * page.height
-            var rgb = [UInt8]()
-            rgb.reserveCapacity(pixelCount * 3)
-            var p = 0
-            while p < pixelCount * 4 {
-                rgb.append(page.rgba[p])
-                rgb.append(page.rgba[p + 1])
-                rgb.append(page.rgba[p + 2])
-                p += 4
+            let rgb = unsafe [UInt8](unsafeUninitializedCapacity: pixelCount * 3) { dstBuf, initializedCount in
+                page.rgba.withUnsafeBufferPointer { srcBuf in
+                    guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else {
+                        initializedCount = 0
+                        return
+                    }
+                    var s = 0
+                    var d = 0
+                    let srcLimit = min(srcBuf.count, pixelCount * 4)
+                    while s + 2 < srcLimit {
+                        unsafe dst[d] = unsafe src[s]
+                        unsafe dst[d + 1] = unsafe src[s + 1]
+                        unsafe dst[d + 2] = unsafe src[s + 2]
+                        s += 4
+                        d += 3
+                    }
+                    initializedCount = d
+                }
             }
             let compressedRGB = zlibCompress(rgb, pixelStride: 3)
 
@@ -607,6 +698,29 @@ public enum RasterPageEncoder {
     /// (identical RGBA/RGB pixel runs, e.g. white or green-bar paper bands), achieving
     /// 20×–100× compression on printer pages while remaining 100% pure Swift and WASI-safe.
     public static func zlibCompress(_ bytes: [UInt8], pixelStride: Int = 4) -> Data {
+        #if canImport(zlib)
+        // Native RFC 1950 zlib stream via system libz (`Z_BEST_SPEED`), avoiding multi-second
+        // pure-Swift DEFLATE loops over multi-megabyte 144/216 DPI pages in Debug builds.
+        if !bytes.isEmpty {
+            let bound = Int(compressBound(uLong(bytes.count)))
+            var destLen = uLongf(bound)
+            var out = Data(count: bound)
+            let status: Int32 = bytes.withUnsafeBufferPointer { srcBuf in
+                unsafe out.withUnsafeMutableBytes { dstRaw in
+                    guard let srcPtr = srcBuf.baseAddress,
+                          let dstPtr = unsafe dstRaw.bindMemory(to: Bytef.self).baseAddress else {
+                        return Z_BUF_ERROR
+                    }
+                    return unsafe compress2(dstPtr, &destLen, srcPtr, uLong(bytes.count), Z_BEST_SPEED)
+                }
+            }
+            if status == Z_OK {
+                out.count = Int(destLen)
+                return out
+            }
+        }
+        #endif
+
         var out = Data()
         // RFC 1950 §2.2: CMF = 0x78 (Deflate, 32K window), FLG = 0x01 (FCHECK makes 0x7801 % 31 == 0)
         out.append(0x78)

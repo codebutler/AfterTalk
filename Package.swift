@@ -21,6 +21,12 @@ var packageDependencies: [Package.Dependency] = [
 ]
 
 var packageTargets: [Target] = [
+    // Zero-dependency C99 64-bit CIOS Montgomery modular exponentiation (macOS, Linux, WASI)
+    .target(
+        name: "CBigIntMath",
+        path: "Sources/CBigIntMath"
+    ),
+
     // Shared AFP Protocol definitions
     .target(
         name: "Shared",
@@ -36,6 +42,7 @@ var packageTargets: [Target] = [
             "Shared",
             "Utilities",
             "AppleTalkCore",
+            "CBigIntMath",
             .product(name: "BinaryParsing", package: "swift-binary-parsing"),
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -60,6 +67,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "AppleTalkCore",
             "Utilities",
+            "CBigIntMath",
             .product(name: "Logging", package: "swift-log"),
         ]
     ),
@@ -704,7 +712,7 @@ let nonisolatedNonsendingTargets: Set<String> = [
 // Enforce warnings-as-errors (SE-0443) and Swift 6.2 compile-time hardening
 // (SE-0409, SE-0444, SE-0335, plus SE-0458 on protocol/parser targets and
 // SE-0461 on audited targets) on every AfterTalk Swift target.
-for target in packageTargets where target.name != "CCrashSignalHandler" {
+for target in packageTargets where target.name != "CCrashSignalHandler" && target.name != "CBigIntMath" {
     var settings: [SwiftSetting] = [
         .treatAllWarnings(as: .error),
         .enableUpcomingFeature("InternalImportsByDefault"),

@@ -91,7 +91,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
             // Prefer full AppleTalkNode on direct EtherTalk / rootless udp:// interfaces so ATP and ADSP
             // get clean multi-socket demultiplexing on a single acquired AppleTalk node address.
             if case .etherTalk(let iface) = resolvedTransport, mode == .standalone {
-                let device = try PlatformFactory.createRawEthernetDevice(
+                let device = try await PlatformFactory.createRawEthernetDeviceAsync(
                     interface: iface,
                     promiscuous: true,
                     enableSNAPFilter: true
@@ -221,10 +221,12 @@ struct TimbuktuCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Client display name advertised to the remote Timbuktu host")
         var clientName: String = TimbuktuConstants.defaultClientDisplayName
 
-        func resolveCredentials() -> TimbuktuCredentials {
+        func resolveCredentials() async -> TimbuktuCredentials {
             let password: String
             if passwordStdin {
-                password = readLine(strippingNewline: true) ?? ""
+                // Read stdin off Swift's cooperative thread pool so blocking on pipes/TTYs
+                // never starves cooperative worker threads.
+                password = await TerminalHelpers.readLineAsync() ?? ""
             } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
                 password = envPass
             } else {
@@ -266,7 +268,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
 
             let endpoints: [TimbuktuEndpoint]
             if case .etherTalk(let iface) = resolvedTransport, root.globalOptions.mode == .standalone {
-                let device = try PlatformFactory.createRawEthernetDevice(
+                let device = try await PlatformFactory.createRawEthernetDeviceAsync(
                     interface: iface,
                     promiscuous: true,
                     enableSNAPFilter: true
@@ -403,7 +405,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
 
             let frame = try await TimbuktuClient.captureScreenshot(
                 provider: provider,
-                credentials: auth.resolveCredentials(),
+                credentials: await auth.resolveCredentials(),
                 clientDisplayName: auth.clientName,
                 timeout: .seconds(max(2.0, transport.timeout)),
                 settleDuration: .milliseconds(max(50, settleMs))
@@ -459,7 +461,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
             let session = try await TimbuktuClient.openScreenSession(
                 provider: provider,
                 mode: .control,
-                credentials: auth.resolveCredentials(),
+                credentials: await auth.resolveCredentials(),
                 clientDisplayName: auth.clientName,
                 timeout: .seconds(max(2.0, transport.timeout))
             )
@@ -567,7 +569,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
             try await TimbuktuClient.sendFlashNote(
                 provider: provider,
                 note: TimbuktuFlashNote(message: message, attachments: attachments),
-                credentials: auth.resolveCredentials(),
+                credentials: await auth.resolveCredentials(),
                 clientDisplayName: auth.clientName,
                 timeout: .seconds(max(2.0, transport.timeout))
             )
