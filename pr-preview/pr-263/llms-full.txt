@@ -271,6 +271,17 @@ Any vintage Mac with built-in Ethernet, a NuBus/PDS Ethernet card, or a SCSI-to-
 sudo setcap cap_net_raw,cap_net_admin=eip /path/to/aft
 ```
 
+![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/network-interfaces.png)
+![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/network-interfaces.png)
+
+*Network interface selection in Settings → Network → Interfaces*
+
+On the vintage Mac, open **Apple menu → Control Panels → AppleTalk** and verify **Connect via** is set to **Ethernet**.
+
+![Mac OS 9.2.2 AppleTalk control panel configured to connect via Ethernet](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/classic/appletalk-ethernet.png)
+
+*Mac OS 9.2.2 AppleTalk control panel set to Ethernet*
+
 In Terminal, pass your Ethernet interface with `--interface`:
 
 ```bash
@@ -318,6 +329,12 @@ aft talk discover --ltoudp --all
 **AURP** (AppleTalk Update-Based Routing Protocol, UDP port `387`) tunnels AppleTalk networks over IP. Use it to connect with an [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), `jrouter`, or a **GlobalTalk** peer.
 
 - In the desktop app, open **Settings → Router → AURP Tunnels**, add your remote peer’s hostname or IP address, and start the router. See [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/) for zone and network-number setup.
+
+![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/router-aurp.png)
+![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/router-aurp.png)
+
+*AURP tunnel configuration in Settings → Router → AURP Tunnels*
+
 - From Terminal, pass `--aurp` to any `aft talk`, `aft afp`, or `aft print` command:
 
 ```bash
@@ -332,6 +349,15 @@ Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshga
 
 - In AfterTalk’s **Chooser**, click **Server Address…**, choose **TCP/IP**, and enter the Mac’s IP address or hostname.
 - To let vintage Macs connect to AfterTalk’s shared folders over TCP/IP, select **Enable TCP/IP** under **Settings → AppleShare** (and optionally **Advertise via SLP** for Mac OS 8.5–9 Network Browser or **Advertise via Bonjour** for Mac OS X).
+
+![Server Address dialog in AfterTalk configured to connect to a vintage Mac over TCP/IP on port 548](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/server-address-tcp.png)
+![Server Address dialog in AfterTalk configured to connect to a vintage Mac over TCP/IP on port 548](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/server-address-tcp.png)
+
+*Connecting directly over TCP/IP from Chooser → Server Address…*
+
+![Mac OS 9.2.2 TCP/IP control panel connected via Ethernet using DHCP](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/classic/tcpip-ethernet.png)
+
+*Mac OS 9.2.2 TCP/IP control panel configured for Ethernet*
 
 ## Using Wi-Fi
 
@@ -438,7 +464,7 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 1. Enable File Sharing on the vintage Mac and grant access to the disk or folder.
 2. In AfterTalk’s **Chooser**, select **AppleShare** and pick the server from the list (or click **Server Address…** to connect directly by TCP/IP hostname/IP or AppleTalk `net.node.socket`).
 3. Authenticate as a **Registered User** (supports Guest, Cleartext, Randnum, 2-Way Randnum, DHCAST128, and DHX2) or **Guest**.
-4. Select a volume and choose **AfterTalk** under **Open with** to open it in AfterTalk’s built-in Platinum file browser — or choose **macOS Finder** / **File Manager (FUSE)** to [mount it natively in your OS](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#mount-in-finder-or-on-linux).
+4. Select a volume and choose **AfterTalk** under **Open with** to open it in AfterTalk’s built-in Platinum file browser — or choose **macOS Finder** / **File Manager (FUSE)** to [mount it natively in your OS](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#mounting-shared-disks).
 
 ![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/chooser.png)
 ![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/chooser.png)
@@ -454,7 +480,7 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 - **Previewing files & resources in place:** Double-click files or choose **View Resources** — see [File and resource viewers](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#file-and-resource-viewers).
 - **Headless CLI:** For interactive or scripted transfers, use [`aft afp connect`](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/#aft-afp-connect).
 
-## Mount in Finder or on Linux
+## Mounting shared disks
 
 Mount a vintage Mac’s shared volume directly in the host OS so any application can read and write its files while preserving resource forks and Finder metadata.
 
@@ -1197,7 +1223,7 @@ Most Wi-Fi routers and access points drop raw EtherTalk frames, so AppleTalk dis
 
 ### Can browse in AfterTalk, but OS mount fails
 
-If the volume opens in AfterTalk’s built-in file browser, the AFP connection is healthy — check [Mount in Finder or on Linux](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#mount-in-finder-or-on-linux) to verify the macOS FSKit extension approval or Linux `fuse3` setup.
+If the volume opens in AfterTalk’s built-in file browser, the AFP connection is healthy — check [Mounting shared disks](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#mounting-shared-disks) to verify the macOS FSKit extension approval or Linux `fuse3` setup.
 
 ### Missed a server message or shutdown notice
 
@@ -1357,7 +1383,7 @@ AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
 ### `aft afp passwd` & `aft afp mount`
 
 - **`aft afp passwd`** changes an account password on a remote AFP server (`-H/--host`, `-u/--user`, `--old-password` / `AFTERTALK_PASSWORD`, `--new-password` / `AFTERTALK_NEW_PASSWORD`, `--uam`, plus transport flags).
-- **`aft afp mount <mount-point>`** mounts a remote AFP volume via **FUSE 3** on Linux (accepts the same host/auth/transport/volume flags as `connect`, plus `--read-only` and `--allow-other`). On macOS 26+, use `mount -F -t aft` as shown in [Mount in Finder or on Linux](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#mount-in-finder-or-on-linux).
+- **`aft afp mount <mount-point>`** mounts a remote AFP volume via **FUSE 3** on Linux (accepts the same host/auth/transport/volume flags as `connect`, plus `--read-only` and `--allow-other`). On macOS 26+, use `mount -F -t aft` as shown in [Mounting shared disks](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#mounting-shared-disks).
 
 ```bash
 mkdir -p "$HOME/MacShare"
