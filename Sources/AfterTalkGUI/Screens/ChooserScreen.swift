@@ -815,6 +815,9 @@ struct ChooserBodyView: Screen {
             ana.messageBodyDraft = ""
             ana.showSendMessageModal = true
         }
+        MenuItem("Announce / Talk...") { [self] in
+            ana.audioController.open(for: machine)
+        }
         MenuItem("Text Chat...") { [self] in
             ana.openTextChat(for: machine, useHelper: useHelper(for: machine))
         }

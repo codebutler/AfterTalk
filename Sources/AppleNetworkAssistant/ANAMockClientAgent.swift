@@ -38,6 +38,10 @@ public struct ANAMockAgentLog: Sendable, Equatable {
     public var successfulAuthCount: Int = 0
     public var arqRetransmitCount: Int = 0
     public var encryptedInputCount: Int = 0
+    public var audioControlPackets: [ANAAudioControlPacket] = []
+    public var audioDataPacketsReceived: Int = 0
+    public var audioDataBytesReceived: Int = 0
+    public var lastAudioDataPayload: [UInt8] = []
     public var chatOpenCount: Int = 0
     public var chatCloseCount: Int = 0
     public var chatKeepaliveCount: Int = 0
@@ -474,6 +478,11 @@ public actor ANAMockClientAgent {
         /// Sender-side tile cache mirror (`hash -> slot`) to emit real cache-hit records!
         var tileHashToSlot: [Int: UInt16] = [:]
         var nextCacheSlot: UInt16 = 0
+        /// Active audio mode (`0x0032` / `0x0033` Announce & Talk).
+        var audioCommand: ANAAudioCommand = .idle
+        var audioCompression: ANAAudioCompression = .pcm
+        var audioSampleRateFixed: UInt32 = ANAAudioConstants.sampleRate22050Fixed
+        var audioPeers: [ANANetAddress] = []
     }
 
     private var config: Configuration
@@ -680,6 +689,10 @@ public actor ANAMockClientAgent {
                 activeChatRemoteLine = ""
             }
             peers.removeValue(forKey: peer)
+
+        // Audio data fast-path (`0x33`, flags = 2; Classic `PROc 1001` `FUN_00004bf2`).
+        case ANAOpcodes.audioData:
+            await handleAudioData(dgram.payload, from: peer)
 
         // Screen ARQ (`0x05`: ACK `0x10` / selective NACK `0x12` retransmission!).
         case ANAOpcodes.screenARQ:
@@ -940,6 +953,9 @@ public actor ANAMockClientAgent {
             }
             await sendStatus(.ok, forOpcode: dgram.handlerID, to: peer)
 
+        case ANAOpcodes.audioControl:
+            await handleAudioControl(dgram.payload, from: peer)
+
         case ANAOpcodes.screenControl:
             await handleScreenControl(dgram.payload, from: peer)
 
@@ -951,6 +967,81 @@ public actor ANAMockClientAgent {
 
         default:
             await sendStatus(.unsupportedVersion, forOpcode: dgram.handlerID, to: peer)
+        }
+    }
+
+    private func handleAudioControl(_ payload: Data, from peer: PeerKey) async {
+        guard payload.count == ANAAudioConstants.controlPacketSize,
+              let ctrl = try? ANAAudioControlPacket.decode(payload) else {
+            return
+        }
+        log.audioControlPackets.append(ctrl)
+
+        if ctrl.command == .queryStatus {
+            let active = peers[peer]?.audioCommand ?? .idle
+            let reply = ANAAudioControlPacket(
+                command: active,
+                sampleRateFixed: peers[peer]?.audioSampleRateFixed ?? 0,
+                sampleSize: ANAAudioConstants.defaultSampleSizeBits,
+                compression: peers[peer]?.audioCompression ?? .pcm,
+                addresses: peers[peer]?.audioPeers ?? []
+            )
+            await send(
+                ANAWireCodec.makeRPCReplyDatagram(echoedOpcode: ANAOpcodes.audioControl, body: reply.encode()),
+                to: peer
+            )
+            return
+        }
+
+        guard config.privileges.contains(.sendMessages) else {
+            await sendStatus(.noPrivileges, forOpcode: ANAOpcodes.audioControl, to: peer)
+            return
+        }
+
+        switch ctrl.command {
+        case .startReceive:
+            peers[peer]?.audioCommand = .startReceive
+            peers[peer]?.audioCompression = ctrl.compression
+            peers[peer]?.audioSampleRateFixed = ctrl.sampleRateFixed
+            peers[peer]?.audioPeers = ctrl.addresses
+            await sendStatus(.ok, forOpcode: ANAOpcodes.audioControl, to: peer)
+
+        case .startTalk:
+            peers[peer]?.audioCommand = .startTalk
+            peers[peer]?.audioCompression = ctrl.compression
+            peers[peer]?.audioSampleRateFixed = ctrl.sampleRateFixed
+            peers[peer]?.audioPeers = ctrl.addresses
+            await sendStatus(.ok, forOpcode: ANAOpcodes.audioControl, to: peer)
+
+        case .startSend:
+            peers[peer]?.audioCommand = .startSend
+            peers[peer]?.audioCompression = ctrl.compression
+            peers[peer]?.audioSampleRateFixed = ctrl.sampleRateFixed
+            peers[peer]?.audioPeers = ctrl.addresses
+            await sendStatus(.ok, forOpcode: ANAOpcodes.audioControl, to: peer)
+
+        case .stop, .idle:
+            peers[peer]?.audioCommand = .idle
+            peers[peer]?.audioPeers = []
+            await sendStatus(.ok, forOpcode: ANAOpcodes.audioControl, to: peer)
+
+        case .queryStatus:
+            break
+        }
+    }
+
+    private func handleAudioData(_ payload: Data, from peer: PeerKey) async {
+        guard let session = peers[peer],
+              session.audioCommand == .startReceive || session.audioCommand == .startTalk else {
+            return
+        }
+        log.audioDataPacketsReceived += 1
+        log.audioDataBytesReceived += payload.count
+        log.lastAudioDataPayload = Array(payload)
+        // In Two-Way Talk mode, echo the received `0x0033` audio payload back to the Admin
+        // so automated loopback tests verify bidirectional audio streaming end-to-end.
+        if session.audioCommand == .startTalk {
+            await send(ANADatagram(handlerID: ANAOpcodes.audioData, payload: payload), to: peer)
         }
     }
 
@@ -1089,7 +1180,6 @@ public actor ANAMockClientAgent {
             )
         }
     }
-
     private func handleScreenControl(_ payload: Data, from peer: PeerKey) async {
         guard let ctrl = try? ANAWireCodec.decodeScreenControl(payload) else {
             await sendStatus(.generalError, forOpcode: ANAOpcodes.screenControl, to: peer)

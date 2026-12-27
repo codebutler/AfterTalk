@@ -164,6 +164,8 @@ Verified across `ARD Agent` (`FUN_0000b200` registrations at `0x0000c61c` lines 
 | `0x002E` | 46 | A→M | — | — | **AppleTalk Ping / Echo Reply** |
 | `0x002F` | 47 | M→A | No | `0x80000040` | **Scheduled Tasks / Automated Copy Config** (`0x396` = 918 B, OS X 10.2+) |
 | `0x0030` | 48 | M→A | No | `0x80000040` | **Enumerate / Cancel NetBoot BSDP Images** (`0x31` streams `0x204` B entries) |
+| `0x0032` | 50 | Both | No (f=1) | `0x80000001` | **Audio Announce / Talk Control** (`0x204` = 516 B: `1`=startReceive/Announce, `2`=startTalk, `3`=startSend, `4`=stop, `8`=queryStatus; Classic `PROc 1001`) |
+| `0x0033` | 51 | Both | Yes (f=2) | — | **Audio Data Stream** (raw audio bytes, max `0x200` = 512 B/pkt: 8-bit unsigned PCM `'NONE'`, MACE 3:1 `'MAC3'`, or MACE 6:1 `'MAC6'`; Classic `PROc 1001`) |
 | `0x0034` | 52 | M→A | No | `0x80000040` | **Verify Disk / Disk Repair** |
 | `0x0035` | 53 | M→A | No | `0x80000001` | **Text Chat (Admin → Client)** (`sub=2` close, `3` text line, `4` keepalive) |
 | `0x0036` | 54 | A→M | — | — | **Text Chat (Client → Admin)** |
@@ -422,7 +424,44 @@ Verified in `Remote Desktop` (`FUN_00062de8 @ 0x00062de8`, `FUN_00004cfc @ 0x000
 - **Power Control (`0x3D`):** Requires `naprivs & 0x80000080` (`Handler_0x3d @ 0x0002e2cc`, `FUN_0000e904 @ 0x0000e904`); `Int16` BE action at payload offset `+2`: `1`=Restart, `2`=Shut Down, `3`=Force Restart, `4`=Force Shut Down, `5`=Wake Up, `6`=Sleep. Replies `0x0000` twice via `0x0000` before executing AppleEvent `'rest'`/`'shut'` or `/sbin/shutdown`.
 - **File Copy / Push / Package Install (`0x28`, `0x0F`, `0x2A`, `0x02`, `0x2B`, `0x29`):** Requires `naprivs & 0x80000004` (`Handler_0x29 @ 0x000347a4`, `Handler_0x28 @ 0x0003821c`, `Handler_0x0f @ 0x0002ca24`, `FUN_0002be58 @ 0x0002be58`). Supports dual-fork Mac files (`forkType` `1` = resource, `2` = data), 22-byte block headers (`0x16` B), selective retransmission ACKs on `0x02`, progress reports on `0x2B`, and OS X `/usr/sbin/installer -pkg ... -target /` execution!
 - **Wake-on-LAN (`0x1388` = 5000):** 106-byte UDP 3283 packet (`Remote Desktop @ 0x000145f4`).
-- **Other Admin Commands:** Rename (`0x0C`), Delete (`0x24`/`0x25`), Empty Trash (`0x26`), Text Chat (`0x35`/`0x36`), Log Out (`0x41`), Open App/Item (`0x42`), Change Settings (`0x45`), Schedule (`0x2F`), NetBoot BSDP (`0x30`/`0x31`/`0x3B`), Verify Disk (`0x34`).
+- **Other Admin Commands:** Rename (`0x0C`), Delete (`0x24`/`0x25`), Empty Trash (`0x26`), Audio Announce / Talk (`0x32`/`0x33`), Text Chat (`0x35`/`0x36`), Log Out (`0x41`), Open App/Item (`0x42`), Change Settings (`0x45`), Schedule (`0x2F`), NetBoot BSDP (`0x30`/`0x31`/`0x3B`), Verify Disk (`0x34`).
+
+### 6.3 Audio Announce & Two-Way Voice Talk (`0x32` / `0x33`)
+Verified directly from authentic Classic Mac OS **ANA 4.0.3 Client** (`Network Assistant Startup.bin`, resource **`PROc 1001`**, 68k code resource, 28,686 B, SHA-256 `dd6781b2598d4f84c5f4fab92a56bdba2b83cac803eebf8a984d383f4f9e3216`) and **ANA 4.0.1 Admin** (`Network_Assistant.pef`, SHA-256 `a34f32bc46250c44ccf40fe1eb20e7e1a104a6784f7f4f10255632be7556a3bd`):
+- **`PROc 1001` key functions:**
+  - `FUN_00006d96 @ 0x6d96` (`'SOUN'` state struct `0x15E6` B): registers handler `0x0032` (`flags = 1`, authenticated) and handler `0x0033` (`flags = 2`, fast-path).
+  - `FUN_00004936 @ 0x4936`: Opcode `0x32` Audio Control handler (enforces exact `0x0204` = 516 B payload length at `0x4956` and `naprivs & 0x80000001` at `0x4a66`).
+  - `FUN_000045dc @ 0x45dc`: Audio state machine (`case 1` receive-only Announce, `case 2` full-duplex Talk + plays `'snd ' 1000` `"phone sound"`, `case 3` send-only Announce, `case 4` stop, `case 6` error/timeout abort; `0x708` = 1,800 ticks = **30-second** receive inactivity timeout at `0x48e0`).
+  - `FUN_00004f42 @ 0x4f42`: Opens Classic Sound Manager channel (`SndNewChannel` `0xA807`, `initMono | initNoInterp = 0x84` plus `initMACE3 = 0x300` or `initMACE6 = 0x400`), unmutes `'sdev'`/`'smut'` if muted, configures `SoundHeader` (`stdSH = 0x00`) or `CmpSoundHeader` (`cmpSH = 0xFE`).
+  - `FUN_00004bf2 @ 0x4bf2`: Opcode `0x33` Audio Data receive handler (filters sender `NetAddress` against primary `+0x10` or secondary `+0x1A` via `FUN_0000614e`, queues `bufferCmd = 0x0051` + `callBackCmd = 0x000D` across an 8-slot SoundHeader ring).
+  - `FUN_0000543c @ 0x543c`, `FUN_0000587c @ 0x587c`, `FUN_00005cee @ 0x5cee`: Sound Input Manager (`SPBRecord` `0x03200014`) double-buffered capture, 16→8-bit unsigned conversion (`hiByte ^ 0x80`), Fixed-point resampling to `22050 Hz` (`0x56220000`) when not already `22050` / `22254.545 Hz`, optional `Comp3to1` (`0x00040010`) or `Comp6to1` (`0x000C0010`), and chunked transmission on opcode `0x0033` in packets of **`<= 512` bytes (`0x0200`)**.
+- **ANA 4.0.1 Admin (`Network_Assistant.pef`):**
+  - `FUN_1000850c @ 0x1000850c`: populates `+0x02` sample rate (`0x56EE8BA3` = `22,254.545 Hz` `rate22khz`), `+0x06` sample size (`8`), `+0x08` compressionID (`0`/`3`/`4`), and `+0x0A` 4CC (`'NONE'`/`'MAC3'`/`'MAC6'`) based on link speed tier (Fast Ethernet Talk uses `0`/`'NONE'`; Fast/Medium Announce uses `3`/`'MAC3'`; Slow links use `4`/`'MAC6'`).
+  - `FUN_100082bc @ 0x100082bc`: sends `0x32` with `command = 4` (Stop), payload length `0x204` (516 B).
+
+#### Opcode `0x0032` Audio Control Payload (`0x0204` = 516 Bytes, Mandatory Exact Length)
+
+| Offset | Size | Type | Field | Description |
+|---|---|---|---|---|
+| `+0x00..+0x01` | 2 | `UInt16` BE | `command` | `1` = Start Receive (Announce to Client), `2` = Start Two-Way Talk, `3` = Start Send (Announce sender), `4` = Stop Audio, `8` = Query Status |
+| `+0x02..+0x05` | 4 | `UInt32` BE | `sampleRate` | Unsigned Fixed 16.16 Hz (`0x56220000` = 22,050 Hz, `0x56EE8BA3` = 22,254.545 Hz, `0x2B110000` = 11,025 Hz) |
+| `+0x06..+0x07` | 2 | `UInt16` BE | `sampleSize` | Bits per uncompressed sample (`8`) |
+| `+0x08..+0x09` | 2 | `UInt16` BE | `compressionID` | `0` = Uncompressed 8-bit unsigned mono PCM, `3` = MACE 3:1, `4` = MACE 6:1 |
+| `+0x0A..+0x0D` | 4 | 4CC | `compressionType` | `'NONE'` (`0x4E4F4E45`), `'MAC3'` (`0x4D414333`), or `'MAC6'` (`0x4D414336`) |
+| `+0x0E..+0x0F` | 2 | `UInt16` BE | `addressCount` | Count of valid 10-byte `NetAddress` entries (`0..50`) |
+| `+0x10..+0x203` | 500 | `50 × 10 B` | `addresses` | Up to 50 × 10-byte `NetAddress` entries. For `cmd=1` (Announce) and `cmd=2` (Talk), `addresses[0]` (and optional `addresses[1]` for `cmd=1`) **MUST** carry the Admin's actual source `NetAddress` (AppleTalk `net.node.socket` or routed IPv4 address), because `FUN_00004bf2` drops any `0x33` datagram whose source address fails `FUN_0000614e` equality! |
+
+- **Synchronous `0x0000` Replies to `0x0032`:**
+  - `command == 8` (Query): echoes `0x0032` + full 516-byte struct with active mode at `+0x00..+0x01`, peer count at `+0x0E..+0x0F`, and active peer `NetAddress`es at `+0x10..`.
+  - `command == 1..4`: echoes `0x0032` + 2-byte `Int16` BE status (`0` = OK, `1` = Command failed, `2` = Out of memory, `7` = Sound hardware in use, `0x13` = Not authorized, `0x15` = Talk not supported / no full-duplex mic or PowerBook Duo).
+- **Talk Capability Check (`cmd = 2`, `FUN_00004936 @ 0x4ae0..0x4b5c`):**
+  - Requires `Gestalt('snd ') & 0x40` (`gestaltPlayAndRecord`), `Gestalt('mach') != 0x7C` (PowerBook Duo), and initialized Sound Input device (`A2 + 0x38 != 0`); otherwise returns `0x0015` (`Talk not supported`).
+
+#### Opcode `0x0033` Audio Data Datagram (`<= 0x0200` = 512 Bytes Raw Payload)
+- **No sub-header or sequence prefix:** Immediately after the 4-byte NetCommander header (`[0x00, 0x33, lenHi, lenLo]`), bytes `+4..` contain raw audio samples/frames directly:
+  - **`compressionID == 0` (`'NONE'`):** Uncompressed 8-bit unsigned mono PCM (`0x80` = silence); 512 B ≈ 23.2 ms @ 22,050 Hz.
+  - **`compressionID == 3` (`'MAC3'`):** MACE 3:1 mono frames (`2` bytes per 6 samples; `numFrames = payloadLength / 2`); 512 B = 256 frames = 1,536 samples ≈ 69.7 ms @ 22,050 Hz.
+  - **`compressionID == 4` (`'MAC6'`):** MACE 6:1 mono frames (`1` byte per 6 samples; `numFrames = payloadLength`); 512 B = 512 frames = 3,072 samples ≈ 139.3 ms @ 22,050 Hz.
 
 ---
 

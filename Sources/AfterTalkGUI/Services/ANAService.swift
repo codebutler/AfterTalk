@@ -236,6 +236,9 @@ final class ANAService {
     /// Active open real-time Text Chat windows (`0x0035` / `0x0036`).
     var chatWindows: [ANAChatWindow] = []
 
+    /// Controller for the Audio Announce / Two-Way Voice Talk window (`0x32` / `0x33`).
+    let audioController = ANAAudioController()
+
     // MARK: - Main Window Modal States
 
     @State var showPasswordModal: Bool = false
@@ -277,6 +280,7 @@ final class ANAService {
         case emptyTrash
         case logoutUser
         case powerAction(ANAPowerAction)
+        case openAudioDialog
     }
 
     private var discoveryTask: Task<Void, Never>?
@@ -509,6 +513,7 @@ final class ANAService {
     }
 
     func stopAll() {
+        audioController.stop()
         discoveryTask?.cancel()
         discoveryTask = nil
         isDiscovering = false
@@ -1095,6 +1100,10 @@ final class ANAService {
 
     // MARK: - Password Auth Prompt & Live Session Establishment
 
+    func requestAudioAuthentication(for machine: ANALabMachine) {
+        promptPassword(for: machine, action: .openAudioDialog)
+    }
+
     private func promptPassword(for machine: ANALabMachine, action: PendingAuthAction) {
         pendingAuthMachineID = machine.id
         pendingAuthAction = action
@@ -1194,6 +1203,8 @@ final class ANAService {
                     self.logoutUser(on: machine, useHelper: useHelper)
                 case .powerAction(let power):
                     self.performPowerAction(power, on: machine, useHelper: useHelper)
+                case .openAudioDialog:
+                    self.audioController.open(for: machine)
                 }
             } catch {
                 self.passwordPromptError = PlatinumForm.friendlyError(error)
