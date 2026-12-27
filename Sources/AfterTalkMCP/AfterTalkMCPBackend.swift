@@ -413,6 +413,21 @@ public protocol AfterTalkMCPBackend: Sendable {
         credentials: CredentialRef?,
         timeoutSeconds: Double
     ) async throws -> (payload: Value, pngData: Data?)
+    func anaAnnounceAudio(
+        target: String?,
+        anaSessionID: String?,
+        filePath: String?,
+        chime: Bool,
+        toneHz: Double?,
+        durationSeconds: Double?,
+        codec: String?,
+        sampleRateHz: Double?,
+        gain: Double?,
+        paceRealTime: Bool,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
 
     // MARK: Timbuktu Pro Remote Screen, Control & FlashNotes
     func timbuktuDiscover(

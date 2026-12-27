@@ -815,6 +815,9 @@ struct ChooserBodyView: Screen {
             ana.messageBodyDraft = ""
             ana.showSendMessageModal = true
         }
+        MenuItem("Announce / Talk...") { [self] in
+            ana.audioController.open(for: machine)
+        }
         MenuItem(machine.isScreenLocked ? "Unlock Screen" : "Lock Screen...") { [self] in
             if machine.isScreenLocked {
                 ana.setScreenLocked(for: machine, locked: false, message: "", useHelper: useHelper(for: machine))

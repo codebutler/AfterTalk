@@ -175,6 +175,26 @@ extension ScreenshotCapture {
         await waitFrames(400)
         await snap("ana-remote-control.png", in: outputDir, focusedOnly: true)
 
+        // 6b. Classic Mac OS 9 Platinum Audio Announce / Talk window (Light & Dark Platinum)
+        if let first = ana.machines.first {
+            let prevAppearance = appState.currentAppearanceMode
+            ana.remoteWindows.removeAll()
+            appState.selectAppearanceMode(.light)
+            ana.audioController.seedForScreenshot(machine: first)
+            SetWindowFocus.now(ANAAudioDialog.windowID)
+            await waitFrames(350)
+            await snap("ana-audio-dialog-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            SetWindowFocus.now(ANAAudioDialog.windowID)
+            await waitFrames(350)
+            await snap("ana-audio-dialog-dark.png", in: outputDir, focusedOnly: true)
+
+            ana.audioController.stop()
+            ana.audioController.isOpen = false
+            appState.selectAppearanceMode(prevAppearance)
+        }
+
         ana.remoteWindows.removeAll()
         ana.stopAll()
 

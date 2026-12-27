@@ -118,6 +118,12 @@ struct AfterTalkScene: Scene {
             state.anaService.remoteWindows.removeAll { !$0.isOpen }
             state.anaService.handleClosedRemoteWindows(closedRemote)
         }
+        if state.anaService.audioController.isOpen {
+            ANAAudioDialog(appState: state).render()
+            if !state.anaService.audioController.isOpen {
+                state.anaService.audioController.stop()
+            }
+        }
         for tbWin in state.timbuktuService.remoteWindows {
             if tbWin.isOpen {
                 TimbuktuRemoteScreenView(window: tbWin, appState: state).render()
