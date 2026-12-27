@@ -160,7 +160,7 @@ extension ScreenshotCapture {
 
         // 5b. Classic Mac OS 9 Platinum Share Screen dialog over Chooser (Light + Dark Platinum, Display + Window modes)
         if let first = ana.machines.first {
-            let prevAppearance = appState.currentAppearanceMode
+            let prevAppearance = appState.effectiveAppearanceMode
             appState.selectAppearanceMode(.light)
             ana.openShareScreenDialog(for: first)
             ana.shareScreen.sourceKindRaw = ANAShareScreenSourceKind.hostDisplay.rawValue
@@ -188,7 +188,7 @@ extension ScreenshotCapture {
 
         // 5c. Copy Items & Quit Applications Platinum dialogs (Light + Dark Platinum)
         if let first = ana.machines.first {
-            let prevAppearance = appState.currentAppearanceMode
+            let prevAppearance = appState.effectiveAppearanceMode
 
             appState.selectAppearanceMode(.light)
             ana.copyItemsSourcePathDraft = "/Users/Shared/MacLab/SimpleText_1.4.bin"
@@ -218,14 +218,17 @@ extension ScreenshotCapture {
             appState.selectAppearanceMode(prevAppearance)
             await waitFrames(200)
         }
-        // 6. Dedicated Remote Screen Control window displaying genuine Mac OS 9.2.2 ANA capture
+        // 6. Dedicated Remote Screen Control window displaying genuine Mac OS 9.2.2 capture
         appState.showMainWindow = false
         if let first = ana.machines.first {
             ana.openRemoteScreen(for: first, controlMode: true, useHelper: false)
             if let anaWin = ana.remoteWindows.last,
                let decoded = TimbuktuService.loadRealCapturePNG(
                    envKey: "AFTERTALK_ANA_CAPTURE_PNG",
-                   fallbackRelativePath: "docs/test-matrix/artifacts/20261226-wave5b/ana003-after-ddp-fullscreen.png"
+                   fallbackRelativePath: "website/public/classic/remote-macos9-desktop.png"
+               ) ?? TimbuktuService.loadRealCapturePNG(
+                   envKey: "AFTERTALK_ANA_CAPTURE_PNG",
+                   fallbackRelativePath: "website/public/classic/hero-macos9-finder.png"
                ),
                var fb = try? ANAFramebuffer(width: decoded.width, height: decoded.height) {
                 try? fb.replaceRGBA(decoded.rgba, width: decoded.width, height: decoded.height)
@@ -238,7 +241,7 @@ extension ScreenshotCapture {
 
         // 6b. Classic Mac OS 9 Platinum Audio Announce / Talk window (Light & Dark Platinum)
         if let first = ana.machines.first {
-            let prevAppearance = appState.currentAppearanceMode
+            let prevAppearance = appState.effectiveAppearanceMode
             ana.remoteWindows.removeAll()
             appState.selectAppearanceMode(.light)
             ana.audioController.seedForScreenshot(machine: first)
@@ -258,7 +261,7 @@ extension ScreenshotCapture {
 
         // 6c. Dedicated Platinum Text Chat window (Light & Dark Platinum)
         if let first = ana.machines.first {
-            let prevAppearance = appState.currentAppearanceMode
+            let prevAppearance = appState.effectiveAppearanceMode
             ana.remoteWindows.removeAll()
             appState.selectAppearanceMode(.light)
             ana.openDemoTextChat(for: first)
@@ -278,7 +281,7 @@ extension ScreenshotCapture {
         // 7. Dedicated Platinum Timbuktu Remote Screen Control window displaying genuine System 7.5.5 pixels
         //    (captured in both Light and Dark Platinum modes)
         if let q700 = tb.hosts.first(where: { $0.endpoint.name == "Quadra 700" }) {
-            let prevAppearance = appState.currentAppearanceMode
+            let prevAppearance = appState.effectiveAppearanceMode
             appState.selectAppearanceMode(.light)
             tb.openDemoRemoteScreen(for: q700, controlMode: true)
             await waitFrames(400)
