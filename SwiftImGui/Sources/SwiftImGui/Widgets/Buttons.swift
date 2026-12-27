@@ -37,11 +37,27 @@ public struct Button: UIComponent {
     }
 
     public func render() {
+        let disabled = CImGui_IsCurrentItemDisabled()
         if isDefaultButton {
             PlatinumSetNextButtonDefault(true)
         }
-        if ImGui.Button(label, size) {
+        let pressed = ImGui.Button(label, size)
+        let buttonID = ImGui.GetItemID()
+        if pressed {
+            MainActor.assumeIsolated {
+                KeyboardNavState.shared.markEnterConsumed()
+            }
             action?()
+        } else if isDefaultButton {
+            let shouldAutoSubmit = MainActor.assumeIsolated {
+                KeyboardNavState.shared.shouldDefaultButtonFireOnEnter(buttonID: buttonID, isDisabled: disabled)
+            }
+            if shouldAutoSubmit {
+                MainActor.assumeIsolated {
+                    KeyboardNavState.shared.markEnterConsumed()
+                }
+                action?()
+            }
         }
     }
 }
@@ -265,6 +281,14 @@ public struct RadioButtonInt: UIComponent {
         value.withUnsafeMutablePointer { ptr in
             _ = ImGui.RadioButton(label, ptr, buttonValue)
         }
+        let itemID = ImGui.GetItemID()
+        let autoSelect = MainActor.assumeIsolated { () -> Bool in
+            KeyboardNavState.shared.registerRadioButton(id: itemID)
+            return KeyboardNavState.shared.shouldAutoSelectRadioOnArrowMove(id: itemID)
+        }
+        if autoSelect {
+            value.setIfChanged(buttonValue)
+        }
     }
 }
 
@@ -416,10 +440,15 @@ public struct PlatinumBevelButton: UIComponent {
             return Self.standardPopupWasOpen.contains(popupId) || ImGui.IsPopupOpen(popupId, 0)
         }()
 
-        let clicked = ImGui.InvisibleButton(id, buttonSize, 0)
+        let clicked = ImGui.InvisibleButton(id, buttonSize, ImGuiButtonFlags(ImGuiButtonFlags_EnableNav.rawValue))
+        let itemID = ImGui.GetItemID()
         let held = ImGui.IsItemActive()
         let hovered = ImGui.IsItemHovered(0)
         let activated = ImGui.IsItemActivated()
+        let keyboardOpenMenu = menuContent != nil
+            && CImGui_IsNavFocusOnItem(itemID)
+            && !wasOpenBeforeClick
+            && (ImGui.IsKeyPressed(ImGuiKey_DownArrow, false) || ImGui.IsKeyPressed(ImGuiKey_UpArrow, false))
 
         if menuContent != nil && !isNativeMultiWindow {
             // In standard ImGui mode, clicking outside a popup dismisses it on mouse-down
@@ -430,11 +459,11 @@ public struct PlatinumBevelButton: UIComponent {
             }
         }
 
-        if clicked {
+        if clicked || keyboardOpenMenu {
             if menuContent != nil {
                 if isNativeMultiWindow {
                     let dismissedOnMouseDown = NativeWindowManager.shared.consumePopupDismissedOnMouseDown(id: popupId)
-                    if dismissedOnMouseDown {
+                    if dismissedOnMouseDown && !keyboardOpenMenu {
                         // Already dismissed by the mouse-down that began this click; keep closed.
                     } else if NativeWindowManager.shared.isPopupOpen(id: popupId) {
                         NativeWindowManager.shared.dismissAllPopups()
@@ -443,7 +472,7 @@ public struct PlatinumBevelButton: UIComponent {
                     }
                 } else {
                     let suppressed = Self.standardSuppressReopen.remove(popupId) != nil
-                    if suppressed || wasOpenBeforeClick {
+                    if (suppressed || wasOpenBeforeClick) && !keyboardOpenMenu {
                         // Keep closed when clicking the already-open bevel button again.
                     } else {
                         ImGui.OpenPopup(popupId, 0)
@@ -509,6 +538,11 @@ public struct PlatinumBevelButton: UIComponent {
             if badgeCount > 0 {
                 let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
                 Self.drawClassicPixelBadge(dl: dl, label: badgeLabel, rightEdge: Float(r) - 3, topEdge: Float(t) + 3, active: winActive)
+            }
+
+            // Classic Mac OS 9 Appearance Manager keyboard focus ring when keyboard-focused
+            if winActive && CImGui_IsNavFocusOnItem(itemID) {
+                PlatinumDrawFocusRing(dl, pos, ImVec2(pos.x + buttonSize.x, pos.y + buttonSize.y), true)
             }
         }
 

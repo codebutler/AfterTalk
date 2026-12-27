@@ -4153,8 +4153,8 @@ void ImGui::RenderFrame(ImVec2 p_min, ImVec2 p_max, ImU32 fill_col, bool borders
     {
         bool is_disabled = (g.CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
         bool is_focused = !is_disabled &&
-                          ((g.NavId == g.LastItemData.ID) ||
-                           (g.ActiveId == g.LastItemData.ID));
+                          ((g.ActiveId == g.LastItemData.ID) ||
+                           (g.NavId == g.LastItemData.ID && g.NavCursorVisible));
         platinum_draw_edit_text_frame(window->DrawList,
             (int)p_min.x, (int)p_min.y, (int)p_max.x, (int)p_max.y,
             PlatinumIsWindowActive() && !is_disabled, is_focused);
@@ -4195,9 +4195,12 @@ void ImGui::RenderColorComponentMarker(const ImRect& bb, ImU32 col, float roundi
 void ImGui::RenderNavCursor(const ImRect& bb, ImGuiID id, ImGuiNavRenderCursorFlags flags, float rounding)
 {
     ImGuiContext& g = *GImGui;
-    // Platinum: never draw ImGui's nav cursor — Platinum uses its own focus ring (CDEF 17)
+    // Platinum: render authentic Mac OS 8/9 Appearance Manager 2px keyboard focus ring
     if (g.Style.FrameBorderSize > 0.0f)
+    {
+        PlatinumRenderNavCursor(g.CurrentWindow, bb, id, flags);
         return;
+    }
     if (id != g.NavId)
         return;
     if (!g.NavCursorVisible && !(flags & ImGuiNavRenderCursorFlags_AlwaysDraw))
@@ -14899,7 +14902,9 @@ static void ImGui::NavUpdateCancelRequest()
     ImGuiContext& g = *GImGui;
     const bool nav_gamepad_active = (g.IO.ConfigFlags & ImGuiConfigFlags_NavEnableGamepad) != 0 && (g.IO.BackendFlags & ImGuiBackendFlags_HasGamepad) != 0;
     const bool nav_keyboard_active = (g.IO.ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard) != 0;
-    if (!(nav_keyboard_active && IsKeyPressed(ImGuiKey_Escape, 0, ImGuiKeyOwner_NoOwner)) && !(nav_gamepad_active && IsKeyPressed(ImGuiKey_NavGamepadCancel, 0, ImGuiKeyOwner_NoOwner)))
+    const bool cmd_only = g.IO.ConfigMacOSXBehaviors ? (g.IO.KeyCtrl && !g.IO.KeySuper) : (g.IO.KeySuper && !g.IO.KeyCtrl);
+    const bool cmd_period_cancel = nav_keyboard_active && cmd_only && !g.IO.KeyAlt && !g.IO.KeyShift && IsKeyPressed(ImGuiKey_Period, 0, ImGuiKeyOwner_NoOwner);
+    if (!(nav_keyboard_active && (IsKeyPressed(ImGuiKey_Escape, 0, ImGuiKeyOwner_NoOwner) || cmd_period_cancel)) && !(nav_gamepad_active && IsKeyPressed(ImGuiKey_NavGamepadCancel, 0, ImGuiKeyOwner_NoOwner)))
         return;
 
     IMGUI_DEBUG_LOG_NAV("[nav] NavUpdateCancelRequest()\n");

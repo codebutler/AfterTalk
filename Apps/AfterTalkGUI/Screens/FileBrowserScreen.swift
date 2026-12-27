@@ -128,7 +128,19 @@ struct FileBrowserScreen: Screen {
 
         // Cmd+A/O/Up/R/D/Backspace/I/N are owned by the native macOS menu bar in main.swift
         // so they never double-fire. Keep non-menu keyboard actions here.
-        KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Home.rawValue), suppressWhenControlFocused: true) { [self] in
+            navigateToEdge(toStart: true)
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_End.rawValue), suppressWhenControlFocused: true) { [self] in
+            navigateToEdge(toStart: false)
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_PageUp.rawValue), suppressWhenControlFocused: true) { [self] in
+            navigatePage(deltaPages: -1)
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_PageDown.rawValue), suppressWhenControlFocused: true) { [self] in
+            navigatePage(deltaPages: 1)
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
             if session.selectedItems.count == 1 {
                 session.showRenameDialog = true
             }
@@ -139,11 +151,38 @@ struct FileBrowserScreen: Screen {
     }
 
     @UIBuilder private func handleTypeAheadIfFocused() -> Void {
-        if UI.isWindowActive {
+        if UI.isWindowFocused() && !UI.isWantTextInput {
             let typed = UI.typedCharacters
             if !typed.isEmpty {
                 let _ = { session.handleTypeAhead(typed) }()
             }
+        }
+    }
+
+    private func navigateToEdge(toStart: Bool) {
+        if session.viewMode == .icon {
+            guard let target = toStart ? session.items.first : session.items.last else { return }
+            session.selectedNodeIDs = [target.nodeID]
+        } else {
+            let rows = session.listRows
+            guard let target = toStart ? rows.first : rows.last else { return }
+            session.selectedNodeIDs = [target.item.nodeID]
+        }
+    }
+
+    private func navigatePage(deltaPages: Int) {
+        let step = 10
+        if session.viewMode == .icon {
+            guard !session.items.isEmpty else { return }
+            let curIdx = session.selectedIndices.max() ?? 0
+            let nextIdx = max(0, min(session.items.count - 1, curIdx + deltaPages * step))
+            session.selectedNodeIDs = [session.items[nextIdx].nodeID]
+        } else {
+            let rows = session.listRows
+            guard !rows.isEmpty else { return }
+            let curRowIdx = rows.firstIndex(where: { session.selectedNodeIDs.contains($0.item.nodeID) }) ?? 0
+            let nextIdx = max(0, min(rows.count - 1, curRowIdx + deltaPages * step))
+            session.selectedNodeIDs = [rows[nextIdx].item.nodeID]
         }
     }
 

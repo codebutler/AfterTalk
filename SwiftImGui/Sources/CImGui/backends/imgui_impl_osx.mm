@@ -228,8 +228,18 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
     // Call to the macOS input manager system while the owning context is active.
     [self interpretKeyEvents:@[event]];
     ImGui::SetCurrentContext(prevCtx);
-    if (!handled)
+    // SWIFTIMGUI_PATCH: Never forward plain navigation/activation/text keys or Cmd+.
+    // up to NSWindow (which would trigger NSBeep() or hijack Tab for AppKit's key-view loop).
+    NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    bool isCmdPeriod = (mods == NSEventModifierFlagCommand) && (event.keyCode == kVK_ANSI_Period);
+    bool isSystemMenuShortcut = ((mods & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0) && !isCmdPeriod;
+    if (!handled && isSystemMenuShortcut)
         [super keyDown:event];
+}
+
+- (void)cancelOperation:(id)sender
+{
+    // Silence AppKit default beep on Escape / Cmd+. while Dear ImGui handles Cancel.
 }
 
 - (void)keyUp:(NSEvent*)event

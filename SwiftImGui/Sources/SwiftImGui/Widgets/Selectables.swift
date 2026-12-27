@@ -106,6 +106,9 @@ public struct Combo: UIComponent {
                                 currentItem.setIfChanged(Int32(i))
                                 NativeWindowManager.shared.closeCurrentOverlay()
                             }
+                            if isSelected {
+                                ImGui.SetItemDefaultFocus()
+                            }
                         }
                     }
                 }

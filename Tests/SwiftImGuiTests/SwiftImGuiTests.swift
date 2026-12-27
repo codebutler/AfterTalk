@@ -1312,3 +1312,452 @@ struct OpenGLContextProfileTests {
         #expect(profiles == [.gles30])
     }
 }
+
+// MARK: - Keyboard Navigation, Focus Rings & Type-Ahead Tests
+
+@Suite("SwiftImGui Keyboard Navigation & Focus Rings", .serialized)
+@MainActor
+struct KeyboardNavigationTests {
+    @Test("Platinum focus ring color adapts to Light, Dark, colored, and achromatic schemes")
+    func platinumFocusRingColors() {
+        withHeadlessImGuiContext {
+            defer {
+                PlatinumSetDarkMode(false)
+                PlatinumSetColorScheme(0x99, 0x99, 0xCC, 0xBB, 0xBB, 0xEE, 0x77, 0x77, 0xAA, 0x55, 0x55, 0x88, 0x33, 0x33, 0x66)
+            }
+
+            // Light Lavender
+            PlatinumSetDarkMode(false)
+            PlatinumSetColorScheme(0x99, 0x99, 0xCC, 0xBB, 0xBB, 0xEE, 0x77, 0x77, 0xAA, 0x55, 0x55, 0x88, 0x33, 0x33, 0x66)
+            var r: UInt8 = 0, g: UInt8 = 0, b: UInt8 = 0
+            PlatinumGetFocusRingColor(&r, &g, &b)
+            #expect(r == 0x77 && g == 0x77 && b == 0xAA)
+
+            // Light Achromatic (Silver) uses classic Appearance Manager indigo focus accent
+            PlatinumSetColorScheme(0xCC, 0xCC, 0xCC, 0xEE, 0xEE, 0xEE, 0xAA, 0xAA, 0xAA, 0x77, 0x77, 0x77, 0x55, 0x55, 0x55)
+            PlatinumGetFocusRingColor(&r, &g, &b)
+            #expect(r == 0x55 && g == 0x66 && b == 0xAA)
+
+            // Dark Lavender boosts luminance for clear visibility on #2B2B2F dark chrome
+            PlatinumSetDarkMode(true)
+            PlatinumSetColorScheme(0x99, 0x99, 0xCC, 0xBB, 0xBB, 0xEE, 0x77, 0x77, 0xAA, 0x55, 0x55, 0x88, 0x33, 0x33, 0x66)
+            PlatinumGetFocusRingColor(&r, &g, &b)
+            #expect(b > r)
+            #expect(b >= 0xA0)
+
+            // Dark Achromatic (Silver)
+            PlatinumSetColorScheme(0xCC, 0xCC, 0xCC, 0xEE, 0xEE, 0xEE, 0xAA, 0xAA, 0xAA, 0x77, 0x77, 0x77, 0x55, 0x55, 0x55)
+            PlatinumGetFocusRingColor(&r, &g, &b)
+            #expect(r == 0x7A && g == 0x9E && b == 0xD8)
+        }
+    }
+
+    @Test("Tab and Shift-Tab traverse across Child boundaries and all Platinum control types")
+    func tabTraversalAcrossControlsAndChild() {
+        withHeadlessImGuiContext {
+            var checked = false
+            var radio: Int32 = 0
+            var tabIdx: Int32 = 0
+            var listSel: Int32 = 1
+            var triOpen = false
+            var tapCount = 0
+
+            let checkedB = Binding(get: { checked }, set: { checked = $0 })
+            let radioB = Binding(get: { radio }, set: { radio = $0 })
+            let tabB = Binding(get: { tabIdx }, set: { tabIdx = $0 })
+            let listB = Binding(get: { listSel }, set: { listSel = $0 })
+
+            var capturedIDs: [String: ImGuiID] = [:]
+
+            @MainActor @UIBuilder func renderForm() -> Void {
+                Window("TabTraversalTest", size: ImVec2(520, 420), sizeCondition: .always) {
+                    Checkbox("Enable AppleTalk", value: checkedB)
+                    let _ = { capturedIDs["checkbox"] = ImGui.GetItemID() }()
+
+                    RadioButtonInt("Option A", value: radioB, buttonValue: 0)
+                    let _ = { capturedIDs["radioA"] = ImGui.GetItemID() }()
+                    RadioButtonInt("Option B", value: radioB, buttonValue: 1)
+                    let _ = { capturedIDs["radioB"] = ImGui.GetItemID() }()
+
+                    Child("##inner_list", size: ImVec2(240, 90), childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+                        SelectableList(count: 4, selection: listB) { i in
+                            Text("Server \(i)")
+                        }
+                    }
+
+                    DisclosureTriangle("##tri", isOpen: triOpen) {
+                        triOpen.toggle()
+                    }
+                    let _ = { capturedIDs["tri"] = ImGui.GetItemID() }()
+
+                    TapArea("##tile", size: ImVec2(60, 40)) {
+                        Text("Tile")
+                    }
+                    .onTap { tapCount += 1 }
+                    let _ = {
+                        capturedIDs["tile"] = "##tile".withCString { cstr in
+                            ImGui.GetID(cstr, cstr + strlen(cstr))
+                        }
+                    }()
+
+                    PlatinumTabView("##tabs", tabs: ["General", "Advanced"], selection: tabB) {
+                        Button("Inside Tab") {}
+                        let _ = { capturedIDs["insideTabBtn"] = ImGui.GetItemID() }()
+                    }
+
+                    Button("Cancel") {}
+                    let _ = { capturedIDs["cancel"] = ImGui.GetItemID() }()
+                    SameLine()
+                    Button("OK") {}.isDefault(true)
+                    let _ = { capturedIDs["ok"] = ImGui.GetItemID() }()
+                }
+            }
+
+            // Warm-up frames (idle: nav cursor must stay hidden)
+            for _ in 0..<2 {
+                runHeadlessFrame(renderForm)
+            }
+            #expect(!UI.isNavCursorVisible)
+
+            // Walk forward with Tab and verify every control (including inside Child and PlatinumTabView) is visited
+            var visitedNavIDs: [ImGuiID] = []
+            for _ in 0..<14 {
+                UI.injectKeyPress(ImGuiKey_Tab)
+                runHeadlessFrame(renderForm)
+                runHeadlessFrame(renderForm)
+                #expect(UI.isNavCursorVisible)
+                visitedNavIDs.append(UI.navId)
+            }
+
+            #expect(visitedNavIDs.contains(capturedIDs["checkbox"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["radioA"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["radioB"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["tri"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["tile"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["insideTabBtn"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["cancel"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["ok"]!))
+
+            // Shift-Tab moves backwards to the exact previous control cleanly
+            let prevNavID = visitedNavIDs[visitedNavIDs.count - 2]
+            let io = ImGui.GetIO()
+            io.pointee.AddKeyEvent(ImGuiMod_Shift, true)
+            io.pointee.AddKeyEvent(ImGuiKey_Tab, true)
+            runHeadlessFrame(renderForm)
+            io.pointee.AddKeyEvent(ImGuiKey_Tab, false)
+            io.pointee.AddKeyEvent(ImGuiMod_Shift, false)
+            runHeadlessFrame(renderForm)
+            #expect(UI.navId == prevNavID)
+            #expect(UI.isNavCursorVisible)
+        }
+    }
+
+    @Test("Space activates Checkbox, RadioButton, DisclosureTriangle, and focused Button")
+    func spaceActivationAcrossWidgets() {
+        withHeadlessImGuiContext {
+            var checked = false
+            var radio: Int32 = 0
+            var triOpen = false
+            var btnClicks = 0
+
+            let checkedB = Binding(get: { checked }, set: { checked = $0 })
+            let radioB = Binding(get: { radio }, set: { radio = $0 })
+
+            @MainActor @UIBuilder func renderWidgets() -> Void {
+                Window("SpaceActivationTest", size: ImVec2(400, 260), sizeCondition: .always) {
+                    Checkbox("Check Me", value: checkedB)
+                    RadioButtonInt("First", value: radioB, buttonValue: 0)
+                    RadioButtonInt("Second", value: radioB, buttonValue: 1)
+                    DisclosureTriangle("##disc", isOpen: triOpen) { triOpen.toggle() }
+                    Button("Trigger") { btnClicks += 1 }
+                }
+            }
+
+            for _ in 0..<2 { runHeadlessFrame(renderWidgets) }
+
+            // Tab 1 -> Checkbox, Space toggles checked == true
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderWidgets)
+            runHeadlessFrame(renderWidgets)
+            UI.injectKeyPress(ImGuiKey_Space)
+            runHeadlessFrame(renderWidgets)
+            #expect(checked == true)
+
+            // Tab -> Radio 0 -> Tab -> Radio 1, Space selects radio == 1
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderWidgets)
+            runHeadlessFrame(renderWidgets)
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderWidgets)
+            runHeadlessFrame(renderWidgets)
+            UI.injectKeyPress(ImGuiKey_Space)
+            runHeadlessFrame(renderWidgets)
+            #expect(radio == 1)
+
+            // Tab -> DisclosureTriangle, Right arrow opens it, Left arrow closes it, Space opens it
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderWidgets)
+            runHeadlessFrame(renderWidgets)
+            UI.injectKeyPress(ImGuiKey_RightArrow)
+            runHeadlessFrame(renderWidgets)
+            #expect(triOpen == true)
+            UI.injectKeyPress(ImGuiKey_LeftArrow)
+            runHeadlessFrame(renderWidgets)
+            #expect(triOpen == false)
+            UI.injectKeyPress(ImGuiKey_Space)
+            runHeadlessFrame(renderWidgets)
+            #expect(triOpen == true)
+
+            // Tab -> Button, Space clicks it
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderWidgets)
+            runHeadlessFrame(renderWidgets)
+            UI.injectKeyPress(ImGuiKey_Space)
+            runHeadlessFrame(renderWidgets)
+            #expect(btnClicks == 1)
+        }
+    }
+
+    @Test("Return activates default button when idle, and focused Cancel without double-firing OK")
+    func defaultButtonReturnDisambiguation() {
+        withHeadlessImGuiContext {
+            var cancelCount = 0
+            var okCount = 0
+
+            @MainActor @UIBuilder func renderDialog() -> Void {
+                Window("DefaultButtonTest", size: ImVec2(320, 140), sizeCondition: .always) {
+                    Button("Cancel") { cancelCount += 1 }
+                    SameLine()
+                    Button("OK") { okCount += 1 }.isDefault(true)
+                }
+            }
+
+            for _ in 0..<2 { runHeadlessFrame(renderDialog) }
+
+            // No visible nav cursor yet -> Enter activates default OK button ONLY
+            UI.injectKeyPress(ImGuiKey_Enter)
+            runHeadlessFrame(renderDialog)
+            #expect(okCount == 1)
+            #expect(cancelCount == 0)
+
+            // Tab onto Cancel (visible focus ring on Cancel) -> Enter activates Cancel ONLY (must NOT fire OK!)
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderDialog)
+            runHeadlessFrame(renderDialog)
+            UI.injectKeyPress(ImGuiKey_Enter)
+            runHeadlessFrame(renderDialog)
+            #expect(cancelCount == 1)
+            #expect(okCount == 1)
+        }
+    }
+
+    @Test("Escape and Cmd+. dismiss PopupModal and trigger Escape KeyboardShortcut")
+    func escapeAndCmdPeriodDismissal() {
+        withHeadlessImGuiContext {
+            var escapeCount = 0
+            var triggerModal = false
+            var modalDismissed = 0
+
+            let triggerB = Binding(get: { triggerModal }, set: { triggerModal = $0 })
+
+            @MainActor @UIBuilder func renderScene() -> Void {
+                Window("CancelKeyTest", size: ImVec2(360, 200), sizeCondition: .always) {
+                    KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) {
+                        escapeCount += 1
+                    }
+                    OpenPopupTrigger("ConfirmModal", trigger: triggerB)
+                    PopupModal("ConfirmModal", onDismiss: { modalDismissed += 1 }) {
+                        Text("Modal body")
+                        Button("OK") { CloseCurrentPopup.now() }.isDefault(true)
+                    }
+                }
+            }
+
+            for _ in 0..<2 { runHeadlessFrame(renderScene) }
+
+            // Cmd+. fires Escape KeyboardShortcut on the focused window
+            let io = ImGui.GetIO()
+            io.pointee.AddKeyEvent(ImGuiMod_Super, true)
+            io.pointee.AddKeyEvent(ImGuiKey_Period, true)
+            runHeadlessFrame(renderScene)
+            io.pointee.AddKeyEvent(ImGuiKey_Period, false)
+            io.pointee.AddKeyEvent(ImGuiMod_Super, false)
+            runHeadlessFrame(renderScene)
+            #expect(escapeCount == 1)
+
+            // Open modal, then dismiss with Cmd+. (must dismiss modal, not fire parent window shortcut)
+            triggerModal = true
+            runHeadlessFrame(renderScene)
+            runHeadlessFrame(renderScene)
+
+            io.pointee.AddKeyEvent(ImGuiMod_Super, true)
+            io.pointee.AddKeyEvent(ImGuiKey_Period, true)
+            runHeadlessFrame(renderScene)
+            io.pointee.AddKeyEvent(ImGuiKey_Period, false)
+            io.pointee.AddKeyEvent(ImGuiMod_Super, false)
+            runHeadlessFrame(renderScene)
+            #expect(modalDismissed == 1)
+            #expect(escapeCount == 1)
+        }
+    }
+
+    @Test("PlatinumTabView switches tabs with Left/Right/Home/End arrows")
+    func platinumTabViewArrowNavigation() {
+        withHeadlessImGuiContext {
+            var tabSel: Int32 = 0
+            let tabB = Binding(get: { tabSel }, set: { tabSel = $0 })
+
+            @MainActor @UIBuilder func renderTabs() -> Void {
+                Window("TabNavTest", size: ImVec2(420, 220), sizeCondition: .always) {
+                    PlatinumTabView("##ptv", tabs: ["Interfaces", "LocalTalk", "Advanced"], selection: tabB) {
+                        Text("Body \(tabSel)")
+                    }
+                }
+            }
+
+            for _ in 0..<2 { runHeadlessFrame(renderTabs) }
+
+            // Tab onto the active tab header
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderTabs)
+            runHeadlessFrame(renderTabs)
+
+            // Right arrow -> tab 1 ("LocalTalk")
+            UI.injectKeyPress(ImGuiKey_RightArrow)
+            runHeadlessFrame(renderTabs)
+            #expect(tabSel == 1)
+
+            // End -> tab 2 ("Advanced")
+            UI.injectKeyPress(ImGuiKey_End)
+            runHeadlessFrame(renderTabs)
+            #expect(tabSel == 2)
+
+            // Home -> tab 0 ("Interfaces")
+            UI.injectKeyPress(ImGuiKey_Home)
+            runHeadlessFrame(renderTabs)
+            #expect(tabSel == 0)
+        }
+    }
+
+    @Test("SelectableList roving Tab stop, Home/End/Page navigation, and type-ahead selection")
+    func selectableListKeyboardNavigationAndTypeAhead() {
+        withHeadlessImGuiContext {
+            KeyboardNavState.shared.resetTypeAheadBuffers()
+            let rows = ["On Network", "AppleShare IP", "Macintosh SE/30", "PowerMac G4", "Quadra 800"]
+            var sel: Int32 = 1
+            let selB = Binding(get: { sel }, set: { sel = $0 })
+            var afterBtnID: ImGuiID = 0
+
+            @MainActor @UIBuilder func renderList() -> Void {
+                Window("ListNavTest", size: ImVec2(360, 260), sizeCondition: .always) {
+                    Child("##list_well", size: ImVec2(320, 140), childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+                        SelectableList(count: rows.count, selection: selB) { i in
+                            Text(rows[i])
+                        }
+                        .rowSectionHeader { $0 == 0 ? rows[0] : nil }
+                        .rowDisabled { $0 == 0 }
+                        .typeAheadLabels { $0 == 0 ? nil : rows[$0] }
+                    }
+                    Button("Connect") {}.isDefault(true)
+                    let _ = { afterBtnID = ImGui.GetItemID() }()
+                }
+            }
+
+            for _ in 0..<2 { runHeadlessFrame(renderList) }
+
+            // Tab 1 lands on the single roving Tab stop in the list (row 1)
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderList)
+            runHeadlessFrame(renderList)
+
+            // End jumps to last selectable row (4: Quadra 800)
+            UI.injectKeyPress(ImGuiKey_End)
+            runHeadlessFrame(renderList)
+            #expect(sel == 4)
+
+            // Home skips section header 0 and jumps to first selectable row (1: AppleShare IP)
+            UI.injectKeyPress(ImGuiKey_Home)
+            runHeadlessFrame(renderList)
+            #expect(sel == 1)
+
+            // Type-ahead "po" jumps straight to row 3 ("PowerMac G4")
+            ImGui.GetIO().pointee.AddInputCharactersUTF8("po")
+            runHeadlessFrame(renderList)
+            #expect(sel == 3)
+
+            // A single Tab immediately exits the list and lands on the Connect button (roving tabindex!)
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderList)
+            runHeadlessFrame(renderList)
+            #expect(UI.navId == afterBtnID)
+        }
+    }
+
+    @Test("TypeAheadMatcher handles prefix matching, single-char cycling, timeout reset, and non-selectable rows")
+    func typeAheadMatcherUnitBehavior() {
+        var matcher = TypeAheadMatcher(timeout: 0.8)
+        let labels = ["Header", "Mac7", "Mac9", "Macintosh SE/30", "PowerMac G4", "Quadra 800"]
+        let selectable: (Int) -> Bool = { $0 != 0 }
+
+        // Multi-char prefix: "p" -> PowerMac G4, "po" -> stays PowerMac G4
+        #expect(matcher.match(typed: "p", now: 1.0, labels: labels, isSelectable: selectable, currentIndex: 1) == 4)
+        #expect(matcher.match(typed: "o", now: 1.2, labels: labels, isSelectable: selectable, currentIndex: 4) == 4)
+
+        // Timeout (> 0.8s) resets buffer: "m" matches Mac7
+        #expect(matcher.match(typed: "m", now: 2.5, labels: labels, isSelectable: selectable, currentIndex: 4) == 1)
+
+        // Repeated single-char "m" cycles Mac7 -> Mac9 -> Macintosh SE/30 -> Mac7
+        #expect(matcher.match(typed: "m", now: 2.7, labels: labels, isSelectable: selectable, currentIndex: 1) == 2)
+        #expect(matcher.match(typed: "m", now: 2.9, labels: labels, isSelectable: selectable, currentIndex: 2) == 3)
+        #expect(matcher.match(typed: "m", now: 3.1, labels: labels, isSelectable: selectable, currentIndex: 3) == 1)
+
+        // Multi-char disambiguation after reset: "maci" -> Macintosh SE/30
+        #expect(matcher.match(typed: "maci", now: 5.0, labels: labels, isSelectable: selectable, currentIndex: 1) == 3)
+
+        // Non-selectable header is never matched
+        #expect(matcher.match(typed: "h", now: 7.0, labels: labels, isSelectable: selectable, currentIndex: 3) == nil)
+    }
+
+    @Test("NativeWindowManager restores focus to parent window when child popup closes")
+    func nativePopupCloseRestoresParentFocus() {
+        withHeadlessImGuiContext {
+            let rootCtx = ImGui.GetCurrentContext()!
+            let atlas = ImGui.GetIO().pointee.Fonts!
+            let host = MockNativeWindowHost()
+            let mgr = NativeWindowManager.shared
+            mgr.start(host: host, rootContext: rootCtx, sharedFontAtlas: atlas)
+            defer { mgr.stop() }
+
+            var openOnFrame = true
+            var closePopupNow = false
+
+            @MainActor func step() {
+                mgr.beginFrame()
+                Window("Parent###parent_win", size: ImVec2(320, 200)) {
+                    if openOnFrame {
+                        mgr.openPopup(id: "##child_menu", anchor: ImVec2(10, 40))
+                        openOnFrame = false
+                    }
+                    Popup("##child_menu") {
+                        if closePopupNow {
+                            CloseCurrentPopup.now()
+                            closePopupNow = false
+                        }
+                        MenuItem("Item 1") {}
+                    }
+                }.render()
+                mgr.endFrame()
+            }
+
+            // Frame 1: opens popup -> popup becomes focused
+            step()
+            #expect(mgr.hasOpenMenuOrComboPopup)
+
+            // Frame 2: closes popup -> parent window focus is restored
+            closePopupNow = true
+            step()
+            #expect(!mgr.hasOpenMenuOrComboPopup)
+            #expect(host.focusedWindowKey == "###parent_win")
+        }
+    }
+}

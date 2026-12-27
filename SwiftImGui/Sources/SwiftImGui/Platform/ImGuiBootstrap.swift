@@ -94,6 +94,7 @@ public enum ImGuiBootstrap {
     public static func prepareFrame() {
         DeferredActionQueue.shared.flush()
         WindowFocusTracker.shared.beginFrame()
+        KeyboardNavState.shared.beginFrame()
     }
 
     /// Applies optional screenshot environment overrides right before `ImGui.NewFrame()`.

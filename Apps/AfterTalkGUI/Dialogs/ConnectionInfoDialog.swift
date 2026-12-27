@@ -64,6 +64,9 @@ struct ConnectionInfoDialog: Screen {
             OnWindowFocused { [self] in
                 appState?._focusedWindow = .connectionInfo(entry)
             }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
+                entry.isOpen = false
+            }
 
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
                 entry.isOpen = false
