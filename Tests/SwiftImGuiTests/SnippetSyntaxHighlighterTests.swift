@@ -10,6 +10,12 @@ struct SnippetSyntaxHighlighterTests {
 
     // MARK: - Helpers
 
+    private struct CapturedToken: Equatable {
+        let text: String
+        let kind: SnippetTokenKind
+        let isBold: Bool
+    }
+
     /// Verifies that tokens are in-bounds, non-empty, strictly contiguous, non-overlapping,
     /// cover the entire UTF-8 byte range `0..<source.utf8.count`, and align to valid UTF-8
     /// scalar boundaries.
@@ -25,27 +31,64 @@ struct SnippetSyntaxHighlighterTests {
         }
         var cursor = 0
         for tok in tokens {
-            #expect(!tok.utf8Range.isEmpty, "Empty span at \(tok.utf8Range)", sourceLocation: sourceLocation)
+            let isNonEmpty = !tok.utf8Range.isEmpty
+            #expect(isNonEmpty, "Empty span at \(tok.utf8Range)", sourceLocation: sourceLocation)
             #expect(tok.utf8Range.lowerBound == cursor, "Gap or overlap before \(tok.utf8Range), expected \(cursor)", sourceLocation: sourceLocation)
             #expect(tok.utf8Range.upperBound <= bytes.count, "Out-of-bounds span \(tok.utf8Range) > \(bytes.count)", sourceLocation: sourceLocation)
             // Range boundaries must never split a UTF-8 multi-byte code point
             let slice = Array(bytes[tok.utf8Range])
-            #expect(String(bytes: slice, encoding: .utf8) != nil, "Invalid UTF-8 boundary at \(tok.utf8Range)", sourceLocation: sourceLocation)
+            let validUTF8 = String(bytes: slice, encoding: .utf8) != nil
+            #expect(validUTF8, "Invalid UTF-8 boundary at \(tok.utf8Range)", sourceLocation: sourceLocation)
             cursor = tok.utf8Range.upperBound
         }
         #expect(cursor == bytes.count, "Coverage stopped at \(cursor) of \(bytes.count) bytes", sourceLocation: sourceLocation)
     }
 
-    private func slice(_ source: String, _ range: Range<Int>) -> String {
-        String(decoding: Array(source.utf8)[range], as: UTF8.self)
+    private func captureTokens(
+        _ source: String,
+        language: SnippetLanguage,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) -> [CapturedToken] {
+        let tokens = SnippetSyntaxHighlighter.tokenize(source, language: language)
+        assertContiguousCoverage(source, tokens: tokens, sourceLocation: sourceLocation)
+        let bytes = Array(source.utf8)
+        return tokens.map { tok in
+            CapturedToken(
+                text: String(decoding: bytes[tok.utf8Range], as: UTF8.self),
+                kind: tok.kind,
+                isBold: tok.isBold
+            )
+        }
     }
 
-    private func nonPlainTokens(_ source: String, language: SnippetLanguage) -> [(String, SnippetTokenKind, Bool)] {
-        let tokens = SnippetSyntaxHighlighter.tokenize(source, language: language)
-        assertContiguousCoverage(source, tokens: tokens)
-        return tokens
-            .filter { $0.kind != .plain }
-            .map { (slice(source, $0.utf8Range), $0.kind, $0.isBold) }
+    private func hasToken(
+        _ tokens: [CapturedToken],
+        text: String,
+        kind: SnippetTokenKind,
+        isBold: Bool? = nil
+    ) -> Bool {
+        for tok in tokens {
+            if tok.text == text && tok.kind == kind {
+                if let isBold, tok.isBold != isBold {
+                    continue
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private func hasTokenContaining(
+        _ tokens: [CapturedToken],
+        substring: String,
+        kind: SnippetTokenKind
+    ) -> Bool {
+        for tok in tokens {
+            if tok.kind == kind && tok.text.contains(substring) {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - JSON
@@ -69,41 +112,35 @@ struct SnippetSyntaxHighlighterTests {
         }
         """
 
-        let tokens = SnippetSyntaxHighlighter.tokenize(json, language: .json)
-        assertContiguousCoverage(json, tokens: tokens)
-
-        let byText: [(String, SnippetTokenKind)] = tokens.map { (slice(json, $0.utf8Range), $0.kind) }
+        let tokens = captureTokens(json, language: .json)
 
         // Object keys
         for key in ["\"servers\"", "\"aftertalk\"", "\"type\"", "\"command\"", "\"args\"", "\"port\"", "\"ratio\"", "\"readOnly\"", "\"enabled\"", "\"note\""] {
-            #expect(byText.contains(where: { $0.0 == key && $0.1 == .key }), "Expected \(key) as .key")
+            #expect(hasToken(tokens, text: key, kind: .key), "Expected \(key) as .key")
         }
         // String values
         for val in ["\"stdio\"", "\"/Applications/AfterTalk.app/Contents/MacOS/aft\"", "\"mcp\""] {
-            #expect(byText.contains(where: { $0.0 == val && $0.1 == .string }), "Expected \(val) as .string")
+            #expect(hasToken(tokens, text: val, kind: .string), "Expected \(val) as .string")
         }
         // Numbers
-        #expect(byText.contains(where: { $0.0 == "8748" && $0.1 == .number }))
-        #expect(byText.contains(where: { $0.0 == "-3.14e+2" && $0.1 == .number }))
+        #expect(hasToken(tokens, text: "8748", kind: .number))
+        #expect(hasToken(tokens, text: "-3.14e+2", kind: .number))
         // Booleans / null
         for kw in ["false", "true", "null"] {
-            #expect(tokens.contains(where: { slice(json, $0.utf8Range) == kw && $0.kind == .boolean && $0.isBold }))
+            #expect(hasToken(tokens, text: kw, kind: .boolean, isBold: true))
         }
         // Punctuation
-        #expect(tokens.contains(where: { slice(json, $0.utf8Range).contains("{") && $0.kind == .punctuation }))
-        #expect(tokens.contains(where: { slice(json, $0.utf8Range).contains("}") && $0.kind == .punctuation }))
+        #expect(hasTokenContaining(tokens, substring: "{", kind: .punctuation))
+        #expect(hasTokenContaining(tokens, substring: "}", kind: .punctuation))
     }
 
     @Test("JSON handles escaped quotes, backslashes, and multi-byte UTF-8 characters cleanly")
     func jsonEscapesAndUTF8() {
         let json = #"{"café": "path \"/Applications/Éric’s Mac\\aft\""}"#
-        let tokens = SnippetSyntaxHighlighter.tokenize(json, language: .json)
-        assertContiguousCoverage(json, tokens: tokens)
+        let tokens = captureTokens(json, language: .json)
 
-        #expect(tokens.contains(where: { slice(json, $0.utf8Range) == "\"café\"" && $0.kind == .key }))
-        #expect(tokens.contains(where: {
-            slice(json, $0.utf8Range) == #""path \"/Applications/Éric’s Mac\\aft\"""# && $0.kind == .string
-        }))
+        #expect(hasToken(tokens, text: "\"café\"", kind: .key))
+        #expect(hasToken(tokens, text: #""path \"/Applications/Éric’s Mac\\aft\"""#, kind: .string))
     }
 
     // MARK: - TOML
@@ -120,20 +157,19 @@ struct SnippetSyntaxHighlighterTests {
         literal = 'raw\\path'
         """
 
-        let tokens = SnippetSyntaxHighlighter.tokenize(toml, language: .toml)
-        assertContiguousCoverage(toml, tokens: tokens)
+        let tokens = captureTokens(toml, language: .toml)
 
-        #expect(tokens.contains(where: { slice(toml, $0.utf8Range) == "# AfterTalk MCP server" && $0.kind == .comment }))
-        #expect(tokens.contains(where: { slice(toml, $0.utf8Range) == "[mcp_servers.aftertalk]" && $0.kind == .section && $0.isBold }))
+        #expect(hasToken(tokens, text: "# AfterTalk MCP server", kind: .comment))
+        #expect(hasToken(tokens, text: "[mcp_servers.aftertalk]", kind: .section, isBold: true))
         for key in ["command", "args", "port", "read_only", "literal"] {
-            #expect(tokens.contains(where: { slice(toml, $0.utf8Range) == key && $0.kind == .key }), "Expected \(key) as .key")
+            #expect(hasToken(tokens, text: key, kind: .key), "Expected \(key) as .key")
         }
-        #expect(tokens.contains(where: { slice(toml, $0.utf8Range) == "\"/Applications/AfterTalk.app/Contents/MacOS/aft\"" && $0.kind == .string }))
-        #expect(tokens.contains(where: { slice(toml, $0.utf8Range) == "\"mcp\"" && $0.kind == .string }))
-        #expect(tokens.contains(where: { slice(toml, $0.utf8Range) == "'raw\\path'" && $0.kind == .string }))
-        #expect(tokens.contains(where: { slice(toml, $0.utf8Range) == "8748" && $0.kind == .number }))
-        #expect(tokens.contains(where: { slice(toml, $0.utf8Range) == "false" && $0.kind == .boolean && $0.isBold }))
-        #expect(tokens.contains(where: { slice(toml, $0.utf8Range) == "# inline comment" && $0.kind == .comment }))
+        #expect(hasToken(tokens, text: "\"/Applications/AfterTalk.app/Contents/MacOS/aft\"", kind: .string))
+        #expect(hasToken(tokens, text: "\"mcp\"", kind: .string))
+        #expect(hasToken(tokens, text: "'raw\\path'", kind: .string))
+        #expect(hasToken(tokens, text: "8748", kind: .number))
+        #expect(hasToken(tokens, text: "false", kind: .boolean, isBold: true))
+        #expect(hasToken(tokens, text: "# inline comment", kind: .comment))
     }
 
     // MARK: - Shell
@@ -141,29 +177,29 @@ struct SnippetSyntaxHighlighterTests {
     @Test("Shell highlights command binary, subcommand, flags/--, quoted paths, and unquoted paths")
     func shellClassification() {
         let cmd1 = "claude mcp add aftertalk -- /Applications/AfterTalk.app/Contents/MacOS/aft mcp"
-        let t1 = nonPlainTokens(cmd1, language: .shell)
-        #expect(t1.contains(where: { $0.0 == "claude" && $0.1 == .command && $0.2 == true }))
-        #expect(t1.contains(where: { $0.0 == "mcp" && $0.1 == .subcommand }))
-        #expect(t1.contains(where: { $0.0 == "--" && $0.1 == .flag && $0.2 == true }))
-        #expect(t1.contains(where: { $0.0 == "/Applications/AfterTalk.app/Contents/MacOS/aft" && $0.1 == .path }))
+        let t1 = captureTokens(cmd1, language: .shell)
+        #expect(hasToken(t1, text: "claude", kind: .command, isBold: true))
+        #expect(hasToken(t1, text: "mcp", kind: .subcommand))
+        #expect(hasToken(t1, text: "--", kind: .flag, isBold: true))
+        #expect(hasToken(t1, text: "/Applications/AfterTalk.app/Contents/MacOS/aft", kind: .path))
 
         let cmd2 = "codex mcp add -t stdio aftertalk -- '/Users/alice/My Apps/aft' mcp"
-        let t2 = nonPlainTokens(cmd2, language: .shell)
-        #expect(t2.contains(where: { $0.0 == "codex" && $0.1 == .command && $0.2 == true }))
-        #expect(t2.contains(where: { $0.0 == "-t" && $0.1 == .flag && $0.2 == true }))
-        #expect(t2.contains(where: { $0.0 == "--" && $0.1 == .flag && $0.2 == true }))
-        #expect(t2.contains(where: { $0.0 == "'/Users/alice/My Apps/aft'" && $0.1 == .string }))
+        let t2 = captureTokens(cmd2, language: .shell)
+        #expect(hasToken(t2, text: "codex", kind: .command, isBold: true))
+        #expect(hasToken(t2, text: "-t", kind: .flag, isBold: true))
+        #expect(hasToken(t2, text: "--", kind: .flag, isBold: true))
+        #expect(hasToken(t2, text: "'/Users/alice/My Apps/aft'", kind: .string))
 
         // Direct stdio command with path binary + subcommand
         let cmd3 = "/Applications/AfterTalk.app/Contents/MacOS/aft mcp"
-        let t3 = nonPlainTokens(cmd3, language: .shell)
-        #expect(t3.contains(where: { $0.0 == "/Applications/AfterTalk.app/Contents/MacOS/aft" && $0.1 == .command && $0.2 == true }))
-        #expect(t3.contains(where: { $0.0 == "mcp" && $0.1 == .subcommand }))
+        let t3 = captureTokens(cmd3, language: .shell)
+        #expect(hasToken(t3, text: "/Applications/AfterTalk.app/Contents/MacOS/aft", kind: .command, isBold: true))
+        #expect(hasToken(t3, text: "mcp", kind: .subcommand))
 
         // Embedded single-quote escape (`'\''`) stays one quoted argument token
         let cmd4 = #"claude mcp add aftertalk -- '/it'\''s/aft' mcp"#
-        let t4 = nonPlainTokens(cmd4, language: .shell)
-        #expect(t4.contains(where: { $0.0 == #"'/it'\''s/aft'"# && $0.1 == .string }))
+        let t4 = captureTokens(cmd4, language: .shell)
+        #expect(hasToken(t4, text: #"'/it'\''s/aft'"#, kind: .string))
     }
 
     // MARK: - URL & Palette
@@ -171,14 +207,13 @@ struct SnippetSyntaxHighlighterTests {
     @Test("URL highlights scheme, host, port, and path contiguously")
     func urlClassification() {
         let url = "http://127.0.0.1:8748/mcp"
-        let tokens = SnippetSyntaxHighlighter.tokenize(url, language: .url)
-        assertContiguousCoverage(url, tokens: tokens)
+        let tokens = captureTokens(url, language: .url)
 
-        #expect(tokens.contains(where: { slice(url, $0.utf8Range) == "http" && $0.kind == .subcommand }))
-        #expect(tokens.contains(where: { slice(url, $0.utf8Range) == "://" && $0.kind == .punctuation }))
-        #expect(tokens.contains(where: { slice(url, $0.utf8Range) == "127.0.0.1" && $0.kind == .command && $0.isBold }))
-        #expect(tokens.contains(where: { slice(url, $0.utf8Range) == "8748" && $0.kind == .number }))
-        #expect(tokens.contains(where: { slice(url, $0.utf8Range) == "/mcp" && $0.kind == .path }))
+        #expect(hasToken(tokens, text: "http", kind: .subcommand))
+        #expect(hasToken(tokens, text: "://", kind: .punctuation))
+        #expect(hasToken(tokens, text: "127.0.0.1", kind: .command, isBold: true))
+        #expect(hasToken(tokens, text: "8748", kind: .number))
+        #expect(hasToken(tokens, text: "/mcp", kind: .path))
     }
 
     @Test("Empty input produces empty spans and Light/Dark palettes have distinct non-transparent colors")
@@ -207,7 +242,8 @@ struct SnippetSyntaxHighlighterTests {
             let strCol = SnippetSyntaxHighlighter.color(for: .string, darkMode: dark)
             let numCol = SnippetSyntaxHighlighter.color(for: .number, darkMode: dark)
             let puncCol = SnippetSyntaxHighlighter.color(for: .punctuation, darkMode: dark)
-            #expect(Set([keyCol, strCol, numCol, puncCol]).count == 4)
+            let distinctCount = Set([keyCol, strCol, numCol, puncCol]).count
+            #expect(distinctCount == 4)
         }
     }
 }
