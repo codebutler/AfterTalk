@@ -11,8 +11,7 @@
 
 ## Features
 
-- [File sharing (AppleShare)](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/): Use AfterTalk as an AppleShare file server, browse vintage Mac disks as an AFP client, or mount them natively in macOS Finder or Linux FUSE.
-- [Viewers & archives](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/viewers/): Preview SimpleText documents, QuickDraw PICT images, playable classic Mac sounds, resource forks, Get Info metadata, StuffIt/MacBinary/BinHex archives, and Classic HFS disk images.
+- [File sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, mount vintage Mac disks in Finder or Linux FUSE, preview classic Mac files and resource forks, and browse StuffIt/MacBinary/BinHex archives and HFS disk images.
 - [Printing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/printing/): Print in both directions between vintage Macs and modern printers, or save printouts as PDF files.
 - [Remote control and screen sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/remote/): View and control a vintage Mac’s screen, or show a window from your computer on it.
 - [Program Linking and AppleScript](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
