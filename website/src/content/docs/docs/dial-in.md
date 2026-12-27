@@ -41,6 +41,8 @@ aft talk dialin --list-serial-ports
 aft talk dialin --tcp-port 2323 --user alex --password-stdin
 ```
 
+See [`aft talk dialin`](/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--dial-in) in the [CLI reference](/AfterTalk/docs/cli/) for all serial, modem, ARAP, and PPP options.
+
 ## MacIP
 
 **MacIP** carries IPv4 over AppleTalk (DDP type `22`), giving LocalTalk-only Macs (such as a Mac Plus, SE, or PowerBook connected via TashTalk) or AppleTalk-only Ethernet Macs an IP address and internet access without root privileges or kernel `tun`/`tap` devices.
@@ -70,3 +72,5 @@ Open any TCP/IP app to trigger lease assignment, and click **Leases…** in MacI
 ```bash
 aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 ```
+
+See [`aft macip`](/AfterTalk/docs/cli/#aft-macip--macip-gateway) in the [CLI reference](/AfterTalk/docs/cli/) for all subnet, lease pool, DNS, and MTU flags.

@@ -1,37 +1,53 @@
 ---
 title: Remote control
-description: View and control a vintage Mac’s screen, or show a window from your computer on it.
+description: View and control a vintage Mac’s screen, project your screen onto it, chat, send audio, push files, and run remote admin actions over Apple Network Assistant, ARD 1.x, or Timbuktu Pro.
 ---
 
-AfterTalk shows a vintage Mac’s screen in a window and sends it your clicks and keystrokes. It works with Macs running [Apple Network Assistant](https://macintoshgarden.org/apps/apple-network-assistant-401), [Apple Remote Desktop 1.x](https://macintoshgarden.org/apps/apple-remote-desktop-1) or [Timbuktu Pro](https://macintoshgarden.org/apps/timbuktu-pro-524-60).
+AfterTalk shows a vintage Mac’s screen in a window and sends it your clicks and keystrokes. It works with Macs running [Apple Network Assistant](https://macintoshgarden.org/apps/apple-network-assistant-401) 3.6–4.0, [Apple Remote Desktop 1.x](https://macintoshgarden.org/apps/apple-remote-desktop-1) (1.0–1.2), or [Timbuktu Pro](https://macintoshgarden.org/apps/timbuktu-pro-524-60) 3–5 over AppleTalk or IP.
 
 ## View or control a Mac
 
-1. On the vintage Mac, enable remote access in Apple Network Assistant 3.6–4.0, Apple Remote Desktop 1.0–1.2 or Timbuktu Pro 3–5. Allow the actions you intend to use.
-2. In AfterTalk, open **Chooser → Remote Control**. Click **Refresh** to scan again, or **Add IP…** to specify the service and address yourself.
-3. Select the Mac. Choose **Observe…** to watch without sending input, or **Control…** to operate the Mac. Sign in when prompted.
-4. In Control mode, try opening a folder by double-clicking its icon in the remote screen.
+1. On the vintage Mac, enable remote access in Apple Network Assistant 3.6–4.0, Apple Remote Desktop 1.0–1.2, or Timbuktu Pro 3–5 and allow the privileges you need.
+2. In AfterTalk, open **Chooser → Remote Control**. Click **Refresh** to scan again, or **Add IP…** to add a host by IP address (`ANA / ARD`, `Timbuktu`, or `Program Linking`).
+3. Select the Mac and click **Observe…** (view-only) or **Control…** (keyboard and mouse), then authenticate.
+4. Inside a live ANA/ARD screen window, use the top strip to switch between **Observe** and **Control** (**⌘⇧O** drops back to Observe), toggle **Lock…** / **Unlock**, open **Copy…**, or open **Actions…**. Inside a live Timbuktu screen window, use **FlashNote…** or **Disconnect**.
 
-If only **Program Linking…** is available, you can [send AppleScript commands](/AfterTalk/docs/linking/). Viewing the desktop requires one of the remote control services above.
+If only **Program Linking…** is available for a Mac, you can [send AppleScript commands](/AfterTalk/docs/linking/) rather than viewing its screen.
 
 ![The Remote Control list in AfterTalk with five vintage Macs and the Observe and Control buttons](/AfterTalk/gui/light/remote.png)
 ![The Remote Control list in AfterTalk with five vintage Macs and the Observe and Control buttons](/AfterTalk/gui/dark/remote.png)
 
 *Remote Control in AfterTalk’s Chooser*
 
-## Show your screen on the vintage Mac
+## Remote actions (`Actions…`)
 
-For a demonstration, you can send a single window to a Mac running a compatible Apple Network Assistant or Apple Remote Desktop client.
+Select a Mac in **Chooser → Remote Control** (or right-click it) and open **Actions…** to run remote administration tools. Available actions depend on the protocol running on the Mac:
 
-1. Select the receiving Mac in **Remote Control** and choose **Actions… → Share Screen…**.
-2. Set **Source** to **Window** and select the window. For a still picture, choose **Image File…** and open a PNG or PPM file.
-3. Select **Scale to fit Classic Mac display**, then click **Share**. Click **Stop Sharing** when you’re done.
+### Apple Network Assistant & ARD 1.x
 
-## Find Macs from Terminal
+- **Share Screen…** — Project a **Display**, **Window**, **Active Remote Screen**, or **Image File…** (PNG/PPM) from your modern computer onto the vintage Mac’s display. Choose color depth (**Auto (Recommended)**, **Thousands (16-bit Tiles)**, or **256 Colors (8-bit Classic CLUT)**), frame rate (**2–15 fps**), and **Scale to fit Classic Mac display**, then click **Share** (**Stop Sharing** when finished).
+- **Text Chat…** — Open a live two-way **Text Chat** window (messages appear immediately in the Mac’s *Text Chat With Administrator* window). Press Return or click **Send**, and **End Chat** when done.
+- **Announce / Talk…** — Open **Audio Announce & Talk** for one-way broadcasts (**Announce (One-Way)**) or two-way intercom (**Talk (Two-Way)**). Select a codec (**MACE 3:1**, **8-bit PCM**, or **MACE 6:1**), pick an audio source (**Attention Chime**, **WAV File**, or **Live Microphone**), monitor **Send (TX)** and **Receive (RX)** level meters, and click **Start Announce** / **Start Talk**.
+- **Copy Items…** — Push local files or folders directly to the Mac while preserving dual forks and FinderInfo (with optional **Unwrap MacBinary (.bin) and BinHex (.hqx) archives**). Choose a target under **Place items in** (`Desktop Folder`, `Top Folder of the Disk`, `System Folder`, `Extensions Folder`, `Control Panels Folder`, `Preferences Folder`, `Apple Menu Items Folder`, `Documents Folder`, `Fonts Folder`, `Startup Items Folder`, `Shutdown Items Folder`, `Same Relative Location`, or `Specify full path…`), set conflict handling (**Cancel copy** or **Replace existing item**), and click **Copy** or **Copy and Open**.
+- **Quit Applications…** — Send a Quit Apple Event to every running application on Classic Mac OS (Finder stays open), or log out the console user on Mac OS X ARD.
+- **Info…** & **Message…** — Inspect remote hardware, network, running apps, and mounted volumes (**Computer Info**), or pop up an administrator alert dialog (**Send Message**).
+- **Lock Screen…** / **Unlock Screen** — Engage or release the Screen Curtain with an optional custom message.
+- **Workstation management:** **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…**, and **Shut Down Computer…**.
 
-Replace `en0` with the AppleTalk interface and run the command for the software on the Mac.
+### Timbuktu Pro 3–5
+
+- **Send FlashNote…** — Send an instant FlashNote message to a Timbuktu host (from **Chooser → Actions…**, right-click, or **FlashNote…** in the live Timbuktu remote screen strip).
+
+*(Hosts that also advertise `PPCToolBox` include **Program Linking…** in the same menu.)*
+
+## Run from Terminal
+
+Replace `en0` with your AppleTalk interface (or pass `--transport udp` for ANA/ARD and `--transport tcp` for Timbuktu):
 
 ```bash
 aft ana list --interface en0
+aft ana observe --transport udp 192.168.1.50 --password-stdin --out mac9.png
 aft timbuktu list --interface en0
 ```
+
+See [`aft ana` & `aft timbuktu`](/AfterTalk/docs/cli/#aft-ana--aft-timbuktu--remote-control--administration) in the [CLI reference](/AfterTalk/docs/cli/) for all 25 ANA/ARD subcommands (including Wake-on-LAN via `aft ana wol`) and Timbuktu subcommands.

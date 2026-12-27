@@ -91,4 +91,4 @@ To run AppleTalk over Wi-Fi, tunnel it over IP with **AURP** (UDP port `387`):
 
 If you would rather skip router setup, bypass Wi-Fi by connecting the two computers directly with an Ethernet cable (or a cheap unmanaged Ethernet switch).
 
-For Macs connected over a serial cable or modem, see [Dial-In](/AfterTalk/docs/dial-in/). To give a LocalTalk-only Mac an IP address over AppleTalk, see [MacIP](/AfterTalk/docs/dial-in/#macip).
+For Macs connected over a serial cable or modem, see [Dial-In](/AfterTalk/docs/dial-in/). To give a LocalTalk-only Mac an IP address over AppleTalk, see [MacIP](/AfterTalk/docs/dial-in/#macip). For every transport flag in Terminal (`--interface`, `--ltoudp`, `--serial-device`, `--aurp`), see [Common AppleTalk transport options](/AfterTalk/docs/cli/#common-appletalk-transport-options) in the [CLI reference](/AfterTalk/docs/cli/).

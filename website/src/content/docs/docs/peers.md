@@ -42,3 +42,5 @@ aft p2p id
 aft p2p invite --apple-share --printing
 aft p2p status
 ```
+
+See [`aft p2p`](/AfterTalk/docs/cli/#aft-p2p--internet-peering) in the [CLI reference](/AfterTalk/docs/cli/) for trust approvals, per-folder ACLs, backups, and running the headless peering daemon.

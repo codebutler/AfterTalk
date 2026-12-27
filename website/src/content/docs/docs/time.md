@@ -36,3 +36,5 @@ Run this on the host to test its network time responder. To test from another co
 ```bash
 aft time query --sntp 127.0.0.1 --port 123
 ```
+
+See [`aft time`](/AfterTalk/docs/cli/#aft-time--timelord--sntp-time-server) in the [CLI reference](/AfterTalk/docs/cli/) for running and querying both TimeLord and SNTP servers from Terminal.

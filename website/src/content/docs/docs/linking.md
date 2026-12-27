@@ -71,4 +71,4 @@ aft ppc run Disks.applescript --host eppc://192.168.1.50 \
   --user alex --password-stdin
 ```
 
-To check a script’s syntax locally without sending it, add `--check-only` to `aft ppc eval` or `aft ppc run`.
+To check a script’s syntax locally without sending it, add `--check-only` to `aft ppc eval` or `aft ppc run`. See [`aft ppc`](/AfterTalk/docs/cli/#aft-ppc--program-linking--applescript) in the [CLI reference](/AfterTalk/docs/cli/) for all Program Linking flags and subcommands.

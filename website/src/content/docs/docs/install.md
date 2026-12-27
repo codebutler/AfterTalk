@@ -119,7 +119,7 @@ cd AfterTalk/packaging/arch
 makepkg -si
 ```
 
-The install script automatically runs `setcap cap_net_raw,cap_net_admin=eip` for rootless Ethernet AppleTalk, installs the desktop entry and icons, and picks up Omarchy’s active theme accent color when **System** is selected under **Settings → Appearance**.
+The install script automatically runs `setcap cap_net_raw,cap_net_admin=eip` for rootless Ethernet AppleTalk, installs the desktop entry and icons, and picks up Omarchy’s active theme accent color when **System** is selected under **Settings → Application → Appearance**.
 
 ## Verify downloads
 
@@ -132,6 +132,34 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 # macOS
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 ```
+
+## Updates
+
+- **macOS:** Signed `.dmg` builds check for and install updates automatically via **Sparkle 2**. Open **Settings → Application → General → Software Update** to toggle **Check for updates automatically** or click **Check Now…** (also available from the toolbar menu under **Check for Updates…**).
+- **Linux (APT & Pacman):** Upgrade through your system package manager (`sudo apt update && sudo apt upgrade` or `sudo pacman -Syu`). AppImage and tarball installs check GitHub Releases and print channel-specific upgrade instructions.
+- **Terminal:** Run [`aft update`](/AfterTalk/docs/cli/#aft-update--check-for-updates) (add `--json` for scripts). Set `AFTERTALK_NO_UPDATE_CHECK=1` to disable all update checks.
+
+## Appearance & Customize Toolbar
+
+Open **Settings → Application → Appearance** to customize the desktop app:
+
+- **Theme:** Choose **System**, **Light**, or **Dark** Platinum chrome.
+- **Platinum Variation:** Select **System** (follows your macOS accent color, or Linux Omarchy/GNOME desktop accent with a **Refresh** button) or any of the 21 classic Mac OS 9 highlight schemes (`Silver`, `Lavender`, `Bondi`, `French Blue`, `Crimson`, `Emerald`, `Gold`, `Poppy`, `Teal`, and more).
+- **Customize Toolbar…:** Pin which of the 10 service buttons always appear in the toolbar (`File Sharing`, `Print Server`, and `Peers` are pinned by default; unchecked services still appear automatically while running). Click **Reset to Defaults** to restore the default set.
+
+Startup options (**Launch AfterTalk automatically at login**, **Open AfterTalk window on launch**, and **Start in compact toolbar mode**) live under **Settings → Application → General**.
+
+## Privacy & crash reports
+
+AfterTalk collects minimal, privacy-preserving diagnostics that can be turned off at any time under **Settings → Application → General → Privacy**:
+
+- **Send anonymous telemetry:** Sends anonymous launch and 24-hour heartbeat signals (app version, OS version, and CPU architecture) to TelemetryDeck with no personal data or IP addresses stored.
+- **Send anonymous crash reports:** Sends anonymized crash stack traces (with file paths, IP addresses, server names, and personal data scrubbed) to Sentry when AfterTalk crashes.
+
+To opt out via environment variables (for CLI scripts, headless daemons, or managed deployments):
+
+- `AFTERTALK_NO_TELEMETRY=1` or `DO_NOT_TRACK=1` — disables both telemetry and crash reports.
+- `AFTERTALK_NO_CRASH_REPORTS=1` — disables crash reports only.
 
 ## Build from source
 
@@ -149,4 +177,4 @@ The compiled CLI is placed at `.build/release/aft`.
 - **macOS 15+ SwiftPM build (CLI + desktop app without Finder FSKit):** Run `swift build -c release` directly.
 - **Linux desktop app:** Install the development packages for SDL3, OpenGL, `libpng`, and `fuse3`, then run `swift build -c release` to build both `aft` and the desktop app.
 
-For WebAssembly builds, see [WebAssembly](/AfterTalk/docs/embed/). Once installed, continue with [Connect vintage Macs](/AfterTalk/docs/transports/) or [Get started](/AfterTalk/docs/start/).
+For WebAssembly builds, see [WebAssembly](/AfterTalk/docs/embed/). For all command-line subcommands, see the [CLI reference](/AfterTalk/docs/cli/). Once installed, continue with [Connecting vintage Macs](/AfterTalk/docs/transports/) or [Get started](/AfterTalk/docs/start/).

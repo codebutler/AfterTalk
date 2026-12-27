@@ -30,7 +30,7 @@ export const sidebar = [
       'docs/cli',
       'docs/mcp',
       'docs/embed',
-      'docs/architecture',
+      'docs/contributing',
     ],
   },
 ];

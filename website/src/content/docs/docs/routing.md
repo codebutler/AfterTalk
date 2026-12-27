@@ -31,3 +31,5 @@ This example joins Ethernet to LocalTalk over UDP. Replace `en0` with your Ether
 ```bash
 aft router start --port en0:100-105:Studio --port ltoudp:200:Workshop
 ```
+
+See [`aft router`](/AfterTalk/docs/cli/#aft-router--phase-2-appletalk-internet-router) in the [CLI reference](/AfterTalk/docs/cli/) for all port specifications and AURP peering options.

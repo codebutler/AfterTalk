@@ -40,14 +40,13 @@ Packet Monitor decodes **AARP**, **DDP**, **RTMP**, **ZIP**, **NBP**, **ATP**, *
 
 *Live AppleTalk packet dissector in AppleTalk Tools*
 
-## Helper Monitor (macOS)
+## AfterTalk Helper Monitor (macOS)
 
-On macOS, **Helper Monitor** connects to the background `AfterTalkHelper` daemon over XPC. Use it when troubleshooting physical Ethernet permissions or Finder mounts:
+On macOS, **Helper Monitor** connects over XPC to the background `AfterTalkHelper` daemon (polling every 2 seconds while open) to diagnose physical Ethernet (`/dev/bpf`) access and Finder FSKit sessions:
 
-- **Connections:** Shows active helper clients and open network sessions by protocol.
-- **Log:** Streams live diagnostic messages from the helper daemon.
-
-If Helper Monitor reports **Not Connected**, click **Enable Helper** (or **Finder Settings…**) to register and approve it in System Settings.
+- **Status bar:** Displays `AfterTalk Helper: Connected` with active client and session counts, or `AfterTalk Helper: Not Connected` with an **Enable Helper** / **Finder Settings…** button to register and approve the daemon in System Settings.
+- **Connections tab:** Lists every active session proxied through the helper (**Protocol** — `TCP/IP` or `AppleTalk` — **Server**, **Started**, and **Session** ID).
+- **Log tab:** Streams the last 500 timestamped helper log entries with **Copy Log** and **Clear Log** buttons.
 
 ## Diagnostics from Terminal
 
@@ -70,7 +69,7 @@ aft talk ping --interface en0 Mac9 --count 4 --size 32
 aft talk sniff --interface en0 --filter nbp,asp,zip --hex
 ```
 
-To check TCP/IP discovery protocols as well, run `aft talk discover --slp` (for Mac OS 8.5–9 Network Browser) or `aft talk discover --bonjour` (for Mac OS X).
+To check TCP/IP discovery protocols as well, run `aft talk discover --slp` (for Mac OS 8.5–9 Network Browser) or `aft talk discover --bonjour` (for Mac OS X). See [`aft talk`](/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--dial-in) in the [CLI reference](/AfterTalk/docs/cli/) for all discovery, ping, resolve, and packet-sniffer flags.
 
 ## Troubleshooting
 

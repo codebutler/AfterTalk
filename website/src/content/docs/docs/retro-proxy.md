@@ -95,3 +95,5 @@ aft proxy tls --preset irc --preset imaps \
 # Both HTTP Proxy and TLS Bridge together
 aft proxy serve --port 1984 --transform retro --preset irc
 ```
+
+See [`aft proxy`](/AfterTalk/docs/cli/#aft-proxy--retro-http-proxy--tls-bridge) in the [CLI reference](/AfterTalk/docs/cli/) for all transform, Wayback, preset, and TLS forwarding options.

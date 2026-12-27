@@ -87,13 +87,31 @@ h1 {
   border: none;
   padding-top: 1.25rem;
 }
+.sl-markdown-content .sl-heading-wrapper {
+  --sl-anchor-icon-size: 0.72em;
+  --sl-anchor-icon-gap: 0.42em;
+  --sl-anchor-icon-space: calc(var(--sl-anchor-icon-size) + var(--sl-anchor-icon-gap));
+}
+.sl-markdown-content .sl-heading-wrapper.level-h2,
 .sl-markdown-content h2 {
   font-size: 1.55rem;
   letter-spacing: -0.04em;
 }
+.sl-markdown-content .sl-heading-wrapper.level-h3,
 .sl-markdown-content h3 {
   font-size: 1.15rem;
   letter-spacing: -0.025em;
+}
+.sl-markdown-content .sl-anchor-link {
+  color: var(--quiet);
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+.sl-markdown-content .sl-anchor-link:hover,
+.sl-markdown-content .sl-anchor-link:focus-visible {
+  color: var(--blue);
+}
+.sl-markdown-content .sl-anchor-icon > svg {
+  height: var(--sl-anchor-icon-size);
 }
 .sl-markdown-content > p:first-child {
   font-size: 1.15rem;

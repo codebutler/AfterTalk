@@ -34,3 +34,5 @@ To check which systems AfterTalk recognizes before starting the server, run this
 ```bash
 aft netboot list --images-dir ~/NetBoot
 ```
+
+See [`aft netboot`](/AfterTalk/docs/cli/#aft-netboot--classic-mac-netboot-1020-server) in the [CLI reference](/AfterTalk/docs/cli/) for serving NetBoot 1.0/2.0 and inspecting client shadow images.

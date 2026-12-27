@@ -49,3 +49,5 @@ Replace `en0` with the network interface connected to the Mac. This example save
 aft print serve --interface en0 --type laserwriter \
   --output-format pdf --output-dir ~/Downloads/Prints
 ```
+
+See [`aft print`](/AfterTalk/docs/cli/#aft-print--appletalk-pap--lpr-printing) in the [CLI reference](/AfterTalk/docs/cli/) for all discovery, status, send, CUPS, and LPR options.
