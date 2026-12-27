@@ -370,6 +370,84 @@ public struct PlatinumBevelButton: UIComponent {
 
     /// Standard height (in logical points) for compact Control-Strip-style labeled bevel buttons.
     public static let compactHeight: Float = 26
+    /// Outer bevel frame thickness (in logical points) for small CDEF 2 bevel buttons (`variant = 0`).
+    public static let compactBevelInset: Float = 2
+    /// Exact symmetric horizontal inset (in logical points) from each outer edge to content
+    /// (`4pt` clear interior margin inside the `2pt` bevel on both left and right sides).
+    public static let compactSidePadding: Float = 6
+    /// Crisp uniform horizontal gap between icon, label, optional pixel badge, and disclosure triangle.
+    public static let compactElementGap: Float = 4
+    /// Exact pixel width of the small CDEF 12 downward disclosure triangle (`7x4`).
+    public static let compactArrowWidth: Float = 7
+
+    /// Pure pixel-exact horizontal layout metrics for a compact labeled `PlatinumBevelButton`.
+    public struct CompactLayout: Equatable, Sendable {
+        public let sidePadding: Float
+        public let iconOffsetX: Float
+        public let labelOffsetX: Float
+        public let badgeOffsetX: Float?
+        public let badgeWidth: Float
+        public let arrowOffsetX: Float?
+        public let contentWidth: Float
+        public let totalWidth: Float
+    }
+
+    /// Computes exact pixel-symmetric horizontal layout metrics for a compact labeled bevel button,
+    /// guaranteeing `totalWidth == 2 * sidePadding + contentWidth` with zero trailing slack.
+    public static func computeCompactLayout(
+        labelWidth: Float,
+        badgeCount: Int = 0,
+        hasPopupArrow: Bool = true,
+        iconSize: Float = 16
+    ) -> CompactLayout {
+        let iconW = ceil(iconSize)
+        let textW = ceil(max(0, labelWidth))
+        let gap = compactElementGap
+
+        let badgeW: Float
+        if badgeCount > 0 {
+            let badgeText = badgeCount > 99 ? "99+" : "\(badgeCount)"
+            let digitsW = Float(badgeText.count * 3 + max(0, badgeText.count - 1))
+            badgeW = max(9.0, digitsW + 6.0)
+        } else {
+            badgeW = 0.0
+        }
+
+        let iconOffsetX: Float = 0.0
+        let labelOffsetX: Float = iconW + gap
+        var cursor = labelOffsetX + textW
+
+        let badgeOffsetX: Float?
+        if badgeW > 0 {
+            cursor += gap
+            badgeOffsetX = cursor
+            cursor += badgeW
+        } else {
+            badgeOffsetX = nil
+        }
+
+        let arrowOffsetX: Float?
+        if hasPopupArrow {
+            cursor += gap
+            arrowOffsetX = cursor
+            cursor += compactArrowWidth
+        } else {
+            arrowOffsetX = nil
+        }
+
+        let contentWidth = cursor
+        let totalWidth = (2.0 * compactSidePadding + contentWidth).rounded(.up)
+        return CompactLayout(
+            sidePadding: compactSidePadding,
+            iconOffsetX: iconOffsetX,
+            labelOffsetX: labelOffsetX,
+            badgeOffsetX: badgeOffsetX,
+            badgeWidth: badgeW,
+            arrowOffsetX: arrowOffsetX,
+            contentWidth: contentWidth,
+            totalWidth: totalWidth
+        )
+    }
 
     private let id: String
     private let label: String?
@@ -409,18 +487,12 @@ public struct PlatinumBevelButton: UIComponent {
         } else {
             textW = Float(label.count) * 7.0
         }
-        let badgeExtra: Float
-        if badgeCount > 0 {
-            let badgeText = badgeCount > 99 ? "99+" : "\(badgeCount)"
-            let digitsW = Float(badgeText.count * 3 + max(0, badgeText.count - 1))
-            badgeExtra = 4.0 + max(9.0, digitsW + 6.0)
-        } else {
-            badgeExtra = 0.0
-        }
-        let leftPad: Float = 6.0
-        let iconLabelGap: Float = 4.0
-        let rightChrome: Float = hasPopupArrow ? 16.0 : 7.0
-        return (leftPad + iconSize + iconLabelGap + ceil(textW) + badgeExtra + rightChrome).rounded(.up)
+        return computeCompactLayout(
+            labelWidth: textW,
+            badgeCount: badgeCount,
+            hasPopupArrow: hasPopupArrow,
+            iconSize: iconSize
+        ).totalWidth
     }
 
     public init(
@@ -575,8 +647,24 @@ public struct PlatinumBevelButton: UIComponent {
             let tint: ImU32 = !winActive ? 0x99FFFFFF : (isPressed ? 0xFFBBBBBB : 0xFFFFFFFF)
 
             if let label {
-                // Compact Control-Strip / CDEF 2 horizontal layout: [16x16 icon] [label] [badge] [▾]
-                let ix = (pos.x + 6.0).rounded() + pressShift
+                // Measure label with its target font so icon, label, badge, and arrow share
+                // one pixel-symmetric CompactLayout (leftPad == rightPad == compactSidePadding).
+                if let labelFont {
+                    ImGui.PushFont(labelFont)
+                }
+                let textSz = label.withCString { cstr in
+                    ImGui.CalcTextSize(cstr, nil, false, -1.0)
+                }
+                let layout = Self.computeCompactLayout(
+                    labelWidth: textSz.x,
+                    badgeCount: badgeCount,
+                    hasPopupArrow: hasPopupArrow,
+                    iconSize: iconSize
+                )
+                let contentOriginX = (pos.x + max(layout.sidePadding, (buttonSize.x - layout.contentWidth) * 0.5)).rounded() + pressShift
+
+                // 1. Crisp 16x16 icon vertically centered inside the bevel
+                let ix = (contentOriginX + layout.iconOffsetX).rounded()
                 let iy = (pos.y + (buttonSize.y - iconSize) * 0.5).rounded() + pressShift
                 dl.pointee.AddImage(
                     ImTextureRef(icon),
@@ -587,14 +675,9 @@ public struct PlatinumBevelButton: UIComponent {
                     tint
                 )
 
-                if let labelFont {
-                    ImGui.PushFont(labelFont)
-                }
-                let textSz = label.withCString { cstr in
-                    ImGui.CalcTextSize(cstr, nil, false, -1.0)
-                }
-                let textX = (pos.x + 6.0 + iconSize + 4.0).rounded() + pressShift
-                let textY = (pos.y + (buttonSize.y - textSz.y) * 0.5).rounded() + pressShift
+                // 2. Crisp label optically centered vertically (-1pt corrects Charcoal ascender headroom)
+                let textX = (contentOriginX + layout.labelOffsetX).rounded()
+                let textY = (pos.y + (buttonSize.y - textSz.y) * 0.5 - 1.0).rounded() + pressShift
                 let textCol: ImU32 = {
                     if pressedVisual {
                         return 0xFFFFFFFF
@@ -613,24 +696,24 @@ public struct PlatinumBevelButton: UIComponent {
                     ImGui.PopFont()
                 }
 
-                // Inline Classic Mac OS 9 3x5 bitmap pixel badge right after the label
-                if badgeCount > 0 {
+                // 3. Inline Classic Mac OS 9 3x5 bitmap pixel badge right after the label
+                if let badgeOffsetX = layout.badgeOffsetX, badgeCount > 0 {
                     let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
-                    let badgeLeft = (textX + ceil(textSz.x) + 4.0).rounded()
+                    let badgeLeft = (contentOriginX + badgeOffsetX).rounded()
                     let badgeTop = (pos.y + (buttonSize.y - 9.0) * 0.5).rounded() + pressShift
                     Self.drawClassicPixelBadge(dl: dl, label: badgeLabel, leftEdge: badgeLeft, topEdge: badgeTop, active: winActive)
                 }
 
-                // Centered 7x4 CDEF 12 downward disclosure triangle on the right
-                if hasPopupArrow {
-                    let ax = r - 12 + Int32(pressShift)
-                    let ay = Int32((pos.y + (buttonSize.y - 6.0) * 0.5).rounded()) + Int32(pressShift)
+                // 4. Centered 7x4 CDEF 12 downward disclosure triangle (exact [arrowLeft .. arrowLeft+6])
+                if let arrowOffsetX = layout.arrowOffsetX {
+                    let arrowLeft = Int32((contentOriginX + arrowOffsetX).rounded())
+                    let arrowTop = Int32((pos.y + (buttonSize.y - 4.0) * 0.5).rounded()) + Int32(pressShift)
                     platinum_draw_popup_arrow(
                         dl,
-                        ax,
-                        ay,
-                        ax + 8,
-                        ay + 6,
+                        arrowLeft,
+                        arrowTop,
+                        arrowLeft + 6,
+                        arrowTop + 4,
                         3,
                         true,
                         winActive && (!dimmedLabel || pressedVisual),

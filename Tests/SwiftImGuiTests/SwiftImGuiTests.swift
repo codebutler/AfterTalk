@@ -1983,10 +1983,31 @@ struct KeyboardNavigationTests {
         #expect(restoredSize?.y == 440)
     }
 
-    @Test("PlatinumBevelButton compact labeled mode measures width and renders cleanly in Light & Dark Platinum")
+    @Test("PlatinumBevelButton compact labeled mode uses exact symmetric padding and renders cleanly in Light & Dark Platinum")
     func compactLabeledBevelButtonWidthAndRendering() {
         let originalDark = PlatinumIsDarkMode()
         defer { PlatinumSetDarkMode(originalDark) }
+
+        // Pure pixel-math symmetry check: totalWidth == 2 * sidePadding + contentWidth, leftPad == rightPad
+        let withArrow = PlatinumBevelButton.computeCompactLayout(labelWidth: 44, badgeCount: 0, hasPopupArrow: true, iconSize: 16)
+        #expect(withArrow.sidePadding == PlatinumBevelButton.compactSidePadding)
+        #expect(withArrow.totalWidth == 2 * withArrow.sidePadding + withArrow.contentWidth)
+        let arrowRightEdge = (withArrow.sidePadding + (withArrow.arrowOffsetX ?? 0) + PlatinumBevelButton.compactArrowWidth)
+        let leftPad = withArrow.sidePadding + withArrow.iconOffsetX
+        let rightPad = withArrow.totalWidth - arrowRightEdge
+        #expect(leftPad == rightPad)
+        #expect(withArrow.labelOffsetX == 16 + PlatinumBevelButton.compactElementGap)
+        #expect((withArrow.arrowOffsetX ?? 0) == withArrow.labelOffsetX + 44 + PlatinumBevelButton.compactElementGap)
+
+        let withBadge = PlatinumBevelButton.computeCompactLayout(labelWidth: 34, badgeCount: 2, hasPopupArrow: true, iconSize: 16)
+        #expect(withBadge.totalWidth == 2 * withBadge.sidePadding + withBadge.contentWidth)
+        let badgedArrowRightEdge = withBadge.sidePadding + (withBadge.arrowOffsetX ?? 0) + PlatinumBevelButton.compactArrowWidth
+        #expect((withBadge.totalWidth - badgedArrowRightEdge) == withBadge.sidePadding)
+
+        let withoutArrow = PlatinumBevelButton.computeCompactLayout(labelWidth: 44, badgeCount: 0, hasPopupArrow: false, iconSize: 16)
+        #expect(withoutArrow.arrowOffsetX == nil)
+        #expect(withoutArrow.totalWidth == 2 * withoutArrow.sidePadding + withoutArrow.contentWidth)
+        #expect(withArrow.totalWidth - withoutArrow.totalWidth == PlatinumBevelButton.compactElementGap + PlatinumBevelButton.compactArrowWidth)
 
         withHeadlessImGuiContext {
             for dark in [false, true] {
