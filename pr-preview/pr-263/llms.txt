@@ -24,9 +24,9 @@
 
 ## Tools & developers
 
-- [Network tools & troubleshooting](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/network-tools/): Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, the macOS Helper daemon, and diagnose common connection issues.
+- [AppleTalk Tools & troubleshooting](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/network-tools/): Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, the macOS Helper daemon, and diagnose common connection issues.
 - [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/): Complete reference for the aft CLI — AppleTalk diagnostics, AFP client and server, printing, remote control, Program Linking, Retro Proxy, MacIP, routing, Internet Peering, Time, NetBoot, Classic Mac archives, and MCP.
-- [MCP & AI assistants](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mcp/): Let an assistant discover Macs, review its activity and control access from AfterTalk.
+- [MCP & AI assistants](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mcp/): Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
 - [WebAssembly](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/embed/): Run AfterTalk’s AppleTalk and file sharing engine in a web browser, for web apps and in-browser Classic Mac emulators.
 - [Architecture](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/architecture/): Trace a disk listing from the command line to the file server and find the Swift libraries behind it.
 
