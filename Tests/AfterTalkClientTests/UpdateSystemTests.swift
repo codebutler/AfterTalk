@@ -631,6 +631,7 @@ struct UpdateSystemTests {
                 case .body:
                     break
                 case .end:
+                    let channel = context.channel
                     if uri == "/releases/latest/download/latest.json" {
                         var headers = HTTPHeaders()
                         headers.add(name: "Location", value: "/objects/v1.5.0/latest.json")
@@ -639,7 +640,7 @@ struct UpdateSystemTests {
                         let head = HTTPResponseHead(version: .http1_1, status: .found, headers: headers)
                         context.write(wrapOutboundOut(.head(head)), promise: nil)
                         context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in
-                            context.close(promise: nil)
+                            channel.close(promise: nil)
                         }
                     } else {
                         var headers = HTTPHeaders()
@@ -648,11 +649,11 @@ struct UpdateSystemTests {
                         headers.add(name: "Connection", value: "close")
                         let head = HTTPResponseHead(version: .http1_1, status: .ok, headers: headers)
                         context.write(wrapOutboundOut(.head(head)), promise: nil)
-                        var buf = context.channel.allocator.buffer(capacity: payload.count)
+                        var buf = channel.allocator.buffer(capacity: payload.count)
                         buf.writeBytes(payload)
                         context.write(wrapOutboundOut(.body(.byteBuffer(buf))), promise: nil)
                         context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in
-                            context.close(promise: nil)
+                            channel.close(promise: nil)
                         }
                     }
                 }
