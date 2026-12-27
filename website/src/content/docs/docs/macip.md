@@ -19,8 +19,8 @@ MacIP gives a vintage Mac TCP/IP access over an AppleTalk connection. Use it for
 
 ## Set up the Mac
 
-- **Open Transport (Mac OS 7.6 through 9):** Open the **TCP/IP** control panel. Set **Connect via** to **AppleTalk (MacIP)** and **Configure** to **Using MacIP Server**. Close the control panel and save your changes.
-- **MacTCP (System 6 and System 7):** Open the **MacTCP** control panel and select the LocalTalk or EtherTalk icon. Click **More…** and set **Obtain Address** to **Server**.
+- **[Open Transport](https://macintoshgarden.org/apps/open-transport) (Mac OS 7.6 through 9):** Open the **TCP/IP** control panel. Set **Connect via** to **AppleTalk (MacIP)** and **Configure** to **Using MacIP Server**. Close the control panel and save your changes.
+- **[MacTCP](https://macintoshgarden.org/apps/mactcp-206) (System 6 and System 7):** Open the **MacTCP** control panel and select the LocalTalk or EtherTalk icon. Click **More…** and set **Obtain Address** to **Server**.
 
 Open a TCP/IP application, such as a web browser. The Mac asks AfterTalk for an address the first time it connects. Click **Leases…** in MacIP settings to see the address it received.
 

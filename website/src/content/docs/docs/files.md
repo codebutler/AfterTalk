@@ -36,4 +36,6 @@ Double-click a folder to look inside. Right-click a file and choose **Get Info**
 
 *Inspecting a classic Mac application with Get Info*
 
+To preview SimpleText documents, QuickDraw PICT graphics, playable `'snd '` sounds, and resource forks directly inside AfterTalk, see [File and resource viewers](/AfterTalk/docs/viewers/).
+
 If you want other programs on your computer to work directly with the shared files, [mount the disk with Finder or FUSE](/AfterTalk/docs/mounts/).

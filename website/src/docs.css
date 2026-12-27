@@ -18,6 +18,42 @@
   --sl-content-width: 46rem;
   --sl-nav-height: 4.4rem;
   --sl-line-height: 1.65;
+  --compat-ok: #1b7f37;
+  --compat-partial: #b45309;
+}
+:root[data-theme='dark'] {
+  --compat-ok: #4ade80;
+  --compat-partial: #fbbf24;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --compat-ok: #4ade80;
+    --compat-partial: #fbbf24;
+  }
+}
+
+/* Instant Platinum-styled tooltip mounted on document.body (never clipped by scroll containers). */
+.plat-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  max-width: min(320px, calc(100vw - 20px));
+  padding: 6px 10px;
+  background: var(--plat);
+  color: var(--plat-ink);
+  border: 1px solid var(--frame);
+  border-radius: 0;
+  box-shadow:
+    inset 1px 1px 0 var(--plat-hi),
+    inset -1px -1px 0 var(--plat-lo),
+    2px 2px 0 rgba(0, 0, 0, 0.28);
+  font:
+    500 12px/1.4 Inter,
+    sans-serif;
+  letter-spacing: -0.005em;
+}
+.plat-tooltip[hidden] {
+  display: none;
 }
 header.header {
   border-bottom: 1px solid var(--line);

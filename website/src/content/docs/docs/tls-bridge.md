@@ -3,7 +3,7 @@ title: Retro TLS Bridge
 description: Connect plaintext classic Mac email, IRC, and Usenet clients to modern TLS 1.3 and STARTTLS servers.
 ---
 
-Classic Mac mail, chat, and news applications — such as **Eudora**, **Outlook Express**, **Ircle**, and **MT-NewsWatcher** — connect over plaintext TCP or obsolete SSL versions that modern servers reject. **Retro TLS Bridge** listens on local plaintext ports on the computer running AfterTalk and upgrades each connection upstream to modern TLS 1.2/1.3 or STARTTLS.
+Classic Mac mail, chat, and news applications — such as **[Eudora](https://macintoshgarden.org/apps/eudora-4)**, **[Outlook Express](https://macintoshgarden.org/apps/outlook-express)**, **[Ircle](https://macintoshgarden.org/apps/ircle)**, and **[MT-NewsWatcher](https://macintoshgarden.org/apps/mt-newswatcher-3x)** — connect over plaintext TCP or obsolete SSL versions that modern servers reject. **Retro TLS Bridge** listens on local plaintext ports on the computer running AfterTalk and upgrades each connection upstream to modern TLS 1.2/1.3 or STARTTLS.
 
 Retro TLS Bridge runs independently of [Retro Proxy](/AfterTalk/docs/retro-proxy/) (which handles web browsing) and [MacIP](/AfterTalk/docs/macip/) (which provides IP over AppleTalk).
 

@@ -34,7 +34,7 @@ When you’re finished, drag the **Shared Files** icon to the Trash to disconnec
 
 ## Open a vintage Mac’s disk in AfterTalk
 
-On the vintage Mac, turn on file sharing and give your account access to the disk or folder. Then follow [Browse a Mac’s files](/AfterTalk/docs/desktop/) to open it in AfterTalk. To use the disk in other applications, [mount it in Finder or on Linux](/AfterTalk/docs/mounts/).
+On the vintage Mac, turn on file sharing and give your account access to the disk or folder. Then follow [Browse a Mac’s files](/AfterTalk/docs/files/) to open it in AfterTalk. To use the disk in other applications, [mount it in Finder or on Linux](/AfterTalk/docs/mounts/).
 
 ## Share a folder from Terminal
 

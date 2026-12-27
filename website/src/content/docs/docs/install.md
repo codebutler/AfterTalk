@@ -17,7 +17,7 @@ The `aft` command-line tool is bundled inside the app at `/Applications/AfterTal
 
 If you are on **macOS 15**, you can build the `aft` CLI and SwiftPM desktop app from source (see [Build from source](#build-from-source) below; native Finder FSKit mounting requires macOS 26+).
 
-## Debian, Ubuntu and Raspberry Pi OS (APT & `.deb`)
+## Debian, Ubuntu & Raspberry Pi OS
 
 Prebuilt Linux packages statically link the Swift runtime and target a Debian 12 Bookworm (`glibc 2.36`) baseline, so no Swift installation is required. They run on Debian 12+, Ubuntu 22.04/24.04+, and 64-bit Raspberry Pi OS Bookworm and Trixie (Pi 3, 4, 5, and Zero 2 W).
 
@@ -77,7 +77,7 @@ chmod +x AfterTalk-<version>-linux-x86_64.AppImage
 ./AfterTalk-<version>-linux-x86_64.AppImage
 ```
 
-LocalTalk over UDP, AURP, TCP/IP, and Easy Peering work with zero privileges inside the AppImage. For native raw Ethernet (`AF_PACKET`), use the `.deb` or Arch package, or grant capabilities to an unpacked binary.
+LocalTalk over UDP, AURP, TCP/IP, and Internet Peering work with zero privileges inside the AppImage. For native raw Ethernet (`AF_PACKET`), use the `.deb` or Arch package, or grant capabilities to an unpacked binary.
 
 ## Arch Linux and Omarchy (Pacman)
 

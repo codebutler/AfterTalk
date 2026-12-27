@@ -3,7 +3,7 @@ title: Remote control and screen sharing
 description: View and control a vintage Mac’s screen, or show a window from your computer on it.
 ---
 
-AfterTalk shows a vintage Mac’s screen in a window and sends it your clicks and keystrokes. It works with Macs running Apple Network Assistant, Apple Remote Desktop 1.x or Timbuktu Pro.
+AfterTalk shows a vintage Mac’s screen in a window and sends it your clicks and keystrokes. It works with Macs running [Apple Network Assistant](https://macintoshgarden.org/apps/apple-network-assistant-401), [Apple Remote Desktop 1.x](https://macintoshgarden.org/apps/apple-remote-desktop-1) or [Timbuktu Pro](https://macintoshgarden.org/apps/timbuktu-pro-524-60).
 
 ## View or control a Mac
 

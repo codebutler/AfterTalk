@@ -3,7 +3,7 @@ title: Network Inspector & Packet Monitor
 description: Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS Helper daemon.
 ---
 
-AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like InterPoll. Use them to verify cables and routers, see every service advertised on your network, test round-trip latency, and decode live AppleTalk packets.
+AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to verify cables and routers, see every service advertised on your network, test round-trip latency, and decode live AppleTalk packets.
 
 ## Open the diagnostic tools
 

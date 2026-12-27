@@ -27,9 +27,15 @@ Enter the address of the computer running AfterTalk and port `1984` as the brows
 - For a Mac connected through MacIP, use the gateway address shown in **Settings → MacIP**. The default is `192.168.199.1`.
 - For a Mac connected through Dial-In, use `192.168.200.1`.
 
-In **Internet Explorer 4 or 5**, choose **Edit → Preferences**, then **Network → Proxies**. Select **Web Proxy** and enter the address and port.
+In **Mac OS 8.5 through 9**, you can also set the proxy system-wide once in the **Internet** control panel under **Advanced → Firewalls**: select **Web Proxy** and enter the AfterTalk host address and port `1984`.
 
-In **Netscape Communicator**, choose **Edit → Preferences**, then **Advanced → Proxies**. Choose **Manual proxy configuration**, click **View…** and enter the address and port for **HTTP**.
+![The Mac OS 9.2.2 Internet control panel under Advanced Firewalls with Web Proxy enabled for 192.168.1.42 on port 1984](/AfterTalk/classic/internet-proxy.png)
+
+*Setting the Web Proxy in the Mac OS 9.2.2 Internet control panel*
+
+In **[Internet Explorer](https://macintoshgarden.org/apps/internet-explorer-517) 4 or 5**, choose **Edit → Preferences**, then **Network → Proxies**. Select **Web Proxy** and enter the address and port.
+
+In **[Netscape Communicator](https://macintoshgarden.org/apps/netscape-communicator-46)** (or [Classilla](https://macintoshgarden.org/apps/classilla)), choose **Edit → Preferences**, then **Advanced → Proxies**. Choose **Manual proxy configuration**, click **View…** and enter the address and port for **HTTP**.
 
 Now enter a web address, such as `http://news.ycombinator.com/`. To see each page as AfterTalk loads it, click **Activity…** in Proxy settings.
 
@@ -47,7 +53,7 @@ Pages that need modern JavaScript can still appear blank.
 
 ## Connect mail, news and chat applications
 
-To connect classic email, IRC, and Usenet clients such as Eudora, Ircle, and MT-NewsWatcher to modern TLS 1.3 and STARTTLS servers, see [Retro TLS Bridge](/AfterTalk/docs/tls-bridge/).
+To connect classic email, IRC, and Usenet clients such as [Eudora](https://macintoshgarden.org/apps/eudora-4), [Ircle](https://macintoshgarden.org/apps/ircle), and [MT-NewsWatcher](https://macintoshgarden.org/apps/mt-newswatcher-3x) to modern TLS 1.3 and STARTTLS servers, see [Retro TLS Bridge](/AfterTalk/docs/tls-bridge/).
 
 The connection between the vintage Mac and AfterTalk isn’t encrypted. Use Retro Proxy only on a private network you trust.
 

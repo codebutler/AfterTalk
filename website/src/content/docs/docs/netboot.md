@@ -19,7 +19,11 @@ AfterTalk can start compatible PowerPC Macs from a system image on your network 
 
 ## Start the Mac
 
-Click **Start** in NetBoot settings, then **Activity…**. Hold **N** as you power on the Mac. Watch NetBoot Activity for the Mac’s request, the transfer of its startup files and the connection to its system disk.
+Click **Start** in NetBoot settings, then **Activity…**. Hold **N** as you power on the Mac, or select **Network Disk** in the **Startup Disk** control panel and click **Restart**. Watch NetBoot Activity for the Mac’s request, the transfer of its startup files and the connection to its system disk.
+
+![The Startup Disk control panel on Mac OS 9.2.2 with Network Disk selected for NetBoot](/AfterTalk/classic/startup-disk.png)
+
+*Selecting Network Disk in the Mac OS 9.2.2 Startup Disk control panel*
 
 Some early iMac G3 and blue-and-white Power Mac G3 models need NetBoot 1.0. For those machines, stop the server, select **Enable filtered NetBoot 1.0 BOOTP responder** and enter a reservation in **MAC=IP List**. Use an unused address outside your DHCP pool, check the subnet mask and restart the server.
 

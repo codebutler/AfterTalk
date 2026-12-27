@@ -20,9 +20,13 @@ AfterTalk answers calls from a vintage Mac’s modem or serial port. A Mac that 
 
 ## Call from the Mac
 
-Connect with FreePPP or Open Transport PPP for internet access, or Apple Remote Access for AppleTalk. Use the account you set up in AfterTalk. Dial-In Activity shows the assigned address and the amount of data transferred.
+Connect with [FreePPP](https://macintoshgarden.org/apps/freeppp-262) or [Open Transport](https://macintoshgarden.org/apps/open-transport) PPP for internet access, or [Apple Remote Access](https://macintoshgarden.org/apps/apple-remote-access-client-2x) for AppleTalk. Use the account you set up in AfterTalk. Dial-In Activity shows the assigned address and the amount of data transferred.
 
 With the default PPP subnet, the Mac can reach AfterTalk at `192.168.200.1`. If [Retro Proxy](/AfterTalk/docs/retro-proxy/) is running, use that address and port `1984` in the browser’s web proxy settings.
+
+![The Remote Access control panel on Mac OS 9.2.2 configured for a Registered User dial-in connection](/AfterTalk/classic/remote-access.png)
+
+*The Remote Access control panel on Mac OS 9.2.2*
 
 ![Dial-In Activity window in AfterTalk showing connected ARAP 2.0 and PPP clients and the live session log](/AfterTalk/gui/light/dial-in-activity.png)
 ![Dial-In Activity window in AfterTalk showing connected ARAP 2.0 and PPP clients and the live session log](/AfterTalk/gui/dark/dial-in-activity.png)

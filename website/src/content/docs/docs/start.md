@@ -9,9 +9,10 @@ Install AfterTalk on your Mac or Linux computer, connect your vintage Mac, and t
 
 Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases):
 
-- **macOS 26 or later (Apple Silicon)** — Open `AfterTalk-<version>-macOS.dmg`, drag **AfterTalk** to Applications and open it. (On macOS 15+, see [Build from source](/AfterTalk/docs/install/#build-from-source).)
-- **Debian, Ubuntu or Raspberry Pi OS** — Install `aftertalk` (desktop + CLI) or `aftertalk-cli` (headless CLI only).
-- **AppImage, Arch Linux / Omarchy, or source builds** — See [Installation & platforms](/AfterTalk/docs/install/) for every package format and build option.
+- **macOS 26 or later (Apple Silicon & Intel)** — Open `AfterTalk-<version>-macOS.dmg`, drag **AfterTalk** to Applications and open it. (On macOS 15+, see [Build from source](/AfterTalk/docs/install/#build-from-source).)
+- **Debian, Ubuntu & Raspberry Pi OS** — Add AfterTalk’s self-hosted APT repository (not in upstream Debian/Ubuntu repos) and install `aftertalk` (desktop + CLI) or `aftertalk-cli` (headless CLI only), or download a `.deb` from GitHub Releases. See [Debian, Ubuntu & Raspberry Pi OS](/AfterTalk/docs/install/#debian-ubuntu--raspberry-pi-os) for the exact repository setup steps.
+- **Arch Linux & Omarchy** — Add AfterTalk’s self-hosted Pacman repository (`[aftertalk]`) and install `aftertalk` with `pacman`. See [Arch Linux and Omarchy](/AfterTalk/docs/install/#arch-linux-and-omarchy-pacman).
+- **Linux AppImage or source builds** — See [Installation & platforms](/AfterTalk/docs/install/) for every package format and build option.
 
 ## 2. Finish Setup Assistant
 
@@ -30,6 +31,6 @@ Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for
 
 ## 4. Pick your first task
 
-- **Browse a vintage Mac’s files:** Turn on file sharing on the Mac, then [open its disk in AfterTalk](/AfterTalk/docs/desktop/).
+- **Browse a vintage Mac’s files:** Turn on file sharing on the Mac, then [open its disk in AfterTalk](/AfterTalk/docs/files/).
 - **Share a folder to the vintage Mac:** [Share a folder from AfterTalk](/AfterTalk/docs/file-sharing/) so it appears in the Mac’s Chooser.
 - **Browse modern websites or print:** Try [Retro Proxy](/AfterTalk/docs/retro-proxy/) or [Printing](/AfterTalk/docs/printing/).

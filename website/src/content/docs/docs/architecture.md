@@ -31,4 +31,4 @@ swift build --product aft
 swift test --filter AFPSessionTests
 ```
 
-To try the request against your own server, follow [Copy files with aft](/AfterTalk/docs/cli/) and add `--list-volumes` to the connection command. Check the [compatibility results](/AfterTalk/test-matrix/) for runs against specific Mac systems.
+To try the request against your own server, follow [Command-line reference (aft)](/AfterTalk/docs/cli/) and add `--list-volumes` to the connection command. Check the [compatibility results](/AfterTalk/test-matrix/) for runs against specific Mac systems.

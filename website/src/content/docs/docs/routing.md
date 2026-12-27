@@ -22,7 +22,7 @@ AfterTalk can route AppleTalk between two networks, such as a LocalTalk network 
 
 Select **Non-Seed** to learn network numbers and zones from the existing router. **Soft-Seed** looks for a router first and uses the numbers and zones you entered if it finds none. Keep the number ranges on different networks separate.
 
-For a connection to a remote Apple Internet Router, open **AURP Tunnels**. To connect to another AfterTalk user over the internet, see [Internet peering](/AfterTalk/docs/peers/).
+For a connection to a remote [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), open **AURP Tunnels**. To connect to another AfterTalk user over the internet, see [Internet peering](/AfterTalk/docs/peers/).
 
 ## Start a router from Terminal
 
