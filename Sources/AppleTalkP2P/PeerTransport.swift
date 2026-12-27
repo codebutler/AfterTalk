@@ -9,9 +9,8 @@
 //   Channel 0x01 ("ddp", unordered unreliable) & Channel 0x02 ("ctrl", reliable ACKed)
 // - `InMemoryPeerNetwork` / `InMemoryPeerChannelLink`: deterministic zero-network E2E test transport
 
-#if !os(WASI)
-
 public import Foundation
+#if !os(WASI)
 import Dispatch
 import Crypto
 import Logging
@@ -25,6 +24,7 @@ import Glibc
 #endif
 
 private let transportLogger = Logger(label: "com.codebutler.aftertalk.p2p.transport")
+#endif
 
 // MARK: - Peer Transport Errors & Configuration
 
@@ -82,6 +82,8 @@ public protocol PeerChannelLink: Sendable {
     func restartICE() async
     func close() async
 }
+
+#if !os(WASI)
 
 // MARK: - RFC 5389 STUN Client
 

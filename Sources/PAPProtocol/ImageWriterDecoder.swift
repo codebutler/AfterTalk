@@ -28,11 +28,7 @@
 //     where Byte 0 = pins 1–8, Byte 1 = pins 9–16, Byte 2 = pins 17–24 (LSB bit 0 = top pin of
 //     each 8-pin slice), plus backward-compatible ImageWriter II commands and 4-color CMYK ribbon (`ESC K`).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - ImageWriter Model, Pitch, Ribbon & Options
 

@@ -745,7 +745,11 @@ final class P2PService {
                 setTransientFeedback("Restored identity \(restored.fingerprint).")
             } else if let id = identity {
                 let data = try id.exportEncryptedBackup(passphrase: pass)
+                #if os(WASI)
+                try data.write(to: url)
+                #else
                 try data.write(to: url, options: .atomic)
+                #endif
                 setTransientFeedback("Exported encrypted identity backup to \(url.lastPathComponent).")
             }
             showBackupPassphraseModal = false

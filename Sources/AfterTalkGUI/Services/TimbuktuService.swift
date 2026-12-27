@@ -178,6 +178,7 @@ final class TimbuktuService {
         let targetZone = zone.isEmpty ? "*" : zone
 
         discoveryTask = Task { [weak self] in
+            #if !os(WASI)
             var found: [TimbuktuEndpoint] = []
             for iface in targetInterfaces {
                 guard !Task.isCancelled else { break }
@@ -210,6 +211,11 @@ final class TimbuktuService {
                 self.mergeDiscoveredAppleTalk(found)
                 self.isDiscovering = false
             }
+            #else
+            await MainActor.run { [weak self] in
+                self?.isDiscovering = false
+            }
+            #endif
         }
     }
 
@@ -515,6 +521,9 @@ final class TimbuktuService {
     private static func makeProvider(
         for endpoint: TimbuktuEndpoint
     ) async throws -> (any TimbuktuTransportProvider, @Sendable () async -> Void) {
+        #if os(WASI)
+        throw NSError(domain: "TimbuktuService", code: -1, userInfo: [NSLocalizedDescriptionKey: "Timbuktu remote screen requires the native desktop app."])
+        #else
         switch endpoint.address {
         case .ip(let host, let port):
             return (TimbuktuTCPIPTransportProvider(host: host, udpPort: port), {})
@@ -540,5 +549,6 @@ final class TimbuktuService {
                 throw error
             }
         }
+        #endif
     }
 }

@@ -3,11 +3,7 @@
 //
 // ZIP Zone Information Table (ZIT) and reply builders per Inside AppleTalk, 2nd Ed., Chapter 8.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 public import AppleTalkCore
 
 /// One entry in the router's Zone Information Table (ZIT), keyed by network range.

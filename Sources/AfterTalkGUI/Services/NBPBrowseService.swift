@@ -173,6 +173,9 @@ final class NBPBrowseService {
         helperWorking: Bool,
         generation gen: UInt64
     ) async {
+        #if os(WASI)
+        _ = (interface, accessMode, helperWorking, gen)
+        #else
         let isVirtual = interface.hasPrefix("vmenet") || interface.lowercased().hasPrefix("udp://")
         let transport: NetworkTransport
         do {
@@ -454,6 +457,7 @@ final class NBPBrowseService {
         if isOpen {
             await io.close()
         }
+        #endif
     }
 
     private func registerDiscoveredRouter(

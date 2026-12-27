@@ -11,10 +11,10 @@
 //   strictly ignores all non-Apple traffic and allocates ONLY from explicit MAC reservations
 //   or a user-configured non-overlapping IPv4 pool.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
+#if !os(WASI)
 public import Foundation
+#else
+import Foundation
 #endif
 import Logging
 

@@ -6,8 +6,6 @@
 // transparently allocates a free alias range and rewrites DDP headers + NBP tuples
 // on ingress and egress so Chooser, Zones, AFP, and PAP work with zero coordination.
 
-#if !os(WASI)
-
 import Foundation
 public import AppleTalkCore
 
@@ -266,5 +264,3 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
         return modified ? Data(bytes) : nil
     }
 }
-
-#endif

@@ -7,6 +7,7 @@
 // handling), RFC 3986 authority/IPv6 URI parser, and Classic Mac–friendly HTTP
 // response serializer.
 
+#if !os(WASI)
 public import Foundation
 
 // MARK: - HTTP Errors
@@ -1189,3 +1190,4 @@ public enum HTTPChunkedDecoder {
         return decodedAny ? output : nil
     }
 }
+#endif

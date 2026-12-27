@@ -15,17 +15,19 @@
 // responder, `ARAPSession`, `PPPSession`, `DialInAutoSession`, and `ARAPRouterPort`
 // remain 100% WASI-compatible.
 
-#if !os(WASI)
-
 public import Foundation
+#if !os(WASI)
 import Logging
 import NIOCore
 import NIOPosix
 public import AppleTalkCore
 public import AppleTalkRouter
+#endif
 public import MacIPGateway
 
+#if !os(WASI)
 private let serverLogger = Logger(label: "com.codebutler.aftertalk.arap.server")
+#endif
 
 // MARK: - Server Configuration & Live Snapshot
 
@@ -436,6 +438,8 @@ public struct ARAPServerSnapshot: Equatable, Sendable {
         self.totalSessionsServed = totalSessionsServed
     }
 }
+
+#if !os(WASI)
 
 /// Active dial-in session handle wrapping ARAP, PPP, or Auto-Detect session actors.
 public enum DialInSessionHandle: Sendable {

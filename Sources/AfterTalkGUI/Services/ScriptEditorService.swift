@@ -645,6 +645,9 @@ final class ScriptEditorService {
         useXPC: Bool,
         replySocket: UInt8
     ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
+        #if os(WASI)
+        throw AppleScriptError.transportError(message: "Remote AppleTalk script targets require the native desktop app; local Pure-Swift evaluation works directly in the browser.")
+        #else
         let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != "(none)" else {
             throw AppleScriptError.transportError(message: "No active AppleTalk interface is configured in Settings -> Network.")
@@ -676,5 +679,6 @@ final class ScriptEditorService {
             localAddr = AppleTalkAddress(network: net, node: node, socket: replySocket)
         }
         return (io, localAddr)
+        #endif
     }
 }

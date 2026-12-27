@@ -36,11 +36,7 @@
 //                       data[1..]:  error string + trailing NUL (e.g. "Bad request!\0")
 //   ```
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import AppleTalkCore
 
 // MARK: - Protocol Constants

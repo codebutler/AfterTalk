@@ -4,11 +4,7 @@
 // Configuration models, CLI port spec parser, and live snapshot types
 // for AfterTalk's Phase 2 AppleTalk Internet Router.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 public import AppleTalkCore
 
 /// Transport type for a router port.

@@ -5,11 +5,7 @@
 // Ch. 10 (Fig. 10-2 arbitration state machine, SLS status/open handling,
 // per-connection Rs sockets) and Ch. 14 (PostScript DSC 2.0 query responder).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 public import AppleTalkCore
 import Logging
 

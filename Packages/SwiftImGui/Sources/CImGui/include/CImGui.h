@@ -7,6 +7,8 @@
 
 #if __APPLE__
   #include "imgui_impl_metal_bridge.h"
+#elif defined(__wasi__)
+  #include "imgui_impl_wasi_bridge.h"
 #else
   #include "imgui_impl_sdl3.h"
   #include "imgui_impl_opengl3.h"
@@ -24,6 +26,18 @@ inline void CImGui_LoadDefaultVectorFont(float sizePixels) {
 // Load a TTF font from a file path at the given pixel size.
 inline ImFont* CImGui_LoadFontFromFile(const char* path, float sizePixels) {
     return ImGui::GetIO().Fonts->AddFontFromFileTTF(path, sizePixels);
+}
+
+// Load a TTF font from an in-memory buffer at the given pixel size.
+// Copies `data` into Dear ImGui-owned memory so the caller may free its buffer immediately.
+inline ImFont* CImGui_LoadFontFromMemory(const void* data, int dataSize, float sizePixels) {
+    if (!data || dataSize <= 0) return nullptr;
+    void* copy = IM_ALLOC((size_t)dataSize);
+    if (!copy) return nullptr;
+    memcpy(copy, data, (size_t)dataSize);
+    ImFontConfig cfg;
+    cfg.FontDataOwnedByAtlas = true;
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(copy, dataSize, sizePixels, &cfg);
 }
 
 // Merge supplementary Unicode glyphs (e.g. Menlo arrows/symbols into Classic Monaco)
@@ -234,7 +248,7 @@ extern "C" {
 #endif
 ImTextureID CImGui_CreateTextureRGBA(const void* pixels, int width, int height);
 void CImGui_DestroyTexture(ImTextureID texID);
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__wasi__)
 bool CImGui_InitOpenGLLoaderForSDL3(void);
 const char* CImGui_GLGetVersionString(void);
 void CImGui_GLClearViewport(int width, int height, float r, float g, float b, float a);

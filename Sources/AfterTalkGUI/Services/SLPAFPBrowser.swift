@@ -118,12 +118,17 @@ final class SLPAFPBrowser {
     private var serversByID: [String: SLPAFPServer] = [:]
     private var lastSeenByID: [String: Date] = [:]
     private var probeTasks: [String: Task<Void, Never>] = [:]
+    #if !os(WASI)
     private let userAgent = SLPUserAgent()
+    #endif
 
     // MARK: - Lifecycle
 
     /// Begin periodic SLPv1/SLPv2 multicast discovery on UDP port 427 (independent of AppleTalk Active state).
     func start() {
+        #if os(WASI)
+        return
+        #else
         guard browseTask == nil else { return }
 
         generation &+= 1
@@ -162,6 +167,7 @@ final class SLPAFPBrowser {
                 }
             }
         }
+        #endif
     }
 
     /// Stop periodic SLP queries and cancel any in-flight DSI `GetStatus` probe tasks.
@@ -299,6 +305,15 @@ final class SLPAFPBrowser {
     /// Open a short-lived DSI/TCP connection to `host:port`, request `FPGetSrvrInfo` via `DSIGetStatus`
     /// without logging in, and extract server name, AFP versions, UAM list, and 16-byte `ServerSignature`.
     private nonisolated static func probeEndpoint(host: String, port: UInt16) async -> SLPProbeOutcome {
+        #if os(WASI)
+        return SLPProbeOutcome(
+            serverName: nil,
+            supportedUAMs: [],
+            supportedAFPVersions: [],
+            serverSignature: nil,
+            didParseServerInfo: false
+        )
+        #else
         guard let probed = try? await AFPServerProber.probeTCP(host: host, port: port, timeout: probeTimeout) else {
             return SLPProbeOutcome(
                 serverName: nil,
@@ -315,5 +330,6 @@ final class SLPAFPBrowser {
             serverSignature: probed.serverSignature,
             didParseServerInfo: true
         )
+        #endif
     }
 }

@@ -18,11 +18,7 @@
 // - Blocking subprocess/pipe I/O and `CVPixelBuffer` callbacks NEVER run on Swift's
 //   cooperative thread pool; all platform backends execute on dedicated serial `DispatchQueue`s.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - Capture & Image Decode Errors
 

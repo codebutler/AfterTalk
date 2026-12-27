@@ -1,3 +1,4 @@
+#if !os(WASI)
 // ScreenshotCapture.swift
 // AfterTalkGUI
 //
@@ -367,3 +368,4 @@ enum ScreenshotCapture {
     }
 
 }
+#endif

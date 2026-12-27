@@ -134,6 +134,8 @@ enum PlatformBridge {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", script]
         try? process.run()
+        #elseif os(WASI)
+        // Browser notifications are skipped to avoid permission prompts.
         #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -151,6 +153,8 @@ enum PlatformBridge {
     static func openURL(_ url: URL) {
         #if os(macOS)
         NSWorkspace.shared.open(url)
+        #elseif os(WASI)
+        WASIAssetRegistry.openURL(url.absoluteString)
         #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: LinuxDesktopOpenCommand.executablePath)
@@ -166,6 +170,8 @@ enum PlatformBridge {
     static func revealInFileManager(_ url: URL) {
         #if os(macOS)
         NSWorkspace.shared.activateFileViewerSelecting([url])
+        #elseif os(WASI)
+        _ = url
         #else
         openURL(url.deletingLastPathComponent())
         #endif
@@ -187,6 +193,8 @@ enum PlatformBridge {
         panel.canChooseDirectories = canChooseDirectories
         panel.allowsMultipleSelection = allowsMultipleSelection
         return panel.runModal() == .OK ? panel.urls : []
+        #elseif os(WASI)
+        return []
         #else
         return runZenityFileDialog(
             title: title,
@@ -205,6 +213,8 @@ enum PlatformBridge {
         panel.title = title
         panel.nameFieldStringValue = defaultName
         return panel.runModal() == .OK ? panel.url : nil
+        #elseif os(WASI)
+        return nil
         #else
         return runZenityFileDialog(
             title: title,
@@ -238,6 +248,8 @@ enum PlatformBridge {
         ) else { return nil }
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
         return (rgba, width, height)
+        #elseif os(WASI)
+        return nil
         #else
         var w: Int32 = 0
         var h: Int32 = 0
@@ -311,6 +323,8 @@ enum PlatformBridge {
         }
         CGImageDestinationAddImage(destination, cgImage, nil)
         return CGImageDestinationFinalize(destination)
+        #elseif os(WASI)
+        return false
         #else
         return url.path.withCString { pathPtr in
             rgba.withUnsafeBufferPointer { buf in
@@ -350,6 +364,8 @@ enum PlatformBridge {
     nonisolated static func exitProcess(_ code: Int32) -> Never {
         #if os(macOS)
         Darwin._exit(code)
+        #elseif os(WASI)
+        fatalError("exitProcess(\(code))")
         #else
         Glibc._exit(code)
         #endif
@@ -364,6 +380,8 @@ enum PlatformBridge {
             return true
         }
         return NSApp?.isActive ?? NativeWindowManager.shared.isAppActive
+        #elseif os(WASI)
+        return WASIAssetRegistry.isBrowserFocused
         #else
         return NativeWindowManager.shared.isAppActive
         #endif
@@ -394,6 +412,8 @@ enum PlatformBridge {
             )
             try? await center.add(request)
         }
+        #elseif os(WASI)
+        _ = (title, body)
         #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -428,6 +448,8 @@ enum PlatformBridge {
         }
         return UserDefaults.standard.string(forKey: "AppleInterfaceStyle")?
             .caseInsensitiveCompare("Dark") == .orderedSame
+        #elseif os(WASI)
+        return WASIAssetRegistry.systemPrefersDark
         #else
         if let gtkTheme = ProcessInfo.processInfo.environment["GTK_THEME"],
            gtkTheme.lowercased().contains("dark") {
@@ -463,6 +485,8 @@ enum PlatformBridge {
             resolve()
         }
         return rgb
+        #elseif os(WASI)
+        return (0x99, 0x99, 0xCC) // Classic Mac OS 9 Lavender accent
         #else
         let raw = runQuickOutput("/usr/bin/env", arguments: ["gsettings", "get", "org.gnome.desktop.interface", "accent-color"])
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "'\"")))
@@ -541,7 +565,7 @@ enum PlatformBridge {
         #endif
     }
 
-    #if !os(macOS)
+    #if !os(macOS) && !os(WASI)
     private static func runQuickOutput(_ executable: String, arguments: [String]) -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -560,7 +584,7 @@ enum PlatformBridge {
         }
     }
     #endif
-    #if !os(macOS)
+    #if !os(macOS) && !os(WASI)
     private static func runZenityFileDialog(
         title: String,
         isSave: Bool,

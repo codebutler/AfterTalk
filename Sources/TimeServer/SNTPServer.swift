@@ -6,14 +6,9 @@
 // ("Use a Network Time Server") can sync directly against AfterTalk with zero
 // extra client software.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
-public import Foundation
-#endif
-import Logging
-
 #if !os(WASI)
+public import Foundation
+import Logging
 import NIOCore
 import NIOPosix
 #if canImport(Darwin)

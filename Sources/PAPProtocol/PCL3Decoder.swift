@@ -28,11 +28,7 @@
 //     - `ESC * r -3 U` (3-plane Device CMY: C, M, Y)
 //     - `ESC * r -4 U` (4-plane Device KCMY: K, C, M, Y — Black plane first).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - PCL3 Enums, Options & Decode Result
 

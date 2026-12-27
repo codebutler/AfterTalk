@@ -76,11 +76,15 @@ final class RetroProxyService {
     @State var logFilterIndex: Int32 = 0
 
     private let logBuffer = RetroProxyLogBuffer(capacity: RetroProxyDefaults.logBufferCapacity)
+    #if !os(WASI)
     private var httpServer: RetroHTTPProxyServer?
+    #endif
     private var httpTask: Task<Void, Never>?
     private var httpStoppingTask: Task<Void, Never>?
     private var httpRunToken: UInt64 = 0
+    #if !os(WASI)
     private var tlsServer: RetroTLSBridgeServer?
+    #endif
     private var tlsTask: Task<Void, Never>?
     private var tlsStoppingTask: Task<Void, Never>?
     private var tlsRunToken: UInt64 = 0
@@ -145,7 +149,12 @@ final class RetroProxyService {
     }
 
     var isWaybackDateValid: Bool {
+        #if os(WASI)
+        let digits = waybackDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        return digits.count >= 4 && digits.count <= 14 && digits.allSatisfy(\.isNumber)
+        #else
         WaybackURLRewriter.isValidDatePin(waybackDate)
+        #endif
     }
 
     var enabledTLSRuleCount: Int {
@@ -156,8 +165,13 @@ final class RetroProxyService {
         guard let lp = UInt16(draftLocalPort.trimmingCharacters(in: .whitespacesAndNewlines)), lp > 0 else {
             return false
         }
+        #if os(WASI)
+        let parts = draftRemoteEndpoint.split(separator: ":")
+        return parts.count == 2 && !parts[0].isEmpty && (UInt16(parts[1]) ?? 0) > 0
+        #else
         let (host, port) = HTTPTargetEndpoint.parseHostPort(draftRemoteEndpoint)
         return !host.isEmpty && (port ?? 0) > 0
+        #endif
     }
 
     func persistConfig() {
@@ -178,11 +192,13 @@ final class RetroProxyService {
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
         }
+        #if !os(WASI)
         // Apply transform mode / options live if HTTP proxy is already running
         if let activeServer = httpServer, let port = parsedHTTPPort,
            let liveCfg = try? makeHTTPConfiguration(port: port) {
             Task { await activeServer.updateConfiguration(liveCfg) }
         }
+        #endif
     }
 
     private func loadPersistedConfig() {
@@ -250,14 +266,21 @@ final class RetroProxyService {
         let effectivePort = httpBoundPort > 0 ? httpBoundPort : (parsedHTTPPort ?? RetroProxyDefaults.httpPort)
         let built = try makeHTTPConfiguration(port: effectivePort)
         persistConfig()
+        #if !os(WASI)
         if let activeServer = httpServer {
             await activeServer.updateConfiguration(built)
         }
+        #else
+        _ = built
+        #endif
     }
 
     // MARK: - HTTP Proxy Lifecycle
 
     func startHTTPProxy(allowEphemeralPort: Bool = false) {
+        #if os(WASI)
+        httpErrorMessage = "Retro HTTP Proxy requires the native desktop app."
+        #else
         guard !isHTTPRunning, !isHTTPStarting else { return }
         httpErrorMessage = ""
 
@@ -344,9 +367,15 @@ final class RetroProxyService {
                 ? "HTTP Proxy is off."
                 : "HTTP Proxy stopped."
         }
+        #endif
     }
 
     func stopHTTPProxy(persistStop: Bool = true) {
+        #if os(WASI)
+        isHTTPRunning = false
+        isHTTPStarting = false
+        httpStatusMessage = "HTTP Proxy is off."
+        #else
         if persistStop {
             autoStartHTTP = false
             persistConfig()
@@ -377,11 +406,15 @@ final class RetroProxyService {
                 : "HTTP Proxy stopped."
         }
         httpActiveConnections = 0
+        #endif
     }
 
     // MARK: - TLS Bridge Lifecycle
 
     func startTLSBridge() {
+        #if os(WASI)
+        tlsErrorMessage = "TLS Bridge requires the native desktop app."
+        #else
         guard !isTLSRunning, !isTLSStarting else { return }
         tlsErrorMessage = ""
 
@@ -450,9 +483,15 @@ final class RetroProxyService {
                 ? "TLS Bridge is off."
                 : "TLS Bridge stopped."
         }
+        #endif
     }
 
     func stopTLSBridge(persistStop: Bool = true) {
+        #if os(WASI)
+        isTLSRunning = false
+        isTLSStarting = false
+        tlsStatusMessage = "TLS Bridge is off."
+        #else
         if persistStop {
             autoStartTLS = false
             persistConfig()
@@ -484,6 +523,7 @@ final class RetroProxyService {
         }
         tlsActiveListeners = 0
         tlsActiveSessions = 0
+        #endif
     }
 
     func stopAll(persistStop: Bool = true) {
@@ -527,7 +567,13 @@ final class RetroProxyService {
         guard let localPort = UInt16(draftLocalPort.trimmingCharacters(in: .whitespacesAndNewlines)), localPort > 0 else {
             return
         }
+        #if os(WASI)
+        let parts = draftRemoteEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", maxSplits: 1)
+        let host = parts.first.map(String.init) ?? ""
+        let parsedPort = parts.count > 1 ? UInt16(parts[1]) : nil
+        #else
         let (host, parsedPort) = HTTPTargetEndpoint.parseHostPort(draftRemoteEndpoint)
+        #endif
         guard !host.isEmpty, let remotePort = parsedPort, remotePort > 0 else {
             return
         }

@@ -1,3 +1,4 @@
+#if !os(WASI)
 // GUIMCPBackend.swift
 // AfterTalkGUI
 //
@@ -756,3 +757,4 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         try await standalone.timbuktuFlashNote(target: target, message: message, attachments: attachments, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
     }
 }
+#endif

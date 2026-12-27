@@ -21,10 +21,17 @@ struct TextViewerDialog: Screen {
     @UIBuilder var body: Void {
         if session.showTextViewer {
             let title = session.textViewerFileName.isEmpty ? "Viewer" : session.textViewerFileName
+            #if os(WASI)
+            let viewerPos: ImVec2? = ImVec2(140, 120)
+            #else
+            let viewerPos: ImVec2? = nil
+            #endif
             Window("\(title)###textviewer_\(session.id)",
                    open: session.$showTextViewer,
                    size: ImVec2(580, 440),
-                   sizeCondition: .firstUseEver) { [self] in
+                   sizeCondition: .firstUseEver,
+                   position: viewerPos,
+                   positionCondition: .firstUseEver) { [self] in
                 OnWindowFocused { [self] in
                     appState?._focusedWindow = .textViewer(session)
                 }

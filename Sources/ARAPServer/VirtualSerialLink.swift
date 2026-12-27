@@ -5,11 +5,7 @@
 // deterministic unit and end-to-end ARAP server/client testing without
 // physical serial adapters or OS sockets.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 public import AppleTalkCore
 
 /// Lightweight WASI-safe mutual exclusion lock for `VirtualSerialEndpoint`.

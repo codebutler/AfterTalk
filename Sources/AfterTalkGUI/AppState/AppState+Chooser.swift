@@ -266,6 +266,10 @@ extension AppState {
     }
 
     private func makeDatagramIO(forInterface iface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
+        #if os(WASI)
+        _ = (iface, replySocket, useXPC)
+        return LocalAppleTalkService()
+        #else
         let mode: RuntimeMode
         #if os(macOS)
         mode = useXPC ? .xpc : .standalone
@@ -278,6 +282,7 @@ extension AppState {
             return built.io
         }
         return LocalAppleTalkService()
+        #endif
     }
 
     func refreshSelectedPrinterStatus() {

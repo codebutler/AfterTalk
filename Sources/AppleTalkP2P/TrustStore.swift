@@ -4,8 +4,6 @@
 // Persistent pairwise trust store: Trusted Peers, Pending Requests (incoming & outgoing),
 // Blocked Peers, One-Time Invite Tokens, per-peer permissions, and per-share AFP ACL overrides.
 
-#if !os(WASI)
-
 public import Foundation
 public import AFPServer
 public import AppleTalkRouter
@@ -723,9 +721,11 @@ public final class TrustStore: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(state) {
+            #if os(WASI)
+            try? data.write(to: url)
+            #else
             try? data.write(to: url, options: .atomic)
+            #endif
         }
     }
 }
-
-#endif

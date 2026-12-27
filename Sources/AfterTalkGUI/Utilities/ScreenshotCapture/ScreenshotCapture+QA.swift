@@ -1,3 +1,4 @@
+#if !os(WASI)
 // ScreenshotCapture+QA.swift
 // AfterTalkGUI
 //
@@ -831,3 +832,4 @@ extension ScreenshotCapture {
     }
 
 }
+#endif

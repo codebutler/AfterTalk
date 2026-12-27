@@ -287,7 +287,11 @@ final class SavedServerStore {
         encoder.outputFormatting = .prettyPrinted
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(servers) else { return }
+        #if os(WASI)
+        try? data.write(to: fileURL)
+        #else
         try? data.write(to: fileURL, options: .atomic)
+        #endif
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
     }
 }

@@ -8,9 +8,8 @@
 // - Real `NostrRelayPool` (SwiftNIO WebSocket + TLS `wss://`, BIP-340 NIP-01 event signing)
 // - Deterministic `InMemorySignalingHub` for zero-network unit & E2E tests
 
-#if !os(WASI)
-
 public import Foundation
+#if !os(WASI)
 public import Crypto
 import Logging
 import NIOCore
@@ -20,6 +19,7 @@ import NIOWebSocket
 import NIOSSL
 
 private let sigLogger = Logger(label: "com.codebutler.aftertalk.p2p.signaling")
+#endif
 
 // MARK: - Trystero Topic Derivation
 
@@ -34,6 +34,7 @@ public enum TrysteroTopics {
         "wss://relay.primal.net",
     ]
 
+    #if !os(WASI)
     /// SHA-256 hex topic tag matching Trystero's topic isolation convention.
     public static func topicHash(_ seed: String) -> String {
         Data(SHA256.hash(data: Data(seed.utf8))).p2pHexString
@@ -55,12 +56,15 @@ public enum TrysteroTopics {
     public static func inboxTag(for peerID: String) -> String {
         topicHash("aftertalk.inbox.v1:\(peerID.lowercased())")
     }
+    #endif
 
     /// Polite/impolite tie-breaker: lexicographically higher peerID initiates offers.
     public static func isInitiator(localPeerID: String, remotePeerID: String) -> Bool {
         localPeerID.lowercased() > remotePeerID.lowercased()
     }
 }
+
+#if !os(WASI)
 
 // MARK: - Signed Signaling Payloads
 
@@ -327,6 +331,8 @@ public struct SignalingEvent: Sendable, Equatable {
 
 /// Live connection state and counters for a single Nostr/Trystero signaling relay.
 ///
+#endif
+
 /// Tracks WebSocket transport lifecycle (`wss://` NIP-01 relay sessions per Trystero signaling
 /// spec) so the GUI `P2P Activity` window and MCP `p2p_status` tool can inspect individual
 /// relays rather than only an aggregate count.
@@ -378,6 +384,8 @@ public struct SignalingRelayStatus: Equatable, Sendable, Codable {
         self.eventsPublished = eventsPublished
     }
 }
+
+#if !os(WASI)
 
 public protocol SignalingTransport: Sendable {
     func start() async

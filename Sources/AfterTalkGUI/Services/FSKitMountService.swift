@@ -15,7 +15,9 @@ import AFPFuse
 import AFPProtocol
 #endif
 import Foundation
+#if !os(WASI)
 import Dispatch
+#endif
 import AfterTalkClient
 import AppleTalkCore
 import Shared
@@ -79,6 +81,7 @@ enum HelperDaemonStatusKind: Equatable {
     var isWorking: Bool { self == .enabled }
 }
 
+#if !os(WASI)
 @MainActor
 final class FSKitMountService {
     static let extensionBundleID = "com.codebutler.aftertalk.fs"
@@ -1026,3 +1029,59 @@ final class FSKitMountService {
     private nonisolated static func removeEmptyManagedMountPoint(_ rawPath: String) {}
     #endif
 }
+#else
+@MainActor
+final class FSKitMountService {
+    static let extensionBundleID = "com.codebutler.aftertalk.fs"
+    static let helperPlistName = "com.codebutler.aftertalk.helper.plist"
+
+    @State var mountedVolumes: [MountedVolumeEntry] = []
+    @State var selectedMountID: String? = nil
+    @State var extensionStatus: ExtensionStatusKind = .unavailable
+    @State var helperStatus: HelperDaemonStatusKind = .notFound
+    @State var cliSymlinkStatus: CLISymlinkStatus = .notInstalled
+    @State var cliInstallError: String = ""
+    @State var linuxFuseStatus: LinuxFuseStatusInfo = .unavailable
+    @State var linuxMountBaseDirectory: String = ""
+    @State var isMounting: Bool = false
+    @State var statusMessage: String = "OS volume mounting requires the native desktop app."
+    @State var errorMessage: String = ""
+
+    init() {}
+    var resolvedLinuxMountBaseDirectory: String { "" }
+    func setLinuxMountBaseDirectory(_ path: String) { linuxMountBaseDirectory = path }
+    var selectedMountEntry: MountedVolumeEntry? {
+        guard let id = selectedMountID else { return nil }
+        return mountedVolumes.first(where: { $0.id == id })
+    }
+    var isRunningFromApplications: Bool { false }
+    var needsMoveToApplications: Bool { false }
+    func refreshAll() {}
+    func refreshCLISymlinkStatus() {}
+    func resolvedMCPCommandPath(platform: MountPlatformKind = .current) -> String { "aft" }
+    func installCLISymlink() {}
+    func refreshLinuxFuseStatus() {}
+    func refreshHelperStatus() {}
+    func registerHelperDaemon() {}
+    func refreshExtensionStatus() async {}
+    func openSystemExtensionSettings() {}
+    func moveToApplicationsAndScheduleRelaunch() -> Bool { false }
+    func refreshMountedVolumes() {}
+    func mountVolume(
+        selection: ServerSelection,
+        volumeName: String,
+        volumePassword: String? = nil,
+        username: String,
+        password: String,
+        isGuest: Bool,
+        readOnly: Bool = false,
+        keepPasswordInKeychain: Bool,
+        revealInFinder: Bool = true
+    ) {
+        errorMessage = "OS Finder mounting requires the native AfterTalk desktop app."
+    }
+    func unmountVolume(_ entry: MountedVolumeEntry) {}
+    func revealInFinder(_ entry: MountedVolumeEntry) {}
+    func stopAllManagedMounts() {}
+}
+#endif

@@ -1,3 +1,4 @@
+#if !os(WASI)
 // ScreenshotCapture+IdlePurity.swift
 // AfterTalkGUI
 //
@@ -195,3 +196,4 @@ extension ScreenshotCapture {
         }
     }
 }
+#endif

@@ -57,7 +57,9 @@ final class MacIPGatewayService {
     @State var totalBytesRx: UInt64 = 0
     @State var totalBytesTx: UInt64 = 0
 
+    #if !os(WASI)
     private var gateway: MacIPGateway?
+    #endif
     private var gatewayTask: Task<Void, Never>?
 
     init() {
@@ -138,6 +140,9 @@ final class MacIPGatewayService {
     }
 
     func start(availableInterfaces: [String], useXPC: Bool = false) {
+        #if os(WASI)
+        errorMessage = "MacIP Gateway requires the native desktop app."
+        #else
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
 
@@ -252,9 +257,15 @@ final class MacIPGatewayService {
                 self.statusMessage = "MacIP Gateway stopped."
             }
         }
+        #endif
     }
 
     func stop(persistStop: Bool = true) {
+        #if os(WASI)
+        isRunning = false
+        isStarting = false
+        statusMessage = "MacIP Gateway is off."
+        #else
         if persistStop {
             autoStart = false
             persistConfig()
@@ -275,6 +286,7 @@ final class MacIPGatewayService {
         leases = []
         activeTCPConnections = 0
         activeUDPFlows = 0
+        #endif
     }
 
     private func applySnapshot(_ snap: MacIPGatewaySnapshot) {

@@ -19,6 +19,8 @@ final class MacSoundPlayer {
 
     #if os(macOS)
     private var audioPlayer: AVAudioPlayer?
+    #elseif os(WASI)
+    private var playStartDate: Date?
     #else
     private var playerProcess: Process?
     private var tempWAVURL: URL?
@@ -55,6 +57,10 @@ final class MacSoundPlayer {
         } catch {
             statusMessage = "Playback failed: \(error.localizedDescription)"
         }
+        #elseif os(WASI)
+        WASIAssetRegistry.playSound(sound)
+        playStartDate = Date()
+        isPlaying = true
         #else
         let candidates = [
             "/usr/bin/pw-play",
@@ -91,6 +97,9 @@ final class MacSoundPlayer {
         #if os(macOS)
         audioPlayer?.stop()
         audioPlayer = nil
+        #elseif os(WASI)
+        WASIAssetRegistry.stopSound()
+        playStartDate = nil
         #else
         if let proc = playerProcess {
             if proc.isRunning {
@@ -123,6 +132,18 @@ final class MacSoundPlayer {
             isPlaying = false
             currentTime = 0
             audioPlayer = nil
+        }
+        #elseif os(WASI)
+        guard let start = playStartDate else {
+            isPlaying = false
+            currentTime = 0
+            return
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        if elapsed < duration {
+            currentTime = elapsed
+        } else {
+            stop()
         }
         #else
         guard let proc = playerProcess else {

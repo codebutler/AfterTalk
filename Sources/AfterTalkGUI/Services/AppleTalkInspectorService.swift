@@ -550,6 +550,9 @@ final class AppleTalkInspectorService {
         replySocket: UInt8,
         useXPC: Bool
     ) -> (any AppleTalkDatagramIO)? {
+        #if os(WASI)
+        return nil
+        #else
         guard let transport = try? AppleTalkDatagramOpener.resolveTransport(interface: iface) else {
             return nil
         }
@@ -565,6 +568,7 @@ final class AppleTalkInspectorService {
             mode: mode,
             replySocket: replySocket
         ).io
+        #endif
     }
 
     // MARK: - Demo Seeding (Automated Screenshot QA)

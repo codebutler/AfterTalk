@@ -12,11 +12,11 @@
 // - Transport & Framing: `PROC_600.bin` `FUN_10001888`, `FUN_100027a0`, `FUN_100032dc`, `FUN_10004a6c`;
 //   `ARD Agent` `FUN_0000584c`, `FUN_00006374`.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
+#if !os(WASI)
 public import Foundation
 import Dispatch
+#else
+import Foundation
 #endif
 import Utilities
 import AppleTalkCore

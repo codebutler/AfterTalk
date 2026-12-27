@@ -13,11 +13,7 @@
 //   - `PrintingLib` `STR# 1014` (`PCFSharedLibPPC.pef` `FUN_1000381c`): 11-query auto-setup sequence including
 //     `*Resolution`, `*InstalledMemory`, `*Duplex`, and `ADOIsBinaryOK?`.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Utilities
 
 // MARK: - DSC Metadata

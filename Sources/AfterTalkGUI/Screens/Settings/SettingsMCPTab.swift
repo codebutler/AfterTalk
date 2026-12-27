@@ -8,6 +8,7 @@
 // - "Agent Instructions…" button opening the per-agent Agent Setup Instructions window
 // Live recent tool call logs live in MCPActivityScreen.
 
+#if !os(WASI)
 import Foundation
 import SwiftImGui
 import CImGui
@@ -331,3 +332,28 @@ extension SettingsScreen {
         renderPaneError(mcp.errorMessage)
     }
 }
+#else
+import Foundation
+import SwiftImGui
+import CImGui
+
+extension SettingsScreen {
+    @UIBuilder func renderMCPHeader(width: Float) -> Void {
+        renderPaneHeader(
+            id: "mcp",
+            icon: SystemIconTextures.shared.mcp32,
+            title: "MCP Server (Desktop Only)",
+            subtitle: "Requires the native macOS or Linux AfterTalk app for local AI agent bridges.",
+            width: width,
+            monitor: nil,
+            serviceControl: nil
+        )
+    }
+
+    @UIBuilder func renderMCPBody(width: Float) -> Void {
+        PlatinumGroupBox("Model Context Protocol (MCP)", width: width) {
+            TextWrapped("Local Unix domain socket and localhost HTTP MCP server endpoints are available when running AfterTalk natively on macOS or Linux.")
+        }
+    }
+}
+#endif

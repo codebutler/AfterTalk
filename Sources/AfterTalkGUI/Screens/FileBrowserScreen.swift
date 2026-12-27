@@ -105,7 +105,19 @@ struct FileBrowserScreen: Screen {
             let height = max(200, Float(rect.bottom - rect.top))
             return (ImVec2(width, height), ImVec2(Float(rect.left), Float(rect.top)))
         }
+        #if os(WASI)
+        let openIndex = max(0, (appState?.browserSessions.filter(\.isOpen).count ?? 1) - 1)
+        let vpWidth = ImGui.GetMainViewport()?.pointee.Size.x ?? 1440
+        let cascade = Float(openIndex) * 28
+        if vpWidth >= 1260 {
+            let x = min(vpWidth - 620, 700 + cascade)
+            let y = 44 + cascade
+            return (ImVec2(680, 456), ImVec2(x, y))
+        }
+        return (ImVec2(580, 380), ImVec2(96 + cascade, 84 + cascade))
+        #else
         return (ImVec2(580, 360), nil)
+        #endif
     }
 
     // MARK: - Icon Grid View

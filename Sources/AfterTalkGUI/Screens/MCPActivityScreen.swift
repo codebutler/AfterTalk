@@ -5,6 +5,7 @@
 // recent MCP tool calls and errors (matching ProxyActivityScreen).
 // Client approvals and revocations live in Settings → MCP (SettingsMCPTab).
 
+#if !os(WASI)
 import Foundation
 import CImGui
 import SwiftImGui
@@ -147,3 +148,25 @@ struct MCPActivityScreen: Screen {
         }
     }
 }
+#else
+import Foundation
+import CImGui
+import SwiftImGui
+
+@MainActor
+struct MCPActivityScreen: Screen {
+    let appState: AppState
+
+    @UIBuilder var body: Void {
+        Window("MCP Activity\(AfterTalkWindowID.mcpActivity)",
+               open: appState.$showMCPActivity,
+               size: ImVec2(520, 220),
+               sizeCondition: .firstUseEver) { [self] in
+            OnWindowFocused { [self] in appState._focusedWindow = .mcpActivity }
+            Text("Model Context Protocol (MCP) Server")
+            Spacing()
+            TextWrapped("The local Unix socket and HTTP MCP server requires the native macOS or Linux AfterTalk desktop app.")
+        }
+    }
+}
+#endif

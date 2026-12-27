@@ -142,6 +142,19 @@ extension AppState {
 
     /// Construct the appropriate `AFPTransport` for `selection` honoring XPC helper settings.
     private func makeAFPTransport(for selection: ServerSelection) -> any AFPTransport {
+        #if os(WASI)
+        if let virtualTransport = WASIVirtualEnvironment.shared.makeTransport(for: selection) {
+            return virtualTransport
+        }
+        return AppleTalkTransport(
+            interface: "wasm0",
+            serverSLS: AppleTalkAddress(network: 65280, node: 42, socket: 250),
+            localNode: 0,
+            ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
+                LocalAppleTalkService()
+            }
+        )
+        #else
         let localNode = parsedGlobalLocalNode
         let useXPC: Bool = {
             switch selection.transport {
@@ -203,6 +216,7 @@ extension AppState {
             return DSITransport(host: host, port: port)
             #endif
         }
+        #endif
     }
 
     /// Lightweight `FPGetSrvrInfo` (`GetStatus`) probe when `LoginScreen` opens so the classic
@@ -830,6 +844,16 @@ extension AppState {
 
         guard !uniqueVolumes.isEmpty || !clientsToClose.isEmpty else { return }
 
+        #if os(WASI)
+        Task {
+            for (client, volumeID) in uniqueVolumes {
+                try? await client.closeVolume(volumeID)
+            }
+            for client in clientsToClose {
+                await client.disconnect()
+            }
+        }
+        #else
         let group = DispatchGroup()
         group.enter()
         Task.detached(priority: .userInitiated) {
@@ -842,6 +866,7 @@ extension AppState {
             group.leave()
         }
         _ = group.wait(timeout: .now() + 1.5)
+        #endif
     }
 
 }

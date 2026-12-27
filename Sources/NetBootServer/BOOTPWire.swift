@@ -24,11 +24,7 @@
 //   Top-level DHCP options `230–239` (`0xE6–0xEF`, NEVER nested in Option 43) and
 //   binary `AFPImagePath` wire layout (`[4B IP][2B Port][1B volLen][volName][4B dirID][1B 0x02][1B pathLen][NUL-sep path]`).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - Protocol Constants
 

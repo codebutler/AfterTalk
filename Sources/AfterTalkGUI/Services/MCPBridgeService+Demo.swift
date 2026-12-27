@@ -1,3 +1,4 @@
+#if !os(WASI)
 // MCPBridgeService+Demo.swift
 // AfterTalkGUI
 //
@@ -105,3 +106,4 @@ extension MCPBridgeService {
         updateStatusLine()
     }
 }
+#endif

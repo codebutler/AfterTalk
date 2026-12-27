@@ -10,11 +10,7 @@
 // - Copy and Open automatic application launch upon `0x0F sub=2` commit
 // - Authentic Quit Applications (`0x41`) clearing non-Finder running apps and error injection
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 
 /// Configuration overrides for mock Copy Items and Quit Applications tests.
 public struct ANAMockCopyQuitConfig: Sendable {

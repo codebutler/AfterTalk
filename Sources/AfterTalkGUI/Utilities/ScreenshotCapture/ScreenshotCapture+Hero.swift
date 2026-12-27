@@ -1,3 +1,4 @@
+#if !os(WASI)
 // ScreenshotCapture+Hero.swift
 // AfterTalkGUI
 //
@@ -589,3 +590,4 @@ extension ScreenshotCapture {
     }
 
 }
+#endif

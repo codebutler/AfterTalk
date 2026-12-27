@@ -385,7 +385,11 @@ extension BrowserSession {
                     resourceFork: rsrcFork
                 )
                 let encoded = MacBinary.encode(macFile, version: .v3)
+                #if os(WASI)
+                WASIAssetRegistry.downloadFile(name: localURL.lastPathComponent, data: encoded)
+                #else
                 try encoded.write(to: localURL, options: .atomic)
+                #endif
             } catch is CancellationError {
                 // Cancelled
             } catch {

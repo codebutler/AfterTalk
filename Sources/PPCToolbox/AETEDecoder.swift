@@ -14,11 +14,7 @@
 // - Apple `OpenScripting.framework/Headers/ASRegistry.h` (`kASAppleScriptSuite = 'ascr'`,
 //   `kGetAETE = 'gdte'`, `typeAETE = 'aete'`).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Utilities
 
 // MARK: - AETE Data Model

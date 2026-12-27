@@ -5,7 +5,11 @@
 // (ICMP Echo, UDP/DNS, and TCP) from Classic Macs directly to normal host
 // userspace sockets via SwiftNIO (NIOPosix) — no utun, pfctl, or iptables.
 
+#if !os(WASI)
 public import Foundation
+#else
+import Foundation
+#endif
 import Logging
 #if !os(WASI)
 import Dispatch

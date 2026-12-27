@@ -11,11 +11,7 @@
 //   Bidirectional IPv4 Datagram Forwarding (`0x0021`) into `PPPNetworkBridge`
 //   (backed on native macOS/Linux by `MacIPGateway.UserspaceNATEngine`).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Logging
 public import AppleTalkCore
 public import MacIPGateway

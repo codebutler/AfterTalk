@@ -676,7 +676,7 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
     }
 }
 
-#else
+#elseif os(Linux)
 
 import Foundation
 import CSDL3
@@ -1064,6 +1064,111 @@ public final class Application {
 
         window = nil
         glContext = nil
+    }
+}
+
+#elseif os(WASI)
+
+import Foundation
+
+/// Browser/WebAssembly single-canvas desktop application driver for SwiftImGui.
+///
+/// Instead of owning a blocking OS run loop, the browser's `requestAnimationFrame`
+/// drives `stepFrame(dt:width:height:dpiScale:)`, which executes the full SwiftImGui
+/// scene and returns a zero-copy `CImGui_WasiFrameHeader` pointer in WASM linear memory
+/// for WebGL2 rendering.
+public final class Application {
+    public static let shared = Application()
+
+    public var showsMainWindow = true
+    public var initialWindowSize: (width: Int32, height: Int32) = (1280, 800)
+    public var appName: String?
+
+    nonisolated(unsafe) public static var pendingFramebufferCapturePath: String?
+
+    @MainActor public static var onDropFile: ((URL) -> Void)?
+    @MainActor public static var onReopen: ((Bool) -> Void)?
+
+    @MainActor private var renderScene: (() -> Void)?
+    @MainActor private var onWillTerminateHandler: (() -> Void)?
+    @MainActor private var isInitialized = false
+
+    public init() {}
+
+    @MainActor
+    public static func requestSnapshot(to url: URL, focusedOnly: Bool = false, completion: (() -> Void)? = nil) {
+        completion?()
+    }
+
+    @MainActor
+    public static func activate() {}
+
+    @MainActor
+    public static func bringAllWindowsToFront() {}
+
+    @MainActor
+    public static func quit() {
+        shared.onWillTerminateHandler?()
+    }
+
+    /// Initializes the Dear ImGui context and WASI/WebGL2 backend for frame-by-frame browser rendering.
+    @MainActor
+    public func startWASI<S: Scene>(
+        _ scene: S,
+        width: Float,
+        height: Float,
+        dpiScale: Float,
+        macOSBehaviors: Bool = true,
+        onConfigure: ((Float) -> Void)? = nil,
+        onWillTerminate: (() -> Void)? = nil
+    ) {
+        guard !isInitialized else { return }
+        isInitialized = true
+        onWillTerminateHandler = onWillTerminate
+        renderScene = { scene.render() }
+
+        ImGuiBootstrap.configureContext(
+            dpiScale: dpiScale,
+            showsMainWindow: true,
+            nativeWindowMode: false,
+            iniFilename: nil
+        )
+        CImGui_WASI_Init(width, height, dpiScale, macOSBehaviors)
+
+        onConfigure?(dpiScale)
+        if ImGuiBootstrap.loadedFontCount == 0 {
+            CImGui_LoadDefaultVectorFont(13.0 * dpiScale)
+        }
+    }
+
+    /// Renders a single frame and returns the flattened WebGL2 draw packet in WASM linear memory.
+    @MainActor
+    public func stepFrame(
+        dt: Float,
+        width: Float,
+        height: Float,
+        dpiScale: Float
+    ) -> UnsafePointer<CImGui_WasiFrameHeader>? {
+        guard isInitialized else { return nil }
+        ImGuiBootstrap.prepareFrame()
+        CImGui_WASI_NewFrame(dt, width, height, dpiScale)
+        ImGui.NewFrame()
+
+        renderScene?()
+        WindowFocusTracker.shared.endFrame()
+
+        return CImGui_WASI_EndFrameAndBuildPacket()
+    }
+
+    /// Shuts down the WASI ImGui context and releases GPU textures.
+    @MainActor
+    public func shutdownWASI() {
+        guard isInitialized else { return }
+        onWillTerminateHandler?()
+        CImGui_WASI_Shutdown()
+        ImGui.DestroyContext(nil)
+        renderScene = nil
+        isInitialized = false
     }
 }
 

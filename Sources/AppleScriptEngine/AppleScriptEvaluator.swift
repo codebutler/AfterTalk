@@ -11,11 +11,7 @@
 //   Ch. 4–8 (Expressions, Object Specifiers, Control Flow, Handlers).
 // - *Inside Macintosh: Interapplication Communication* (1993), Ch. 4–6 & Ch. 8.
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 import PPCToolbox
 
 /// High-level pure-Swift AppleScript interpreter.

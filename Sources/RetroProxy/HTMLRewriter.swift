@@ -12,6 +12,7 @@
 // - Explicit TLS authority tracking (`https://host:8443/...` → `http://host:8443/...`)
 //   so non-80 TLS ports are upgraded back to HTTPS upstream on subsequent visits.
 
+#if !os(WASI)
 import Foundation
 import SwiftSoup
 
@@ -1049,3 +1050,4 @@ private enum CSSURLRewriter {
         c.isLetter || c.isNumber || c == "_" || c == "-"
     }
 }
+#endif

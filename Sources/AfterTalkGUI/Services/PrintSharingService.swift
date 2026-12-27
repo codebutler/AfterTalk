@@ -136,7 +136,9 @@ final class PrintSharingService {
     @State var selectedJobIndex: Int32 = -1
 
     private var multiServer: PAPMultiPrinterServer?
+    #if !os(WASI)
     private var lprServer: LPRServer?
+    #endif
     private var serverTask: Task<Void, Never>?
     var peerNameResolver: (@Sendable (AppleTalkAddress) async -> String?)?
 
@@ -254,6 +256,9 @@ final class PrintSharingService {
     }
 
     func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
+        #if os(WASI)
+        errorMessage = "Virtual Print Server requires the native desktop app."
+        #else
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
 
@@ -546,6 +551,7 @@ final class PrintSharingService {
                 self.statusMessage = "Virtual printers stopped."
             }
         }
+        #endif
     }
 
     private func recordReceivedJob(_ record: ReceivedPrintJobRecord) {
@@ -559,6 +565,11 @@ final class PrintSharingService {
     }
 
     func stop(persistStop: Bool = true) {
+        #if os(WASI)
+        isRunning = false
+        isStarting = false
+        statusMessage = "Virtual printers are off."
+        #else
         if persistStop {
             autoStart = false
             persistConfig()
@@ -587,6 +598,7 @@ final class PrintSharingService {
                 await activePAP?.stop()
             }
         }
+        #endif
     }
 
     var selectedJob: ReceivedPrintJobRecord? {

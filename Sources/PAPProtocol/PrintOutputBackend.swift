@@ -12,10 +12,8 @@
 // - PostScript Language Reference Manual (Red Book): literal string syntax `(...)` and
 //   backslash escaping (`\\`, `\(`, `\)`), plus standard Ctrl-D (`0x04`) job-end prefix.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
+#if !os(WASI)
 import Dispatch
 #if canImport(ImageIO) && canImport(CoreGraphics)
 import ImageIO

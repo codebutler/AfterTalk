@@ -34,11 +34,7 @@
 // - Apple `RemoteAccessInterface.h` (`kOTARA*Err` `-5800..-5850`).
 // - Apple Computer, "Inside AppleTalk, Second Edition" (1990), Ch. 1 & Ch. 4.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import AFPProtocol
 public import AppleTalkCore
 import Utilities

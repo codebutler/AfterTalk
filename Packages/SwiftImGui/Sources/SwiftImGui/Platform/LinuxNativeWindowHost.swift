@@ -1,4 +1,4 @@
-#if !os(macOS)
+#if os(Linux)
 import Foundation
 import CImGui
 import CSDL3

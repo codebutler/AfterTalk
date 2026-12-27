@@ -147,16 +147,20 @@ final class ARAPSharingService {
     @State var selectedClientIndex: Int32 = -1
     @State var logEntries: [ARAPActivityLogEntry] = []
 
+    #if !os(WASI)
     private var server: ARAPServer?
+    #endif
     private var serviceTask: Task<Void, Never>?
     private var lastClientPhases: [String: ARAPSessionPhase] = [:]
     private var lastClientLabels: [String: String] = [:]
     private static let maxLogEntries = 200
 
+    #if !os(WASI)
     /// Currently running `ARAPServer` actor (if active).
     var activeServer: ARAPServer? {
         server
     }
+    #endif
 
     init() {
         loadPersistedConfig()
@@ -291,6 +295,9 @@ final class ARAPSharingService {
     // MARK: - Start / Stop
 
     func start(attachedRouter: AppleTalkRouter? = nil, allowEphemeralPort: Bool = false) {
+        #if os(WASI)
+        errorMessage = "Dial-In Server requires the native desktop app."
+        #else
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
 
@@ -417,9 +424,16 @@ final class ARAPSharingService {
                 }
             }
         }
+        #endif
     }
 
     func stop(persistStop: Bool = true) {
+        #if os(WASI)
+        isStarting = false
+        isRunning = false
+        snapshot = .stopped
+        statusMessage = "Dial-In Server is off."
+        #else
         if persistStop {
             autoStart = false
             persistConfig()
@@ -445,11 +459,16 @@ final class ARAPSharingService {
                 await running.stop()
             }
         }
+        #endif
     }
 
     func disconnectClient(id: String, message: String = "Disconnected by administrator.") async -> Bool {
+        #if os(WASI)
+        return false
+        #else
         guard let activeServer else { return false }
         return await activeServer.disconnectClient(id: id, message: message)
+        #endif
     }
 
     func clearLog() {

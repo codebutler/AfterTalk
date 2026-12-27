@@ -49,6 +49,8 @@ enum AppResources {
         // 3. Fallback to SwiftPM's generated accessor.
         return Bundle.module
     }
+    #elseif os(WASI)
+    static let bundle = Bundle.main
     #elseif SWIFT_PACKAGE
     static let bundle = Bundle.module
     #else

@@ -45,11 +45,19 @@ struct MainWindowScreen: Screen {
             max(404, state.mainWindowExpandedSize.y)
         )
 
+        #if os(WASI)
+        let initialPosition: ImVec2? = ImVec2(28, 44)
+        #else
+        let initialPosition: ImVec2? = nil
+        #endif
+
         Window(
             "AfterTalk\(AfterTalkWindowID.main)",
             open: state.$showMainWindow,
             size: isCompact ? nil : targetExpandedSize,
             sizeCondition: restoreSizeNow ? .always : .firstUseEver,
+            position: initialPosition,
+            positionCondition: .firstUseEver,
             minSize: isCompact ? nil : ImVec2(minExpandedW, 404),
             maxSize: isCompact ? nil : ImVec2(1400, 960),
             isPalette: false,

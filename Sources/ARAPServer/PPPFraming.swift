@@ -20,11 +20,7 @@
 //   Apple proprietary `AR2` framing starts with `0x01 0x1B 0x02` (`SOH ESC STX`);
 //   standard ITU-T V.42 Annex A MNP4 starts with `0x16 0x10 0x02` (`SYN DLE STX`).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - PPP Framing & Protocol Constants (RFC 1661 / RFC 1662)
 

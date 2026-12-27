@@ -22,11 +22,7 @@
 //   - Option 129 (`0x81`): Primary DNS Server Address.
 //   - Option 131 (`0x83`): Secondary DNS Server Address.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import AFPProtocol
 public import MacIPGateway
 

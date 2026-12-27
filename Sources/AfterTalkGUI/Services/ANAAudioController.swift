@@ -29,8 +29,10 @@ final class ANAAudioController {
     @State var statusLine: String = "Ready — choose Announce or Talk and click Start."
 
     private var streamTask: Task<Void, Never>?
+    #if !os(WASI)
     private var activeCapture: ANAAudioCapture?
     private var activePlayer: ANAAudioPlayer?
+    #endif
 
     var selectedMode: ANAAudioMode {
         modeIndex == 1 ? .talk : .announce
@@ -203,10 +205,12 @@ final class ANAAudioController {
     func stop() {
         streamTask?.cancel()
         streamTask = nil
+        #if !os(WASI)
         activeCapture?.stop()
         activeCapture = nil
         activePlayer?.stop()
         activePlayer = nil
+        #endif
         if isStreaming {
             isStreaming = false
             txLevel = 0
@@ -251,6 +255,9 @@ final class ANAAudioController {
         config: ANAAudioConfiguration,
         machineName: String
     ) async throws {
+        #if os(WASI)
+        statusLine = "Live microphone capture requires the native desktop app."
+        #else
         let capture = ANAAudioCapture(sampleRateHz: config.sampleRateHz)
         let micStream = try capture.start()
         activeCapture = capture
@@ -284,6 +291,7 @@ final class ANAAudioController {
         }
         _ = try? await session.stopAudio()
         statusLine = "Announce stopped (\(packetsSent) pkts)."
+        #endif
     }
 
     private func runLiveTalk(
@@ -293,6 +301,9 @@ final class ANAAudioController {
         wavPath: String,
         machineName: String
     ) async throws {
+        #if os(WASI)
+        statusLine = "Live two-way intercom requires the native desktop app."
+        #else
         let rxStream = try await session.startAudioTalk(config: config)
         let player = ANAAudioPlayer(sampleRateHz: config.sampleRateHz)
         let playbackReady = (try? player.start()) != nil
@@ -390,5 +401,6 @@ final class ANAAudioController {
 
         _ = try? await session.stopAudio()
         statusLine = "Talk ended (TX \(packetsSent) pkts, RX \(packetsReceived) pkts)."
+        #endif
     }
 }

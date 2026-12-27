@@ -70,7 +70,9 @@ final class TimeServerService {
     @State var recentSyncs: [UnifiedTimeSyncRow] = []
 
     private var timeLordServer: TimeLordServer?
+    #if !os(WASI)
     private var sntpServer: SNTPServer?
+    #endif
     private var serviceTask: Task<Void, Never>?
 
     init() {
@@ -121,6 +123,9 @@ final class TimeServerService {
     }
 
     func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
+        #if os(WASI)
+        errorMessage = "Network Time Server requires the native desktop app."
+        #else
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
         timeLordWarning = ""
@@ -288,9 +293,15 @@ final class TimeServerService {
                 self.statusMessage = "Network Time Server stopped."
             }
         }
+        #endif
     }
 
     func stop(persistStop: Bool = true) {
+        #if os(WASI)
+        isRunning = false
+        isStarting = false
+        statusMessage = "Network Time Server is off."
+        #else
         if persistStop {
             autoStart = false
             persistConfig()
@@ -322,6 +333,7 @@ final class TimeServerService {
         sntpRunning = false
         sntpBoundPort = nil
         recentSyncs = []
+        #endif
     }
 
     private func updateStatusSummary() {
@@ -339,6 +351,7 @@ final class TimeServerService {
         }
     }
 
+    #if !os(WASI)
     private func applySnapshots(timeLord: TimeLordServerSnapshot?, sntp: SNTPServerSnapshot?) {
         timeLordRequests = timeLord?.requestsServed ?? 0
         sntpRequests = sntp?.requestsServed ?? 0
@@ -375,6 +388,7 @@ final class TimeServerService {
         recentSyncs = merged
         updateStatusSummary()
     }
+    #endif
 
     /// Seed deterministic demo state for visual QA screenshots.
     func seedDemo(interface: String) {

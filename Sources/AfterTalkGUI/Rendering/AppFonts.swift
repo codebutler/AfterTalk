@@ -41,6 +41,39 @@ enum AppFonts {
     /// Load fonts from the app's resource bundle. Call from Application's
     /// onConfigure closure so the ImGui context is ready.
     static func load(dpiScale: Float) {
+        #if os(WASI)
+        // Load bundled Classic Mac OS Platinum TTF fonts from browser-registered memory buffers.
+        if let charcoalData = WASIAssetRegistry.assets["Fonts/Charcoal.ttf"] {
+            charcoalData.withUnsafeBytes { buf in
+                guard let base = buf.baseAddress else { return }
+                let len = Int32(buf.count)
+                charcoal = CImGui_LoadFontFromMemory(base, len, 16.0 * dpiScale)
+                charcoalToolbar = CImGui_LoadFontFromMemory(base, len, 15.0 * dpiScale)
+                charcoalSmall = CImGui_LoadFontFromMemory(base, len, 13.0 * dpiScale)
+            }
+        }
+        if let genevaData = WASIAssetRegistry.assets["Fonts/Geneva.ttf"] {
+            genevaData.withUnsafeBytes { buf in
+                guard let base = buf.baseAddress else { return }
+                let len = Int32(buf.count)
+                geneva = CImGui_LoadFontFromMemory(base, len, 12.0 * dpiScale)
+                genevaList = CImGui_LoadFontFromMemory(base, len, 13.0 * dpiScale)
+                genevaMedium = CImGui_LoadFontFromMemory(base, len, 15.0 * dpiScale)
+            }
+        }
+        if let monoData = WASIAssetRegistry.assets["Fonts/Monaco.ttf"] {
+            monoData.withUnsafeBytes { buf in
+                guard let base = buf.baseAddress else { return }
+                monospace = CImGui_LoadFontFromMemory(base, Int32(buf.count), 12.0 * dpiScale)
+            }
+        } else {
+            // Crisp built-in ProggyVector monospace fallback for hex dumps, logs, and AppleScript.
+            CImGui_LoadDefaultVectorFont(13.0 * dpiScale)
+            if let atlas = CImGui_GetCurrentFontAtlas(), CImGui_GetFontCount() > 0 {
+                monospace = atlas.pointee.Fonts[CImGui_GetFontCount() - 1]
+            }
+        }
+        #else
         // Charcoal 16px (system font), 15px (compact Control-Strip toolbar), & 13px (small labels)
         if let url = AppResources.bundle.url(forResource: "Charcoal", withExtension: "ttf", subdirectory: "Fonts") {
             charcoal = CImGui_LoadFontFromFile(url.path, 16.0 * dpiScale)
@@ -119,5 +152,6 @@ enum AppFonts {
                 break
             }
         }
+        #endif
     }
 }

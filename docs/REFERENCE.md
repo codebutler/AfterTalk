@@ -68,7 +68,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **AppleTalk Printing (PAP & RFC 1179 LPR)** - Discover and print to classic AppleTalk printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, and **Color StyleWriter / GrayShare**), or host multiple simultaneous virtual AppleTalk printers on distinct ATP/PAP sockets (with pure-Swift PNG & multi-page PDF rendering, 4-color CMYK ribbon & PCL3 color support, optional classic green-bar tractor-feed paper styling, raw spool capture, or CUPS forwarding) in both `aft print` and Settings → Printing
 - **Program Linking / PPC Toolbox (`Sources/PPCToolbox`, `aft ppc`, `Program Linking`)** - Remote Apple Events over AppleTalk ADSP (`PPCToolBox` NBP discovery, `IPCListPorts`, `PPCStart` with Guest and Users & Groups DES authentication, `PPCWrite`/`PPCRead`/`PPCEnd`) and Mac OS 9 `eppc://` (TCP port 3031 with COBS-ZPE framing and PBKDF2-DES/HMAC-SHA1). Includes pure-Swift WASI-safe `AEDesc` / `'aevt'` binary wire codecs, live `GetAETE` (`'ascr'`/`'gdte'`) scripting dictionary inspection, built-in Finder/Required remote actions (`restart`, `shutdown`, `sleep`, `empty-trash`, `open`, `quit`), and a Platinum **Program Linking** window in AfterTalk
 - **Pure-Swift AppleScript Interpreter & Script Editor (`Sources/AppleScriptEngine`, `aft ppc eval`, `aft ppc run`, `Script Editor`, MCP `applescript_run`)** - Cross-platform, WASI-safe AppleScript lexer, parser, real-time syntax highlighter, evaluator, and live `'aete'` term resolver built on `PPCToolbox`. Supports `tell application ... [of machine ... [of zone ...]]` and `eppc://` targets, nested `'obj '` object specifiers, `whose` filter clauses (`'test'`/`'cmpd'`/`'logi'`), control flow (`if`, `repeat`, `try`/`on error`), user handlers, `delay`, `log`, and a Classic Mac OS Platinum **Script Editor** window with real-time Light & Dark Platinum syntax highlighting, **Check Syntax / Run / Stop**, **Open Dictionary…**, and **Result / Event Log** panes
-- **WebAssembly / WASI Embed & Browser P2P Client (`Sources/AfterTalkEmbed`)** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend static browser P2P client (`scripts/wasm/web/`) pairing `trystero/nostr` with WASM (see [`docs/WASM_EMBED.md`](WASM_EMBED.md))
+- **WebAssembly / WASI Embed & Browser App** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend browser P2P client (`scripts/wasm/web/`, see [`docs/WASM_EMBED.md`](WASM_EMBED.md)), and the full AfterTalk Platinum desktop app compiled to `wasm32-unknown-wasip1` rendering live in any WebGL2 browser (`scripts/build-wasm-gui.sh` + `scripts/wasm/gui/`).
 - **Classic Mac Archives & HFS Disk Images (`Sources/ClassicMacArchives`, `aft mac`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode on drag/upload, context-menu decode/extract/export actions, and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Linux FUSE 3 (`Sources/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and the AfterTalk desktop app (zero `libfuse3-dev` dependency) with automatic single-flight session reconnection, volume/fork recovery, and native Linux **Settings → FUSE Mounts** status and mount management
@@ -983,6 +983,31 @@ python3 -m http.server -d docs/test-matrix 8080
 
 # Validate the VM lab harness and catalog schema
 python3 -m unittest discover -s scripts/vm-lab
+```
+
+## WebAssembly Browser App (WebGL2)
+
+The full AfterTalk desktop interface (Swift + C++ Dear ImGui + Mac OS 9 Platinum WDEF/CDEF/QuickDraw) compiles to `wasm32-unknown-wasip1` using the Swift 6.4.4 WASI SDK and runs live in modern browsers over WebGL2 at 2× Retina HiDPI.
+
+### Features in the Browser
+
+- **Zero-copy WebGL2 renderer** (`scripts/wasm/gui/webgl-imgui.js`) drawing Dear ImGui `ImDrawData` vertex/index buffers, scissor clip rects, Charcoal/Geneva fonts, and 54 bundled 32×32/16×16 Classic Mac icons directly from WebAssembly linear memory.
+- **Live in-browser AFP 2.2 virtual LAN** executing AfterTalk's real `AFPServerCore` and `AFPClient` stack over an in-memory DDP/ATP/ASP bus (`Macintosh Quadra 840AV`, `Power Mac G4 (AGP)`, and `LaserWriter 8500`), booting with `Macintosh HD` mounted alongside the Chooser.
+- **Classic Mac media & viewers**: SimpleText (`'TEXT'` + `'styl'`) styled viewer, QuickDraw PICT v1/v2 viewer, ResEdit-style Resource Fork Viewer, Web Audio API playback for `'snd '` sound resources, Light & Dark Platinum appearance switching, and Classic Mac OS 9 top menu bar.
+- **Drag-and-drop & file download**: Drop `.dsk`, `.img`, `.sit`, `.hqx`, `.bin`, or any file onto the canvas to upload it straight into the active browser volume or inspect archives/resources, and export files directly through the browser download bridge.
+
+### Build & Run Locally
+
+```bash
+# Build Release WebAssembly bundle inside Docker (swift:6.4.4-noble + Swift 6.4.4 WASI SDK)
+# and start a local HTTP preview server on http://127.0.0.1:8080/
+./scripts/build-wasm-gui.sh --docker --serve 8080
+
+# Or build natively if Swift 6.4.4 + swift-6.4.4-RELEASE_wasm SDK are installed locally
+./scripts/build-wasm-gui.sh --serve 8080
+
+# Run headless Chromium end-to-end verification (asserts 0 console, page, and WebGL errors)
+node scripts/wasm/gui/verify-browser.mjs .build-wasm-gui/dist /tmp/aftertalk-wasm-shots
 ```
 
 ## Telemetry & Privacy

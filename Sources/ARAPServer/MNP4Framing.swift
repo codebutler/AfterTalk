@@ -22,11 +22,7 @@
 // - ITU-T Recommendation V.42 (03/2002), Annex A ("Alternative error-correcting
 //   procedure", MNP Classes 2–4), §§A.4–A.6 & Tables A.1–A.6.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - Apple AR2 / MNP4 Framing & Protocol Constants
 

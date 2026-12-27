@@ -410,6 +410,7 @@ final class ANAService {
                         }
                     }
 
+                    #if !os(WASI)
                     // 2. Concurrently run unauthenticated IPv4 UDP port 3283 subnet probe (`0x15` -> `0x06`).
                     group.addTask {
                         if let udpFound = try? await ANAClient.discoverUDPClients(timeout: .milliseconds(750)) {
@@ -417,6 +418,7 @@ final class ANAService {
                         }
                         return ([], nil, false)
                     }
+                    #endif
 
                     var collected: [ANAClientEndpoint] = []
                     var firstErr: String? = nil
@@ -511,6 +513,7 @@ final class ANAService {
             var statusLabel = "Available"
             var locked = false
 
+            #if !os(WASI)
             if let beacon = try? await ANAClient.pollStatusUDP(host: trimmedHost, port: port, timeout: .seconds(2)) {
                 if !beacon.computerName.isEmpty { displayName = beacon.computerName }
                 statusLabel = beacon.activity.description
@@ -518,6 +521,7 @@ final class ANAService {
                 let ep = ANAClientEndpoint(name: displayName, host: trimmedHost, port: port)
                 initialInv = ANAInventoryReport(status: beacon, endpoint: ep)
             }
+            #endif
 
             let ep = ANAClientEndpoint(name: displayName, host: trimmedHost, port: port)
             if let existing = self.machines.first(where: { $0.id == ep.id }) {
@@ -1163,6 +1167,10 @@ final class ANAService {
                 let session: ANASession
                 switch machine.endpoint.transportAddress {
                 case .udp(let host, let port):
+                    #if os(WASI)
+                    _ = (host, port)
+                    throw ANAClientError.sessionClosed
+                    #else
                     session = try await ANAClient.connectUDP(
                         host: host,
                         port: port,
@@ -1172,6 +1180,7 @@ final class ANAService {
                         adminName: "Administrator",
                         requestTimeout: .seconds(8)
                     )
+                    #endif
                 case .appleTalk:
                     let localSocket = ANAConstants.ddpSocket
                     let (io, openSpec, _) = try Self.makeDatagramIO(
@@ -1530,14 +1539,17 @@ final class ANAService {
             return (TashTalkService(devicePath: devPath), spec, spec)
         }
         if lower == "ltoudp" || lower.hasPrefix(LToUDPConstants.interfacePrefix) {
+            #if !os(WASI)
             let parsed = lower == "ltoudp" ? nil : LToUDPConstants.parseSpec(interface)
             let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
             let port = parsed?.port ?? LToUDPConstants.defaultPort
             let spec = LToUDPConstants.interfaceString(group: group, port: port)
             return (LToUDPService(group: group, port: port), spec, spec)
+            #endif
         }
         if lower.hasPrefix(AURPConstants.interfacePrefix),
            let parsed = AURPConstants.parseSpec(interface) {
+            #if !os(WASI)
             let spec = AURPConstants.interfaceString(
                 peerHost: parsed.peerHost,
                 peerPort: parsed.peerPort,
@@ -1552,6 +1564,9 @@ final class ANAService {
                 spec,
                 spec
             )
+            #else
+            _ = parsed
+            #endif
         }
 
         #if os(macOS)

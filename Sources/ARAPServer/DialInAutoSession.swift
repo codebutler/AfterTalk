@@ -7,11 +7,7 @@
 // MNP4 `0x16 0x10 0x02` vs RFC 1662 PPP `0x7E`), and hands off the live stream
 // losslessly to either `ARAPSession` or `PPPSession`.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 public import AppleTalkCore
 
 // MARK: - Forwarding Serial Byte Stream

@@ -290,6 +290,9 @@ final class FileSharingService {
             defaultAudience: vol.p2pAudience,
             isReadOnly: effectiveReadOnly
         )
+        #if os(WASI)
+        return vid
+        #else
         let fsVol = LocalFilesystemVolume(
             name: vol.name,
             volumeID: vid,
@@ -303,6 +306,7 @@ final class FileSharingService {
         )
         await core.addVolume(fsVol, access: access)
         return vid
+        #endif
     }
 
     /// Remove the currently selected shared folder. Refuses to remove the last folder while
@@ -534,6 +538,10 @@ final class FileSharingService {
         var volMetaByID: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
         var assignedIDs: [UUID: UInt16] = [:]
         var nextVolID: UInt16 = 1
+        #if os(WASI)
+        errorMessage = "Hosting local filesystem AppleShare volumes requires the native desktop app."
+        return
+        #else
         for vol in volumes {
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: vol.path, isDirectory: &isDir), isDir.boolValue else {
@@ -676,6 +684,7 @@ final class FileSharingService {
                 self.statusMessage = "AppleShare stopped."
             }
         }
+        #endif
     }
 
     func sendMessageToClients() {
