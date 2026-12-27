@@ -85,13 +85,14 @@ struct RouterActivityScreen: Screen {
                 Spacing()
             }
 
-            let tabBottomMargin = -(PlatinumForm.resizableBottomGutter + 2)
+            // `PlatinumTabView` height `-2` sits cleanly above the 15pt Platinum grow gutter
+            // (which ImGui already reserves in `DecoOuterSizeY2`).
             PlatinumTabView(
                 "##router_activity_tabs",
                 tabs: ["Ports", "Routing Table", "Zones", "Log"],
                 selection: router.$selectedTabIndex,
                 width: 0,
-                height: tabBottomMargin
+                height: -2
             ) { [self] in
                 switch router.selectedTabIndex {
                 case 0:
@@ -115,7 +116,7 @@ struct RouterActivityScreen: Screen {
 
         ContentRegion { [self] avail in
             let tableW = max(240, avail.x)
-            let footerReserve: Float = 24
+            let footerReserve: Float = 21
             let tableH = max(120, avail.y - footerReserve)
 
             if snapPorts.isEmpty {

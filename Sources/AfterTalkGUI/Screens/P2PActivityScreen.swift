@@ -76,13 +76,14 @@ struct P2PActivityScreen: Screen {
                 )
             }
 
-            let tabBottomMargin = -(PlatinumForm.resizableBottomGutter + 2)
+            // `PlatinumTabView` height `-2` sits cleanly above the 15pt Platinum grow gutter
+            // (which ImGui already reserves in `DecoOuterSizeY2`).
             PlatinumTabView(
                 "##p2p_activity_tabs",
                 tabs: ["Peers", "Relays", "Log"],
                 selection: p2p.$selectedActivityTab,
                 width: 0,
-                height: tabBottomMargin
+                height: -2
             ) { [self] in
                 switch p2p.selectedActivityTab {
                 case 0:
@@ -300,7 +301,7 @@ struct P2PActivityScreen: Screen {
 
         ContentRegion { [self] avail in
             let tableW = max(240, avail.x)
-            let footerReserve: Float = 26
+            let footerReserve: Float = 21
             let tableH = max(120, avail.y - footerReserve)
 
             ListFontScope { [self] in

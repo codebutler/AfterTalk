@@ -44,8 +44,12 @@ struct ProgramLinkingScreen: Screen {
             Spacing()
 
             // Main 2-column Platinum split: Left (Hosts + Linkable Apps) | Right (Auth + Actions/Dictionary Tabs)
+            // (`avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`).
             ContentRegion { [self] avail in
-                let footerHeight: Float = 26 + PlatinumForm.resizableBottomGutter
+                let itemGap = UI.itemSpacing.y
+                let statusRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 2
+                // Exact height below ContentRegion: ItemSpacing.y + Spacing() + Separator(1 + ItemSpacing.y) + Spacing() + statusRowH
+                let footerHeight = (itemGap * 4 + 1 + statusRowH).rounded(.up)
                 let bodyHeight = max(280, avail.y - footerHeight)
                 let leftWidth: Float = 252
                 let rightWidth = max(440, avail.x - leftWidth - 10)
@@ -62,6 +66,7 @@ struct ProgramLinkingScreen: Screen {
             }
 
             // Bottom Classic Mac status placard
+            Spacing()
             Separator()
             Spacing()
             renderStatusFooter()

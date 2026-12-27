@@ -15,7 +15,7 @@
 //     ("PPCToolBox" + eppc:// TCP 3031) with Observe, Control, Program Linking, Add IP,
 //     Info, Message, Lock/Unlock, and Admin actions.
 // - Responsive footer button bar pinned cleanly above the Platinum WDEF grow box
-//   (`PlatinumForm.resizableBottomGutter`).
+//   (which ImGui's Platinum WDEF already reserves in `contentRegionAvail.y`).
 
 import Foundation
 import SwiftImGui
@@ -103,9 +103,12 @@ struct ChooserBodyView: Screen {
         }
         handleChooserTypeAheadIfFocused(service: service, rows: rows)
 
-        // Responsive Platinum two-column split layout pinned above footer + WDEF grow box
+        // Responsive Platinum two-column split layout pinned above footer + WDEF grow box.
+        // Note: `avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`.
         ContentRegion { [self] avail in
-            let footerReserve: Float = 31 + PlatinumForm.resizableBottomGutter
+            let itemGap = UI.itemSpacing.y
+            // Exact height below ContentRegion: ItemSpacing.y + Spacing() + Separator(1 + ItemSpacing.y) + Spacing() + DialogButtonBar(frameHeight) + 1pt default-ring margin
+            let footerReserve = (itemGap * 4 + 1 + UI.frameHeight + 1).rounded(.up)
             let bodyHeight = max(180, avail.y - footerReserve)
             let rightWidth = max(320, avail.x - leftWidth - columnGutter)
 
@@ -142,7 +145,9 @@ struct ChooserBodyView: Screen {
             renderIconWellBox(height: bodyHeight)
         } else {
             // Routed AppleTalk internet with 2+ zones: authentic Mac OS 9 split left column.
-            let zoneHeaderReserve: Float = 24
+            // Exact inter-box chrome: ItemSpacing.y + Spacing() + "AppleTalk Zones:" + ItemSpacing.y
+            let itemGap = UI.itemSpacing.y
+            let zoneHeaderReserve = (itemGap * 2 + ceil(UI.calcTextSize("Ag").y) + itemGap).rounded(.up)
             let minZonesH: Float = 96
             let maxIconWellH: Float = 176
             let iconWellH = max(92, min(maxIconWellH, bodyHeight - zoneHeaderReserve - minZonesH))
@@ -303,8 +308,14 @@ struct ChooserBodyView: Screen {
     // MARK: - Right Column (Service List + Status / Classic Software Links)
 
     @UIBuilder private func renderRightColumn(rows: [ChooserServerRow], width: Float, bodyHeight: Float) -> Void {
-        // Vertical chrome inside right column: header (~21) + spacing (4) + status/links child (18) + bottom pad (3) = 46pt
-        let listHeight = max(100, bodyHeight - 46)
+        // Exact vertical chrome inside right column so the gap above and below the
+        // single-line status / Classic Mac software footer are strictly equal (2 * ItemSpacing.y = 8pt):
+        // header ("Select a ...") + ItemSpacing.y + list + ItemSpacing.y + Spacing() + statusRowH == bodyHeight
+        let itemGap = UI.itemSpacing.y
+        let headerRowH = ceil(UI.calcTextSize("Ag").y) + itemGap
+        let statusRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 1
+        let gapAboveStatus = itemGap * 2
+        let listHeight = max(100, bodyHeight - headerRowH - gapAboveStatus - statusRowH)
 
         switch state.selectedChooserService {
         case .appleShare:
@@ -320,10 +331,11 @@ struct ChooserBodyView: Screen {
 
         Spacing()
 
-        // Reserved single-line status / Classic Mac software links area
+        // Reserved single-line status / Classic Mac software links area sized tightly to Geneva text
+        // so top spacing (below the list) and bottom spacing (above the footer separator) match cleanly.
         Child(
             "##chooser_status",
-            size: ImVec2(width, 18),
+            size: ImVec2(width, statusRowH),
             childFlags: 0,
             windowFlags: nonScrollingChildFlags
         ) { [self] in

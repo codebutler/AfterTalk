@@ -65,7 +65,8 @@ struct ResourceViewerDialog: Screen {
             let typesWidth: Float = 116
             let listWidth: Float = 178
             let previewWidth = max(200, avail.x - typesWidth - listWidth - 16)
-            let paneHeight = max(140, avail.y - UI.windowBottomGutter)
+            // `avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`.
+            let paneHeight = max(140, avail.y)
 
             // Column 1: Resource Types (e.g. 'PICT', 'snd ', 'styl', 'vers', 'ICN#')
             Child("##rsrc_types", size: ImVec2(typesWidth, paneHeight),

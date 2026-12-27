@@ -379,7 +379,10 @@ struct HeadlessImGuiTests {
             var text = "Quadra 800"
             var canvasRect: Canvas.Rect?
             var resizableGutter: Float = -1
+            var resizableAvailY: Float = -1
+            var resizableUsableAvailY: Float = -1
             var fixedGutter: Float = -1
+            var fixedAvailY: Float = -1
             var autoResizeGutter: Float = -1
             var delayedClickCount = -1
 
@@ -390,7 +393,11 @@ struct HeadlessImGuiTests {
             for _ in 0..<2 {
                 runHeadlessFrame {
                     Window("Resizable Document", size: ImVec2(480, 320), sizeCondition: .always) {
-                        let _ = { resizableGutter = UI.windowBottomGutter }()
+                        let _ = {
+                            resizableGutter = UI.windowBottomGutter
+                            resizableAvailY = UI.contentRegionAvail.y
+                            resizableUsableAvailY = UI.usableContentRegionAvail.y
+                        }()
 
                         Text("Platinum Heading")
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0, 0, 0, 1))
@@ -427,8 +434,11 @@ struct HeadlessImGuiTests {
                         )
                     }
 
-                    Window("Fixed Dialog", size: ImVec2(300, 180), flags: ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue)) {
-                        let _ = { fixedGutter = UI.windowBottomGutter }()
+                    Window("Fixed Dialog", size: ImVec2(480, 320), flags: ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue)) {
+                        let _ = {
+                            fixedGutter = UI.windowBottomGutter
+                            fixedAvailY = UI.contentRegionAvail.y
+                        }()
                         Text("No grow box gutter here.")
                     }
 
@@ -444,6 +454,11 @@ struct HeadlessImGuiTests {
             #expect(resizableGutter == 15)
             #expect(fixedGutter == 0)
             #expect(autoResizeGutter == 0)
+            // Resizable Platinum windows already reserve the 15pt grow gutter in DecoOuterSizeY2,
+            // so contentRegionAvail.y is 15pt smaller than an identical NoResize window and
+            // usableContentRegionAvail.y must not double-subtract it.
+            #expect(abs((fixedAvailY - resizableAvailY) - Window.resizableBottomGutter) < 0.5)
+            #expect(abs(resizableUsableAvailY - resizableAvailY) < 0.01)
             #expect(delayedClickCount == 0)
             #expect(canvasRect != nil)
             #expect(canvasRect?.size.x == 64)

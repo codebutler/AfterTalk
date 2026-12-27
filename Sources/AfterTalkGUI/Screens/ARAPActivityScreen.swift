@@ -134,8 +134,9 @@ struct ARAPActivityScreen: Screen {
                 Spacing()
 
                 // Group 2: Live Dial-In Session Log filling the remaining window height cleanly
+                // (`rem.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`).
                 ContentRegion { rem in
-                    let logChromeReserve: Float = 56 + PlatinumForm.resizableBottomGutter
+                    let logChromeReserve: Float = 63
                     let logTableH = max(84, rem.y - logChromeReserve)
                     let clearW: Float = 66
 

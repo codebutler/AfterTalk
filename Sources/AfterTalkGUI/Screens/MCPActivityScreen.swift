@@ -71,11 +71,12 @@ struct MCPActivityScreen: Screen {
                 )
             }
 
-            // Full-height Platinum tool call log table + footer bar (matching ProxyActivityScreen)
+            // Full-height Platinum tool call log table + footer bar (matching ProxyActivityScreen;
+            // `avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`).
             ContentRegion { [self] avail in
                 let tableW = max(240, avail.x)
                 let clearW: Float = 68
-                let footerReserve: Float = 32 + PlatinumForm.resizableBottomGutter
+                let footerReserve: Float = 30
                 let tableH = max(100, avail.y - footerReserve)
 
                 ListFontScope {

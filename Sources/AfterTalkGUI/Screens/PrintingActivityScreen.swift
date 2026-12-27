@@ -195,7 +195,8 @@ struct PrintingActivityScreen: Screen {
             Spacing()
 
             let showError = !printing.errorMessage.isEmpty
-            let bottomReserve: Float = (showError ? 64 : 42) + PlatinumForm.resizableBottomGutter
+            // `avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`.
+            let bottomReserve: Float = showError ? 63 : 39
 
             // Main scrollable AppleShare IP–style multi-column table of recent print jobs
             ContentRegion { [self] avail in

@@ -551,10 +551,11 @@ struct SettingsScreen: Screen {
 
     /// Anchors a `ClassicSoftwareLinks` footer consistently at the very bottom of any Settings pane or tab.
     @UIBuilder func renderBottomSoftwareLinks(prefix: String, links: [ExternalLinkItem]) -> Void {
-        let linkRowH: Float = 18
+        let itemGap = UI.itemSpacing.y
+        let linkRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 1
         let pad = UI.contentRegionAvail.y - linkRowH
-        if pad > 6 {
-            Dummy(size: ImVec2(0, (pad - 4).rounded(.down)))
+        if pad > itemGap * 2 {
+            Dummy(size: ImVec2(0, (pad - itemGap).rounded(.down)))
         } else {
             Spacing()
         }

@@ -69,8 +69,8 @@ extension SettingsScreen {
         // 1. Peers management tabs (Trusted / Requests / Directory) stretched to fill available height
         let availY = UI.contentRegionAvail.y
         let errorReserve: Float = p2p.errorMessage.isEmpty ? 0 : 24
-        // Action button bar (~34) + Identity & Network group box (~118) + spacing (~16)
-        let bottomReserve: Float = 168 + errorReserve
+        // Action button bar (~32) + Identity & Network group box (~114) + spacing (10)
+        let bottomReserve: Float = 156 + errorReserve
         let tabHeight = max(210, (availY - bottomReserve).rounded(.down))
 
         PlatinumTabView(
