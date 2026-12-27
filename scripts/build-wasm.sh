@@ -3,8 +3,8 @@
 #
 #   scripts/build-wasm.sh [out-dir]
 #
-# Needs the swift.org Swift 6.4.2 toolchain (Xcode's cannot link wasm) with
-# the swift-6.4.2-RELEASE_wasm SDK installed (`swift sdk install`), Node 22+
+# Needs the swift.org Swift 6.4.4 toolchain (Xcode's cannot link wasm) with
+# the swift-6.4.4-RELEASE_wasm SDK installed (`swift sdk install`), Node 22+
 # (node:wasi), and binaryen's wasm-opt on PATH (or WASM_OPT=…). SWIFT_SDKS_PATH
 # points SwiftPM at a non-default SDK directory.
 set -euo pipefail
@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 scratch="${SCRATCH_PATH:-.build-wasm}"
 out="${1:-$scratch/dist}"
 mkdir -p "$out"
-sdk_args=(--swift-sdk swift-6.4.2-RELEASE_wasm)
+sdk_args=(--swift-sdk swift-6.4.4-RELEASE_wasm)
 [[ -n "${SWIFT_SDKS_PATH:-}" ]] && sdk_args+=(--swift-sdks-path "$SWIFT_SDKS_PATH")
 
 swift build -c release --product AfterTalkEmbed --scratch-path "$scratch" "${sdk_args[@]}" ${SWIFTPM_FLAGS:-}
