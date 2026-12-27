@@ -442,43 +442,43 @@ for app_name in ("SimpleText", "Disk Copy"):
     os.chmod(p, 0o755)
 PY
 
-  # Configure genuine Ubuntu 24.04 Yaru Light or Dark appearance for Nautilus
+  # Configure authentic Ubuntu 24.04 Libadwaita Light or Dark appearance for Nautilus.
+  # Important: NEVER set GTK_THEME for Libadwaita Nautilus 46 — legacy GTK4 stylesheets
+  # (both Yaru and Adwaita:dark) inject `gridview > child box { margin: 12px; }`, which
+  # creates a giant ~44px blank gap below every icon. Use Libadwaita's native color scheme
+  # (`ADW_DEBUG_COLOR_SCHEME`) with the Yaru icon theme & Ubuntu Sans font instead.
   if [[ "$APPEARANCE" == "dark" ]]; then
     NAUTILUS_COLOR_SCHEME="prefer-dark"
-    NAUTILUS_GTK_DARK="1"
-    NAUTILUS_GTK_THEME="Yaru-dark"
+    NAUTILUS_ADW_SCHEME="prefer-dark"
   else
     NAUTILUS_COLOR_SCHEME="prefer-light"
-    NAUTILUS_GTK_DARK="0"
-    NAUTILUS_GTK_THEME="Yaru"
+    NAUTILUS_ADW_SCHEME="prefer-light"
   fi
   cat > "$CLEAN_HOME/.config/gtk-4.0/settings.ini" <<EOF
 [Settings]
-gtk-application-prefer-dark-theme=${NAUTILUS_GTK_DARK}
-gtk-theme-name=${NAUTILUS_GTK_THEME}
 gtk-icon-theme-name=Yaru
 gtk-font-name=Ubuntu Sans 9.5
 gtk-decoration-layout=:minimize,maximize,close
 EOF
   cp "$CLEAN_HOME/.config/gtk-4.0/settings.ini" "$CLEAN_HOME/.config/gtk-3.0/settings.ini"
-  # Slightly tighten Nautilus grid padding so all 8 Classic Mac items + labels fit cleanly
-  # in a 4x2 grid inside the 673px top-right hero slot above PowerMac G4 — Control (y=374).
-  cat > "$CLEAN_HOME/.config/gtk-4.0/gtk.css" <<'EOF'
-.nautilus-grid-view gridview {
-  padding: 0px 8px;
-  border-spacing: 0px;
-}
-.nautilus-grid-view gridview > child {
-  margin-top: -16px;
-  margin-bottom: -10px;
-}
-.nautilus-grid-view #NautilusViewCell {
-  padding: 2px;
-}
-.nautilus-grid-view .image-frame {
-  margin: 2px;
-}
-EOF
+
+  # Allow real Nautilus 46 to size cleanly to the 673x320 top-right hero slot (matching
+  # macOS Finder's exact 673x320 rect and 14px wallpaper gap above PowerMac G4 — Control)
+  # in desktop mode (sidebar + top headerbar, no overflowing mobile bottom bar) via GLib's
+  # official G_RESOURCE_OVERLAYS mechanism.
+  NAUTILUS_UI_OVERLAY="$WORK_DIR/nautilus-window.ui"
+  python3 - "$NAUTILUS_UI_OVERLAY" <<'PY'
+import sys
+data = open("/usr/bin/nautilus", "rb").read()
+idx = data.find(b'<template class="NautilusWindow"')
+if idx != -1:
+    start = data.rfind(b"<?xml", 0, idx)
+    end = data.find(b"</interface>", idx) + 12
+    xml = data[start:end].decode("utf-8")
+    xml = xml.replace('<property name="height-request">380</property>', '<property name="height-request">300</property>', 1)
+    xml = xml.replace('<condition>max-width: 682sp</condition>', '<condition>max-width: 500sp</condition>', 1)
+    open(sys.argv[1], "w", encoding="utf-8").write(xml)
+PY
 
   # Start a private session D-Bus BEFORE launching Waybar or Nautilus so both connect cleanly
   DBUS_ADDR_FILE="$WORK_DIR/dbus.addr"
@@ -499,8 +499,6 @@ EOF
   mkdir -p "$CLEAN_HOME/.config/glib-2.0/settings"
   HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
     gsettings set org.gnome.desktop.interface color-scheme "$NAUTILUS_COLOR_SCHEME" || true
-  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
-    gsettings set org.gnome.desktop.interface gtk-theme "$NAUTILUS_GTK_THEME" || true
   HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
     gsettings set org.gnome.desktop.interface icon-theme 'Yaru' || true
   HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
@@ -531,13 +529,19 @@ EOF
 
   echo "==> Launching real GNOME Files (Nautilus) natively on Wayland..."
   NAUTILUS_LOG="$WORK_DIR/nautilus.log"
-  HOME="$CLEAN_HOME" \
-  XDG_CONFIG_HOME="$CLEAN_HOME/.config" \
-  GSETTINGS_BACKEND=keyfile \
-  GDK_BACKEND=wayland \
-  GTK_THEME="$NAUTILUS_GTK_THEME" \
-  GSK_RENDERER=cairo \
-  LIBGL_ALWAYS_SOFTWARE=1 \
+  NAUTILUS_ENV=(
+    HOME="$CLEAN_HOME"
+    XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+    GSETTINGS_BACKEND=keyfile
+    GDK_BACKEND=wayland
+    ADW_DEBUG_COLOR_SCHEME="$NAUTILUS_ADW_SCHEME"
+    GSK_RENDERER=cairo
+    LIBGL_ALWAYS_SOFTWARE=1
+  )
+  if [[ -f "$NAUTILUS_UI_OVERLAY" ]]; then
+    NAUTILUS_ENV+=(G_RESOURCE_OVERLAYS="/org/gnome/nautilus/ui/nautilus-window.ui=${NAUTILUS_UI_OVERLAY}")
+  fi
+  env "${NAUTILUS_ENV[@]}" \
     nautilus --new-window "$MAC_HD_DIR" >"$NAUTILUS_LOG" 2>&1 &
   NAUTILUS_PID=$!
 else
@@ -617,12 +621,8 @@ if [[ "$HERO_MODE" == "1" ]]; then
   swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] move position 673 px 348 px' >/dev/null
   swaymsg '[app_id="aftertalk" title="^AfterTalk$"] resize set width 644 px height 444 px, move position 14 px 14 px' >/dev/null
 
-  # Capture live Sway output with Nautilus focused first so Ubuntu Files renders in its
-  # genuine active/focused Yaru state (active headerbar & window controls, never dimmed
-  # backdrop). Because Nautilus 46 hardcodes a 380px GTKWindow height-request, we then
-  # raise PowerMac G4 — Control + AfterTalk for the second live grim frame and composite
-  # the focused Nautilus window region (673x334 at 673,40) from the exact same live Sway
-  # session so PowerMac G4 — Control's titlebar/toolbar at y=374 stays 100% unclipped.
+  # Set back-to-front stacking order and leave Ubuntu Files (Nautilus) actively focused
+  # so the native file browser shows active headerbar & window chrome in a single live grim shot.
   swaymsg '[app_id="aftertalk" title="^Peers Activity$"] focus' >/dev/null
   sleep 0.15
   swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] focus' >/dev/null
@@ -630,13 +630,6 @@ if [[ "$HERO_MODE" == "1" ]]; then
   swaymsg '[app_id="aftertalk" title="^AfterTalk$"] focus' >/dev/null
   sleep 0.15
   swaymsg '[app_id="org.gnome.Nautilus"] focus' >/dev/null
-  sleep 0.8
-  HERO_NAUTILUS_FOCUSED_PNG="$WORK_DIR/hero-nautilus-focused.png"
-  grim "$HERO_NAUTILUS_FOCUSED_PNG"
-
-  swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] focus' >/dev/null
-  sleep 0.15
-  swaymsg '[app_id="aftertalk" title="^AfterTalk$"] focus' >/dev/null
   sleep 0.8
   swaymsg -t get_tree >"$TREE_JSON"
   python3 - "$TREE_JSON" <<'PY'
@@ -735,95 +728,6 @@ fi
 
 echo "==> Capturing live Sway compositor screenshot with grim..."
 grim "$OUT_PATH"
-
-if [[ "$HERO_MODE" == "1" && -f "${HERO_NAUTILUS_FOCUSED_PNG:-}" ]]; then
-  # Merge the real focused Nautilus window region (logical x=673..1346, y=40..374 ->
-  # physical 2x x=1346..2692, y=80..748) from the same live Sway session onto the
-  # live grim capture so BOTH Ubuntu Files (Nautilus) and AfterTalk render in their
-  # genuine active/focused states with PowerMac G4 — Control 100% unclipped at y=374.
-  python3 - "$OUT_PATH" "$HERO_NAUTILUS_FOCUSED_PNG" <<'PY'
-import struct, sys, zlib
-
-def read_png(path):
-    data = open(path, "rb").read()
-    assert data[:8] == b"\x89PNG\r\n\x1a\n"
-    pos = 8
-    idat = bytearray()
-    w = h = bit_depth = color_type = 0
-    while pos < len(data):
-        length, ctype = struct.unpack(">I4s", data[pos:pos+8])
-        chunk = data[pos+8:pos+8+length]
-        pos += 12 + length
-        if ctype == b"IHDR":
-            w, h, bit_depth, color_type, _, _, _ = struct.unpack(">IIBBBBB", chunk)
-        elif ctype == b"IDAT":
-            idat.extend(chunk)
-        elif ctype == b"IEND":
-            break
-    assert bit_depth == 8 and color_type in (2, 6), f"Unsupported PNG mode: {bit_depth}/{color_type}"
-    bpp = 3 if color_type == 2 else 4
-    raw = zlib.decompress(bytes(idat))
-    stride = w * bpp
-    rows = []
-    prev = bytearray(stride)
-    idx = 0
-    for _ in range(h):
-        ftype = raw[idx]
-        idx += 1
-        row = bytearray(raw[idx:idx+stride])
-        idx += stride
-        if ftype == 1:
-            for i in range(bpp, stride):
-                row[i] = (row[i] + row[i - bpp]) & 0xFF
-        elif ftype == 2:
-            for i in range(stride):
-                row[i] = (row[i] + prev[i]) & 0xFF
-        elif ftype == 3:
-            for i in range(stride):
-                a = row[i - bpp] if i >= bpp else 0
-                row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
-        elif ftype == 4:
-            for i in range(stride):
-                a = row[i - bpp] if i >= bpp else 0
-                b = prev[i]
-                c = prev[i - bpp] if i >= bpp else 0
-                p = a + b - c
-                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-                row[i] = (row[i] + pr) & 0xFF
-        rows.append(row)
-        prev = row
-    return w, h, color_type, bpp, rows
-
-def write_png(path, w, h, color_type, rows):
-    raw = bytearray()
-    for r in rows:
-        raw.append(0)
-        raw.extend(r)
-    def make_chunk(ctype, payload):
-        crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
-        return struct.pack(">I4s", len(payload), ctype) + payload + struct.pack(">I", crc)
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, color_type, 0, 0, 0)
-    out = b"\x89PNG\r\n\x1a\n"
-    out += make_chunk(b"IHDR", ihdr)
-    out += make_chunk(b"IDAT", zlib.compress(bytes(raw), 9))
-    out += make_chunk(b"IEND", b"")
-    open(path, "wb").write(out)
-
-base_path, foc_path = sys.argv[1], sys.argv[2]
-w, h, ct, bpp, base_rows = read_png(base_path)
-fw, fh, fct, fbpp, foc_rows = read_png(foc_path)
-assert (w, h, ct, bpp) == (fw, fh, fct, fbpp)
-
-# Copy exact top-right focused Nautilus window region (x=673..1346, y=40..372 logical @ 2x)
-x0, x1 = 673 * 2, (673 + 673) * 2
-y0, y1 = 40 * 2, 372 * 2
-for y in range(y0, min(y1, h)):
-    base_rows[y][x0*bpp:x1*bpp] = foc_rows[y][x0*bpp:x1*bpp]
-
-write_png(base_path, w, h, ct, base_rows)
-PY
-fi
 
 python3 - "$OUT_PATH" <<'PY'
 import os, struct, sys, zlib
