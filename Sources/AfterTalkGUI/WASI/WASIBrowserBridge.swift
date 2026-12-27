@@ -60,6 +60,15 @@ func wasi_gui_storage_set(
     _ valLen: Int32
 )
 
+/// Transmits one raw IEEE 802.3 / Ethernet II frame (without FCS, 14–1514 bytes)
+/// from AfterTalk's virtual EtherTalk Phase 2 NIC onto the browser's JS L2 learning
+/// Ethernet switch (*Inside AppleTalk, 2nd Ed.* Ch. 3, pp. 3-3–3-12).
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_eth_tx")
+func aftertalk_eth_tx(
+    _ framePtr: UnsafeRawPointer?,
+    _ frameLen: Int32
+)
+
 // MARK: - Browser Asset & Runtime Registry
 
 /// Holds browser-loaded font TTF bytes, pre-decoded 32x32/16x16 Classic Mac RGBA icons,
@@ -669,6 +678,74 @@ func wasi_gui_drop_file(
     guard !name.isEmpty, let dataPtr, dataLen >= 0 else { return }
     let data = dataLen > 0 ? Data(bytes: dataPtr, count: Int(dataLen)) : Data()
     WASIAssetRegistry.pendingDroppedFiles.append((name: name, data: data))
+}
+
+// MARK: - Virtual EtherTalk Phase 2 L2 Bridge Exports
+
+/// Selects whether AfterTalk boots in standalone demo mode (`0`, auto-opening `Macintosh HD`
+/// alongside Chooser) or shared browser virtual LAN mode (`1`, hosting the `"AfterTalk"` AFP
+/// server over EtherTalk Phase 2 and keeping the Chooser front-and-center for live Classic Macs).
+/// Call before `wasi_gui_init`.
+@_expose(wasm, "wasi_gui_set_lan_mode")
+@_cdecl("wasi_gui_set_lan_mode")
+func wasi_gui_set_lan_mode(_ enabled: Int32) {
+    WASIVirtualEnvironment.isVirtualLANMode = (enabled != 0)
+}
+
+/// Copies AfterTalk's 6-byte synthetic locally administered Ethernet MAC (`02:af:7a:00:00:01`)
+/// into `outPtr` and returns `6`.
+@_expose(wasm, "aftertalk_eth_mac")
+@_cdecl("aftertalk_eth_mac")
+func aftertalk_eth_mac(_ outPtr: UnsafeMutableRawPointer?) -> Int32 {
+    guard let outPtr else { return 0 }
+    let mac = WASIVirtualEnvironment.virtualMAC
+    mac.withUnsafeBytes { src in
+        guard let base = src.baseAddress else { return }
+        outPtr.copyMemory(from: base, byteCount: mac.count)
+    }
+    return Int32(mac.count)
+}
+
+/// Delivers one raw IEEE 802.3 / Ethernet II frame (without FCS, 14–1514 bytes) from the
+/// browser's JS L2 learning switch into AfterTalk's `QueuedFrameDevice` (`RawFrameDevice`)
+/// and pumps pending Swift concurrency tasks so AARP, NBP, AEP, and ASP/AFP replies leave promptly.
+@_expose(wasm, "aftertalk_eth_rx")
+@_cdecl("aftertalk_eth_rx")
+func aftertalk_eth_rx(_ framePtr: UnsafeRawPointer?, _ frameLen: Int32) {
+    guard g_runtimeReady, let framePtr, frameLen >= 14, frameLen <= 1518 else { return }
+    let frame = Data(bytes: framePtr, count: Int(frameLen))
+    WASIVirtualEnvironment.receiveEthernetFrame(frame)
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+/// Requests an immediate NBP `=:=@*` discovery pass across the virtual EtherTalk Phase 2 LAN.
+@_expose(wasm, "aftertalk_trigger_nbp_refresh")
+@_cdecl("aftertalk_trigger_nbp_refresh")
+func aftertalk_trigger_nbp_refresh() {
+    guard g_runtimeReady else { return }
+    MainActor.assumeIsolated {
+        WASIVirtualEnvironment.shared.triggerNBPRefresh()
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+/// Writes a UTF-8 JSON diagnostic snapshot of AfterTalk's live virtual EtherTalk Phase 2 node,
+/// frame counters, hosted AFP server, and NBP-discovered devices into `outPtr`.
+/// Returns the byte count written, or `-1` if uninitialized or `outCap` is insufficient.
+@_expose(wasm, "aftertalk_demo_status_json")
+@_cdecl("aftertalk_demo_status_json")
+func aftertalk_demo_status_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: Int32) -> Int32 {
+    guard g_runtimeReady, let outPtr, outCap > 0 else { return -1 }
+    let json: String = MainActor.assumeIsolated {
+        WASIVirtualEnvironment.shared.statusJSON(appState: g_appState)
+    }
+    let bytes = Array(json.utf8)
+    guard bytes.count <= Int(outCap) else { return -1 }
+    bytes.withUnsafeBytes { src in
+        guard let base = src.baseAddress else { return }
+        outPtr.copyMemory(from: base, byteCount: bytes.count)
+    }
+    return Int32(bytes.count)
 }
 
 #endif

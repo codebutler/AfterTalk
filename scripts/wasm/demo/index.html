@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AfterTalk — Browser Virtual AppleTalk LAN Demo</title>
+  <style>
+    :root {
+      --desk-bg: #666699;
+      --bar-bg: #dddddd;
+      --bar-border: #000000;
+      --bar-hi: #ffffff;
+      --bar-lo: #888888;
+      --win-bg: #dddddd;
+      --win-border: #000000;
+      --win-hi: #ffffff;
+      --win-lo: #888888;
+      --win-text: #000000;
+      --win-muted: #444444;
+      --stripe-a: #ffffff;
+      --stripe-b: #999999;
+      --inactive-title: #cccccc;
+      --icon-label-bg: rgba(221, 221, 221, 0.92);
+      --icon-label-fg: #000000;
+      --accent-bg: #333366;
+      --accent-fg: #ffffff;
+    }
+    html[data-theme="dark"] {
+      --desk-bg: #20202e;
+      --bar-bg: #2b2b34;
+      --bar-border: #0e0e14;
+      --bar-hi: #444452;
+      --bar-lo: #17171e;
+      --win-bg: #2b2b34;
+      --win-border: #0a0a10;
+      --win-hi: #484858;
+      --win-lo: #181820;
+      --win-text: #ececf2;
+      --win-muted: #b0b0c0;
+      --stripe-a: #3f3f4c;
+      --stripe-b: #202028;
+      --inactive-title: #26262f;
+      --icon-label-bg: rgba(34, 34, 46, 0.92);
+      --icon-label-fg: #ececf2;
+      --accent-bg: #6666aa;
+      --accent-fg: #ffffff;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--desk-bg);
+      color: var(--win-text);
+      font-family: "Charcoal", "Geneva", -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 12px;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* Classic Mac OS 9 Platinum Top Bar */
+    #top-bar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 26px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      background: var(--bar-bg);
+      border-bottom: 1px solid var(--bar-border);
+      box-shadow: inset 0 1px 0 var(--bar-hi), inset 0 -1px 0 var(--bar-lo);
+      z-index: 1000;
+    }
+    .top-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 700;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .brand-title img {
+      display: block;
+      image-rendering: pixelated;
+    }
+    #lan-status {
+      font-size: 11px;
+      color: var(--win-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .top-bar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .plat-btn {
+      font: inherit;
+      font-size: 11px;
+      line-height: 1;
+      padding: 3px 8px;
+      background: var(--win-bg);
+      color: var(--win-text);
+      border: 1px solid var(--win-border);
+      box-shadow: inset 1px 1px 0 var(--win-hi), inset -1px -1px 0 var(--win-lo);
+      cursor: pointer;
+    }
+    .plat-btn:active {
+      box-shadow: inset 1px 1px 0 var(--win-lo), inset -1px -1px 0 var(--win-hi);
+    }
+
+    /* Desktop Canvas */
+    #desktop-stage {
+      position: fixed;
+      top: 26px;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      overflow: hidden;
+    }
+
+    /* Right-aligned Classic Mac Desktop Icons */
+    #desktop-icons {
+      position: absolute;
+      top: 16px;
+      right: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      align-items: center;
+      z-index: 1;
+    }
+    .desktop-icon {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      width: 82px;
+      padding: 4px 2px;
+      border: 0;
+      background: transparent;
+      color: var(--icon-label-fg);
+      cursor: pointer;
+      outline: none;
+    }
+    .desktop-icon-art {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 40px;
+      height: 40px;
+    }
+    .desktop-icon-art img {
+      width: 32px;
+      height: 32px;
+      image-rendering: pixelated;
+    }
+    .desktop-icon.running .desktop-icon-art img {
+      filter: drop-shadow(0 0 0 #000000);
+    }
+    .desktop-icon-label {
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.25;
+      padding: 1px 5px;
+      background: var(--icon-label-bg);
+      color: var(--icon-label-fg);
+      border: 1px solid var(--win-border);
+      text-align: center;
+    }
+    .desktop-icon.selected .desktop-icon-label,
+    .desktop-icon:focus-visible .desktop-icon-label {
+      background: var(--accent-bg);
+      color: var(--accent-fg);
+    }
+
+    /* Authentic Mac OS 9 Platinum Floating Windows */
+    .mac-window {
+      position: absolute;
+      display: flex;
+      flex-direction: column;
+      background: var(--win-bg);
+      border: 1px solid var(--win-border);
+      box-shadow:
+        inset 1px 1px 0 var(--win-hi),
+        inset -1px -1px 0 var(--win-lo),
+        2px 2px 0 rgba(0, 0, 0, 0.35);
+    }
+    .mac-titlebar {
+      height: 22px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 6px;
+      background: var(--inactive-title);
+      border-bottom: 1px solid var(--win-border);
+      cursor: move;
+    }
+    .mac-window.is-active .mac-titlebar {
+      background: var(--win-bg);
+    }
+    .mac-close-box {
+      width: 12px;
+      height: 12px;
+      padding: 0;
+      flex-shrink: 0;
+      background: var(--win-bg);
+      border: 1px solid var(--win-border);
+      box-shadow: inset 1px 1px 0 var(--win-hi), inset -1px -1px 0 var(--win-lo);
+      cursor: pointer;
+    }
+    .mac-close-box:active {
+      background: var(--win-lo);
+    }
+    .mac-title-stripes {
+      flex: 1;
+      height: 11px;
+      background: transparent;
+    }
+    .mac-window.is-active .mac-title-stripes {
+      background: repeating-linear-gradient(
+        to bottom,
+        var(--stripe-a) 0px,
+        var(--stripe-a) 1px,
+        var(--stripe-b) 1px,
+        var(--stripe-b) 2px
+      );
+    }
+    .mac-title-text {
+      font-weight: 700;
+      font-size: 12px;
+      color: var(--win-muted);
+      white-space: nowrap;
+    }
+    .mac-window.is-active .mac-title-text {
+      color: var(--win-text);
+    }
+    .mac-led {
+      width: 8px;
+      height: 8px;
+      flex-shrink: 0;
+      border: 1px solid var(--win-border);
+      background: #666666;
+    }
+    .mac-led.active {
+      background: #33aa44;
+    }
+
+    .mac-window-body {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--desk-bg);
+    }
+    #aftertalk-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+      touch-action: none;
+    }
+    .machine-body {
+      background: #000000;
+      margin: 0 auto;
+    }
+    .machine-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      image-rendering: pixelated;
+      cursor: none;
+      outline: none;
+    }
+    .mac-status-strip {
+      height: 20px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8px;
+      font-size: 11px;
+      color: var(--win-muted);
+      background: var(--win-bg);
+      border-top: 1px solid var(--win-border);
+      box-shadow: inset 0 1px 0 var(--win-hi);
+    }
+    .mac-resize-handle {
+      position: absolute;
+      right: 1px;
+      bottom: 1px;
+      width: 14px;
+      height: 14px;
+      cursor: nwse-resize;
+      background:
+        linear-gradient(135deg,
+          transparent 45%, var(--win-lo) 45%, var(--win-lo) 52%,
+          transparent 52%, transparent 68%, var(--win-lo) 68%, var(--win-lo) 75%,
+          transparent 75%);
+      z-index: 4;
+    }
+
+    /* Classic Mac Boot Overlay inside Emulator Window */
+    .machine-boot-cover {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #888899;
+      z-index: 3;
+    }
+    .machine-boot-cover.hidden {
+      display: none;
+    }
+    .machine-boot-box {
+      background: #dddddd;
+      color: #000000;
+      border: 2px solid #000000;
+      box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #888888, 3px 3px 0 rgba(0, 0, 0, 0.35);
+      padding: 16px 24px;
+      min-width: 280px;
+      text-align: center;
+    }
+    .machine-boot-box img {
+      margin-bottom: 8px;
+      image-rendering: pixelated;
+    }
+    .machine-boot-title {
+      font-weight: 700;
+      font-size: 13px;
+      margin-bottom: 4px;
+    }
+    .machine-boot-sub {
+      font-size: 11px;
+      color: #333333;
+    }
+
+    /* Global Boot Overlay */
+    #boot-overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--desk-bg);
+      z-index: 2000;
+    }
+    #boot-overlay.hidden {
+      display: none;
+    }
+    .splash-box {
+      background: #dddddd;
+      color: #000000;
+      border: 2px solid #000000;
+      box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #888888, 3px 3px 0 rgba(0, 0, 0, 0.35);
+      padding: 18px 26px;
+      min-width: 340px;
+      text-align: center;
+    }
+    .splash-box h1 {
+      margin: 0 0 8px 0;
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .splash-box p {
+      margin: 0;
+      font-size: 12px;
+      color: #333333;
+    }
+
+    #drop-overlay {
+      position: fixed;
+      inset: 36px 14px 14px 14px;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      border: 2px dashed #ffffff;
+      background: rgba(51, 51, 102, 0.45);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 700;
+      pointer-events: none;
+      z-index: 1500;
+    }
+    #drop-overlay.visible {
+      display: flex;
+    }
+  </style>
+</head>
+<body>
+  <header id="top-bar">
+    <div class="top-bar-left">
+      <span class="brand-title">
+        <img src="./assets/Icons/aftertalk_32.png" alt="" width="16" height="16" />
+        AfterTalk Virtual AppleTalk LAN
+      </span>
+      <span id="lan-status">EtherTalk LAN: starting…</span>
+    </div>
+    <div class="top-bar-right">
+      <button id="refresh-lan-btn" class="plat-btn" type="button" title="Send NBP Lookup broadcast on virtual LAN">Rescan AppleTalk</button>
+      <button id="theme-toggle-btn" class="plat-btn" type="button">Dark Platinum</button>
+    </div>
+  </header>
+
+  <main id="desktop-stage">
+    <section id="window-aftertalk" class="mac-window is-active">
+      <div class="mac-titlebar">
+        <div class="mac-title-stripes"></div>
+        <span class="mac-title-text">AfterTalk (WebAssembly + EtherTalk Phase 2)</span>
+        <div class="mac-title-stripes"></div>
+      </div>
+      <div id="aftertalk-body" class="mac-window-body">
+        <canvas id="aftertalk-canvas" tabindex="0"></canvas>
+      </div>
+      <div class="mac-resize-handle" title="Resize AfterTalk"></div>
+    </section>
+
+    <aside id="desktop-icons" aria-label="Classic Mac Desktop Icons"></aside>
+  </main>
+
+  <div id="boot-overlay">
+    <div class="splash-box">
+      <h1 id="boot-title">Starting AfterTalk Virtual LAN…</h1>
+      <p id="boot-status">Initializing WebAssembly, WebGL2 &amp; EtherTalk Phase 2…</p>
+    </div>
+  </div>
+
+  <div id="drop-overlay">
+    Drop .dsk, .img, .sit, .hqx, .bin, or Mac files onto AfterTalk
+  </div>
+
+  <script src="./boot.js"></script>
+</body>
+</html>

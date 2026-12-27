@@ -165,7 +165,7 @@ to choose which tools it can use or turn on read-only access.
 | Classic Mac Archives, HFS Disk Images & Resources (`.bin`, `.hqx`, `.sit`, `.dsk`/`.img`) | [Classic Mac Archives & Resources (`aft mac`)](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) |
 | AI Agents / MCP Server (`aft mcp`) | [Model Context Protocol Server (`aft mcp`)](docs/REFERENCE.md#model-context-protocol-server-aft-mcp) |
 | Channel-Aware Auto-Updates (`aft update`, Sparkle 2, APT/Pacman/AppImage) | [Auto-Updates & Release Automation](docs/REFERENCE.md#channel-aware-auto-updates--release-automation) |
-| WebAssembly Browser App & Embed (live Platinum desktop on WebGL2, WASI AppleTalk/AFP station & browser P2P client) | [WebAssembly Browser App](docs/REFERENCE.md#webassembly-browser-app-webgl2) · [WebAssembly Embed (`docs/WASM_EMBED.md`)](docs/WASM_EMBED.md) |
+| WebAssembly Browser App, Virtual LAN Demo & Embed (live Platinum app + Classic Mac emulators on an in-browser AppleTalk LAN, plus WASI embed & browser P2P) | [WebAssembly Browser App & Virtual LAN Demo](docs/REFERENCE.md#webassembly-browser-app-webgl2) · [WebAssembly Embed (`docs/WASM_EMBED.md`)](docs/WASM_EMBED.md) |
 | Full Technical, CLI, REPL, Protocol & Packaging Reference | [Technical, CLI & Protocol Reference](docs/REFERENCE.md) |
 
 ## Development

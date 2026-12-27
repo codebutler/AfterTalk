@@ -290,6 +290,9 @@ async function boot() {
       else if (level === 3) console.warn('[AfterTalk]', msg);
       else console.log('[AfterTalk]', msg);
     },
+    aftertalk_eth_tx(_framePtr, _frameLen) {
+      // Standalone GUI mode has no external virtual Ethernet peers; frames drop cleanly.
+    },
   };
 
   setStatus('Downloading & compiling AfterTalk WebAssembly module...');

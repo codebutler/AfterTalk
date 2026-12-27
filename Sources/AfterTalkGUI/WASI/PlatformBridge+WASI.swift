@@ -15,7 +15,7 @@ extension PlatformBridge {
     // MARK: - Capabilities
 
     nonisolated static var isBrowserHosted: Bool { true }
-    nonisolated static var supportsLocalNetworkDiscovery: Bool { false }
+    nonisolated static var supportsLocalNetworkDiscovery: Bool { true }
     nonisolated static var supportsMCP: Bool { false }
     nonisolated static var skipsSetupWizardByDefault: Bool { true }
     nonisolated static var supportsDesktopServices: Bool { false }
@@ -25,18 +25,18 @@ extension PlatformBridge {
     static func initialWindowPosition(for role: DesktopWindowRole, viewportWidth: Float) -> ImVec2? {
         switch role {
         case .mainChooser:
-            return ImVec2(28, 44)
+            return viewportWidth >= 1000 ? ImVec2(28, 44) : ImVec2(14, 30)
         case .fileBrowser(let openIndex):
             let cascade = Float(max(0, openIndex)) * 28
             if viewportWidth >= 1260 {
                 let x = min(viewportWidth - 620, 700 + cascade)
                 return ImVec2(x, 44 + cascade)
             }
-            return ImVec2(96 + cascade, 84 + cascade)
+            return ImVec2(36 + cascade, 52 + cascade)
         case .textViewer:
-            return ImVec2(140, 120)
+            return ImVec2(64, 68)
         case .resourceViewer:
-            return ImVec2(320, 180)
+            return ImVec2(120, 96)
         }
     }
 
@@ -87,8 +87,8 @@ extension PlatformBridge {
     }
 
     static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
-        _ = (interface, replySocket, useXPC)
-        return LocalAppleTalkService()
+        _ = (interface, useXPC)
+        return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
     }
 
     static func makeAFPTransport(
@@ -105,7 +105,7 @@ extension PlatformBridge {
             serverSLS: AppleTalkAddress(network: 65280, node: 42, socket: 250),
             localNode: 0,
             ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                LocalAppleTalkService()
+                WASIVirtualEnvironment.makeNodeDatagramIO()
             }
         )
     }

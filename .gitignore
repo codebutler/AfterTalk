@@ -21,5 +21,11 @@ logs/
 finder-smb-attempt.log
 .build-wasm/
 .build-wasm-gui/
+.build-wasm-demo/
+scripts/wasm/demo/machines/
+scripts/wasm/**/*.rom
+scripts/wasm/**/*.dsk
+scripts/wasm/**/*.img
+scripts/wasm/**/*.wasm
 __pycache__/
 *.pyc

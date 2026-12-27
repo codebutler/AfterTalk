@@ -376,73 +376,126 @@ actor InMemoryAFPVolume: AFPServerVolume {
     }
 }
 
-// MARK: - Real In-Memory AppleTalk Bus (DDP -> ATP -> ASP -> AFP 2.2)
+// MARK: - Real EtherTalk Phase 2 Virtual NIC (QueuedFrameDevice + AppleTalkNode)
 
-/// Virtual EtherTalk LAN segment inside WebAssembly routing real DDP datagrams
-/// between live `AFPServerCore` servers and `AFPClient` (`AppleTalkTransport`) sessions.
-private actor InMemoryAppleTalkBus {
-    private var mailboxes: [UInt64: InMemoryAppleTalkIO] = [:]
-    private var nextID: UInt64 = 1
+/// Real EtherTalk Phase 2 `AFPTransport` backed by a dynamically bound DDP socket on
+/// `WASIVirtualEnvironment.shared.node` (`AppleTalkNode` over `QueuedFrameDevice`).
+///
+/// Opening the socket asynchronously inside `connect()` lets `PlatformBridge.makeAFPTransport`
+/// remain synchronous while still using `AppleTalkTransport(serverSLS:socket:)` — supporting
+/// both intranode delivery (to AfterTalk's own `AFPServerCore`) and real EtherTalk Phase 2
+/// sessions over the browser's JS L2 switch to live Classic Mac emulators (*Inside AppleTalk,
+/// 2nd Ed.* Ch. 3, 4, 11, 13).
+private actor WASINodeAFPTransport: AFPTransport {
+    private let node: AppleTalkNode
+    private let serverSLS: AppleTalkAddress
+    private var socket: AppleTalkSocket?
+    private var inner: AppleTalkTransport?
+    private var attentionHandlers: [@Sendable (UInt16) -> Void] = []
 
-    func register(_ io: InMemoryAppleTalkIO) -> UInt64 {
-        let id = nextID
-        nextID += 1
-        mailboxes[id] = io
-        return id
+    init(node: AppleTalkNode, serverSLS: AppleTalkAddress) {
+        self.node = node
+        self.serverSLS = serverSLS
     }
 
-    func unregister(_ id: UInt64) {
-        mailboxes.removeValue(forKey: id)
-    }
-
-    func deliver(_ datagram: AppleTalkDatagram, from senderID: UInt64) async {
-        for (id, io) in mailboxes where id != senderID {
-            await io.enqueueIfAddressed(datagram)
+    var maximumWriteSize: Int {
+        get async {
+            if let inner { return await inner.maximumWriteSize }
+            return 8 * 578
         }
+    }
+
+    func connect() async throws {
+        if inner != nil { return }
+        // Acquire node address (if still probing) and allocate a fresh dynamic DDP socket (128–254).
+        let sock = try await node.openSocket()
+        let transport = AppleTalkTransport(serverSLS: serverSLS, socket: sock)
+        for handler in attentionHandlers {
+            await transport.onAttention(handler)
+        }
+        do {
+            try await transport.connect()
+            self.socket = sock
+            self.inner = transport
+        } catch {
+            await transport.closeAfterLateReplies()
+            sock.closeNow()
+            throw error
+        }
+    }
+
+    func disconnect() async {
+        await inner?.close()
+        inner = nil
+        socket?.closeNow()
+        socket = nil
+    }
+
+    func getServerStatus() async throws -> Data {
+        guard let inner else { throw AFPError.notConnected }
+        return try await inner.getServerStatus()
+    }
+
+    func openSession() async throws {
+        guard let inner else { throw AFPError.notConnected }
+        try await inner.openSession()
+    }
+
+    func sendAFPCommand(_ commandData: Data) async throws -> Data {
+        guard let inner else { throw AFPError.notConnected }
+        return try await inner.sendAFPCommand(commandData)
+    }
+
+    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
+        guard let inner else { throw AFPError.notConnected }
+        return try await inner.sendAFPWrite(commandData, writeData: writeData)
+    }
+
+    func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) async {
+        attentionHandlers.append(handler)
+        await inner?.onAttention(handler)
     }
 }
 
-private actor InMemoryAppleTalkIO: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
-    private let bus: InMemoryAppleTalkBus
-    private var registrationID: UInt64?
-    private var localNet: UInt16
-    private var localNode: UInt8
-    private var isOpen = false
-    private var queue: [AppleTalkDatagram] = []
-    private var waiter: CheckedContinuation<AppleTalkDatagram?, Never>?
+/// Multiplexed `AppleTalkDatagramIO` wrapper over `WASIVirtualEnvironment.shared.node`
+/// so AppleTalk Tools (AEP Ping, NBP Lookup), PAP, and ANA diagnostics share the same
+/// EtherTalk Phase 2 virtual NIC (`QueuedFrameDevice`) as `AFPServerCore` and `AFPClient`.
+actor WASINodeSocketIO: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTalkDeliveryFeedback, AppleTalkDirectReplying {
+    private let node: AppleTalkNode
+    private let preferredSocket: UInt8?
+    private var socket: AppleTalkSocket?
 
-    init(bus: InMemoryAppleTalkBus, network: UInt16, node: UInt8) {
-        self.bus = bus
-        self.localNet = network
-        self.localNode = node
+    init(node: AppleTalkNode, preferredSocket: UInt8? = nil) {
+        self.node = node
+        self.preferredSocket = preferredSocket
     }
 
     func open(interface: String, promiscuous: Bool) async throws {
-        guard !isOpen else { return }
-        isOpen = true
-        registrationID = await bus.register(self)
+        _ = (interface, promiscuous)
+        guard socket == nil else { return }
+        if let preferred = preferredSocket,
+           preferred != 0, preferred != 255, preferred != 1, preferred != 2, preferred != 4 {
+            do {
+                socket = try await node.openSocket(preferred)
+                return
+            } catch AppleTalkNodeError.socketInUse {
+                // Fall back to any free dynamic DDP socket.
+            }
+        }
+        socket = try await node.openSocket()
     }
 
     func close() async {
-        isOpen = false
-        if let id = registrationID {
-            registrationID = nil
-            await bus.unregister(id)
-        }
-        if let w = waiter {
-            waiter = nil
-            w.resume(returning: nil)
-        }
-        queue.removeAll()
+        socket?.closeNow()
+        socket = nil
     }
 
     func setLocalAddress(network: UInt16, node: UInt8) async throws {
-        self.localNet = network
-        self.localNode = node
+        _ = (network, node)
     }
 
     func acquiredLocalAddress() async -> AppleTalkAddress? {
-        AppleTalkAddress(network: localNet, node: localNode, socket: 0)
+        socket?.boundAddress ?? node.address
     }
 
     func sendDDP(
@@ -451,18 +504,13 @@ private actor InMemoryAppleTalkIO: AppleTalkDatagramIO, AppleTalkSelfAddressingI
         protocolType: UInt8,
         payload: Data
     ) async throws {
-        guard isOpen, let regID = registrationID else { return }
-        let dg = AppleTalkDatagram(
-            sourceNet: localNet,
-            sourceNode: localNode,
+        guard let socket else { throw AppleTalkIOError.deviceNotOpen }
+        try await socket.sendDDP(
+            destination: destination,
             sourceSocket: sourceSocket,
-            destinationNet: destination.network == 0 ? localNet : destination.network,
-            destinationNode: destination.node,
-            destinationSocket: destination.socket,
             protocolType: protocolType,
             payload: payload
         )
-        await bus.deliver(dg, from: regID)
     }
 
     func sendDDPBatch(
@@ -471,202 +519,272 @@ private actor InMemoryAppleTalkIO: AppleTalkDatagramIO, AppleTalkSelfAddressingI
         protocolType: UInt8,
         payloads: [Data]
     ) async throws {
-        for payload in payloads {
-            try await sendDDP(
-                destination: destination,
-                sourceSocket: sourceSocket,
-                protocolType: protocolType,
-                payload: payload
-            )
-        }
+        guard let socket else { throw AppleTalkIOError.deviceNotOpen }
+        try await socket.sendDDPBatch(
+            destination: destination,
+            sourceSocket: sourceSocket,
+            protocolType: protocolType,
+            payloads: payloads
+        )
+    }
+
+    func sendDDPReplies(
+        destination: AppleTalkAddress,
+        protocolType: UInt8,
+        payloads: [Data],
+        replyingTo hardwareAddress: [UInt8]?
+    ) async throws {
+        guard let socket else { throw AppleTalkIOError.deviceNotOpen }
+        try await socket.sendDDPReplies(
+            destination: destination,
+            protocolType: protocolType,
+            payloads: payloads,
+            replyingTo: hardwareAddress
+        )
+    }
+
+    func deliveryFailed(to address: AppleTalkAddress) async {
+        await socket?.deliveryFailed(to: address)
     }
 
     func readDDP() async throws -> AppleTalkDatagram? {
-        if !queue.isEmpty {
-            return queue.removeFirst()
-        }
-        guard isOpen else { return nil }
-        return await withCheckedContinuation { cont in
-            if !queue.isEmpty {
-                cont.resume(returning: queue.removeFirst())
-            } else if !isOpen {
-                cont.resume(returning: nil)
-            } else {
-                waiter = cont
-            }
-        }
-    }
-
-    func enqueueIfAddressed(_ dg: AppleTalkDatagram) {
-        guard isOpen else { return }
-        let matchesNode = (dg.destinationNode == 0xFF || dg.destinationNode == localNode)
-        guard matchesNode else { return }
-        if let w = waiter {
-            waiter = nil
-            w.resume(returning: dg)
-        } else {
-            if queue.count < 512 {
-                queue.append(dg)
-            }
-        }
+        guard let socket else { return nil }
+        return try await socket.readDDP()
     }
 }
 
-// MARK: - Live Browser Virtual AppleTalk & AFP Environment
+// MARK: - Live Browser Virtual EtherTalk Phase 2 & AFP Environment
 
+/// Owns AfterTalk's real `QueuedFrameDevice` (`RawFrameDevice`) and `AppleTalkNode`
+/// inside WebAssembly, bridging live IEEE 802.3 LLC/SNAP EtherTalk Phase 2 frames
+/// (`0x809B` DDP, `0x80F3` AARP, `09:00:07:ff:ff:ff` multicast) to and from the browser's
+/// JS L2 learning Ethernet switch while running a real `AFPServerCore` (`"AfterTalk"` /
+/// `"Macintosh HD"`) and live NBP discovery.
 @MainActor
 final class WASIVirtualEnvironment {
     static let shared = WASIVirtualEnvironment()
 
-    private let bus = InMemoryAppleTalkBus()
-    private var serverCores: [AFPServerCore] = []
-    private var serverAddresses: [String: AppleTalkAddress] = [:]
+    /// Locally administered unicast Ethernet MAC assigned to `AfterTalkGUI.wasm` on the
+    /// browser virtual L2 switch (`02:af:7a:00:00:01`).
+    nonisolated static let virtualMAC: [UInt8] = [0x02, 0xAF, 0x7A, 0x00, 0x00, 0x01]
+
+    /// Monotonic counters for Ethernet frames transmitted/received over the WASM L2 hooks.
+    nonisolated(unsafe) static var ethTxCount: UInt64 = 0
+    nonisolated(unsafe) static var ethRxCount: UInt64 = 0
+
+    /// When `true` (browser desktop virtual LAN demo), AfterTalk registers as `"AfterTalk"`
+    /// on the shared L2 switch and keeps Chooser front-and-center for live Classic Macs.
+    /// When `false` (standalone `scripts/wasm/gui/`), AfterTalk auto-opens `Macintosh HD`
+    /// alongside Chooser for immediate file-browser interaction.
+    nonisolated(unsafe) static var isVirtualLANMode: Bool = false
+
+    /// Real `QueuedFrameDevice` (`RawFrameDevice`) transmitting EtherTalk frames via `aftertalk_eth_tx`.
+    nonisolated static let frameDevice: QueuedFrameDevice = QueuedFrameDevice(capacity: 512) { frame in
+        WASIVirtualEnvironment.ethTxCount &+= 1
+        frame.withUnsafeBytes { buf in
+            aftertalk_eth_tx(buf.baseAddress, Int32(buf.count))
+        }
+    }
+
+    /// Real multiplexed EtherTalk Phase 2 node (AARP, DDP, NBP socket 2, AEP socket 4, dynamic sockets).
+    nonisolated static let node: AppleTalkNode = {
+        var limits = AppleTalkNode.Limits()
+        // 10 AARP Probes at 40 ms = 400 ms startup acquisition on the sub-ms in-browser L2 switch
+        // (preserves the full 10-probe sequence from Inside AppleTalk Ch. 2 p. 2-15 while keeping
+        // cold browser boot snappy).
+        limits.aarpProbeIntervalSeconds = 0.04
+        return AppleTalkNode(device: frameDevice, mac: virtualMAC, limits: limits)
+    }()
+
+    private var serverCore: AFPServerCore?
+    private var serverSocket: AppleTalkSocket?
     private var serverTasks: [Task<Void, Never>] = []
     private var primaryVolume: InMemoryAFPVolume?
-    private var nextClientNode: UInt8 = 120
     private var booted = false
+    private(set) var serverRunning = false
+    private(set) var hostedServerName: String = "AfterTalk"
+    private(set) var nbpRefreshToken: UInt64 = 0
 
     private init() {}
 
-    /// Boots two live in-process Classic Mac AFP 2.2 servers (`Macintosh Quadra 840AV` and
-    /// `Power Mac G4 (AGP)`) on a real in-memory DDP/ATP/ASP AppleTalk bus, seeds the Chooser,
-    /// and automatically mounts `Macintosh HD` so the browser opens to a live Platinum desktop.
+    /// Delivers a raw Ethernet frame from the browser L2 switch into `frameDevice`.
+    nonisolated static func receiveEthernetFrame(_ frame: Data) {
+        ethRxCount &+= 1
+        frameDevice.deliver(frame)
+    }
+
+    /// Triggers an immediate NBP `=:=@*` broadcast pass in `NBPBrowseService`.
+    func triggerNBPRefresh() {
+        nbpRefreshToken &+= 1
+    }
+
+    /// Boots the real EtherTalk Phase 2 `AppleTalkNode` (`QueuedFrameDevice`), starts AfterTalk's
+    /// live writable `AFPServerCore` (`Macintosh HD`) on DDP socket 250, registers its NBP name,
+    /// and starts live `NBPBrowseService` discovery across the browser virtual LAN.
     func boot(appState: AppState) {
         guard !booted else { return }
         booted = true
 
-        let quadraVolume = InMemoryAFPVolume(name: "Macintosh HD", volumeID: 1)
-        primaryVolume = quadraVolume
-        let g4Volume = InMemoryAFPVolume(name: "Mac OS 9.2", volumeID: 1)
+        let volumeName = Self.isVirtualLANMode ? "AfterTalk Shared" : "Macintosh HD"
+        let volume = InMemoryAFPVolume(name: volumeName, volumeID: 1)
+        primaryVolume = volume
+        let serverName = Self.isVirtualLANMode ? "AfterTalk" : "Macintosh Quadra 840AV"
+        hostedServerName = serverName
 
-        let quadraAddr = AppleTalkAddress(network: 65280, node: 42, socket: 250)
-        let g4Addr = AppleTalkAddress(network: 65280, node: 88, socket: 250)
-        serverAddresses["Macintosh Quadra 840AV"] = quadraAddr
-        serverAddresses["Power Mac G4 (AGP)"] = g4Addr
+        // Ensure `"wasm0"` is active and live NBP discovery runs immediately.
+        appState.refreshInterfaces()
+        appState.appleTalkBrowsingMode = 1
 
-        // Seed Chooser discovered AppleTalk servers & printer
-        let now = Date()
-        appState.discoveredServers = [
-            DiscoveredServer(
-                object: "Macintosh Quadra 840AV",
-                type: "AFPServer",
-                zone: "Browser LAN",
-                network: quadraAddr.network,
-                node: quadraAddr.node,
-                socket: quadraAddr.socket,
-                interface: "wasm0",
-                lastSeen: now,
-                isUnavailable: false
-            ),
-            DiscoveredServer(
-                object: "Power Mac G4 (AGP)",
-                type: "AFPServer",
-                zone: "Browser LAN",
-                network: g4Addr.network,
-                node: g4Addr.node,
-                socket: g4Addr.socket,
-                interface: "wasm0",
-                lastSeen: now,
-                isUnavailable: false
-            ),
-        ]
-        appState.discoveredPrinters = [
-            DiscoveredServer(
-                object: "LaserWriter 8500",
-                type: "LaserWriter",
-                zone: "Browser LAN",
-                network: 65280,
-                node: 91,
-                socket: 132,
-                interface: "wasm0",
-                lastSeen: now,
-                isUnavailable: false
-            ),
-        ]
-
-        let virtualBus = self.bus
         let bootTask = Task { @MainActor [weak self, weak appState] in
             guard let self, let appState else { return }
-            await self.populateQuadraVolume(quadraVolume)
-            await self.populateG4Volume(g4Volume)
-
-            var quadraConfig = AFPServerConfig(serverName: "Macintosh Quadra 840AV")
-            quadraConfig.machineType = "Macintosh"
-            quadraConfig.interface = "wasm0"
-            quadraConfig.network = quadraAddr.network
-            quadraConfig.localNode = quadraAddr.node
-            quadraConfig.enableAppleTalk = true
-            quadraConfig.enableTCP = false
-            quadraConfig.allowGuest = true
-            quadraConfig.loginMessage = "Welcome to Macintosh Quadra 840AV — running real AFP 2.2 over AppleTalk inside WebAssembly!"
-
-            var g4Config = AFPServerConfig(serverName: "Power Mac G4 (AGP)")
-            g4Config.machineType = "PowerMac"
-            g4Config.interface = "wasm0"
-            g4Config.network = g4Addr.network
-            g4Config.localNode = g4Addr.node
-            g4Config.enableAppleTalk = true
-            g4Config.enableTCP = false
-            g4Config.allowGuest = true
-            g4Config.loginMessage = "Welcome to Power Mac G4 (AGP Graphics) — Mac OS 9.2.2"
+            await self.populateQuadraVolume(volume)
 
             do {
-                let quadraCore = try await AFPServerCore(
-                    config: quadraConfig,
-                    volumes: [quadraVolume],
-                    ioFactory: { InMemoryAppleTalkIO(bus: virtualBus, network: quadraAddr.network, node: quadraAddr.node) }
-                )
-                let g4Core = try await AFPServerCore(
-                    config: g4Config,
-                    volumes: [g4Volume],
-                    ioFactory: { InMemoryAppleTalkIO(bus: virtualBus, network: g4Addr.network, node: g4Addr.node) }
-                )
-                self.serverCores = [quadraCore, g4Core]
+                // 1. Acquire a real conflict-free AppleTalk Phase 2 address (0xFF00..0xFFFE) via AARP Probes.
+                let nodeAddr = try await Self.node.start()
 
-                let t1 = Task<Void, Never> { _ = try? await quadraCore.start() }
-                let t2 = Task<Void, Never> { _ = try? await g4Core.start() }
-                self.serverTasks.append(contentsOf: [t1, t2])
+                // 2. Bind DDP socket 250 (classic AFP Server Listening Socket) on our real AppleTalkNode.
+                let sock: AppleTalkSocket
+                do {
+                    sock = try await Self.node.openSocket(250, capacity: 256)
+                } catch AppleTalkNodeError.socketInUse {
+                    sock = try await Self.node.openSocket(nil, capacity: 256)
+                }
+                self.serverSocket = sock
 
-                await quadraCore.waitUntilListening()
-                await g4Core.waitUntilListening()
-
-                let clientTransport = self.makeAppleTalkTransport(to: quadraAddr)
-                await self.openInitialBrowserSession(
-                    serverName: "Macintosh Quadra 840AV",
-                    volumeName: "Macintosh HD",
-                    transport: clientTransport,
-                    appState: appState
+                // 3. Start real AFPServerCore (AFP 2.2 over ASP/ATP/DDP/EtherTalk Phase 2).
+                var afpConfig = AFPServerConfig(
+                    serverName: serverName,
+                    interface: "wasm0",
+                    localNode: nodeAddr.node,
+                    network: nodeAddr.network,
+                    supportedUAMs: AFPServerUAM.allNames,
+                    allowGuest: true
                 )
+                afpConfig.machineType = "Macintosh"
+                afpConfig.enableAppleTalk = true
+                afpConfig.enableTCP = false
+                if !Self.isVirtualLANMode {
+                    afpConfig.loginMessage = "Welcome to \(serverName) — real AFP 2.2 over EtherTalk Phase 2 in WebAssembly!"
+                }
+
+                let core = try await AFPServerCore(
+                    config: afpConfig,
+                    volumes: [volume],
+                    ioFactory: { sock }
+                )
+                self.serverCore = core
+
+                // Advertise on the node's Names Information Socket (DDP socket 2) so both
+                // AfterTalk's own Chooser and any Classic Mac on the L2 switch discover us via NBP!
+                try sock.registerNBPName(object: serverName, type: "AFPServer", zone: "*")
+                if !Self.isVirtualLANMode {
+                    try? sock.registerNBPName(object: "LaserWriter 8500", type: "LaserWriter", zone: "*")
+                }
+
+                let runTask = Task<Void, Never> {
+                    _ = try? await core.start()
+                }
+                self.serverTasks.append(runTask)
+                await core.waitUntilListening()
+                self.serverRunning = true
+
+                // 4. Start live NBP discovery across the virtual EtherTalk Phase 2 LAN.
+                appState.startDiscovery()
+
+                // 5. In standalone GUI mode, auto-mount Macintosh HD over real ASP/AFP so the
+                //    browser opens straight to the live Platinum file browser.
+                if !Self.isVirtualLANMode {
+                    let serverSLS = AppleTalkAddress(
+                        network: nodeAddr.network,
+                        node: nodeAddr.node,
+                        socket: sock.number
+                    )
+                    let clientTransport = WASINodeAFPTransport(node: Self.node, serverSLS: serverSLS)
+                    await self.openInitialBrowserSession(
+                        serverName: serverName,
+                        volumeName: "Macintosh HD",
+                        transport: clientTransport,
+                        appState: appState
+                    )
+                }
             } catch {
-                WASIAssetRegistry.log(4, "Virtual AFPServerCore boot failed: \(error)")
+                WASIAssetRegistry.log(4, "Virtual EtherTalk node / AFPServerCore boot failed: \(error)")
             }
         }
         serverTasks.append(bootTask)
     }
 
-    private func makeAppleTalkTransport(to serverSLS: AppleTalkAddress) -> AppleTalkTransport {
-        let clientNode = nextClientNode
-        nextClientNode = nextClientNode >= 240 ? 120 : (nextClientNode + 1)
-        let virtualBus = self.bus
-        return AppleTalkTransport(
-            interface: "wasm0",
-            serverSLS: serverSLS,
-            localNode: clientNode,
-            ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                InMemoryAppleTalkIO(bus: virtualBus, network: serverSLS.network, node: clientNode)
+    /// Returns a real EtherTalk Phase 2 `AFPTransport` targeting the selected AppleTalk server
+    /// (either AfterTalk's own `AFPServerCore` via intranode DDP or a live Classic Mac emulator
+    /// across the browser's JS L2 learning switch).
+    func makeTransport(for selection: ServerSelection) -> (any AFPTransport)? {
+        switch selection.transport {
+        case .etherTalk(_, let address):
+            return WASINodeAFPTransport(node: Self.node, serverSLS: address)
+        case .ltoUDP(_, _, let address), .tashTalk(_, let address), .aurp(_, _, _, let address):
+            return WASINodeAFPTransport(node: Self.node, serverSLS: address)
+        case .tcp:
+            if let addr = Self.node.address, let sock = serverSocket {
+                return WASINodeAFPTransport(
+                    node: Self.node,
+                    serverSLS: AppleTalkAddress(network: addr.network, node: addr.node, socket: sock.number)
+                )
             }
-        )
+            return nil
+        }
     }
 
-    /// Returns a real AppleTalk/ASP/AFP 2.2 client transport for any virtual browser server.
-    func makeTransport(for selection: ServerSelection) -> (any AFPTransport)? {
-        if let addr = serverAddresses[selection.name] {
-            return makeAppleTalkTransport(to: addr)
+    /// Creates a `WASINodeSocketIO` bound to AfterTalk's real virtual EtherTalk Phase 2 node.
+    nonisolated static func makeNodeDatagramIO(preferredSocket: UInt8? = nil) -> any AppleTalkDatagramIO {
+        WASINodeSocketIO(node: node, preferredSocket: preferredSocket)
+    }
+
+    /// Serializes a JSON diagnostic snapshot for the browser desktop shell and automated tests.
+    func statusJSON(appState: AppState?) -> String {
+        func escape(_ s: String) -> String {
+            var out = "\""
+            for ch in s {
+                switch ch {
+                case "\"": out += "\\\""
+                case "\\": out += "\\\\"
+                case "\n": out += "\\n"
+                case "\r": out += "\\r"
+                case "\t": out += "\\t"
+                default: out.append(ch)
+                }
+            }
+            out += "\""
+            return out
         }
-        if let addr = serverAddresses["Macintosh Quadra 840AV"] {
-            return makeAppleTalkTransport(to: addr)
+        func encodeServers(_ list: [DiscoveredServer]) -> String {
+            "[" + list.map { s in
+                "{\"object\":\(escape(s.object)),\"type\":\(escape(s.type)),\"zone\":\(escape(s.zone)),\"network\":\(s.network),\"node\":\(s.node),\"socket\":\(s.socket)}"
+            }.joined(separator: ",") + "]"
         }
-        return nil
+        let macStr = Self.virtualMAC.map { String(format: "%02x", $0) }.joined(separator: ":")
+        let addrJSON: String = {
+            if let a = Self.node.address {
+                return escape("\(a.network).\(a.node)")
+            }
+            return "null"
+        }()
+        let servers = appState?.discoveredServers ?? []
+        let printers = appState?.discoveredPrinters ?? []
+        let allEntries = appState?.nbpBrowser.allEntries ?? []
+        let sessions = (appState?.browserSessions.filter(\.isOpen) ?? []).map { escape($0.volumeName) }
+        return "{"
+            + "\"mac\":\(escape(macStr)),"
+            + "\"nodeAddress\":\(addrJSON),"
+            + "\"ethTxCount\":\(Self.ethTxCount),"
+            + "\"ethRxCount\":\(Self.ethRxCount),"
+            + "\"serverName\":\(escape(hostedServerName)),"
+            + "\"serverRunning\":\(serverRunning ? "true" : "false"),"
+            + "\"discoveredServers\":\(encodeServers(servers)),"
+            + "\"discoveredPrinters\":\(encodeServers(printers)),"
+            + "\"allNBPEntries\":\(encodeServers(allEntries)),"
+            + "\"browserSessions\":[\(sessions.joined(separator: ","))]"
+            + "}"
     }
 
     /// Handles a file dragged & dropped onto the browser canvas (or selected via Upload button).

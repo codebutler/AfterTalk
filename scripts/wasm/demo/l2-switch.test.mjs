@@ -1,0 +1,178 @@
+// l2-switch.test.mjs
+// Unit tests for the pure-JS IEEE 802.1D L2 learning Ethernet switch used by the
+// AfterTalk browser virtual AppleTalk LAN.
+//
+// Run with:
+//   node --test scripts/wasm/demo/l2-switch.test.mjs
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { L2EthernetSwitch, classifyFrame, formatMac } from './l2-switch.mjs';
+
+const MAC_AFTERTALK = [0x02, 0xaf, 0x7a, 0x00, 0x00, 0x01];
+const MAC_SYS75 = [0xb2, 0x11, 0x22, 0x33, 0x44, 0x55];
+const MAC_MACOS9 = [0xb2, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
+const MAC_BROADCAST = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+const MAC_ETHERTALK_MCAST = [0x09, 0x00, 0x07, 0xff, 0xff, 0xff];
+const MAC_ZONE_MCAST = [0x09, 0x00, 0x07, 0x00, 0x00, 0x42];
+
+function makeEtherTalkAARP(dst, src, aarpFunc = 3 /* probe */) {
+  const f = new Uint8Array(60);
+  f.set(dst, 0);
+  f.set(src, 6);
+  // 802.3 length = 36 (8 SNAP + 28 AARP)
+  f[12] = 0x00; f[13] = 0x24;
+  // LLC/SNAP: AA AA 03 00 00 00 80 F3
+  f.set([0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00, 0x80, 0xf3], 14);
+  // AARP header: hw=1, proto=0x809b, hlen=6, plen=4, func
+  f.set([0x00, 0x01, 0x80, 0x9b, 0x06, 0x04, (aarpFunc >> 8) & 0xff, aarpFunc & 0xff], 22);
+  return f;
+}
+
+function makeEtherTalkDDP(dst, src, ddpType = 2 /* NBP */, nbpFunc = 2 /* LkUp */) {
+  const f = new Uint8Array(60);
+  f.set(dst, 0);
+  f.set(src, 6);
+  f[12] = 0x00; f[13] = 0x24;
+  // LLC/SNAP: AA AA 03 08 00 07 80 9B
+  f.set([0xaa, 0xaa, 0x03, 0x08, 0x00, 0x07, 0x80, 0x9b], 14);
+  // 13-byte Long DDP header; byte 12 (offset 34) = protocol type
+  f[34] = ddpType;
+  // First payload byte (offset 35): NBP func nibble
+  f[35] = (nbpFunc << 4) | 0x01;
+  return f;
+}
+
+test('unicast MAC learning switches frames directly without flooding unrelated ports', () => {
+  const sw = new L2EthernetSwitch();
+  const rxAfterTalk = [];
+  const rxSys75 = [];
+  const rxMacOS9 = [];
+
+  sw.attach('aftertalk', (f) => rxAfterTalk.push(f));
+  sw.attach('sys75', (f) => rxSys75.push(f));
+  sw.attach('macos9', (f) => rxMacOS9.push(f));
+
+  // Before MAC_SYS75 is learned, unicast from AfterTalk -> Sys75 floods to sys75 & macos9 (not aftertalk)
+  const firstTargets = sw.send('aftertalk', makeEtherTalkDDP(MAC_SYS75, MAC_AFTERTALK, 3));
+  assert.deepEqual(firstTargets.sort(), ['macos9', 'sys75']);
+  assert.equal(rxAfterTalk.length, 0);
+  assert.equal(rxSys75.length, 1);
+  assert.equal(rxMacOS9.length, 1);
+  assert.equal(sw.stats.unknownUnicastFloods, 1);
+
+  // Sys75 replies to AfterTalk -> switch already learned MAC_AFTERTALK on 'aftertalk' AND now learns MAC_SYS75 on 'sys75'
+  const replyTargets = sw.send('sys75', makeEtherTalkDDP(MAC_AFTERTALK, MAC_SYS75, 3));
+  assert.deepEqual(replyTargets, ['aftertalk']);
+  assert.equal(rxAfterTalk.length, 1);
+  assert.equal(rxMacOS9.length, 1); // macos9 did NOT receive unicast reply!
+
+  // Next unicast from AfterTalk -> Sys75 goes ONLY to sys75
+  const directTargets = sw.send('aftertalk', makeEtherTalkDDP(MAC_SYS75, MAC_AFTERTALK, 3));
+  assert.deepEqual(directTargets, ['sys75']);
+  assert.equal(rxSys75.length, 2);
+  assert.equal(rxMacOS9.length, 1);
+  assert.equal(sw.stats.unknownUnicastFloods, 1);
+});
+
+test('broadcast and EtherTalk Phase 2 multicasts flood to all peers except sender', () => {
+  const sw = new L2EthernetSwitch();
+  const rxA = [];
+  const rxB = [];
+  const rxC = [];
+
+  sw.attach('a', (f) => rxA.push(f));
+  sw.attach('b', (f) => rxB.push(f));
+  sw.attach('c', (f) => rxC.push(f));
+
+  // Broadcast ff:ff:ff:ff:ff:ff
+  const bcastTargets = sw.send('a', makeEtherTalkAARP(MAC_BROADCAST, MAC_AFTERTALK, 1));
+  assert.deepEqual(bcastTargets.sort(), ['b', 'c']);
+  assert.equal(rxA.length, 0);
+  assert.equal(rxB.length, 1);
+  assert.equal(rxC.length, 1);
+
+  // EtherTalk Phase 2 multicast 09:00:07:ff:ff:ff (AARP Probe / NBP LkUp)
+  const mcastTargets = sw.send('b', makeEtherTalkDDP(MAC_ETHERTALK_MCAST, MAC_SYS75, 2, 2));
+  assert.deepEqual(mcastTargets.sort(), ['a', 'c']);
+  assert.equal(rxA.length, 1);
+  assert.equal(rxB.length, 1); // never echoed back to sender 'b'
+  assert.equal(rxC.length, 2);
+
+  // EtherTalk zone multicast 09:00:07:00:00:42
+  const zoneTargets = sw.send('c', makeEtherTalkDDP(MAC_ZONE_MCAST, MAC_MACOS9, 2, 2));
+  assert.deepEqual(zoneTargets.sort(), ['a', 'b']);
+  assert.equal(sw.stats.broadcastFrames, 1);
+  assert.equal(sw.stats.multicastFrames, 2);
+  assert.equal(sw.stats.aarpFrames, 1);
+  assert.equal(sw.stats.ddpFrames, 2);
+  assert.equal(sw.stats.nbpFrames, 2);
+});
+
+test('prevents self-echo / hairpin loops when destination MAC is on the sending port', () => {
+  const sw = new L2EthernetSwitch();
+  const rxA = [];
+  const rxB = [];
+  sw.attach('a', (f) => rxA.push(f));
+  sw.attach('b', (f) => rxB.push(f));
+
+  // Learn MAC_AFTERTALK on port 'a'
+  sw.send('a', makeEtherTalkAARP(MAC_ETHERTALK_MCAST, MAC_AFTERTALK, 3));
+  assert.equal(rxB.length, 1);
+
+  // Sending a unicast frame addressed to MAC_AFTERTALK from port 'a' must NOT echo or flood
+  const loopTargets = sw.send('a', makeEtherTalkDDP(MAC_AFTERTALK, MAC_AFTERTALK, 4));
+  assert.deepEqual(loopTargets, []);
+  assert.equal(rxA.length, 0);
+  assert.equal(rxB.length, 1);
+});
+
+test('detach flushes MAC entries for the removed port and prevents stale black-holing', () => {
+  const sw = new L2EthernetSwitch();
+  const rxA = [];
+  const rxB = [];
+  const rxC = [];
+
+  sw.attach('a', (f) => rxA.push(f));
+  const detachB = sw.attach('b', (f) => rxB.push(f));
+  sw.attach('c', (f) => rxC.push(f));
+
+  // Learn MAC_SYS75 on port 'b'
+  sw.send('b', makeEtherTalkAARP(MAC_ETHERTALK_MCAST, MAC_SYS75, 3));
+  assert.equal(sw.snapshot().macTable[formatMac(new Uint8Array(MAC_SYS75))], 'b');
+
+  // Detach port 'b' -> its MAC table entry must be purged immediately
+  detachB();
+  assert.equal(sw.snapshot().macTable[formatMac(new Uint8Array(MAC_SYS75))], undefined);
+
+  // Subsequent frame to MAC_SYS75 floods to 'c' (not black-holed to dead port 'b')
+  const targets = sw.send('a', makeEtherTalkDDP(MAC_SYS75, MAC_AFTERTALK, 3));
+  assert.deepEqual(targets, ['c']);
+  assert.equal(rxB.length, 0);
+  assert.equal(rxC.length, 2);
+});
+
+test('delivered frames are isolated copies and protocol classification identifies AARP/NBP/ATP', () => {
+  const sw = new L2EthernetSwitch();
+  const received = [];
+  sw.attach('a', () => {});
+  sw.attach('b', (f) => {
+    f[0] = 0x00; // mutate copy
+    received.push(f);
+  });
+  sw.attach('c', (f) => received.push(f));
+
+  const orig = makeEtherTalkDDP(MAC_ETHERTALK_MCAST, MAC_AFTERTALK, 2, 3);
+  sw.send('a', orig);
+  assert.equal(orig[0], 0x09);
+  assert.equal(received[1][0], 0x09); // port 'c' unaffected by port 'b' mutating its copy
+
+  const aarpInfo = classifyFrame(makeEtherTalkAARP(MAC_ETHERTALK_MCAST, MAC_AFTERTALK, 3));
+  assert.equal(aarpInfo.kind, 'aarp');
+  assert.equal(aarpInfo.aarpFunc, 3);
+
+  const nbpInfo = classifyFrame(orig);
+  assert.equal(nbpInfo.kind, 'ddp');
+  assert.equal(nbpInfo.ddpType, 2);
+  assert.equal(nbpInfo.nbpFunc, 3);
+});
