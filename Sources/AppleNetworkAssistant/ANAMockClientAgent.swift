@@ -38,6 +38,12 @@ public struct ANAMockAgentLog: Sendable, Equatable {
     public var successfulAuthCount: Int = 0
     public var arqRetransmitCount: Int = 0
     public var encryptedInputCount: Int = 0
+    public var chatOpenCount: Int = 0
+    public var chatCloseCount: Int = 0
+    public var chatKeepaliveCount: Int = 0
+    public var chatAdminName: String = ""
+    public var chatLines: [String] = []
+    public var chatPackets: [ANAChatPacket] = []
 
     public init() {}
 }
@@ -481,6 +487,9 @@ public actor ANAMockClientAgent {
     #endif
 
     private var peers: [PeerKey: PeerSession] = [:]
+    private var activeChatPeer: PeerKey?
+    private var activeChatRemoteLine: String = ""
+    private var chatAutoResponder: (@Sendable (String) -> String?)?
     private var desktopState: ANASyntheticDesktop.State
     private var runningApps: [String]
     private var log = ANAMockAgentLog()
@@ -629,7 +638,9 @@ public actor ANAMockClientAgent {
             let isAuthed = peers[peer]?.authenticated == true
             let activity: ANAMachineActivity = desktopState.isScreenLocked
                 ? .screenLocked
-                : ((peers[peer]?.observing == true) ? .observedOrControlled : .applicationActive)
+                : (activeChatPeer != nil
+                    ? .textChat
+                    : ((peers[peer]?.observing == true) ? .observedOrControlled : .applicationActive))
             let status = ANAWorkstationStatus(
                 activity: activity,
                 frontmostApplication: desktopState.frontmostApplication,
@@ -664,6 +675,10 @@ public actor ANAMockClientAgent {
 
         // Auth Logout (`0x7D02`, 0 B one-way).
         case ANAOpcodes.authLogout:
+            if activeChatPeer == peer {
+                activeChatPeer = nil
+                activeChatRemoteLine = ""
+            }
             peers.removeValue(forKey: peer)
 
         // Screen ARQ (`0x05`: ACK `0x10` / selective NACK `0x12` retransmission!).
@@ -931,8 +946,147 @@ public actor ANAMockClientAgent {
         case ANAOpcodes.inputEvent:
             await handleInputEvent(dgram.payload, from: peer)
 
+        case ANAOpcodes.textChatAdmin:
+            await handleTextChat(dgram.payload, from: peer)
+
         default:
             await sendStatus(.unsupportedVersion, forOpcode: dgram.handlerID, to: peer)
+        }
+    }
+
+    // MARK: - Text Chat Simulation (`0x0035` / `0x0036`)
+
+    /// Configure an optional auto-reply callback for mock Text Chat testing. When returning a
+    /// non-empty string, the mock agent sends `0x0036 sub=3` text followed by `Next Line`.
+    public func setChatAutoResponder(_ responder: (@Sendable (String) -> String?)?) {
+        chatAutoResponder = responder
+    }
+
+    /// Simulate the workstation user typing live characters into `Text Chat With Administrator`
+    /// (`0x0036 sub=3`, matching `ARD Agent` `FUN_0000ec88`).
+    public func simulatePeerChatTyping(_ text: String) async {
+        guard let peer = activeChatPeer else { return }
+        await send(
+            ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.text(text))),
+            to: peer
+        )
+    }
+
+    /// Simulate the workstation user pressing Return / `Next Line` (`0x0036 sub=3`, `[0x03, 0x00, 0x00, 0x00]`).
+    public func simulatePeerChatNextLine() async {
+        guard let peer = activeChatPeer else { return }
+        await send(
+            ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.nextLine)),
+            to: peer
+        )
+    }
+
+    /// Simulate the workstation user backspacing their input box to empty (`0x0036 sub=3`, `[0x03, 0x00, 0x00, 0xFF]`).
+    public func simulatePeerChatClearLine() async {
+        guard let peer = activeChatPeer else { return }
+        await send(
+            ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.clearLine)),
+            to: peer
+        )
+    }
+
+    /// Simulate the workstation user typing a full message and pressing Return / `Next Line`
+    /// (`0x0036 sub=3` text followed immediately by `Next Line` commit).
+    public func simulatePeerChatMessage(_ text: String) async {
+        await simulatePeerChatTyping(text)
+        await simulatePeerChatNextLine()
+    }
+
+    /// Simulate a `0x0036 sub=4` keepalive heartbeat from the workstation.
+    public func simulatePeerChatKeepalive() async {
+        guard let peer = activeChatPeer else { return }
+        await send(
+            ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.keepalive)),
+            to: peer
+        )
+    }
+
+    /// Simulate the workstation closing the chat session (`0x0036 sub=2`).
+    public func simulatePeerChatClose() async {
+        guard let peer = activeChatPeer else { return }
+        activeChatPeer = nil
+        activeChatRemoteLine = ""
+        await send(
+            ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.close)),
+            to: peer
+        )
+    }
+
+    /// Current live administrator line displayed on the mock workstation.
+    public func currentChatAdminLine() -> String {
+        activeChatRemoteLine
+    }
+
+    private func handleTextChat(_ payload: Data, from peer: PeerKey) async {
+        // Mirror authentic `ARD Agent` `Handler_0x35 @ 0x0003b56c` validation order.
+        guard config.privileges.contains(.sendMessages) else {
+            await sendStatus(.noPrivileges, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+            return
+        }
+        if desktopState.isScreenLocked {
+            await sendStatus(.screenLocked, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+            return
+        }
+        guard let packet = try? ANAWireCodec.decodeTextChat(payload) else {
+            await sendStatus(.generalError, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+            return
+        }
+
+        if let existing = activeChatPeer, existing != peer {
+            await sendStatus(.inUse, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+            return
+        }
+
+        log.chatPackets.append(packet)
+
+        switch packet {
+        case .open(_, let adminComputerName):
+            activeChatPeer = peer
+            activeChatRemoteLine = ""
+            log.chatOpenCount += 1
+            log.chatAdminName = adminComputerName
+            await sendStatus(.ok, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+
+        case .close:
+            if !activeChatRemoteLine.isEmpty {
+                log.chatLines.append(activeChatRemoteLine)
+                activeChatRemoteLine = ""
+            }
+            activeChatPeer = nil
+            log.chatCloseCount += 1
+            await sendStatus(.ok, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+
+        case .text(let line):
+            if activeChatPeer == nil {
+                activeChatPeer = peer
+                await sendStatus(.ok, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+            }
+            activeChatRemoteLine = line
+            if let responder = chatAutoResponder, let reply = responder(line), !reply.isEmpty {
+                await simulatePeerChatMessage(reply)
+            }
+
+        case .nextLine:
+            if !activeChatRemoteLine.isEmpty {
+                log.chatLines.append(activeChatRemoteLine)
+                activeChatRemoteLine = ""
+            }
+
+        case .clearLine:
+            activeChatRemoteLine = ""
+
+        case .keepalive:
+            log.chatKeepaliveCount += 1
+            // Echo `0x0036 sub=4` keepalive back to simulate an active workstation dialog.
+            await send(
+                ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.keepalive)),
+                to: peer
+            )
         }
     }
 

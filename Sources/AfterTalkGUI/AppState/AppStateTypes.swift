@@ -234,6 +234,7 @@ enum FocusedWindowKind {
     case arapActivity
     case mcpActivity
     case anaRemoteScreen(ANARemoteScreenWindow)
+    case anaTextChat(ANAChatWindow)
     case timbuktuRemoteScreen(TimbuktuRemoteScreenWindow)
     case setupWizard
 }
