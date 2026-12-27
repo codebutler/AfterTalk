@@ -438,7 +438,10 @@ public actor AppleDoubleHelper {
 
         do {
             var offset: Int32 = 0
-            let chunkSize = AFPConstants.writeChunkSize
+            // Clamp FPWrite chunk size to the transport's single-request write quantum
+            // (4,624 B = 8 × 578 B for ASP/EtherTalk per Inside AppleTalk, 2nd Ed., Ch. 11;
+            // negotiated DSI serverQuantum for TCP) so Classic Mac servers never truncate a write.
+            let chunkSize = max(1, min(AFPConstants.writeChunkSize, await client.maximumWriteSize))
             let base = data.startIndex
 
             while offset < targetLength32 {
