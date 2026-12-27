@@ -2056,4 +2056,51 @@ struct KeyboardNavigationTests {
             }
         }
     }
+
+    @Test("SyntaxHighlightedCodeEditor layout helpers and headless frame rendering")
+    @MainActor
+    func syntaxHighlightedCodeEditorLayoutAndRender() {
+        let sample = "tell application \"Finder\"\n    -- comment ≠\n    return version\nend tell"
+        let bytes = Array(sample.utf8)
+        let lines = CodeEditorLayout.lineRanges(in: bytes)
+        #expect(lines.count == 4)
+
+        let pos = CodeEditorLayout.lineAndColumn(forByteOffset: bytes.count, in: sample)
+        #expect(pos.line == 4)
+        #expect(pos.column == 9)
+
+        // Multi-line span splits cleanly across line boundaries
+        let multiLineSpan = CodeEditorSpan(
+            utf8Range: 0..<bytes.count,
+            color: CodeEditorSpan.packColor(r: 0x00, g: 0x5A, b: 0x8D)
+        )
+        var cursor = 0
+        for lineRange in lines {
+            let sliced = CodeEditorLayout.spansForLine(
+                lineRange: lineRange,
+                allSpans: [multiLineSpan],
+                startSpanIndex: &cursor
+            )
+            #expect(sliced.count == 1)
+            #expect(sliced[0].utf8Range == lineRange)
+        }
+
+        // Render SyntaxHighlightedCodeEditor inside a headless ImGui frame (Light & Dark)
+        var buffer = sample
+        withHeadlessImGuiContext {
+            for dark in [false, true] {
+                PlatinumSetDarkMode(dark)
+                runHeadlessFrame {
+                    Window("CodeEditorTest", size: ImVec2(520, 300)) {
+                        let binding = Binding<String>(get: { buffer }, set: { buffer = $0 })
+                        SyntaxHighlightedCodeEditor("##test_code", text: binding, size: ImVec2(480, 220)) { src in
+                            [CodeEditorSpan(utf8Range: 0..<src.utf8.count, color: CodeEditorSpan.packColor(r: 0, g: 0, b: 168), isBold: true)]
+                        }
+                        .errorLine(2)
+                    }
+                }
+            }
+        }
+        #expect(buffer == sample)
+    }
 }

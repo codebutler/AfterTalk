@@ -1,0 +1,521 @@
+// AppleScriptValue.swift
+// AppleScriptEngine
+//
+// Runtime value model for the pure-Swift AppleScript evaluator with lossless
+// conversion to/from Classic Mac OS Apple Event descriptors (`AEDesc`), authentic
+// AppleScript pretty-printing, coercions, and comparison/arithmetic semantics.
+//
+// Authoritative references:
+// - *AppleScript Language Guide: English Dialect* (Apple Computer, 1993/1999),
+//   Ch. 3 ("Values and Constants"), Ch. 4 ("Operators and Coercions").
+// - *Inside Macintosh: Interapplication Communication* (1993), Ch. 3 (`AEDesc` types).
+
+#if os(WASI)
+public import FoundationEssentials
+#else
+public import Foundation
+#endif
+public import PPCToolbox
+
+/// A runtime AppleScript value, bridging local interpreter data structures and
+/// Classic Mac OS Apple Event Manager descriptors (`AEDesc`).
+public indirect enum AppleScriptValue: Equatable, Sendable {
+    /// Empty/void value (`null`).
+    case null
+    /// Explicit AppleScript `missing value` (`typeType` `'msng'`).
+    case missingValue
+    /// Boolean value (`true` / `false`).
+    case boolean(Bool)
+    /// Signed 64-bit integer value (`'long'` / `'shor'` / `'comp'`).
+    case integer(Int64)
+    /// 64-bit IEEE floating-point real (`'doub'` / `'sing'`).
+    case real(Double)
+    /// Text string (`'TEXT'` / `'utxt'` / `'utf8'`).
+    case string(String)
+    /// Ordered AppleScript list (`{a, b, c}`, `'list'`).
+    case list([AppleScriptValue])
+    /// Named-field AppleScript record (`{name:"Finder", version:"9.2.2"}`, `'reco'`).
+    case record([(key: String, value: AppleScriptValue)])
+    /// Unresolved or returned Apple Event Object Specifier (`'obj '`).
+    case objectSpecifier(AEObjectSpecifier)
+    /// Apple Event type code (`'type'`).
+    case typeCode(AEFourCC)
+    /// Apple Event enumeration constant (`'enum'`).
+    case enumerated(AEFourCC)
+    /// Classic Mac OS Alias Manager record (`'alis'`).
+    case alias(Data)
+    /// Uninterpreted descriptor of arbitrary 4CC type.
+    case raw(type: AEFourCC, data: Data)
+
+    public static func == (lhs: AppleScriptValue, rhs: AppleScriptValue) -> Bool {
+        switch (lhs, rhs) {
+        case (.null, .null), (.missingValue, .missingValue):
+            return true
+        case (.boolean(let a), .boolean(let b)):
+            return a == b
+        case (.integer(let a), .integer(let b)):
+            return a == b
+        case (.real(let a), .real(let b)):
+            return a == b
+        case (.integer(let a), .real(let b)):
+            return Double(a) == b
+        case (.real(let a), .integer(let b)):
+            return a == Double(b)
+        case (.string(let a), .string(let b)):
+            return a == b
+        case (.list(let a), .list(let b)):
+            return a == b
+        case (.record(let a), .record(let b)):
+            guard a.count == b.count else { return false }
+            return zip(a, b).allSatisfy { $0.key.lowercased() == $1.key.lowercased() && $0.value == $1.value }
+        case (.objectSpecifier(let a), .objectSpecifier(let b)):
+            return a == b
+        case (.typeCode(let a), .typeCode(let b)):
+            return a == b
+        case (.enumerated(let a), .enumerated(let b)):
+            return a == b
+        case (.alias(let a), .alias(let b)):
+            return a == b
+        case (.raw(let ta, let da), .raw(let tb, let db)):
+            return ta == tb && da == db
+        default:
+            return false
+        }
+    }
+
+    // MARK: - Authentic AppleScript Formatting
+
+    /// Format this value in Classic Mac OS Script Editor result notation
+    /// (e.g. `"Mac OS 9.2.2"`, `{"Macintosh HD", "Data"}`, `{name:"Finder", count:3}`).
+    public var appleScriptDescription: String {
+        switch self {
+        case .null:
+            return ""
+        case .missingValue:
+            return "missing value"
+        case .boolean(let b):
+            return b ? "true" : "false"
+        case .integer(let i):
+            return "\(i)"
+        case .real(let d):
+            if d.isFinite && d.rounded() == d && abs(d) < 1e15 {
+                return "\(Int64(d)).0"
+            }
+            return "\(d)"
+        case .string(let s):
+            let escaped = s
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            return "\"\(escaped)\""
+        case .list(let items):
+            return "{\(items.map(\.appleScriptDescription).joined(separator: ", "))}"
+        case .record(let fields):
+            let inner = fields.map { "\($0.key):\($0.value.appleScriptDescription)" }.joined(separator: ", ")
+            return "{\(inner)}"
+        case .objectSpecifier(let spec):
+            return spec.appleScriptDescription
+        case .typeCode(let code):
+            return "«class \(code.description)»"
+        case .enumerated(let code):
+            return "«constant \(code.description)»"
+        case .alias(let data):
+            return "alias (\(data.count) bytes)"
+        case .raw(let type, let data):
+            return "«data \(type.description) (\(data.count) bytes)»"
+        }
+    }
+
+    /// Plain string representation (unquoted for strings, matching AppleScript `as text` coercion).
+    public var stringValue: String {
+        switch self {
+        case .null: return ""
+        case .missingValue: return "missing value"
+        case .boolean(let b): return b ? "true" : "false"
+        case .integer(let i): return "\(i)"
+        case .real(let d):
+            if d.isFinite && d.rounded() == d && abs(d) < 1e15 {
+                return "\(Int64(d))"
+            }
+            return "\(d)"
+        case .string(let s): return s
+        case .list(let items): return items.map(\.stringValue).joined()
+        case .record: return appleScriptDescription
+        case .objectSpecifier: return appleScriptDescription
+        case .typeCode(let c), .enumerated(let c): return c.description
+        case .alias, .raw: return appleScriptDescription
+        }
+    }
+
+    /// Convert to numeric `Double` when numeric (or numeric string), otherwise `nil`.
+    public var asDouble: Double? {
+        switch self {
+        case .integer(let i): return Double(i)
+        case .real(let d): return d
+        case .string(let s): return Double(s.trimmingCharacters(in: .whitespacesAndNewlines))
+        default: return nil
+        }
+    }
+
+    /// Convert to `Int64` when integer or integral real/string, otherwise `nil`.
+    public var asInteger: Int64? {
+        switch self {
+        case .integer(let i): return i
+        case .real(let d):
+            guard d.isFinite, d >= Double(Int64.min), d <= Double(Int64.max) else { return nil }
+            return Int64(d.rounded())
+        case .boolean(let b): return b ? 1 : 0
+        case .string(let s): return Int64(s.trimmingCharacters(in: .whitespacesAndNewlines))
+        default: return nil
+        }
+    }
+
+    /// Boolean evaluation (`true`/`false`), throwing a runtime error for non-boolean values
+    /// per *AppleScript Language Guide* Ch. 7 ("Boolean Expressions").
+    public func requireBoolean(at location: AppleScriptSourceLocation? = nil) throws -> Bool {
+        if case .boolean(let b) = self { return b }
+        throw AppleScriptError.runtimeError(
+            message: "Can't make \(appleScriptDescription) into type boolean.",
+            number: -1700,
+            location: location
+        )
+    }
+
+    // MARK: - Coercions (`as string`, `as integer`, `as real`, `as boolean`, `as list`)
+
+    /// Coerce this value to the requested AppleScript type name (*AppleScript Language Guide*, Ch. 4).
+    public func coerced(to typeName: String, at location: AppleScriptSourceLocation? = nil) throws -> AppleScriptValue {
+        switch typeName.lowercased() {
+        case "string", "text", "unicode":
+            return .string(stringValue)
+        case "integer", "number":
+            if let i = asInteger { return .integer(i) }
+            if typeName.lowercased() == "number", let d = asDouble { return .real(d) }
+            throw AppleScriptError.runtimeError(
+                message: "Can't make \(appleScriptDescription) into type \(typeName).",
+                number: -1700,
+                location: location
+            )
+        case "real":
+            guard let d = asDouble else {
+                throw AppleScriptError.runtimeError(
+                    message: "Can't make \(appleScriptDescription) into type real.",
+                    number: -1700,
+                    location: location
+                )
+            }
+            return .real(d)
+        case "boolean":
+            switch self {
+            case .boolean: return self
+            case .integer(let i): return .boolean(i != 0)
+            case .string(let s):
+                switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "true": return .boolean(true)
+                case "false": return .boolean(false)
+                default: break
+                }
+            default: break
+            }
+            throw AppleScriptError.runtimeError(
+                message: "Can't make \(appleScriptDescription) into type boolean.",
+                number: -1700,
+                location: location
+            )
+        case "list":
+            if case .list = self { return self }
+            return .list([self])
+        default:
+            throw AppleScriptError.runtimeError(
+                message: "Unsupported coercion target type '\(typeName)'.",
+                number: -1700,
+                location: location
+            )
+        }
+    }
+
+    // MARK: - AEDesc Wire Conversion
+
+    /// Convert this AppleScript value into a Classic Mac OS ``AEDesc`` for transmission
+    /// inside an ``AppleEvent`` (*Inside Macintosh: IAC*, Ch. 3).
+    public func toAEDesc(termResolver: AppleScriptTermResolver? = nil) -> PPCToolbox.AEDesc {
+        switch self {
+        case .null:
+            return .null
+        case .missingValue:
+            return .type("msng")
+        case .boolean(let b):
+            return .boolean(b)
+        case .integer(let i):
+            if i >= Int64(Int32.min) && i <= Int64(Int32.max) {
+                return .int32(Int32(i))
+            }
+            return .int64(i)
+        case .real(let d):
+            return .float64(d)
+        case .string(let s):
+            return .text(s)
+        case .list(let items):
+            return .list(items.map { $0.toAEDesc(termResolver: termResolver) })
+        case .record(let fields):
+            var aeFields: [AERecordField] = []
+            var userFields: [PPCToolbox.AEDesc] = []
+            for (key, val) in fields {
+                if let code = termResolver?.resolvePropertyCode(named: key) {
+                    aeFields.append(AERecordField(keyword: code, value: val.toAEDesc(termResolver: termResolver)))
+                } else if key.utf8.count == 4, let fourCC = AEFourCC(macRoman: key) {
+                    aeFields.append(AERecordField(keyword: fourCC, value: val.toAEDesc(termResolver: termResolver)))
+                } else {
+                    // AppleScript user-defined record keys live in `keyASUserRecordFields = 'usrf'`
+                    // as alternating `[name, value, ...]` pairs (`ASRegistry.h`).
+                    userFields.append(.text(key))
+                    userFields.append(val.toAEDesc(termResolver: termResolver))
+                }
+            }
+            if !userFields.isEmpty {
+                aeFields.append(AERecordField(keyword: "usrf", value: .list(userFields)))
+            }
+            return .record(aeFields)
+        case .objectSpecifier(let spec):
+            return .objectSpecifier(spec)
+        case .typeCode(let code):
+            return .type(code)
+        case .enumerated(let code):
+            return .enumerated(code)
+        case .alias(let data):
+            return .alias(data)
+        case .raw(let type, let data):
+            return .raw(type: type, data: data)
+        }
+    }
+
+    /// Decode a Classic Mac OS ``AEDesc`` reply payload back into an ``AppleScriptValue``,
+    /// optionally using a live ``AppleScriptTermResolver`` to map 4CC record keywords and
+    /// enumerator codes back to human-readable English names.
+    public static func fromAEDesc(_ desc: PPCToolbox.AEDesc, termResolver: AppleScriptTermResolver? = nil) -> AppleScriptValue {
+        switch desc {
+        case .null:
+            return .null
+        case .boolean(let b):
+            return .boolean(b)
+        case .int16(let v):
+            return .integer(Int64(v))
+        case .uint16(let v):
+            return .integer(Int64(v))
+        case .int32(let v):
+            return .integer(Int64(v))
+        case .uint32(let v):
+            return .integer(Int64(v))
+        case .int64(let v):
+            return .integer(v)
+        case .uint64(let v):
+            return .integer(Int64(clamping: v))
+        case .float32(let v):
+            return .real(Double(v))
+        case .float64(let v):
+            return .real(v)
+        case .text(let s), .unicodeText(let s), .utf8Text(let s):
+            return .string(s)
+        case .type(let code):
+            if code == "msng" { return .missingValue }
+            return .typeCode(code)
+        case .enumerated(let code):
+            return .enumerated(code)
+        case .keyword(let code), .signature(let code):
+            return .typeCode(code)
+        case .psn(let high, let low):
+            return .record([("high", .integer(Int64(high))), ("low", .integer(Int64(low)))])
+        case .alias(let data):
+            return .alias(data)
+        case .aete(let data):
+            return .raw(type: AEConstants.typeAETE, data: data)
+        case .list(let items):
+            return .list(items.map { fromAEDesc($0, termResolver: termResolver) })
+        case .record(let fields):
+            var result: [(key: String, value: AppleScriptValue)] = []
+            for field in fields {
+                if field.keyword == "usrf", case .list(let pairs) = field.value {
+                    var idx = 0
+                    while idx + 1 < pairs.count {
+                        let k = fromAEDesc(pairs[idx], termResolver: termResolver).stringValue
+                        let v = fromAEDesc(pairs[idx + 1], termResolver: termResolver)
+                        result.append((key: k, value: v))
+                        idx += 2
+                    }
+                } else {
+                    let name = termResolver?.propertyName(for: field.keyword) ?? field.keyword.description
+                    result.append((key: name, value: fromAEDesc(field.value, termResolver: termResolver)))
+                }
+            }
+            return .record(result)
+        case .objectSpecifier(let spec):
+            return .objectSpecifier(spec)
+        case .appleEvent(let ev):
+            if let direct = ev.directObject {
+                return fromAEDesc(direct, termResolver: termResolver)
+            }
+            return .null
+        case .raw(let type, let data):
+            if type == AEConstants.typeTrue { return .boolean(true) }
+            if type == AEConstants.typeFalse { return .boolean(false) }
+            // Classic Mac OS 'vers' / 'itxt' / 'styl' text-like payloads
+            if type == "itxt" || type == "STXT" {
+                let s = String(decoding: data, as: UTF8.self)
+                return .string(s)
+            }
+            return .raw(type: type, data: data)
+        }
+    }
+
+    // MARK: - Case-Insensitive AppleScript Comparison Semantics
+
+    /// Compare two AppleScript values for equality (`=` / `is`), using case-insensitive
+    /// string comparison by default per *AppleScript Language Guide* Ch. 4.
+    public static func appleScriptEquals(_ lhs: AppleScriptValue, _ rhs: AppleScriptValue) -> Bool {
+        switch (lhs, rhs) {
+        case (.string(let a), .string(let b)):
+            return a.lowercased() == b.lowercased()
+        case (.integer(let a), .real(let b)):
+            return Double(a) == b
+        case (.real(let a), .integer(let b)):
+            return a == Double(b)
+        case (.list(let a), .list(let b)):
+            guard a.count == b.count else { return false }
+            return zip(a, b).allSatisfy { appleScriptEquals($0, $1) }
+        default:
+            return lhs == rhs
+        }
+    }
+
+    /// Ordered comparison (`<`, `<=`, `>`, `>=`) for numbers and strings.
+    public static func compareOrdered(
+        _ lhs: AppleScriptValue,
+        _ rhs: AppleScriptValue,
+        at location: AppleScriptSourceLocation? = nil
+    ) throws -> Int {
+        switch (lhs, rhs) {
+        case (.integer(let a), .integer(let b)):
+            return a < b ? -1 : (a > b ? 1 : 0)
+        case (.real(let a), .real(let b)):
+            return a < b ? -1 : (a > b ? 1 : 0)
+        case (.integer(let a), .real(let b)):
+            let da = Double(a)
+            return da < b ? -1 : (da > b ? 1 : 0)
+        case (.real(let a), .integer(let b)):
+            let db = Double(b)
+            return a < db ? -1 : (a > db ? 1 : 0)
+        case (.string(let a), .string(let b)):
+            let la = a.lowercased()
+            let lb = b.lowercased()
+            return la < lb ? -1 : (la > lb ? 1 : 0)
+        default:
+            throw AppleScriptError.runtimeError(
+                message: "Can't compare \(lhs.appleScriptDescription) and \(rhs.appleScriptDescription).",
+                number: -1700,
+                location: location
+            )
+        }
+    }
+
+    /// Pure-Swift, WASI-safe floating-point exponentiation (avoids C `pow()` for strict WASI portability).
+    public static func power(_ base: Double, _ exponent: Double) -> Double {
+        if exponent == 0 { return 1.0 }
+        if base == 0 { return exponent > 0 ? 0.0 : .infinity }
+        // Exact binary exponentiation for integer exponents
+        let roundedExp = exponent.rounded()
+        if exponent == roundedExp && abs(roundedExp) <= 1024 {
+            var n = Int(abs(roundedExp))
+            var acc = 1.0
+            var factor = base
+            while n > 0 {
+                if (n & 1) != 0 { acc *= factor }
+                factor *= factor
+                n >>= 1
+            }
+            return roundedExp < 0 ? (1.0 / acc) : acc
+        }
+        // Fallback exp(y * ln(x)) via Newton-Raphson ln + Taylor exp for fractional exponents
+        guard base > 0 else { return .nan }
+        return swiftExp(exponent * swiftLn(base))
+    }
+
+    private static func swiftLn(_ x: Double) -> Double {
+        // Argument reduction: x = m * 2^k with m in [0.5, 1.5]
+        var m = x
+        var k = 0
+        while m > 1.5 { m *= 0.5; k += 1 }
+        while m < 0.5 { m *= 2.0; k -= 1 }
+        // Series: ln(m) = 2 * sum_{n=0} (t^(2n+1) / (2n+1)), t = (m - 1) / (m + 1)
+        let t = (m - 1.0) / (m + 1.0)
+        let t2 = t * t
+        var term = t
+        var sum = 0.0
+        for n in 0..<25 {
+            sum += term / Double(2 * n + 1)
+            term *= t2
+        }
+        return 2.0 * sum + Double(k) * 0.6931471805599453
+    }
+
+    private static func swiftExp(_ x: Double) -> Double {
+        // Range reduction: e^x = 2^k * e^r with |r| <= ln(2)/2
+        let ln2 = 0.6931471805599453
+        let k = Int((x / ln2).rounded())
+        let r = x - Double(k) * ln2
+        var term = 1.0
+        var sum = 1.0
+        for n in 1..<25 {
+            term *= r / Double(n)
+            sum += term
+        }
+        if k >= 0 {
+            var p = 1.0
+            for _ in 0..<min(k, 1023) { p *= 2.0 }
+            return sum * p
+        } else {
+            var p = 1.0
+            for _ in 0..<min(-k, 1022) { p *= 0.5 }
+            return sum * p
+        }
+    }
+}
+
+extension AEObjectSpecifier {
+    /// Human-readable Classic AppleScript description of an `'obj '` specifier.
+    public var appleScriptDescription: String {
+        let head: String
+        switch keyForm {
+        case AEConstants.formPropertyID:
+            if case .type(let p) = keyData {
+                head = "property «\(p.description)»"
+            } else {
+                head = "property \(keyData.displayString)"
+            }
+        case AEConstants.formName:
+            head = "«class \(desiredClass.description)» \(keyData.displayString)"
+        case AEConstants.formAbsolutePosition:
+            if case .raw(let t, let d) = keyData, t == AEConstants.typeAbsoluteOrdinal, let ord = AEFourCC(data: d) {
+                let ordName: String = switch ord {
+                case AEConstants.ordinalFirst: "first"
+                case AEConstants.ordinalLast: "last"
+                case AEConstants.ordinalMiddle: "middle"
+                case AEConstants.ordinalAny: "some"
+                case AEConstants.ordinalAll: "every"
+                default: ord.description
+                }
+                head = "\(ordName) «class \(desiredClass.description)»"
+            } else {
+                head = "«class \(desiredClass.description)» \(keyData.displayString)"
+            }
+        case AEConstants.formTest:
+            head = "every «class \(desiredClass.description)» whose (...)"
+        case AEConstants.formRange:
+            head = "«class \(desiredClass.description)» range"
+        default:
+            head = "«class \(desiredClass.description)» (\(keyForm.description): \(keyData.displayString))"
+        }
+        if case .objectSpecifier(let parent) = container {
+            return "\(head) of \(parent.appleScriptDescription)"
+        }
+        return head
+    }
+}

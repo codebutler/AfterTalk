@@ -56,6 +56,7 @@ extension AppState {
             case .appleTalkTools: return "appletalk_tools"
             case .routerActivity: return "router_activity"
             case .programLinking: return "program_linking"
+            case .scriptEditor: return "script_editor"
             case .helperMonitor: return "helper_monitor"
             case .p2pActivity: return "p2p_activity"
             case .retroProxyLog: return "retro_proxy_log"
@@ -112,6 +113,7 @@ extension AppState {
                 "appletalk_tools": .bool(showAppleTalkTools),
                 "router_activity": .bool(showRouterActivity),
                 "program_linking": .bool(showProgramLinking),
+                "script_editor": .bool(showScriptEditor),
                 "helper_monitor": .bool(showHelperMonitor),
                 "p2p_activity": .bool(showP2PActivity),
                 "retro_proxy_log": .bool(showRetroProxyLog),
@@ -214,6 +216,7 @@ extension AppState {
         case "appletalk_router", "router", "router_activity": openRouterActivityWindow()
         case "router_settings": openRouterSettingsWindow()
         case "program_linking", "ppc": openProgramLinkingWindow()
+        case "script_editor", "applescript": openScriptEditorWindow()
         case "helper_monitor": openHelperMonitorWindow()
         case "p2p_activity", "peers_activity": openP2PActivityWindow()
         case "peers", "p2p", "p2p_settings", "peers_settings": openP2PSettingsWindow()
@@ -258,6 +261,7 @@ extension AppState {
                 case "appletalk_tools", "packet_monitor": showAppleTalkTools = false
                 case "appletalk_router", "router", "router_activity": showRouterActivity = false
                 case "program_linking": showProgramLinking = false
+                case "script_editor", "applescript": showScriptEditor = false
                 case "peers", "p2p", "p2p_activity", "peers_activity": showP2PActivity = false
                 case "retro_proxy_log", "proxy_activity": showRetroProxyLog = false
                 case "netboot_activity": showNetBootActivity = false

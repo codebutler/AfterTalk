@@ -1405,6 +1405,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func ppcListPorts(target: String, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object([:]) }
     func ppcGetDictionary(target: String, portName: String, transport: TransportSpec?, credentials: CredentialRef?, language: Int16) async throws -> Value { .object([:]) }
     func ppcSendEvent(target: String, portName: String, eventClass: String, eventID: String, parameters: [String: Value]?, waitReply: Bool, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object([:]) }
+    func applescriptRun(script: String, defaultTarget: String?, zone: String?, checkOnly: Bool, timeoutSeconds: Double, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value { .object(["ok": .bool(true)]) }
     func anaDiscover(transport: TransportSpec?, host: String?, port: UInt16?, zone: String?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func anaCommand(target: String?, action: String, anaSessionID: String?, params: [String: Value]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func anaScreenshot(target: String?, anaSessionID: String?, controlMode: Bool, keepSession: Bool, refresh: Bool, useTileProtocol: Bool?, timeoutSeconds: Double, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }

@@ -65,6 +65,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **AFP Client & Server** - Browse and share folders over EtherTalk/ASP, LToUDP/ASP, AFP-over-TCP (DSI, port 548), and P2P Trusted Peers simultaneously, with Bonjour (`_afpovertcp._tcp`) and SLPv1/SLPv2 (UDP 427, RFC 2165/2608 for Mac OS 8.5–9 Network Browser) discovery/advertisement, per-folder P2P access controls, and client-side `FPGetSrvrMsg` / ASP & DSI Attention server messages and shutdown warnings
 - **AppleTalk Printing (PAP & RFC 1179 LPR)** - Discover and print to classic AppleTalk printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, and **Color StyleWriter / GrayShare**), or host multiple simultaneous virtual AppleTalk printers on distinct ATP/PAP sockets (with pure-Swift PNG & multi-page PDF rendering, 4-color CMYK ribbon & PCL3 color support, optional classic green-bar tractor-feed paper styling, raw spool capture, or CUPS forwarding) in both `aft print` and Settings → Printing
 - **Program Linking / PPC Toolbox (`Sources/PPCToolbox`, `aft ppc`, `Program Linking`)** - Remote Apple Events over AppleTalk ADSP (`PPCToolBox` NBP discovery, `IPCListPorts`, `PPCStart` with Guest and Users & Groups DES authentication, `PPCWrite`/`PPCRead`/`PPCEnd`) and Mac OS 9 `eppc://` (TCP port 3031 with COBS-ZPE framing and PBKDF2-DES/HMAC-SHA1). Includes pure-Swift WASI-safe `AEDesc` / `'aevt'` binary wire codecs, live `GetAETE` (`'ascr'`/`'gdte'`) scripting dictionary inspection, built-in Finder/Required remote actions (`restart`, `shutdown`, `sleep`, `empty-trash`, `open`, `quit`), and a Platinum **Program Linking** window in AfterTalk
+- **Pure-Swift AppleScript Interpreter & Script Editor (`Sources/AppleScriptEngine`, `aft ppc eval`, `aft ppc run`, `Script Editor`, MCP `applescript_run`)** - Cross-platform, WASI-safe AppleScript lexer, parser, real-time syntax highlighter, evaluator, and live `'aete'` term resolver built on `PPCToolbox`. Supports `tell application ... [of machine ... [of zone ...]]` and `eppc://` targets, nested `'obj '` object specifiers, `whose` filter clauses (`'test'`/`'cmpd'`/`'logi'`), control flow (`if`, `repeat`, `try`/`on error`), user handlers, `delay`, `log`, and a Classic Mac OS Platinum **Script Editor** window with real-time Light & Dark Platinum syntax highlighting, **Check Syntax / Run / Stop**, **Open Dictionary…**, and **Result / Event Log** panes
 - **WebAssembly / WASI Embed & Browser P2P Client (`Sources/AfterTalkEmbed`)** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend static browser P2P client (`scripts/wasm/web/`) pairing `trystero/nostr` with WASM (see [`docs/WASM_EMBED.md`](WASM_EMBED.md))
 - **Classic Mac Archives & HFS Disk Images (`Sources/ClassicMacArchives`, `aft mac`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode on drag/upload, context-menu decode/extract/export actions, and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
@@ -533,9 +534,19 @@ aft ppc action --interface vmenet0 "Power Mac G4" quit --app SimpleText
 
 # Send any raw 4CC Apple Event with optional direct object ('----')
 aft ppc send --interface vmenet0 "Power Mac G4" SimpleText aevt oapp
+
+# Evaluate an AppleScript snippet against a remote Classic Mac (ADSP or eppc://)
+aft ppc eval --interface vmenet0 --host "Power Mac G4" --user eric --password-stdin --event-log \
+  'tell application "Finder" to get name of every disk'
+aft ppc eval --host eppc://192.168.1.50:3031 --user eric --password-stdin \
+  'tell application "Finder" to return {version:version, startup:name of startup disk}'
+
+# Syntax-check or run an .applescript file (or '-' for stdin)
+aft ppc eval --check-only 'tell application "Finder" to empty trash'
+aft ppc run --interface vmenet0 --host "Power Mac G4" --user eric --password-stdin script.applescript
 ```
 
-In AfterTalk, open **Chooser → Remote Control** (or **Network → Program Linking...** / the Toolbar Utilities menu) to browse `PPCToolBox` hosts and linkable applications, authenticate with Guest or Users & Groups, trigger remote actions, and browse decoded `GetAETE` scripting dictionaries.
+In AfterTalk, open **Chooser → Remote Control** (or **Network → Program Linking...** / the Toolbar Utilities menu) to browse `PPCToolBox` hosts and linkable applications, authenticate with Guest or Users & Groups, trigger remote actions, and browse decoded `GetAETE` scripting dictionaries. Open **Utilities ▾ → Script Editor...** (or **Network → Script Editor...** / the **Script Editor...** button inside **Program Linking**) to write, syntax-check, and run syntax-highlighted AppleScripts with live **Result** and **Event Log** output. AI agents connected to `AfterTalkMCP` (profile `remote`) can also invoke the `applescript_run` tool.
 
 ### AFP Client (`aft afp connect`)
 
@@ -790,6 +801,7 @@ AfterTalk/
 │   ├── NetBootServer/         # Classic Mac NetBoot (TFTP + BSDP ProxyDHCP + NetBoot 1.0 BOOTP + AFP shadows)
 │   ├── PAPProtocol/           # AppleTalk PAP (LaserWriter, ImageWriter II/LQ, DeskWriter PCL3, StyleWriter) & LPR
 │   ├── PPCToolbox/            # Program Linking / PPC Toolbox client (ADSP & eppc://), AEDesc & 'aete' codecs
+│   ├── AppleScriptEngine/     # Pure-Swift, WASI-safe AppleScript lexer, parser, syntax highlighter & evaluator
 │   ├── RetroProxy/            # Retro HTTP proxy (passthrough/retro/wayback) & TLS 1.3 / STARTTLS bridge
 │   ├── Shared/                # Common networking types
 │   ├── TimbuktuProtocol/      # Farallon/Netopia Timbuktu Pro (AppleTalk ATP+ADSP & TCP/IP UDP 407), DES auth, QDP & FlashNotes

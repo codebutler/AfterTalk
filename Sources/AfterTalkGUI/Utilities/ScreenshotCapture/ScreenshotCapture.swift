@@ -72,6 +72,8 @@ enum ScreenshotCapture {
                 await runANACaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_PPC_CAPTURE"] == "1" {
                 await runPPCCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_SCRIPT_EDITOR_CAPTURE"] == "1" {
+                await runScriptEditorCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_P2P_CAPTURE"] == "1" {
                 await runP2PCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_SERVER_MESSAGES_CAPTURE"] == "1" {

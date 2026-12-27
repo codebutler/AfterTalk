@@ -287,6 +287,78 @@ public enum AEConstants {
     /// Access elements matching a predicate (`formTest = 'test'`).
     public static let formTest: AEFourCC = "test"
 
+    // MARK: Object Specifier Ordinals, Ranges & Whose Test Descriptors (AEObjects.h)
+
+    /// Absolute ordinal descriptor type (`typeAbsoluteOrdinal = 'abso'`, `AEObjects.h`).
+    public static let typeAbsoluteOrdinal: AEFourCC = "abso"
+    /// Comparison descriptor record type (`typeCompDescriptor = 'cmpd'`, *Inside Macintosh: IAC* Ch. 6 p. 6-20).
+    public static let typeCompDescriptor: AEFourCC = "cmpd"
+    /// Logical descriptor record type (`typeLogicalDescriptor = 'logi'`, *Inside Macintosh: IAC* Ch. 6 p. 6-22).
+    public static let typeLogicalDescriptor: AEFourCC = "logi"
+    /// Range descriptor record type (`typeRangeDescriptor = 'rang'`, *Inside Macintosh: IAC* Ch. 6 p. 6-17).
+    public static let typeRangeDescriptor: AEFourCC = "rang"
+    /// Object-being-examined placeholder descriptor (`typeObjectBeingExamined = 'exmn'`, 0-byte payload).
+    public static let typeObjectBeingExamined: AEFourCC = "exmn"
+
+    /// Absolute ordinal: first element (`kAEFirst = 'firs'`, `AEObjects.h`).
+    public static let ordinalFirst: AEFourCC = "firs"
+    /// Absolute ordinal: last element (`kAELast = 'last'`, `AEObjects.h`).
+    public static let ordinalLast: AEFourCC = "last"
+    /// Absolute ordinal: middle element (`kAEMiddle = 'midd'`, `AEObjects.h`).
+    public static let ordinalMiddle: AEFourCC = "midd"
+    /// Absolute ordinal: arbitrary/some element (`kAEAny = 'any '`, `AEObjects.h`).
+    public static let ordinalAny: AEFourCC = "any "
+    /// Absolute ordinal: every/all elements (`kAEAll = 'all '`, `AEObjects.h`).
+    public static let ordinalAll: AEFourCC = "all "
+
+    /// Comparison descriptor key: left operand (`keyAEObject1 = 'obj1'`, `AEObjects.h`).
+    public static let keyAEObject1: AEFourCC = "obj1"
+    /// Comparison descriptor key: comparison operator (`keyAECompOperator = 'relo'`, `AEObjects.h`).
+    public static let keyAECompOperator: AEFourCC = "relo"
+    /// Comparison descriptor key: right operand (`keyAEObject2 = 'obj2'`, `AEObjects.h`).
+    public static let keyAEObject2: AEFourCC = "obj2"
+    /// Logical descriptor key: logical operator (`keyAELogicalOperator = 'logc'`, `AEObjects.h`).
+    public static let keyAELogicalOperator: AEFourCC = "logc"
+    /// Logical descriptor key: list of sub-terms (`keyAELogicalTerms = 'term'`, `AEObjects.h`).
+    public static let keyAELogicalTerms: AEFourCC = "term"
+    /// Range descriptor key: range start (`keyAERangeStart = 'star'`, `AEObjects.h`).
+    public static let keyAERangeStart: AEFourCC = "star"
+    /// Range descriptor key: range stop (`keyAERangeStop = 'stop'`, `AEObjects.h`).
+    public static let keyAERangeStop: AEFourCC = "stop"
+
+    /// Comparison operator: equals (`kAEEquals = '=   '`, `AEObjects.h`).
+    public static let compEquals: AEFourCC = "=   "
+    /// Comparison operator: greater than (`kAEGreaterThan = '>   '`, `AEObjects.h`).
+    public static let compGreaterThan: AEFourCC = ">   "
+    /// Comparison operator: greater than or equal (`kAEGreaterThanEquals = '>=  '`, `AEObjects.h`).
+    public static let compGreaterThanEquals: AEFourCC = ">=  "
+    /// Comparison operator: less than (`kAELessThan = '<   '`, `AEObjects.h`).
+    public static let compLessThan: AEFourCC = "<   "
+    /// Comparison operator: less than or equal (`kAELessThanEquals = '<=  '`, `AEObjects.h`).
+    public static let compLessThanEquals: AEFourCC = "<=  "
+    /// Comparison operator: begins with (`kAEBeginsWith = 'bgwt'`, `AEObjects.h`).
+    public static let compBeginsWith: AEFourCC = "bgwt"
+    /// Comparison operator: ends with (`kAEEndsWith = 'ends'`, `AEObjects.h`).
+    public static let compEndsWith: AEFourCC = "ends"
+    /// Comparison operator: contains (`kAEContains = 'cont'`, `AEObjects.h`).
+    public static let compContains: AEFourCC = "cont"
+
+    /// Logical operator: AND (`kAEAND = 'AND '`, `AEObjects.h`).
+    public static let logicalAND: AEFourCC = "AND "
+    /// Logical operator: OR (`kAEOR = 'OR  '`, `AEObjects.h`).
+    public static let logicalOR: AEFourCC = "OR  "
+    /// Logical operator: NOT (`kAENOT = 'NOT '`, `AEObjects.h`).
+    public static let logicalNOT: AEFourCC = "NOT "
+
+    /// Miscellaneous Standards suite (`kAEMiscStandards = 'misc'`, `AERegistry.h`).
+    public static let classMiscStandards: AEFourCC = "misc"
+    /// Activate application event (`kAEActivate = 'actv'`, class `'misc'`, `AERegistry.h`).
+    public static let eventActivate: AEFourCC = "actv"
+    /// Set Data value parameter (`keyAEData = 'data'`, `AppleEvents.h`).
+    public static let keyAEData: AEFourCC = "data"
+    /// Count Elements class parameter (`keyAEObjectClass = 'kocl'`, `AERegistry.h`).
+    public static let keyAEObjectClass: AEFourCC = "kocl"
+
     // MARK: Special Identifiers
 
     /// Classic Finder creator signature (`'MACS'`).

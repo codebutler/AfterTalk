@@ -79,6 +79,12 @@ struct AfterTalkScene: Scene {
                 state.ppcService.stop()
             }
         }
+        if state.showScriptEditor {
+            ScriptEditorScreen(appState: state).render()
+            if !state.showScriptEditor {
+                state.scriptEditorService.stop()
+            }
+        }
         if state.showP2PActivity {
             P2PActivityScreen(appState: state).render()
         }
@@ -726,6 +732,9 @@ MainActor.assumeIsolated {
             NativeMenuItem("Program Linking...") {
                 appState.openProgramLinkingWindow()
             }
+            NativeMenuItem("Script Editor...") {
+                appState.openScriptEditorWindow()
+            }
             NativeMenuItem("Helper Monitor...") {
                 appState.openHelperMonitorWindow()
             }
@@ -865,6 +874,22 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.arapActivity)
+                    }
+                }
+                if appState.showProgramLinking {
+                    NativeMenuItem("Program Linking", isChecked: {
+                        if case .programLinking = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.programLinking)
+                    }
+                }
+                if appState.showScriptEditor {
+                    NativeMenuItem("Script Editor", isChecked: {
+                        if case .scriptEditor = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.scriptEditor)
                     }
                 }
                 for remoteWin in appState.anaService.remoteWindows where remoteWin.isOpen {
