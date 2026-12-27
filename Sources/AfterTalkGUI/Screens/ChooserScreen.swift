@@ -819,6 +819,12 @@ struct ChooserBodyView: Screen {
             ana.messageBodyDraft = ""
             ana.showSendMessageModal = true
         }
+        MenuItem("Announce / Talk...") { [self] in
+            ana.audioController.open(for: machine)
+        }
+        MenuItem("Text Chat...") { [self] in
+            ana.openTextChat(for: machine, useHelper: useHelper(for: machine))
+        }
         MenuItem(machine.isScreenLocked ? "Unlock Screen" : "Lock Screen...") { [self] in
             if machine.isScreenLocked {
                 ana.setScreenLocked(for: machine, locked: false, message: "", useHelper: useHelper(for: machine))
@@ -830,9 +836,15 @@ struct ChooserBodyView: Screen {
             }
         }
         Separator()
+        MenuItem("Copy Items...") { [self] in
+            ana.openCopyItemsModal(for: machine)
+        }
         MenuItem("Open Application...") { [self] in
             ana.launchAppDraft = "SimpleText"
             ana.showLaunchAppModal = true
+        }
+        MenuItem("Quit Applications...") { [self] in
+            ana.openQuitAppsModal(for: machine)
         }
         MenuItem("Empty Trash") { [self] in
             ana.emptyTrash(on: machine, useHelper: useHelper(for: machine))

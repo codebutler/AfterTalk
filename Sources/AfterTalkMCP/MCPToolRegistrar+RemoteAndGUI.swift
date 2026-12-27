@@ -300,6 +300,148 @@ extension MCPToolRegistrar {
             ))
         }
 
+        await ctx.add(Tool(
+            name: "ana_copy_items",
+            description: "Push one or more local files or folders (preserving Classic Mac Data + Resource forks and FinderInfo, and transparently unwrapping MacBinary .bin / BinHex .hqx / AppleDouble ._*) to a Classic Mac or ARD workstation via authentic Apple Network Assistant Copy Items (opcodes 0x28/0x0F/0x2A/0x02/0x2B). Works even when AppleShare File Sharing is disabled. Supports authentic ANA 4.0 destinations (desktop, top, system, extensions, control-panels, preferences, apple-menu, documents, fonts, startup, shutdown, or custom HFS path), conflict policy (cancel/replace), and optional Copy and Open.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address (net.node[.sock]), or NBP 'MLS 2.0' name (omit when reusing ana_session_id)."],
+                    "ana_session_id": ["type": "string", "description": "Optional persistent ANA session ID."],
+                    "local_paths": ["type": "array", "items": ["type": "string"], "description": "One or more local file or folder paths to copy."],
+                    "destination": ["type": "string", "description": "Destination folder: desktop (default), top, system, extensions, control-panels, preferences, apple-menu, documents, fonts, startup, shutdown, or HFS path (e.g. 'Macintosh HD:Apps')."],
+                    "conflict_policy": ["type": "string", "enum": ["cancel", "replace"], "description": "Behavior if item already exists on workstation: 'cancel' (default) or 'replace'."],
+                    "copy_and_open": ["type": "boolean", "description": "If true, automatically open/launch the copied item on the workstation upon completion (default false)."],
+                    "unwrap_archives": ["type": "boolean", "description": "Auto-unwrap MacBinary (.bin) and BinHex 4.0 (.hqx) files into dual-fork Mac files (default true)."],
+                    "file_type": ["type": "string", "description": "Optional 4-character Mac File Type override (e.g. 'APPL', 'TEXT') for single-file pushes."],
+                    "creator": ["type": "string", "description": "Optional 4-character Mac Creator Code override (e.g. 'ttxt') for single-file pushes."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "timeout_seconds": ["type": "number", "description": "Session timeout in seconds (default 10.0)."],
+                ],
+                required: ["local_paths"]
+            ),
+            annotations: [.destructive, .openWorld]
+        ), mutating: true) { args, _ in
+            let paths = args["local_paths"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            return MCPValueCodec.result(try await backend.anaCopyItems(
+                target: args["target"]?.stringValue,
+                anaSessionID: args["ana_session_id"]?.stringValue,
+                localPaths: paths,
+                destination: args["destination"]?.stringValue,
+                conflictPolicy: args["conflict_policy"]?.stringValue,
+                copyAndOpen: args["copy_and_open"]?.boolValue ?? false,
+                unwrapArchives: args["unwrap_archives"]?.boolValue ?? true,
+                fileType: args["file_type"]?.stringValue,
+                creator: args["creator"]?.stringValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 10.0
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "ana_quit_apps",
+            description: "Quit all running applications on a Classic Mac (leaving Finder open) or log out the console user on Mac OS X ARD 1.x via authentic Apple Network Assistant 4.0 opcode 0x41 (0-byte payload; requires openQuitLogout privilege 0x80000020).",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address (net.node[.sock]), or NBP 'MLS 2.0' name (omit when reusing ana_session_id)."],
+                    "ana_session_id": ["type": "string", "description": "Optional persistent ANA session ID."],
+                    "app": ["type": "string", "description": "Optional specific application name (note: ANA 4.0 opcode 0x41 quits all apps; passing app returns an informative error pointing to Program Linking ppc_send_event)."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "timeout_seconds": ["type": "number", "description": "RPC timeout in seconds (default 6.0)."],
+                ]
+            ),
+            annotations: [.destructive, .openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.anaQuitApps(
+                target: args["target"]?.stringValue,
+                anaSessionID: args["ana_session_id"]?.stringValue,
+                appName: args["app"]?.stringValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 6.0
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "ana_announce_audio",
+            description: "Broadcast one-way Audio Announce (a .wav PCM file, synthesized sine tone, or Classic Mac two-note attention chime) to a remote Classic Mac's speaker using authentic Apple Network Assistant 4.0 opcodes 0x32 (516 B Audio Control) and 0x33 (<=512 B PCM/MACE 3:1/MACE 6:1 audio packets). Remote Mac requirement: **ANA 4.0 Client** installed and enabled with Send audio/text message privileges.",
+            inputSchema: objSchema(properties: [
+                "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address (net.node[.sock]), or NBP 'MLS 2.0' name (omit when reusing ana_session_id)."],
+                "ana_session_id": ["type": "string", "description": "Optional persistent ANA session ID to reuse."],
+                "file_path": ["type": "string", "description": "Optional path to a RIFF WAVE (.wav) PCM audio file to resample and broadcast."],
+                "chime": ["type": "boolean", "description": "If true (or if neither file_path nor tone_hz is set), broadcast a two-note Classic Mac attention chime."],
+                "tone_hz": ["type": "number", "description": "Optional sine tone frequency in Hz (e.g. 880) to synthesize and broadcast."],
+                "duration_seconds": ["type": "number", "description": "Duration in seconds for synthesized tone_hz (default 0.75)."],
+                "codec": ["type": "string", "enum": ["pcm", "mace3", "mace6"], "description": "Wire audio codec: 'pcm' (8-bit NONE), 'mace3' (MACE 3:1, default), or 'mace6' (MACE 6:1)."],
+                "sample_rate_hz": ["type": "number", "description": "Target sample rate in Hz (default 22050)."],
+                "gain": ["type": "number", "description": "Optional linear software gain multiplier (0.0-2.0, default 1.0)."],
+                "transport": transportSchema(),
+                "credentials": credentialSchema(),
+                "timeout_seconds": ["type": "number", "description": "RPC timeout in seconds (default 3.0)."],
+            ]),
+            annotations: [.openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.anaAnnounceAudio(
+                target: args["target"]?.stringValue,
+                anaSessionID: args["ana_session_id"]?.stringValue,
+                filePath: args["file_path"]?.stringValue,
+                chime: args["chime"]?.boolValue ?? false,
+                toneHz: args["tone_hz"]?.doubleValue,
+                durationSeconds: args["duration_seconds"]?.doubleValue,
+                codec: args["codec"]?.stringValue,
+                sampleRateHz: args["sample_rate_hz"]?.doubleValue,
+                gain: args["gain"]?.doubleValue,
+                paceRealTime: args["pace_real_time"]?.boolValue ?? true,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 3.0
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "ana_chat",
+            description: "Run an authentic Apple Network Assistant 4.0 / ARD 1.0-1.2 real-time two-way Text Chat session (opcodes 0x0035/0x0036) with the 'Text Chat With Administrator' window on Mac OS 8.1-9.2.2 or Mac OS X. Supports actions: 'start' (open chat, optionally sending an initial message), 'send' (send a message line, optionally waiting for a reply), 'read' (read committed transcript messages and live peer_typing text), and 'close' (send 0x0035 sub=2 to dismiss the client chat window cleanly).",
+            inputSchema: objSchema(
+                properties: [
+                    "action": [
+                        "type": "string",
+                        "enum": ["start", "send", "read", "close"],
+                        "description": "Chat action: 'start', 'send', 'read', or 'close'.",
+                    ],
+                    "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address (net.node[.sock]), or NBP 'MLS 2.0' workstation name (omit when reusing ana_session_id)."],
+                    "ana_session_id": ["type": "string", "description": "Persistent ANA session ID returned by ana_chat/ana_screenshot/ana_input."],
+                    "message": ["type": "string", "description": "Message text to send (required for 'send', optional initial message for 'start'). Encoded in MacRoman on the wire."],
+                    "admin_name": ["type": "string", "description": "Administrator computer name displayed on the Classic Mac ('Responses from \"<admin_name>\":', default 'AfterTalk')."],
+                    "since_sequence": ["type": "integer", "description": "Optional message sequence cursor; returns only messages with sequence > since_sequence."],
+                    "wait_seconds": ["type": "number", "description": "Optional seconds to wait for a remote reply or typing update before returning (default 0)."],
+                    "disconnect_session": ["type": "boolean", "description": "When action='close', also disconnect the underlying ANA session (default false)."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "timeout_seconds": ["type": "number", "description": "RPC timeout in seconds (default 4.0)."],
+                ],
+                required: ["action"]
+            ),
+            annotations: [.openWorld]
+        ), isMutating: { args in
+            let action = args["action"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            return action != "read"
+        }) { args, _ in
+            MCPValueCodec.result(try await backend.anaChat(
+                action: try reqString(args, "action"),
+                target: args["target"]?.stringValue,
+                anaSessionID: args["ana_session_id"]?.stringValue,
+                message: args["message"]?.stringValue,
+                adminName: args["admin_name"]?.stringValue,
+                sinceSequence: args["since_sequence"]?.intValue.flatMap { $0 >= 0 ? UInt64($0) : nil },
+                waitSeconds: args["wait_seconds"]?.doubleValue ?? args["wait_seconds"]?.intValue.map(Double.init),
+                disconnectSession: args["disconnect_session"]?.boolValue ?? false,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? args["timeout_seconds"]?.intValue.map(Double.init) ?? 4.0
+            ))
+        }
         // MARK: Timbuktu Pro (`timbuktu_*`)
 
         await ctx.add(Tool(

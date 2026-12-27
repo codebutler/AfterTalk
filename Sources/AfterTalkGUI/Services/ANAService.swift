@@ -125,13 +125,15 @@ final class ANARemoteScreenWindow: Identifiable {
     var lastPointerY: Int = -1
     var wasLeftMouseDown: Bool = false
 
-    /// Per-window modal state (Send Message, Lock Curtain, Inventory).
+    /// Per-window modal state (Send Message, Lock Curtain, Inventory, Copy Items, Quit Apps).
     @State var showSendMessageModal: Bool = false
     @State var messageTitleDraft: String = "Message from Administrator"
     @State var messageBodyDraft: String = ""
     @State var showLockCurtainModal: Bool = false
     @State var curtainMessageDraft: String = "Eyes on the front of the room."
     @State var showInventoryModal: Bool = false
+    @State var showCopyItemsModal: Bool = false
+    @State var showQuitAppsModal: Bool = false
 
     init(machine: ANALabMachine, controlMode: Bool) {
         self.machineID = machine.id
@@ -185,6 +187,40 @@ final class ANARemoteScreenWindow: Identifiable {
     }
 }
 
+/// State for an open Platinum Text Chat window (`0x0035` / `0x0036`).
+@MainActor
+final class ANAChatWindow: Identifiable {
+    let id = UUID()
+    let machineID: String
+    var computerName: String
+    var zone: String
+    var addressString: String
+    var adminName: String
+
+    @State var isOpen: Bool = true
+    @State var isActive: Bool = true
+    @State var statusText: String = "Connected (ANA Text Chat)"
+    @State var messages: [ANAChatMessage] = []
+    @State var peerLiveText: String = ""
+    @State var inputDraft: String = ""
+    var scrollToBottom: Bool = false
+
+    var chatSession: ANAChatSession?
+    var eventTask: Task<Void, Never>?
+    var nextDemoSequence: UInt64 = 1
+
+    init(machine: ANALabMachine, adminName: String = "AfterTalk") {
+        self.machineID = machine.id
+        self.computerName = machine.endpoint.name
+        self.zone = machine.endpoint.zone
+        self.addressString = machine.endpoint.addressString
+        self.adminName = adminName
+    }
+
+    var windowID: String { "###ana_chat_\(id.uuidString)" }
+    var windowTitle: String { "Text Chat — \(computerName)" }
+}
+
 /// Central controller for authentic `NetCommander` (ANA 3.6–4.0 & ARD 1.0–1.2) discovery,
 /// admin commands, and live Observe/Control screen sessions in `AfterTalkGUI`.
 @MainActor
@@ -199,6 +235,11 @@ final class ANAService {
 
     /// Active open Remote Screen windows.
     var remoteWindows: [ANARemoteScreenWindow] = []
+    /// Active open real-time Text Chat windows (`0x0035` / `0x0036`).
+    var chatWindows: [ANAChatWindow] = []
+
+    /// Controller for the Audio Announce / Two-Way Voice Talk window (`0x32` / `0x33`).
+    let audioController = ANAAudioController()
 
     /// Share Screen dialog & live broadcast state (`ANAService+ShareScreen.swift`).
     let shareScreen = ANAShareScreenGUIState()
@@ -234,16 +275,42 @@ final class ANAService {
     @State var showPowerConfirmModal: Bool = false
     var pendingPowerAction: ANAPowerAction = .restart
 
+    // Copy Items & Quit Applications modal state (see ANAService+CopyQuit.swift)
+    @State var showCopyItemsModal: Bool = false
+    @State var copyItemsSourcePathDraft: String = ""
+    @State var copyItemsDestIndex: Int32 = 0
+    @State var copyItemsCustomPathDraft: String = "Macintosh HD:"
+    @State var copyItemsConflictMode: Int32 = 0
+    @State var copyItemsUnwrapArchives: Bool = true
+    @State var copyItemsInProgress: Bool = false
+    @State var copyItemsProgressFraction: Float = 0
+    @State var copyItemsProgressLabel: String = ""
+    @State var copyItemsErrorText: String = ""
+    var copyItemsTargetMachineID: String?
+
+    @State var showQuitAppsModal: Bool = false
+    var quitAppsTargetMachineID: String?
+
     enum PendingAuthAction {
         case observe(controlMode: Bool)
         case shareScreen
+        case textChat
         case fetchInventory
         case sendMessage(title: String, body: String)
         case setScreenLock(locked: Bool, message: String)
         case openApp(String)
+        case copyItems(
+            localPath: String,
+            destination: ANACopyDestination,
+            conflictPolicy: ANACopyConflictPolicy,
+            copyAndOpen: Bool,
+            unwrapArchives: Bool
+        )
+        case quitApplications
         case emptyTrash
         case logoutUser
         case powerAction(ANAPowerAction)
+        case openAudioDialog
     }
 
     private var discoveryTask: Task<Void, Never>?
@@ -476,9 +543,21 @@ final class ANAService {
     }
 
     func stopAll() {
+        audioController.stop()
         discoveryTask?.cancel()
         discoveryTask = nil
         isDiscovering = false
+        for win in chatWindows {
+            win.eventTask?.cancel()
+            win.eventTask = nil
+            if let chat = win.chatSession {
+                win.chatSession = nil
+                Task { await chat.close() }
+            }
+            win.isActive = false
+            win.isOpen = false
+        }
+        chatWindows.removeAll()
         for machine in machines {
             machine.observeTask?.cancel()
             machine.observeTask = nil
@@ -846,11 +925,202 @@ final class ANAService {
         if let machine = machines.first(where: { $0.id == window.machineID }) {
             machine.observeTask?.cancel()
             machine.observeTask = nil
+            let hasActiveChat = chatWindows.contains { $0.machineID == machine.id && $0.isOpen && $0.isActive }
+            if hasActiveChat {
+                if let session = machine.activeSession {
+                    Task { try? await session.stopObserving() }
+                }
+            } else {
+                if let session = machine.activeSession {
+                    machine.activeSession = nil
+                    Task { await session.disconnect() }
+                }
+                if let io = activeIOs.removeValue(forKey: machine.id) {
+                    Task { await io.close() }
+                }
+                if !isDemoMode {
+                    machine.statusText = "Available"
+                }
+            }
+        }
+    }
+
+    // MARK: - Real-Time Two-Way Text Chat (`0x0035` / `0x0036`)
+
+    func openTextChat(for machine: ANALabMachine, useHelper: Bool) {
+        if let existing = chatWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) {
+            SetWindowFocus.now(existing.windowID)
+            return
+        }
+        if isDemoMode {
+            openDemoTextChat(for: machine)
+            return
+        }
+        if machine.activeSession != nil {
+            startLiveTextChat(for: machine)
+        } else {
+            promptPassword(for: machine, action: .textChat)
+        }
+    }
+
+    func openDemoTextChat(for machine: ANALabMachine) {
+        if let existing = chatWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) {
+            SetWindowFocus.now(existing.windowID)
+            return
+        }
+        let win = ANAChatWindow(machine: machine, adminName: "AfterTalk")
+        let now = Date()
+        win.messages = [
+            ANAChatMessage(
+                sequence: 1,
+                sender: .local,
+                text: "Hi \(machine.endpoint.name)! Ready for today's lab demo?",
+                timestamp: now.addingTimeInterval(-90)
+            ),
+            ANAChatMessage(
+                sequence: 2,
+                sender: .remote,
+                text: "Yes! AppleTalk + ANA 4.0 looks awesome!",
+                timestamp: now.addingTimeInterval(-45)
+            ),
+            ANAChatMessage(
+                sequence: 3,
+                sender: .local,
+                text: "Great — let me know if you need any help with SimpleText.",
+                timestamp: now.addingTimeInterval(-15)
+            ),
+        ]
+        win.nextDemoSequence = 4
+        win.peerLiveText = "All set here, thanks!"
+        win.statusText = "Connected (Demo Text Chat)"
+        win.scrollToBottom = true
+        chatWindows.append(win)
+        SetWindowFocus.now(win.windowID)
+    }
+
+    private func startLiveTextChat(for machine: ANALabMachine) {
+        guard let session = machine.activeSession else { return }
+        let adminComputer = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveAdmin = (adminComputer?.isEmpty == false) ? adminComputer! : "AfterTalk"
+        let win = ANAChatWindow(machine: machine, adminName: effectiveAdmin)
+        win.statusText = "Opening Text Chat..."
+        chatWindows.append(win)
+        SetWindowFocus.now(win.windowID)
+
+        win.eventTask = Task { @MainActor [weak self, weak machine, weak win] in
+            do {
+                let chat = try await session.startTextChat(
+                    adminName: effectiveAdmin,
+                    adminUserName: machine?.sessionUsername ?? ""
+                )
+                guard !Task.isCancelled, let win, win.isOpen else {
+                    await chat.close()
+                    return
+                }
+                win.chatSession = chat
+                win.isActive = true
+                win.statusText = "Connected (0x0035 / 0x0036)"
+                machine?.statusText = "Text Chat"
+
+                for await event in chat.events {
+                    guard !Task.isCancelled else { break }
+                    switch event {
+                    case .opened:
+                        win.statusText = "Connected (0x0035 / 0x0036)"
+                    case .peerTyping(let draft):
+                        win.peerLiveText = draft
+                        win.scrollToBottom = true
+                    case .message(let msg):
+                        win.messages.append(msg)
+                        win.scrollToBottom = true
+                    case .keepaliveReceived:
+                        break
+                    case .closed(let reason):
+                        win.isActive = false
+                        win.peerLiveText = ""
+                        switch reason {
+                        case .localClosed:
+                            win.statusText = "Chat ended."
+                        case .remoteClosed:
+                            win.statusText = "Chat ended by \(win.computerName)."
+                        case .peerTimedOut:
+                            win.statusText = "Connection to \(win.computerName) timed out."
+                        case .sessionDisconnected:
+                            win.statusText = "Disconnected from \(win.computerName)."
+                        }
+                        win.messages.append(
+                            ANAChatMessage(sequence: UInt64(win.messages.count + 10000), sender: .system, text: win.statusText)
+                        )
+                        win.scrollToBottom = true
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, let win else { return }
+                win.isActive = false
+                win.statusText = PlatinumForm.friendlyError(error)
+                self?.errorMessage = win.statusText
+            }
+        }
+    }
+
+    func sendChatMessage(in window: ANAChatWindow) {
+        let trimmed = window.inputDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard window.isActive, !trimmed.isEmpty else { return }
+        let textToSend = window.inputDraft
+        window.inputDraft = ""
+
+        if isDemoMode {
+            let seq = window.nextDemoSequence
+            window.nextDemoSequence += 1
+            window.messages.append(ANAChatMessage(sequence: seq, sender: .local, text: textToSend))
+            window.scrollToBottom = true
+            return
+        }
+
+        guard let chat = window.chatSession else { return }
+        Task { @MainActor [weak window] in
+            do {
+                let sent = try await chat.sendMessage(textToSend)
+                guard let window else { return }
+                window.messages.append(contentsOf: sent)
+                window.scrollToBottom = true
+            } catch {
+                window?.statusText = PlatinumForm.friendlyError(error)
+                window?.isActive = false
+            }
+        }
+    }
+
+    func closeChatWindow(_ window: ANAChatWindow) {
+        let wasActive = window.isActive
+        window.isActive = false
+        window.isOpen = false
+        window.eventTask?.cancel()
+        window.eventTask = nil
+        let chat = window.chatSession
+        window.chatSession = nil
+        if let chat, wasActive {
+            Task { await chat.close() }
+        }
+        cleanupUnusedSessionIfNeeded(forMachineID: window.machineID)
+    }
+
+    func handleClosedChatWindows(_ closed: [ANAChatWindow]) {
+        for win in closed {
+            closeChatWindow(win)
+        }
+    }
+
+    private func cleanupUnusedSessionIfNeeded(forMachineID machineID: String) {
+        guard let machine = machines.first(where: { $0.id == machineID }) else { return }
+        let hasRemote = remoteWindows.contains { $0.machineID == machineID && $0.isOpen }
+        let hasChat = chatWindows.contains { $0.machineID == machineID && $0.isOpen && $0.isActive }
+        if !hasRemote && !hasChat {
             if let session = machine.activeSession {
                 machine.activeSession = nil
                 Task { await session.disconnect() }
             }
-            if let io = activeIOs.removeValue(forKey: machine.id) {
+            if let io = activeIOs.removeValue(forKey: machineID) {
                 Task { await io.close() }
             }
             if !isDemoMode {
@@ -861,7 +1131,11 @@ final class ANAService {
 
     // MARK: - Password Auth Prompt & Live Session Establishment
 
-    internal func promptPassword(for machine: ANALabMachine, action: PendingAuthAction) {
+    func requestAudioAuthentication(for machine: ANALabMachine) {
+        promptPassword(for: machine, action: .openAudioDialog)
+    }
+
+    func promptPassword(for machine: ANALabMachine, action: PendingAuthAction) {
         pendingAuthMachineID = machine.id
         pendingAuthAction = action
         usernameDraft = machine.sessionUsername
@@ -946,6 +1220,8 @@ final class ANAService {
                     self.startLiveRemoteScreen(for: machine, controlMode: controlMode)
                 case .shareScreen:
                     self.beginLiveShareScreen(for: machine)
+                case .textChat:
+                    self.startLiveTextChat(for: machine)
                 case .fetchInventory:
                     self.requestInventory(for: machine, useHelper: useHelper)
                 case .sendMessage(let title, let body):
@@ -954,12 +1230,26 @@ final class ANAService {
                     self.setScreenLocked(for: machine, locked: locked, message: msg, useHelper: useHelper)
                 case .openApp(let name):
                     self.openApplication(name, on: machine, useHelper: useHelper)
+                case .copyItems(let localPath, let dest, let policy, let copyAndOpen, let unwrap):
+                    self.copyItems(
+                        localPath: localPath,
+                        destination: dest,
+                        conflictPolicy: policy,
+                        copyAndOpen: copyAndOpen,
+                        unwrapArchives: unwrap,
+                        on: machine,
+                        useHelper: useHelper
+                    )
+                case .quitApplications:
+                    self.quitApplications(on: machine, useHelper: useHelper)
                 case .emptyTrash:
                     self.emptyTrash(on: machine, useHelper: useHelper)
                 case .logoutUser:
                     self.logoutUser(on: machine, useHelper: useHelper)
                 case .powerAction(let power):
                     self.performPowerAction(power, on: machine, useHelper: useHelper)
+                case .openAudioDialog:
+                    self.audioController.open(for: machine)
                 }
             } catch {
                 self.passwordPromptError = PlatinumForm.friendlyError(error)
@@ -1212,7 +1502,7 @@ final class ANAService {
         return fb
     }
 
-    private func refreshSyntheticVisuals(for machine: ANALabMachine) {
+    func refreshSyntheticVisuals(for machine: ANALabMachine) {
         guard let fb = renderSyntheticFramebuffer(for: machine, width: 640, height: 480) else { return }
         machine.updateThumbnail(from: fb)
         for win in remoteWindows where win.machineID == machine.id && win.isOpen {

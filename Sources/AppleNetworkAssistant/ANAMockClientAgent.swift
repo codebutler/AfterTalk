@@ -33,6 +33,9 @@ public struct ANAMockAgentLog: Sendable, Equatable {
     public var openedItems: [ANAOpenItemRequest] = []
     public var emptyTrashCount: Int = 0
     public var logoutUserCount: Int = 0
+    public var quitApplicationsCount: Int = 0
+    public var copiedTransfers: [ANAMockCopiedTransfer] = []
+    public var abortedCopyTransferCount: Int = 0
     public var renamedTo: [String] = []
     public var failedAuthCount: Int = 0
     public var successfulAuthCount: Int = 0
@@ -42,6 +45,16 @@ public struct ANAMockAgentLog: Sendable, Equatable {
     public var shareScreenStopCount: Int = 0
     public var shareScreenPacketsReceived: Int = 0
     public var shareScreenTilesApplied: Int = 0
+    public var audioControlPackets: [ANAAudioControlPacket] = []
+    public var audioDataPacketsReceived: Int = 0
+    public var audioDataBytesReceived: Int = 0
+    public var lastAudioDataPayload: [UInt8] = []
+    public var chatOpenCount: Int = 0
+    public var chatCloseCount: Int = 0
+    public var chatKeepaliveCount: Int = 0
+    public var chatAdminName: String = ""
+    public var chatLines: [String] = []
+    public var chatPackets: [ANAChatPacket] = []
 
     public init() {}
 }
@@ -450,7 +463,7 @@ public actor ANAMockClientAgent {
         }
     }
 
-    private enum PeerKey: Hashable, Sendable {
+    internal enum PeerKey: Hashable, Sendable {
         case appleTalk(AppleTalkAddress)
         case udp(ipv4: UInt32, port: UInt16)
     }
@@ -480,9 +493,14 @@ public actor ANAMockClientAgent {
         var shareARQ: ANAScreenARQReceiver?
         var shareClassicBatchSeq: UInt32 = 0
         var shareClassicBatchMask: UInt32 = 0
+        /// Active audio mode (`0x0032` / `0x0033` Announce & Talk).
+        var audioCommand: ANAAudioCommand = .idle
+        var audioCompression: ANAAudioCompression = .pcm
+        var audioSampleRateFixed: UInt32 = ANAAudioConstants.sampleRate22050Fixed
+        var audioPeers: [ANANetAddress] = []
     }
 
-    private var config: Configuration
+    internal var config: Configuration
     private let node: AppleTalkNode?
     private var ddpSocket: AppleTalkSocket?
     private var ddpTask: Task<Void, Never>?
@@ -493,9 +511,19 @@ public actor ANAMockClientAgent {
     #endif
 
     private var peers: [PeerKey: PeerSession] = [:]
-    private var desktopState: ANASyntheticDesktop.State
-    private var runningApps: [String]
-    private var log = ANAMockAgentLog()
+    private var activeChatPeer: PeerKey?
+    private var activeChatRemoteLine: String = ""
+    private var chatAutoResponder: (@Sendable (String) -> String?)?
+    internal var desktopState: ANASyntheticDesktop.State
+    internal var runningApps: [String]
+    internal var log = ANAMockAgentLog()
+    internal var copyQuitConfig = ANAMockCopyQuitConfig()
+    internal var fileTransferState = ANAMockFileTransferState()
+
+    /// Configure mock Copy Items & Quit Applications behavior (conflict simulation, packet drops, quit error injection).
+    public func setCopyQuitConfig(_ newConfig: ANAMockCopyQuitConfig) {
+        self.copyQuitConfig = newConfig
+    }
 
     /// Create a mock agent optionally attached to a virtual `AppleTalkNode` (DDP `0x27`/`0xAF`).
     public init(node: AppleTalkNode? = nil, configuration: Configuration = Configuration()) {
@@ -609,7 +637,7 @@ public actor ANAMockClientAgent {
 
     // MARK: - Authentic NetCommander Opcode Dispatch
 
-    private func send(_ dgram: ANADatagram, to peer: PeerKey) async {
+    internal func send(_ dgram: ANADatagram, to peer: PeerKey) async {
         switch peer {
         case .appleTalk(let addr):
             guard let sock = ddpSocket else { return }
@@ -631,7 +659,7 @@ public actor ANAMockClientAgent {
         }
     }
 
-    private func sendStatus(_ status: ANAStatusCode, forOpcode opcode: UInt16, to peer: PeerKey) async {
+    internal func sendStatus(_ status: ANAStatusCode, forOpcode opcode: UInt16, to peer: PeerKey) async {
         await send(ANAWireCodec.makeStatusReplyDatagram(echoedOpcode: opcode, status: status), to: peer)
     }
 
@@ -660,7 +688,9 @@ public actor ANAMockClientAgent {
                 ? .screenLocked
                 : ((peers[peer]?.receivingSharedScreen == true)
                     ? .receivingSharedScreen
-                    : ((peers[peer]?.observing == true) ? .observedOrControlled : .applicationActive))
+                    : (activeChatPeer != nil
+                        ? .textChat
+                        : ((peers[peer]?.observing == true) ? .observedOrControlled : .applicationActive)))
             let status = ANAWorkstationStatus(
                 activity: activity,
                 frontmostApplication: desktopState.frontmostApplication,
@@ -695,7 +725,15 @@ public actor ANAMockClientAgent {
 
         // Auth Logout (`0x7D02`, 0 B one-way).
         case ANAOpcodes.authLogout:
+            if activeChatPeer == peer {
+                activeChatPeer = nil
+                activeChatRemoteLine = ""
+            }
             peers.removeValue(forKey: peer)
+
+        // Audio data fast-path (`0x33`, flags = 2; Classic `PROc 1001` `FUN_00004bf2`).
+        case ANAOpcodes.audioData:
+            await handleAudioData(dgram.payload, from: peer)
 
         // Screen ARQ (`0x05`: ACK `0x10` / selective NACK `0x12` retransmission!).
         case ANAOpcodes.screenARQ:
@@ -910,11 +948,7 @@ public actor ANAMockClientAgent {
             await sendStatus(.ok, forOpcode: dgram.handlerID, to: peer)
 
         case ANAOpcodes.logoutUser:
-            guard config.privileges.contains(.openQuitLogout) else {
-                await sendStatus(.noPrivileges, forOpcode: dgram.handlerID, to: peer); return
-            }
-            log.logoutUserCount += 1
-            await sendStatus(.ok, forOpcode: dgram.handlerID, to: peer)
+            await handleMockQuitApplications(from: peer)
 
         case ANAOpcodes.openApplication:
             guard config.privileges.contains(.openQuitLogout) else {
@@ -956,6 +990,17 @@ public actor ANAMockClientAgent {
             }
             await sendStatus(.ok, forOpcode: dgram.handlerID, to: peer)
 
+        case ANAOpcodes.fileTransferStart:
+            await handleMockFileTransferStart(dgram.payload, from: peer)
+
+        case ANAOpcodes.fileTransferData:
+            await handleMockFileTransferData(dgram.payload, from: peer)
+
+        case ANAOpcodes.fileTransferStatus:
+            await handleMockFileTransferProbe(dgram.payload, from: peer)
+
+        case ANAOpcodes.audioControl:
+            await handleAudioControl(dgram.payload, from: peer)
         case ANAOpcodes.screenControl:
             await handleScreenControl(dgram.payload, from: peer)
 
@@ -965,11 +1010,224 @@ public actor ANAMockClientAgent {
         case ANAOpcodes.inputEvent:
             await handleInputEvent(dgram.payload, from: peer)
 
+        case ANAOpcodes.textChatAdmin:
+            await handleTextChat(dgram.payload, from: peer)
+
         default:
             await sendStatus(.unsupportedVersion, forOpcode: dgram.handlerID, to: peer)
         }
     }
 
+    private func handleAudioControl(_ payload: Data, from peer: PeerKey) async {
+        guard payload.count == ANAAudioConstants.controlPacketSize,
+              let ctrl = try? ANAAudioControlPacket.decode(payload) else {
+            return
+        }
+        log.audioControlPackets.append(ctrl)
+
+        if ctrl.command == .queryStatus {
+            let active = peers[peer]?.audioCommand ?? .idle
+            let reply = ANAAudioControlPacket(
+                command: active,
+                sampleRateFixed: peers[peer]?.audioSampleRateFixed ?? 0,
+                sampleSize: ANAAudioConstants.defaultSampleSizeBits,
+                compression: peers[peer]?.audioCompression ?? .pcm,
+                addresses: peers[peer]?.audioPeers ?? []
+            )
+            await send(
+                ANAWireCodec.makeRPCReplyDatagram(echoedOpcode: ANAOpcodes.audioControl, body: reply.encode()),
+                to: peer
+            )
+            return
+        }
+
+        guard config.privileges.contains(.sendMessages) else {
+            await sendStatus(.noPrivileges, forOpcode: ANAOpcodes.audioControl, to: peer)
+            return
+        }
+
+        switch ctrl.command {
+        case .startReceive:
+            peers[peer]?.audioCommand = .startReceive
+            peers[peer]?.audioCompression = ctrl.compression
+            peers[peer]?.audioSampleRateFixed = ctrl.sampleRateFixed
+            peers[peer]?.audioPeers = ctrl.addresses
+            await sendStatus(.ok, forOpcode: ANAOpcodes.audioControl, to: peer)
+
+        case .startTalk:
+            peers[peer]?.audioCommand = .startTalk
+            peers[peer]?.audioCompression = ctrl.compression
+            peers[peer]?.audioSampleRateFixed = ctrl.sampleRateFixed
+            peers[peer]?.audioPeers = ctrl.addresses
+            await sendStatus(.ok, forOpcode: ANAOpcodes.audioControl, to: peer)
+
+        case .startSend:
+            peers[peer]?.audioCommand = .startSend
+            peers[peer]?.audioCompression = ctrl.compression
+            peers[peer]?.audioSampleRateFixed = ctrl.sampleRateFixed
+            peers[peer]?.audioPeers = ctrl.addresses
+            await sendStatus(.ok, forOpcode: ANAOpcodes.audioControl, to: peer)
+
+        case .stop, .idle:
+            peers[peer]?.audioCommand = .idle
+            peers[peer]?.audioPeers = []
+            await sendStatus(.ok, forOpcode: ANAOpcodes.audioControl, to: peer)
+
+        case .queryStatus:
+            break
+        }
+    }
+
+    private func handleAudioData(_ payload: Data, from peer: PeerKey) async {
+        guard let session = peers[peer],
+              session.audioCommand == .startReceive || session.audioCommand == .startTalk else {
+            return
+        }
+        log.audioDataPacketsReceived += 1
+        log.audioDataBytesReceived += payload.count
+        log.lastAudioDataPayload = Array(payload)
+        // In Two-Way Talk mode, echo the received `0x0033` audio payload back to the Admin
+        // so automated loopback tests verify bidirectional audio streaming end-to-end.
+        if session.audioCommand == .startTalk {
+            await send(ANADatagram(handlerID: ANAOpcodes.audioData, payload: payload), to: peer)
+        }
+    }
+
+    // MARK: - Text Chat Simulation (`0x0035` / `0x0036`)
+
+    /// Configure an optional auto-reply callback for mock Text Chat testing. When returning a
+    /// non-empty string, the mock agent sends `0x0036 sub=3` text followed by `Next Line`.
+    public func setChatAutoResponder(_ responder: (@Sendable (String) -> String?)?) {
+        chatAutoResponder = responder
+    }
+
+    /// Simulate the workstation user typing live characters into `Text Chat With Administrator`
+    /// (`0x0036 sub=3`, matching `ARD Agent` `FUN_0000ec88`).
+    public func simulatePeerChatTyping(_ text: String) async {
+        guard let peer = activeChatPeer else { return }
+        await send(
+            ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.text(text))),
+            to: peer
+        )
+    }
+
+    /// Simulate the workstation user pressing Return / `Next Line` (`0x0036 sub=3`, `[0x03, 0x00, 0x00, 0x00]`).
+    public func simulatePeerChatNextLine() async {
+        guard let peer = activeChatPeer else { return }
+        await send(
+            ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.nextLine)),
+            to: peer
+        )
+    }
+
+    /// Simulate the workstation user backspacing their input box to empty (`0x0036 sub=3`, `[0x03, 0x00, 0x00, 0xFF]`).
+    public func simulatePeerChatClearLine() async {
+        guard let peer = activeChatPeer else { return }
+        await send(
+            ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.clearLine)),
+            to: peer
+        )
+    }
+
+    /// Simulate the workstation user typing a full message and pressing Return / `Next Line`
+    /// (`0x0036 sub=3` text followed immediately by `Next Line` commit).
+    public func simulatePeerChatMessage(_ text: String) async {
+        await simulatePeerChatTyping(text)
+        await simulatePeerChatNextLine()
+    }
+
+    /// Simulate a `0x0036 sub=4` keepalive heartbeat from the workstation.
+    public func simulatePeerChatKeepalive() async {
+        guard let peer = activeChatPeer else { return }
+        await send(
+            ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.keepalive)),
+            to: peer
+        )
+    }
+
+    /// Simulate the workstation closing the chat session (`0x0036 sub=2`).
+    public func simulatePeerChatClose() async {
+        guard let peer = activeChatPeer else { return }
+        activeChatPeer = nil
+        activeChatRemoteLine = ""
+        await send(
+            ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.close)),
+            to: peer
+        )
+    }
+
+    /// Current live administrator line displayed on the mock workstation.
+    public func currentChatAdminLine() -> String {
+        activeChatRemoteLine
+    }
+
+    private func handleTextChat(_ payload: Data, from peer: PeerKey) async {
+        // Mirror authentic `ARD Agent` `Handler_0x35 @ 0x0003b56c` validation order.
+        guard config.privileges.contains(.sendMessages) else {
+            await sendStatus(.noPrivileges, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+            return
+        }
+        if desktopState.isScreenLocked {
+            await sendStatus(.screenLocked, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+            return
+        }
+        guard let packet = try? ANAWireCodec.decodeTextChat(payload) else {
+            await sendStatus(.generalError, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+            return
+        }
+
+        if let existing = activeChatPeer, existing != peer {
+            await sendStatus(.inUse, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+            return
+        }
+
+        log.chatPackets.append(packet)
+
+        switch packet {
+        case .open(_, let adminComputerName):
+            activeChatPeer = peer
+            activeChatRemoteLine = ""
+            log.chatOpenCount += 1
+            log.chatAdminName = adminComputerName
+            await sendStatus(.ok, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+
+        case .close:
+            if !activeChatRemoteLine.isEmpty {
+                log.chatLines.append(activeChatRemoteLine)
+                activeChatRemoteLine = ""
+            }
+            activeChatPeer = nil
+            log.chatCloseCount += 1
+            await sendStatus(.ok, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+
+        case .text(let line):
+            if activeChatPeer == nil {
+                activeChatPeer = peer
+                await sendStatus(.ok, forOpcode: ANAOpcodes.textChatAdmin, to: peer)
+            }
+            activeChatRemoteLine = line
+            if let responder = chatAutoResponder, let reply = responder(line), !reply.isEmpty {
+                await simulatePeerChatMessage(reply)
+            }
+
+        case .nextLine:
+            if !activeChatRemoteLine.isEmpty {
+                log.chatLines.append(activeChatRemoteLine)
+                activeChatRemoteLine = ""
+            }
+
+        case .clearLine:
+            activeChatRemoteLine = ""
+
+        case .keepalive:
+            log.chatKeepaliveCount += 1
+            // Echo `0x0036 sub=4` keepalive back to simulate an active workstation dialog.
+            await send(
+                ANADatagram(handlerID: ANAOpcodes.textChatClient, payload: ANAWireCodec.encodeTextChat(.keepalive)),
+                to: peer
+            )
+        }
+    }
     private func handleScreenControl(_ payload: Data, from peer: PeerKey) async {
         guard let ctrl = try? ANAWireCodec.decodeScreenControl(payload) else {
             await sendStatus(.generalError, forOpcode: ANAOpcodes.screenControl, to: peer)

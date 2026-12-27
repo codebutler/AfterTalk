@@ -65,10 +65,21 @@ public actor ANASession {
     internal var classicBatchReceivedMask: UInt32 = 0
     internal var screenTilesApplied: Int = 0
 
+    /// Active audio announce/talk state (`0x32` / `0x33`; `ANAAudioSession.swift`).
+    internal var activeAudioMode: ANAAudioMode?
+    internal var audioStreamContinuation: AsyncStream<Data>.Continuation?
+
     /// Strictly increasing per-session `0x20` input event sequence counter (starts at 2 per `Remote Desktop`).
     internal var inputSequence: UInt32 = 2
+    /// Active real-time Text Chat session (`0x0035` / `0x0036`), if open.
+    internal var activeChatSession: ANAChatSession?
     /// Deduplication transaction ID for `0x42` Open Application / Item.
     private var openItemTxID: UInt32 = 1
+    /// Active Copy Items (`0x28`/`0x0F`/`0x2A`/`0x02`/`0x2B`) session counter and ACK queue.
+    internal var nextFileTransferSessionID: UInt16 = 0x1001
+    internal var fileTransferAckQueue: [ANAFileTransferAck] = []
+    internal var fileTransferAckWaiter: CheckedContinuation<ANAFileTransferAck?, Never>?
+    internal var fileCopyProgressContinuation: AsyncStream<ANAFileCopyProgress>.Continuation?
 
     internal init(
         endpoint: ANAClientEndpoint,
@@ -89,6 +100,7 @@ public actor ANASession {
     deinit {
         readerTask?.cancel()
         screenStreamContinuation?.finish()
+        audioStreamContinuation?.finish()
     }
 
     /// Whether the session is currently open.
@@ -96,6 +108,9 @@ public actor ANASession {
 
     /// Whether an opcode `0x23` screen-sharing observe/control stream is currently active.
     public var isObserving: Bool { activeScreenSessionID != 0 }
+
+    /// Whether an opcode `0x0035`/`0x0036` real-time Text Chat session is currently active.
+    public var isChatting: Bool { activeChatSession != nil }
 
     /// The negotiated control mode (`.observe` vs `.control`) for the active screen stream.
     public var screenControlMode: ANAScreenControlMode { activeScreenControlMode }
@@ -291,13 +306,42 @@ public actor ANASession {
         if let shareSession = activeShareScreenSession {
             await shareSession.stop()
         }
+        if let chat = activeChatSession {
+            activeChatSession = nil
+            // Dismiss `Text Chat With Administrator` cleanly before logging out.
+            try? await transport.send(
+                ANADatagram(
+                    handlerID: ANAOpcodes.textChatAdmin,
+                    payload: ANAWireCodec.encodeTextChat(.close)
+                )
+            )
+            await chat.handleSessionDisconnected()
+        }
         if activeScreenSessionID != 0 {
             let stopPayload = ANAWireCodec.encodeScreenControl(.stop(sessionID: activeScreenSessionID))
             try? await transport.send(ANADatagram(handlerID: ANAOpcodes.screenControl, payload: stopPayload))
         }
+        if activeAudioMode != nil {
+            let stopAudioPayload = ANAAudioControlPacket.stop().encode()
+            try? await transport.send(ANADatagram(handlerID: ANAOpcodes.audioControl, payload: stopAudioPayload))
+            activeAudioMode = nil
+        }
         try? await transport.send(ANADatagram(handlerID: ANAOpcodes.authLogout, payload: Data()))
         handleTransportClosed(error: ANAClientError.sessionClosed)
         await transport.close()
+    }
+
+    /// Send a one-way authenticated datagram without awaiting a reply (used by Text Chat `sub=3`/`sub=4`).
+    internal func sendOneWayDatagram(_ datagram: ANADatagram) async throws {
+        guard !isClosed else { throw ANAClientError.sessionClosed }
+        try await transport.send(datagram)
+    }
+
+    /// Unregister `activeChatSession` when the chat ends.
+    internal func clearActiveChatSession(ifMatches chat: ANAChatSession) {
+        if activeChatSession === chat {
+            activeChatSession = nil
+        }
     }
 
     // MARK: - Demultiplexing, Retransmission & Lifecycle
@@ -437,8 +481,7 @@ public actor ANASession {
             handleIncomingScreenData(datagram.payload)
             return
         }
-
-        // 5. Inbound Share Screen ARQ (`0x05`), error (`0x04`), and unsolicited control (`0x23`, e.g. `sub=7` leave).
+        // 5. Inbound Share Screen ARQ (`0x05`), ready/error (`0x04`), and unsolicited control (`0x23`, e.g. `sub=7` leave).
         if datagram.handlerID == ANAOpcodes.screenARQ {
             handleIncomingShareScreenARQ(datagram.payload)
             return
@@ -449,6 +492,33 @@ public actor ANASession {
         }
         if datagram.handlerID == ANAOpcodes.screenError {
             handleIncomingShareScreenError(datagram.payload)
+            return
+        }
+
+        // 6. File Transfer ACK/NACK (`0x02`) & Copy Items Progress (`0x2B`).
+        if datagram.handlerID == ANAOpcodes.fileTransferAck {
+            handleIncomingFileTransferAck(datagram.payload)
+            return
+        }
+        if datagram.handlerID == ANAOpcodes.fileCopyProgress {
+            handleIncomingFileCopyProgress(datagram.payload)
+            return
+        }
+
+        // 7. Audio Announce / Talk data stream (`0x33`; Classic `PROc 1001` `FUN_00004bf2` / `FUN_00005cee`).
+        if datagram.handlerID == ANAOpcodes.audioData {
+            handleIncomingAudioData(datagram.payload)
+            return
+        }
+
+        // 8. Real-time Text Chat packets from workstation (`0x0036`; `FUN_0000ec88`).
+        if datagram.handlerID == ANAOpcodes.textChatClient {
+            guard let chat = activeChatSession else { return }
+            guard let packet = try? ANAWireCodec.decodeTextChat(datagram.payload) else {
+                Self.logger.warning("Failed to decode 0x36 text chat packet (len=\(datagram.payload.count))")
+                return
+            }
+            chat.enqueueIncomingPacket(packet)
             return
         }
     }
@@ -473,5 +543,18 @@ public actor ANASession {
         screenStreamContinuation?.finish()
         screenStreamContinuation = nil
         activeShareScreenSession = nil
+        fileTransferAckWaiter?.resume(returning: nil)
+        fileTransferAckWaiter = nil
+        fileTransferAckQueue.removeAll()
+        fileCopyProgressContinuation?.finish()
+        fileCopyProgressContinuation = nil
+        audioStreamContinuation?.finish()
+        audioStreamContinuation = nil
+        activeAudioMode = nil
+
+        if let chat = activeChatSession {
+            activeChatSession = nil
+            Task { await chat.handleSessionDisconnected() }
+        }
     }
 }

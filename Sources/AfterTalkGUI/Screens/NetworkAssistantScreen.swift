@@ -84,6 +84,18 @@ struct ANAActionModals: Screen {
         renderLockModal()
         renderInventoryModal()
         renderLaunchAppModal()
+        ANACopyItemsModal(
+            appState: appState,
+            popupID: "Copy Items###ana_copy_items_modal",
+            trigger: ana.$showCopyItemsModal,
+            targetMachine: nil
+        )
+        ANAQuitAppsModal(
+            appState: appState,
+            popupID: "Quit Applications###ana_quit_apps_modal",
+            trigger: ana.$showQuitAppsModal,
+            targetMachine: nil
+        )
         renderPowerConfirmModal()
         ANAShareScreenModal(appState: appState)
     }
@@ -455,7 +467,12 @@ struct ANARemoteScreenView: Screen {
         // Outer width = framed canvas (644) + Platinum window chrome & padding (29)
         let outerW: Float = displayW + 4 + 29
 
-        let hasRemoteModal = window.showSendMessageModal || window.showLockCurtainModal || window.showInventoryModal || ana.shareScreen.showModal
+        let hasRemoteModal = window.showSendMessageModal
+            || window.showLockCurtainModal
+            || window.showInventoryModal
+            || window.showCopyItemsModal
+            || window.showQuitAppsModal
+            || ana.shareScreen.showModal
         let capturingRemoteKeys = window.isControlMode && !window.isScreenLocked && !hasRemoteModal
         // Disable ImGui keyboard nav only while actively forwarding keystrokes to the remote Classic Mac
         // so Tab, Space, Return, Escape, Cmd+., and Arrow keys are never stolen from the remote session.
@@ -482,7 +499,7 @@ struct ANARemoteScreenView: Screen {
 
             let machine = ana.machines.first(where: { $0.id == window.machineID })
 
-            // Top Classic Platinum Control Strip (Observe vs Control + Curtain + Message + Info)
+            // Top Classic Platinum Control Strip (Observe vs Control + Curtain + Copy + Quit + Chat + Message + Info)
             let modeBinding = Binding<Int32>(
                 get: { window.isControlMode ? 1 : 0 },
                 set: { newVal in
@@ -493,11 +510,11 @@ struct ANARemoteScreenView: Screen {
                 }
             )
             RadioButtonInt("Observe", value: modeBinding, buttonValue: 0)
-            SameLine(spacing: 12)
+            SameLine(spacing: 8)
             RadioButtonInt("Control", value: modeBinding, buttonValue: 1)
 
             SameLine(spacing: 12)
-            Button(window.isScreenLocked ? "Unlock" : "Lock...", size: ImVec2(66, 0)) { [self] in
+            Button(window.isScreenLocked ? "Unlock" : "Lock...", size: ImVec2(72, 0)) { [self] in
                 guard let m = machine else { return }
                 if window.isScreenLocked {
                     ana.setScreenLocked(for: m, locked: false, message: "", useHelper: useHelper(for: m))
@@ -507,29 +524,65 @@ struct ANARemoteScreenView: Screen {
                 }
             }
             SameLine(spacing: 6)
-            Button("Share...", size: ImVec2(66, 0)) { [self] in
+            Button("Copy...", size: ImVec2(66, 0)) { [self] in
                 if let m = machine {
-                    ana.openShareScreenDialog(for: m)
+                    ana.copyItemsTargetMachineID = m.id
+                }
+                window.showCopyItemsModal = true
+            }
+            SameLine(spacing: 6)
+            let actionsPopupID = "##ana_win_actions_\(window.id.uuidString)"
+            Button("Actions...", size: ImVec2(84, 0)) {
+                OpenPopup.now(actionsPopupID)
+            }
+            Popup(actionsPopupID) { [self] in
+                MenuItem("Share Screen...") { [self] in
+                    if let m = machine {
+                        ana.openShareScreenDialog(for: m)
+                    }
+                }
+                Separator()
+                MenuItem("Copy Items...") { [self] in
+                    if let m = machine {
+                        ana.copyItemsTargetMachineID = m.id
+                    }
+                    window.showCopyItemsModal = true
+                }
+                MenuItem("Quit Applications...") { [self] in
+                    if let m = machine {
+                        ana.quitAppsTargetMachineID = m.id
+                    }
+                    window.showQuitAppsModal = true
+                }
+                Separator()
+                MenuItem("Send Message...") { [self] in
+                    window.messageTitleDraft = "Message from Administrator"
+                    window.messageBodyDraft = ""
+                    window.showSendMessageModal = true
+                }
+                MenuItem("Text Chat...") { [self] in
+                    if let m = machine {
+                        ana.openTextChat(for: m, useHelper: useHelper(for: m))
+                    }
+                }
+                MenuItem("Audio Announce / Talk...") { [self] in
+                    if let m = machine {
+                        ana.audioController.open(for: m)
+                    }
+                }
+                Separator()
+                MenuItem("Computer Info...") { [self] in
+                    if let m = machine {
+                        ana.requestInventory(for: m, useHelper: useHelper(for: m), targetWindow: window)
+                    }
                 }
             }
             SameLine(spacing: 6)
-            Button("Message...", size: ImVec2(78, 0)) { [self] in
-                window.messageTitleDraft = "Message from Administrator"
-                window.messageBodyDraft = ""
-                window.showSendMessageModal = true
-            }
-            SameLine(spacing: 6)
-            Button("Info...", size: ImVec2(54, 0)) { [self] in
-                if let m = machine {
-                    ana.requestInventory(for: m, useHelper: useHelper(for: m), targetWindow: window)
-                }
-            }
-            SameLine(spacing: 6)
-            Button("Refresh", size: ImVec2(62, 0)) { [self] in
+            Button("Refresh", size: ImVec2(68, 0)) { [self] in
                 ana.requestFullFrameRefresh(for: window)
             }
             SameLine(spacing: 6)
-            Button("Disconnect", size: ImVec2(78, 0)) { [self] in
+            Button("Disconnect", size: ImVec2(86, 0)) { [self] in
                 ana.disconnectRemoteWindow(window)
             }
 
@@ -605,9 +658,21 @@ struct ANARemoteScreenView: Screen {
                 Text(statsText)
             }
 
-            // Per-window Send Message, Lock Curtain, Computer Info, and Share Screen modals
+            // Per-window Send Message, Lock Curtain, Copy Items, Quit Apps, Computer Info, and Share Screen modals
             renderWindowMessageModal(machine: machine)
             renderWindowLockModal(machine: machine)
+            ANACopyItemsModal(
+                appState: appState,
+                popupID: "Copy Items###ana_win_copy_\(window.id.uuidString)",
+                trigger: window.$showCopyItemsModal,
+                targetMachine: machine
+            )
+            ANAQuitAppsModal(
+                appState: appState,
+                popupID: "Quit Applications###ana_win_quit_\(window.id.uuidString)",
+                trigger: window.$showQuitAppsModal,
+                targetMachine: machine
+            )
             renderWindowInventoryModal()
             if !appState.showMainWindow {
                 ANAShareScreenModal(appState: appState)
@@ -675,7 +740,12 @@ struct ANARemoteScreenView: Screen {
     private func handleRemoteKeyboardInput() {
         guard window.isControlMode, !window.isScreenLocked else { return }
         guard UI.isWindowFocused(), !UI.isWantTextInput else { return }
-        guard !window.showSendMessageModal, !window.showLockCurtainModal, !window.showInventoryModal, !ana.shareScreen.showModal else { return }
+        guard !window.showSendMessageModal,
+              !window.showLockCurtainModal,
+              !window.showInventoryModal,
+              !window.showCopyItemsModal,
+              !window.showQuitAppsModal,
+              !ana.shareScreen.showModal else { return }
 
         let mods = currentModifiers()
 

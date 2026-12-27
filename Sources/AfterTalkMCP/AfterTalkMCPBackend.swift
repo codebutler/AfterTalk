@@ -428,6 +428,56 @@ public protocol AfterTalkMCPBackend: Sendable {
         credentials: CredentialRef?,
         timeoutSeconds: Double
     ) async throws -> Value
+    func anaCopyItems(
+        target: String?,
+        anaSessionID: String?,
+        localPaths: [String],
+        destination: String?,
+        conflictPolicy: String?,
+        copyAndOpen: Bool,
+        unwrapArchives: Bool,
+        fileType: String?,
+        creator: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
+    func anaQuitApps(
+        target: String?,
+        anaSessionID: String?,
+        appName: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
+    func anaAnnounceAudio(
+        target: String?,
+        anaSessionID: String?,
+        filePath: String?,
+        chime: Bool,
+        toneHz: Double?,
+        durationSeconds: Double?,
+        codec: String?,
+        sampleRateHz: Double?,
+        gain: Double?,
+        paceRealTime: Bool,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
+    func anaChat(
+        action: String,
+        target: String?,
+        anaSessionID: String?,
+        message: String?,
+        adminName: String?,
+        sinceSequence: UInt64?,
+        waitSeconds: Double?,
+        disconnectSession: Bool,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
 
     // MARK: Timbuktu Pro Remote Screen, Control & FlashNotes
     func timbuktuDiscover(

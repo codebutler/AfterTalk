@@ -98,6 +98,26 @@ public enum ANAConstants {
     /// Maximum administrator password slots on Classic ANA/ARD clients (`5`; `PROC_600.bin`).
     public static let maxClassicPasswordSlots: Int = 5
 
+    /// Fixed payload size of opcode `0x0035 sub=1` Text Chat Open (`0x102` = `258` bytes;
+    /// `Remote Desktop` `FUN_000639e0 @ 0x000639e0`, `ARD Agent` `FUN_0000ec88 @ 0x0000ec88`).
+    public static let textChatOpenPacketSize: Int = 258
+
+    /// Fixed payload size of opcode `0x0035`/`0x0036` Text Chat control packets (`sub=2` close,
+    /// `sub=4` keepalive = `2` bytes; `FUN_000639e0`, `FUN_0000ec88`).
+    public static let textChatControlPacketSize: Int = 2
+
+    /// Maximum MacRoman byte length of a single opcode `0x0035`/`0x0036 sub=3` Pascal `Str255`
+    /// Text Chat line (`255` bytes; `FUN_000639e0`, `FUN_0000ec88`).
+    public static let textChatMaxLineLength: Int = 255
+
+    /// Authentic Text Chat keepalive send interval (`300` ticks at `60` Hz = `5` seconds;
+    /// `Remote Desktop` `FUN_000639e0` & `ARD Agent` `FUN_0000ec88`: `iVar + 300U < TickCount()`).
+    public static let textChatKeepaliveInterval: Duration = .seconds(5)
+
+    /// Authentic Text Chat peer inactivity timeout (`0x708` = `1800` ticks at `60` Hz = `30` seconds;
+    /// `Remote Desktop` `FUN_000639e0` & `ARD Agent` `FUN_0000ec88`: `lastTick + 0x708U < TickCount()`).
+    public static let textChatPeerTimeout: Duration = .seconds(30)
+
     /// 4-byte ASCII `"Mike"` (`0x4D 0x69 0x6B 0x65`) trailer appended to `0x7D00` Classic
     /// ANA 4.0 / Classic ARD 1.0–1.2 login packets (`68` bytes total when `0x7D01` replied `100`;
     /// `Remote Desktop` `FUN_0000b08c`, `PROC_600.bin` `FUN_10001888`).
@@ -431,6 +451,10 @@ public enum ANAOpcodes {
     public static let netBootEnumerate: UInt16 = 0x0030
     /// Agent → Admin: NetBoot BSDP image entry (`516` B).
     public static let netBootEntry: UInt16 = 0x0031
+    /// Both: Audio Announce / Talk session control (`516` B = `0x204`; `1`=startReceive/Announce, `2`=startTalk, `3`=startSend, `4`=stop, `8`=queryStatus; `naprivs & 0x80000001`; Classic `PROc 1001` `FUN_00004936`).
+    public static let audioControl: UInt16 = 0x0032
+    /// Both: Audio data stream (raw audio payload `<= 512` B: 8-bit unsigned PCM `'NONE'`, MACE 3:1 `'MAC3'`, or MACE 6:1 `'MAC6'`; Classic `PROc 1001` `FUN_00004bf2` / `FUN_00005cee`).
+    public static let audioData: UInt16 = 0x0033
     /// Admin → Agent: Verify disk / Disk First Aid (`naprivs & 0x80000040`).
     public static let verifyDisk: UInt16 = 0x0034
     /// Admin → Agent: Text chat (`naprivs & 0x80000001`).
@@ -490,10 +514,14 @@ public struct ANAStatusCode: RawRepresentable, Sendable, Equatable, Hashable, Cu
     public static let notFound = ANAStatusCode(rawValue: 3)
     /// Invalid path (`4` from `Handler_0x42`).
     public static let badPath = ANAStatusCode(rawValue: 4)
+    /// Workstation sound input/output hardware is already in use (`7`; `STR# 1250` #7, `PROc 1001` `FUN_0000543c`).
+    public static let soundHardwareInUse = ANAStatusCode(rawValue: 7)
     /// Authenticated user lacks required `naprivs` bit (`0x0013` = 19).
     public static let noPrivileges = ANAStatusCode(rawValue: 0x0013)
     /// Client workstation is busy or local admin app is running (`0x0014` = 20).
     public static let busy = ANAStatusCode(rawValue: 0x0014)
+    /// Workstation does not support two-way Talk (no full-duplex mic or PowerBook Duo; `0x0015` = 21, `STR# 1250` #21, `PROc 1001` `FUN_00004936`).
+    public static let talkNotSupported = ANAStatusCode(rawValue: 0x0015)
     /// Operation blocked because screen sharing is currently active (`0x0018` = 24).
     public static let screenSharingActive = ANAStatusCode(rawValue: 0x0018)
     /// Operation disallowed or resource busy (`0x001D` = 29).
@@ -519,8 +547,10 @@ public struct ANAStatusCode: RawRepresentable, Sendable, Equatable, Hashable, Cu
         case .generalError: return "Error (1)"
         case .notFound: return "Not found (3)"
         case .badPath: return "Invalid path (4)"
+        case .soundHardwareInUse: return "Sound hardware in use (7)"
         case .noPrivileges: return "Insufficient privileges (0x13)"
         case .busy: return "Client busy / local admin running (0x14)"
+        case .talkNotSupported: return "Talk not supported by workstation (0x15)"
         case .screenSharingActive: return "Screen sharing active (0x18)"
         case .disallowed: return "Operation disallowed (0x1D)"
         case .screenLocked: return "Screen is locked (0x1E)"

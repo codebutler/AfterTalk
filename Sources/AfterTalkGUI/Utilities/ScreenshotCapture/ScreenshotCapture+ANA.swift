@@ -155,6 +155,7 @@ extension ScreenshotCapture {
         await waitFrames(350)
         await snap("ana-inventory.png", in: outputDir, focusedOnly: true)
         ana.showInventoryModal = false
+        NativeWindowManager.shared.dismissAllModals()
         await waitFrames(200)
 
         // 5b. Classic Mac OS 9 Platinum Share Screen dialog over Chooser (Light + Dark Platinum)
@@ -169,11 +170,44 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("ana-share-screen-dark.png", in: outputDir, focusedOnly: true)
 
+            NativeWindowManager.shared.dismissAllModals()
             ana.shareScreen.showModal = false
             appState.selectAppearanceMode(prevAppearance)
             await waitFrames(200)
         }
 
+        // 5c. Copy Items & Quit Applications Platinum dialogs (Light + Dark Platinum)
+        if let first = ana.machines.first {
+            let prevAppearance = appState.currentAppearanceMode
+
+            appState.selectAppearanceMode(.light)
+            ana.copyItemsSourcePathDraft = "/Users/Shared/MacLab/SimpleText_1.4.bin"
+            ana.copyItemsDestIndex = 0 // Desktop Folder
+            ana.copyItemsConflictMode = 1 // Replace existing item
+            ana.openCopyItemsModal(for: first)
+            await waitFrames(350)
+            await snap("ana-copy-items-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            await waitFrames(300)
+            await snap("ana-copy-items-dark.png", in: outputDir, focusedOnly: true)
+            NativeWindowManager.shared.dismissAllModals()
+            ana.showCopyItemsModal = false
+            await waitFrames(200)
+
+            appState.selectAppearanceMode(.light)
+            ana.openQuitAppsModal(for: first)
+            await waitFrames(350)
+            await snap("ana-quit-apps-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            await waitFrames(300)
+            await snap("ana-quit-apps-dark.png", in: outputDir, focusedOnly: true)
+            NativeWindowManager.shared.dismissAllModals()
+            ana.showQuitAppsModal = false
+            appState.selectAppearanceMode(prevAppearance)
+            await waitFrames(200)
+        }
         // 6. Dedicated Remote Screen Control window displaying genuine Mac OS 9.2.2 ANA capture
         appState.showMainWindow = false
         if let first = ana.machines.first {
@@ -192,6 +226,42 @@ extension ScreenshotCapture {
         await waitFrames(400)
         await snap("ana-remote-control.png", in: outputDir, focusedOnly: true)
 
+        // 6b. Classic Mac OS 9 Platinum Audio Announce / Talk window (Light & Dark Platinum)
+        if let first = ana.machines.first {
+            let prevAppearance = appState.currentAppearanceMode
+            ana.remoteWindows.removeAll()
+            appState.selectAppearanceMode(.light)
+            ana.audioController.seedForScreenshot(machine: first)
+            SetWindowFocus.now(ANAAudioDialog.windowID)
+            await waitFrames(350)
+            await snap("ana-audio-dialog-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            SetWindowFocus.now(ANAAudioDialog.windowID)
+            await waitFrames(350)
+            await snap("ana-audio-dialog-dark.png", in: outputDir, focusedOnly: true)
+
+            ana.audioController.stop()
+            ana.audioController.isOpen = false
+            appState.selectAppearanceMode(prevAppearance)
+        }
+
+        // 6c. Dedicated Platinum Text Chat window (Light & Dark Platinum)
+        if let first = ana.machines.first {
+            let prevAppearance = appState.currentAppearanceMode
+            ana.remoteWindows.removeAll()
+            appState.selectAppearanceMode(.light)
+            ana.openDemoTextChat(for: first)
+            await waitFrames(400)
+            await snap("ana-text-chat-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            await waitFrames(350)
+            await snap("ana-text-chat-dark.png", in: outputDir, focusedOnly: true)
+            appState.selectAppearanceMode(prevAppearance)
+        }
+
+        ana.chatWindows.removeAll()
         ana.remoteWindows.removeAll()
         ana.stopAll()
 
