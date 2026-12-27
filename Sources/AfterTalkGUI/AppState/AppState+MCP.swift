@@ -64,6 +64,7 @@ extension AppState {
             case .arapActivity: return "arap_activity"
             case .mcpActivity: return "mcp_activity"
             case .anaRemoteScreen(let win): return "ana_remote:\(win.id.uuidString)"
+            case .anaTextChat(let win): return "ana_chat:\(win.id.uuidString)"
             case .timbuktuRemoteScreen(let win): return "timbuktu_remote:\(win.id.uuidString)"
             case .setupWizard: return "setup_wizard"
             case nil: return "none"
@@ -121,6 +122,7 @@ extension AppState {
                 "arap_activity": .bool(showARAPActivity),
                 "mcp_activity": .bool(showMCPActivity),
                 "ana_remote_windows": .int(anaService.remoteWindows.filter(\.isOpen).count),
+                "ana_chat_windows": .int(anaService.chatWindows.filter(\.isOpen).count),
                 "timbuktu_remote_windows": .int(timbuktuService.remoteWindows.filter(\.isOpen).count),
                 "browsers": .array(browserValues),
                 "disk_images": .array(diskImageValues),

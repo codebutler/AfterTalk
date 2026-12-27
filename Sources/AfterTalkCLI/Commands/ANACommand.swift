@@ -11,6 +11,7 @@
 // - `aft ana status <host>`            Unauthenticated 0x14->0x01 226 B workstation status beacon
 // - `aft ana info <host>`              Fetch hardware & software inventory report (0x16 / 0x01 / 0x23)
 // - `aft ana message <host> <text>`    Send administrator text message dialog (0x1E)
+// - `aft ana chat <host>`              Real-time two-way Text Chat session (0x35/0x36)
 // - `aft ana lock <host>`              Engage Screen Curtain with optional message (0x1F)
 // - `aft ana unlock <host>`            Release Screen Curtain (0x1F)
 // - `aft ana launch <host> <app>`      Open/launch an application or item (0x42)
@@ -41,6 +42,7 @@ struct ANACommand: AsyncParsableCommand {
             Privileges.self,
             Info.self,
             Message.self,
+            Chat.self,
             Lock.self,
             Unlock.self,
             Launch.self,
@@ -940,6 +942,150 @@ struct ANACommand: AsyncParsableCommand {
                 try? await session.stopObserving()
             }
             print("Sent ANA input '\(action)' to \(host).")
+        }
+    }
+
+    // MARK: - aft ana chat <host>
+
+    /// Open a real-time two-way ANA 4.0 / ARD 1.0–1.2 Text Chat session (`0x0035` / `0x0036`)
+    /// with a Classic Mac OS 8.1–9.2.2 or Mac OS X workstation (`Text Chat With Administrator`).
+    struct Chat: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "chat",
+            abstract: "Start a real-time two-way Text Chat session (0x0035/0x0036) with an ANA/ARD workstation"
+        )
+
+        @OptionGroup var parent: ANACommand
+        @OptionGroup var transport: TransportOptions
+        @OptionGroup var auth: AuthOptions
+
+        @Argument(help: "Workstation NBP 'MLS 2.0' name, AppleTalk address (net.node[.39]), or IPv4 host")
+        var host: String
+
+        @Option(name: .long, help: "Send an initial message immediately upon opening Text Chat")
+        var message: String?
+
+        @Option(name: .long, help: "Non-interactive wait timeout in seconds for a remote reply before closing")
+        var waitReply: Double?
+
+        @Option(name: .long, help: "Keep the chat open for this many seconds (sending keepalives) before closing cleanly")
+        var duration: Double?
+
+        @Flag(name: .long, help: "Print live typing updates as the workstation user types before pressing Next Line")
+        var showTyping: Bool = false
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let adminComputer = auth.adminName.isEmpty ? "AfterTalk" : auth.adminName
+            let initialMessage = message
+            let waitReplySecs = waitReply
+            let holdDurationSecs = duration
+            let printTyping = showTyping
+            let targetHost = host
+
+            try await ANACommand.withConnectedSession(
+                host: targetHost,
+                transport: transport,
+                auth: auth,
+                globalOptions: parent.root.globalOptions
+            ) { session in
+                let chat = try await session.startTextChat(
+                    adminName: adminComputer,
+                    adminUserName: auth.user
+                )
+                print("Text Chat opened with \(chat.workstationName) as '\(adminComputer)'.")
+
+                if let initial = initialMessage, !initial.isEmpty {
+                    let sent = try await chat.sendMessage(initial)
+                    for msg in sent {
+                        print("[\(adminComputer)] \(msg.text)")
+                    }
+                }
+
+                // Scripted / non-interactive mode when `--wait-reply` or `--duration` is supplied.
+                if waitReplySecs != nil || holdDurationSecs != nil {
+                    let maxSeconds = max(waitReplySecs ?? 0, holdDurationSecs ?? 0)
+                    let stopOnFirstReply = (waitReplySecs != nil && holdDurationSecs == nil)
+                    let deadlineTask = Task {
+                        try? await Task.sleep(for: .milliseconds(max(100, Int(maxSeconds * 1000))))
+                        await chat.close()
+                    }
+                    defer { deadlineTask.cancel() }
+
+                    var lastTyping = ""
+                    for await event in chat.events {
+                        switch event {
+                        case .opened:
+                            break
+                        case .peerTyping(let draft):
+                            lastTyping = draft
+                            if printTyping, !draft.isEmpty {
+                                print("[\(chat.workstationName) typing] \(draft)")
+                            }
+                        case .message(let msg):
+                            if msg.sender == .remote {
+                                print("[\(chat.workstationName)] \(msg.text)")
+                                if stopOnFirstReply {
+                                    await chat.close()
+                                }
+                            }
+                        case .keepaliveReceived:
+                            break
+                        case .closed(let reason):
+                            if !lastTyping.isEmpty, printTyping {
+                                lastTyping = ""
+                            }
+                            print("Text Chat closed (\(reason.rawValue)).")
+                        }
+                    }
+                    return
+                }
+
+                // Interactive mode: stream incoming events while reading lines off the cooperative pool.
+                print("Type a message and press Return to send. Type /quit or press Ctrl-D to end chat.")
+                let wsName = chat.workstationName
+                let eventTask = Task {
+                    for await event in chat.events {
+                        switch event {
+                        case .opened:
+                            break
+                        case .peerTyping(let draft):
+                            if printTyping, !draft.isEmpty {
+                                print("[\(wsName) typing] \(draft)")
+                            }
+                        case .message(let msg):
+                            if msg.sender == .remote {
+                                print("[\(wsName)] \(msg.text)")
+                            }
+                        case .keepaliveReceived:
+                            break
+                        case .closed(let reason):
+                            print("Text Chat closed (\(reason.rawValue)).")
+                        }
+                    }
+                }
+
+                while await chat.state == .active {
+                    guard let rawLine = await TerminalHelpers.readLineAsync(strippingNewline: true) else {
+                        break
+                    }
+                    let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed == "/quit" || trimmed == "/exit" {
+                        break
+                    }
+                    guard !rawLine.isEmpty else { continue }
+                    if await chat.state != .active { break }
+                    do {
+                        _ = try await chat.sendMessage(rawLine)
+                    } catch {
+                        print("Failed to send message: \(error)")
+                        break
+                    }
+                }
+
+                await chat.close()
+                await eventTask.value
+            }
         }
     }
 }
