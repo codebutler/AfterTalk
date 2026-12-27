@@ -155,7 +155,41 @@ extension ScreenshotCapture {
         await waitFrames(350)
         await snap("ana-inventory.png", in: outputDir, focusedOnly: true)
         ana.showInventoryModal = false
+        NativeWindowManager.shared.dismissAllModals()
         await waitFrames(200)
+
+        // 5b. Copy Items & Quit Applications Platinum dialogs (Light + Dark Platinum)
+        if let first = ana.machines.first {
+            let prevAppearance = appState.currentAppearanceMode
+
+            appState.selectAppearanceMode(.light)
+            ana.copyItemsSourcePathDraft = "/Users/Shared/MacLab/SimpleText_1.4.bin"
+            ana.copyItemsDestIndex = 0 // Desktop Folder
+            ana.copyItemsConflictMode = 1 // Replace existing item
+            ana.openCopyItemsModal(for: first)
+            await waitFrames(350)
+            await snap("ana-copy-items-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            await waitFrames(300)
+            await snap("ana-copy-items-dark.png", in: outputDir, focusedOnly: true)
+            NativeWindowManager.shared.dismissAllModals()
+            ana.showCopyItemsModal = false
+            await waitFrames(200)
+
+            appState.selectAppearanceMode(.light)
+            ana.openQuitAppsModal(for: first)
+            await waitFrames(350)
+            await snap("ana-quit-apps-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            await waitFrames(300)
+            await snap("ana-quit-apps-dark.png", in: outputDir, focusedOnly: true)
+            NativeWindowManager.shared.dismissAllModals()
+            ana.showQuitAppsModal = false
+            appState.selectAppearanceMode(prevAppearance)
+            await waitFrames(200)
+        }
 
         // 6. Dedicated Remote Screen Control window displaying genuine Mac OS 9.2.2 ANA capture
         appState.showMainWindow = false

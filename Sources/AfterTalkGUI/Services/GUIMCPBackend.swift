@@ -563,6 +563,54 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         )
     }
 
+    func anaCopyItems(
+        target: String?,
+        anaSessionID: String?,
+        localPaths: [String],
+        destination: String?,
+        conflictPolicy: String?,
+        copyAndOpen: Bool,
+        unwrapArchives: Bool,
+        fileType: String?,
+        creator: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value {
+        try await standalone.anaCopyItems(
+            target: target,
+            anaSessionID: anaSessionID,
+            localPaths: localPaths,
+            destination: destination,
+            conflictPolicy: conflictPolicy,
+            copyAndOpen: copyAndOpen,
+            unwrapArchives: unwrapArchives,
+            fileType: fileType,
+            creator: creator,
+            transport: transport,
+            credentials: credentials,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    func anaQuitApps(
+        target: String?,
+        anaSessionID: String?,
+        appName: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value {
+        try await standalone.anaQuitApps(
+            target: target,
+            anaSessionID: anaSessionID,
+            appName: appName,
+            transport: transport,
+            credentials: credentials,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
     func timbuktuDiscover(transport: TransportSpec?, zone: String?, timeoutSeconds: Double) async throws -> Value {
         try await standalone.timbuktuDiscover(transport: transport, zone: zone, timeoutSeconds: timeoutSeconds)
     }

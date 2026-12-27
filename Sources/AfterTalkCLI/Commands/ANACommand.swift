@@ -44,6 +44,8 @@ struct ANACommand: AsyncParsableCommand {
             Lock.self,
             Unlock.self,
             Launch.self,
+            Copy.self,
+            Quit.self,
             Rename.self,
             EmptyTrash.self,
             Logout.self,
@@ -198,7 +200,7 @@ struct ANACommand: AsyncParsableCommand {
 
     // MARK: - Connection Helper (DDP 0x27/0xAF & UDP 3283)
 
-    private static func withConnectedSession<T>(
+    internal static func withConnectedSession<T>(
         host: String,
         transport: TransportOptions,
         auth: AuthOptions,

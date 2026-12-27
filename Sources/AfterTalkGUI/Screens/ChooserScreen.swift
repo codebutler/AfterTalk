@@ -826,9 +826,15 @@ struct ChooserBodyView: Screen {
             }
         }
         Separator()
+        MenuItem("Copy Items...") { [self] in
+            ana.openCopyItemsModal(for: machine)
+        }
         MenuItem("Open Application...") { [self] in
             ana.launchAppDraft = "SimpleText"
             ana.showLaunchAppModal = true
+        }
+        MenuItem("Quit Applications...") { [self] in
+            ana.openQuitAppsModal(for: machine)
         }
         MenuItem("Empty Trash") { [self] in
             ana.emptyTrash(on: machine, useHelper: useHelper(for: machine))
