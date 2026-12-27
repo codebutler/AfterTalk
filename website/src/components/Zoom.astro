@@ -9,28 +9,55 @@ import Close from '../assets/icons/close.svg';
 </dialog>
 <script>
   const dialog = document.querySelector<HTMLDialogElement>('#viewer')!;
+  const stage = dialog.querySelector('div')!;
+  const caption = dialog.querySelector('p')!;
   const preview = new Image();
-  dialog.querySelector('div')!.append(preview);
+
+  const openImage = (image: HTMLImageElement) => {
+    preview.src = image.currentSrc;
+    preview.alt = image.alt;
+    stage.replaceChildren(preview);
+    caption.textContent = image.alt;
+    dialog.showModal();
+  };
+
   for (const image of document.querySelectorAll<HTMLImageElement>(
     '.sl-markdown-content p img, [data-zoom]',
   )) {
     image.tabIndex = 0;
     image.setAttribute('role', 'button');
     image.setAttribute('aria-haspopup', 'dialog');
-    const open = () => {
-      preview.src = image.currentSrc;
-      preview.alt = image.alt;
-      dialog.querySelector('p')!.textContent = image.alt;
-      dialog.showModal();
-    };
-    image.addEventListener('click', open);
+    image.addEventListener('click', () => openImage(image));
     image.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        open();
+        openImage(image);
       }
     });
   }
+
+  for (const composite of document.querySelectorAll<HTMLElement>('[data-zoom-composite]')) {
+    const openComposite = () => {
+      const clone = composite.cloneNode(true) as HTMLElement;
+      clone.removeAttribute('data-zoom-composite');
+      clone.removeAttribute('tabindex');
+      clone.removeAttribute('role');
+      clone.removeAttribute('aria-haspopup');
+      clone.removeAttribute('aria-label');
+      clone.classList.add('zoom-composite');
+      stage.replaceChildren(clone);
+      caption.textContent = composite.dataset.zoomCaption ?? '';
+      dialog.showModal();
+    };
+    composite.addEventListener('click', openComposite);
+    composite.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openComposite();
+      }
+    });
+  }
+
   dialog.addEventListener('click', () => dialog.close());
 </script>
 <style>
@@ -55,6 +82,17 @@ import Close from '../assets/icons/close.svg';
     max-height: 76dvh;
     object-fit: contain;
   }
+  #viewer :global(.zoom-composite) {
+    width: min(90vw, 1080px, calc(74dvh * 100 / 72));
+    margin: auto;
+    cursor: zoom-out;
+  }
+  #viewer :global(.zoom-composite img) {
+    width: 100%;
+    height: auto;
+    max-width: none;
+    max-height: none;
+  }
   #viewer button {
     display: block;
     color: white;
@@ -70,9 +108,11 @@ import Close from '../assets/icons/close.svg';
     height: 24px;
   }
   #viewer p {
+    color: white;
+    max-width: 68ch;
     font:
       14px/1.4 Inter,
       sans-serif;
-    margin: 12px 0;
+    margin: 14px auto 0;
   }
 </style>

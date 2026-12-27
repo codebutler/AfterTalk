@@ -1,0 +1,58 @@
+---
+import PlatinumImage from './PlatinumImage.astro';
+
+export type CompositeFront =
+  | { gui: string; width: number; height: number }
+  | { src: string; width: number; height: number };
+
+interface Props {
+  back: string;
+  backWidth?: number;
+  backHeight?: number;
+  front: CompositeFront;
+  alt: string;
+}
+
+const { back, backWidth = 1800, backHeight = 1216, front, alt } = Astro.props;
+const base = import.meta.env.BASE_URL;
+
+// Keep every front window balanced inside the 100:72 stage so the back window's
+// titlebar, sidebar, and primary controls stay clearly legible across aspect ratios.
+const STAGE_RATIO = 100 / 72;
+const MAX_FRONT_WIDTH = 66;
+const MAX_FRONT_HEIGHT = 68;
+const frontRatio = front.width / front.height;
+const frontWidthPct = Math.min(
+  MAX_FRONT_WIDTH,
+  Math.round(MAX_FRONT_HEIGHT * (frontRatio / STAGE_RATIO) * 10) / 10,
+);
+---
+
+<div
+  class="window-composite"
+  style={`--front-w: ${frontWidthPct}%`}
+  data-zoom-composite
+  data-zoom-caption={alt}
+  role="button"
+  tabindex="0"
+  aria-haspopup="dialog"
+  aria-label={alt}
+>
+  <div class="composite-window composite-back">
+    <PlatinumImage name={back} width={backWidth} height={backHeight} alt="" zoom={false} />
+  </div>
+  <div class="composite-window composite-front">
+    {'gui' in front ? (
+      <PlatinumImage name={front.gui} width={front.width} height={front.height} alt="" zoom={false} />
+    ) : (
+      <img
+        src={base + front.src}
+        width={front.width}
+        height={front.height}
+        loading="lazy"
+        decoding="async"
+        alt=""
+      />
+    )}
+  </div>
+</div>
