@@ -54,12 +54,13 @@ public final class Application {
     public func run<S: Scene>(
         _ scene: S,
         onConfigure: ((Float) -> Void)? = nil,
+        onAbout: (() -> Void)? = nil,
         onSettings: (() -> Void)? = nil,
         onWillTerminate: (() -> Void)? = nil,
         @NativeMenuBuilder menus: () -> [NativeMenuElement]
     ) {
         let menuElements = menus()
-        run(scene, menuElements: menuElements, onConfigure: onConfigure, onSettings: onSettings, onWillTerminate: onWillTerminate)
+        run(scene, menuElements: menuElements, onConfigure: onConfigure, onAbout: onAbout, onSettings: onSettings, onWillTerminate: onWillTerminate)
     }
 
     /// Runs the main application loop, rendering the given scene each frame.
@@ -69,7 +70,7 @@ public final class Application {
         onConfigure: ((Float) -> Void)? = nil,
         onWillTerminate: (() -> Void)? = nil
     ) {
-        run(scene, menuElements: nil, onConfigure: onConfigure, onSettings: nil, onWillTerminate: onWillTerminate)
+        run(scene, menuElements: nil, onConfigure: onConfigure, onAbout: nil, onSettings: nil, onWillTerminate: onWillTerminate)
     }
 
     @MainActor
@@ -77,6 +78,7 @@ public final class Application {
         _ scene: S,
         menuElements: [NativeMenuElement]?,
         onConfigure: ((Float) -> Void)?,
+        onAbout: (() -> Void)?,
         onSettings: (() -> Void)?,
         onWillTerminate: (() -> Void)?
     ) {
@@ -108,6 +110,7 @@ public final class Application {
                 scene: scene,
                 menuElements: menuElements,
                 onConfigure: onConfigure,
+                onAbout: onAbout,
                 onSettings: onSettings,
                 onWillTerminate: onWillTerminate
             )
@@ -120,6 +123,7 @@ public final class Application {
                 scene: scene,
                 menuElements: menuElements,
                 onConfigure: onConfigure,
+                onAbout: onAbout,
                 onSettings: onSettings,
                 onWillTerminate: onWillTerminate
             )
@@ -137,6 +141,7 @@ public final class Application {
         scene: S,
         menuElements: [NativeMenuElement]?,
         onConfigure: ((Float) -> Void)?,
+        onAbout: (() -> Void)?,
         onSettings: (() -> Void)?,
         onWillTerminate: (() -> Void)?
     ) {
@@ -181,7 +186,7 @@ public final class Application {
         app.delegate = appDelegate
 
         let menuController = menuElements.map {
-            NativeMenuController(appName: appName, menus: $0, onSettings: onSettings)
+            NativeMenuController(appName: appName, menus: $0, onAbout: onAbout, onSettings: onSettings)
         }
         if let menuController {
             app.mainMenu = menuController.mainMenu
@@ -213,6 +218,7 @@ public final class Application {
         scene: S,
         menuElements: [NativeMenuElement]?,
         onConfigure: ((Float) -> Void)?,
+        onAbout: (() -> Void)?,
         onSettings: (() -> Void)?,
         onWillTerminate: (() -> Void)?
     ) {
@@ -264,7 +270,7 @@ public final class Application {
         app.delegate = appDelegate
 
         let menuController = menuElements.map {
-            NativeMenuController(appName: appName, menus: $0, onSettings: onSettings)
+            NativeMenuController(appName: appName, menus: $0, onAbout: onAbout, onSettings: onSettings)
         }
         if let menuController {
             app.mainMenu = menuController.mainMenu

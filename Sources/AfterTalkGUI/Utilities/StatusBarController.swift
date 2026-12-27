@@ -42,9 +42,9 @@ final class StatusBarController {
         if let icon = decodeBundledIcon("menubar_36", isTemplate: true) {
             return icon
         }
-        return decodeBundledIcon("appleTalk_32", isTemplate: false)
+        return decodeBundledIcon("aftertalk_32", isTemplate: false)
         #else
-        return decodeBundledIcon("appleTalk_32", isTemplate: false)
+        return decodeBundledIcon("aftertalk_32", isTemplate: false)
         #endif
     }
 

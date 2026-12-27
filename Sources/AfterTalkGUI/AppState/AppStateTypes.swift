@@ -237,6 +237,7 @@ enum FocusedWindowKind {
     case anaTextChat(ANAChatWindow)
     case timbuktuRemoteScreen(TimbuktuRemoteScreenWindow)
     case setupWizard
+    case about
 }
 
 /// Stable ImGui window IDs so renaming visible titles never breaks focus routing
@@ -262,5 +263,6 @@ enum AfterTalkWindowID {
     static let arapActivity = "###arap_activity"
     static let mcpActivity = "###mcp_activity"
     static let setupWizard = "###setup_wizard"
+    static let about = "###about_aftertalk"
 }
 

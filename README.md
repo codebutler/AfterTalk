@@ -1,4 +1,16 @@
-# AfterTalk
+<p align="center">
+  <img src="docs/screenshots/aftertalk-icon.png" width="64" height="72" alt="AfterTalk">
+</p>
+
+<h1 align="center">AfterTalk</h1>
+
+<p align="center">
+  <a href="docs/REFERENCE.md">Technical reference</a> ·
+  <a href="docs/test-matrix/">Compatibility tests</a> ·
+  <a href="https://github.com/codebutler/AfterTalk/releases">Releases</a> ·
+  <a href="AGENTS.md">Agent Rules</a> ·
+  <a href="LICENSE">License</a>
+</p>
 
 Share files between your vintage Mac and a modern Mac or Linux PC. Open a folder in
 Finder, copy over a favorite app and double-click it just as you remember.
@@ -6,12 +18,6 @@ Finder, copy over a favorite app and double-click it just as you remember.
 AfterTalk also lets you print from classic apps, browse the web in Netscape and control
 your vintage Mac from across the room. You can even invite a friend to connect over
 the Internet.
-
-[Technical reference](docs/REFERENCE.md) ·
-[Compatibility tests](docs/test-matrix/) ·
-[Releases](https://github.com/codebutler/AfterTalk/releases) ·
-[Agent Rules](AGENTS.md) ·
-[License](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-action-dark.png">

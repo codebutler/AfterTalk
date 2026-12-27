@@ -14,6 +14,10 @@ import Utilities
 final class SystemIconTextures {
     static let shared = SystemIconTextures()
 
+    // App logo icons (pixel-art Classic Compact Mac)
+    private(set) var aftertalk32: ImTextureID = ImTextureID_Invalid
+    private(set) var aftertalk128: ImTextureID = ImTextureID_Invalid
+
     // 32x32 icons
     private(set) var folder32: ImTextureID = ImTextureID_Invalid
     private(set) var document32: ImTextureID = ImTextureID_Invalid
@@ -103,6 +107,9 @@ final class SystemIconTextures {
     func loadAll() {
         guard !loaded else { return }
         loaded = true
+
+        aftertalk32 = loadIcon("aftertalk_32")
+        aftertalk128 = loadIcon("aftertalk_128")
 
         folder32 = loadIcon("folder_32")
         document32 = loadIcon("document_32")

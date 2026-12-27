@@ -57,6 +57,7 @@ final class AppState {
     /// Non-persisted hook used only by automated screenshot QA to open a toolbar popup menu.
     var demoOpenToolbarPopupID: String?
     @State var showSetupWizard: Bool = false
+    @State var showAbout: Bool = false
     var hasCompletedSetupWizard: Bool = false
     /// Bypasses the active-services quit alert when restarting after moving into `/Applications`.
     var skipQuitConfirmationForRelaunch: Bool = false

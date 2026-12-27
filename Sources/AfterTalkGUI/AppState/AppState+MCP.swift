@@ -67,6 +67,7 @@ extension AppState {
             case .anaTextChat(let win): return "ana_chat:\(win.id.uuidString)"
             case .timbuktuRemoteScreen(let win): return "timbuktu_remote:\(win.id.uuidString)"
             case .setupWizard: return "setup_wizard"
+            case .about: return "about"
             case nil: return "none"
             }
         }()
@@ -106,6 +107,7 @@ extension AppState {
                 "customize_toolbar": .bool(showCustomizeToolbar),
                 "chooser": .bool(isChooserBodyVisible),
                 "setup_wizard": .bool(showSetupWizard),
+                "about": .bool(showAbout),
                 "settings": .bool(showSettings),
                 "settings_tab": .int(Int(selectedSettingsTab)),
                 "appleshare_activity": .bool(showAppleShareActivity),
@@ -211,6 +213,7 @@ extension AppState {
         case "customize_toolbar": openCustomizeToolbarDialog()
         case "chooser": openChooserWindow()
         case "setup_wizard", "setup_assistant": openSetupWizard()
+        case "about", "about_aftertalk": openAboutDialog()
         case "settings": openSettingsWindow()
         case "appleshare_activity": openAppleShareActivityWindow()
         case "printers", "printing_activity": openPrintersWindow()
@@ -257,6 +260,7 @@ extension AppState {
                     showMainWindow = false
                 case "customize_toolbar": showCustomizeToolbar = false
                 case "setup_wizard", "setup_assistant": setupWizard.skip(appState: self)
+                case "about", "about_aftertalk": showAbout = false
                 case "settings": showSettings = false
                 case "mcp_activity": showMCPActivity = false
                 case "appleshare_activity": showAppleShareActivity = false
