@@ -163,44 +163,23 @@ struct ServerAddressDialog: Screen {
                     Caption("Connect through an RFC 1504 AURP router (Apple Internet Router, jrouter, GlobalTalk).", wrapped: true)
 
                 case .tashTalk:
-                    let devices = state.availableSerialDevices
-                    let refreshW: Float = 68
-                    let pickerW = max(100, fieldWidth - refreshW - 8)
-                    let devPreview: String = {
-                        if let m = devices.first(where: { $0.path == state.addressDraftTashTalkDevice }) {
-                            return m.displayLabel
-                        }
-                        return devices.isEmpty ? "No USB serial devices detected" : state.addressDraftTashTalkDevice
-                    }()
-                    Text("USB Device:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(pickerW)
-                    Combo("##addr_tt_picker", previewValue: devPreview) { [self] in
-                        if devices.isEmpty {
-                            Selectable(
-                                "No USB serial devices detected",
-                                selected: .constant(false),
-                                flags: ImGuiSelectableFlags(ImGuiSelectableFlags_Disabled.rawValue)
-                            ) {}
-                        } else {
-                            ForEachIndex(devices.indices) { i in
-                                let dev = devices[i]
-                                Selectable(dev.displayLabel, selected: .constant(dev.path == state.addressDraftTashTalkDevice)) {
-                                    state.addressDraftTashTalkDevice = dev.path
-                                }
-                            }
-                        }
-                    }
-                    SameLine(spacing: 8)
-                    Button("Refresh", size: ImVec2(refreshW, 0)) { [self] in
-                        state.refreshSerialDevices()
-                    }
-
-                    Text("Device Path:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(fieldWidth)
-                    InputTextWithHint("##addr_tt_path", hint: "/dev/cu.usbserial-...", text: state.$addressDraftTashTalkDevice)
-                        .onSubmit { [self] in submitIfValid() }
+                    SerialDevicePicker(
+                        id: "addr_tt",
+                        fieldLabel: "USB Device:",
+                        emptyPlaceholder: "No USB serial devices detected",
+                        unselectedPlaceholder: "Select USB serial device...",
+                        devices: state.availableSerialDevices,
+                        devicePath: state.$addressDraftTashTalkDevice,
+                        useCustomPath: state.$addressDraftUseCustomTashTalkPath,
+                        labelColX: labelColX,
+                        fieldWidth: fieldWidth,
+                        refreshWidth: 68,
+                        onRefresh: { [self] in
+                            state.refreshSerialDevices()
+                            return state.availableSerialDevices
+                        },
+                        onSubmit: { [self] in submitIfValid() }
+                    )
 
                     Text("Address:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)

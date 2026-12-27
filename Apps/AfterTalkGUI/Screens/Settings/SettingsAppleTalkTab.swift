@@ -254,68 +254,31 @@ extension SettingsScreen {
 
             Spacing()
 
-            let refreshW: Float = 72
-            let pickerW = max(120, boxInnerWidth - labelColX - refreshW - 8)
             let devices = appState.availableSerialDevices
-            let currentPath = appState.tashTalkDevicePath
-
-            let pickerPreview: String = {
-                if let match = devices.first(where: { $0.path == currentPath }) {
-                    return match.displayLabel
-                }
-                if devices.isEmpty {
-                    return "No USB serial devices detected"
-                }
-                if !currentPath.isEmpty {
-                    return currentPath
-                }
-                return "Select USB serial device..."
-            }()
-
-            Text("USB Device:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: labelColX)
-            SetNextItemWidth(pickerW)
-            Combo("##at_tashtalk_picker", previewValue: pickerPreview) { [self] in
-                if devices.isEmpty {
-                    Selectable(
-                        "No USB serial devices detected",
-                        selected: .constant(false),
-                        flags: ImGuiSelectableFlags(ImGuiSelectableFlags_Disabled.rawValue)
-                    ) {}
-                } else {
-                    ForEachIndex(devices.indices) { i in
-                        let dev = devices[i]
-                        let isSelected = (dev.path == currentPath)
-                        Selectable(dev.displayLabel, selected: .constant(isSelected)) {
-                            appState.setTashTalkDevicePath(dev.path)
-                        }
-                    }
-                }
-            }
-            SameLine(spacing: 8)
-            Button("Refresh", size: ImVec2(refreshW, 0)) { [self] in
-                appState.refreshSerialDevices()
-            }
-
             let devicePathBinding = Binding<String>(
                 get: { appState.tashTalkDevicePath },
                 set: { appState.setTashTalkDevicePath($0) }
             )
-            let manualHint: String = {
-                #if os(Linux)
-                return "/dev/ttyUSB0 or /dev/ttyACM0"
-                #else
-                return "/dev/cu.usbserial-... or /dev/cu.usbmodem..."
-                #endif
-            }()
-            Text("Device Path:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: labelColX)
-            SetNextItemWidth(max(120, boxInnerWidth - labelColX))
-            InputTextWithHint("##at_tashtalk_path", hint: manualHint, text: devicePathBinding)
+            SerialDevicePicker(
+                id: "at_tashtalk",
+                fieldLabel: "USB Device:",
+                emptyPlaceholder: "No USB serial devices detected",
+                unselectedPlaceholder: "Select USB serial device...",
+                devices: devices,
+                devicePath: devicePathBinding,
+                useCustomPath: appState.$useCustomTashTalkPath,
+                labelColX: labelColX,
+                fieldWidth: max(120, boxInnerWidth - labelColX),
+                refreshWidth: 72,
+                onRefresh: { [self] in
+                    appState.refreshSerialDevices()
+                    return appState.availableSerialDevices
+                }
+            )
 
             if devices.isEmpty {
                 Spacing()
-                Caption("No USB serial devices detected. Connect a TashTalk USB adapter and click Refresh, or enter a device path manually.", wrapped: true)
+                Caption("No USB serial devices detected. Connect a TashTalk USB adapter and click Refresh, or choose Custom Path... to enter a device path manually.", wrapped: true)
             }
         }
     }

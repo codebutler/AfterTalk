@@ -94,6 +94,7 @@ final class ARAPSharingService {
 
     @State var enableSerial: Bool = false
     @State var serialDevicePath: String = ""
+    @State var useCustomSerialPath: Bool = false
     @State var baudRateIndex: Int32 = ARAPBaudRatePreset.b57600.rawValue
     @State var hardwareFlowControl: Bool = ARAPServerConfiguration.Defaults.serialHardwareFlowControl
     @State var physicalModemAnswer: Bool = false
@@ -429,6 +430,7 @@ final class ARAPSharingService {
     func seedDemo(active: Bool) {
         enableSerial = true
         serialDevicePath = "/dev/cu.usbserial-FT232R"
+        useCustomSerialPath = false
         baudRateIndex = ARAPBaudRatePreset.b57600.rawValue
         hardwareFlowControl = true
         physicalModemAnswer = false
@@ -542,5 +544,6 @@ final class ARAPSharingService {
         selectedClientIndex = -1
         logEntries = []
         errorMessage = ""
+        useCustomSerialPath = false
     }
 }

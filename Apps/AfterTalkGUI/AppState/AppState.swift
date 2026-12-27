@@ -100,6 +100,7 @@ final class AppState {
     @State var addressDraftAURPPeer: String = ""
     @State var addressDraftAURPTarget: String = ""
     @State var addressDraftTashTalkDevice: String = ""
+    @State var addressDraftUseCustomTashTalkPath: Bool = false
     @State var addressDraftTashTalkTarget: String = ""
     @State var addressDraftError: String = ""
 
@@ -149,6 +150,7 @@ final class AppState {
     @State var enableLToUDP: Bool = true
     @State var enableTashTalk: Bool = false
     @State var tashTalkDevicePath: String = ""
+    @State var useCustomTashTalkPath: Bool = false
     @State var availableSerialDevices: [SerialPortDevice] = []
     /// Unified AURP peer specs backed by `routerService`'s AURP tunnel ports (single source of truth).
     var aurpPeers: [String] {

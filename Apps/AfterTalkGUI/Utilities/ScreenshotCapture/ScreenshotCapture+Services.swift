@@ -584,16 +584,18 @@ extension ScreenshotCapture {
 
         let savedEnableTT = appState.enableTashTalk
         let savedPath = appState.tashTalkDevicePath
+        let savedCustomPath = appState.useCustomTashTalkPath
         let savedDevices = appState.availableSerialDevices
         let savedNetworkTab = appState.selectedNetworkSettingsTab
 
-        // 1. Settings -> Network (TashTalk tab) with detected USB serial adapter enabled
+        // 1. Settings -> Network (LocalTalk tab) with detected USB serial adapter enabled (Device Path hidden)
         let demoDevices = [
             SerialPortDevice(path: "/dev/cu.usbserial-FT8A1B2C", name: "cu.usbserial-FT8A1B2C", kind: .usbSerial),
             SerialPortDevice(path: "/dev/cu.usbmodem14101", name: "cu.usbmodem14101", kind: .usbModem),
         ]
         appState.availableSerialDevices = demoDevices
         appState.tashTalkDevicePath = demoDevices[0].path
+        appState.useCustomTashTalkPath = false
         appState.enableTashTalk = true
         appState.selectedNetworkSettingsTab = 1
         appState.nbpBrowser.seedDemo(
@@ -611,9 +613,16 @@ extension ScreenshotCapture {
         await waitFrames(450)
         await snap("tashtalk-settings-detected.png", in: outputDir, focusedOnly: true)
 
-        // 2. Settings -> AppleTalk with graceful "No USB serial devices detected" state
+        // 1b. Settings -> Network (LocalTalk tab) with Custom Path... active (Device Path revealed)
+        appState.tashTalkDevicePath = "/dev/cu.tashtalk-link"
+        appState.useCustomTashTalkPath = true
+        await waitFrames(300)
+        await snap("tashtalk-settings-custom-path.png", in: outputDir, focusedOnly: true)
+
+        // 2. Settings -> Network (LocalTalk tab) with graceful "No USB serial devices detected" state
         appState.availableSerialDevices = []
         appState.tashTalkDevicePath = ""
+        appState.useCustomTashTalkPath = false
         appState.enableTashTalk = false
         appState.nbpBrowser.seedDemo(
             entries: [],
@@ -654,6 +663,7 @@ extension ScreenshotCapture {
         appState.routerService.clearDemo()
         appState.availableSerialDevices = savedDevices
         appState.tashTalkDevicePath = savedPath
+        appState.useCustomTashTalkPath = savedCustomPath
         appState.enableTashTalk = savedEnableTT
         appState.selectedNetworkSettingsTab = savedNetworkTab
         await waitFrames(150)

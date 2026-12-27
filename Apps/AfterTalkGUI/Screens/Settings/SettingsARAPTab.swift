@@ -70,62 +70,26 @@ extension SettingsScreen {
                 Checkbox("Enable Async Serial / Modem Port", value: serialEnableBinding)
 
                 BeginDisabled(!arap.enableSerial) { [self] in
-                    let refreshW: Float = 72
-                    let pickerW = max(120, fieldWidth - refreshW - 8)
-                    let devices = appState.availableSerialDevices
-                    let currentPath = arap.serialDevicePath
-
-                    let pickerPreview: String = {
-                        if let match = devices.first(where: { $0.path == currentPath }) {
-                            return match.displayLabel
-                        }
-                        if !currentPath.isEmpty {
-                            return currentPath
-                        }
-                        return devices.isEmpty ? "No USB serial devices detected" : "Select serial device..."
-                    }()
-
-                    Text("Serial Port:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(pickerW)
-                    Combo("##arap_serial_picker", previewValue: pickerPreview) {
-                        if devices.isEmpty {
-                            Selectable(
-                                "No USB serial devices detected",
-                                selected: .constant(false),
-                                flags: ImGuiSelectableFlags(ImGuiSelectableFlags_Disabled.rawValue)
-                            ) {}
-                        } else {
-                            ForEachIndex(devices.indices) { i in
-                                let dev = devices[i]
-                                let selected = (dev.path == currentPath)
-                                Selectable(dev.displayLabel, selected: .constant(selected)) {
-                                    arap.serialDevicePath = dev.path
-                                    arap.persistConfig()
-                                }
-                            }
-                        }
-                    }
-                    SameLine(spacing: 8)
-                    Button("Refresh", size: ImVec2(refreshW, 0)) { [self] in
-                        appState.refreshSerialDevices()
-                    }
-
                     let pathBinding = Binding<String>(
                         get: { arap.serialDevicePath },
                         set: { arap.serialDevicePath = $0; arap.persistConfig() }
                     )
-                    let pathHint: String = {
-                        #if os(Linux)
-                        return "/dev/ttyUSB0 or /dev/ttyACM0"
-                        #else
-                        return "/dev/cu.usbserial-... or /dev/cu.usbmodem..."
-                        #endif
-                    }()
-                    Text("Device Path:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(fieldWidth)
-                    InputTextWithHint("##arap_serial_path", hint: pathHint, text: pathBinding)
+                    SerialDevicePicker(
+                        id: "arap_serial",
+                        fieldLabel: "Serial Port:",
+                        emptyPlaceholder: "No serial ports detected",
+                        unselectedPlaceholder: "Select serial port...",
+                        devices: appState.availableSerialDevices,
+                        devicePath: pathBinding,
+                        useCustomPath: arap.$useCustomSerialPath,
+                        labelColX: labelColX,
+                        fieldWidth: fieldWidth,
+                        refreshWidth: 72,
+                        onRefresh: { [self] in
+                            appState.refreshSerialDevices()
+                            return appState.availableSerialDevices
+                        }
+                    )
 
                     let baudBinding = Binding<Int32>(
                         get: { arap.baudRateIndex },

@@ -225,6 +225,7 @@ final class AppleTalkRouterService {
 
     @State var ports: [RouterPortDraft] = []
     @State var selectedPortIndex: Int32 = -1
+    var customSerialPathPortIDs: Set<UUID> = []
     @State var selectedSettingsTab: Int32 = 0 // 0 = Ports, 1 = AURP Tunnels
     @State var selectedAURPIndex: Int32 = -1
     @State var aurpPeerDraft: String = ""
@@ -396,7 +397,8 @@ final class AppleTalkRouterService {
     func removeSelectedPort() {
         let idx = Int(selectedPortIndex)
         guard idx >= 0, idx < ports.count else { return }
-        ports.remove(at: idx)
+        let removed = ports.remove(at: idx)
+        customSerialPathPortIDs.remove(removed.id)
         let remainingLocal = localPortIndices
         if remainingLocal.isEmpty {
             selectedPortIndex = -1
@@ -793,6 +795,7 @@ final class AppleTalkRouterService {
         errorMessage = ""
         snapshot = .stopped
         activityLog.removeAll()
+        customSerialPathPortIDs.removeAll()
         loadPersistedPorts()
     }
 }
