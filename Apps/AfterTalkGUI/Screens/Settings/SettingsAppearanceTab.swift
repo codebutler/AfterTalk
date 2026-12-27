@@ -149,7 +149,7 @@ extension SettingsScreen {
             }
 
             Spacing()
-            Checkbox("Open floating toolbar on launch", value: openToolbarBinding)
+            Checkbox("Open toolbar on launch", value: openToolbarBinding)
             SameLine(spacing: 12)
             Button("Customize Toolbar...", size: ImVec2(148, 0)) { [self] in
                 appState.openCustomizeToolbarDialog()
@@ -285,13 +285,10 @@ extension SettingsScreen {
         let swatchSize: Float = 12
         let sy = (cursor.y + 2).rounded()
         let sx = (cursor.x + 2).rounded()
-        let dark = UI.isDarkMode
+        let borderCol = UI.platinumSwatchBorderU32
         DrawList(.window) { dl in
             let fillCol = IM_COL32(c0.0, c0.1, c0.2, 255)
             let accentCol = IM_COL32(c4.0, c4.1, c4.2, 255)
-            let borderCol = dark
-                ? IM_COL32(0x58, 0x58, 0x64, 255)
-                : IM_COL32(0x00, 0x00, 0x00, 255)
             dl.pointee.AddRectFilled(
                 ImVec2(sx, sy),
                 ImVec2(sx + swatchSize, sy + swatchSize),

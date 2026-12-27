@@ -14,8 +14,10 @@ import AppleTalkCore
 
 extension ScreenshotCapture {
     static func runToolbarCaptureSequence(appState: AppState, outputDir: URL) async {
+        let initialAppearance = appState.appearanceOverride ?? .light
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
-        appState.selectAppearanceMode(.light)
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.slpBrowser.clearResults()
@@ -48,10 +50,12 @@ extension ScreenshotCapture {
         await snap("toolbar-state.png", in: outputDir, focusedOnly: true)
 
         // Also verify crisp 50% checkerboard disabled icon in Dark Platinum mode
-        appState.selectAppearanceMode(.dark)
+        appState.appearanceOverride = .dark
+        appState.applyCurrentAppearance()
         await waitFrames(300)
         await snap("toolbar-state-dark.png", in: outputDir, focusedOnly: true)
-        appState.selectAppearanceMode(.light)
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
         await waitFrames(250)
 
         // Open AppleShare 1:1 popup menu so pressed bevel + clean 1:1 menu are both visible

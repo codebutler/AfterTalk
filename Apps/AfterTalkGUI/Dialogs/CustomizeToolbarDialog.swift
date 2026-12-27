@@ -47,7 +47,7 @@ struct CustomizeToolbarDialog: Screen {
                 let col2OffsetX: Float = 178
 
                 PlatinumGroupBox("Toolbar Service Buttons", width: contentWidth) { [self] in
-                    Caption("Choose which services always appear on the floating toolbar:", wrapped: true)
+                    Caption("Choose which services always appear on the toolbar:", wrapped: true)
                     Spacing()
 
                     ForEachIndex(0..<halfCount) { row in

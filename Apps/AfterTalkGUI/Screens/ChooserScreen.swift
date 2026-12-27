@@ -273,9 +273,7 @@ struct ChooserScreen: Screen {
         onSelect: @escaping () -> Void
     ) -> Void {
         let winActive = UI.isWindowActive
-        let iconTint = selected
-            ? (winActive ? ImVec4(0.65, 0.65, 0.78, 1.0) : ImVec4(0.80, 0.80, 0.80, 1.0))
-            : ImVec4(1.0, 1.0, 1.0, 1.0)
+        let iconTint = UI.platinumSelectedIconTintColor(selected: selected, active: winActive)
 
         TapArea(id, size: ImVec2(width, height)) { [self] in
             let origin = UI.cursorPos

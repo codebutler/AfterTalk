@@ -586,7 +586,7 @@ struct AppleTalkToolsScreen: Screen {
                                 Text(r.state.rawValue)
                             } else {
                                 Text(r.state.rawValue)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.65, 0.30, 0.05, 1.0))
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumWarningTextColor)
                             }
 
                             TableNextColumn()

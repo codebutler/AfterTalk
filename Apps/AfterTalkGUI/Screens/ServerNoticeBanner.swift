@@ -148,7 +148,7 @@ struct ServerNoticeBanner: Screen {
                 .tooltip("Dismiss notice (recorded in Connection Info)")
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0.867, 0.867, 0.867, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumWindowBgColor)
         .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
     }
 
