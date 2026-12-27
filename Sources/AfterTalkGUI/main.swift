@@ -113,6 +113,9 @@ struct AfterTalkScene: Scene {
         if state.showMCPActivity {
             MCPActivityScreen(appState: state).render()
         }
+        if state.showMCPAgentInstructions {
+            MCPAgentInstructionsScreen(appState: state).render()
+        }
         for remoteWin in state.anaService.remoteWindows {
             if remoteWin.isOpen {
                 ANARemoteScreenView(window: remoteWin, appState: state).render()
@@ -898,6 +901,22 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.arapActivity)
+                    }
+                }
+                if appState.showMCPActivity {
+                    NativeMenuItem("MCP Activity", isChecked: {
+                        if case .mcpActivity = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+                    }
+                }
+                if appState.showMCPAgentInstructions {
+                    NativeMenuItem("Agent Setup Instructions", isChecked: {
+                        if case .mcpAgentInstructions = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.mcpAgentInstructions)
                     }
                 }
                 if appState.showProgramLinking {

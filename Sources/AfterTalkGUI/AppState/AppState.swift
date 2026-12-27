@@ -88,6 +88,8 @@ final class AppState {
     @State var showNetBootActivity: Bool = false
     @State var showARAPActivity: Bool = false
     @State var showMCPActivity: Bool = false
+    @State var showMCPAgentInstructions: Bool = false
+    let mcpAgentInstructions = MCPAgentInstructionsState()
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
     @State var showServerAddressModal: Bool = false

@@ -111,11 +111,176 @@ final class SetupWizardDefaultsTests: XCTestCase {
         )
         XCTAssertEqual(
             SetupWizardDefaults.claudeCodeMCPCommand(command: "/Applications/After Talk.app/Contents/MacOS/aft"),
-            "claude mcp add aftertalk -- \"/Applications/After Talk.app/Contents/MacOS/aft\" mcp"
+            "claude mcp add aftertalk -- '/Applications/After Talk.app/Contents/MacOS/aft' mcp"
         )
 
         XCTAssertEqual(SetupWizardDefaults.proxyEndpoint(hostIP: "192.168.1.42", port: "1984"), "192.168.1.42:1984")
         XCTAssertEqual(SetupWizardDefaults.proxyEndpoint(hostIP: nil, port: ""), "<this-computer-ip>:1984")
+    }
+
+    // MARK: - Agent Setup Instructions
+
+    private static let appCLI = "/Applications/AfterTalk.app/Contents/MacOS/aft"
+    private static let spacedCLI = "/Users/alice/My Apps/AfterTalk.app/Contents/MacOS/aft"
+
+    private func parseJSONObject(_ text: String, file: StaticString = #filePath, line: UInt = #line) throws -> [String: Any] {
+        let data = try XCTUnwrap(text.data(using: .utf8), file: file, line: line)
+        return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any], file: file, line: line)
+    }
+
+    func testAgentTabsOrderAndTitles() {
+        XCTAssertEqual(
+            MCPAgentKind.allCases.map(\.displayName),
+            ["Claude Code", "Claude Desktop", "Codex", "Cursor", "VS Code", "Other"]
+        )
+        let all = MCPAgentSetupInstructions.allInstructions(context: MCPAgentSetupContext(command: Self.appCLI, platform: .macOS))
+        XCTAssertEqual(all.map(\.agent), MCPAgentKind.allCases)
+        for item in all {
+            XCTAssertFalse(item.summary.isEmpty)
+            XCTAssertTrue(item.summary.contains("Settings > MCP"), "\(item.agent) should mention approval")
+            XCTAssertFalse(item.snippets.isEmpty)
+            // Snippet IDs must be unique so each Copy button tracks its own "Copied!" state
+            XCTAssertEqual(Set(item.snippets.map(\.id)).count, item.snippets.count)
+        }
+    }
+
+    func testClaudeCodeInstructions() {
+        let ctx = MCPAgentSetupContext(command: Self.appCLI, platform: .macOS)
+        let item = MCPAgentSetupInstructions.instructions(for: .claudeCode, context: ctx)
+        XCTAssertNil(item.configFilePath)
+        XCTAssertEqual(item.snippets.count, 1)
+        XCTAssertEqual(item.snippets[0].format, .shell)
+        XCTAssertEqual(item.snippets[0].copyLabel, "Copy Command")
+        XCTAssertEqual(item.snippets[0].text, "claude mcp add aftertalk -- \(Self.appCLI) mcp")
+
+        let spaced = MCPAgentSetupInstructions.instructions(
+            for: .claudeCode,
+            context: MCPAgentSetupContext(command: Self.spacedCLI, platform: .macOS)
+        )
+        XCTAssertEqual(spaced.snippets[0].text, "claude mcp add aftertalk -- '\(Self.spacedCLI)' mcp")
+    }
+
+    func testClaudeDesktopInstructionsAndPlatformPaths() throws {
+        let mac = MCPAgentSetupInstructions.instructions(
+            for: .claudeDesktop,
+            context: MCPAgentSetupContext(command: Self.appCLI, platform: .macOS)
+        )
+        XCTAssertEqual(mac.configFilePath, "~/Library/Application Support/Claude/claude_desktop_config.json")
+        XCTAssertEqual(mac.snippets.first?.format, .json)
+        XCTAssertEqual(mac.snippets.first?.copyLabel, "Copy JSON")
+
+        let root = try parseJSONObject(try XCTUnwrap(mac.snippets.first?.text))
+        let servers = try XCTUnwrap(root["mcpServers"] as? [String: Any])
+        let entry = try XCTUnwrap(servers["aftertalk"] as? [String: Any])
+        XCTAssertEqual(entry["command"] as? String, Self.appCLI)
+        XCTAssertEqual(entry["args"] as? [String], ["mcp"])
+        XCTAssertNil(entry["type"])
+
+        let linux = MCPAgentSetupInstructions.instructions(
+            for: .claudeDesktop,
+            context: MCPAgentSetupContext(command: "/usr/bin/aft", platform: .linux)
+        )
+        XCTAssertEqual(linux.configFilePath, "~/.config/Claude/claude_desktop_config.json")
+    }
+
+    func testCodexCommandAndTOML() {
+        let item = MCPAgentSetupInstructions.instructions(
+            for: .codex,
+            context: MCPAgentSetupContext(command: Self.appCLI, platform: .macOS)
+        )
+        XCTAssertEqual(item.configFilePath, "~/.codex/config.toml")
+        XCTAssertEqual(item.snippets.map(\.format), [.shell, .toml])
+        XCTAssertEqual(item.snippets[0].text, "codex mcp add aftertalk -- \(Self.appCLI) mcp")
+        XCTAssertEqual(item.snippets[1].copyLabel, "Copy TOML")
+        XCTAssertEqual(
+            item.snippets[1].text,
+            """
+            [mcp_servers.aftertalk]
+            command = "\(Self.appCLI)"
+            args = ["mcp"]
+            """
+        )
+
+        // TOML basic strings escape quotes and backslashes
+        XCTAssertEqual(
+            MCPAgentSetupInstructions.codexConfigTOML(command: #"/opt/a"b\aft"#).split(separator: "\n")[1],
+            #"command = "/opt/a\"b\\aft""#
+        )
+        XCTAssertEqual(
+            MCPAgentSetupInstructions.codexCommand(command: Self.spacedCLI),
+            "codex mcp add aftertalk -- '\(Self.spacedCLI)' mcp"
+        )
+    }
+
+    func testCursorInstructions() throws {
+        for platform in [MountPlatformKind.macOS, .linux] {
+            let item = MCPAgentSetupInstructions.instructions(
+                for: .cursor,
+                context: MCPAgentSetupContext(command: Self.spacedCLI, platform: platform)
+            )
+            XCTAssertEqual(item.configFilePath, "~/.cursor/mcp.json")
+            XCTAssertTrue(item.summary.contains(".cursor/mcp.json"))
+            let root = try parseJSONObject(try XCTUnwrap(item.snippets.first?.text))
+            let entry = try XCTUnwrap((root["mcpServers"] as? [String: Any])?["aftertalk"] as? [String: Any])
+            // JSON keeps the raw path (no shell quoting inside JSON strings)
+            XCTAssertEqual(entry["command"] as? String, Self.spacedCLI)
+        }
+    }
+
+    func testVSCodeServersSchema() throws {
+        let item = MCPAgentSetupInstructions.instructions(
+            for: .vsCode,
+            context: MCPAgentSetupContext(command: Self.appCLI, platform: .macOS)
+        )
+        XCTAssertEqual(item.configFilePath, ".vscode/mcp.json")
+        let root = try parseJSONObject(try XCTUnwrap(item.snippets.first?.text))
+        XCTAssertNil(root["mcpServers"], "VS Code uses a top-level \"servers\" key")
+        let entry = try XCTUnwrap((root["servers"] as? [String: Any])?["aftertalk"] as? [String: Any])
+        XCTAssertEqual(entry["type"] as? String, "stdio")
+        XCTAssertEqual(entry["command"] as? String, Self.appCLI)
+        XCTAssertEqual(entry["args"] as? [String], ["mcp"])
+    }
+
+    func testOtherInstructionsWithAndWithoutHTTP() throws {
+        let noHTTP = MCPAgentSetupInstructions.instructions(
+            for: .other,
+            context: MCPAgentSetupContext(command: Self.appCLI, platform: .macOS, httpURL: nil)
+        )
+        XCTAssertEqual(noHTTP.snippets.map(\.format), [.json, .shell])
+        XCTAssertEqual(noHTTP.snippets[0].text, SetupWizardDefaults.mcpClientConfigJSON(command: Self.appCLI))
+        XCTAssertEqual(noHTTP.snippets[1].text, "\(Self.appCLI) mcp")
+        XCTAssertNotNil(noHTTP.note)
+        _ = try parseJSONObject(noHTTP.snippets[0].text)
+
+        let url = MCPAgentSetupInstructions.localHTTPURL(enabled: true, port: "9000")
+        XCTAssertEqual(url, "http://127.0.0.1:9000/mcp")
+        let withHTTP = MCPAgentSetupInstructions.instructions(
+            for: .other,
+            context: MCPAgentSetupContext(command: Self.spacedCLI, platform: .linux, httpURL: url)
+        )
+        XCTAssertEqual(withHTTP.snippets.map(\.format), [.json, .shell, .url])
+        XCTAssertEqual(withHTTP.snippets[1].text, "'\(Self.spacedCLI)' mcp")
+        XCTAssertEqual(withHTTP.snippets[2].text, "http://127.0.0.1:9000/mcp")
+        XCTAssertEqual(withHTTP.snippets[2].copyLabel, "Copy URL")
+        XCTAssertNil(withHTTP.note)
+
+        XCTAssertNil(MCPAgentSetupInstructions.localHTTPURL(enabled: false, port: "9000"))
+        XCTAssertEqual(MCPAgentSetupInstructions.localHTTPURL(enabled: true, port: " "), "http://127.0.0.1:8748/mcp")
+        XCTAssertEqual(MCPAgentSetupInstructions.localHTTPURL(enabled: true, port: "99999"), "http://127.0.0.1:8748/mcp")
+    }
+
+    func testShellQuotingAndJSONEscaping() throws {
+        XCTAssertEqual(MCPAgentSetupInstructions.shellQuoted("/usr/local/bin/aft"), "/usr/local/bin/aft")
+        XCTAssertEqual(MCPAgentSetupInstructions.shellQuoted("/a b/aft"), "'/a b/aft'")
+        XCTAssertEqual(MCPAgentSetupInstructions.shellQuoted("/it's/aft"), #"'/it'\''s/aft'"#)
+        XCTAssertEqual(MCPAgentSetupInstructions.shellQuoted("/$HOME/aft"), "'/$HOME/aft'")
+        XCTAssertEqual(MCPAgentSetupInstructions.shellQuoted(""), "''")
+
+        let tricky = #"/Users/a"b\c/aft"#
+        let root = try parseJSONObject(SetupWizardDefaults.mcpClientConfigJSON(command: tricky))
+        let entry = try XCTUnwrap((root["mcpServers"] as? [String: Any])?["aftertalk"] as? [String: Any])
+        XCTAssertEqual(entry["command"] as? String, tricky)
+        XCTAssertEqual(MCPAgentSetupInstructions.jsonStringLiteral("a\u{01}\n"), #""a\u0001\n""#)
     }
 
     func testCLIPathResolverPriority() {

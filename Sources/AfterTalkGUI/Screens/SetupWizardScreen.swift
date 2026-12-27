@@ -629,7 +629,7 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderMCPStep(width: Float) -> Void {
-        Text("Let Claude Desktop, Claude Code, and Cursor interact with your Classic Macs.")
+        Text("Let AI assistants like Claude, Codex, Cursor, and VS Code work with your Classic Macs.")
             .wrapped()
         Spacing()
 
@@ -641,38 +641,19 @@ struct SetupWizardScreen: Screen {
 
         Spacing()
 
-        PlatinumGroupBox("How to Connect an AI Assistant", width: width) { [self] in
-            let innerW = width - 20
-            Caption("Add to your Claude Desktop or Cursor config:", wrapped: true)
+        PlatinumGroupBox("Connect an AI Assistant", width: width) { [self] in
+            Caption(
+                "Get the exact command or config for Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any other MCP app.",
+                wrapped: true
+            )
             Spacing()
-
-            // Crisp document-well monospace snippet using full path to `aft`
-            let mcpCmdPath = wizard.mcpCommandPath(appState: appState)
-            Child(
-                "##wiz_mcp_snippet",
-                size: ImVec2(innerW, 108),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
-                windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_NoScrollbar.rawValue)
-            ) {
-                MonospaceScope {
-                    Text(SetupWizardDefaults.mcpClientConfigJSON(command: mcpCmdPath))
-                }
+            let agentLabel = "Agent Instructions\u{2026}"
+            let agentBtnW = max(160, ceil(UI.calcTextSize(agentLabel).x + 24))
+            Button("\(agentLabel)##wiz_mcp_agent_instructions", size: ImVec2(agentBtnW, 0)) { [self] in
+                wizard.openAgentInstructions(appState: appState)
             }
-            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(8, 6))
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-
             Spacing()
-            Button("Copy Config JSON", size: ImVec2(148, 0)) { [self] in
-                wizard.copyMCPConfig(appState: appState)
-            }
-            SameLine(spacing: 8)
-            Button("Copy Claude Code Command", size: ImVec2(198, 0)) { [self] in
-                wizard.copyClaudeCodeCommand(appState: appState)
-            }
-            if !wizard.mcpCopyFeedback.isEmpty {
-                SameLine(spacing: 10)
-                Caption(wizard.mcpCopyFeedback).alignTextToFramePadding()
-            }
+            Caption("Each assistant asks for your approval once, the first time it connects.", wrapped: true)
         }
     }
 

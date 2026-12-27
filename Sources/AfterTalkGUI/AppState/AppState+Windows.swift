@@ -192,6 +192,8 @@ extension AppState {
         case .mcpActivity:
             showMCPActivity = false
             _focusedWindow = nil
+        case .mcpAgentInstructions:
+            closeMCPAgentInstructions()
         case .anaRemoteScreen(let win):
             anaService.disconnectRemoteWindow(win)
             _focusedWindow = nil
@@ -226,7 +228,7 @@ extension AppState {
         showWidgetGallery || showSetupWizard || showAbout || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
             || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog
-            || showNetBootActivity || showARAPActivity || showMCPActivity
+            || showNetBootActivity || showARAPActivity || showMCPActivity || showMCPAgentInstructions
             || anaService.remoteWindows.contains(where: \.isOpen)
             || anaService.chatWindows.contains(where: \.isOpen)
             || timbuktuService.remoteWindows.contains(where: \.isOpen)

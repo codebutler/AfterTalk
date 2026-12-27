@@ -1,11 +1,12 @@
 // ScreenshotCapture+MCP.swift
 // AfterTalkGUI
 //
-// Automated Retina Metal screenshot capture sequence for Settings -> MCP
-// and the dedicated MCP Activity window (Light & Dark Platinum modes),
-// triggered via AFTERTALK_MCP_CAPTURE=1.
+// Automated Retina Metal screenshot capture sequence for Settings -> MCP,
+// the Agent Setup Instructions window (all 6 agent tabs in Light & Dark Platinum),
+// and the dedicated MCP Activity window, triggered via AFTERTALK_MCP_CAPTURE=1.
 
 import Foundation
+import AfterTalkClient
 import SwiftImGui
 
 extension ScreenshotCapture {
@@ -25,29 +26,66 @@ extension ScreenshotCapture {
         await waitFrames(400)
         await snap("mcp-settings-light.png", in: outputDir, focusedOnly: true)
 
-        // 2. MCP Activity window (Light Platinum, pending approval + approved clients + recent tool calls)
+        // 2. Agent Setup Instructions window (Light Platinum — all 6 tabs)
         appState.showSettings = false
-        appState.showMCPActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
-        await waitFrames(400)
-        await snap("mcp-activity-light.png", in: outputDir, focusedOnly: true)
+        appState.openMCPAgentInstructions(
+            source: .settings,
+            commandPath: "/Applications/AfterTalk.app/Contents/MacOS/aft"
+        )
+        let lightTabs: [(Int32, String)] = [
+            (0, "mcp-agent-instructions-claude-code-light.png"),
+            (1, "mcp-agent-instructions-claude-desktop-light.png"),
+            (2, "mcp-agent-instructions-codex-light.png"),
+            (3, "mcp-agent-instructions-cursor-light.png"),
+            (4, "mcp-agent-instructions-vscode-light.png"),
+            (5, "mcp-agent-instructions-other-light.png"),
+        ]
+        for (tabIndex, filename) in lightTabs {
+            appState.mcpAgentInstructions.selectTab(tabIndex)
+            SetWindowFocus.now(AfterTalkWindowID.mcpAgentInstructions)
+            await waitFrames(300)
+            await snap(filename, in: outputDir, focusedOnly: true)
+        }
 
-        // 3. MCP Activity window (Dark Platinum)
+        // 3. Agent Setup Instructions window (Dark Platinum — representative tabs)
         appState.appearanceOverride = .dark
         appState.applyCurrentAppearance()
-        await waitFrames(300)
-        await snap("mcp-activity-dark.png", in: outputDir, focusedOnly: true)
+        let darkTabs: [(Int32, String)] = [
+            (0, "mcp-agent-instructions-claude-code-dark.png"),
+            (2, "mcp-agent-instructions-codex-dark.png"),
+            (4, "mcp-agent-instructions-vscode-dark.png"),
+            (5, "mcp-agent-instructions-other-dark.png"),
+        ]
+        for (tabIndex, filename) in darkTabs {
+            appState.mcpAgentInstructions.selectTab(tabIndex)
+            SetWindowFocus.now(AfterTalkWindowID.mcpAgentInstructions)
+            await waitFrames(300)
+            await snap(filename, in: outputDir, focusedOnly: true)
+        }
 
         // 4. Settings -> MCP (Dark Platinum)
-        appState.showMCPActivity = false
+        appState.closeMCPAgentInstructions()
         appState.selectedSettingsTab = 10
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
         await snap("mcp-settings-dark.png", in: outputDir, focusedOnly: true)
 
-        appState.mcpService.clearDemo()
+        // 5. MCP Activity window (Dark Platinum, then Light Platinum)
         appState.showSettings = false
+        appState.showMCPActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+        await waitFrames(350)
+        await snap("mcp-activity-dark.png", in: outputDir, focusedOnly: true)
+
+        appState.appearanceOverride = .light
+        appState.applyCurrentAppearance()
+        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+        await waitFrames(350)
+        await snap("mcp-activity-light.png", in: outputDir, focusedOnly: true)
+
+        appState.mcpService.clearDemo()
+        appState.showMCPActivity = false
         appState.appearanceOverride = initialAppearance
         appState.applyCurrentAppearance()
         await waitFrames(150)

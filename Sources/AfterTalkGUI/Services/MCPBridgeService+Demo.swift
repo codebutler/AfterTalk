@@ -20,7 +20,6 @@ extension MCPBridgeService {
         httpPort = "8748"
         readOnly = false
         errorMessage = ""
-        configCopied = false
         socketPathCopied = false
         updateStatusLine()
 

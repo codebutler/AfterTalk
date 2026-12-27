@@ -326,7 +326,7 @@ Claude Desktop / Cursor configuration (`claude_desktop_config.json` or `.cursor/
 }
 ```
 
-In AfterTalk, configure the built-in MCP bridge, copy the ready-to-paste client config, and review/approve first-time MCP clients or revoke access in **Settings → MCP**, and inspect live tool activity in the dedicated **MCP Activity** window (accessible from the **MCP** toolbar button or **Settings → MCP → Activity…**).
+In AfterTalk, configure the built-in MCP bridge, open **Agent Instructions…** for per-agent setup tabs (Claude Code, Claude Desktop, Codex, Cursor, VS Code, and Other), and review/approve first-time MCP clients or revoke access in **Settings → MCP**, and inspect live tool activity in the dedicated **MCP Activity** window (accessible from the **MCP** toolbar button or **Settings → MCP → Activity…**).
 
 ### Built-in AppleTalk Router (`aft router`)
 
