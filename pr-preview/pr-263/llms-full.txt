@@ -4,9 +4,9 @@
 
 ## Getting started
 
-- [Get started](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/start/): Download AfterTalk, finish Setup Assistant, and make your first connection to a vintage Mac.
+- [Quick start](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/start/): Download AfterTalk, finish Setup Assistant, and make your first connection to a vintage Mac.
 - [Installation](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/): Install AfterTalk on macOS, Debian, Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, or build it from source.
-- [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/): Connect vintage Macs to AfterTalk over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, AURP, or TCP/IP.
+- [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/): Connect vintage Macs to AfterTalk over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, or TCP/IP.
 - [Compatibility](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/compatibility/): Vintage Macs, Apple IIgs, and modern macOS, Linux, Raspberry Pi, and WebAssembly platforms supported by AfterTalk.
 
 ## Features
@@ -17,14 +17,15 @@
 - [Program Linking](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
 - [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/retro-proxy/): Browse modern HTTPS websites in Netscape, Internet Explorer, or Classilla and connect classic email, IRC, and Usenet apps to TLS 1.3 and STARTTLS servers.
 - [Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/peers/): Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
-- [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/): Let Macs on different AppleTalk networks find one another in the Chooser.
+- [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/): Route AppleTalk between local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
 - [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/dial-in/): Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 - [Time Server](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
 - [NetBoot](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/netboot/): Start a compatible PowerPC Mac from a system image on your network.
 
 ## Tools & developers
 
-- [AppleTalk Tools & troubleshooting](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/network-tools/): Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, the macOS Helper daemon, and diagnose common connection issues.
+- [AppleTalk Tools](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/network-tools/): Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
+- [Troubleshooting](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/): Solutions for common AfterTalk issues including AppleTalk over Wi-Fi, Chooser discovery, authentication, OS mounting, and the macOS Helper daemon.
 - [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/): Complete reference for the aft CLI — AppleTalk diagnostics, AFP client and server, printing, remote control, Program Linking, Retro Proxy, MacIP, routing, Internet Peering, Time, NetBoot, Classic Mac archives, and MCP.
 - [MCP & AI assistants](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mcp/): Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
 - [WebAssembly](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/embed/): Run AfterTalk’s AppleTalk and file sharing engine in a web browser, for web apps and in-browser Classic Mac emulators.
@@ -36,7 +37,7 @@
 - [Test matrix](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/test-matrix/)
 - [Complete guide text](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/llms-full.txt)
 
-# Get started
+# Quick start
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/start/
 
@@ -49,7 +50,7 @@ Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTal
 - **macOS 26 or later (Apple Silicon & Intel)** — Open `AfterTalk-<version>-macOS.dmg`, drag **AfterTalk** to Applications and open it. (On macOS 15+, see [Build from source](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/#build-from-source).)
 - **Debian, Ubuntu & Raspberry Pi OS** — Add AfterTalk’s self-hosted APT repository (not in upstream Debian/Ubuntu repos) and install `aftertalk` (desktop + CLI) or `aftertalk-cli` (headless CLI only), or download a `.deb` from GitHub Releases. See [Debian, Ubuntu & Raspberry Pi OS](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/#debian-ubuntu--raspberry-pi-os) for the exact repository setup steps.
 - **Arch Linux & Omarchy** — Add AfterTalk’s self-hosted Pacman repository (`[aftertalk]`) and install `aftertalk` with `pacman`. See [Arch Linux and Omarchy](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/#arch-linux-and-omarchy-pacman).
-- **Linux AppImage or source builds** — See [Installation & platforms](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/) for every package format and build option.
+- **Linux AppImage or source builds** — See [Installation](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/) for every package format and build option.
 
 ## 2. Finish Setup Assistant
 
@@ -64,7 +65,7 @@ Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTal
 
 ## 3. Connect your vintage Mac
 
-Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for emulators), AURP, or TCP/IP — see [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/) for wiring and setup details.
+Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for emulators), or TCP/IP — see [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/) for wiring and setup details.
 
 ## 4. Pick your first task
 
@@ -249,40 +250,42 @@ The compiled CLI is placed at `.build/release/aft`.
 - **macOS app with Finder support (macOS 26+):** Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), run `xcodegen generate`, and build the `AfterTalk` scheme in `AfterTalk.xcodeproj`.
 - **macOS 15+ SwiftPM build (CLI + desktop app without Finder FSKit):** Run `swift build -c release` directly.
 - **Linux desktop app:** Install the development packages for SDL3, OpenGL, `libpng`, and `fuse3`, then run `swift build -c release` to build both `aft` and the desktop app.
+- **Linux raw Ethernet permissions (source builds only):** Prebuilt `.deb` and Arch packages grant network capabilities automatically on install. If you built from source on Linux and want rootless native Ethernet AppleTalk, grant capabilities to your compiled binary:
 
-For WebAssembly builds, see [WebAssembly](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/embed/). For all command-line subcommands, see the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/). Once installed, continue with [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/) or [Get started](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/start/).
+```bash
+sudo setcap cap_net_raw,cap_net_admin=eip .build/release/aft
+```
+
+For WebAssembly builds, see [WebAssembly](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/embed/). For all command-line subcommands, see the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/). Once installed, continue with [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/) or [Quick start](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/start/).
 
 # Connecting vintage Macs
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/
 
-AfterTalk speaks every common way vintage Macs connect to a network, from physical Ethernet and LocalTalk cables to emulators and internet tunnels. You can enable more than one transport at a time in **Settings → Network**.
+AfterTalk supports every common way vintage Macs connect to a local network — physical Ethernet, USB LocalTalk adapters, emulators, and TCP/IP. You can enable more than one transport at a time under **Settings → Network**.
 
 ## Ethernet (EtherTalk)
 
-Any vintage Mac with built-in Ethernet, a NuBus/PDS Ethernet card, or a SCSI-to-Ethernet adapter can connect directly to your modern computer or home switch over AppleTalk Phase 2 (EtherTalk).
+Any vintage Mac with built-in Ethernet, a NuBus or PDS Ethernet card, or a SCSI-to-Ethernet adapter works directly over AppleTalk Phase 2 (EtherTalk).
 
-1. Connect your vintage Mac and modern computer to the same Ethernet switch (or directly with an Ethernet cable). Make sure the switch does not filter multicast or non-IP Ethernet frames.
-2. In AfterTalk, open **Settings → Network → Interfaces**. Leave **Automatically use all active interfaces** selected, or clear it and pick the exact wired Ethernet port.
-3. On **macOS**, install and approve **AfterTalk Helper** under **Settings → Finder** (or click **Enable Helper** in Network settings). macOS restricts raw Ethernet packet access, and the Helper daemon provides it in the background without requiring `sudo`.
-4. On **Linux**, `.deb` and Arch packages grant `cap_net_raw` and `cap_net_admin` automatically. If you built from source, run:
-
-```bash
-sudo setcap cap_net_raw,cap_net_admin=eip /path/to/aft
-```
+1. Connect your vintage Mac and modern computer to the same unmanaged Ethernet switch, or directly to each other with an Ethernet cable.
+2. On **macOS**, **Setup Assistant** installs the **AfterTalk Helper** automatically so AfterTalk can use physical Ethernet without `sudo`. On **Linux**, the `.deb` and Arch packages configure Ethernet access automatically on install.
+3. Open **Settings → Network → Interfaces**. Leave **Automatically use all active interfaces** selected, or clear it to pick a specific wired Ethernet port.
 
 ![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/network-interfaces.png)
 ![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/network-interfaces.png)
 
 *Network interface selection in Settings → Network → Interfaces*
 
-On the vintage Mac, open **Apple menu → Control Panels → AppleTalk** and verify **Connect via** is set to **Ethernet**.
+4. On the vintage Mac, open **Apple menu → Control Panels → AppleTalk**, confirm **Connect via** is set to **Ethernet**, and open the **Chooser**.
 
 ![Mac OS 9.2.2 AppleTalk control panel configured to connect via Ethernet](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/classic/appletalk-ethernet.png)
 
 *Mac OS 9.2.2 AppleTalk control panel set to Ethernet*
 
-In Terminal, pass your Ethernet interface with `--interface`:
+If either computer is on Wi-Fi, see [AppleTalk over Wi-Fi](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/#appletalk-over-wi-fi).
+
+From Terminal, pass your Ethernet interface with `--interface`:
 
 ```bash
 aft talk discover --interface en0
@@ -290,11 +293,11 @@ aft talk discover --interface en0
 
 ## TashTalk USB LocalTalk
 
-Vintage Macs without Ethernet — such as a Macintosh Plus, SE, Classic, PowerBook 100-series, or Apple IIgs — connect through their printer port using LocalTalk or PhoneNET cabling. A **TashTalk** USB adapter connects that LocalTalk network directly to a modern USB port.
+Vintage Macs without Ethernet — such as a Macintosh Plus, SE, Classic, PowerBook 100-series, or Apple IIgs — connect through their printer port using LocalTalk or PhoneNET cabling. A **TashTalk** USB adapter plugs that LocalTalk chain straight into a modern USB port.
 
-AfterTalk talks to TashTalk directly over USB serial at 1,000,000 baud (8N1, RTS/CTS hardware flow control). No separate `tashtalkd` daemon or root privileges are required.
+AfterTalk talks to TashTalk directly over USB serial (1,000,000 baud, 8N1, RTS/CTS) — no separate `tashtalkd` daemon or root privileges needed.
 
-1. Plug the TashTalk adapter into your modern computer and connect it to the vintage Mac’s printer port using PhoneNET adapters and phone cable (with terminators at both ends).
+1. Plug the TashTalk adapter into your modern computer and connect it to the vintage Mac’s printer port using PhoneNET adapters, phone cable, and terminators at both ends.
 2. On the vintage Mac, open the **Chooser** (or **AppleTalk** control panel) and confirm AppleTalk is active on the **Printer Port**.
 3. In AfterTalk, open **Settings → Network → LocalTalk**, select **Enable TashTalk USB LocalTalk**, and pick the adapter under **USB Device**.
 
@@ -313,7 +316,7 @@ To let Macs on a LocalTalk cable see Ethernet Macs and servers, add both ports i
 
 ## LocalTalk over UDP (LToUDP)
 
-**LocalTalk over UDP** sends LocalTalk frames over standard UDP multicast (`239.192.76.84:1954`) with zero elevated privileges. It works out of the box with classic Mac and Apple IIgs emulators — including **Mini vMac**, **Snow**, and **GSport** — as well as **TashRouter**.
+**LocalTalk over UDP** sends LocalTalk frames over standard UDP multicast (`239.192.76.84:1954`) with zero special permissions. It works out of the box with classic Mac and Apple IIgs emulators — including **Mini vMac**, **Snow**, and **GSport** — as well as **TashRouter**.
 
 1. Enable LocalTalk over UDP in your emulator’s network settings.
 2. In AfterTalk, open **Settings → Network → LocalTalk** and select **Enable LocalTalk over UDP**.
@@ -324,28 +327,9 @@ From Terminal, pass `--ltoudp`:
 aft talk discover --ltoudp --all
 ```
 
-## AURP and GlobalTalk
-
-**AURP** (AppleTalk Update-Based Routing Protocol, UDP port `387`) tunnels AppleTalk networks over IP. Use it to connect with an [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), `jrouter`, or a **GlobalTalk** peer.
-
-- In the desktop app, open **Settings → Router → AURP Tunnels**, add your remote peer’s hostname or IP address, and start the router. See [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/) for zone and network-number setup.
-
-![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/router-aurp.png)
-![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/router-aurp.png)
-
-*AURP tunnel configuration in Settings → Router → AURP Tunnels*
-
-- From Terminal, pass `--aurp` to any `aft talk`, `aft afp`, or `aft print` command:
-
-```bash
-aft talk discover --aurp router.example.com --all
-```
-
-To connect directly with another AfterTalk user without manual port forwarding or static IPs, use [Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/peers/) instead.
-
 ## TCP/IP
 
-Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshgarden.org/apps/open-transport) and [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372) or later) and **Mac OS X 10.0 through 10.6** can share files over standard TCP/IP on port `548`, without AppleTalk.
+Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshgarden.org/apps/open-transport) and [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372) or later) and **Mac OS X 10.0 through 10.6** can also share files over standard TCP/IP on port `548`, without AppleTalk.
 
 - In AfterTalk’s **Chooser**, click **Server Address…**, choose **TCP/IP**, and enter the Mac’s IP address or hostname.
 - To let vintage Macs connect to AfterTalk’s shared folders over TCP/IP, select **Enable TCP/IP** under **Settings → AppleShare** (and optionally **Advertise via SLP** for Mac OS 8.5–9 Network Browser or **Advertise via Bonjour** for Mac OS X).
@@ -359,16 +343,10 @@ Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshga
 
 *Mac OS 9.2.2 TCP/IP control panel configured for Ethernet*
 
-## Using Wi-Fi
+## Connecting over the internet
 
-Most Wi-Fi routers and access points drop raw EtherTalk frames, so AppleTalk discovery does not cross Wi-Fi natively — even when your vintage Mac and modern computer are on the same home network.
-
-To run AppleTalk over Wi-Fi, tunnel it over IP with **AURP** (UDP port `387`):
-
-1. Install [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) with the **AppleTalk/IP Wide Area Extension** on the vintage Mac, and configure it to peer with your modern computer’s IP address.
-2. In AfterTalk, open **Settings → Router → AURP Tunnels**, add the vintage Mac’s IP address, and start the router (see [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/)).
-
-If you would rather skip router setup, bypass Wi-Fi by connecting the two computers directly with an Ethernet cable (or a cheap unmanaged Ethernet switch).
+- **[Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/peers/):** Link your AppleTalk network directly to a friend’s over the internet with a single invite code — no port forwarding, static IP, or VPN required.
+- **[AppleTalk Router (AURP & GlobalTalk)](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/#aurp-tunnels):** Tunnel AppleTalk over UDP port `387` to connect with [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), `jrouter`, or **GlobalTalk** peers.
 
 For Macs connected over a serial cable or modem, see [Dial-In](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/dial-in/). To give a LocalTalk-only Mac an IP address over AppleTalk, see [MacIP](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/dial-in/#macip). For every transport flag in Terminal (`--interface`, `--ltoudp`, `--serial-device`, `--aurp`), see [Common AppleTalk transport options](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/#common-appletalk-transport-options) in the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/).
 
@@ -691,6 +669,11 @@ If only **Program Linking…** is available for a Mac, you can [send AppleScript
 
 *Remote Control in AfterTalk’s Chooser*
 
+![Live Remote Control window in AfterTalk displaying a Mac OS 9.2.2 desktop with Observe, Control, Lock, Copy, and Actions toolbar buttons](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/remote-screen.png)
+![Live Remote Control window in AfterTalk displaying a Mac OS 9.2.2 desktop with Observe, Control, Lock, Copy, and Actions toolbar buttons](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/remote-screen.png)
+
+*Controlling a Mac OS 9.2.2 desktop in AfterTalk’s Remote Control window*
+
 ## Remote actions (`Actions…`)
 
 Select a Mac in **Chooser → Remote Control** (or right-click it) and open **Actions…** to run remote administration tools. Available actions depend on the protocol running on the Mac:
@@ -698,9 +681,27 @@ Select a Mac in **Chooser → Remote Control** (or right-click it) and open **Ac
 ### Apple Network Assistant & ARD 1.x
 
 - **Share Screen…** — Project a **Display**, **Window**, **Active Remote Screen**, or **Image File…** (PNG/PPM) from your modern computer onto the vintage Mac’s display. Choose color depth (**Auto (Recommended)**, **Thousands (16-bit Tiles)**, or **256 Colors (8-bit Classic CLUT)**), frame rate (**2–15 fps**), and **Scale to fit Classic Mac display**, then click **Share** (**Stop Sharing** when finished).
+
+![Share Screen dialog in AfterTalk configured to project a modern display to a vintage Mac over Apple Network Assistant](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/remote-share-screen.png)
+![Share Screen dialog in AfterTalk configured to project a modern display to a vintage Mac over Apple Network Assistant](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/remote-share-screen.png)
+
+*Projecting your display onto a vintage Mac with Share Screen*
+
 - **Text Chat…** — Open a live two-way **Text Chat** window (messages appear immediately in the Mac’s *Text Chat With Administrator* window). Press Return or click **Send**, and **End Chat** when done.
+
+![Text Chat window in AfterTalk exchanging live messages with a classic Mac](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/remote-text-chat.png)
+![Text Chat window in AfterTalk exchanging live messages with a classic Mac](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/remote-text-chat.png)
+
+*Live two-way Text Chat with a vintage Mac*
+
 - **Announce / Talk…** — Open **Audio Announce & Talk** for one-way broadcasts (**Announce (One-Way)**) or two-way intercom (**Talk (Two-Way)**). Select a codec (**MACE 3:1**, **8-bit PCM**, or **MACE 6:1**), pick an audio source (**Attention Chime**, **WAV File**, or **Live Microphone**), monitor **Send (TX)** and **Receive (RX)** level meters, and click **Start Announce** / **Start Talk**.
 - **Copy Items…** — Push local files or folders directly to the Mac while preserving dual forks and FinderInfo (with optional **Unwrap MacBinary (.bin) and BinHex (.hqx) archives**). Choose a target under **Place items in** (`Desktop Folder`, `Top Folder of the Disk`, `System Folder`, `Extensions Folder`, `Control Panels Folder`, `Preferences Folder`, `Apple Menu Items Folder`, `Documents Folder`, `Fonts Folder`, `Startup Items Folder`, `Shutdown Items Folder`, `Same Relative Location`, or `Specify full path…`), set conflict handling (**Cancel copy** or **Replace existing item**), and click **Copy** or **Copy and Open**.
+
+![Copy Items dialog in AfterTalk pushing a MacBinary file to a vintage Mac’s Desktop Folder while preserving forks](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/remote-copy-items.png)
+![Copy Items dialog in AfterTalk pushing a MacBinary file to a vintage Mac’s Desktop Folder while preserving forks](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/remote-copy-items.png)
+
+*Pushing files directly to a vintage Mac with Copy Items*
+
 - **Quit Applications…** — Send a Quit Apple Event to every running application on Classic Mac OS (Finder stays open), or log out the console user on Mac OS X ARD.
 - **Info…** & **Message…** — Inspect remote hardware, network, running apps, and mounted volumes (**Computer Info**), or pop up an administrator alert dialog (**Send Message**).
 - **Lock Screen…** / **Unlock Screen** — Engage or release the Screen Curtain with an optional custom message.
@@ -947,33 +948,52 @@ See [`aft p2p`](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cl
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/
 
-AfterTalk can route AppleTalk between two networks, such as a LocalTalk network and an Ethernet network. Macs on each network can then use the servers and printers on the other, and each network appears as a zone in the Chooser.
+AfterTalk can route AppleTalk between local networks — such as a LocalTalk cable and an Ethernet network — and tunnel AppleTalk over IP with **AURP**. Macs on each network can use the file servers and printers on the other, and each network appears as a zone in the Chooser.
 
-## Connect two networks
+## Connect local networks
 
 1. Open **Settings → Router → Ports**. If the router is running, click **Stop** before editing.
 2. Select an existing port or click **Add Port**. For the Ethernet side, choose **EtherTalk** under **Type** and select the wired **Interface**.
 3. For a network you’re setting up from scratch, set **Mode** to **Seed**. Give this port a **Network** range, such as `100` to `105`, and a zone name such as `Studio`.
 4. Add a second port. For a USB LocalTalk adapter, choose **TashTalk (LocalTalk)** and select the **USB Device**. For an emulator using **LocalTalk over UDP**, match its multicast address and port. Assign a different network number, such as `200`, and a zone such as `Workshop`.
-5. Click **Start**, then **Activity…** to check the ports and zones. On the vintage Mac, open the Chooser, select AppleShare and look for a server in the other zone.
+5. Click **Start**, then **Activity…** to check the ports and zones. On the vintage Mac, open the Chooser, select AppleShare, and look for a server in the other zone.
 
 ![Router settings in AfterTalk with an EtherTalk port and a LocalTalk over UDP port](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/12a-router-ports.png)
 ![Router settings in AfterTalk with an EtherTalk port and a LocalTalk over UDP port](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/12a-router-ports.png)
 
 *Router ports in AfterTalk*
 
-## Join a network that already has a router
+### Join a network that already has a router
 
 Select **Non-Seed** to learn network numbers and zones from the existing router. **Soft-Seed** looks for a router first and uses the numbers and zones you entered if it finds none. Keep the number ranges on different networks separate.
 
-For a connection to a remote [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), open **AURP Tunnels**. To connect to another AfterTalk user over the internet, see [Internet peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/peers/).
+## AURP tunnels
+
+**AURP** (AppleTalk Update-Based Routing Protocol, UDP port `387`) tunnels AppleTalk networks over IP. Use it to peer with [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) (with the AppleTalk/IP Wide Area Extension), `jrouter`, or **GlobalTalk** routers — or to tunnel AppleTalk over Wi-Fi from a vintage Mac.
+
+1. Open **Settings → Router → AURP Tunnels** (click **Stop** first if the router is running).
+2. Enter your remote peer’s hostname or IP address (defaults to UDP port `387`), verify the **Local** UDP port, and click **Add**.
+3. Click **Start** to exchange routes and zones with the remote peer. Open **Activity…** to inspect learned routes and zones.
+
+![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/router-aurp.png)
+![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/router-aurp.png)
+
+*AURP tunnel configuration in Settings → Router → AURP Tunnels*
+
+To connect directly with another AfterTalk user without manual port forwarding or static IPs, use [Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/peers/) instead.
 
 ## Start a router from Terminal
 
-This example joins Ethernet to LocalTalk over UDP. Replace `en0` with your Ethernet interface and use network numbers available in your setup.
+This example joins Ethernet to LocalTalk over UDP. Replace `en0` with your Ethernet interface and use network numbers available in your setup:
 
 ```bash
 aft router start --port en0:100-105:Studio --port ltoudp:200:Workshop
+```
+
+You can also query or connect directly over an AURP peer from any `aft talk`, `aft afp`, or `aft print` command using `--aurp`:
+
+```bash
+aft talk discover --aurp router.example.com --all
 ```
 
 See [`aft router`](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/#aft-router--phase-2-appletalk-internet-router) in the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/) for all port specifications and AURP peering options.
@@ -1132,13 +1152,13 @@ aft netboot list --images-dir ~/NetBoot
 
 See [`aft netboot`](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/#aft-netboot--classic-mac-netboot-1020-server) in the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/) for serving NetBoot 1.0/2.0 and inspecting client shadow images.
 
-# AppleTalk Tools & troubleshooting
+# AppleTalk Tools
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/network-tools/
 
-AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to verify cables and routers, see every service advertised on your network, test round-trip latency, decode live AppleTalk packets, and troubleshoot connectivity.
+AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to verify cables and routers, see every service advertised on your network, test round-trip latency, and decode live AppleTalk packets.
 
-## Open the diagnostic tools
+## Open AppleTalk Tools
 
 - **macOS menu bar:** Choose **Network → Network Inspector…**, **Network → Packet Monitor…**, or **Network → Helper Monitor…**.
 - **Toolbar:** Click **Utilities** and choose **Network Inspector…**, **Packet Monitor…**, or **Helper Monitor…**.
@@ -1202,30 +1222,50 @@ aft talk ping --interface en0 Mac9 --count 4 --size 32
 aft talk sniff --interface en0 --filter nbp,asp,zip --hex
 ```
 
-To check TCP/IP discovery protocols as well, run `aft talk discover --slp` (for Mac OS 8.5–9 Network Browser) or `aft talk discover --bonjour` (for Mac OS X). See [`aft talk`](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/#aft-talk--appletalk-diagnostics--dial-in) in the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/) for all discovery, ping, resolve, and packet-sniffer flags.
+To check TCP/IP discovery protocols as well, run `aft talk discover --slp` (for Mac OS 8.5–9 Network Browser) or `aft talk discover --bonjour` (for Mac OS X). See [`aft talk`](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/#aft-talk--appletalk-diagnostics--dial-in) in the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/) for all discovery, ping, resolve, and packet-sniffer flags. For common connection problems, see [Troubleshooting](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/).
 
-## Troubleshooting
+# Troubleshooting
 
-### The Mac is missing from the Chooser
+https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/
+
+Common connection, discovery, and mounting fixes for vintage Macs running with AfterTalk.
+
+## AppleTalk over Wi-Fi
+
+Most Wi-Fi routers and access points drop raw EtherTalk frames, so AppleTalk discovery does not cross Wi-Fi natively — even when your vintage Mac and modern computer are on the same home network.
+
+To run AppleTalk over Wi-Fi, tunnel it over IP with **AURP** (UDP port `387`):
+
+1. Install [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) with the **AppleTalk/IP Wide Area Extension** on the vintage Mac, and configure it to peer with your modern computer’s IP address.
+2. In AfterTalk, open **Settings → Router → AURP Tunnels**, add the vintage Mac’s IP address, and start the router (see [AURP tunnels](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/#aurp-tunnels)).
+
+If you would rather skip router setup, bypass Wi-Fi by connecting the two computers directly with an Ethernet cable (or an unmanaged Ethernet switch).
+
+## The Mac is missing from the Chooser
 
 1. Verify the vintage Mac is awake with File Sharing enabled, and that both machines share a network segment or are linked by an [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/).
-2. In **Settings → Network**, confirm the wired interface is active (or enable **Automatically use all active interfaces**). On macOS, confirm **AfterTalk Helper** is connected in Helper Monitor.
-3. Try connecting directly via **Chooser → AppleShare → Server Address…** using either the Mac’s IP address (**TCP/IP**) or full AppleTalk `net.node.socket` address from `aft talk discover`. If you reach the login prompt, the network path works and only discovery is blocked.
+2. In **Settings → Network → Interfaces**, confirm the wired Ethernet interface is active (or enable **Automatically use all active interfaces**).
+3. Use [AppleTalk Tools](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/network-tools/) (or `aft talk discover --interface en0 --all`) to verify whether NBP packets are reaching your computer.
+4. Try connecting directly via **Chooser → AppleShare → Server Address…** using either the Mac’s IP address (**TCP/IP**) or full AppleTalk `net.node.socket` address. If you reach the login prompt, the network path works and only discovery is blocked.
 
-### My Mac or laptop is on Wi-Fi
+## AfterTalk Helper not connected (macOS)
 
-Most Wi-Fi routers and access points drop raw EtherTalk frames, so AppleTalk discovery does not cross Wi-Fi natively. Tunnel AppleTalk over IP with **AURP** using [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), or connect the two computers directly with Ethernet — see [Using Wi-Fi](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/#using-wi-fi).
+macOS restricts raw Ethernet packet capture (`/dev/bpf`) and native Finder mounting to the background **AfterTalk Helper** daemon.
 
-### Login rejected or missing volumes
+1. Open **Network → Helper Monitor…** (or **Settings → Finder**) and click **Install Helper** / **Enable Helper**.
+2. Approve AfterTalk under **System Settings → General → Login Items & Extensions**.
+3. If you replaced `AfterTalk.app` with a new build, toggle the AfterTalk file system extension off and back on in System Settings.
 
-- Use **Registered User** with an account configured on the Mac’s **Users & Groups** control panel (note that Classic Mac OS limits passwords to 8 characters).
+## Login rejected or missing volumes
+
+- Use **Registered User** with an account configured on the vintage Mac’s **Users & Groups** control panel (note that Classic Mac OS limits passwords to 8 characters).
 - A second password prompt after choosing a disk is requesting a per-volume password.
 
-### Can browse in AfterTalk, but OS mount fails
+## Can browse in AfterTalk, but OS mount fails
 
 If the volume opens in AfterTalk’s built-in file browser, the AFP connection is healthy — check [Mounting shared disks](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#mounting-shared-disks) to verify the macOS FSKit extension approval or Linux `fuse3` setup.
 
-### Missed a server message or shutdown notice
+## Missed a server message or shutdown notice
 
 Right-click empty space in an open volume window and choose **Connection & Volume Info…** to view the last server greeting, broadcast message, or shutdown notice.
 
