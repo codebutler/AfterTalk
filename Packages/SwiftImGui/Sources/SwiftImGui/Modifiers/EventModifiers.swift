@@ -2,10 +2,11 @@ import CImGui
 
 extension UIComponent {
     /// Shows a text tooltip when the previous item is hovered.
-    public func tooltip(_ text: String) -> ModifiedComponent {
-        modifier(
+    public func tooltip(_ text: String, allowWhenDisabled: Bool = false) -> ModifiedComponent {
+        let flags: ImGuiHoveredFlags = allowWhenDisabled ? ImGuiHoveredFlags(ImGuiHoveredFlags_AllowWhenDisabled.rawValue) : 0
+        return modifier(
             after: {
-                if ImGui.IsItemHovered(0) {
+                if ImGui.IsItemHovered(flags) {
                     if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
                         let mouse = ImGui.GetMousePos()
                         NativeWindowManager.shared.enqueueTooltip(anchor: ImVec2(mouse.x + 12, mouse.y + 18)) {

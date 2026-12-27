@@ -458,4 +458,83 @@ extension ScreenshotCapture {
         Application.quit()
     }
 
+    /// Captures Settings → AppleShare in Light and Dark Platinum showing:
+    /// - AppleShare running with live `Add...`, `Remove`, and `Edit...` enabled
+    /// - Global `Read-only access` enabled with clamped `Read-Only (global)` / `LAN Only (RO)`
+    ///   indicators in the Shared Folders table
+    /// - Live `Shared Folder` Edit modal with enabled Volume Name, Read-only, and Peer Access.
+    static func runAppleShareLiveCaptureSequence(appState: AppState, outputDir: URL) async {
+        let initialAppearance = appState.appearanceOverride
+        let sharing = appState.fileSharingService
+        let savedVolumes = sharing.volumes
+        let savedRunning = sharing.isRunning
+        let savedReadOnly = sharing.readOnly
+        let savedAllowGuest = sharing.allowGuest
+        let savedServerName = sharing.serverName
+        let savedTCPAddress = sharing.boundTCPAddress
+        let savedSelectedIdx = sharing.selectedVolumeIndex
+
+        appState.showMainWindow = false
+        appState.selectScheme(10) // Lavender Platinum
+        appState.p2pService.seedDemo()
+
+        sharing.serverName = "Macintosh Quadra"
+        sharing.enableTCP = true
+        sharing.boundTCPAddress = "192.168.1.42"
+        sharing.allowGuest = false
+        sharing.authUsername = "admin"
+        sharing.readOnly = true
+        sharing.isRunning = true
+        sharing.volumes = [
+            SharedVolumeConfig(name: "Software Archive", path: "/Users/Shared/Software Archive", p2pAudience: .trustedReadOnly),
+            SharedVolumeConfig(name: "Drop Box", path: "/Users/Shared/Drop Box", p2pAudience: .trustedReadWrite),
+            SharedVolumeConfig(name: "Private Backups", path: "/Users/Shared/Private Backups", p2pAudience: .localLANOnly),
+        ]
+        sharing.selectedVolumeIndex = 1 // Highlight "Drop Box" ("Read-Only (global)")
+
+        appState.selectedSettingsTab = 2 // AppleShare
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+
+        // 1. Light Platinum: Settings → AppleShare (running, global read-only clamped indicator)
+        appState.appearanceOverride = .light
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("appleshare-live-settings-light.png", in: outputDir, focusedOnly: true)
+
+        // 2. Light Platinum: Live Shared Folder Edit Modal (while AppleShare is running, global RO off to show per-folder checkbox)
+        sharing.readOnly = false
+        sharing.volumes[2].isReadOnly = true
+        sharing.selectedVolumeIndex = 1
+        appState.p2pService.showFolderEditModal = true
+        await waitFrames(400)
+        await snap("appleshare-live-edit-modal-light.png", in: outputDir, focusedOnly: false)
+        NativeWindowManager.shared.dismissAllModals()
+        appState.p2pService.showFolderEditModal = false
+        await waitFrames(250)
+
+        // 3. Dark Platinum: Settings → AppleShare (running, global read-only clamped indicator)
+        sharing.readOnly = true
+        sharing.selectedVolumeIndex = 1
+        appState.appearanceOverride = .dark
+        appState.applyCurrentAppearance()
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("appleshare-live-settings-dark.png", in: outputDir, focusedOnly: true)
+
+        // Restore state
+        appState.showSettings = false
+        sharing.volumes = savedVolumes
+        sharing.isRunning = savedRunning
+        sharing.readOnly = savedReadOnly
+        sharing.allowGuest = savedAllowGuest
+        sharing.serverName = savedServerName
+        sharing.boundTCPAddress = savedTCPAddress
+        sharing.selectedVolumeIndex = savedSelectedIdx
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
+        await waitFrames(150)
+        Application.quit()
+    }
+
 }

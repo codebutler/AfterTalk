@@ -504,6 +504,93 @@ extension StandaloneMCPBackend {
                 "ok": .bool(true),
             ])
 
+        case (.afpServer(let server, _, _), "list_volumes"):
+            let vols = await server.activeVolumes().map { v in
+                Value.object([
+                    "volume_id": .int(Int(v.volumeID)),
+                    "name": .string(v.name),
+                    "is_read_only": .bool(v.isReadOnly),
+                    "p2p_audience": .string(v.access.p2pAudience.rawValue),
+                ])
+            }
+            return .object(["service_id": .string(serviceID), "count": .int(vols.count), "volumes": .array(vols)])
+
+        case (.afpServer(let server, _, _), "add_volume"):
+            guard let localPath = (p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !localPath.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'local_path' (or 'path') is required for add_volume.")
+            }
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: localPath, isDirectory: &isDir), isDir.boolValue else {
+                throw AfterTalkMCPError.invalidArgument("Directory does not exist: \(localPath)")
+            }
+            let rawName = p["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let fallbackName = URL(fileURLWithPath: localPath).lastPathComponent
+            let name = rawName.isEmpty ? (fallbackName.isEmpty ? "Shared" : fallbackName) : rawName
+            let readOnly = p["read_only"]?.boolValue ?? false
+            let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
+            let vid = await server.allocateVolumeID()
+            let vol = LocalFilesystemVolume(name: name, volumeID: vid, rootPath: URL(fileURLWithPath: localPath), readOnly: readOnly)
+            let allowGuest = await server.config.allowGuest
+            let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: readOnly, p2pAudience: audience)
+            await server.addVolume(vol, access: access)
+            return .object([
+                "service_id": .string(serviceID),
+                "volume_id": .int(Int(vid)),
+                "name": .string(name),
+                "is_read_only": .bool(readOnly),
+                "p2p_audience": .string(audience.rawValue),
+                "ok": .bool(true),
+            ])
+
+        case (.afpServer(let server, _, _), "remove_volume"):
+            let targetID: UInt16?
+            if let vid = p["volume_id"]?.intValue, vid > 0 && vid <= Int(UInt16.max) {
+                targetID = UInt16(vid)
+            } else if let name = p["name"]?.stringValue, !name.isEmpty {
+                targetID = await server.activeVolumes().first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })?.volumeID
+            } else {
+                throw AfterTalkMCPError.invalidArgument("'volume_id' or 'name' is required for remove_volume.")
+            }
+            guard let vid = targetID else {
+                return .object(["service_id": .string(serviceID), "removed": .bool(false), "ok": .bool(false)])
+            }
+            let removed = await server.removeVolume(volumeID: vid)
+            return .object(["service_id": .string(serviceID), "volume_id": .int(Int(vid)), "removed": .bool(removed), "ok": .bool(removed)])
+
+        case (.afpServer(let server, _, _), "update_volume"):
+            let currentVolumes = await server.activeVolumes()
+            let existing: AFPServerVolumeSnapshot?
+            if let vid = p["volume_id"]?.intValue, vid > 0 && vid <= Int(UInt16.max) {
+                existing = currentVolumes.first(where: { $0.volumeID == UInt16(vid) })
+            } else if let name = p["name"]?.stringValue, !name.isEmpty {
+                existing = currentVolumes.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
+            } else {
+                throw AfterTalkMCPError.invalidArgument("'volume_id' or 'name' is required for update_volume.")
+            }
+            guard let snap = existing else {
+                return .object(["service_id": .string(serviceID), "updated": .bool(false), "ok": .bool(false)])
+            }
+            let newName = p["new_name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveName = (newName?.isEmpty == false) ? newName : nil
+            let newReadOnly = p["read_only"]?.boolValue
+            let newAudience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:))
+            var access = snap.access
+            if let newReadOnly { access.guestReadOnly = newReadOnly }
+            if let newAudience { access.p2pAudience = newAudience }
+            let updated = await server.updateVolume(
+                volumeID: snap.volumeID,
+                name: effectiveName,
+                isReadOnly: newReadOnly,
+                access: access
+            )
+            return .object([
+                "service_id": .string(serviceID),
+                "volume_id": .int(Int(snap.volumeID)),
+                "updated": .bool(updated),
+                "ok": .bool(updated),
+            ])
+
         case (.afpServer(let server, _, _), "broadcast_message"):
             guard let msg = p["message"]?.stringValue else {
                 throw AfterTalkMCPError.invalidArgument("'message' is required.")

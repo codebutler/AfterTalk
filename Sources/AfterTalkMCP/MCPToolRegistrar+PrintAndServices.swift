@@ -132,7 +132,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "service_action",
-            description: "Execute a live control or inspection action on a host-side AfterTalk service (afp_server: broadcast_message/disconnect_session/disconnect_peer/cancel_shutdown/set_login_message; packet_monitor: clear/set_filters/select_packet; print_server: list_jobs; retro_proxy: clear_log/get_logs/update_config/list_presets; netboot: list_images/reload_images; arap: disconnect_client/list_serial_ports; router: broadcast_rtmp).",
+            description: "Execute a live control or inspection action on a host-side AfterTalk service (afp_server: list_volumes/add_volume/remove_volume/update_volume/broadcast_message/disconnect_session/disconnect_peer/cancel_shutdown/set_login_message; packet_monitor: clear/set_filters/select_packet; print_server: list_jobs; retro_proxy: clear_log/get_logs/update_config/list_presets; netboot: list_images/reload_images; arap: disconnect_client/list_serial_ports; router: broadcast_rtmp).",
             inputSchema: objSchema(
                 properties: [
                     "service_id": ["type": "string"],
@@ -143,7 +143,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.openWorld]
         ), isMutating: { args in
-            let readOnlyActions: Set<String> = ["list_jobs", "get_logs", "list_presets", "list_images", "list_serial_ports"]
+            let readOnlyActions: Set<String> = ["list_volumes", "list_jobs", "get_logs", "list_presets", "list_images", "list_serial_ports"]
             let action = args["action"]?.stringValue?.lowercased() ?? ""
             return !readOnlyActions.contains(action)
         }) { args, _ in

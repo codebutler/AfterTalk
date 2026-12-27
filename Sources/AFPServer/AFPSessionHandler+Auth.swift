@@ -40,9 +40,13 @@ extension AFPSessionHandler {
         }
         guard !isLoggedIn else { return r(.miscErr) }  // "User is already authenticated"
         guard !shared.isGoingDown else { return r(.serverGoingDown) }
-        // Only a UAM this server advertised (FPGetSrvrInfo) for this run.
+        // Only a UAM this server advertised (FPGetSrvrInfo) for this session's origin.
+        // Verified P2P peers (.p2pTrusted / .p2pPublicGuest, already authenticated via Ed25519 + DTLS)
+        // are always permitted Guest ("No User Authent") login even when LAN allowGuest == false;
+        // local LAN/TCP clients remain strictly gated on config.allowGuest (*Inside AppleTalk* p. 13-104).
+        let origin = resolvedSessionOrigin
         guard let uam = AFPServerUAM(name: uamName),
-              config.advertisedUAMs.contains(where: { AFPServerUAM(name: $0) == uam }) else {
+              config.advertisedUAMs(for: origin).contains(where: { AFPServerUAM(name: $0) == uam }) else {
             return r(.badUAM)
         }
         pendingLogin = nil
@@ -476,30 +480,33 @@ extension AFPSessionHandler {
         let timestamp = UInt32(bitPattern: Int32(now.timeIntervalSince1970 - afpEpoch))
         response.append(contentsOf: timestamp.bigEndianBytes)
 
-        // Volume count (one byte: at most 255 volumes are listed, filtered by per-peer/per-user visibility)
-        let visibleVolumes = volumes.filter { volume in
+        // Volume count (one byte: at most 255 volumes are listed, read live from shared state
+        // so newly added or removed folders appear immediately for existing and new sessions;
+        // *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-98–13-99).
+        let liveVolumes = shared.allVolumes()
+        let visibleVolumes = liveVolumes.filter { entry in
             if case .localLAN = resolvedSessionOrigin {
                 // Local LAN preserves classic AFP behavior: all volumes listed in FPGetSrvrParms
                 // unless explicitly hidden via userOverrides.
                 if !isGuest, let name = username,
-                   config.access(for: volume.volumeID).userOverrides.first(where: { MacRomanFastRelString.equal($0.key, name) })?.value == .hidden {
+                   entry.access.userOverrides.first(where: { MacRomanFastRelString.equal($0.key, name) })?.value == .hidden {
                     return false
                 }
                 return true
             }
-            return effectiveAccess(for: volume) != .hidden
+            return effectiveAccess(for: entry) != .hidden
         }
         let listed = visibleVolumes.prefix(Int(UInt8.max))
         response.append(UInt8(listed.count))
 
         // Volume list
-        for volume in listed {
-            // Bit 7: HasPassword.
-            let flags: UInt8 = config.access(for: volume.volumeID).password == nil ? 0x00 : 0x80
+        for entry in listed {
+            // Bit 7: HasPassword (*Inside AppleTalk* p. 13-98).
+            let flags: UInt8 = entry.access.password == nil ? 0x00 : 0x80
             response.append(flags)
 
-            // Volume name (Pascal string, MacRoman)
-            let nameBytes = MacRomanCodec.encode(volume.name) ?? volume.name.data(using: .utf8) ?? Data()
+            // Volume name (Pascal string, MacRoman, max 27 chars)
+            let nameBytes = MacRomanCodec.encode(entry.name) ?? entry.name.data(using: .utf8) ?? Data()
             response.append(UInt8(min(nameBytes.count, 27)))
             response.append(nameBytes.prefix(27))
         }

@@ -43,19 +43,19 @@ extension AFPSessionHandler {
 
         logger.debug("OpenFork: vol=\(volumeID) dir=\(requestDirectoryID) rsrc=\(isResourceFork) mode=0x\(accessMode.hex(4)) bitmap=0x\(bitmap.hex(4))")
 
-        guard let volume = openVolumes[volumeID] else {
+        guard let entry = openVolumeEntry(volumeID) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
         let wantsWrite = accessMode & Self.writeAccess != 0
-        if wantsWrite && isReadOnly(volume) {
+        if wantsWrite && isReadOnly(entry) {
             return .error(AFPServerResultCode.volLocked.rawValue)
         }
 
         var openedRef: UInt16?
         do {
-            let (directoryID, path) = try await resolve(volume, requestDirectoryID, pathname)
+            let (directoryID, path) = try await resolve(entry, requestDirectoryID, pathname)
             guard !path.isEmpty else { return .error(AFPServerResultCode.objectTypeErr.rawValue) }
-            let handle = try await volume.openFork(
+            let handle = try await entry.volume.openFork(
                 directoryID: directoryID,
                 path: path,
                 resourceFork: isResourceFork,
@@ -65,8 +65,8 @@ extension AFPSessionHandler {
             let forkRef = allocateForkRef()
             openedRef = forkRef
             openForks[forkRef] = OpenFork(
-                volume: volume, handle: handle, isResourceFork: isResourceFork, canWrite: wantsWrite,
-                directoryID: directoryID, path: path
+                volumeID: entry.volumeID, volume: entry.volume, handle: handle, isResourceFork: isResourceFork,
+                canWrite: wantsWrite, directoryID: directoryID, path: path
             )
 
             // Build response with file parameters in bitmap order
@@ -75,7 +75,7 @@ extension AFPSessionHandler {
             response.append(contentsOf: forkRef.bigEndianBytes)
 
             // Get file info for requested parameters
-            let fileInfo = try await volume.getFileDirParams(directoryID: directoryID, path: path)
+            let fileInfo = try await entry.volume.getFileDirParams(directoryID: directoryID, path: path)
 
             // File parameters in bitmap order (same as buildFileDirEntry)
             if bitmap & 0x0001 != 0 {  // Attributes
@@ -212,8 +212,8 @@ extension AFPSessionHandler {
 
         logger.debug("GetForkParms: ref=\(forkRef) bitmap=0x\(bitmap.hex(4))")
 
-        guard let fork = openForks[forkRef] else {
-            logger.error("GetForkParms: unknown fork ref \(forkRef)")
+        guard let (fork, _) = await openForkEntry(forkRef) else {
+            logger.error("GetForkParms: unknown or invalidated fork ref \(forkRef)")
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
@@ -254,9 +254,14 @@ extension AFPSessionHandler {
 
         logger.debug("SetForkParms: ref=\(forkRef) bitmap=0x\(bitmap.hex(4)) length=\(forkLength)")
 
-        guard let fork = openForks[forkRef] else {
-            logger.error("SetForkParms: unknown fork ref \(forkRef)")
+        guard let (fork, entry) = await openForkEntry(forkRef) else {
+            logger.error("SetForkParms: unknown or invalidated fork ref \(forkRef)")
             return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+        // Live read-only enforcement (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-141:
+        // FPSetForkParms returns kFPVolLocked -5031 on read-only volumes in AFP 2.0+).
+        if isReadOnly(entry) {
+            return .error(AFPServerResultCode.volLocked.rawValue)
         }
         guard fork.canWrite else {
             return .error(AFPServerResultCode.accessDenied.rawValue)
@@ -307,7 +312,7 @@ extension AFPSessionHandler {
 
         logger.debug("Read: ref=\(forkRef) offset=\(offset) count=\(reqCount) (limited to \(actualCount))")
 
-        guard let fork = openForks[forkRef] else {
+        guard let (fork, _) = await openForkEntry(forkRef) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
@@ -353,8 +358,14 @@ extension AFPSessionHandler {
 
         logger.debug("Write: ref=\(forkRef) offset=\(offset) dataLen=\(writeData?.count ?? 0)")
 
-        guard let fork = openForks[forkRef] else {
+        guard let (fork, entry) = await openForkEntry(forkRef) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        // Live read-only enforcement: if the volume was toggled to read-only while this fork
+        // was already open for writing, immediately reject writes with kFPVolLocked (-5031).
+        if isReadOnly(entry) {
+            return .error(AFPServerResultCode.volLocked.rawValue)
         }
 
         // A fork opened without write access (or on a read-only volume)
@@ -394,7 +405,7 @@ extension AFPSessionHandler {
         }
         let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
         logger.debug("FlushFork: ref=\(forkRef)")
-        guard let fork = openForks[forkRef] else {
+        guard let (fork, _) = await openForkEntry(forkRef) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
@@ -435,7 +446,7 @@ extension AFPSessionHandler {
         let rawLength = UInt32(payload[8]) << 24 | UInt32(payload[9]) << 16
             | UInt32(payload[10]) << 8 | UInt32(payload[11])
 
-        guard let fork = openForks[forkRef] else {
+        guard let (fork, _) = await openForkEntry(forkRef) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
@@ -510,11 +521,11 @@ extension AFPSessionHandler {
 
     func handleCreateFile(_ payload: Data) async -> AFPServerResponse {
         do {
-            let (volume, directory, name, _) = try await target(payload)
+            let (entry, directory, name, _) = try await target(payload)
             guard !name.isEmpty else { return .error(AFPServerResultCode.objectExists.rawValue) }
-            guard !isReadOnly(volume) else { return .error(AFPServerResultCode.volLocked.rawValue) }
-            logger.debug("CreateFile: vol=\(volume.volumeID) dir=\(directory)")
-            try await volume.createFile(directoryID: directory, name: name)
+            guard !isReadOnly(entry) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            logger.debug("CreateFile: vol=\(entry.volumeID) dir=\(directory)")
+            try await entry.volume.createFile(directoryID: directory, name: name)
             return .success()
         } catch {
             logger.error("CreateFile failed: \(error)")
@@ -524,11 +535,11 @@ extension AFPSessionHandler {
 
     func handleCreateDir(_ payload: Data) async -> AFPServerResponse {
         do {
-            let (volume, directory, name, _) = try await target(payload)
+            let (entry, directory, name, _) = try await target(payload)
             guard !name.isEmpty else { return .error(AFPServerResultCode.objectExists.rawValue) }
-            guard !isReadOnly(volume) else { return .error(AFPServerResultCode.volLocked.rawValue) }
-            logger.debug("CreateDir: vol=\(volume.volumeID) dir=\(directory)")
-            let newDirID = try await volume.createDirectory(directoryID: directory, name: name)
+            guard !isReadOnly(entry) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            logger.debug("CreateDir: vol=\(entry.volumeID) dir=\(directory)")
+            let newDirID = try await entry.volume.createDirectory(directoryID: directory, name: name)
             return .success(Data(newDirID.bigEndianBytes))
         } catch {
             logger.error("CreateDir failed: \(error)")
@@ -538,12 +549,12 @@ extension AFPSessionHandler {
 
     func handleDelete(_ payload: Data) async -> AFPServerResponse {
         do {
-            let (volume, directory, name, _) = try await target(payload)
+            let (entry, directory, name, _) = try await target(payload)
             // The volume root cannot be deleted.
             guard !(name.isEmpty && directory == 2) else { return .error(AFPServerResultCode.accessDenied.rawValue) }
-            guard !isReadOnly(volume) else { return .error(AFPServerResultCode.volLocked.rawValue) }
-            logger.debug("Delete: vol=\(volume.volumeID) dir=\(directory)")
-            try await volume.delete(directoryID: directory, path: name)
+            guard !isReadOnly(entry) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            logger.debug("Delete: vol=\(entry.volumeID) dir=\(directory)")
+            try await entry.volume.delete(directoryID: directory, path: name)
             return .success()
         } catch {
             logger.error("Delete failed: \(error)")
@@ -553,18 +564,18 @@ extension AFPSessionHandler {
 
     func handleRename(_ payload: Data) async -> AFPServerResponse {
         do {
-            var (volume, directory, name, reader) = try await target(payload)
+            var (entry, directory, name, reader) = try await target(payload)
             guard let newName = try reader.newName() else { return .error(AFPServerResultCode.paramErr.rawValue) }
             if name.isEmpty {
                 // Renaming a directory named by its ID: its parent holds it.
                 guard directory != 2 else { return .error(AFPServerResultCode.cantRename.rawValue) }
-                let info = try await volume.getFileDirParams(directoryID: directory, path: "")
+                let info = try await entry.volume.getFileDirParams(directoryID: directory, path: "")
                 directory = info.parentDirectoryID
                 name = info.name
             }
-            guard !isReadOnly(volume) else { return .error(AFPServerResultCode.volLocked.rawValue) }
-            logger.debug("Rename: vol=\(volume.volumeID) dir=\(directory)")
-            try await volume.rename(directoryID: directory, oldPath: name, newName: newName)
+            guard !isReadOnly(entry) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            logger.debug("Rename: vol=\(entry.volumeID) dir=\(directory)")
+            try await entry.volume.rename(directoryID: directory, oldPath: name, newName: newName)
             return .success()
         } catch {
             logger.error("Rename failed: \(error)")
@@ -585,13 +596,13 @@ extension AFPSessionHandler {
             let destinationPath = try reader.pathname()
             let newName = try reader.newName()
             if sourcePath.ascendsPastRoot(from: sourceDir) || destinationPath.ascendsPastRoot(from: destinationDir) { return r(.paramErr) }
-            guard let volume = openVolumes[volumeID] else { return r(.paramErr) }
-            if isReadOnly(volume) { return r(.volLocked) }
-            let (sourceParent, sourceName) = try await resolve(volume, sourceDir, sourcePath)
+            guard let entry = openVolumeEntry(volumeID) else { return r(.paramErr) }
+            if isReadOnly(entry) { return r(.volLocked) }
+            let (sourceParent, sourceName) = try await resolve(entry, sourceDir, sourcePath)
             guard !sourceName.isEmpty || sourceParent != 2 else { return r(.cantMove) }  // the root
-            let destination = try await lookUp(volume, destinationDir, destinationPath)
+            let destination = try await lookUp(entry, destinationDir, destinationPath)
             guard destination.isDirectory else { return r(.objectTypeErr) }
-            try await volume.move(directoryID: sourceParent, path: sourceName, to: destination.nodeID, newName: newName)
+            try await entry.volume.move(directoryID: sourceParent, path: sourceName, to: destination.nodeID, newName: newName)
             return .success()
         } catch {
             return failure(error)
@@ -613,7 +624,7 @@ extension AFPSessionHandler {
             let destinationPath = try reader.pathname()
             let newName = try reader.newName()
             if sourcePath.ascendsPastRoot(from: sourceDir) || destinationPath.ascendsPastRoot(from: destinationDir) { return r(.paramErr) }
-            guard let source = openVolumes[sourceVolumeID], let destination = openVolumes[destinationVolumeID] else {
+            guard let source = openVolumeEntry(sourceVolumeID), let destination = openVolumeEntry(destinationVolumeID) else {
                 return r(.paramErr)
             }
             if isReadOnly(destination) { return r(.volLocked) }
@@ -624,11 +635,11 @@ extension AFPSessionHandler {
             let parent = try await lookUp(destination, destinationDir, destinationPath)
             guard parent.isDirectory else { return r(.objectTypeErr) }
             let needed = UInt64(max(0, file.dataForkLength)) + UInt64(max(0, file.resourceForkLength))
-            guard try await destination.getVolumeInfo().freeBytes >= needed else { return r(.diskFull) }
+            guard try await destination.volume.getVolumeInfo().freeBytes >= needed else { return r(.diskFull) }
             let name = newName ?? file.name
-            try await destination.createFile(directoryID: parent.nodeID, name: name)
+            try await destination.volume.createFile(directoryID: parent.nodeID, name: name)
             for resource in [false, true] {
-                try await copyFork(from: source, file: file, resource: resource, to: destination, parent: parent.nodeID, name: name)
+                try await copyFork(from: source.volume, file: file, resource: resource, to: destination.volume, parent: parent.nodeID, name: name)
             }
             var params = SettableFileDirParams()
             params.bitmap = SettableFileDirParams.creationDateBit | SettableFileDirParams.modificationDateBit
@@ -636,7 +647,7 @@ extension AFPSessionHandler {
             params.creationDate = file.creationDate
             params.modificationDate = file.modificationDate
             params.finderInfo = file.finderInfo
-            try await destination.setFileDirParams(directoryID: parent.nodeID, path: name, params: params)
+            try await destination.volume.setFileDirParams(directoryID: parent.nodeID, path: name, params: params)
             return .success()
         } catch {
             return failure(error)
