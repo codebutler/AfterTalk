@@ -938,11 +938,11 @@ python3 -m unittest discover -s scripts/vm-lab
 
 ## Telemetry & Privacy
 
-### Anonymous Launch Telemetry
+### Anonymous Launch & Daily Heartbeat Telemetry
 
-The AfterTalk desktop app sends anonymous usage telemetry (such as app launches, app version, OS/version, and CPU architecture) to [TelemetryDeck](https://telemetrydeck.com/) (`https://nom.telemetrydeck.com/v3/com.codebutler/`) using a locally SHA-256-hashed random install UUID. No IP addresses, hardware serials, usernames, hostnames, AppleTalk zones, or file data are ever collected or stored.
+Release builds of the AfterTalk desktop app and long-running headless `aft` server/daemon commands (`afp serve`, `router start`, `print serve`, `proxy`, `talk arap`/`dialin`, `macip start`, `p2p run`, `time serve`, `netboot serve`, standalone `mcp`, and Linux FUSE `afp mount`) send one anonymous launch ping (`TelemetryDeck.Session.started`) and one periodic heartbeat (`app.heartbeat`) every 24 hours while running to [TelemetryDeck](https://telemetrydeck.com/) (`https://nom.telemetrydeck.com/v3/com.codebutler/`) using a locally SHA-256-hashed random install UUID. Only coarse app version, OS/version, CPU architecture, and runtime surface (`gui` vs. `cli-server`) are sent — no IP addresses, hardware serials, usernames, hostnames, AppleTalk zones, CLI arguments, or file data are ever collected or stored. Short-lived one-shot `aft` commands never send telemetry.
 
-Telemetry is automatically disabled in `DEBUG` builds, CI environments, and screenshot capture runs, and can be opted out anytime in **Settings → Application → General** (**Send anonymous telemetry**) or via `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1`.
+Policy is re-evaluated fresh on launch and before every 24-hour heartbeat tick. Telemetry is automatically disabled in `DEBUG` builds, CI environments, and automated capture/demo/idle-purity runs (`CI`, `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_SCREENSHOT_MODE`, `AFTERTALK_WAYLAND_DEMO`, `AFTERTALK_IDLE_PURITY_CHECK`), and can be opted out anytime in **Settings → Application → General** (**Send anonymous telemetry**) or via `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1`.
 
 ### Anonymous Crash Reporting (macOS & Linux)
 

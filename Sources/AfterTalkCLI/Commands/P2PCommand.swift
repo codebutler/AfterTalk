@@ -557,23 +557,25 @@ struct P2PCommand: AsyncParsableCommand {
             print("Peer Code: \(identity.peerCode)")
             print("Press Ctrl+C to stop.")
 
-            for await event in manager.notifications {
-                switch event {
-                case .incomingTrustRequest(let req):
-                    print("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to connect: \"\(req.note)\"")
-                    print("          Run: aft p2p approve \(req.fingerprint)")
-                case .trustAutoApproved(let peer):
-                    print("[APPROVED] \(peer.displayName) [\(peer.fingerprint)] auto-approved via one-time invite.")
-                case .trustAccepted(let peer):
-                    print("[ACCEPTED] \(peer.displayName) [\(peer.fingerprint)] approved your request!")
-                case .peerConnected(_, let displayName, let relayed):
-                    print("[CONNECTED] \(displayName) (\(relayed ? "Relayed" : "Direct"))")
-                case .peerDisconnected(_, let displayName):
-                    print("[DISCONNECTED] \(displayName)")
-                case .peerRevoked(_, let displayName):
-                    print("[REVOKED] \(displayName)")
-                case .snapshotChanged:
-                    break
+            await CLIServerTelemetry.withHeartbeat {
+                for await event in manager.notifications {
+                    switch event {
+                    case .incomingTrustRequest(let req):
+                        print("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to connect: \"\(req.note)\"")
+                        print("          Run: aft p2p approve \(req.fingerprint)")
+                    case .trustAutoApproved(let peer):
+                        print("[APPROVED] \(peer.displayName) [\(peer.fingerprint)] auto-approved via one-time invite.")
+                    case .trustAccepted(let peer):
+                        print("[ACCEPTED] \(peer.displayName) [\(peer.fingerprint)] approved your request!")
+                    case .peerConnected(_, let displayName, let relayed):
+                        print("[CONNECTED] \(displayName) (\(relayed ? "Relayed" : "Direct"))")
+                    case .peerDisconnected(_, let displayName):
+                        print("[DISCONNECTED] \(displayName)")
+                    case .peerRevoked(_, let displayName):
+                        print("[REVOKED] \(displayName)")
+                    case .snapshotChanged:
+                        break
+                    }
                 }
             }
         }

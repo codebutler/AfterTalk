@@ -141,9 +141,10 @@ final class AppState {
     let mcpService = MCPBridgeService()
     let anaService = ANAService()
     let timbuktuService = TimbuktuService()
-    let telemetryClient = TelemetryClient()
+    let telemetryClient = TelemetryClient(surface: .gui)
     let updateService = UpdateService()
     private var hasSentLaunchTelemetry: Bool = false
+    private var telemetryLaunchTask: Task<Void, Never>?
     let nbpBrowser = NBPBrowseService()
     let bonjourBrowser = BonjourAFPBrowser()
     let slpBrowser = SLPAFPBrowser()
@@ -435,17 +436,29 @@ final class AppState {
 
     /// Updates the persisted anonymous telemetry opt-out preference.
     ///
-    /// Disabling clears the stored random install UUID so re-enabling later starts with a fresh anonymous ID.
+    /// Disabling clears the stored random install UUID so re-enabling later starts with a fresh
+    /// anonymous ID, and immediately stops the 24-hour heartbeat; re-enabling restarts the
+    /// heartbeat if launch telemetry has already initialized.
     func setTelemetryEnabled(_ enabled: Bool) {
         telemetryEnabled = enabled
         var store = UserDefaultsTelemetryPreferencesStore()
         store.isTelemetryEnabled = enabled
         if !enabled {
             store.resetInstallIdentifier()
+            telemetryLaunchTask?.cancel()
+            telemetryLaunchTask = nil
         }
         let client = telemetryClient
+        let shouldStartHeartbeat = enabled && hasSentLaunchTelemetry
         Task.detached(priority: .utility) {
             await client.setEnabled(enabled)
+            if enabled {
+                if shouldStartHeartbeat {
+                    await client.startHeartbeat()
+                }
+            } else {
+                await client.stopHeartbeat()
+            }
         }
     }
 
@@ -459,14 +472,27 @@ final class AppState {
         CrashReportingService.shared.setEnabled(enabled, store: store)
     }
 
-    /// Fires a single non-blocking anonymous launch ping to TelemetryDeck when permitted
-    /// by user preference and runtime environment policy.
+    /// Fires a single non-blocking anonymous launch ping to TelemetryDeck and starts the
+    /// 24-hour background heartbeat when permitted by user preference and runtime policy.
     func sendLaunchTelemetryIfNeeded() {
         guard !hasSentLaunchTelemetry else { return }
         hasSentLaunchTelemetry = true
         let client = telemetryClient
-        Task.detached(priority: .background) {
+        let enabled = telemetryEnabled
+        telemetryLaunchTask = Task.detached(priority: .utility) {
             _ = await client.sendAppOpenedIfAllowed()
+            guard !Task.isCancelled, enabled else { return }
+            await client.startHeartbeat()
+        }
+    }
+
+    /// Cancels any in-flight launch ping and stops the 24-hour telemetry heartbeat on shutdown.
+    func stopTelemetryHeartbeat() {
+        telemetryLaunchTask?.cancel()
+        telemetryLaunchTask = nil
+        let client = telemetryClient
+        Task.detached(priority: .utility) {
+            await client.stopHeartbeat()
         }
     }
 

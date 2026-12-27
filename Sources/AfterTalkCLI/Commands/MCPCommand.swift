@@ -163,8 +163,10 @@ struct MCPCommand: AsyncParsableCommand {
             eventTask.cancel()
         }
 
-        try await server.start(transport: stdio)
-        try? await server.waitUntilFinished()
+        try await CLIServerTelemetry.withHeartbeat {
+            try await server.start(transport: stdio)
+            try? await server.waitUntilFinished()
+        }
         await backend.shutdown()
     }
 
@@ -190,18 +192,20 @@ struct MCPCommand: AsyncParsableCommand {
             FileHandle.standardError.write(data)
         }
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let lock = NSLock()
-            nonisolated(unsafe) var resumed = false
-            let resumeOnce: @Sendable () -> Void = {
-                let go = lock.withLock {
-                    if resumed { return false }
-                    resumed = true
-                    return true
+        await CLIServerTelemetry.withHeartbeat {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let lock = NSLock()
+                nonisolated(unsafe) var resumed = false
+                let resumeOnce: @Sendable () -> Void = {
+                    let go = lock.withLock {
+                        if resumed { return false }
+                        resumed = true
+                        return true
+                    }
+                    if go { continuation.resume() }
                 }
-                if go { continuation.resume() }
+                _ = installShutdownHandler(onSignal: resumeOnce)
             }
-            _ = installShutdownHandler(onSignal: resumeOnce)
         }
 
         await httpServer.stop()

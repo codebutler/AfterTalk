@@ -169,7 +169,9 @@ struct ProxyCommand: AsyncParsableCommand {
                 print("Press Ctrl+C to stop.")
                 fflush(nil)
 
-                await ProxyCommand.waitForShutdownSignal()
+                await CLIServerTelemetry.withHeartbeat {
+                    await ProxyCommand.waitForShutdownSignal()
+                }
                 print("\nShutting down Retro Proxy...")
                 fflush(nil)
                 await httpServer.stop()
@@ -217,7 +219,9 @@ struct ProxyCommand: AsyncParsableCommand {
                 print("Press Ctrl+C to stop.")
                 fflush(nil)
 
-                await ProxyCommand.waitForShutdownSignal()
+                await CLIServerTelemetry.withHeartbeat {
+                    await ProxyCommand.waitForShutdownSignal()
+                }
                 print("\nShutting down Retro HTTP Proxy...")
                 fflush(nil)
                 await httpServer.stop()
@@ -277,7 +281,9 @@ struct ProxyCommand: AsyncParsableCommand {
                 print("Press Ctrl+C to stop.")
                 fflush(nil)
 
-                await ProxyCommand.waitForShutdownSignal()
+                await CLIServerTelemetry.withHeartbeat {
+                    await ProxyCommand.waitForShutdownSignal()
+                }
                 print("\nShutting down Retro TLS Bridge...")
                 fflush(nil)
                 await tlsBridge.stop()

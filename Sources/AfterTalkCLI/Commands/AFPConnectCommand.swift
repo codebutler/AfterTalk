@@ -941,7 +941,9 @@ struct AFPCommand: AsyncParsableCommand {
                 sigInt.resume()
                 sigTerm.resume()
 
-                try await server.start()
+                try await CLIServerTelemetry.withHeartbeat {
+                    try await server.start()
+                }
 
                 sigInt.cancel()
                 sigTerm.cancel()
