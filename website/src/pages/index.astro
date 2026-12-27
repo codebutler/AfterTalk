@@ -1,6 +1,8 @@
 ---
 import ThemeProvider from '../components/ThemeProvider.astro';
 import PlatinumImage from '../components/PlatinumImage.astro';
+import WindowComposite from '../components/WindowComposite.astro';
+import type { CompositeFront } from '../components/WindowComposite.astro';
 import Nav from '../components/Nav.astro';
 import Zoom from '../components/Zoom.astro';
 import Next from '../assets/icons/chevron-right.svg';
@@ -10,37 +12,81 @@ import '../home.css';
 const base = import.meta.env.BASE_URL;
 const description =
   'Everything you need to connect vintage Macs with the modern world. File sharing, printing, web browsing, remote screen control, and more. Link AppleTalk networks with friends over the internet. Automate with AI agents and AppleScript.';
-const features = [
+
+interface FeatureCard {
+  slug: string;
+  title: string;
+  icon: string;
+  back: string;
+  backAlt: string;
+  backWidth?: number;
+  backHeight?: number;
+  front: CompositeFront;
+  alt: string;
+  text: string;
+}
+
+const features: FeatureCard[] = [
   {
     slug: 'printing',
     title: 'Printing',
     icon: 'laserWriter_32.png',
-    image: { gui: 'printing' },
-    alt: 'Virtual LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR printer settings in AfterTalk',
+    back: 'printing',
+    backAlt: 'AfterTalk Print Server settings with virtual LaserWriter, ImageWriter, DeskWriter, and LPR printers enabled',
+    front: {
+      src: 'classic/windows/macos9-lw8-print-dialog.png',
+      width: 504,
+      height: 314,
+      alt: 'Mac OS 9.2.2 LaserWriter 8 Print dialog printing to AfterTalk LaserWriter',
+    },
+    alt: 'AfterTalk Print Server settings with the Mac OS 9.2.2 LaserWriter 8 Print dialog printing to AfterTalk LaserWriter',
     text: 'Print in both directions: print from classic Mac apps to PDF files or a modern printer on your computer, or send files from your modern computer to a vintage AppleTalk printer.',
   },
   {
     slug: 'remote',
     title: 'Remote control',
     icon: 'remoteControl_32.png',
-    image: { gui: 'remote' },
-    alt: 'The Remote Control list in AfterTalk with five vintage Macs and the Observe and Control buttons',
+    back: 'remote',
+    backAlt: 'AfterTalk Remote Control computer list showing vintage Macs on the AppleTalk network',
+    backWidth: 1708,
+    backHeight: 1166,
+    front: {
+      gui: 'remote-screen',
+      width: 1346,
+      height: 1158,
+      alt: 'AfterTalk Control window displaying Lab PowerMac G3’s live Mac OS 9 desktop',
+    },
+    alt: 'AfterTalk Remote Control list with a live Control window showing Lab PowerMac G3’s Mac OS 9 desktop',
     text: 'See a vintage Mac’s screen in a window and control it with your own keyboard and mouse. You can also show a window from your computer on the vintage Mac’s screen.',
   },
   {
     slug: 'retro-proxy',
     title: 'Web browsing',
     icon: 'proxy_32.png',
-    image: { src: 'classic/internet-explorer.png', width: 845, height: 653 },
-    alt: 'Internet Explorer 5 on Mac OS 9.2.2 showing the Hacker News front page through AfterTalk',
+    back: 'proxy',
+    backAlt: 'AfterTalk Retro Proxy settings with Retro HTTP Proxy and Retro TLS Bridge enabled',
+    front: {
+      src: 'classic/windows/macos9-ie5-hacker-news.png',
+      width: 844,
+      height: 652,
+      alt: 'Internet Explorer 5 on Mac OS 9.2.2 showing the Hacker News front page through AfterTalk',
+    },
+    alt: 'AfterTalk Retro Proxy settings with Internet Explorer 5 on Mac OS 9.2.2 showing the Hacker News front page',
     text: 'Browse current websites in Netscape or Internet Explorer. AfterTalk loads each page, simplifies its layout and converts its images so the older browser can display them.',
   },
   {
     slug: 'peers',
     title: 'Internet Peering',
     icon: 'peers_32.png',
-    image: { gui: '09-peers' },
-    alt: 'Trusted peers in AfterTalk with their connection status and shared services',
+    back: '09-peers',
+    backAlt: 'AfterTalk Peers settings showing connected remote peers and shared AppleTalk zones',
+    front: {
+      src: 'classic/windows/classic-chooser-zones.png',
+      width: 473,
+      height: 320,
+      alt: 'Mac OS 9.2.2 Chooser showing Alice’s Mac in the Alice’s Lab AppleTalk zone alongside Bob’s Den and Eric’s Lab',
+    },
+    alt: 'AfterTalk Peers settings with the Mac OS 9.2.2 Chooser showing Alice’s Mac in the Alice’s Lab AppleTalk zone',
     text: 'Link your vintage Mac network directly to a friend’s over the internet with a single invite code. Their Macs show up right in your Chooser to share files, print across town, or play classic LAN games like Marathon and Bolo without port forwarding or a VPN.',
   },
 ];
@@ -141,34 +187,34 @@ const guides = [
             <a href={base + 'docs/file-sharing/'}>Share a folder <Next aria-hidden="true" /></a>
           </div>
           <figure>
-            <PlatinumImage
-              name="appleshare"
-              width={1800}
-              height={1216}
-              alt="AppleShare file sharing settings in AfterTalk with shared folders, network identity, and access controls"
+            <WindowComposite
+              back="appleshare"
+              backAlt="AfterTalk AppleShare File Sharing settings with Macintosh Files and Classic Software shared"
+              front={{
+                src: 'classic/windows/macos9-finder-shared.png',
+                width: 416,
+                height: 246,
+                alt: 'The Macintosh Files shared disk open in the Mac OS 9.2.2 Finder',
+              }}
+              alt="AfterTalk AppleShare File Sharing settings with the Macintosh Files shared disk open in the Mac OS 9.2.2 Finder"
             />
-            <figcaption>AppleShare file sharing settings in AfterTalk</figcaption>
+            <figcaption>Macintosh Files shared by AfterTalk, open in the Mac OS 9.2.2 Finder</figcaption>
           </figure>
         </div>
       </section>
       <section class="gallery wrap" aria-label="More features">
         {
-          features.map(({ slug, title, icon, image, alt, text }) => (
+          features.map(({ slug, title, icon, back, backAlt, backWidth, backHeight, front, alt, text }) => (
             <article>
               <div class="frame">
-                {'gui' in image ? (
-                  <PlatinumImage name={image.gui} alt={alt} />
-                ) : (
-                  <img
-                    src={base + image.src}
-                    width={image.width}
-                    height={image.height}
-                    alt={alt}
-                    loading="lazy"
-                    decoding="async"
-                    data-zoom
-                  />
-                )}
+                <WindowComposite
+                  back={back}
+                  backAlt={backAlt}
+                  backWidth={backWidth}
+                  backHeight={backHeight}
+                  front={front}
+                  alt={alt}
+                />
               </div>
               <h2>
                 <a href={base + 'docs/' + slug + '/'}>

@@ -5,8 +5,9 @@ interface Props {
   eager?: boolean;
   width?: number;
   height?: number;
+  zoom?: boolean;
 }
-const { name, alt, eager, width, height } = Astro.props;
+const { name, alt, eager, width, height, zoom = true } = Astro.props;
 ---
 
 {
@@ -17,7 +18,7 @@ const { name, alt, eager, width, height } = Astro.props;
       decoding="async"
       width={width}
       height={height}
-      data-zoom
+      data-zoom={zoom ? '' : undefined}
       alt={alt}
     />
   ))
