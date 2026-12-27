@@ -146,6 +146,9 @@ grep -i "error\|fail\|timeout" /tmp/test.log
    - **Modern native Wayland only for Linux screenshots (NEVER X11)**: Every Linux desktop screenshot used in `README.md`, documentation, or PRs **MUST** be captured on a **modern native Wayland** compositor (`SDL_VIDEODRIVER=wayland`, Sway + `grim` via `./scripts/test-wayland-headless.sh`) — **never** X11, XWayland, or XFCE/Xvfb.
 4. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible behavior change) do not need `README.md` or `Documentation/REFERENCE.md` updates.
 
+### User-Facing Branding — Never Expose "AfterTalkGUI"
+**IMPORTANT**: Never display `"AfterTalkGUI"` in any user-facing UI, CLI help/output, MCP tool/resource/error text, packaging description, README, or website copy — always refer to the app as `"AfterTalk"` (or `"the AfterTalk desktop app"` when distinguishing from the headless CLI/MCP). Keep `"AfterTalkGUI"` strictly for internal SwiftPM target names, source paths (`Apps/AfterTalkGUI/`), resource bundle names, `UserDefaults` keys, and existing `Application Support/AfterTalkGUI/` storage paths.
+
 ### Classic Mac OS 8/9 Platinum Visual Design Rules (HIG)
 **IMPORTANT**: `AfterTalkGUI` must strictly follow period-authentic **Mac OS 8/9 Appearance Manager / Platinum HIG** — never modern web or Electron styling.
 1. **NEVER use modern web / Tailwind / Bootstrap / Material / Electron UI idioms**:

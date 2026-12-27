@@ -137,7 +137,7 @@ enum PlatformBridge {
         #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["notify-send", title, body]
+        process.arguments = ["notify-send", "--app-name=AfterTalk", title, body]
         try? process.run()
         #endif
     }

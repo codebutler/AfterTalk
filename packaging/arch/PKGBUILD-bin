@@ -21,7 +21,7 @@ optdepends=(
   'ghostscript: Virtual LaserWriter PDF output'
   'cups: forward print jobs to CUPS'
   'xdg-utils: open FUSE-mounted AFP volumes in the default file manager'
-  'zenity: native file chooser dialogs in AfterTalkGUI'
+  'zenity: native file chooser dialogs in AfterTalk'
   'libnotify: desktop notifications for server messages and P2P requests'
 )
 provides=('aftertalk')

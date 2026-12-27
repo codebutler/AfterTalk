@@ -237,7 +237,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "gui_get_state",
-            description: "Read any slice (or the full MCPInspectable tree) of the LOCAL host AfterTalkGUI app's AppState: focused window, open Finder/DiskImage windows & selected items, Chooser, active alerts/notices, helper diagnostics, settings, and live services. Requires AfterTalkGUI running with MCP Bridge enabled in Settings -> MCP; inspects the host GUI, not a remote Mac.",
+            description: "Read any slice (or the full MCPInspectable tree) of the LOCAL host AfterTalk desktop app's state: focused window, open Finder/DiskImage windows & selected items, Chooser, active alerts/notices, helper diagnostics, settings, and live services. Requires AfterTalk running with MCP Bridge enabled in Settings -> MCP; inspects the host GUI, not a remote Mac.",
             inputSchema: objSchema(properties: [
                 "path": ["type": "string", "description": "Optional JSON-pointer/dotted path (e.g. 'focused', 'windows', 'windows/0/selection', 'chooser', 'settings', 'diagnostics', 'packet_monitor')."],
             ]),
@@ -248,7 +248,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "gui_dispatch",
-            description: "Dispatch a generic GUIAction onto the LOCAL host AfterTalkGUI app (open_window, focus_window, close_window, navigate, select, refresh, patch_settings, set_view, dismiss_alert). Requires AfterTalkGUI running with MCP Bridge enabled; controls the host GUI, not a remote Classic Mac (use ppc_send_event or ana_input for a remote Mac).",
+            description: "Dispatch a generic GUIAction onto the LOCAL host AfterTalk desktop app (open_window, focus_window, close_window, navigate, select, refresh, patch_settings, set_view, dismiss_alert). Requires AfterTalk running with MCP Bridge enabled; controls the host GUI, not a remote Classic Mac (use ppc_send_event or ana_input for a remote Mac).",
             inputSchema: objSchema(
                 properties: [
                     "action": ["type": "string", "enum": ["open_window", "focus_window", "close_window", "navigate", "select", "refresh", "patch_settings", "set_view", "dismiss_alert"]],
@@ -266,7 +266,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "gui_screenshot",
-            description: "Capture a live Platinum window framebuffer from the LOCAL host AfterTalkGUI app as a PNG ImageContent block. Requires AfterTalkGUI running with MCP Bridge enabled. For capturing a REMOTE Classic Mac's display, use ana_screenshot instead.",
+            description: "Capture a live Platinum window framebuffer from the LOCAL host AfterTalk desktop app as a PNG ImageContent block. Requires AfterTalk running with MCP Bridge enabled. For capturing a REMOTE Classic Mac's display, use ana_screenshot instead.",
             inputSchema: objSchema(properties: [
                 "window_id": ["type": "string", "description": "Optional window identifier (omit for currently focused window)."],
             ]),

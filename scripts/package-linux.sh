@@ -460,7 +460,7 @@ Replaces: aftertalk-cli
 Description: Classic Mac OS AppleTalk, AFP, and PAP toolkit
  AfterTalk connects modern Linux and macOS systems to vintage Macs running
  Classic Mac OS (System 7, 8, or 9) via AFP, AppleTalk, and PAP protocols.
- Includes both the Platinum Finder/Chooser GUI (AfterTalkGUI) and CLI (aft),
+ Includes both the AfterTalk Platinum Finder/Chooser desktop app and CLI (aft),
  plus FUSE 3 volume mounting and rootless native EtherTalk capabilities.
 EOF
   chmod 644 "${DEB_STAGE}/DEBIAN/control"
