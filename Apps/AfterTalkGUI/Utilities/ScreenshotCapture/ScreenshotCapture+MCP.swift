@@ -12,8 +12,10 @@ extension ScreenshotCapture {
     static func runMCPCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showChooser = false
         appState.showToolbar = false
+        let initialAppearance = appState.appearanceOverride
         appState.selectScheme(10)
-        appState.selectAppearanceMode(.light)
+        appState.appearanceOverride = .light
+        appState.applyCurrentAppearance()
         await waitFrames(250)
 
         // 1. Settings -> MCP (Light Platinum, running)
@@ -32,7 +34,8 @@ extension ScreenshotCapture {
         await snap("mcp-activity-light.png", in: outputDir, focusedOnly: true)
 
         // 3. MCP Activity window (Dark Platinum)
-        appState.selectAppearanceMode(.dark)
+        appState.appearanceOverride = .dark
+        appState.applyCurrentAppearance()
         await waitFrames(300)
         await snap("mcp-activity-dark.png", in: outputDir, focusedOnly: true)
 
@@ -46,7 +49,8 @@ extension ScreenshotCapture {
 
         appState.mcpService.clearDemo()
         appState.showSettings = false
-        appState.selectAppearanceMode(.light)
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
         await waitFrames(150)
         Application.quit()
     }

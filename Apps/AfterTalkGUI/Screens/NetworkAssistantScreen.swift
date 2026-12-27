@@ -518,7 +518,7 @@ struct ANARemoteScreenView: Screen {
                     // Highlight border with Appearance Manager accent only when Control mode is active.
                     let borderCol: ImU32 = (window.isControlMode && !window.isScreenLocked)
                         ? UI.platinumHighlightU32()
-                        : 0xFF000000
+                        : UI.platinumRecessedBorderU32
                     dl.pointee.AddRect(
                         ImVec2(rect.minX, rect.minY),
                         ImVec2(rect.maxX, rect.maxY),

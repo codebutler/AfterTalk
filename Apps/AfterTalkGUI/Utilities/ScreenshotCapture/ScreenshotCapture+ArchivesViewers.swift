@@ -315,9 +315,14 @@ extension ScreenshotCapture {
 
     /// Build a real Disk Copy 4.2 HFS volume in memory for authentic Classic Mac archive & disk image QA captures.
     private static func buildDemoDiskCopy42Image() -> Data {
+        let readmeData = Data(demoReadmeText.utf8)
+        let rsrcData = buildDemoResourceFork()
+        let appData = Data(repeating: 0x4E, count: 1024)
+        let rsrcBlocks = UInt16((rsrcData.count + 511) / 512)
+
         let blockSize = 512
         let firstAllocSector = 4
-        let totalAllocBlocks = 64
+        let totalAllocBlocks = max(64, 24 + Int(rsrcBlocks) + 16)
         var img = Data(count: (firstAllocSector + totalAllocBlocks) * blockSize)
 
         func writeBE16(_ off: Int, _ v: UInt16) {
@@ -416,11 +421,6 @@ extension ScreenshotCapture {
             return rec
         }
 
-        let readmeData = Data(demoReadmeText.utf8)
-        let rsrcData = buildDemoResourceFork()
-        let appData = Data(repeating: 0x4E, count: 1024)
-        let rsrcBlocks = UInt16((rsrcData.count + 511) / 512)
-
         writeBlocks(startBlock: 10, data: readmeData)
         writeBlocks(startBlock: 14, data: appData)
         writeBlocks(startBlock: 18, data: rsrcData)
@@ -502,6 +502,22 @@ extension ScreenshotCapture {
                 diskSession.viewMode = .icon
                 await waitFrames(350)
                 await snap("02-hfs-disk-image-icons.png", in: outputDir, focusedOnly: true)
+
+                // 2b. Disk Image inline Content Viewer (text) & Resource Viewer (3-pane ResEdit)
+                if let readme = diskSession.items.first(where: { $0.name == "Read Me First" }) {
+                    diskSession.openContentViewer(for: readme)
+                    SetWindowFocus.now("###dimg_text_\(diskSession.id)")
+                    await waitFrames(350)
+                    await snap("02b-hfs-disk-image-content-viewer.png", in: outputDir, focusedOnly: true)
+                    diskSession.closeContentViewer()
+                }
+                if let expApp = diskSession.items.first(where: { $0.name == "StuffIt Expander" }) {
+                    diskSession.openResourceViewer(for: expApp)
+                    SetWindowFocus.now("###dimg_rsrc_\(diskSession.id)")
+                    await waitFrames(350)
+                    await snap("02c-hfs-disk-image-resource-viewer.png", in: outputDir, focusedOnly: true)
+                    diskSession.closeResourceViewer()
+                }
 
                 diskSession.isOpen = false
                 await waitFrames(150)

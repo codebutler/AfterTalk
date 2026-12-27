@@ -188,7 +188,7 @@ struct DiskImageBrowserScreen: Screen {
             }
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.97, 0.97, 0.97, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 
@@ -435,7 +435,7 @@ struct DiskImageBrowserScreen: Screen {
                     Child("##dimg_img_preview", size: ImVec2(-1, -1)) { [self] in
                         Image(textureID: session.contentViewerImageTextureID, size: session.contentViewerImageSize)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 } else {
                     Text("Encoding:").alignTextToFramePadding()
                     SameLine(spacing: 6)
@@ -453,7 +453,7 @@ struct DiskImageBrowserScreen: Screen {
                           childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
                         TextWrapped(session.contentViewerText)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 }
             }
             if !session.showContentViewer {
@@ -477,7 +477,7 @@ struct DiskImageBrowserScreen: Screen {
                           childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
                         TextWrapped(session.resourceViewerSelectedHex)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 } else {
                     let avail = UI.contentRegionAvail
                     Child("##dimg_rsrc_types", size: ImVec2(120, avail.y),
@@ -494,7 +494,7 @@ struct DiskImageBrowserScreen: Screen {
                             }
                         }()
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
                     SameLine(spacing: 6)
                     let resList = session.resourcesForSelectedType()
@@ -516,7 +516,7 @@ struct DiskImageBrowserScreen: Screen {
                             }
                         }()
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
                     SameLine(spacing: 6)
                     Child("##dimg_rsrc_preview", size: ImVec2(-1, avail.y),
@@ -533,7 +533,7 @@ struct DiskImageBrowserScreen: Screen {
                         }
                         TextWrapped(session.resourceViewerSelectedHex)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 }
             }
             if !session.showResourceViewer {
