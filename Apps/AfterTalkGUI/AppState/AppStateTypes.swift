@@ -203,9 +203,8 @@ struct ActiveDragPayload {
 
 /// Tracks which top-level window was most recently focused (for Cmd+W and menu scoping)
 enum FocusedWindowKind {
-    case toolbar
+    case mainWindow
     case customizeToolbar
-    case chooser
     case serverAddress
     case login
     case changePassword
@@ -234,14 +233,14 @@ enum FocusedWindowKind {
     case arapActivity
     case mcpActivity
     case anaRemoteScreen(ANARemoteScreenWindow)
+    case timbuktuRemoteScreen(TimbuktuRemoteScreenWindow)
     case setupWizard
 }
 
 /// Stable ImGui window IDs so renaming visible titles never breaks focus routing
 enum AfterTalkWindowID {
-    static let toolbar = "###toolbar"
+    static let main = "###aftertalk_main"
     static let customizeToolbar = "###customize_toolbar"
-    static let chooser = "###chooser"
     static let serverAddress = "###server_address"
     static let login = "###login_dialog"
     static let changePassword = "###change_password"

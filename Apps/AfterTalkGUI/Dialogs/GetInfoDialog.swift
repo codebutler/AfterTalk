@@ -255,12 +255,11 @@ struct GetInfoDialog: Screen {
         // Authentic 14x14 color swatch box vertically centered beside the Label popup
         let swatchOrigin = UI.cursorScreenPos
         Dummy(size: ImVec2(14, 18))
-        let dark = UI.isDarkMode
+        let borderCol = UI.platinumSwatchBorderU32
         DrawList(.window) { dl in
             let pMin = ImVec2(swatchOrigin.x, swatchOrigin.y + 2)
             let pMax = ImVec2(swatchOrigin.x + 14, swatchOrigin.y + 16)
             dl.pointee.AddRectFilled(pMin, pMax, currentLabel.colorU32, 0, 0)
-            let borderCol = dark ? IM_COL32(0x58, 0x58, 0x64, 255) : IM_COL32(0, 0, 0, 255)
             dl.pointee.AddRect(pMin, pMax, borderCol, 0.0, Float(1.0), ImDrawFlags(0))
         }
 

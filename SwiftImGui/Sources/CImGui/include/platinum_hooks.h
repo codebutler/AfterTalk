@@ -53,12 +53,23 @@ bool PlatinumRenderWindowOuterBorders(ImGuiWindow* window);
 // WDEF 64 diagonal grow-box corner renderer (used by full-bleed resizable children such as Finder Icon View).
 void PlatinumRenderGrowBoxCorner(ImDrawList* dl, float sep_x, float sep_y, float cb_right, float cb_bottom, bool is_active);
 
+// Classic Mac OS 8/9 Appearance Manager 2px keyboard focus ring renderer hook called from ImGui::RenderNavCursor.
+void PlatinumRenderNavCursor(ImGuiWindow* window, const ImRect& bb, ImGuiID id, ImGuiNavRenderCursorFlags flags);
+
 // Consumes and resets the one-shot Platinum default-button flag set by PlatinumSetNextButtonDefault().
 bool PlatinumConsumeNextButtonDefault(void);
 
-// Platinum widget rendering & behavior hooks called from vendored imgui_widgets.cpp
+// Consumes and resets the one-shot Platinum zoom-box flag set by PlatinumSetNextWindowHasZoomButton().
+bool PlatinumConsumeNextWindowHasZoomButton(void);
+
+// Records that the current window's WDEF 64 Zoom Box was clicked during RenderWindowTitleBarContents().
+void PlatinumMarkWindowZoomClicked(void);
+
+// Platinum widget rendering & behavior hooks called from vendored imgui.cpp / imgui_widgets.cpp
 void PlatinumRenderCloseButton(ImGuiWindow* window, const ImRect& bb, ImGuiID id, bool depressed);
 void PlatinumRenderCollapseButton(ImGuiWindow* window, const ImRect& bb, ImGuiID id, bool depressed);
+void PlatinumRenderZoomButton(ImGuiWindow* window, const ImRect& bb, ImGuiID id, bool depressed);
+bool PlatinumZoomButton(ImGuiWindow* window, ImGuiID id, const ImVec2& pos);
 void PlatinumRenderPushButton(ImGuiWindow* window, const ImRect& bb, const char* label, const ImVec2& label_size, bool hovered, bool held, bool is_default_btn);
 
 void PlatinumScrollbarAdjustTrack(ImRect& bb, ImGuiAxis axis);

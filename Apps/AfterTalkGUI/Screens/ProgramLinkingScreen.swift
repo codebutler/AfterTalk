@@ -169,10 +169,11 @@ struct ProgramLinkingScreen: Screen {
                         Text("\(host.name) (\(host.addressString))")
                             .tooltip("\(host.name)\nZone: \(host.zone)\nAddress: \(host.addressString)\nInterface: \(NetworkInterfaceDisplay.label(for: host.interface))")
                     }
+                    .typeAheadLabels { i in ppc.hosts[i].name }
                 }
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
         Spacing()
 
@@ -217,10 +218,11 @@ struct ProgramLinkingScreen: Screen {
                         let suffix = info.authRequired ? "  (Auth)" : ""
                         Text("\(info.port.name)\(suffix)")
                     }
+                    .typeAheadLabels { i in ppc.ports[i].port.name }
                 }
             }
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
 
     // MARK: - Right Column: Authentication + Tabs (Remote Actions / Scripting Dictionary)
@@ -363,7 +365,7 @@ struct ProgramLinkingScreen: Screen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
@@ -462,6 +464,9 @@ struct ProgramLinkingScreen: Screen {
                         Text(row.description).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
                 }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
 
             Spacing()
@@ -482,7 +487,7 @@ struct ProgramLinkingScreen: Screen {
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 

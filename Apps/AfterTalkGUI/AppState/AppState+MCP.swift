@@ -33,9 +33,8 @@ extension AppState {
     func buildMCPStateTree() -> MCP.Value {
         let focusedName: String = {
             switch _focusedWindow {
-            case .toolbar: return "toolbar"
+            case .mainWindow: return isMainWindowCompact ? "toolbar" : "chooser"
             case .customizeToolbar: return "customize_toolbar"
-            case .chooser: return "chooser"
             case .serverAddress: return "server_address"
             case .login: return "login"
             case .changePassword: return "change_password"
@@ -64,6 +63,7 @@ extension AppState {
             case .arapActivity: return "arap_activity"
             case .mcpActivity: return "mcp_activity"
             case .anaRemoteScreen(let win): return "ana_remote:\(win.id.uuidString)"
+            case .timbuktuRemoteScreen(let win): return "timbuktu_remote:\(win.id.uuidString)"
             case .setupWizard: return "setup_wizard"
             case nil: return "none"
             }
@@ -98,9 +98,11 @@ extension AppState {
         return .object([
             "focused": .string(focusedName),
             "windows": .object([
-                "toolbar": .bool(showToolbar),
+                "main_window": .bool(showMainWindow),
+                "compact_mode": .bool(isMainWindowCompact),
+                "toolbar": .bool(showMainWindow),
                 "customize_toolbar": .bool(showCustomizeToolbar),
-                "chooser": .bool(showChooser),
+                "chooser": .bool(isChooserBodyVisible),
                 "setup_wizard": .bool(showSetupWizard),
                 "settings": .bool(showSettings),
                 "settings_tab": .int(Int(selectedSettingsTab)),
@@ -117,6 +119,7 @@ extension AppState {
                 "arap_activity": .bool(showARAPActivity),
                 "mcp_activity": .bool(showMCPActivity),
                 "ana_remote_windows": .int(anaService.remoteWindows.filter(\.isOpen).count),
+                "timbuktu_remote_windows": .int(timbuktuService.remoteWindows.filter(\.isOpen).count),
                 "browsers": .array(browserValues),
                 "disk_images": .array(diskImageValues),
             ]),
@@ -135,6 +138,7 @@ extension AppState {
                 "printers": .int(discoveredPrinters.count),
                 "remote_control_hosts": .int(remoteControlHosts.count),
                 "network_assistant_machines": .int(anaService.machines.count),
+                "timbuktu_hosts": .int(timbuktuService.hosts.count),
                 "program_linking_hosts": .int(ppcService.hosts.count + ppcService.manualEPPCHosts.count),
                 "saved_servers": .array(savedServerStore.servers.map { .string($0.name) }),
                 "discovery_error": .string(discoveryError),
@@ -196,7 +200,8 @@ extension AppState {
 
     func focusWindowByMCPName(_ name: String) {
         switch name.lowercased() {
-        case "toolbar": openToolbarWindow()
+        case "main", "main_window", "aftertalk": openMainWindow()
+        case "toolbar": openMainWindow(compact: true)
         case "customize_toolbar": openCustomizeToolbarDialog()
         case "chooser": openChooserWindow()
         case "setup_wizard", "setup_assistant": openSetupWizard()
@@ -240,7 +245,9 @@ extension AppState {
         case "close_window", "window.close":
             if let target = (params["window"] ?? params["window_id"] ?? params["name"])?.stringValue?.lowercased() {
                 switch target {
-                case "chooser": showChooser = false
+                case "main", "main_window", "aftertalk", "toolbar", "chooser":
+                    stopDiscovery()
+                    showMainWindow = false
                 case "customize_toolbar": showCustomizeToolbar = false
                 case "setup_wizard", "setup_assistant": setupWizard.skip(appState: self)
                 case "settings": showSettings = false
@@ -255,7 +262,9 @@ extension AppState {
                 case "retro_proxy_log", "proxy_activity": showRetroProxyLog = false
                 case "netboot_activity": showNetBootActivity = false
                 case "arap_activity": showARAPActivity = false
-                case "remote_control", "network_assistant", "ana": showChooser = false
+                case "remote_control", "network_assistant", "ana":
+                    stopDiscovery()
+                    showMainWindow = false
                 default: closeCurrentWindow()
                 }
             } else {
@@ -341,7 +350,18 @@ extension AppState {
             connectSavedServer(saved)
             return .object(["action": .string("chooser.connect_saved"), "name": .string(saved.name), "ok": .bool(true)])
 
+        case "toggle_compact_mode", "window.zoom":
+            if let compact = params["compact"]?.boolValue {
+                setMainWindowCompact(compact)
+            } else {
+                toggleMainWindowCompactMode()
+            }
+            return .object(["action": .string(action), "compact_mode": .bool(isMainWindowCompact), "ok": .bool(true)])
+
         case "patch_settings", "settings.set":
+            if let compact = params["compact_mode"]?.boolValue {
+                setMainWindowCompact(compact)
+            }
             if let scheme = params["scheme_index"]?.intValue {
                 selectScheme(scheme)
             }

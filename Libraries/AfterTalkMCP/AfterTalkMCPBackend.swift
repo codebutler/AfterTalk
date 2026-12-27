@@ -405,6 +405,47 @@ public protocol AfterTalkMCPBackend: Sendable {
         timeoutSeconds: Double
     ) async throws -> (payload: Value, pngData: Data?)
 
+    // MARK: Timbuktu Pro Remote Screen, Control & FlashNotes
+    func timbuktuDiscover(
+        transport: TransportSpec?,
+        zone: String?,
+        timeoutSeconds: Double
+    ) async throws -> Value
+    func timbuktuInfo(
+        target: String,
+        service: String?,
+        transport: TransportSpec?,
+        timeoutSeconds: Double
+    ) async throws -> Value
+    func timbuktuScreenshot(
+        target: String,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        settleMilliseconds: Int?,
+        timeoutSeconds: Double
+    ) async throws -> (payload: Value, pngData: Data)
+    func timbuktuInput(
+        target: String,
+        action: String,
+        x: Int?,
+        y: Int?,
+        text: String?,
+        modifiers: [String]?,
+        captureScreenshot: Bool,
+        settleMilliseconds: Int?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> (payload: Value, pngData: Data?)
+    func timbuktuFlashNote(
+        target: String,
+        message: String,
+        attachments: [String]?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
+
     // MARK: Generic Platinum GUI Bridge (only active when GUI-attached)
     func guiGetState(path: String?) async throws -> Value
     func guiDispatch(action: String, params: [String: Value]?) async throws -> Value

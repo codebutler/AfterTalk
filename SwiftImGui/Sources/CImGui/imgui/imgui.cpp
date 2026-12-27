@@ -4153,8 +4153,8 @@ void ImGui::RenderFrame(ImVec2 p_min, ImVec2 p_max, ImU32 fill_col, bool borders
     {
         bool is_disabled = (g.CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
         bool is_focused = !is_disabled &&
-                          ((g.NavId == g.LastItemData.ID) ||
-                           (g.ActiveId == g.LastItemData.ID));
+                          ((g.ActiveId == g.LastItemData.ID) ||
+                           (g.NavId == g.LastItemData.ID && g.NavCursorVisible));
         platinum_draw_edit_text_frame(window->DrawList,
             (int)p_min.x, (int)p_min.y, (int)p_max.x, (int)p_max.y,
             PlatinumIsWindowActive() && !is_disabled, is_focused);
@@ -4195,9 +4195,12 @@ void ImGui::RenderColorComponentMarker(const ImRect& bb, ImU32 col, float roundi
 void ImGui::RenderNavCursor(const ImRect& bb, ImGuiID id, ImGuiNavRenderCursorFlags flags, float rounding)
 {
     ImGuiContext& g = *GImGui;
-    // Platinum: never draw ImGui's nav cursor — Platinum uses its own focus ring (CDEF 17)
+    // Platinum: render authentic Mac OS 8/9 Appearance Manager 2px keyboard focus ring
     if (g.Style.FrameBorderSize > 0.0f)
+    {
+        PlatinumRenderNavCursor(g.CurrentWindow, bb, id, flags);
         return;
+    }
     if (id != g.NavId)
         return;
     if (!g.NavCursorVisible && !(flags & ImGuiNavRenderCursorFlags_AlwaysDraw))
@@ -7580,8 +7583,9 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
 
     const bool has_close_button = (p_open != NULL);
     const bool has_collapse_button = !(flags & ImGuiWindowFlags_NoCollapse) && (style.WindowMenuButtonPosition != ImGuiDir_None);
+    const bool has_zoom_button = PlatinumConsumeNextWindowHasZoomButton();
 
-    // Close & Collapse button are on the Menu NavLayer and don't default focus
+    // Close, Zoom & Collapse buttons are on the Menu NavLayer and don't default focus
     const ImGuiItemFlags item_flags_backup = g.CurrentItemFlags;
     g.CurrentItemFlags |= ImGuiItemFlags_NoNavDefaultFocus;
     window->DC.NavLayerCurrent = ImGuiNavLayer_Menu;
@@ -7590,7 +7594,8 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     // Widget positioning - per WDEF 64 sub_1d48/sub_1db4/sub_1e2a
     // Widget box is 13x13 at 1x (WDEF 64 PixMap bounds)
     // Vertical centering: v_top = 4 (matching reference screenshot)
-    // Close box: left=4, Collapse box: right edge - 18
+    // Close box: left=4, Collapse box: right edge - 18,
+    // Zoom box: just left of Collapse box (3px gap) or right edge - 18 if no Collapse box
     // ===========================================================================
     const float tb_height = title_bar_rect.GetHeight();
     const float tb_scale = tb_height / PLATINUM_TITLEBAR_HEIGHT;
@@ -7600,11 +7605,12 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     const float v_top = IM_ROUND(4.0f * tb_scale);
     const float button_y = title_bar_rect.Min.y + v_top;
 
-    // Horizontal positions per WDEF 64 sub_1d48/sub_1db4
+    // Horizontal positions per WDEF 64 sub_1d48/sub_1db4/sub_1e2a
     float pad_l = style.FramePadding.x;
     float pad_r = style.FramePadding.x;
     ImVec2 close_button_pos;
     ImVec2 collapse_button_pos;
+    ImVec2 zoom_button_pos;
 
     // Close box at left edge (sub_1d48: left = titlebar.left + 4)
     if (has_close_button)
@@ -7621,17 +7627,32 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
         pad_r = title_bar_rect.Max.x - collapse_left + IM_ROUND(4.0f * tb_scale);
     }
 
+    // Zoom box just left of Collapse box (3px gap), or at right edge if no Collapse box
+    if (has_zoom_button)
+    {
+        const float zoom_left = has_collapse_button
+            ? (collapse_button_pos.x - button_sz - IM_ROUND(3.0f * tb_scale))
+            : (title_bar_rect.Max.x - IM_ROUND(18.0f * tb_scale));
+        zoom_button_pos = ImVec2(zoom_left, button_y);
+        pad_r = title_bar_rect.Max.x - zoom_left + IM_ROUND(4.0f * tb_scale);
+    }
+
     // Override font size for button hit boxes
     const float font_size_backup = g.FontSize;
     g.FontSize = button_sz;
 
-    // Authentic Mac OS 9 WDEF 64: title bar widgets (close & collapse boxes) only appear on active windows
+    // Authentic Mac OS 9 WDEF 64: title bar widgets (close, zoom & collapse boxes) only appear on active windows
     if (title_bar_is_highlight)
     {
         // Collapse button first for nav priority
         if (has_collapse_button)
             if (CollapseButton(window->GetID("#COLLAPSE"), collapse_button_pos))
                 window->WantCollapseToggle = true;
+
+        // Zoom button (WDEF 64 widget index 1)
+        if (has_zoom_button)
+            if (PlatinumZoomButton(window, window->GetID("#ZOOM"), zoom_button_pos))
+                PlatinumMarkWindowZoomClicked();
 
         // Close button
         if (has_close_button)
@@ -7686,9 +7707,11 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
         const float stripe_x_min = has_close_button
             ? (close_button_pos.x + button_sz + IM_ROUND(4.0f * tb_scale))
             : (title_bar_rect.Min.x + style.FramePadding.x);
-        const float stripe_x_max = has_collapse_button
-            ? (collapse_button_pos.x - IM_ROUND(6.0f * tb_scale))
-            : (title_bar_rect.Max.x - style.FramePadding.x);
+        const float stripe_x_max = has_zoom_button
+            ? (zoom_button_pos.x - IM_ROUND(6.0f * tb_scale))
+            : (has_collapse_button
+                ? (collapse_button_pos.x - IM_ROUND(6.0f * tb_scale))
+                : (title_bar_rect.Max.x - style.FramePadding.x));
 
         const float stripe_y_start = title_bar_rect.Min.y + IM_ROUND(4.0f * tb_scale);
 
@@ -14899,7 +14922,9 @@ static void ImGui::NavUpdateCancelRequest()
     ImGuiContext& g = *GImGui;
     const bool nav_gamepad_active = (g.IO.ConfigFlags & ImGuiConfigFlags_NavEnableGamepad) != 0 && (g.IO.BackendFlags & ImGuiBackendFlags_HasGamepad) != 0;
     const bool nav_keyboard_active = (g.IO.ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard) != 0;
-    if (!(nav_keyboard_active && IsKeyPressed(ImGuiKey_Escape, 0, ImGuiKeyOwner_NoOwner)) && !(nav_gamepad_active && IsKeyPressed(ImGuiKey_NavGamepadCancel, 0, ImGuiKeyOwner_NoOwner)))
+    const bool cmd_only = g.IO.ConfigMacOSXBehaviors ? (g.IO.KeyCtrl && !g.IO.KeySuper) : (g.IO.KeySuper && !g.IO.KeyCtrl);
+    const bool cmd_period_cancel = nav_keyboard_active && cmd_only && !g.IO.KeyAlt && !g.IO.KeyShift && IsKeyPressed(ImGuiKey_Period, 0, ImGuiKeyOwner_NoOwner);
+    if (!(nav_keyboard_active && (IsKeyPressed(ImGuiKey_Escape, 0, ImGuiKeyOwner_NoOwner) || cmd_period_cancel)) && !(nav_gamepad_active && IsKeyPressed(ImGuiKey_NavGamepadCancel, 0, ImGuiKeyOwner_NoOwner)))
         return;
 
     IMGUI_DEBUG_LOG_NAV("[nav] NavUpdateCancelRequest()\n");

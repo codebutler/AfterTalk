@@ -31,14 +31,14 @@ public enum MCPServerFactory {
 
         let instructions = """
         AfterTalk MCP Server (\(config.mode.rawValue)) for Classic Macintosh (System 6-9) and Mac OS X networking, \
-        file sharing, remote automation, printing, routing, and live AfterTalkGUI control. \
+        file sharing, remote automation, printing, routing, and live AfterTalk desktop app control. \
         Path arguments accept both Unix '/' and Classic Mac HFS ':' separators.
 
         Remote Classic Mac capability & bootstrap ladder (what must be enabled/installed on the remote Mac):
         1. Discovery (`talk_discover` with `nbp_type='='`, `talk_zones`, `talk_probe`): no extra guest software required beyond AppleTalk/TCP networking; shows each Mac's live capabilities (`AFPServer`, `PPCToolBox`, `MLS 2.0`, `LaserWriter`, etc.).
         2. File Transfer (`afp_*`, `mac_*`): requires built-in **File Sharing** (Control Panels -> Sharing Setup / File Sharing; Mac OS 9 also supports TCP/IP) or **AppleShare / AppleShare IP** (no third-party install). `afp_transfer` copies dual-fork + FinderInfo files directly from local files, `.sit`/`.bin`/`.hqx` archives, or HFS/NDIF `.img`/`.iso` images and reports live progress via `notifications/progress` and `aftertalk://transfers`.
         3. Program Linking (`ppc_list_ports`, `ppc_get_dictionary`, `ppc_send_event`): built into **System 7.0-Mac OS 9.2.2** (no third-party install). Ask the user to enable **Program Linking** in Control Panels -> Sharing Setup / File Sharing (and "Enable Program Linking clients to connect over TCP/IP" on Mac OS 9 for `eppc://` TCP 3031) and allow Program Linking for the user in Users & Groups. Once File Sharing + Program Linking are enabled, you can autonomously deploy files/apps (`afp_transfer`), inspect running apps (`ppc_list_ports`), read live Apple Event dictionaries (`ppc_get_dictionary`), and drive `Finder` / `Apple System Profiler` / scriptable apps (`ppc_send_event`) from there onward.
-        4. Full Remote GUI Screen & Input (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`): requires **Apple Network Assistant 3.6-4.0 Client** (advertises NBP `MLS 2.0` on AppleTalk DDP `0x27` / UDP `3283`; classic default password is often `xyzzy`) or **Apple Remote Desktop 1.0-1.2 Client** (UDP `3283`) installed and enabled on the remote Mac. Use this for full visual screenshots and mouse/keyboard control of non-scriptable Classic Mac installers, Control Panels, and modal dialogs. Note: `gui_screenshot`/`gui_dispatch` control the *host* `AfterTalkGUI` app, not a remote Classic Mac.
+        4. Full Remote GUI Screen & Input (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`): requires **Apple Network Assistant 3.6-4.0 Client** (advertises NBP `MLS 2.0` on AppleTalk DDP `0x27` / UDP `3283`; classic default password is often `xyzzy`) or **Apple Remote Desktop 1.0-1.2 Client** (UDP `3283`) installed and enabled on the remote Mac. Use this for full visual screenshots and mouse/keyboard control of non-scriptable Classic Mac installers, Control Panels, and modal dialogs. Note: `gui_screenshot`/`gui_dispatch` control the *host* AfterTalk desktop app, not a remote Classic Mac.
         5. Host-Side Services (`service_*`): starts AfterTalk daemons (`afp_server`, `print_server`, `router`, `macip`, `time_server`, `netboot`, `retro_proxy`, `arap`, `adsp_bridge`, `packet_monitor`) that Classic Macs connect *to* using built-in OS features (no third-party guest software needed).
 
         Inspect `aftertalk://capabilities` for active profiles, `aftertalk://transfers` for transfer status, and `aftertalk://gui/state` when GUI-attached.
@@ -72,7 +72,7 @@ public enum MCPServerFactory {
                     transportDescription: transportDescription
                 )
                 guard allowed else {
-                    throw MCPError.invalidRequest("MCP client '\(clientName)' was not approved in AfterTalkGUI.")
+                    throw MCPError.invalidRequest("MCP client '\(clientName)' was not approved in AfterTalk.")
                 }
                 if let approvedName = await approvalStore.displayName(for: clientName) {
                     await sessionIdentity.update(name: approvedName, version: clientVersion)
@@ -108,7 +108,7 @@ public enum MCPServerFactory {
                     transportDescription: transportDescription
                 )
                 guard allowed else {
-                    throw MCPError.invalidRequest("Connection from '\(name)' was denied in AfterTalkGUI MCP Activity.")
+                    throw MCPError.invalidRequest("Connection from '\(name)' was denied in AfterTalk MCP Activity.")
                 }
                 let displayName = await approvalStore.displayName(for: name) ?? name
                 await sessionIdentity.update(name: displayName, version: version)

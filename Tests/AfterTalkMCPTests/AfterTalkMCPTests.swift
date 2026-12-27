@@ -25,6 +25,7 @@ import AfterTalkMCP
 import AFPProtocol
 import AFPServer
 import AppleTalkCore
+import AppleTalkP2P
 import AppleNetworkAssistant
 import ClassicMacArchives
 import Utilities
@@ -1278,6 +1279,60 @@ struct AfterTalkMCPTests {
         #expect(mods.contains(.shift))
         #expect(mods.contains(.option))
     }
+
+    @Test("P2P MCP snapshot and p2p_peer schema omit removed hub_mode permission")
+    func testP2PSnapshotAndSchemaOmitHubMode() async throws {
+        let alice = try NodeIdentity()
+        let peer = TrustedPeerRecord(
+            peerID: alice.peerID,
+            encryptionPublicKeyHex: alice.encryptionPublicKey.p2pHexString,
+            displayName: "Alice",
+            zoneName: "AliceLab",
+            note: "",
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: true, allowRouterBridge: true)
+        )
+        let snap = P2PSnapshot(
+            isRunning: true,
+            peerID: alice.peerID,
+            peerCode: alice.peerCode,
+            fingerprint: alice.fingerprint,
+            visibility: .unlisted,
+            trustedPeers: [peer]
+        )
+        let encoded = StandaloneMCPBackend.encodeP2PSnapshot(
+            snap,
+            config: P2PNodeConfig(displayName: "Host", zoneName: "HostZone", visibility: .unlisted),
+            includeDirectory: false,
+            query: nil,
+            accessFilter: nil
+        )
+        let rootObj = try #require(encoded.objectValue)
+        let peers = try #require(rootObj["trusted_peers"]?.arrayValue)
+        #expect(peers.count == 1)
+        let first = try #require(peers.first?.objectValue)
+        #expect(first["apple_share"]?.boolValue == true)
+        #expect(first["printing"]?.boolValue == true)
+        #expect(first["bridge_local_macs"]?.boolValue == true)
+        #expect(first["hub_mode"] == nil)
+
+        // Also verify registered p2p_peer schema omits hub_mode
+        let config = MCPConfiguration(mode: .standalone, enabledProfiles: [.p2p], readOnly: false)
+        let backend = StandaloneMCPBackend(configuration: config)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "P2PSchemaTestClient", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+            Task { await client.disconnect(); await server.stop() }
+        }
+        let tools = try await client.listTools().tools
+        let p2pPeerTool = try #require(tools.first { $0.name == "p2p_peer" })
+        let schemaJSON = String(data: try JSONEncoder().encode(p2pPeerTool.inputSchema), encoding: .utf8) ?? ""
+        #expect(schemaJSON.contains("bridge_local_macs"))
+        #expect(!schemaJSON.contains("hub_mode"))
+    }
 }
 
 private final class FlagBox: @unchecked Sendable {
@@ -1354,6 +1409,11 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func anaCommand(target: String?, action: String, anaSessionID: String?, params: [String: Value]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func anaScreenshot(target: String?, anaSessionID: String?, controlMode: Bool, keepSession: Bool, refresh: Bool, useTileProtocol: Bool?, timeoutSeconds: Double, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
     func anaInput(target: String?, anaSessionID: String?, action: String, x: Int?, y: Int?, toX: Int?, toY: Int?, steps: Int?, key: String?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, keepSession: Bool, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
+    func timbuktuDiscover(transport: TransportSpec?, zone: String?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
+    func timbuktuInfo(target: String, service: String?, transport: TransportSpec?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
+    func timbuktuScreenshot(target: String, transport: TransportSpec?, credentials: CredentialRef?, settleMilliseconds: Int?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
+    func timbuktuInput(target: String, action: String, x: Int?, y: Int?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
+    func timbuktuFlashNote(target: String, message: String, attachments: [String]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
 
     func guiGetState(path: String?) async throws -> Value {
         let root: Value = .object([

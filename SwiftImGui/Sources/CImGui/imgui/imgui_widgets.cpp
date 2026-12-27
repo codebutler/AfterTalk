@@ -825,6 +825,8 @@ bool ImGui::ButtonEx(const char* label, const ImVec2& size_arg, ImGuiButtonFlags
     if (PLATINUM_STYLE)
     {
         PlatinumRenderPushButton(window, bb, label, label_size, hovered, held, is_default_btn);
+        const ImRect focus_bb = is_default_btn ? ImRect(bb.Min - ImVec2(3.0f, 3.0f), bb.Max + ImVec2(3.0f, 3.0f)) : bb;
+        RenderNavCursor(focus_bb, id);
         IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags);
         return pressed;
     }
@@ -1325,6 +1327,7 @@ bool ImGui::Checkbox(const char* label, bool* v)
     if (PLATINUM_STYLE)
     {
         PlatinumRenderCheckbox(window, check_bb, square_sz, label, label_size, *v, mixed_value);
+        RenderNavCursor(total_bb, id);
         IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Checkable | (*v ? ImGuiItemStatusFlags_Checked : 0));
         return pressed;
     }
@@ -1440,6 +1443,7 @@ bool ImGui::RadioButton(const char* label, bool active)
     if (PLATINUM_STYLE)
     {
         PlatinumRenderRadioButton(window, check_bb, square_sz, label, label_size, active);
+        RenderNavCursor(total_bb, id);
         IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags);
         return pressed;
     }
@@ -2034,11 +2038,17 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     if (!ItemAdd(total_bb, id, &bb))
         return false;
 
-    // Open on click
+    // Open on click (or Down/Up arrow when keyboard-focused)
     bool hovered, held;
     bool pressed = ButtonBehavior(bb, id, &hovered, &held);
     const ImGuiID popup_id = ImHashStr("##ComboPopup", 0, id);
     bool popup_open = IsPopupOpen(popup_id, ImGuiPopupFlags_None);
+    if (!pressed && !popup_open && !(g.CurrentItemFlags & ImGuiItemFlags_Disabled)
+        && g.NavId == id && g.NavCursorVisible
+        && (IsKeyPressed(ImGuiKey_DownArrow, false) || IsKeyPressed(ImGuiKey_UpArrow, false)))
+    {
+        pressed = true;
+    }
     if (pressed && !popup_open)
     {
         OpenPopupEx(popup_id, ImGuiPopupFlags_None);
@@ -2047,11 +2057,13 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
 
     // Render shape
     const float value_x2 = ImMax(bb.Min.x, bb.Max.x - arrow_size);
-    RenderNavCursor(bb, id);
+    if (!PLATINUM_STYLE)
+        RenderNavCursor(bb, id);
 
     if (PLATINUM_STYLE)
     {
         PlatinumRenderComboButton(window, bb, value_x2, label, label_size, preview_value, flags, popup_open);
+        RenderNavCursor(bb, id);
     }
     else
     {
@@ -3525,6 +3537,7 @@ bool ImGui::SliderScalar(const char* label, ImGuiDataType data_type, void* p_dat
     if (PLATINUM_STYLE)
     {
         PlatinumRenderSlider(window, frame_bb, grab_bb, g.ActiveId == id, true);
+        RenderNavCursor(frame_bb, id);
     }
     else
     {
@@ -3694,6 +3707,7 @@ bool ImGui::VSliderScalar(const char* label, const ImVec2& size, ImGuiDataType d
     if (PLATINUM_STYLE)
     {
         PlatinumRenderSlider(window, frame_bb, grab_bb, g.ActiveId == id, false);
+        RenderNavCursor(frame_bb, id);
     }
     else
     {

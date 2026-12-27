@@ -122,8 +122,8 @@ public enum MCPResourceRegistrar {
             await server.addResource(Resource(
                 name: "gui-state",
                 uri: "aftertalk://gui/state",
-                title: "AfterTalkGUI Generic State Tree",
-                description: "Full MCPInspectable snapshot of the running AfterTalkGUI AppState.",
+                title: "AfterTalk Generic State Tree",
+                description: "Full MCPInspectable snapshot of the running AfterTalk desktop app state.",
                 mimeType: "application/json"
             )) { _ in
                 let val = try await backend.guiGetState(path: nil)
@@ -185,8 +185,8 @@ public enum MCPResourceRegistrar {
             _ = try? await server.addResourceTemplate(Resource.Template(
                 uriTemplate: "aftertalk://gui/state/{+path}",
                 name: "gui-state-slice",
-                title: "AfterTalkGUI State Tree Slice",
-                description: "JSON-pointer slice of any MCPInspectable namespace in AfterTalkGUI.",
+                title: "AfterTalk State Tree Slice",
+                description: "JSON-pointer slice of any MCPInspectable namespace in the AfterTalk desktop app.",
                 mimeType: "application/json"
             )) { uri, vars, _ in
                 let path = vars["path"]

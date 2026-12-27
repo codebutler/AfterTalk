@@ -13,13 +13,13 @@ websites from vintage browsers — all in pure Swift.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-action-dark.png">
-  <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk Platinum Finder, Chooser with AppleTalk Zones, Floating Toolbar, and Get Info running on macOS alongside Mac OS 8.1 (Quadra 800) in UTM">
+  <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk on macOS showing its Platinum Remote Control window viewing a Mac OS 9.2.2 desktop alongside the Macintosh HD Platinum Finder, Chooser with AppleTalk Zones, Floating Toolbar, and Get Info">
 </picture>
 
 ## File sharing
 
 AfterTalk is an AppleShare client and server speaking AFP over AppleTalk (EtherTalk,
-LocalTalk over UDP, TashTalk USB, AURP) and TCP/IP. Browse shared disks in **AfterTalkGUI**
+LocalTalk over UDP, TashTalk USB, AURP) and TCP/IP. Browse shared disks in **AfterTalk**
 (Mac OS 9 Platinum Finder and Chooser), script transfers with the `aft` CLI, or mount volumes
 natively using **FSKit** on macOS 26+ and **FUSE 3** on Linux.
 
@@ -32,8 +32,6 @@ archives, exports files as MacBinary III, and browses Classic HFS disk images (`
 [AFP server](Documentation/REFERENCE.md#afp-server-aft-afp-serve) ·
 [Linux FUSE 3 mounts](Documentation/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) ·
 [macOS FSKit mounts](Documentation/REFERENCE.md#fskit-extension-macos-26)
-
-<img src="docs/test-matrix/artifacts/20261226-m68k-rootless-l2/afps-mounted-sys761.png" width="620" alt="An AfterTalk shared volume mounted and open in System 7.6.1 Finder">
 
 ## Printing
 
@@ -49,14 +47,17 @@ printers, check PAP status, and print PostScript, PDF, text, or images directly 
 
 Discover, observe, and control Classic Mac and Mac OS X screens using **Apple Network
 Assistant (ANA 3.6–4.0)** and **Apple Remote Desktop (ARD 1.0–1.2)** over AppleTalk DDP or
-IPv4 UDP 3283. Inspect hardware and software inventory, send messages, lock screens with
-Screen Curtain, or trigger remote admin and power actions.
+IPv4 UDP 3283, or **Farallon / Netopia Timbuktu Pro** over AppleTalk ATP/ADSP or TCP/IP
+(UDP 407) for pre-ANA 68k Macs running System 7.5.5 / 7.6.1 as well as Mac OS 8/9. Inspect
+hardware and software inventory, send messages or FlashNotes with file attachments, lock
+screens with Screen Curtain, or trigger remote admin and power actions.
 
 AfterTalk also implements **Program Linking** (PPC Toolbox over ADSP and Mac OS 9 `eppc://`
 over TCP 3031) to list linkable applications, inspect live `GetAETE` scripting dictionaries,
 and send Remote Apple Events.
 
 [Apple Network Assistant (`aft ana`)](Documentation/REFERENCE.md#apple-network-assistant-aft-ana) ·
+[Timbuktu Pro (`aft timbuktu`)](Documentation/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) ·
 [Program Linking (`aft ppc`)](Documentation/REFERENCE.md#program-linking--remote-apple-events-aft-ppc)
 
 ## Retro web proxy
@@ -94,11 +95,6 @@ Prebuilt, checksummed releases are published on [GitHub Releases](https://github
   cd packaging/arch && makepkg -si
   ```
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-linux-dark.png">
-  <img src="docs/screenshots/aftertalk-linux.png" alt="AfterTalkGUI running natively on Linux Wayland (Sway, SDL3 and OpenGL 3.3) with Platinum Finder, Chooser, Floating Toolbar, and Get Info">
-</picture>
-
 ### Build from source
 
 Requires **Swift 6.2+** on macOS 14+ or Linux (Linux GUI also requires SDL3, OpenGL, and
@@ -118,7 +114,7 @@ the signed FSKit app bundle.
 
 `aft mcp` exposes discovery, file transfers, printing, remote screen control, and managed
 background services to Claude Desktop, Cursor, and Claude Code. It auto-attaches to a running
-`AfterTalkGUI` over an owner-only Unix socket or falls back to standalone headless mode. Add
+AfterTalk desktop app over an owner-only Unix socket or falls back to standalone headless mode. Add
 to `claude_desktop_config.json` or `.cursor/mcp.json`:
 
 ```json
@@ -162,7 +158,7 @@ and [`AGENTS.md`](AGENTS.md).
 
 ## Privacy & telemetry
 
-`AfterTalkGUI` sends anonymous launch pings (app version, OS/version, CPU architecture,
+The AfterTalk desktop app sends anonymous launch pings (app version, OS/version, CPU architecture,
 locally hashed install UUID — zero IPs, usernames, zones, or files) to TelemetryDeck in
 release builds. Disabled automatically in debug, CI, and screenshot runs, and opt-out anytime
 in **Settings → Application → General** or via `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1`.

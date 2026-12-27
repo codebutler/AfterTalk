@@ -451,6 +451,57 @@ struct HeadlessImGuiTests {
         }
     }
 
+    @Test("Platinum semantic color helpers adapt cleanly across Light and Dark modes")
+    func platinumSemanticColorHelpersLightAndDark() {
+        withHeadlessImGuiContext {
+            let wasDark = PlatinumIsDarkMode()
+            defer { PlatinumSetDarkMode(wasDark) }
+
+            func luma(_ c: ImVec4) -> Float {
+                0.299 * c.x + 0.587 * c.y + 0.114 * c.z
+            }
+
+            // Light Platinum
+            PlatinumSetDarkMode(false)
+            #expect(UI.isDarkMode == false)
+            #expect(luma(UI.platinumWindowBgColor) > 0.80)
+            #expect(luma(UI.platinumDocumentBgColor) > 0.95)
+            #expect(UI.platinumDocumentBgU32 == 0xFFFFFFFF)
+            #expect(luma(UI.platinumTableRowAltBgColor) > 0.90)
+            #expect(UI.platinumSwatchBorderU32 == 0xFF000000)
+            #expect(UI.platinumRecessedBorderU32 == 0xFF000000)
+            #expect(UI.platinumRecessedBevelShadowU32 == 0xFF888888)
+            #expect(UI.platinumRecessedBevelHighlightU32 == 0xFFDDDDDD)
+            #expect(UI.platinumHairlineRuleU32 == 0xFFCCCCCC)
+            #expect(luma(UI.platinumErrorTextColor) < 0.45)
+            #expect(luma(UI.platinumWarningTextColor) < 0.45)
+            let lightUnselected = UI.platinumSelectedIconTintColor(selected: false, active: true)
+            #expect(lightUnselected.x == 1.0 && lightUnselected.y == 1.0 && lightUnselected.z == 1.0)
+            let lightSelected = UI.platinumSelectedIconTintColor(selected: true, active: true)
+            #expect(lightSelected.x < 1.0 && lightSelected.y < 1.0 && lightSelected.z < 1.0)
+
+            // Dark Platinum
+            PlatinumSetDarkMode(true)
+            #expect(UI.isDarkMode == true)
+            #expect(luma(UI.platinumWindowBgColor) < 0.25)
+            #expect(luma(UI.platinumDocumentBgColor) < 0.15)
+            #expect(UI.platinumDocumentBgU32 == 0xFF1F1B1B)
+            #expect(luma(UI.platinumTableRowAltBgColor) < 0.20)
+            #expect(UI.platinumSwatchBorderU32 == 0xFF645858)
+            #expect(UI.platinumRecessedBorderU32 == 0xFF0A0808)
+            #expect(UI.platinumRecessedBevelShadowU32 == 0xFF1A1616)
+            #expect(UI.platinumRecessedBevelHighlightU32 == 0xFF4A4242)
+            #expect(UI.platinumHairlineRuleU32 == 0xFF524646)
+            // Semantic alert/warning colors must remain bright & readable on dark document surfaces
+            #expect(luma(UI.platinumErrorTextColor) > 0.55)
+            #expect(luma(UI.platinumWarningTextColor) > 0.65)
+            let darkRowText = UI.platinumRowTextColor(selected: false)
+            #expect(luma(darkRowText) > 0.85)
+            let darkSelected = UI.platinumSelectedIconTintColor(selected: true, active: true)
+            #expect(darkSelected.x > 0.60 && darkSelected.y > 0.60 && darkSelected.z > 0.60)
+        }
+    }
+
     @Test("WindowFocusTracker preserves lastNonPaletteWindowName when a palette window is focused")
     func windowFocusTrackerPaletteBehavior() {
         let tracker = WindowFocusTracker.shared
@@ -673,6 +724,8 @@ private final class MockNativeWindowHost: NativeWindowHost {
     var destroyedKeys: [String] = []
     var resizedEvents: [(key: String, size: ImVec2)] = []
     var lastConstraintsByKey: [String: WindowSizeConstraints] = [:]
+    var lastHitTestMetricsByKey: [String: PlatinumHitTest.Metrics] = [:]
+    var handlesByKey: [String: NativeWindowHandle] = [:]
     var lastModalParentByKey: [String: String?] = [:]
     var popupParentsByKey: [String: String] = [:]
 
@@ -715,6 +768,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
             parentKey: parentKey
         )
         createdKeys.append(key)
+        handlesByKey[key] = handle
         lastConstraintsByKey[key] = constraints
         if isModal {
             lastModalParentByKey[key] = parentKey
@@ -792,6 +846,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
         handle.title = title
         handle.hitTestMetrics = hitTestMetrics
         lastConstraintsByKey[handle.key] = constraints
+        lastHitTestMetricsByKey[handle.key] = hitTestMetrics
     }
 
     func resizeWindow(_ handle: NativeWindowHandle, size: ImVec2, keepTopAnchored: Bool) {
@@ -1259,5 +1314,746 @@ struct OpenGLContextProfileTests {
     func forceGLESSelection() {
         let profiles = OpenGLContextProfile.fallbackOrder(forceGLES: true)
         #expect(profiles == [.gles30])
+    }
+}
+
+// MARK: - Keyboard Navigation, Focus Rings & Type-Ahead Tests
+
+@Suite("SwiftImGui Keyboard Navigation & Focus Rings", .serialized)
+@MainActor
+struct KeyboardNavigationTests {
+    @Test("Platinum focus ring color adapts to Light, Dark, colored, and achromatic schemes")
+    func platinumFocusRingColors() {
+        withHeadlessImGuiContext {
+            defer {
+                PlatinumSetDarkMode(false)
+                PlatinumSetColorScheme(0x99, 0x99, 0xCC, 0xBB, 0xBB, 0xEE, 0x77, 0x77, 0xAA, 0x55, 0x55, 0x88, 0x33, 0x33, 0x66)
+            }
+
+            // Light Lavender
+            PlatinumSetDarkMode(false)
+            PlatinumSetColorScheme(0x99, 0x99, 0xCC, 0xBB, 0xBB, 0xEE, 0x77, 0x77, 0xAA, 0x55, 0x55, 0x88, 0x33, 0x33, 0x66)
+            var r: UInt8 = 0, g: UInt8 = 0, b: UInt8 = 0
+            PlatinumGetFocusRingColor(&r, &g, &b)
+            #expect(r == 0x77 && g == 0x77 && b == 0xAA)
+
+            // Light Achromatic (Silver) uses classic Appearance Manager indigo focus accent
+            PlatinumSetColorScheme(0xCC, 0xCC, 0xCC, 0xEE, 0xEE, 0xEE, 0xAA, 0xAA, 0xAA, 0x77, 0x77, 0x77, 0x55, 0x55, 0x55)
+            PlatinumGetFocusRingColor(&r, &g, &b)
+            #expect(r == 0x55 && g == 0x66 && b == 0xAA)
+
+            // Dark Lavender boosts luminance for clear visibility on #2B2B2F dark chrome
+            PlatinumSetDarkMode(true)
+            PlatinumSetColorScheme(0x99, 0x99, 0xCC, 0xBB, 0xBB, 0xEE, 0x77, 0x77, 0xAA, 0x55, 0x55, 0x88, 0x33, 0x33, 0x66)
+            PlatinumGetFocusRingColor(&r, &g, &b)
+            #expect(b > r)
+            #expect(b >= 0xA0)
+
+            // Dark Achromatic (Silver)
+            PlatinumSetColorScheme(0xCC, 0xCC, 0xCC, 0xEE, 0xEE, 0xEE, 0xAA, 0xAA, 0xAA, 0x77, 0x77, 0x77, 0x55, 0x55, 0x55)
+            PlatinumGetFocusRingColor(&r, &g, &b)
+            #expect(r == 0x7A && g == 0x9E && b == 0xD8)
+        }
+    }
+
+    @Test("Tab and Shift-Tab traverse across Child boundaries and all Platinum control types")
+    func tabTraversalAcrossControlsAndChild() {
+        withHeadlessImGuiContext {
+            var checked = false
+            var radio: Int32 = 0
+            var tabIdx: Int32 = 0
+            var listSel: Int32 = 1
+            var triOpen = false
+            var tapCount = 0
+
+            let checkedB = Binding(get: { checked }, set: { checked = $0 })
+            let radioB = Binding(get: { radio }, set: { radio = $0 })
+            let tabB = Binding(get: { tabIdx }, set: { tabIdx = $0 })
+            let listB = Binding(get: { listSel }, set: { listSel = $0 })
+
+            var capturedIDs: [String: ImGuiID] = [:]
+
+            @MainActor @UIBuilder func renderForm() -> Void {
+                Window("TabTraversalTest", size: ImVec2(520, 420), sizeCondition: .always) {
+                    Checkbox("Enable AppleTalk", value: checkedB)
+                    let _ = { capturedIDs["checkbox"] = ImGui.GetItemID() }()
+
+                    RadioButtonInt("Option A", value: radioB, buttonValue: 0)
+                    let _ = { capturedIDs["radioA"] = ImGui.GetItemID() }()
+                    RadioButtonInt("Option B", value: radioB, buttonValue: 1)
+                    let _ = { capturedIDs["radioB"] = ImGui.GetItemID() }()
+
+                    Child("##inner_list", size: ImVec2(240, 90), childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+                        SelectableList(count: 4, selection: listB) { i in
+                            Text("Server \(i)")
+                        }
+                    }
+
+                    DisclosureTriangle("##tri", isOpen: triOpen) {
+                        triOpen.toggle()
+                    }
+                    let _ = { capturedIDs["tri"] = ImGui.GetItemID() }()
+
+                    TapArea("##tile", size: ImVec2(60, 40)) {
+                        Text("Tile")
+                    }
+                    .onTap { tapCount += 1 }
+                    let _ = {
+                        capturedIDs["tile"] = "##tile".withCString { cstr in
+                            ImGui.GetID(cstr, cstr + strlen(cstr))
+                        }
+                    }()
+
+                    PlatinumTabView("##tabs", tabs: ["General", "Advanced"], selection: tabB) {
+                        Button("Inside Tab") {}
+                        let _ = { capturedIDs["insideTabBtn"] = ImGui.GetItemID() }()
+                    }
+
+                    Button("Cancel") {}
+                    let _ = { capturedIDs["cancel"] = ImGui.GetItemID() }()
+                    SameLine()
+                    Button("OK") {}.isDefault(true)
+                    let _ = { capturedIDs["ok"] = ImGui.GetItemID() }()
+                }
+            }
+
+            // Warm-up frames (idle: nav cursor must stay hidden)
+            for _ in 0..<2 {
+                runHeadlessFrame(renderForm)
+            }
+            #expect(!UI.isNavCursorVisible)
+
+            // Walk forward with Tab and verify every control (including inside Child and PlatinumTabView) is visited
+            var visitedNavIDs: [ImGuiID] = []
+            for _ in 0..<14 {
+                UI.injectKeyPress(ImGuiKey_Tab)
+                runHeadlessFrame(renderForm)
+                runHeadlessFrame(renderForm)
+                #expect(UI.isNavCursorVisible)
+                visitedNavIDs.append(UI.navId)
+            }
+
+            #expect(visitedNavIDs.contains(capturedIDs["checkbox"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["radioA"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["radioB"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["tri"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["tile"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["insideTabBtn"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["cancel"]!))
+            #expect(visitedNavIDs.contains(capturedIDs["ok"]!))
+
+            // Shift-Tab moves backwards to the exact previous control cleanly
+            let prevNavID = visitedNavIDs[visitedNavIDs.count - 2]
+            let io = ImGui.GetIO()
+            io.pointee.AddKeyEvent(ImGuiMod_Shift, true)
+            io.pointee.AddKeyEvent(ImGuiKey_Tab, true)
+            runHeadlessFrame(renderForm)
+            io.pointee.AddKeyEvent(ImGuiKey_Tab, false)
+            io.pointee.AddKeyEvent(ImGuiMod_Shift, false)
+            runHeadlessFrame(renderForm)
+            #expect(UI.navId == prevNavID)
+            #expect(UI.isNavCursorVisible)
+        }
+    }
+
+    @Test("Space activates Checkbox, RadioButton, DisclosureTriangle, and focused Button")
+    func spaceActivationAcrossWidgets() {
+        withHeadlessImGuiContext {
+            var checked = false
+            var radio: Int32 = 0
+            var triOpen = false
+            var btnClicks = 0
+
+            let checkedB = Binding(get: { checked }, set: { checked = $0 })
+            let radioB = Binding(get: { radio }, set: { radio = $0 })
+
+            @MainActor @UIBuilder func renderWidgets() -> Void {
+                Window("SpaceActivationTest", size: ImVec2(400, 260), sizeCondition: .always) {
+                    Checkbox("Check Me", value: checkedB)
+                    RadioButtonInt("First", value: radioB, buttonValue: 0)
+                    RadioButtonInt("Second", value: radioB, buttonValue: 1)
+                    DisclosureTriangle("##disc", isOpen: triOpen) { triOpen.toggle() }
+                    Button("Trigger") { btnClicks += 1 }
+                }
+            }
+
+            for _ in 0..<2 { runHeadlessFrame(renderWidgets) }
+
+            // Tab 1 -> Checkbox, Space toggles checked == true
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderWidgets)
+            runHeadlessFrame(renderWidgets)
+            UI.injectKeyPress(ImGuiKey_Space)
+            runHeadlessFrame(renderWidgets)
+            #expect(checked == true)
+
+            // Tab -> Radio 0 -> Tab -> Radio 1, Space selects radio == 1
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderWidgets)
+            runHeadlessFrame(renderWidgets)
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderWidgets)
+            runHeadlessFrame(renderWidgets)
+            UI.injectKeyPress(ImGuiKey_Space)
+            runHeadlessFrame(renderWidgets)
+            #expect(radio == 1)
+
+            // Tab -> DisclosureTriangle, Right arrow opens it, Left arrow closes it, Space opens it
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderWidgets)
+            runHeadlessFrame(renderWidgets)
+            UI.injectKeyPress(ImGuiKey_RightArrow)
+            runHeadlessFrame(renderWidgets)
+            #expect(triOpen == true)
+            UI.injectKeyPress(ImGuiKey_LeftArrow)
+            runHeadlessFrame(renderWidgets)
+            #expect(triOpen == false)
+            UI.injectKeyPress(ImGuiKey_Space)
+            runHeadlessFrame(renderWidgets)
+            #expect(triOpen == true)
+
+            // Tab -> Button, Space clicks it
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderWidgets)
+            runHeadlessFrame(renderWidgets)
+            UI.injectKeyPress(ImGuiKey_Space)
+            runHeadlessFrame(renderWidgets)
+            #expect(btnClicks == 1)
+        }
+    }
+
+    @Test("Return activates default button when idle, and focused Cancel without double-firing OK")
+    func defaultButtonReturnDisambiguation() {
+        withHeadlessImGuiContext {
+            var cancelCount = 0
+            var okCount = 0
+
+            @MainActor @UIBuilder func renderDialog() -> Void {
+                Window("DefaultButtonTest", size: ImVec2(320, 140), sizeCondition: .always) {
+                    Button("Cancel") { cancelCount += 1 }
+                    SameLine()
+                    Button("OK") { okCount += 1 }.isDefault(true)
+                }
+            }
+
+            for _ in 0..<2 { runHeadlessFrame(renderDialog) }
+
+            // No visible nav cursor yet -> Enter activates default OK button ONLY
+            UI.injectKeyPress(ImGuiKey_Enter)
+            runHeadlessFrame(renderDialog)
+            #expect(okCount == 1)
+            #expect(cancelCount == 0)
+
+            // Tab onto Cancel (visible focus ring on Cancel) -> Enter activates Cancel ONLY (must NOT fire OK!)
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderDialog)
+            runHeadlessFrame(renderDialog)
+            UI.injectKeyPress(ImGuiKey_Enter)
+            runHeadlessFrame(renderDialog)
+            #expect(cancelCount == 1)
+            #expect(okCount == 1)
+        }
+    }
+
+    @Test("Escape and Cmd+. dismiss PopupModal and trigger Escape KeyboardShortcut")
+    func escapeAndCmdPeriodDismissal() {
+        withHeadlessImGuiContext {
+            var escapeCount = 0
+            var triggerModal = false
+            var modalDismissed = 0
+
+            let triggerB = Binding(get: { triggerModal }, set: { triggerModal = $0 })
+
+            @MainActor @UIBuilder func renderScene() -> Void {
+                Window("CancelKeyTest", size: ImVec2(360, 200), sizeCondition: .always) {
+                    KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) {
+                        escapeCount += 1
+                    }
+                    OpenPopupTrigger("ConfirmModal", trigger: triggerB)
+                    PopupModal("ConfirmModal", onDismiss: { modalDismissed += 1 }) {
+                        Text("Modal body")
+                        Button("OK") { CloseCurrentPopup.now() }.isDefault(true)
+                    }
+                }
+            }
+
+            for _ in 0..<2 { runHeadlessFrame(renderScene) }
+
+            // Cmd+. fires Escape KeyboardShortcut on the focused window
+            let io = ImGui.GetIO()
+            io.pointee.AddKeyEvent(ImGuiMod_Super, true)
+            io.pointee.AddKeyEvent(ImGuiKey_Period, true)
+            runHeadlessFrame(renderScene)
+            io.pointee.AddKeyEvent(ImGuiKey_Period, false)
+            io.pointee.AddKeyEvent(ImGuiMod_Super, false)
+            runHeadlessFrame(renderScene)
+            #expect(escapeCount == 1)
+
+            // Open modal, then dismiss with Cmd+. (must dismiss modal, not fire parent window shortcut)
+            triggerModal = true
+            runHeadlessFrame(renderScene)
+            runHeadlessFrame(renderScene)
+
+            io.pointee.AddKeyEvent(ImGuiMod_Super, true)
+            io.pointee.AddKeyEvent(ImGuiKey_Period, true)
+            runHeadlessFrame(renderScene)
+            io.pointee.AddKeyEvent(ImGuiKey_Period, false)
+            io.pointee.AddKeyEvent(ImGuiMod_Super, false)
+            runHeadlessFrame(renderScene)
+            #expect(modalDismissed == 1)
+            #expect(escapeCount == 1)
+        }
+    }
+
+    @Test("PlatinumTabView switches tabs with Left/Right/Home/End arrows")
+    func platinumTabViewArrowNavigation() {
+        withHeadlessImGuiContext {
+            var tabSel: Int32 = 0
+            let tabB = Binding(get: { tabSel }, set: { tabSel = $0 })
+
+            @MainActor @UIBuilder func renderTabs() -> Void {
+                Window("TabNavTest", size: ImVec2(420, 220), sizeCondition: .always) {
+                    PlatinumTabView("##ptv", tabs: ["Interfaces", "LocalTalk", "Advanced"], selection: tabB) {
+                        Text("Body \(tabSel)")
+                    }
+                }
+            }
+
+            for _ in 0..<2 { runHeadlessFrame(renderTabs) }
+
+            // Tab onto the active tab header
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderTabs)
+            runHeadlessFrame(renderTabs)
+
+            // Right arrow -> tab 1 ("LocalTalk")
+            UI.injectKeyPress(ImGuiKey_RightArrow)
+            runHeadlessFrame(renderTabs)
+            #expect(tabSel == 1)
+
+            // End -> tab 2 ("Advanced")
+            UI.injectKeyPress(ImGuiKey_End)
+            runHeadlessFrame(renderTabs)
+            #expect(tabSel == 2)
+
+            // Home -> tab 0 ("Interfaces")
+            UI.injectKeyPress(ImGuiKey_Home)
+            runHeadlessFrame(renderTabs)
+            #expect(tabSel == 0)
+        }
+    }
+
+    @Test("SelectableList roving Tab stop, Home/End/Page navigation, and type-ahead selection")
+    func selectableListKeyboardNavigationAndTypeAhead() {
+        withHeadlessImGuiContext {
+            KeyboardNavState.shared.resetTypeAheadBuffers()
+            let rows = ["On Network", "AppleShare IP", "Macintosh SE/30", "PowerMac G4", "Quadra 800"]
+            var sel: Int32 = 1
+            let selB = Binding(get: { sel }, set: { sel = $0 })
+            var afterBtnID: ImGuiID = 0
+
+            @MainActor @UIBuilder func renderList() -> Void {
+                Window("ListNavTest", size: ImVec2(360, 260), sizeCondition: .always) {
+                    Child("##list_well", size: ImVec2(320, 140), childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+                        SelectableList(count: rows.count, selection: selB) { i in
+                            Text(rows[i])
+                        }
+                        .rowSectionHeader { $0 == 0 ? rows[0] : nil }
+                        .rowDisabled { $0 == 0 }
+                        .typeAheadLabels { $0 == 0 ? nil : rows[$0] }
+                    }
+                    Button("Connect") {}.isDefault(true)
+                    let _ = { afterBtnID = ImGui.GetItemID() }()
+                }
+            }
+
+            for _ in 0..<2 { runHeadlessFrame(renderList) }
+
+            // Tab 1 lands on the single roving Tab stop in the list (row 1)
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderList)
+            runHeadlessFrame(renderList)
+
+            // End jumps to last selectable row (4: Quadra 800)
+            UI.injectKeyPress(ImGuiKey_End)
+            runHeadlessFrame(renderList)
+            #expect(sel == 4)
+
+            // Home skips section header 0 and jumps to first selectable row (1: AppleShare IP)
+            UI.injectKeyPress(ImGuiKey_Home)
+            runHeadlessFrame(renderList)
+            #expect(sel == 1)
+
+            // Type-ahead "po" jumps straight to row 3 ("PowerMac G4")
+            ImGui.GetIO().pointee.AddInputCharactersUTF8("po")
+            runHeadlessFrame(renderList)
+            #expect(sel == 3)
+
+            // A single Tab immediately exits the list and lands on the Connect button (roving tabindex!)
+            UI.injectKeyPress(ImGuiKey_Tab)
+            runHeadlessFrame(renderList)
+            runHeadlessFrame(renderList)
+            #expect(UI.navId == afterBtnID)
+        }
+    }
+
+    @Test("TypeAheadMatcher handles prefix matching, single-char cycling, timeout reset, and non-selectable rows")
+    func typeAheadMatcherUnitBehavior() {
+        var matcher = TypeAheadMatcher(timeout: 0.8)
+        let labels = ["Header", "Mac7", "Mac9", "Macintosh SE/30", "PowerMac G4", "Quadra 800"]
+        let selectable: (Int) -> Bool = { $0 != 0 }
+
+        // Multi-char prefix: "p" -> PowerMac G4, "po" -> stays PowerMac G4
+        #expect(matcher.match(typed: "p", now: 1.0, labels: labels, isSelectable: selectable, currentIndex: 1) == 4)
+        #expect(matcher.match(typed: "o", now: 1.2, labels: labels, isSelectable: selectable, currentIndex: 4) == 4)
+
+        // Timeout (> 0.8s) resets buffer: "m" matches Mac7
+        #expect(matcher.match(typed: "m", now: 2.5, labels: labels, isSelectable: selectable, currentIndex: 4) == 1)
+
+        // Repeated single-char "m" cycles Mac7 -> Mac9 -> Macintosh SE/30 -> Mac7
+        #expect(matcher.match(typed: "m", now: 2.7, labels: labels, isSelectable: selectable, currentIndex: 1) == 2)
+        #expect(matcher.match(typed: "m", now: 2.9, labels: labels, isSelectable: selectable, currentIndex: 2) == 3)
+        #expect(matcher.match(typed: "m", now: 3.1, labels: labels, isSelectable: selectable, currentIndex: 3) == 1)
+
+        // Multi-char disambiguation after reset: "maci" -> Macintosh SE/30
+        #expect(matcher.match(typed: "maci", now: 5.0, labels: labels, isSelectable: selectable, currentIndex: 1) == 3)
+
+        // Non-selectable header is never matched
+        #expect(matcher.match(typed: "h", now: 7.0, labels: labels, isSelectable: selectable, currentIndex: 3) == nil)
+    }
+
+    @Test("NativeWindowManager restores focus to parent window when child popup closes")
+    func nativePopupCloseRestoresParentFocus() {
+        withHeadlessImGuiContext {
+            let rootCtx = ImGui.GetCurrentContext()!
+            let atlas = ImGui.GetIO().pointee.Fonts!
+            let host = MockNativeWindowHost()
+            let mgr = NativeWindowManager.shared
+            mgr.start(host: host, rootContext: rootCtx, sharedFontAtlas: atlas)
+            defer { mgr.stop() }
+
+            var openOnFrame = true
+            var closePopupNow = false
+
+            @MainActor func step() {
+                mgr.beginFrame()
+                Window("Parent###parent_win", size: ImVec2(320, 200)) {
+                    if openOnFrame {
+                        mgr.openPopup(id: "##child_menu", anchor: ImVec2(10, 40))
+                        openOnFrame = false
+                    }
+                    Popup("##child_menu") {
+                        if closePopupNow {
+                            CloseCurrentPopup.now()
+                            closePopupNow = false
+                        }
+                        MenuItem("Item 1") {}
+                    }
+                }.render()
+                mgr.endFrame()
+            }
+
+            // Frame 1: opens popup -> popup becomes focused
+            step()
+            #expect(mgr.hasOpenMenuOrComboPopup)
+
+            // Frame 2: closes popup -> parent window focus is restored
+            closePopupNow = true
+            step()
+            #expect(!mgr.hasOpenMenuOrComboPopup)
+            #expect(host.focusedWindowKey == "###parent_win")
+        }
+    }
+
+    @Test("PlatinumHitTest classifies WDEF 64 Zoom box alongside and without Collapse box")
+    func platinumHitTestZoomBoxClassification() {
+        // Active 500x320 window with Close, Zoom, and Collapse buttons (19pt titlebar -> 1x scale)
+        // tbMaxX = 498, collapseLeft = 480..493, gap = 3px (477..480), zoomLeft = 464..477
+        let withBoth = PlatinumHitTest.Metrics(
+            windowWidth: 500,
+            windowHeight: 320,
+            titleBarHeight: 19,
+            hasTitleBar: true,
+            hasCloseButton: true,
+            hasZoomButton: true,
+            hasCollapseButton: true,
+            isResizable: true,
+            isCollapsed: false,
+            isActive: true
+        )
+        #expect(PlatinumHitTest.classify(x: 470, y: 10, metrics: withBoth) == .zoomBox)
+        #expect(PlatinumHitTest.classify(x: 486, y: 10, metrics: withBoth) == .collapseBox)
+        #expect(PlatinumHitTest.classify(x: 10, y: 10, metrics: withBoth) == .closeBox)
+        #expect(PlatinumHitTest.classify(x: 440, y: 10, metrics: withBoth) == .titleBar)
+
+        // Inactive window hides titlebar widgets (authentic WDEF 64) -> returns .titleBar
+        var inactive = withBoth
+        inactive.isActive = false
+        #expect(PlatinumHitTest.classify(x: 470, y: 10, metrics: inactive) == .titleBar)
+
+        // Window without Zoom box -> same coordinates return .titleBar
+        var withoutZoom = withBoth
+        withoutZoom.hasZoomButton = false
+        #expect(PlatinumHitTest.classify(x: 470, y: 10, metrics: withoutZoom) == .titleBar)
+        #expect(PlatinumHitTest.classify(x: 486, y: 10, metrics: withoutZoom) == .collapseBox)
+
+        // Window with Zoom box but NoCollapse -> Zoom shifts cleanly into the rightmost slot (480..493)
+        var zoomOnly = withBoth
+        zoomOnly.hasCollapseButton = false
+        #expect(PlatinumHitTest.classify(x: 486, y: 10, metrics: zoomOnly) == .zoomBox)
+        #expect(PlatinumHitTest.classify(x: 468, y: 10, metrics: zoomOnly) == .titleBar)
+    }
+
+    @Test("Window onZoom renders WDEF 64 Zoom box and invokes callback in standard and native modes")
+    func windowZoomBoxCallbackStandardAndNative() {
+        let originalDark = PlatinumIsDarkMode()
+        defer { PlatinumSetDarkMode(originalDark) }
+
+        // 1. Standard single-context ImGui mode (Light + Dark Platinum)
+        withHeadlessImGuiContext {
+            var zoomClicks = 0
+            var open = true
+            let openBinding = Binding(get: { open }, set: { open = $0 })
+
+            // Window at (0, 0) sized 400x260:
+            // titleBarHeight ~19 (or 21), tbMaxX = 398, collapseLeft ~ 380, zoomLeft ~ 364, center ~ (370, 10)
+            @MainActor func renderZoomWindow() {
+                Window(
+                    "AfterTalk###zoom_std_test",
+                    open: openBinding,
+                    size: ImVec2(400, 260),
+                    sizeCondition: .always,
+                    position: ImVec2(20, 20),
+                    positionCondition: .always,
+                    onZoom: { zoomClicks += 1 }
+                ) {
+                    Text("Body")
+                }.render()
+            }
+
+            // Initial frame to establish window rect & layout
+            PlatinumSetDarkMode(false)
+            runHeadlessFrame(renderZoomWindow)
+            #expect(zoomClicks == 0)
+
+            // Compute exact Zoom box center from actual window origin, width, and titlebar height
+            var zoomCenter = ImVec2(390, 30)
+            runHeadlessFrame {
+                Window(
+                    "AfterTalk###zoom_std_test",
+                    open: openBinding,
+                    size: ImVec2(400, 260),
+                    sizeCondition: .always,
+                    position: ImVec2(20, 20),
+                    positionCondition: .always,
+                    onZoom: { zoomClicks += 1 }
+                ) {
+                    OnWindowGeometry { pos, sz in
+                        let tbH = CImGui_GetCurrentWindowTitleBarHeight()
+                        let scale = tbH / 19.0
+                        let btnSz = max(13.0, (13.0 * scale).rounded())
+                        let collapseLeft = (pos.x + sz.x - 2.0) - (18.0 * scale).rounded()
+                        let zoomLeft = collapseLeft - btnSz - (3.0 * scale).rounded()
+                        let vTop = (4.0 * scale).rounded()
+                        zoomCenter = ImVec2(zoomLeft + btnSz * 0.5, pos.y + vTop + btnSz * 0.5)
+                    }
+                    Text("Body")
+                }
+            }
+
+            // Mouse move -> press -> release on Zoom box in Light Platinum
+            let io = ImGui.GetIO()
+            io.pointee.AddMousePosEvent(zoomCenter.x, zoomCenter.y)
+            runHeadlessFrame(renderZoomWindow)
+            io.pointee.AddMouseButtonEvent(0, true)
+            runHeadlessFrame(renderZoomWindow)
+            io.pointee.AddMouseButtonEvent(0, false)
+            runHeadlessFrame(renderZoomWindow)
+            #expect(zoomClicks == 1)
+
+            // Repeat click in Dark Platinum mode to verify Dark CLUT path and idempotency
+            PlatinumSetDarkMode(true)
+            io.pointee.AddMouseButtonEvent(0, true)
+            runHeadlessFrame(renderZoomWindow)
+            io.pointee.AddMouseButtonEvent(0, false)
+            runHeadlessFrame(renderZoomWindow)
+            #expect(zoomClicks == 2)
+        }
+
+        // 2. Native multi-window mode: hitTestMetrics.hasZoomButton & Expanded <-> Compact transition
+        guard let sharedAtlas = CImGui_CreateSharedFontAtlas(),
+              let rootCtx = ImGuiBootstrap.configureContext(
+                dpiScale: 1.0,
+                showsMainWindow: false,
+                sharedFontAtlas: sharedAtlas,
+                nativeWindowMode: true
+              ) else {
+            Issue.record("Failed to create shared atlas or root ImGuiContext")
+            return
+        }
+        ImGui.GetIO().pointee.BackendFlags |= Int32(ImGuiBackendFlags_RendererHasTextures.rawValue)
+        CImGui_LoadDefaultVectorFont(13.0)
+
+        let host = MockNativeWindowHost()
+        let mgr = NativeWindowManager.shared
+        mgr.start(host: host, rootContext: rootCtx, sharedFontAtlas: sharedAtlas)
+        defer {
+            mgr.stop()
+            ImGui.DestroyContext(rootCtx)
+            CImGui_DestroySharedFontAtlas(sharedAtlas)
+        }
+
+        var isCompact = false
+        var restoreExpanded = false
+        let savedExpandedSize = ImVec2(640, 440)
+        var nativeZoomClicks = 0
+
+        @MainActor func stepNative() {
+            ImGuiBootstrap.prepareFrame()
+            mgr.beginFrame()
+            let flags = isCompact
+                ? ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_NoScrollbar.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue)
+                : ImGuiWindowFlags(ImGuiWindowFlags_NoScrollbar.rawValue)
+            Window(
+                "AfterTalk###zoom_native_test",
+                size: isCompact ? nil : savedExpandedSize,
+                sizeCondition: restoreExpanded ? .always : .firstUseEver,
+                flags: flags,
+                onZoom: {
+                    nativeZoomClicks += 1
+                    isCompact.toggle()
+                    if !isCompact { restoreExpanded = true }
+                }
+            ) {
+                Button("ToolbarBtn", size: ImVec2(220, 42)) {}
+                if !isCompact {
+                    Text("Expanded Chooser Body")
+                }
+            }.render()
+            if !isCompact && restoreExpanded {
+                restoreExpanded = false
+            }
+            WindowFocusTracker.shared.endFrame()
+            mgr.endFrame()
+        }
+
+        // Frame 1: Expanded mode, resizable == true, hasZoomButton == true
+        stepNative()
+        #expect(host.lastConstraintsByKey["###zoom_native_test"]?.resizable == true)
+        let metrics = host.lastHitTestMetricsByKey["###zoom_native_test"]
+        #expect(metrics?.hasZoomButton == true)
+
+        // Click the actual Zoom box inside the native window's own ImGuiContext
+        if let handle = host.handlesByKey["###zoom_native_test"], let metrics {
+            let scale = max(19.0, metrics.titleBarHeight) / 19.0
+            let btnSz = max(13.0, (13.0 * scale).rounded())
+            let collapseLeft = (metrics.windowWidth - 2.0) - (18.0 * scale).rounded()
+            let zoomLeft = collapseLeft - btnSz - (3.0 * scale).rounded()
+            let vTop = (4.0 * scale).rounded()
+            let zx = zoomLeft + btnSz * 0.5
+            let zy = vTop + btnSz * 0.5
+            #expect(PlatinumHitTest.classify(x: zx, y: zy, metrics: metrics) == .zoomBox)
+
+            ImGui.SetCurrentContext(handle.imguiContext)
+            ImGui.GetIO().pointee.AddMousePosEvent(zx, zy)
+            stepNative()
+            ImGui.SetCurrentContext(handle.imguiContext)
+            ImGui.GetIO().pointee.AddMouseButtonEvent(0, true)
+            stepNative()
+            ImGui.SetCurrentContext(handle.imguiContext)
+            ImGui.GetIO().pointee.AddMouseButtonEvent(0, false)
+            stepNative()
+            #expect(nativeZoomClicks == 1)
+            #expect(isCompact == true)
+        }
+
+        // Next frame renders in compact auto-resized mode -> shrinks cleanly & hides grow box
+        stepNative()
+        #expect(host.lastConstraintsByKey["###zoom_native_test"]?.resizable == false)
+        let compactSize = host.resizedEvents.last(where: { $0.key == "###zoom_native_test" })?.size
+        #expect((compactSize?.y ?? 999) < 120)
+
+        // Expand back -> restores exact 640x440 expanded size & resizable == true
+        isCompact = false
+        restoreExpanded = true
+        stepNative()
+        #expect(host.lastConstraintsByKey["###zoom_native_test"]?.resizable == true)
+        let restoredSize = host.resizedEvents.last(where: { $0.key == "###zoom_native_test" })?.size
+        #expect(restoredSize?.x == 640)
+        #expect(restoredSize?.y == 440)
+    }
+
+    @Test("PlatinumBevelButton compact labeled mode uses exact symmetric padding and renders cleanly in Light & Dark Platinum")
+    func compactLabeledBevelButtonWidthAndRendering() {
+        let originalDark = PlatinumIsDarkMode()
+        defer { PlatinumSetDarkMode(originalDark) }
+
+        // Pure pixel-math symmetry check: totalWidth == 2 * sidePadding + contentWidth, leftPad == rightPad
+        let withArrow = PlatinumBevelButton.computeCompactLayout(labelWidth: 44, badgeCount: 0, hasPopupArrow: true, iconSize: 16)
+        #expect(withArrow.sidePadding == PlatinumBevelButton.compactSidePadding)
+        #expect(withArrow.totalWidth == 2 * withArrow.sidePadding + withArrow.contentWidth)
+        let arrowRightEdge = (withArrow.sidePadding + (withArrow.arrowOffsetX ?? 0) + PlatinumBevelButton.compactArrowWidth)
+        let leftPad = withArrow.sidePadding + withArrow.iconOffsetX
+        let rightPad = withArrow.totalWidth - arrowRightEdge
+        #expect(leftPad == rightPad)
+        #expect(withArrow.labelOffsetX == 16 + PlatinumBevelButton.compactElementGap)
+        #expect((withArrow.arrowOffsetX ?? 0) == withArrow.labelOffsetX + 44 + PlatinumBevelButton.compactElementGap)
+
+        let withBadge = PlatinumBevelButton.computeCompactLayout(labelWidth: 34, badgeCount: 2, hasPopupArrow: true, iconSize: 16)
+        #expect(withBadge.totalWidth == 2 * withBadge.sidePadding + withBadge.contentWidth)
+        let badgedArrowRightEdge = withBadge.sidePadding + (withBadge.arrowOffsetX ?? 0) + PlatinumBevelButton.compactArrowWidth
+        #expect((withBadge.totalWidth - badgedArrowRightEdge) == withBadge.sidePadding)
+
+        let withoutArrow = PlatinumBevelButton.computeCompactLayout(labelWidth: 44, badgeCount: 0, hasPopupArrow: false, iconSize: 16)
+        #expect(withoutArrow.arrowOffsetX == nil)
+        #expect(withoutArrow.totalWidth == 2 * withoutArrow.sidePadding + withoutArrow.contentWidth)
+        #expect(withArrow.totalWidth - withoutArrow.totalWidth == PlatinumBevelButton.compactElementGap + PlatinumBevelButton.compactArrowWidth)
+
+        withHeadlessImGuiContext {
+            for dark in [false, true] {
+                PlatinumSetDarkMode(dark)
+                runHeadlessFrame {
+                    let plainW = PlatinumBevelButton.compactWidth(label: "File Sharing", badgeCount: 0, hasPopupArrow: true)
+                    let badgedW = PlatinumBevelButton.compactWidth(label: "Peers", badgeCount: 2, hasPopupArrow: true)
+                    let unbadgedPeersW = PlatinumBevelButton.compactWidth(label: "Peers", badgeCount: 0, hasPopupArrow: true)
+                    #expect(plainW > unbadgedPeersW)
+                    #expect(badgedW > unbadgedPeersW)
+
+                    Window("CompactToolbarTest", size: ImVec2(560, 120)) {
+                        PlatinumBevelButton(
+                            "tb_mounts",
+                            label: "Mounts",
+                            icon: ImTextureID_Invalid,
+                            iconSize: 16,
+                            size: ImVec2(PlatinumBevelButton.compactWidth(label: "Mounts"), PlatinumBevelButton.compactHeight)
+                        ) {
+                            MenuItem("Mounted Volumes...") {}
+                        }
+                        SameLine(spacing: 2)
+                        PlatinumBevelButton(
+                            "tb_print",
+                            label: "Print Server",
+                            dimmedLabel: true,
+                            icon: ImTextureID_Invalid,
+                            iconSize: 16,
+                            size: ImVec2(PlatinumBevelButton.compactWidth(label: "Print Server"), PlatinumBevelButton.compactHeight)
+                        ) {
+                            MenuItem("Virtual Printers") {}
+                        }
+                        SameLine(spacing: 2)
+                        PlatinumBevelButton(
+                            "tb_peers",
+                            label: "Peers",
+                            icon: ImTextureID_Invalid,
+                            iconSize: 16,
+                            size: ImVec2(badgedW, PlatinumBevelButton.compactHeight),
+                            badgeCount: 2
+                        ) {
+                            MenuItem("Peer Sharing") {}
+                        }
+                    }
+                }
+            }
+        }
     }
 }

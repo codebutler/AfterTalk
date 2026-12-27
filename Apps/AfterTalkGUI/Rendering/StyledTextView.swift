@@ -38,6 +38,7 @@ struct StyledTextView: Screen {
         let canvasHeight = max(24, totalHeight + 12)
 
         let dark = UI.isDarkMode
+        let outlineInteriorCol = UI.platinumDocumentBgU32
         Canvas(width: layoutWidth, height: canvasHeight) { dl, rect in
             let originX = rect.minX + 6
             let originY = rect.minY + 6
@@ -52,9 +53,23 @@ struct StyledTextView: Screen {
                     let rawG = piece.style.color.g
                     let rawB = piece.style.color.b
                     let fg: ImU32
-                    if dark && rawR < 40 && rawG < 40 && rawB < 40 {
-                        // Classic Mac 'styl' default black ink -> light ink on Dark Platinum paper
-                        fg = IM_COL32(0xEC, 0xEC, 0xF2, 255)
+                    if dark {
+                        if rawR < 40 && rawG < 40 && rawB < 40 {
+                            // Classic Mac 'styl' default black ink -> light ink on Dark Platinum paper
+                            fg = IM_COL32(0xEC, 0xEC, 0xF2, 255)
+                        } else {
+                            // Lift dark chromatic/gray inks designed for white paper so they stay legible on #1B1B1F
+                            let luma = 0.299 * Float(rawR) + 0.587 * Float(rawG) + 0.114 * Float(rawB)
+                            if luma < 125.0 {
+                                let t = min(0.68, (125.0 - luma) / 155.0)
+                                let r = UInt8(min(255, Int((Float(rawR) + (242.0 - Float(rawR)) * t).rounded())))
+                                let g = UInt8(min(255, Int((Float(rawG) + (242.0 - Float(rawG)) * t).rounded())))
+                                let b = UInt8(min(255, Int((Float(rawB) + (248.0 - Float(rawB)) * t).rounded())))
+                                fg = IM_COL32(r, g, b, 255)
+                            } else {
+                                fg = IM_COL32(rawR, rawG, rawB, 255)
+                            }
+                        }
                     } else {
                         fg = IM_COL32(rawR, rawG, rawB, 255)
                     }
@@ -80,13 +95,10 @@ struct StyledTextView: Screen {
                                 fg, piece.text, nil, 0, nil
                             )
                         }
-                        let interior = dark
-                            ? IM_COL32(0x19, 0x19, 0x1D, 255)
-                            : IM_COL32(255, 255, 255, 255)
                         dl.pointee.AddText(
                             piece.font, piece.fontSize,
                             ImVec2(drawX, drawY),
-                            interior, piece.text, nil, 0, nil
+                            outlineInteriorCol, piece.text, nil, 0, nil
                         )
                     } else {
                         dl.pointee.AddText(

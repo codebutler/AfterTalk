@@ -68,6 +68,19 @@ var packageTargets: [Target] = [
         path: "Libraries/AppleNetworkAssistant"
     ),
 
+    // Farallon / Netopia Timbuktu Pro wire protocol, QDP framebuffer decoder, auth & client
+    .target(
+        name: "TimbuktuProtocol",
+        dependencies: [
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/TimbuktuProtocol"
+    ),
+
     // Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, AURP)
     .target(
         name: "AppleTalkRouter",
@@ -283,6 +296,7 @@ var packageTargets: [Target] = [
             "AppleTalkRouter",
             "AppleTalkP2P",
             "AppleNetworkAssistant",
+            "TimbuktuProtocol",
             "ClassicMacArchives",
             "MacIPGateway",
             "PAPProtocol",
@@ -348,6 +362,7 @@ var packageTargets: [Target] = [
             "AppleTalkRouter",
             "AppleTalkP2P",
             "AppleNetworkAssistant",
+            "TimbuktuProtocol",
             "ClassicMacArchives",
             "MacIPGateway",
             "PAPProtocol",
@@ -505,6 +520,16 @@ var packageTargets: [Target] = [
         path: "Tests/AppleNetworkAssistantTests"
     ),
     .testTarget(
+        name: "TimbuktuProtocolTests",
+        dependencies: [
+            "TimbuktuProtocol",
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Tests/TimbuktuProtocolTests"
+    ),
+    .testTarget(
         name: "RetroProxyTests",
         dependencies: [
             "RetroProxy",
@@ -526,6 +551,7 @@ var packageTargets: [Target] = [
             "AppleTalkRouter",
             "AppleTalkP2P",
             "AppleNetworkAssistant",
+            "TimbuktuProtocol",
             "ARAPServer",
             "ClassicMacArchives",
             "MacIPGateway",
@@ -638,6 +664,7 @@ let strictMemorySafetyTargets: Set<String> = [
     "AppleTalkCore",
     "PAPProtocol",
     "AppleNetworkAssistant",
+    "TimbuktuProtocol",
     "PPCToolbox",
     "NetBootServer",
     "MacIPGateway",
@@ -715,6 +742,11 @@ let package = Package(
         .library(
             name: "AppleNetworkAssistant",
             targets: ["AppleNetworkAssistant"]
+        ),
+        // Farallon / Netopia Timbuktu Pro Remote Screen & FlashNotes
+        .library(
+            name: "TimbuktuProtocol",
+            targets: ["TimbuktuProtocol"]
         ),
         // AppleTalk Internet Router
         .library(

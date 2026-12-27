@@ -24,7 +24,10 @@ void ImGui_ImplMetal_Bridge_Init(void* device) {
 
 void ImGui_ImplMetal_Bridge_Shutdown(void) {
     ImGui_ImplMetal_Shutdown();
-    g_MetalDevice = nil;
+    // Do NOT clear g_MetalDevice here: in native multi-window mode, closing any single
+    // ImGui window invokes ImGui_ImplMetal_Bridge_Shutdown() for that window's context,
+    // while g_MetalDevice is the process-shared MTLDevice set once at startup for
+    // CImGui_CreateTextureRGBA across all remaining and future windows.
 }
 
 void ImGui_ImplMetal_Bridge_NewFrame(void* renderPassDescriptor) {

@@ -17,8 +17,8 @@
 # What it verifies (with zero Sway window rules):
 #   1. SDL3 selects the native `wayland` video driver (never XWayland).
 #   2. Multiple native Wayland `xdg_shell` windows exist with `app_id == "aftertalk"`.
-#   3. Resizable windows (`Macintosh HD`, `Chooser`) tile normally (`type == "con"`).
-#   4. Fixed-size windows (`AfterTalk`, `SimpleText Info`) auto-float
+#   3. Resizable windows (`Macintosh HD`, `AfterTalk`) tile normally (`type == "con"`).
+#   4. Fixed-size windows (`SimpleText Info`) auto-float
 #      in Sway (`type == "floating_con"`).
 #   5. Overflowing Toolbar `xdg_popup` menu renders cleanly and `grim` captures
 #      a non-blank PNG screenshot of the live compositor output.
@@ -218,7 +218,7 @@ AFTERTALK_WAYLAND_DEMO_POPUP=1 \
   "$GUI_BIN" >"$APP_LOG" 2>&1 &
 APP_PID=$!
 
-# Wait until all 4 expected xdg_shell windows appear in Sway's tree
+# Wait until all 3 expected xdg_shell windows appear in Sway's tree
 TREE_JSON="$WORK_DIR/tree.json"
 READY=0
 for _ in $(seq 1 60); do
@@ -239,7 +239,7 @@ def walk(n):
         for c in n.get(k, []):
             walk(c)
 walk(tree)
-required = {"Macintosh HD", "AfterTalk", "Chooser", "SimpleText Info"}
+required = {"Macintosh HD", "AfterTalk", "SimpleText Info"}
 sys.exit(0 if required.issubset(names) else 1)
 PY
     then
@@ -302,13 +302,13 @@ print("Tiled windows:", json.dumps(tiled, indent=2))
 print("Floating windows:", json.dumps(floating, indent=2))
 
 errors = []
-for name in ("AfterTalk", "SimpleText Info"):
+for name in ("SimpleText Info",):
     if name not in floating:
         errors.append(f"Fixed-size window '{name}' did not auto-float in Sway!")
     elif floating[name]["shell"] != "xdg_shell":
         errors.append(f"Window '{name}' shell is {floating[name]['shell']}, expected xdg_shell")
 
-for name in ("Macintosh HD", "Chooser"):
+for name in ("Macintosh HD", "AfterTalk"):
     if name not in tiled:
         errors.append(f"Resizable window '{name}' was not found in tiled nodes!")
     elif tiled[name]["shell"] != "xdg_shell":

@@ -47,7 +47,7 @@ struct CustomizeToolbarDialog: Screen {
                 let col2OffsetX: Float = 178
 
                 PlatinumGroupBox("Toolbar Service Buttons", width: contentWidth) { [self] in
-                    Caption("Choose which services always appear on the floating toolbar:", wrapped: true)
+                    Caption("Choose which services always appear on the AfterTalk toolbar:", wrapped: true)
                     Spacing()
 
                     ForEachIndex(0..<halfCount) { row in
@@ -106,7 +106,7 @@ struct CustomizeToolbarDialog: Screen {
             Image(textureID: iconTex, size: ImVec2(16, 16))
             SameLine(spacing: 5)
             SetCursorPosY(rowStartY)
-            Text(service.displayName).alignTextToFramePadding()
+            Text(service.toolbarLabel).alignTextToFramePadding()
         }
     }
 }

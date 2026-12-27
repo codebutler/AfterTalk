@@ -130,6 +130,9 @@ struct SettingsScreen: Screen {
                sizeCondition: .always,
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .settings }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) { [self] in
+                appState.showSettings = false
+            }
 
             ContentRegion { [self] avail in
                 let totalW = max(720, avail.x)
@@ -185,6 +188,10 @@ struct SettingsScreen: Screen {
             .rowDisabled { i in
                 if case .sectionHeader = rows[i] { return true }
                 return false
+            }
+            .typeAheadLabels { i in
+                if case .pane(let pane) = rows[i] { return navTitle(for: pane) }
+                return nil
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)

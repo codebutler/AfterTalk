@@ -26,7 +26,7 @@ import AppleTalkCore
 import AppleNetworkAssistant
 
 @MainActor
-struct ChooserScreen: Screen {
+struct ChooserBodyView: Screen {
     let state: AppState
 
     private static let anaSoftwareLinks: [ExternalLinkItem] = [
@@ -41,15 +41,11 @@ struct ChooserScreen: Screen {
     ]
 
     private var ana: ANAService { state.anaService }
+    private var tb: TimbuktuService { state.timbuktuService }
 
     // Left column fits the 2-column classic Chooser icon grid even with a vertical scrollbar.
     private let leftWidth: Float = 192
     private let columnGutter: Float = 12
-
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
 
     private let nonScrollingChildFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoScrollbar.rawValue |
@@ -70,77 +66,70 @@ struct ChooserScreen: Screen {
     }
 
     @UIBuilder var body: Void {
-        Window("Chooser\(AfterTalkWindowID.chooser)",
-               open: state.$showChooser,
-               size: ImVec2(640, 416),
-               sizeCondition: .firstUseEver,
-               minSize: ImVec2(580, 360),
-               maxSize: ImVec2(1200, 900),
-               flags: windowFlags) { [self] in
-            OnWindowFocused { [self] in state._focusedWindow = .chooser }
+        let rows = state.chooserRows
+        let service = state.selectedChooserService
 
-            let rows = state.chooserRows
-            let service = state.selectedChooserService
-
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
-                handlePrimaryEnterAction(service: service, rows: rows)
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
-                handlePrimaryEnterAction(service: service, rows: rows)
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                guard !isAnyANAModalOpen else { return }
-                state.stopDiscovery()
-                state.showChooser = false
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue)) { [self] in
-                switch service {
-                case .appleShare:
-                    moveSelection(in: rows, delta: -1)
-                case .printers:
-                    movePrinterSelection(delta: -1)
-                case .remoteControl:
-                    moveRemoteControlSelection(delta: -1)
-                }
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue)) { [self] in
-                switch service {
-                case .appleShare:
-                    moveSelection(in: rows, delta: 1)
-                case .printers:
-                    movePrinterSelection(delta: 1)
-                case .remoteControl:
-                    moveRemoteControlSelection(delta: 1)
-                }
-            }
-
-            // Responsive Platinum two-column split layout pinned above footer + WDEF grow box
-            ContentRegion { [self] avail in
-                let footerReserve: Float = 31 + PlatinumForm.resizableBottomGutter
-                let bodyHeight = max(180, avail.y - footerReserve)
-                let rightWidth = max(320, avail.x - leftWidth - columnGutter)
-
-                Group {
-                    renderLeftColumn(bodyHeight: bodyHeight)
-                }
-
-                SameLine(spacing: columnGutter)
-
-                Group {
-                    renderRightColumn(rows: rows, width: rightWidth, bodyHeight: bodyHeight)
-                }
-            }
-
-            Spacing()
-            Separator()
-            Spacing()
-
-            renderFooter(rows: rows)
-
-            // Network Assistant actions popup menu & Classic Mac OS 9 modals
-            renderANAActionsPopup()
-            ANAActionModals(appState: state)
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
+            handlePrimaryEnterAction(service: service, rows: rows)
         }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
+            handlePrimaryEnterAction(service: service, rows: rows)
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue), suppressWhenControlFocused: true) { [self] in
+            switch service {
+            case .appleShare:
+                moveSelection(in: rows, delta: -1)
+            case .printers:
+                movePrinterSelection(delta: -1)
+            case .remoteControl:
+                moveRemoteControlSelection(delta: -1)
+            }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue), suppressWhenControlFocused: true) { [self] in
+            switch service {
+            case .appleShare:
+                moveSelection(in: rows, delta: 1)
+            case .printers:
+                movePrinterSelection(delta: 1)
+            case .remoteControl:
+                moveRemoteControlSelection(delta: 1)
+            }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Home.rawValue), suppressWhenControlFocused: true) { [self] in
+            moveSelectionToEdge(service: service, rows: rows, toStart: true)
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_End.rawValue), suppressWhenControlFocused: true) { [self] in
+            moveSelectionToEdge(service: service, rows: rows, toStart: false)
+        }
+        handleChooserTypeAheadIfFocused(service: service, rows: rows)
+
+        // Responsive Platinum two-column split layout pinned above footer + WDEF grow box
+        ContentRegion { [self] avail in
+            let footerReserve: Float = 31 + PlatinumForm.resizableBottomGutter
+            let bodyHeight = max(180, avail.y - footerReserve)
+            let rightWidth = max(320, avail.x - leftWidth - columnGutter)
+
+            Group {
+                renderLeftColumn(bodyHeight: bodyHeight)
+            }
+
+            SameLine(spacing: columnGutter)
+
+            Group {
+                renderRightColumn(rows: rows, width: rightWidth, bodyHeight: bodyHeight)
+            }
+        }
+
+        Spacing()
+        Separator()
+        Spacing()
+
+        renderFooter(rows: rows)
+
+        // Network Assistant & Timbuktu actions popup menu & Classic Mac OS 9 modals
+        renderANAActionsPopup()
+        ANAActionModals(appState: state)
+        TimbuktuActionModals(appState: state)
     }
 
     // MARK: - Left Column (Classic Chooser Icon Well + Optional AppleTalk Zones List)
@@ -251,6 +240,7 @@ struct ChooserScreen: Screen {
             SelectableList(count: zones.count, selection: zoneSelection) { i in
                 Text(zones[i])
             }
+            .typeAheadLabels { i in zones[i] }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
@@ -265,9 +255,7 @@ struct ChooserScreen: Screen {
         onSelect: @escaping () -> Void
     ) -> Void {
         let winActive = UI.isWindowActive
-        let iconTint = selected
-            ? (winActive ? ImVec4(0.65, 0.65, 0.78, 1.0) : ImVec4(0.80, 0.80, 0.80, 1.0))
-            : ImVec4(1.0, 1.0, 1.0, 1.0)
+        let iconTint = UI.platinumSelectedIconTintColor(selected: selected, active: winActive)
 
         TapArea(id, size: ImVec2(width, height)) { [self] in
             let origin = UI.cursorPos
@@ -407,6 +395,9 @@ struct ChooserScreen: Screen {
                 .sectionHeaderFont(AppFonts.genevaList)
                 .rowDisabled { i in
                     !rows[i].isSelectable
+                }
+                .typeAheadLabels { i in
+                    chooserRowSearchLabel(rows[i])
                 }
                 .onDoubleClick { [self] i in
                     guard i >= 0, i < rows.count, rows[i].isSelectable else { return }
@@ -598,6 +589,7 @@ struct ChooserScreen: Screen {
                     }
                     Text(label)
                 }
+                .typeAheadLabels { i in printers[i].displayName }
                 .onDoubleClick { [self] i in
                     guard i >= 0, i < printers.count else { return }
                     state.selectPrinter(at: Int32(i))
@@ -748,6 +740,12 @@ struct ChooserScreen: Screen {
             let locked = ana.isScreenLocked ? " [Screen Locked]" : ""
             lines.append("ANA / ARD: \(summary) · \(ana.addressString) (\(iface))\(locked)")
         }
+        if let tbEP = host.timbuktuEndpoint {
+            let transport = tbEP.isIP
+                ? "TCP/IP (UDP \(tbEP.port ?? 407))"
+                : (tbEP.interface.isEmpty ? "AppleTalk ATP/ADSP" : NetworkInterfaceDisplay.shortLabel(for: tbEP.interface))
+            lines.append("Timbuktu: \(tbEP.addressString) (\(transport)) · \(tbEP.statusText)")
+        }
         if let ppc = host.programLinkingEndpoint {
             let transport = ppc.isEPPCTCP
                 ? "TCP/IP eppc://"
@@ -762,12 +760,39 @@ struct ChooserScreen: Screen {
 
     @UIBuilder private func renderRemoteControlContextMenuItems(for host: RemoteControlHost) -> Void {
         let machine = state.anaMachine(for: host)
+        let tbEntry = state.timbuktuHost(for: host)
         if let machine {
             MenuItem("Observe...") { [self] in
                 ana.openRemoteScreen(for: machine, controlMode: false, useHelper: useHelper(for: machine))
             }
             MenuItem("Control...") { [self] in
                 ana.openRemoteScreen(for: machine, controlMode: true, useHelper: useHelper(for: machine))
+            }
+        } else if let tbEntry {
+            MenuItem("Observe (Timbuktu)...") { [self] in
+                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: false)
+            }
+            MenuItem("Control (Timbuktu)...") { [self] in
+                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
+            }
+            MenuItem("Send FlashNote...") { [self] in
+                tb.flashNoteHostID = tbEntry.id
+                tb.flashNoteDraft = ""
+                tb.showFlashNoteModal = true
+            }
+        }
+        if machine != nil, let tbEntry {
+            Separator()
+            MenuItem("Observe via Timbuktu...") { [self] in
+                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: false)
+            }
+            MenuItem("Control via Timbuktu...") { [self] in
+                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
+            }
+            MenuItem("Send FlashNote...") { [self] in
+                tb.flashNoteHostID = tbEntry.id
+                tb.flashNoteDraft = ""
+                tb.showFlashNoteModal = true
             }
         }
         if let ppcEP = host.programLinkingEndpoint {
@@ -830,6 +855,17 @@ struct ChooserScreen: Screen {
         Popup("##chooser_ana_actions") { [self] in
             if let host = state.selectedRemoteControlHost {
                 let machine = state.anaMachine(for: host)
+                let tbEntry = state.timbuktuHost(for: host)
+                if let tbEntry {
+                    MenuItem("Send FlashNote...") { [self] in
+                        tb.flashNoteHostID = tbEntry.id
+                        tb.flashNoteDraft = ""
+                        tb.showFlashNoteModal = true
+                    }
+                    if machine != nil || host.programLinkingEndpoint != nil {
+                        Separator()
+                    }
+                }
                 if let ppcEP = host.programLinkingEndpoint {
                     MenuItem("Program Linking...") { [self] in
                         state.openProgramLinkingWindow(for: ppcEP)
@@ -884,7 +920,9 @@ struct ChooserScreen: Screen {
         case .remoteControl:
             let selected = state.selectedRemoteControlHost
             let selectedANA = state.anaMachine(for: selected)
-            let hasANA = (selectedANA != nil)
+            let selectedTB = state.timbuktuHost(for: selected)
+            let hasScreenControl = (selectedANA != nil || selectedTB != nil)
+            let hasActions = (selectedANA != nil || selectedTB != nil || selected?.programLinkingEndpoint != nil)
             let leadingButtons: [DialogButton] = [
                 DialogButton("Add IP...", minWidth: 82) { [self] in
                     ana.connectIPProtocol = 0
@@ -914,17 +952,21 @@ struct ChooserScreen: Screen {
                 DialogButtonBar(
                     leading: leadingButtons,
                     trailing: [
-                        DialogButton("Actions...", minWidth: 84, enabled: hasANA) {
+                        DialogButton("Actions...", minWidth: 84, enabled: hasActions) {
                             OpenPopup.now("##chooser_ana_actions")
                         },
-                        DialogButton("Control...", minWidth: 82, enabled: hasANA) { [self] in
+                        DialogButton("Control...", minWidth: 82, enabled: hasScreenControl) { [self] in
                             if let m = selectedANA {
                                 ana.openRemoteScreen(for: m, controlMode: true, useHelper: useHelper(for: m))
+                            } else if let tbEntry = selectedTB {
+                                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
                             }
                         },
-                        DialogButton("Observe...", minWidth: 86, enabled: hasANA, isDefault: hasANA) { [self] in
+                        DialogButton("Observe...", minWidth: 86, enabled: hasScreenControl, isDefault: hasScreenControl) { [self] in
                             if let m = selectedANA {
                                 ana.openRemoteScreen(for: m, controlMode: false, useHelper: useHelper(for: m))
+                            } else if let tbEntry = selectedTB {
+                                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: false)
                             }
                         },
                     ],
@@ -1037,6 +1079,8 @@ struct ChooserScreen: Screen {
     private func handlePrimaryRemoteControlAction(for host: RemoteControlHost) {
         if let machine = state.anaMachine(for: host) {
             ana.openRemoteScreen(for: machine, controlMode: false, useHelper: useHelper(for: machine))
+        } else if let tbEntry = state.timbuktuHost(for: host) {
+            tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: false)
         } else if let ppcEP = host.programLinkingEndpoint {
             state.openProgramLinkingWindow(for: ppcEP)
         }
@@ -1078,6 +1122,87 @@ struct ChooserScreen: Screen {
             state.selectedChooserIndex = Int32(delta > 0 ? selectableIndices.first! : selectableIndices.last!)
         }
         state.syncChooserSelectionIDFromIndex()
+    }
+
+    private func moveSelectionToEdge(service: ChooserServiceKind, rows: [ChooserServerRow], toStart: Bool) {
+        switch service {
+        case .appleShare:
+            let selectableIndices = rows.indices.filter { rows[$0].isSelectable }
+            guard let target = toStart ? selectableIndices.first : selectableIndices.last else { return }
+            state.selectedChooserIndex = Int32(target)
+            state.syncChooserSelectionIDFromIndex()
+        case .printers:
+            let count = state.discoveredPrinters.count
+            guard count > 0 else { return }
+            state.selectPrinter(at: Int32(toStart ? 0 : count - 1))
+        case .remoteControl:
+            let hosts = state.remoteControlHosts
+            guard let target = toStart ? hosts.first : hosts.last else { return }
+            state.selectRemoteControlHost(target)
+        }
+    }
+
+    private func chooserRowSearchLabel(_ row: ChooserServerRow) -> String? {
+        switch row {
+        case .discovered(let srv): return srv.displayName
+        case .bonjour(let srv): return srv.displayName
+        case .slp(let srv): return srv.displayName
+        case .saved(let saved): return PlatinumForm.formatSavedServer(saved)
+        case .sectionHeader: return nil
+        }
+    }
+
+    @UIBuilder private func handleChooserTypeAheadIfFocused(service: ChooserServiceKind, rows: [ChooserServerRow]) -> Void {
+        // When a SelectableList row already has visible keyboard focus, SelectableList handles
+        // its own type-ahead (including AppleTalk Zones). Otherwise, route window-level typing
+        // directly to the active Chooser list (AppleShare, Printers, or Remote Control).
+        if UI.isWindowFocused() && !UI.isWantTextInput && !UI.hasVisibleNavFocus && !isAnyANAModalOpen {
+            let typed = UI.typedCharacters
+            if !typed.isEmpty {
+                let _ = {
+                    switch service {
+                    case .appleShare:
+                        let labels = rows.map { chooserRowSearchLabel($0) ?? "" }
+                        if let match = KeyboardNavState.shared.matchListTypeAhead(
+                            listID: 0xC005_0001,
+                            typed: typed,
+                            labels: labels,
+                            isSelectable: { rows[$0].isSelectable },
+                            currentIndex: Int(state.selectedChooserIndex)
+                        ) {
+                            state.selectedChooserIndex = Int32(match)
+                            state.syncChooserSelectionIDFromIndex()
+                        }
+                    case .printers:
+                        let labels = state.discoveredPrinters.map(\.displayName)
+                        if let match = KeyboardNavState.shared.matchListTypeAhead(
+                            listID: 0xC005_0002,
+                            typed: typed,
+                            labels: labels,
+                            isSelectable: { _ in true },
+                            currentIndex: Int(state.selectedPrinterIndex)
+                        ) {
+                            state.selectPrinter(at: Int32(match))
+                        }
+                    case .remoteControl:
+                        let hosts = state.remoteControlHosts
+                        let labels = hosts.map(\.name)
+                        let curIdx = state.selectedRemoteControlHost.flatMap { sel in
+                            hosts.firstIndex(where: { $0.id == sel.id })
+                        } ?? -1
+                        if let match = KeyboardNavState.shared.matchListTypeAhead(
+                            listID: 0xC005_0003,
+                            typed: typed,
+                            labels: labels,
+                            isSelectable: { _ in true },
+                            currentIndex: curIdx
+                        ) {
+                            state.selectRemoteControlHost(hosts[match])
+                        }
+                    }
+                }()
+            }
+        }
     }
 
     private func canConnectServer(rows: [ChooserServerRow]) -> Bool {

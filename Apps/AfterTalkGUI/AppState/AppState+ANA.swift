@@ -79,15 +79,20 @@ extension AppState {
             )
         }
 
+        let tbEndpoints: [RemoteControlTimbuktuEndpoint] = timbuktuService.hosts.map {
+            $0.asRemoteControlEndpoint()
+        }
+
         return RemoteControlHost.merged(
             ana: anaEndpoints,
+            timbuktu: tbEndpoints,
             programLinking: ppcAppleTalkEndpoints + ppcService.manualEPPCHosts
         )
     }
 
-    /// True while either ANA/ARD or Program Linking discovery is actively scanning.
+    /// True while ANA/ARD, Timbuktu, or Program Linking discovery is actively scanning.
     var isDiscoveringRemoteControl: Bool {
-        anaService.isDiscovering || ppcService.isScanningHosts
+        anaService.isDiscovering || timbuktuService.isDiscovering || ppcService.isScanningHosts
     }
 
     /// Currently selected unified Remote Control host in Chooser.
@@ -116,12 +121,18 @@ extension AppState {
         return anaService.machines.first(where: { $0.id == anaID })
     }
 
+    /// Resolve the live `TimbuktuHostEntry` backing a unified Remote Control host, if it supports Timbuktu.
+    func timbuktuHost(for host: RemoteControlHost?) -> TimbuktuHostEntry? {
+        guard let tbID = host?.timbuktuEndpoint?.id else { return nil }
+        return timbuktuService.hosts.first(where: { $0.id == tbID })
+    }
+
     /// Open (or focus) the Chooser switched directly to the Remote Control service
-    /// and trigger multi-interface ANA/ARD + Program Linking discovery if empty.
+    /// and trigger multi-interface ANA/ARD + Timbuktu + Program Linking discovery if empty.
     func openRemoteControlWindow() {
         openChooserWindow()
         selectChooserService(.remoteControl)
-        if remoteControlHosts.isEmpty && !isDiscoveringRemoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
+        if remoteControlHosts.isEmpty && !isDiscoveringRemoteControl && !anaService.isDemoMode && !timbuktuService.isDemoMode && !ppcService.isDemoMode {
             refreshRemoteControlHosts()
         }
     }
@@ -149,6 +160,13 @@ extension AppState {
                 }
             )
         }
+        if appleTalkBrowsingMode == 1 && !timbuktuService.isDemoMode {
+            timbuktuService.discover(
+                interfaces: targets,
+                zone: activeZone,
+                appleTalkActive: appleTalkBrowsingMode == 1
+            )
+        }
         if appleTalkBrowsingMode == 1 && !ppcService.isDemoMode {
             ppcService.scanHostsForChooser(
                 targets: programLinkingInterfaceTargets,
@@ -160,6 +178,14 @@ extension AppState {
     /// Backwards-compatible alias for refreshing Remote Control hosts.
     func refreshNetworkAssistantClients() {
         refreshRemoteControlHosts()
+    }
+
+    /// Add a direct TCP/IP Timbuktu host (UDP 407 + dynamic TCP) from Chooser → Remote Control → Add IP...
+    func addRemoteControlTimbuktuHost(host: String, port: UInt16) {
+        let entry = timbuktuService.addManualIPHost(host: host, port: port)
+        if let unified = remoteControlHosts.first(where: { $0.timbuktuEndpoint?.id == entry.id }) {
+            selectRemoteControlHost(unified)
+        }
     }
 
     /// Add a direct Mac OS 9 `eppc://` TCP host from Chooser → Remote Control → Add IP...

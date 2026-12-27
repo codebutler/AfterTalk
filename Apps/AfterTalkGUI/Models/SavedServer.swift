@@ -216,6 +216,11 @@ final class SavedServerStore {
         load()
     }
 
+    /// Replaces the in-memory saved server list for automated screenshot QA without touching disk.
+    func seedDemo(_ demoServers: [SavedServer]) {
+        servers = demoServers
+    }
+
     func save(server: SavedServer, password: String?, volumePassword: String?) {
         if let password, !password.isEmpty {
             GUIKeychain.saveLoginPassword(password, account: server.key)

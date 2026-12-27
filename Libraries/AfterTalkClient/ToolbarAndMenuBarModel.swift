@@ -32,11 +32,28 @@ public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hasha
         .peers,
     ]
 
-    /// Concise display name used in Customize Toolbar checkboxes and tooltips.
+    /// Concise display name used in tooltips and Customize Toolbar.
     public var displayName: String {
         switch self {
         case .appleShare: return "AppleShare"
         case .printing: return "Printing"
+        case .peers: return "Peers"
+        case .proxy: return "Proxy"
+        case .router: return "Router"
+        case .macIP: return "MacIP"
+        case .time: return "Time"
+        case .netBoot: return "NetBoot"
+        case .dialIn: return "Dial-In"
+        case .mcp: return "MCP"
+        }
+    }
+
+    /// Host-oriented short label shown on the compact top Control-Strip toolbar buttons
+    /// (distinct from the Chooser's client-side AppleShare / Printers tiles directly below).
+    public var toolbarLabel: String {
+        switch self {
+        case .appleShare: return "File Sharing"
+        case .printing: return "Print Server"
         case .peers: return "Peers"
         case .proxy: return "Proxy"
         case .router: return "Router"
@@ -172,7 +189,7 @@ public struct StatusBarMenuItemRef: Sendable, Equatable {
 
 /// Pure snapshot of live GUI state needed to construct the menu bar icon menu.
 public struct StatusBarMenuSnapshot: Sendable, Equatable {
-    public let showToolbar: Bool
+    public let isCompactMode: Bool
     public let savedServers: [StatusBarMenuItemRef]
     public let mountedVolumes: [StatusBarMenuItemRef]
     public let visibleServices: [ToolbarServiceButton]
@@ -180,14 +197,14 @@ public struct StatusBarMenuSnapshot: Sendable, Equatable {
     public let supportsHelperDaemon: Bool
 
     public init(
-        showToolbar: Bool,
+        isCompactMode: Bool = false,
         savedServers: [StatusBarMenuItemRef] = [],
         mountedVolumes: [StatusBarMenuItemRef] = [],
         visibleServices: [ToolbarServiceButton] = Array(ToolbarServiceButton.allCases.filter { ToolbarServiceButton.defaultPinned.contains($0) }),
         serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState] = [:],
         supportsHelperDaemon: Bool = true
     ) {
-        self.showToolbar = showToolbar
+        self.isCompactMode = isCompactMode
         self.savedServers = savedServers
         self.mountedVolumes = mountedVolumes
         self.visibleServices = visibleServices
@@ -200,7 +217,7 @@ public struct StatusBarMenuSnapshot: Sendable, Equatable {
 public enum StatusBarMenuActionID: Sendable, Equatable {
     case openChooser
     case openServerAddress
-    case toggleToolbar
+    case toggleCompactMode
     case connectSavedServer(index: Int)
     case openMountedVolumes
     case revealMountedVolume(index: Int)
@@ -231,7 +248,7 @@ public enum StatusBarMenuBuilder {
         // Top quick items
         items.append(.action(id: .openChooser, title: "Chooser...", isChecked: nil, isEnabled: true))
         items.append(.action(id: .openServerAddress, title: "Server Address...", isChecked: nil, isEnabled: true))
-        items.append(.action(id: .toggleToolbar, title: "Show Toolbar", isChecked: snapshot.showToolbar, isEnabled: true))
+        items.append(.action(id: .toggleCompactMode, title: "Compact Mode", isChecked: snapshot.isCompactMode, isEnabled: true))
 
         // Saved Servers (omitted when empty)
         if !snapshot.savedServers.isEmpty {

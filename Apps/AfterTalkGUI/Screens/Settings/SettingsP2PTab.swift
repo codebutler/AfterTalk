@@ -564,21 +564,11 @@ extension SettingsScreen {
                             }
                         }
                     )
-                    let hubBinding = Binding<Bool>(
-                        get: { peer.permissions.allowPeerToPeerTransit },
-                        set: { val in
-                            if val != peer.permissions.allowPeerToPeerTransit {
-                                p2p.updatePermission(peerID: peer.peerID) { $0.allowPeerToPeerTransit = val }
-                            }
-                        }
-                    )
-
-                    Checkbox("AppleShare Access", value: appleShareBinding)
-                    SameLine(offsetFromStartX: 200)
-                    Checkbox("Printing Access", value: printBinding)
+                    Checkbox("AppleShare", value: appleShareBinding)
+                    SameLine(spacing: 18)
+                    Checkbox("Printing", value: printBinding)
+                    SameLine(spacing: 18)
                     Checkbox("Bridge Local Macs", value: bridgeBinding)
-                    SameLine(offsetFromStartX: 200)
-                    Checkbox("Hub Mode", value: hubBinding)
                 }
 
                 Spacing()

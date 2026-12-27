@@ -74,7 +74,7 @@ public enum MCPPromptRegistrar {
                 Diagnose this AppleTalk/AFP issue\(target): "\(symptom)"
                 1. Inspect `aftertalk://gui/state/diagnostics` (if GUI-attached) and `talk_list_interfaces`.
                 2. Check router/zones (`talk_zones`) and run `talk_probe` on the target (NBP/AARP resolve + AEP ping + AFP status).
-                3. Check `talk_packets(packet_id: "selected")` if a packet is selected in AfterTalkGUI, or start `service_start(kind: "packet_monitor")`, reproduce the failing operation, and inspect filtered packets via `talk_packets`.
+                3. Check `talk_packets(packet_id: "selected")` if a packet is selected in AfterTalk, or start `service_start(kind: "packet_monitor")`, reproduce the failing operation, and inspect filtered packets via `talk_packets`.
                 4. Pinpoint the root cause (e.g. seed mismatch, missing AARP reply, UAM incompatibility, hop limit, NAT block) and recommend the exact fix.
                 """)],
                 description: "AppleTalk connectivity root-cause diagnosis"
@@ -101,7 +101,7 @@ public enum MCPPromptRegistrar {
                 2. Check volume free space (`afp_volumes(action: "stats")`) and verify destination folder.
                 3. Copy/extract directly onto the Classic Mac via `afp_transfer` with `preserve_metadata: true`, `create_parents: true`, and `clear_has_been_inited: true` so Classic Finder registers BNDL/icons cleanly.
                 4. Verify uploaded fork sizes & Type/Creator with `afp_stat`.
-                5. If Program Linking is available, optionally launch the app (or restart after installing extensions/control panels) via `ppc_send_event`, and reveal the folder in AfterTalkGUI via `gui_dispatch` if attached.
+                5. If Program Linking is available, optionally launch the app (or restart after installing extensions/control panels) via `ppc_send_event`, and reveal the folder in AfterTalk via `gui_dispatch` if attached.
                 """)],
                 description: "End-to-end Classic Mac software installation"
             )

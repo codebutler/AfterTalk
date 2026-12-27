@@ -66,6 +66,43 @@ extern "C"
 #endif
 void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b);
 
+// Get the current Classic Mac OS 8/9 Appearance Manager Platinum keyboard focus ring color
+// (mode-adapted for Light or Dark Platinum and all Platinum Variations).
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumGetFocusRingColor(uint8_t* r, uint8_t* g, uint8_t* b);
+
+// Draw a crisp 2px Classic Mac OS 8/9 Platinum keyboard focus ring around [minPt, maxPt].
+// When `compact` is false, draws 2px outset outside the control; when true, draws 2px inset.
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumDrawFocusRing(ImDrawList* dl, ImVec2 minPt, ImVec2 maxPt, bool compact);
+
+// Keyboard navigation query & control helpers (safe C ABI for Swift without exposing GImGui).
+#ifdef __cplusplus
+extern "C" {
+#endif
+ImGuiID CImGui_GetNavId(void);
+ImGuiID CImGui_GetActiveId(void);
+bool CImGui_IsNavCursorVisible(void);
+void CImGui_SetNavCursorVisible(bool visible);
+void CImGui_SetNavID(ImGuiID id);
+bool CImGui_WasLastItemNavJustMovedByArrow(void);
+bool CImGui_WasLastItemNavJustMovedByTab(void);
+bool CImGui_IsCurrentItemDisabled(void);
+bool CImGui_HasVisibleNavFocusOnControl(void);
+bool CImGui_IsNavFocusOnItem(ImGuiID id);
+bool CImGui_IsCancelKeyPressed(void);
+void CImGui_PushItemFlagNoTabStop(void);
+void CImGui_PopItemFlagNoTabStop(void);
+void CImGui_InjectKeyPress(ImGuiKey key, bool shift, bool superMod);
+void CImGui_ClearKeyEvents(void);
+#ifdef __cplusplus
+}
+#endif
+
 // Enable or disable Dark Platinum mode at runtime across all ImGui contexts and CDEFs.
 #ifdef __cplusplus
 extern "C"
@@ -83,6 +120,18 @@ bool PlatinumIsDarkMode(void);
 extern "C"
 #endif
 void PlatinumSetNextButtonDefault(bool is_default);
+
+// Enable an authentic Mac OS 8/9 Platinum WDEF 64 Zoom Box on the next ImGui::Begin() titlebar.
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumSetNextWindowHasZoomButton(bool has_zoom);
+
+// Consumes and resets whether the current window's Platinum WDEF 64 Zoom Box was clicked.
+#ifdef __cplusplus
+extern "C"
+#endif
+bool PlatinumConsumeWindowZoomClicked(void);
 
 // Temporarily narrow the current ImGui window's WorkRect.Max.x (e.g. inside PlatinumTabView / PlatinumGroupBox)
 // so Separator() and full-width controls never bleed past the container's inner right edge.
@@ -193,6 +242,30 @@ bool CImGui_WritePNG(const char* path, const void* rgba, int width, int height, 
 // Cross-platform clipboard setter via Dear ImGui backend (AppKit on macOS, SDL3 on Linux).
 inline void CImGui_SetClipboardText(const char* text) {
     ImGui::SetClipboardText(text);
+}
+
+// Draw a textured quad onto an ImDrawList with scalar coordinates (avoids Swift 6.3
+// C++ interop SILGen addressable-parameter crashes when passing ImVec2 by const&).
+inline void CImGui_DrawListAddImage(
+    ImDrawList* dl,
+    ImTextureID tex,
+    float x0, float y0,
+    float x1, float y1,
+    ImU32 col
+) {
+    dl->AddImage(ImTextureRef(tex), ImVec2(x0, y0), ImVec2(x1, y1), ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), col);
+}
+
+// Draw UTF-8 text onto an ImDrawList with explicit font and scalar coordinates.
+inline void CImGui_DrawListAddText(
+    ImDrawList* dl,
+    ImFont* font,
+    float fontSize,
+    float x, float y,
+    ImU32 col,
+    const char* text
+) {
+    dl->AddText(font, fontSize, ImVec2(x, y), col, text, nullptr, 0.0f, nullptr);
 }
 
 // Register callbacks for OS file drag-and-drop and native chrome event interception on macOS.

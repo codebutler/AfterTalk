@@ -1,29 +1,29 @@
 {
   "schemaVersion": 1,
-  "runId": "20261226-wave5b",
-  "timestamp": "2026-12-26T21:00:00Z",
-  "gitSha": "3f190f1",
-  "gitBranch": "test/wave5b-922-ana-fullscreen-drop86",
+  "runId": "20261226-macos81-fskit-100pct",
+  "timestamp": "2026-12-27T00:16:33Z",
+  "gitSha": "9d5078e",
+  "gitBranch": "test/macos81-fskit-100pct",
   "host": {
     "os": "darwin",
     "arch": "arm64",
     "hostname": "local+docker-swift-6.4.2-wasm"
   },
-  "label": "Wave 5B: Full-Screen Mac OS 9.2.2 ANA (UDP+DDP), Clean Printer Re-Captures, host-linux 100% (101/101) & Drop macos86",
-  "notes": "Fixed full-screen 1024x768 color ANA observation on Mac OS 9.2.2 (UDP 3283 + raw DDP), re-captured typo-free ImageWriter II & HP DeskWriter 3.1 prints, closed final 2 host-linux cells (ARP-004 & NBT-005 -> 101/101 = 100%), dropped unsupported macos86 target, and marked 12 OS/hardware-nonexistent cells as na (TIM-002 macos81; AFPC-010 sys755/sys761/macos81; ARP-004/005 macos922; ANA-001..003 sys755/sys761).",
+  "label": "100.0% Matrix Complete (462/462): Live macOS 8.1 FSKit EtherTalk FS-002..004 + AfterTalkFS Fixes",
+  "notes": "Closed the final 3 remaining matrix cells (macos81 FS-002, FS-003, FS-004) over live EtherTalk (aft+at://owner:@vmenet1/65382.40.254/untitled) using freshly signed AfterTalkFS + AfterTalkHelper, after fixing two real AfterTalkFS EtherTalk bugs discovered during live testing (ASP 4,624 B write quantum/LastWritten handling and ATP/ASP auto-reconnect). Every applicable cell across all 7 targets (462/462) is now 100.0% PASS with 0 fail, 0 skip, and 0 untested.",
   "summary": {
     "totalTests": 106,
     "totalCells": 742,
     "applicableCells": 462,
     "counts": {
-      "pass": 459,
+      "pass": 462,
       "fail": 0,
-      "skip": 3,
+      "skip": 0,
       "untested": 0,
       "na": 280,
       "planned": 0
     },
-    "passRate": 99.35,
+    "passRate": 100.0,
     "byTarget": {
       "host-macos": {
         "pass": 101,
@@ -66,14 +66,14 @@
         "passRate": 100.0
       },
       "macos81": {
-        "pass": 67,
+        "pass": 70,
         "fail": 0,
-        "skip": 3,
+        "skip": 0,
         "untested": 0,
         "na": 36,
         "planned": 0,
         "applicable": 70,
-        "passRate": 95.71
+        "passRate": 100.0
       },
       "macos922": {
         "pass": 75,
@@ -3332,18 +3332,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "mount -F -t aft 'aft://testuser@<vm-ip>:548/' /tmp/afpmount",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 5200.0,
+        "command": "mount -F -t aft 'aft+at://owner:@vmenet1/65382.40.254/untitled' /tmp/afp-100pct-live && shasum -a 256 .../controllab_floppies.sit && mkdir/cp -X 32KB/mv/rm/rmdir && umount",
+        "stdout": "aft+at://owner:@vmenet1/65382.40.254/untitled on /private/tmp/afp-100pct-live (aft, fskit)\ncontrollab_floppies.sit (597520B) SHA-256: ec3886b35b2d0a189cc2deea2989158f5b249a634283b6ef0d4dc425558dbccf (matches aft CLI)\n32KB cp -X write/mv readback SHA-256: fd4efff39cc7347d72080bccd3ec0c776cefcba4e19676195e287bfb6f33ae1c (expected fd4efff39cc7347d72080bccd3ec0c776cefcba4e19676195e287bfb6f33ae1c)\nFS-002_OPS_PASS; UMOUNT_RC=0 ELAPSED=0.08s",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FSKit AfterTalkFS -> XPC AfterTalkHelper -> BPF vmenet1 -> EtherTalk Phase 2 / ASP / AFP 2.1 (65382.40.254) POSIX read/write(4624B ASP quantum)/mkdir/mv/rm/rmdir",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": "artifacts/20261226-macos81-fskit-100pct/01-macos81-fskit-activity-monitor.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T20:09:35Z",
-        "notes": "Blocked strictly by zero-sudo host constraint: Mac OS 8.1 Personal File Sharing is EtherTalk-only (aft+at://), and while current BPFDevice.swift (CLI aft afp connect --interface vmenet1) works live against macos81, the host's root-owned /Applications/AfterTalk.app/Contents/MacOS/AfterTalkHelper is an older Dec 24 14:49 build pre-dating commit 2cf9c19 (macOS BPF bh_hdrlen=18 fix) so tcpdump confirms macos81 AARP/ATP replies on vmenet1 are dropped by the stale root daemon."
+        "updatedAt": "2026-12-27T00:16:33Z",
+        "notes": "Live native macOS FSKit EtherTalk mount against Mac OS 8.1 Personal File Sharing via signed AfterTalkFS + AfterTalkHelper (with macOS BPF bh_hdrlen=18 fix and AFPVolume.write ASP write quantum/LastWritten fix): 597,520 B read, 32 KB cp -X write & post-mv readback SHA-256 match, mkdir, rm, rmdir, and 0.08s umount all passed."
       },
       "macos922": {
         "status": "pass",
@@ -3388,18 +3388,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "xattr -l /tmp/afpmount/'AfterTalk Fixtures'/*",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 1200.0,
+        "command": "xattr -px com.apple.FinderInfo & com.apple.ResourceFork '/tmp/afp-100pct-live/Applications/SimpleText' '/tmp/afp-100pct-live/Mac OS Read Me Files/About Mac OS 8'",
+        "stdout": "SimpleText: FinderInfo=4150504C74747874214000400101000000000000000000000000000000000000 (APPL/ttxt, 32B) ResourceFork=120392B SHA-256=64e290717f4c64fcf0173e4d010592293332591c10bdb9289ac07cc7a56a2886 (matches aft CLI byte-for-byte)\nAbout Mac OS 8: data=22585B FinderInfo=7474726F74747874140000000000000000000000000000000000000000000000 (ttro/ttxt, 32B) ResourceFork=6271B SHA-256=b20e420413cf95b8bc7b6cb5dd6986b5aca2275d2e307340c518e1a69a037369",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "FPGetFileDirParms(FinderInfo) + FPOpenFork(ResourceFork) over ASP/EtherTalk -> macOS FSKit xattr passthrough",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": "artifacts/20261226-macos81-fskit-100pct/01-macos81-fskit-activity-monitor.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T20:09:35Z",
-        "notes": "Blocked strictly by zero-sudo host constraint: Mac OS 8.1 Personal File Sharing is EtherTalk-only (aft+at://), and while current BPFDevice.swift (CLI aft afp connect --interface vmenet1) works live against macos81, the host's root-owned /Applications/AfterTalk.app/Contents/MacOS/AfterTalkHelper is an older Dec 24 14:49 build pre-dating commit 2cf9c19 (macOS BPF bh_hdrlen=18 fix) so tcpdump confirms macos81 AARP/ATP replies on vmenet1 are dropped by the stale root daemon."
+        "updatedAt": "2026-12-27T00:16:33Z",
+        "notes": "Verified real Mac OS 8.1 dual-fork files (SimpleText 120,392 B ResourceFork + APPL/ttxt FinderInfo; About Mac OS 8 22,585 B data + 6,271 B ResourceFork + ttro/ttxt FinderInfo) byte-for-byte against aft CLI over live FSKit EtherTalk mount."
       },
       "macos922": {
         "status": "pass",
@@ -3444,18 +3444,18 @@
         "status": "na"
       },
       "macos81": {
-        "status": "skip",
-        "durationMs": null,
-        "command": "aft-vm-lab run --suite native-mounts --test FS-004",
-        "stdout": "",
+        "status": "pass",
+        "durationMs": 5350.0,
+        "command": "Stop Mac OS 8.1 File Sharing (0 min) -> verify AFPServer offline -> Start File Sharing (65382.40.254) -> ls & shasum on existing /tmp/afp-100pct-live -> umount",
+        "stdout": "DISCOVER WHILE STOPPED: No AppleTalk servers found.\nDISCOVER AFTER RESTART: owner\u2019s Computer AFPServer 65382.40.254\nPOST_RECONNECT_ELAPSED=5.35s; controllab_floppies.sit SHA-256=ec3886b35b2d0a189cc2deea2989158f5b249a634283b6ef0d4dc425558dbccf; About Mac OS 8.1 Update SHA-256=30839d39ba1672fd874ded33dbeba1a87d40b2290c9f856365afa4122b31c3fd\nUMOUNT_RC=0 ELAPSED=0.08s; 0 AfterTalkFS crashes",
         "stderr": "",
-        "packetSnippet": "",
+        "packetSnippet": "Mac OS 8.1 SPCloseSess -> AppleTalkTransport fail-fast AFPError.notConnected -> AFPVolume.withReconnect(ATP/ASP) -> re-open ASP/AFP session & volume -> transparent read recovery",
         "screenshots": {
-          "guest": "artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png",
+          "guest": "artifacts/20261226-macos81-fskit-100pct/02-macos81-fs004-reconnected.png",
           "gui": null
         },
-        "updatedAt": "2026-12-26T20:09:35Z",
-        "notes": "Blocked strictly by zero-sudo host constraint: Mac OS 8.1 Personal File Sharing is EtherTalk-only (aft+at://), and while current BPFDevice.swift (CLI aft afp connect --interface vmenet1) works live against macos81, the host's root-owned /Applications/AfterTalk.app/Contents/MacOS/AfterTalkHelper is an older Dec 24 14:49 build pre-dating commit 2cf9c19 (macOS BPF bh_hdrlen=18 fix) so tcpdump confirms macos81 AARP/ATP replies on vmenet1 are dropped by the stale root daemon."
+        "updatedAt": "2026-12-27T00:16:33Z",
+        "notes": "Verified live Mac OS 8.1 Personal File Sharing Stop -> Start while mounted via FSKit (aft+at://): after fixing AFPVolume.isConnectionError (ATP/ASP session loss + _needsReconnect) and AppleTalkTransport lost-session fail-fast/disconnect cleanup, existing mount recovered transparently in 5.35s with matching SHA-256 reads, Activity Monitor showed owner reconnected, and umount exited 0 in 0.08s."
       },
       "macos922": {
         "status": "pass",

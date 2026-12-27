@@ -39,6 +39,9 @@ struct DiskImageBrowserScreen: Screen {
                 renderListView()
             }
 
+            renderKeyboardShortcuts()
+            handleTypeAheadIfFocused()
+
             if let demoNodeID = session.demoOpenContextMenuNodeID {
                 let _ = {
                     session.demoOpenContextMenuNodeID = nil
@@ -188,7 +191,7 @@ struct DiskImageBrowserScreen: Screen {
             }
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.97, 0.97, 0.97, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
     }
 
@@ -422,6 +425,106 @@ struct DiskImageBrowserScreen: Screen {
 
     // MARK: - Inline Content & Resource Viewers
 
+    @UIBuilder private func renderKeyboardShortcuts() -> Void {
+        KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue), suppressWhenControlFocused: true) { [self] in navigateArrow(dx: 0, dy: 1) }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue), suppressWhenControlFocused: true) { [self] in navigateArrow(dx: 0, dy: -1) }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_RightArrow.rawValue), suppressWhenControlFocused: true) { [self] in navigateArrow(dx: 1, dy: 0) }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_LeftArrow.rawValue), suppressWhenControlFocused: true) { [self] in navigateArrow(dx: -1, dy: 0) }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Home.rawValue), suppressWhenControlFocused: true) { [self] in navigateEdge(toStart: true) }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_End.rawValue), suppressWhenControlFocused: true) { [self] in navigateEdge(toStart: false) }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_PageUp.rawValue), suppressWhenControlFocused: true) { [self] in navigatePage(deltaPages: -1) }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_PageDown.rawValue), suppressWhenControlFocused: true) { [self] in navigatePage(deltaPages: 1) }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
+            if let sel = session.selectedItems.first { openItem(sel) }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
+            if let sel = session.selectedItems.first { openItem(sel) }
+        }
+    }
+
+    @UIBuilder private func handleTypeAheadIfFocused() -> Void {
+        if UI.isWindowFocused() && !UI.isWantTextInput && !UI.hasVisibleNavFocus {
+            let typed = UI.typedCharacters
+            if !typed.isEmpty {
+                let _ = {
+                    let orderedItems: [AFPFileInfo] = (session.viewMode == .icon)
+                        ? session.items
+                        : session.listRows.map(\.item)
+                    let labels = orderedItems.map(\.name)
+                    let curIdx = orderedItems.firstIndex(where: { session.selectedNodeIDs.contains($0.nodeID) }) ?? -1
+                    if let match = KeyboardNavState.shared.matchListTypeAhead(
+                        listID: UInt32(truncatingIfNeeded: session.id.hashValue),
+                        typed: typed,
+                        labels: labels,
+                        isSelectable: { _ in true },
+                        currentIndex: curIdx
+                    ) {
+                        session.selectedNodeIDs = [orderedItems[match].nodeID]
+                        session.selectionAnchorNodeID = orderedItems[match].nodeID
+                    }
+                }()
+            }
+        }
+    }
+
+    private func navigateArrow(dx: Int, dy: Int) {
+        if session.viewMode == .icon {
+            let items = session.items
+            guard !items.isEmpty else { return }
+            let curIdx = items.firstIndex(where: { session.selectedNodeIDs.contains($0.nodeID) }) ?? -1
+            let cols = max(1, Int(max(cellWidth, UI.windowSize.x - 16) / cellWidth))
+            let nextIdx: Int
+            if curIdx < 0 {
+                nextIdx = 0
+            } else {
+                let delta = dx + dy * cols
+                nextIdx = max(0, min(items.count - 1, curIdx + delta))
+            }
+            session.selectedNodeIDs = [items[nextIdx].nodeID]
+            session.selectionAnchorNodeID = items[nextIdx].nodeID
+            return
+        }
+
+        let rows = session.listRows
+        guard !rows.isEmpty else { return }
+        if dx != 0, let item = session.selectedItems.first, item.isDirectory {
+            let isExpanded = session.expandedFolders.contains(item.nodeID)
+            if dx > 0 && !isExpanded {
+                session.toggleFolderExpanded(item)
+                return
+            } else if dx < 0 && isExpanded {
+                session.toggleFolderExpanded(item)
+                return
+            }
+        }
+        let curIdx = rows.firstIndex(where: { session.selectedNodeIDs.contains($0.item.nodeID) }) ?? -1
+        let nextIdx = dy > 0 ? min(rows.count - 1, curIdx + 1) : max(0, curIdx - 1)
+        session.selectedNodeIDs = [rows[nextIdx].item.nodeID]
+        session.selectionAnchorNodeID = rows[nextIdx].item.nodeID
+    }
+
+    private func navigateEdge(toStart: Bool) {
+        if session.viewMode == .icon {
+            guard let target = toStart ? session.items.first : session.items.last else { return }
+            session.selectedNodeIDs = [target.nodeID]
+            session.selectionAnchorNodeID = target.nodeID
+        } else {
+            guard let target = toStart ? session.listRows.first : session.listRows.last else { return }
+            session.selectedNodeIDs = [target.item.nodeID]
+            session.selectionAnchorNodeID = target.item.nodeID
+        }
+    }
+
+    private func navigatePage(deltaPages: Int) {
+        let step = 10
+        let ordered = (session.viewMode == .icon) ? session.items : session.listRows.map(\.item)
+        guard !ordered.isEmpty else { return }
+        let curIdx = ordered.firstIndex(where: { session.selectedNodeIDs.contains($0.nodeID) }) ?? 0
+        let nextIdx = max(0, min(ordered.count - 1, curIdx + deltaPages * step))
+        session.selectedNodeIDs = [ordered[nextIdx].nodeID]
+        session.selectionAnchorNodeID = ordered[nextIdx].nodeID
+    }
+
     @UIBuilder private func renderContentViewerWindow() -> Void {
         if session.showContentViewer {
             Window("\(session.contentViewerFileName) — Contents###dimg_text_\(session.id)",
@@ -431,11 +534,14 @@ struct DiskImageBrowserScreen: Screen {
                 OnWindowFocused { [self] in
                     appState?._focusedWindow = .diskImageContentViewer(session)
                 }
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
+                    session.closeContentViewer()
+                }
                 if session.contentViewerImageTextureID != ImTextureID_Invalid {
                     Child("##dimg_img_preview", size: ImVec2(-1, -1)) { [self] in
                         Image(textureID: session.contentViewerImageTextureID, size: session.contentViewerImageSize)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 } else {
                     Text("Encoding:").alignTextToFramePadding()
                     SameLine(spacing: 6)
@@ -453,7 +559,7 @@ struct DiskImageBrowserScreen: Screen {
                           childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
                         TextWrapped(session.contentViewerText)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 }
             }
             if !session.showContentViewer {
@@ -471,13 +577,16 @@ struct DiskImageBrowserScreen: Screen {
                 OnWindowFocused { [self] in
                     appState?._focusedWindow = .diskImageResourceViewer(session)
                 }
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
+                    session.closeResourceViewer()
+                }
                 if session.resourceViewerTypes.isEmpty {
                     TextDisabled("No structured Resource Map found; showing raw hex:")
                     Child("##dimg_rsrc_raw", size: ImVec2(-1, -1),
                           childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
                         TextWrapped(session.resourceViewerSelectedHex)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 } else {
                     let avail = UI.contentRegionAvail
                     Child("##dimg_rsrc_types", size: ImVec2(120, avail.y),
@@ -487,6 +596,7 @@ struct DiskImageBrowserScreen: Screen {
                             let entry = session.resourceViewerTypes[i]
                             Text("\(entry.type) (\(entry.count))")
                         }
+                        .typeAheadLabels { i in session.resourceViewerTypes[i].type }
                         let _ = {
                             if session.resourceViewerSelectedTypeIndex != prev {
                                 session.resourceViewerSelectedResIndex = 0
@@ -494,7 +604,7 @@ struct DiskImageBrowserScreen: Screen {
                             }
                         }()
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
                     SameLine(spacing: 6)
                     let resList = session.resourcesForSelectedType()
@@ -516,7 +626,7 @@ struct DiskImageBrowserScreen: Screen {
                             }
                         }()
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
                     SameLine(spacing: 6)
                     Child("##dimg_rsrc_preview", size: ImVec2(-1, avail.y),
@@ -533,7 +643,7 @@ struct DiskImageBrowserScreen: Screen {
                         }
                         TextWrapped(session.resourceViewerSelectedHex)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1, 1, 1, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 }
             }
             if !session.showResourceViewer {

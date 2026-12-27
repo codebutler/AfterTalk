@@ -95,7 +95,11 @@ public actor AppleTalkRouter {
                     },
                     exportRoutesAndZones: { [weak self] in
                         guard let self else { return ([], [:]) }
-                        return await self.exportRoutesAndZones(excludingPort: port.id)
+                        return await self.exportRoutesAndZones(
+                            forDestinationPort: port.id,
+                            fallbackKind: port.config.kind,
+                            fallbackPolicy: port.config.forwardingPolicy
+                        )
                     }
                 )
 
@@ -222,7 +226,11 @@ public actor AppleTalkRouter {
             },
             exportRoutesAndZones: { [weak self] in
                 guard let self else { return ([], [:]) }
-                return await self.exportRoutesAndZones(forDestinationPort: port.id)
+                return await self.exportRoutesAndZones(
+                    forDestinationPort: port.id,
+                    fallbackKind: port.config.kind,
+                    fallbackPolicy: port.config.forwardingPolicy
+                )
             }
         )
 
@@ -565,6 +573,10 @@ public actor AppleTalkRouter {
 
             // Node 0x00 = "any router directly connected to target network" (e.g. NBP FwdReq)
             if dest.node == 0x00 {
+                if route.portID != packet.portID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+                    recordDrop(on: packet.portID)
+                    return
+                }
                 await deliverLocally(packet, effectivePortID: route.portID)
                 return
             }
@@ -622,6 +634,31 @@ public actor AppleTalkRouter {
         await forwardPacket(forwarded, ingressPortID: packet.portID, egressPortID: route.portID, target: target)
     }
 
+    /// Evaluates whether DDP traffic or NBP/route forwarding may cross between two distinct ports.
+    ///
+    /// Security & GlobalTalk topology invariant: **all** exterior-to-exterior transit is
+    /// unconditionally forbidden (`.p2p <-> .p2p`, `.p2p <-> .aurp`, and `.aurp <-> .aurp`).
+    /// AfterTalk bridges local non-exterior LAN ports (EtherTalk, LToUDP, TashTalk, ARAP) to each
+    /// exterior peer (governed by `allowLocalLANBridge`), never exterior <-> exterior — eliminating
+    /// confused-deputy privilege escalation and exterior routing loops by design.
+    private func isCrossPortFlowAllowed(ingress: ActivePort, egress: ActivePort) -> Bool {
+        let inKind = ingress.port.config.kind
+        let outKind = egress.port.config.kind
+        let inExt = inKind.isExterior
+        let outExt = outKind.isExterior
+
+        if inExt && outExt {
+            // Unconditionally forbid ALL exterior-to-exterior transit (.p2p <-> .p2p,
+            // .p2p <-> .aurp, and .aurp <-> .aurp).
+            return false
+        } else if inExt && !outExt {
+            return ingress.policy.allowLocalLANBridge
+        } else if !inExt && outExt {
+            return egress.policy.allowLocalLANBridge
+        }
+        return true
+    }
+
     private func forwardPacket(
         _ datagram: DDPDatagram,
         ingressPortID: String,
@@ -634,27 +671,10 @@ public actor AppleTalkRouter {
             return
         }
 
-        // Enforce per-port forwarding policies (P2P isolation, Hub Mode, LAN bridge guard)
-        if ingressPortID != egressPortID {
-            let inExt = ingress.port.config.kind.isExterior
-            let outExt = egress.port.config.kind.isExterior
-            if inExt && outExt {
-                // Prevent accidental Peer A <-> Peer B transitive bridging unless both opt in
-                guard ingress.policy.allowPeerToPeerTransit && egress.policy.allowPeerToPeerTransit else {
-                    recordDrop(on: ingressPortID)
-                    return
-                }
-            } else if inExt && !outExt {
-                guard ingress.policy.allowLocalLANBridge else {
-                    recordDrop(on: ingressPortID)
-                    return
-                }
-            } else if !inExt && outExt {
-                guard egress.policy.allowLocalLANBridge else {
-                    recordDrop(on: ingressPortID)
-                    return
-                }
-            }
+        // Enforce unconditional P2P exterior isolation and per-port LAN bridge guard
+        if ingressPortID != egressPortID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+            recordDrop(on: ingressPortID)
+            return
         }
 
         do {
@@ -1149,6 +1169,9 @@ public actor AppleTalkRouter {
                   let egress = activePorts[route.portID] else {
                 continue
             }
+            if route.portID != ingressPortID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+                continue
+            }
 
             if route.distance == 0 {
                 // Directly connected target network -> convert BrRq directly to LkUp on egress port
@@ -1269,26 +1292,51 @@ public actor AppleTalkRouter {
 
     // MARK: - Exterior Routing Integration (AURP & P2P)
 
-    private func exportRoutesAndZones(excludingPort excludedPortID: String) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
-        exportRoutesAndZones(forDestinationPort: excludedPortID)
-    }
-
-    private func exportRoutesAndZones(forDestinationPort destPortID: String) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
+    /// Computes routes and zones eligible for exterior advertisement to `destPortID`.
+    ///
+    /// Security & RFC 1504 invariants:
+    /// - **Unconditionally forbids all exterior-to-exterior route re-advertisement**
+    ///   (`.p2p <-> .p2p`, `.p2p <-> .aurp`, and `.aurp <-> .aurp`). AfterTalk bridges local
+    ///   non-exterior LAN ports <-> each exterior peer, never exterior <-> exterior.
+    /// - Exports local non-exterior LAN routes to an exterior port iff `destPolicy.allowLocalLANBridge == true`.
+    /// - Increments hop distance by `+1` per RFC 1504 / *Inside AppleTalk* Ch. 5
+    ///   (directly connected local LAN `distance == 0` -> `1`; 1-hop local routed sub-network
+    ///   `distance == 1` -> `2`) and omits routes that would reach `>= RTMPConstants.maxDistance` (`15`).
+    /// - Fails closed when `destPortID` is unknown and no fallback kind is supplied (e.g. during
+    ///   `port.open()` before `activePorts[port.id]` is registered, callers pass `fallbackKind`
+    ///   and `fallbackPolicy` so initial route sync enforces the exact same isolation rules).
+    internal func exportRoutesAndZones(
+        forDestinationPort destPortID: String,
+        fallbackKind: RouterPortKind? = nil,
+        fallbackPolicy: PortForwardingPolicy? = nil
+    ) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
         let destActive = activePorts[destPortID]
-        let destPolicy = destActive?.policy ?? .unrestricted
-        let destIsExterior = destActive?.port.config.kind.isExterior ?? false
+        guard let destKind = destActive?.port.config.kind ?? fallbackKind else {
+            return ([], [:])
+        }
+        let destPolicy = destActive?.policy ?? fallbackPolicy ?? .unrestricted
+        let destIsExterior = destKind.isExterior
 
         var routes: [AURPRouteTuple] = []
         var zones: [UInt16: [String]] = [:]
         for entry in routingTable.entries where entry.portID != destPortID && !entry.state.isBad && entry.distance < RTMPConstants.maxDistance {
-            let srcActive = activePorts[entry.portID]
-            let srcIsExterior = srcActive?.port.config.kind.isExterior ?? false
+            guard let srcActive = activePorts[entry.portID] else { continue }
+            let srcKind = srcActive.port.config.kind
+            let srcIsExterior = srcKind.isExterior
 
             if destIsExterior && srcIsExterior {
-                let srcPolicy = srcActive?.policy ?? .unrestricted
-                guard destPolicy.allowPeerToPeerTransit && srcPolicy.allowPeerToPeerTransit else { continue }
+                // Unconditionally forbid ALL exterior-to-exterior route re-advertisement
+                // (.p2p <-> .p2p, .p2p <-> .aurp, and .aurp <-> .aurp).
+                continue
             }
             if destIsExterior && !srcIsExterior && !destPolicy.allowLocalLANBridge {
+                continue
+            }
+
+            // RFC 1504 / Inside AppleTalk Ch. 5: increment hop count by 1 when exporting across
+            // an exterior tunnel (distance 0 -> 1, distance 1 -> 2), and omit routes reaching >= 15.
+            let advertisedDistance = entry.distance + 1
+            guard advertisedDistance < RTMPConstants.maxDistance else {
                 continue
             }
 
@@ -1298,12 +1346,11 @@ public actor AppleTalkRouter {
                 continue
             }
 
-            let dist = max(1, entry.distance)
             routes.append(AURPRouteTuple(
                 rangeStart: entry.networkRange.start,
                 rangeEnd: entry.networkRange.end,
                 isExtended: entry.isExtended,
-                distance: dist
+                distance: advertisedDistance
             ))
             if !filteredZones.isEmpty {
                 zones[entry.networkRange.start] = filteredZones

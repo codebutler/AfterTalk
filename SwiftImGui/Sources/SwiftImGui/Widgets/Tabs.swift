@@ -181,13 +181,60 @@ public struct PlatinumTabView: UIComponent {
         }
 
         var tabX = baseX + tabHInset
+        var tabIDs = [ImGuiID](repeating: 0, count: tabs.count)
+        var tabRects: [(min: ImVec2, max: ImVec2)] = []
+        tabRects.reserveCapacity(tabs.count)
+        var focusedTabIndex: Int? = nil
+
+        let currentSel = max(0, min(Int(selection.value), tabs.count - 1))
+
         for i in 0..<tabs.count {
             let tw = Float(tabWidths[i])
-            ImGui.SetCursorScreenPos(ImVec2(tabX, baseY))
-            if ImGui.InvisibleButton("##ptab_\(i)", ImVec2(tw, tabHeaderHeight), 0) {
+            let tabMin = ImVec2(tabX, baseY)
+            let tabMax = ImVec2(tabX + tw, baseY + tabHeaderHeight)
+            tabRects.append((tabMin, tabMax))
+            ImGui.SetCursorScreenPos(tabMin)
+            // Roving tab stop: Tab lands directly on the active tab; Left/Right arrows switch tabs.
+            let pushNoTabStop = (i != currentSel)
+            if pushNoTabStop {
+                CImGui_PushItemFlagNoTabStop()
+            }
+            if ImGui.InvisibleButton("##ptab_\(i)", ImVec2(tw, tabHeaderHeight), ImGuiButtonFlags(ImGuiButtonFlags_EnableNav.rawValue)) {
                 selection.setIfChanged(Int32(i))
+                MainActor.assumeIsolated {
+                    KeyboardNavState.shared.markEnterConsumed()
+                }
+            }
+            if pushNoTabStop {
+                CImGui_PopItemFlagNoTabStop()
+            }
+            let tid = ImGui.GetItemID()
+            tabIDs[i] = tid
+            if CImGui_IsNavFocusOnItem(tid) {
+                focusedTabIndex = i
             }
             tabX += tw
+        }
+
+        // Standard Mac OS 9 tab bar keyboard navigation: Left/Right/Home/End switch tabs directly
+        if let focusedIdx = focusedTabIndex, !ImGui.GetIO().pointee.WantTextInput {
+            var nextTab: Int? = nil
+            if ImGui.IsKeyPressed(ImGuiKey_LeftArrow, false) {
+                nextTab = max(0, focusedIdx - 1)
+            } else if ImGui.IsKeyPressed(ImGuiKey_RightArrow, false) {
+                nextTab = min(tabs.count - 1, focusedIdx + 1)
+            } else if ImGui.IsKeyPressed(ImGuiKey_Home, false) {
+                nextTab = 0
+            } else if ImGui.IsKeyPressed(ImGuiKey_End, false) {
+                nextTab = tabs.count - 1
+            }
+            if let nextTab, nextTab != focusedIdx {
+                selection.setIfChanged(Int32(nextTab))
+                CImGui_SetNavID(tabIDs[nextTab])
+                focusedTabIndex = nextTab
+            } else if focusedIdx != currentSel && CImGui_WasLastItemNavJustMovedByArrow() {
+                selection.setIfChanged(Int32(focusedIdx))
+            }
         }
 
         // Render active tab body inside the pane
@@ -206,7 +253,7 @@ public struct PlatinumTabView: UIComponent {
                 ImGuiWindowFlags_NoScrollWithMouse.rawValue
             )
             ImGui.PushStyleColor(Int32(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
-            if ImGui.BeginChild("##ptab_body", ImVec2(innerWidth, innerHeight), 0, childWinFlags) {
+            if ImGui.BeginChild("##ptab_body", ImVec2(innerWidth, innerHeight), ImGuiChildFlags(ImGuiChildFlags_NavFlattened.rawValue), childWinFlags) {
                 content()
             }
             ImGui.EndChild()
@@ -260,6 +307,17 @@ public struct PlatinumTabView: UIComponent {
                 labelX += tw
             }
             splitter.Merge(dl)
+
+            // Draw authentic 2px Platinum keyboard focus ring cleanly inside the beveled CDEF 8 tab
+            if winActive, let focusedIdx = focusedTabIndex, focusedIdx < tabRects.count {
+                let rect = tabRects[focusedIdx]
+                PlatinumDrawFocusRing(
+                    dl,
+                    ImVec2(rect.min.x + 6, rect.min.y + 3),
+                    ImVec2(rect.max.x - 6, rect.max.y - 2),
+                    true
+                )
+            }
         }
 
         ImGui.PopID()

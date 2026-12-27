@@ -43,22 +43,22 @@ struct VolumeSelectScreen: Screen {
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
                 state.dismissVolumeSelect()
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue), suppressWhenControlFocused: true) { [self] in
                 if !volumeState.volumes.isEmpty {
                     let next = min(volumeState.volumes.count - 1, Int(volumeState.selectedVolumeIndex) + 1)
                     volumeState.selectedVolumeIndex = Int32(next)
                 }
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue), suppressWhenControlFocused: true) { [self] in
                 if !volumeState.volumes.isEmpty {
                     let prev = max(0, Int(volumeState.selectedVolumeIndex) - 1)
                     volumeState.selectedVolumeIndex = Int32(prev)
                 }
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
                 if canPerformPrimaryAction { performPrimaryAction(destination: effectiveDestination) }
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
                 if canPerformPrimaryAction { performPrimaryAction(destination: effectiveDestination) }
             }
 
@@ -83,6 +83,7 @@ struct VolumeSelectScreen: Screen {
                                 Text(vol.name)
                             }
                         }
+                        .typeAheadLabels { i in volumeState.volumes[i].name }
                         .onDoubleClick { [self] _ in
                             if canPerformPrimaryAction {
                                 performPrimaryAction(destination: effectiveDestination)

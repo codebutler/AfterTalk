@@ -17,6 +17,10 @@ public enum RemoteControlProtocol: String, CaseIterable, Codable, Sendable, Hash
     /// Apple Network Assistant (ANA 3.6–4.0) & Apple Remote Desktop (ARD 1.0–1.2)
     /// over AppleTalk DDP (`"MLS 2.0"`, socket `0x27`) or IPv4 UDP port `3283`.
     case anaARD
+    /// Farallon / Netopia Timbuktu Pro over AppleTalk (`"Timbuktu Host"`, ATP + ADSP)
+    /// or TCP/IP (UDP port `407` + dynamic TCP stream). Works on pre-ANA Classic Macs
+    /// including System 7.5.5 and System 7.6.1.
+    case timbuktu
     /// Classic Mac OS Program Linking / PPC Toolbox (Remote Apple Events)
     /// over AppleTalk ADSP (`"PPCToolBox"`) or Mac OS 9 `eppc://` (TCP port `3031`).
     case programLinking
@@ -25,7 +29,8 @@ public enum RemoteControlProtocol: String, CaseIterable, Codable, Sendable, Hash
     public var sortOrder: Int {
         switch self {
         case .anaARD: return 0
-        case .programLinking: return 1
+        case .timbuktu: return 1
+        case .programLinking: return 2
         }
     }
 
@@ -37,6 +42,7 @@ public enum RemoteControlProtocol: String, CaseIterable, Codable, Sendable, Hash
     public var displayName: String {
         switch self {
         case .anaARD: return "ANA / ARD"
+        case .timbuktu: return "Timbuktu"
         case .programLinking: return "Program Linking"
         }
     }
@@ -184,10 +190,90 @@ public struct RemoteControlProgramLinkingEndpoint: Identifiable, Codable, Sendab
     }
 }
 
+/// Snapshot of a Farallon / Netopia Timbuktu Pro endpoint (`"Timbuktu Host"` AppleTalk
+/// ATP+ADSP or IPv4 UDP 407 + TCP) participating in Chooser Remote Control.
+public struct RemoteControlTimbuktuEndpoint: Identifiable, Codable, Sendable, Equatable, Hashable {
+    /// Stable host identifier.
+    public let id: String
+    /// Host display name (NBP object name or IP/hostname).
+    public let name: String
+    /// AppleTalk zone name (empty for IP-only hosts).
+    public let zone: String
+    /// AppleTalk network number (present for AppleTalk endpoints).
+    public let network: UInt16?
+    /// AppleTalk node number (present for AppleTalk endpoints).
+    public let node: UInt8?
+    /// AppleTalk ATP listener socket (typically `251` for `"Timbuktu Host"`).
+    public let socket: UInt8?
+    /// IPv4 address or hostname for TCP/IP Timbuktu endpoints.
+    public let ipAddress: String?
+    /// UDP transaction port (default `407`) for TCP/IP Timbuktu endpoints.
+    public let port: UInt16?
+    /// Originating interface spec (`"en0"`, `"vmenet0"`, `"tcp"`, etc.).
+    public let interface: String
+    /// Formatted transport address (`"65280.1.251"` or `"192.168.1.50:407"`).
+    public let addressString: String
+    /// True when connecting over TCP/IP (UDP 407 + TCP) rather than AppleTalk.
+    public let isIP: Bool
+    /// NBP entity type (`"Timbuktu Host"`, `"Timbuktu Host Windows"`, `"Timbuktu"`, or `"TCP/IP"`).
+    public let nbpType: String
+    /// Current session/availability status (`"Available"`, `"Observing"`, `"Controlling"`, etc.).
+    public let statusText: String
+
+    public init(
+        id: String,
+        name: String,
+        zone: String = "*",
+        network: UInt16? = nil,
+        node: UInt8? = nil,
+        socket: UInt8? = nil,
+        ipAddress: String? = nil,
+        port: UInt16? = nil,
+        interface: String,
+        addressString: String,
+        isIP: Bool = false,
+        nbpType: String = "Timbuktu Host",
+        statusText: String = "Available"
+    ) {
+        self.id = id
+        self.name = name
+        self.zone = zone
+        self.network = network
+        self.node = node
+        self.socket = socket
+        self.ipAddress = ipAddress
+        self.port = port
+        self.interface = interface
+        self.addressString = addressString
+        self.isIP = isIP
+        self.nbpType = nbpType
+        self.statusText = statusText
+    }
+
+    /// Convenience factory for a manually added TCP/IP Timbuktu host (UDP 407 + dynamic TCP).
+    public static func tcpIP(host: String, udpPort: UInt16 = 407, displayName: String? = nil) -> Self {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveName = (customName?.isEmpty == false) ? customName! : trimmed
+        let addrStr = (udpPort == 407) ? trimmed : "\(trimmed):\(udpPort)"
+        return Self(
+            id: "timbuktu://\(trimmed.lowercased()):\(udpPort)",
+            name: effectiveName,
+            zone: "",
+            ipAddress: trimmed,
+            port: udpPort,
+            interface: "tcp",
+            addressString: addrStr,
+            isIP: true,
+            nbpType: "TCP/IP"
+        )
+    }
+}
+
 /// A unified remote-control host displayed in **Chooser → Remote Control**.
 ///
-/// Merges capabilities discovered across ANA/ARD and Program Linking (and future protocols
-/// such as Timbuktu) into a single deduplicated row per machine.
+/// Merges capabilities discovered across ANA/ARD, Timbuktu Pro, and Program Linking
+/// into a single deduplicated row per machine.
 public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Hashable {
     /// Deterministic host identifier stable across refreshes.
     public let id: String
@@ -199,6 +285,8 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
     public let protocols: [RemoteControlProtocol]
     /// Underlying ANA/ARD endpoint when this host supports `.anaARD`.
     public let anaEndpoint: RemoteControlANAEndpoint?
+    /// Underlying Timbuktu Pro endpoint when this host supports `.timbuktu`.
+    public let timbuktuEndpoint: RemoteControlTimbuktuEndpoint?
     /// Underlying Program Linking endpoint when this host supports `.programLinking`.
     public let programLinkingEndpoint: RemoteControlProgramLinkingEndpoint?
 
@@ -208,6 +296,7 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
         zone: String,
         protocols: [RemoteControlProtocol],
         anaEndpoint: RemoteControlANAEndpoint?,
+        timbuktuEndpoint: RemoteControlTimbuktuEndpoint? = nil,
         programLinkingEndpoint: RemoteControlProgramLinkingEndpoint?
     ) {
         self.id = id
@@ -215,22 +304,32 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
         self.zone = zone
         self.protocols = protocols.sorted()
         self.anaEndpoint = anaEndpoint
+        self.timbuktuEndpoint = timbuktuEndpoint
         self.programLinkingEndpoint = programLinkingEndpoint
     }
 
     /// True when ANA/ARD screen observe, control, and admin actions are available.
     public var supportsANA: Bool { anaEndpoint != nil }
 
+    /// True when Farallon / Netopia Timbuktu Pro screen observe, control, and FlashNotes are available.
+    public var supportsTimbuktu: Bool { timbuktuEndpoint != nil }
+
+    /// True when either ANA/ARD or Timbuktu screen Observe/Control is available.
+    public var supportsScreenControl: Bool { supportsANA || supportsTimbuktu }
+
     /// True when Classic Mac Program Linking (Remote Apple Events) is available.
     public var supportsProgramLinking: Bool { programLinkingEndpoint != nil }
 
-    /// True when the host supports Program Linking and does NOT advertise ANA/ARD.
-    public var isProgramLinkingOnly: Bool { supportsProgramLinking && !supportsANA }
+    /// True when the host supports Program Linking and does NOT advertise ANA/ARD or Timbuktu.
+    public var isProgramLinkingOnly: Bool { supportsProgramLinking && !supportsScreenControl }
 
     /// Primary originating interface label for disambiguating same-named hosts.
     public var primaryInterface: String {
         if let ana = anaEndpoint, !ana.interface.isEmpty {
             return ana.interface
+        }
+        if let tb = timbuktuEndpoint, !tb.interface.isEmpty {
+            return tb.interface
         }
         if let ppc = programLinkingEndpoint, !ppc.interface.isEmpty {
             return ppc.interface
@@ -238,67 +337,71 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
         return ""
     }
 
-    /// True when the host is reached purely over IP (UDP 3283 and/or `eppc://` TCP).
+    /// True when the host is reached purely over IP (UDP 3283, Timbuktu IP, and/or `eppc://` TCP).
     public var isIPOnly: Bool {
         let anaIsIP = anaEndpoint.map(\.isUDP) ?? true
+        let tbIsIP = timbuktuEndpoint.map(\.isIP) ?? true
         let ppcIsIP = programLinkingEndpoint.map(\.isEPPCTCP) ?? true
-        return anaIsIP && ppcIsIP
+        return anaIsIP && tbIsIP && ppcIsIP
     }
 
     /// Compact address rendered in the Chooser Address column.
-    ///
-    /// - Dual-protocol AppleTalk host (same `network.node`, different sockets): `"network.node"`.
-    /// - Dual-protocol IP host (UDP 3283 + `eppc://` 3031): bare IP/host.
-    /// - Single-protocol host: that protocol's exact `addressString`.
     public var addressDisplayString: String {
-        if let ana = anaEndpoint, let ppc = programLinkingEndpoint {
-            if let net = ana.network, let node = ana.node,
-               ppc.network == net, ppc.node == node {
-                return "\(net).\(node)"
+        let count = (anaEndpoint != nil ? 1 : 0) + (timbuktuEndpoint != nil ? 1 : 0) + (programLinkingEndpoint != nil ? 1 : 0)
+        if count > 1 {
+            // Check shared AppleTalk net.node
+            let nets: [(UInt16, UInt8)] = [
+                anaEndpoint.flatMap { a in a.network.flatMap { n in a.node.map { (n, $0) } } },
+                timbuktuEndpoint.flatMap { t in t.network.flatMap { n in t.node.map { (n, $0) } } },
+                programLinkingEndpoint.flatMap { p in p.network.flatMap { n in p.node.map { (n, $0) } } },
+            ].compactMap { $0 }
+            if let first = nets.first, nets.count >= 2, nets.allSatisfy({ $0 == first }) {
+                return "\(first.0).\(first.1)"
             }
-            if let ip = ana.ipAddress, !ip.isEmpty,
-               let ppcIP = ppc.ipAddress, !ppcIP.isEmpty,
-               ip.caseInsensitiveCompare(ppcIP) == .orderedSame {
-                return ip
+            // Check shared IP address
+            let ips = [anaEndpoint?.ipAddress, timbuktuEndpoint?.ipAddress, programLinkingEndpoint?.ipAddress]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+            if let first = ips.first, ips.count >= 2, ips.allSatisfy({ $0.caseInsensitiveCompare(first) == .orderedSame }) {
+                return first
             }
-            return ana.addressString
         }
-        if let ana = anaEndpoint {
-            return ana.addressString
-        }
-        if let ppc = programLinkingEndpoint {
-            return ppc.addressString
-        }
+        if let ana = anaEndpoint { return ana.addressString }
+        if let tb = timbuktuEndpoint { return tb.addressString }
+        if let ppc = programLinkingEndpoint { return ppc.addressString }
         return ""
     }
 
     /// Compact capabilities & status summary rendered in the Chooser Status column.
-    ///
-    /// Examples:
-    /// - Dual-protocol idle: `"ANA 4.0 · Program Linking"`
-    /// - Dual-protocol active/locked: `"Observing · Program Linking"`, `"Locked · Program Linking"`
-    /// - ANA/ARD only: `"ARD 1.2 · Available"` or `"ANA 4.0 · Observing"`
-    /// - Program Linking only: `"Program Linking"` or `"Program Linking (eppc://)"`
     public var capabilitiesSummary: String {
-        if let ana = anaEndpoint, let ppc = programLinkingEndpoint {
-            let ppcTag = ppc.isEPPCTCP ? "Program Linking (eppc://)" : "Program Linking"
-            if ana.isScreenLocked {
-                return "Locked · \(ppcTag)"
-            }
-            let statusLower = ana.statusText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !statusLower.isEmpty && statusLower != "available" {
-                return "\(ana.statusText) · \(ppcTag)"
-            }
-            return "\(ana.productLabel) · \(ppcTag)"
-        }
+        var parts: [String] = []
         if let ana = anaEndpoint {
-            let stateLabel = ana.isScreenLocked ? "Locked" : ana.statusText
-            return "\(ana.productLabel) · \(stateLabel)"
+            if ana.isScreenLocked {
+                parts.append(timbuktuEndpoint == nil && programLinkingEndpoint == nil ? "\(ana.productLabel) · Locked" : "Locked")
+            } else {
+                let statusLower = ana.statusText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !statusLower.isEmpty && statusLower != "available" {
+                    parts.append(timbuktuEndpoint == nil && programLinkingEndpoint == nil ? "\(ana.productLabel) · \(ana.statusText)" : ana.statusText)
+                } else {
+                    parts.append(timbuktuEndpoint == nil && programLinkingEndpoint == nil ? "\(ana.productLabel) · \(ana.statusText)" : ana.productLabel)
+                }
+            }
+        }
+        if let tb = timbuktuEndpoint {
+            let statusLower = tb.statusText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let label = tb.isIP ? "Timbuktu (TCP/IP)" : "Timbuktu"
+            if anaEndpoint == nil && programLinkingEndpoint == nil {
+                parts.append("\(label) · \(tb.statusText)")
+            } else if !statusLower.isEmpty && statusLower != "available" {
+                parts.append("\(label) (\(tb.statusText))")
+            } else {
+                parts.append(label)
+            }
         }
         if let ppc = programLinkingEndpoint {
-            return ppc.isEPPCTCP ? "Program Linking (eppc://)" : "Program Linking"
+            parts.append(ppc.isEPPCTCP ? "Program Linking (eppc://)" : "Program Linking")
         }
-        return ""
+        return parts.joined(separator: " · ")
     }
 
     // MARK: - Product Label & Deduplication Helpers
@@ -353,12 +456,20 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
         if trimmed.lowercased().hasPrefix("eppc://") {
             trimmed = String(trimmed.dropFirst("eppc://".count))
             proto = .programLinking
+        } else if trimmed.lowercased().hasPrefix("timbuktu://") {
+            trimmed = String(trimmed.dropFirst("timbuktu://".count))
+            proto = .timbuktu
         }
         if let slashIdx = trimmed.firstIndex(of: "/") {
             trimmed = String(trimmed[..<slashIdx])
         }
 
-        let defaultPort: UInt16 = (proto == .programLinking) ? 3031 : 3283
+        let defaultPort: UInt16
+        switch proto {
+        case .anaARD: defaultPort = 3283
+        case .timbuktu: defaultPort = 407
+        case .programLinking: defaultPort = 3031
+        }
         var resolvedPort = UInt16(portText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? defaultPort
 
         // Support inline host:port (excluding bracketless IPv6 addresses with multiple colons).
@@ -375,36 +486,59 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
         return (host: trimmed, port: resolvedPort, resolvedProtocol: proto)
     }
 
-    /// Merge discovered ANA/ARD endpoints and Program Linking endpoints into a unified,
+    /// Merge discovered ANA/ARD, Timbuktu Pro, and Program Linking endpoints into a unified,
     /// deduplicated, alphabetically sorted host list.
-    ///
-    /// Two endpoints are merged into a single ``RemoteControlHost`` when they match by:
-    /// 1. **Normalized name + AppleTalk `network.node`** (ignoring socket, since ANA uses
-    ///    DDP socket `0x27` while `PPCToolBox` uses its own ADSP socket), OR
-    /// 2. **Normalized IP address** (matching UDP 3283 / inventory IP against `eppc://` TCP),
-    ///    when normalized names also match or one endpoint's display name is the bare IP.
     public static func merged(
         ana: [RemoteControlANAEndpoint],
+        timbuktu: [RemoteControlTimbuktuEndpoint] = [],
         programLinking: [RemoteControlProgramLinkingEndpoint]
     ) -> [RemoteControlHost] {
+        var matchedTBIndices = Set<Int>()
         var matchedPPCIndices = Set<Int>()
         var result: [RemoteControlHost] = []
-        result.reserveCapacity(ana.count + programLinking.count)
+        result.reserveCapacity(ana.count + timbuktu.count + programLinking.count)
 
         for anaEP in ana {
-            let matchedIdx = bestMatchingProgramLinkingIndex(for: anaEP, in: programLinking)
+            let matchedTB = bestMatchingTimbuktuIndex(
+                name: anaEP.name,
+                network: anaEP.network,
+                node: anaEP.node,
+                ipAddress: anaEP.ipAddress,
+                interface: anaEP.interface,
+                in: timbuktu,
+                excluding: matchedTBIndices
+            )
+            let tbEP: RemoteControlTimbuktuEndpoint?
+            if let idx = matchedTB {
+                matchedTBIndices.insert(idx)
+                tbEP = timbuktu[idx]
+            } else {
+                tbEP = nil
+            }
+
+            let matchedPPC = bestMatchingProgramLinkingIndex(
+                name: anaEP.name,
+                network: anaEP.network,
+                node: anaEP.node,
+                ipAddress: anaEP.ipAddress,
+                interface: anaEP.interface,
+                in: programLinking,
+                excluding: matchedPPCIndices
+            )
             let ppcEP: RemoteControlProgramLinkingEndpoint?
-            if let idx = matchedIdx {
+            if let idx = matchedPPC {
                 matchedPPCIndices.insert(idx)
                 ppcEP = programLinking[idx]
             } else {
                 ppcEP = nil
             }
 
-            let protocols: [RemoteControlProtocol] = ppcEP != nil ? [.anaARD, .programLinking] : [.anaARD]
+            var protocols: [RemoteControlProtocol] = [.anaARD]
+            if tbEP != nil { protocols.append(.timbuktu) }
+            if ppcEP != nil { protocols.append(.programLinking) }
             let displayName = preferredDisplayName(ana: anaEP, ppc: ppcEP)
-            let zone = !anaEP.zone.isEmpty ? anaEP.zone : (ppcEP?.zone ?? "")
-            let stableID = makeStableID(ana: anaEP, ppc: ppcEP)
+            let zone = !anaEP.zone.isEmpty ? anaEP.zone : (tbEP?.zone.isEmpty == false ? tbEP!.zone : (ppcEP?.zone ?? ""))
+            let stableID = makeStableID(ana: anaEP, timbuktu: tbEP, ppc: ppcEP)
 
             result.append(RemoteControlHost(
                 id: stableID,
@@ -412,18 +546,54 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
                 zone: zone,
                 protocols: protocols,
                 anaEndpoint: anaEP,
+                timbuktuEndpoint: tbEP,
+                programLinkingEndpoint: ppcEP
+            ))
+        }
+
+        for (idx, tbEP) in timbuktu.enumerated() where !matchedTBIndices.contains(idx) {
+            let matchedPPC = bestMatchingProgramLinkingIndex(
+                name: tbEP.name,
+                network: tbEP.network,
+                node: tbEP.node,
+                ipAddress: tbEP.ipAddress,
+                interface: tbEP.interface,
+                in: programLinking,
+                excluding: matchedPPCIndices
+            )
+            let ppcEP: RemoteControlProgramLinkingEndpoint?
+            if let pIdx = matchedPPC {
+                matchedPPCIndices.insert(pIdx)
+                ppcEP = programLinking[pIdx]
+            } else {
+                ppcEP = nil
+            }
+
+            var protocols: [RemoteControlProtocol] = [.timbuktu]
+            if ppcEP != nil { protocols.append(.programLinking) }
+            let zone = !tbEP.zone.isEmpty ? tbEP.zone : (ppcEP?.zone ?? "")
+            let stableID = makeStableID(ana: nil, timbuktu: tbEP, ppc: ppcEP)
+
+            result.append(RemoteControlHost(
+                id: stableID,
+                name: tbEP.name,
+                zone: zone,
+                protocols: protocols,
+                anaEndpoint: nil,
+                timbuktuEndpoint: tbEP,
                 programLinkingEndpoint: ppcEP
             ))
         }
 
         for (idx, ppcEP) in programLinking.enumerated() where !matchedPPCIndices.contains(idx) {
-            let stableID = makeStableID(ana: nil, ppc: ppcEP)
+            let stableID = makeStableID(ana: nil, timbuktu: nil, ppc: ppcEP)
             result.append(RemoteControlHost(
                 id: stableID,
                 name: ppcEP.name,
                 zone: ppcEP.zone,
                 protocols: [.programLinking],
                 anaEndpoint: nil,
+                timbuktuEndpoint: nil,
                 programLinkingEndpoint: ppcEP
             ))
         }
@@ -441,37 +611,77 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
 
     // MARK: - Private Helpers
 
-    private static func bestMatchingProgramLinkingIndex(
-        for ana: RemoteControlANAEndpoint,
-        in ppcList: [RemoteControlProgramLinkingEndpoint]
+    private static func bestMatchingTimbuktuIndex(
+        name: String,
+        network: UInt16?,
+        node: UInt8?,
+        ipAddress: String?,
+        interface: String,
+        in tbList: [RemoteControlTimbuktuEndpoint],
+        excluding: Set<Int>
     ) -> Int? {
-        let anaName = normalizedName(ana.name)
-        let anaIP = normalizedIP(ana.ipAddress)
+        let srcName = normalizedName(name)
+        let srcIP = normalizedIP(ipAddress)
+        var bestIndex: Int?
+        var bestScore = 0
+        for (idx, tb) in tbList.enumerated() where !excluding.contains(idx) {
+            let tbName = normalizedName(tb.name)
+            let tbIP = normalizedIP(tb.ipAddress)
+            var score = 0
+            if let sNet = network, let sNode = node,
+               let tNet = tb.network, let tNode = tb.node,
+               sNet == tNet, sNode == tNode,
+               !srcName.isEmpty, srcName == tbName {
+                score = 100
+                if !interface.isEmpty && interface == tb.interface { score += 10 }
+            }
+            if score == 0, let sIP = srcIP, let tIP = tbIP, sIP == tIP {
+                if srcName == tbName || srcName == sIP || tbName == tIP { score = 80 }
+            }
+            if score > bestScore {
+                bestScore = score
+                bestIndex = idx
+            }
+        }
+        return bestIndex
+    }
+
+    private static func bestMatchingProgramLinkingIndex(
+        name: String,
+        network: UInt16?,
+        node: UInt8?,
+        ipAddress: String?,
+        interface: String,
+        in ppcList: [RemoteControlProgramLinkingEndpoint],
+        excluding: Set<Int>
+    ) -> Int? {
+        let srcName = normalizedName(name)
+        let srcIP = normalizedIP(ipAddress)
 
         var bestIndex: Int?
         var bestScore = 0
 
-        for (idx, ppc) in ppcList.enumerated() {
+        for (idx, ppc) in ppcList.enumerated() where !excluding.contains(idx) {
             let ppcName = normalizedName(ppc.name)
             let ppcIP = normalizedIP(ppc.ipAddress)
 
             var score = 0
 
             // Rule 1: Normalized name + AppleTalk network.node (ignoring socket).
-            if let aNet = ana.network, let aNode = ana.node,
+            if let aNet = network, let aNode = node,
                let pNet = ppc.network, let pNode = ppc.node,
                aNet == pNet, aNode == pNode,
-               !anaName.isEmpty, anaName == ppcName {
+               !srcName.isEmpty, srcName == ppcName {
                 score = 100
-                if !ana.interface.isEmpty && ana.interface == ppc.interface {
+                if !interface.isEmpty && interface == ppc.interface {
                     score += 10
                 }
             }
 
-            // Rule 2: Matching IP address (UDP 3283 or inventory IP <-> eppc:// TCP).
-            if score == 0, let aIP = anaIP, let pIP = ppcIP, aIP == pIP {
-                let namesCompatible = (anaName == ppcName)
-                    || (anaName == aIP)
+            // Rule 2: Matching IP address (UDP 3283 / Timbuktu IP <-> eppc:// TCP).
+            if score == 0, let aIP = srcIP, let pIP = ppcIP, aIP == pIP {
+                let namesCompatible = (srcName == ppcName)
+                    || (srcName == aIP)
                     || (ppcName == pIP)
                 if namesCompatible {
                     score = 80
@@ -505,10 +715,14 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
 
     private static func makeStableID(
         ana: RemoteControlANAEndpoint?,
+        timbuktu: RemoteControlTimbuktuEndpoint?,
         ppc: RemoteControlProgramLinkingEndpoint?
     ) -> String {
         if let ana {
             return "rc:ana:\(ana.id)"
+        }
+        if let timbuktu {
+            return "rc:tb:\(timbuktu.id)"
         }
         if let ppc {
             return "rc:ppc:\(ppc.id)"

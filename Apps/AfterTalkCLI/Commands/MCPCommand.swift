@@ -22,7 +22,7 @@ import Glibc
 struct MCPCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "mcp",
-        abstract: "Run the AfterTalk Model Context Protocol (MCP) server (auto-connects to AfterTalkGUI or runs standalone)"
+        abstract: "Run the AfterTalk Model Context Protocol (MCP) server (auto-connects to the AfterTalk desktop app or runs standalone)"
     )
 
     @OptionGroup var root: AFTCommand
@@ -33,13 +33,13 @@ struct MCPCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Disable mutating tools (writes, deletes, service start/stop, printing, remote events)")
     var readOnly: Bool = false
 
-    @Flag(name: .long, help: "Force standalone headless mode even if AfterTalkGUI is running")
+    @Flag(name: .long, help: "Force standalone headless mode even if the AfterTalk desktop app is running")
     var standalone: Bool = false
 
-    @Flag(name: .long, help: "Fail if AfterTalkGUI's MCP bridge socket is not running (do not fall back to standalone)")
+    @Flag(name: .long, help: "Fail if the AfterTalk MCP bridge socket is not running (do not fall back to standalone)")
     var requireGui: Bool = false
 
-    @Option(name: .long, help: "Override the Unix domain socket path used to attach to AfterTalkGUI")
+    @Option(name: .long, help: "Override the Unix domain socket path used to attach to the AfterTalk desktop app")
     var socket: String?
 
     @Option(name: .long, help: "Default Ethernet interface for AppleTalk operations (e.g. vmenet0, en0)")
@@ -109,7 +109,7 @@ struct MCPCommand: AsyncParsableCommand {
             }
             if requireGui {
                 throw ValidationError(
-                    "AfterTalkGUI MCP bridge is not running at '\(socketPath)'. Launch AfterTalkGUI (and enable MCP Server in Settings -> MCP) or omit --require-gui."
+                    "AfterTalk MCP bridge is not running at '\(socketPath)'. Launch AfterTalk (and enable MCP Server in Settings -> MCP) or omit --require-gui."
                 )
             }
         }

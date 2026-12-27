@@ -145,9 +145,9 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "talk_packets",
-            description: "Query, filter, paginate, or drill into the host's live 2,000-packet Packet Monitor ring buffer (populated by service_start(kind:'packet_monitor') or AfterTalkGUI). Host-only; no remote Mac software required. Pass packet_id (numeric or 'selected' for the packet clicked in AfterTalkGUI) for full decoded field details and redacted hex dump.",
+            description: "Query, filter, paginate, or drill into the host's live 2,000-packet Packet Monitor ring buffer (populated by service_start(kind:'packet_monitor') or the AfterTalk desktop app). Host-only; no remote Mac software required. Pass packet_id (numeric or 'selected' for the packet clicked in AfterTalk) for full decoded field details and redacted hex dump.",
             inputSchema: objSchema(properties: [
-                "packet_id": ["type": "string", "description": "Numeric packet ID or 'selected' to inspect the packet selected in AfterTalkGUI."],
+                "packet_id": ["type": "string", "description": "Numeric packet ID or 'selected' to inspect the packet selected in AfterTalk."],
                 "protocols": ["type": "array", "items": ["type": "string"]],
                 "search": ["type": "string", "description": "Substring search matching protocol summary, addresses, or decoded fields."],
                 "source": ["type": "string"],

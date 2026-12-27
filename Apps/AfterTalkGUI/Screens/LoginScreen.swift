@@ -47,10 +47,10 @@ struct LoginScreen: Screen {
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
                     state.cancelLogin()
                 }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
                     if canConnect { state.connectToServer(server) }
                 }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
+                KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
                     if canConnect { state.connectToServer(server) }
                 }
             }

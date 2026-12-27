@@ -63,10 +63,10 @@ struct AppleTalkToolsScreen: Screen {
             )
             let activeIface = ifaceBinding.value
 
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
                 handleEnterShortcut(ifaceName: activeIface)
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
                 handleEnterShortcut(ifaceName: activeIface)
             }
 
@@ -586,7 +586,7 @@ struct AppleTalkToolsScreen: Screen {
                                 Text(r.state.rawValue)
                             } else {
                                 Text(r.state.rawValue)
-                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.65, 0.30, 0.05, 1.0))
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumWarningTextColor)
                             }
 
                             TableNextColumn()

@@ -16,6 +16,8 @@ extern "C" uint8_t platinum_scheme_c3[3] = {0x77, 0x77, 0x77};
 extern "C" uint8_t platinum_scheme_c4[3] = {0x55, 0x55, 0x55};
 
 static bool g_platinum_next_button_default = false;
+static bool g_platinum_next_window_has_zoom = false;
+static bool g_platinum_window_zoom_clicked = false;
 static bool g_platinum_dark_mode = false;
 static uint32_t g_platinum_scheme_generation = 1;
 
@@ -288,6 +290,33 @@ bool PlatinumConsumeNextButtonDefault(void)
     return val;
 }
 
+extern "C" void PlatinumSetNextWindowHasZoomButton(bool has_zoom)
+{
+    g_platinum_next_window_has_zoom = has_zoom;
+    g_platinum_window_zoom_clicked = false;
+}
+
+bool PlatinumConsumeNextWindowHasZoomButton(void)
+{
+    const bool val = g_platinum_next_window_has_zoom;
+    g_platinum_next_window_has_zoom = false;
+    return val;
+}
+
+void PlatinumMarkWindowZoomClicked(void)
+{
+    g_platinum_window_zoom_clicked = true;
+}
+
+extern "C" bool PlatinumConsumeWindowZoomClicked(void)
+{
+    const bool clicked = g_platinum_window_zoom_clicked;
+    g_platinum_window_zoom_clicked = false;
+    // Also clear any unconsumed zoom-box request (e.g. if the window had ImGuiWindowFlags_NoTitleBar).
+    g_platinum_next_window_has_zoom = false;
+    return clicked;
+}
+
 extern "C" bool PlatinumIsWindowActive(void)
 {
     static const bool force_active = []() {
@@ -332,6 +361,228 @@ extern "C" void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b)
     *r = platinum_scheme_c4[0];
     *g = platinum_scheme_c4[1];
     *b = platinum_scheme_c4[2];
+}
+
+extern "C" void PlatinumGetFocusRingColor(uint8_t* r, uint8_t* g, uint8_t* b)
+{
+    const bool is_colored = (platinum_scheme_c0[0] != platinum_scheme_c0[1] ||
+                             platinum_scheme_c0[1] != platinum_scheme_c0[2]);
+    if (g_platinum_dark_mode)
+    {
+        if (!is_colored)
+        {
+            *r = 0x7A;
+            *g = 0x9E;
+            *b = 0xD8;
+            return;
+        }
+        PlatinumComputeDarkAccentRGB(platinum_scheme_c1, 185.0f, 0xB4, r, g, b);
+        return;
+    }
+    if (!is_colored)
+    {
+        *r = 0x55;
+        *g = 0x66;
+        *b = 0xAA;
+        return;
+    }
+    float fr = (float)platinum_scheme_c2[0];
+    float fg = (float)platinum_scheme_c2[1];
+    float fb = (float)platinum_scheme_c2[2];
+    const float lum = 0.299f * fr + 0.587f * fg + 0.114f * fb;
+    if (lum > 142.0f)
+    {
+        const float scale = 142.0f / lum;
+        fr *= scale;
+        fg *= scale;
+        fb *= scale;
+    }
+    *r = (uint8_t)(fr < 0.0f ? 0.0f : (fr > 255.0f ? 255.0f : fr));
+    *g = (uint8_t)(fg < 0.0f ? 0.0f : (fg > 255.0f ? 255.0f : fg));
+    *b = (uint8_t)(fb < 0.0f ? 0.0f : (fb > 255.0f ? 255.0f : fb));
+}
+
+extern "C" void PlatinumDrawFocusRing(ImDrawList* dl, ImVec2 minPt, ImVec2 maxPt, bool compact)
+{
+    if (!dl) return;
+    uint8_t r = 0x66, g = 0x66, b = 0xCC;
+    PlatinumGetFocusRingColor(&r, &g, &b);
+    const ImU32 col = IM_COL32(r, g, b, 255);
+
+    const float x1 = compact ? floorf(minPt.x) : (floorf(minPt.x) - 2.0f);
+    const float y1 = compact ? floorf(minPt.y) : (floorf(minPt.y) - 2.0f);
+    const float x2 = compact ? ceilf(maxPt.x)  : (ceilf(maxPt.x)  + 2.0f);
+    const float y2 = compact ? ceilf(maxPt.y)  : (ceilf(maxPt.y)  + 2.0f);
+    if (x2 - x1 < 4.0f || y2 - y1 < 4.0f) return;
+
+    // 4 crisp 2px pixel-aligned strips (authentic Mac OS 8/9 Appearance Manager DrawThemeFocusRect)
+    dl->AddRectFilled(ImVec2(x1, y1),        ImVec2(x2, y1 + 2.0f),        col); // top
+    dl->AddRectFilled(ImVec2(x1, y2 - 2.0f), ImVec2(x2, y2),               col); // bottom
+    dl->AddRectFilled(ImVec2(x1, y1 + 2.0f), ImVec2(x1 + 2.0f, y2 - 2.0f), col); // left
+    dl->AddRectFilled(ImVec2(x2 - 2.0f, y1 + 2.0f), ImVec2(x2, y2 - 2.0f), col); // right
+}
+
+void PlatinumRenderNavCursor(ImGuiWindow* window, const ImRect& bb, ImGuiID id, ImGuiNavRenderCursorFlags flags)
+{
+    ImGuiContext& g = *GImGui;
+    if (!window || id == 0 || id != g.NavId)
+        return;
+    if (!g.NavCursorVisible && !(flags & ImGuiNavRenderCursorFlags_AlwaysDraw))
+        return;
+    if (!PlatinumIsWindowActive())
+        return;
+    if (id == g.LastItemData.ID && (g.LastItemData.ItemFlags & (ImGuiItemFlags_NoNav | ImGuiItemFlags_Disabled)))
+        return;
+    if (window->DC.NavHideHighlightOneFrame)
+        return;
+    // Classic Mac OS 9 popup & combo menus highlight the keyboard-focused item with full
+    // inverted accent fill rather than an outer focus ring.
+    if ((window->Flags & ImGuiWindowFlags_Popup) != 0 && !(window->Flags & ImGuiWindowFlags_Modal))
+        return;
+
+    const bool compact = (flags & ImGuiNavRenderCursorFlags_Compact) != 0;
+    if (compact)
+    {
+        ImRect display_rect = bb;
+        display_rect.ClipWith(window->ClipRect);
+        if (display_rect.GetWidth() >= 4.0f && display_rect.GetHeight() >= 4.0f)
+            PlatinumDrawFocusRing(window->DrawList, display_rect.Min, display_rect.Max, true);
+        return;
+    }
+
+    ImRect ring_rect(ImVec2(floorf(bb.Min.x) - 2.0f, floorf(bb.Min.y) - 2.0f),
+                     ImVec2(ceilf(bb.Max.x) + 2.0f, ceilf(bb.Max.y) + 2.0f));
+    const bool fully_visible = window->ClipRect.Contains(ring_rect);
+    if (!fully_visible)
+    {
+        ImRect safe_clip = ring_rect;
+        if (window->RootWindow)
+        {
+            ImRect root_bounds = window->RootWindow->OuterRectClipped;
+            root_bounds.Expand(ImVec2(-2.0f, -2.0f));
+            safe_clip.ClipWith(root_bounds);
+        }
+        window->DrawList->PushClipRect(safe_clip.Min, safe_clip.Max, false);
+    }
+    PlatinumDrawFocusRing(window->DrawList, bb.Min, bb.Max, false);
+    if (!fully_visible)
+        window->DrawList->PopClipRect();
+}
+
+extern "C" ImGuiID CImGui_GetNavId(void)
+{
+    return GImGui ? GImGui->NavId : 0;
+}
+
+extern "C" ImGuiID CImGui_GetActiveId(void)
+{
+    return GImGui ? GImGui->ActiveId : 0;
+}
+
+extern "C" bool CImGui_IsNavCursorVisible(void)
+{
+    return GImGui ? GImGui->NavCursorVisible : false;
+}
+
+extern "C" void CImGui_SetNavCursorVisible(bool visible)
+{
+    if (!GImGui) return;
+    GImGui->NavCursorVisible = visible;
+    GImGui->NavHighlightItemUnderNav = visible;
+}
+
+extern "C" void CImGui_SetNavID(ImGuiID id)
+{
+    if (!GImGui || id == 0) return;
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* window = g.CurrentWindow;
+    if (!window) return;
+    ImGui::SetNavID(id, g.NavLayer, g.CurrentFocusScopeId, ImRect());
+    g.NavCursorVisible = true;
+    g.NavHighlightItemUnderNav = true;
+}
+
+extern "C" bool CImGui_WasLastItemNavJustMovedByArrow(void)
+{
+    if (!GImGui) return false;
+    ImGuiContext& g = *GImGui;
+    return g.LastItemData.ID != 0
+        && g.NavJustMovedToId == g.LastItemData.ID
+        && !g.NavJustMovedToIsTabbing
+        && !g.NavJustMovedToIsInit;
+}
+
+extern "C" bool CImGui_WasLastItemNavJustMovedByTab(void)
+{
+    if (!GImGui) return false;
+    ImGuiContext& g = *GImGui;
+    return g.LastItemData.ID != 0
+        && g.NavJustMovedToId == g.LastItemData.ID
+        && g.NavJustMovedToIsTabbing;
+}
+
+extern "C" bool CImGui_IsCurrentItemDisabled(void)
+{
+    return GImGui ? ((GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0) : false;
+}
+
+extern "C" bool CImGui_HasVisibleNavFocusOnControl(void)
+{
+    if (!GImGui) return false;
+    ImGuiContext& g = *GImGui;
+    return g.NavCursorVisible && g.NavId != 0;
+}
+
+extern "C" bool CImGui_IsNavFocusOnItem(ImGuiID id)
+{
+    if (!GImGui || id == 0) return false;
+    ImGuiContext& g = *GImGui;
+    return g.NavCursorVisible && g.NavId == id;
+}
+
+extern "C" bool CImGui_IsCancelKeyPressed(void)
+{
+    if (!GImGui) return false;
+    ImGuiContext& g = *GImGui;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        return true;
+    // Classic Mac OS Cancel shortcut: Command + Period (Cmd+.).
+    // Note: when ConfigMacOSXBehaviors is true (macOS), Dear ImGui swaps ImGuiMod_Super <-> ImGuiMod_Ctrl,
+    // so the physical Command key sets io.KeyCtrl (and io.KeySuper on non-macOS).
+    const bool cmd_only = g.IO.ConfigMacOSXBehaviors
+        ? (g.IO.KeyCtrl && !g.IO.KeySuper)
+        : (g.IO.KeySuper && !g.IO.KeyCtrl);
+    if (cmd_only && !g.IO.KeyAlt && !g.IO.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Period, false))
+        return true;
+    return false;
+}
+
+extern "C" void CImGui_PushItemFlagNoTabStop(void)
+{
+    ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, true);
+}
+
+extern "C" void CImGui_PopItemFlagNoTabStop(void)
+{
+    ImGui::PopItemFlag();
+}
+
+extern "C" void CImGui_InjectKeyPress(ImGuiKey key, bool shift, bool superMod)
+{
+    if (!GImGui) return;
+    ImGuiIO& io = ImGui::GetIO();
+    if (shift)    io.AddKeyEvent(ImGuiMod_Shift, true);
+    if (superMod) io.AddKeyEvent(ImGuiMod_Super, true);
+    io.AddKeyEvent(key, true);
+    io.AddKeyEvent(key, false);
+    if (shift)    io.AddKeyEvent(ImGuiMod_Shift, false);
+    if (superMod) io.AddKeyEvent(ImGuiMod_Super, false);
+}
+
+extern "C" void CImGui_ClearKeyEvents(void)
+{
+    if (!GImGui) return;
+    ImGui::GetIO().ClearInputKeys();
 }
 
 extern "C" float PlatinumPushWorkRectMaxX(float max_x)

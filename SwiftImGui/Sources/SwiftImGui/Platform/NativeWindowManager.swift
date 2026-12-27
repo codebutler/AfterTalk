@@ -148,6 +148,7 @@ public struct NativeWindowSpec {
     public let nextSizeConstraints: (min: ImVec2, max: ImVec2)?
     public let nextContentSize: ImVec2?
     public let styleOverrides: [WindowStyleOverride]
+    public let onZoom: (() -> Void)?
     public let content: () -> Void
 }
 
@@ -560,6 +561,7 @@ public final class NativeWindowManager {
 
         // Render frame, running an immediate settle pass whenever an auto-resized window
         // or WindowShade collapse changes the OS window dimensions (zero flash / zero clipping).
+        var didClickZoom = false
         for pass in 0..<2 {
             let result = executeWindowFrame(
                 managed: managed,
@@ -573,9 +575,16 @@ public final class NativeWindowManager {
                 host: host,
                 isSettlePrePass: (pass == 0)
             )
+            if result.zoomClicked {
+                didClickZoom = true
+            }
             if !result.sizeChanged {
                 break
             }
+        }
+
+        if didClickZoom {
+            spec.onZoom?()
         }
 
         // Show newly created window only AFTER its layout size has settled (zero resize flash!).
@@ -590,6 +599,7 @@ public final class NativeWindowManager {
 
     private struct WindowPassResult {
         let sizeChanged: Bool
+        let zoomClicked: Bool
     }
 
     private func executeWindowFrame(
@@ -623,7 +633,7 @@ public final class NativeWindowManager {
         ImGuiBootstrap.applyFrameEnvironmentOverrides()
 
         guard host.beginWindowFrame(handle) else {
-            return WindowPassResult(sizeChanged: false)
+            return WindowPassResult(sizeChanged: false, zoomClicked: false)
         }
 
         ImGui.NewFrame()
@@ -660,6 +670,8 @@ public final class NativeWindowManager {
             ov.push()
         }
 
+        PlatinumSetNextWindowHasZoomButton(spec.onZoom != nil)
+
         let visible: Bool
         if let open = spec.open {
             visible = open.withUnsafeMutablePointer { ptr in
@@ -668,6 +680,8 @@ public final class NativeWindowManager {
         } else {
             visible = ImGui.Begin(spec.name, nil, effectiveFlags)
         }
+
+        let zoomClicked = PlatinumConsumeWindowZoomClicked()
 
         let measuredSize = ImGui.GetWindowSize()
         let measuredTitleBarH = CImGui_GetCurrentWindowTitleBarHeight()
@@ -767,6 +781,7 @@ public final class NativeWindowManager {
             titleBarHeight: measuredTitleBarH,
             hasTitleBar: hasTitleBar,
             hasCloseButton: hasCloseButton,
+            hasZoomButton: hasTitleBar && spec.onZoom != nil,
             hasCollapseButton: hasCollapseButton,
             isResizable: isResizable,
             isCollapsed: managed.isCollapsed,
@@ -781,7 +796,7 @@ public final class NativeWindowManager {
             parentKey: managed.parentKey
         )
 
-        return WindowPassResult(sizeChanged: sizeChanged)
+        return WindowPassResult(sizeChanged: sizeChanged, zoomClicked: zoomClicked)
     }
 
     // MARK: - Active Focus Calculation
@@ -983,8 +998,23 @@ public final class NativeWindowManager {
     /// Closes the currently rendering native popup or modal (called by `CloseCurrentPopup`).
     public func closeCurrentOverlay() {
         guard let key = currentRenderingOverlayKey else { return }
-        activePopups.removeValue(forKey: key)
-        openModals.removeValue(forKey: key)
+        if let popup = activePopups.removeValue(forKey: key) {
+            restoreFocusToParent(popup.parentKey)
+        }
+        if let parentKey = openModals.removeValue(forKey: key) {
+            restoreFocusToParent(parentKey)
+        }
+    }
+
+    private func restoreFocusToParent(_ parentKey: String) {
+        if windows[parentKey] != nil {
+            pendingFocusKey = parentKey
+        }
+    }
+
+    /// Returns the overlay key of the active menu/combo popup owned by `parentKey`, if any.
+    public func activePopupKey(forParentKey parentKey: String) -> String? {
+        activePopups.values.first(where: { $0.parentKey == parentKey })?.popupKey
     }
 
     /// Dismisses all open menu/combo popups (e.g. when user clicks outside the popup window).
@@ -1158,7 +1188,7 @@ public final class NativeWindowManager {
             } else if isCombo {
                 let comboPopupId = "##Combo_00"
                 if CImGui_BeginNativeComboPopup(comboPopupId, minWidth, maxHeight) {
-                    if ImGui.IsKeyPressed(ImGuiKey_Escape, false) {
+                    if CImGui_IsCancelKeyPressed() {
                         ImGui.CloseCurrentPopup()
                         shouldClosePopup = true
                     }
@@ -1190,7 +1220,7 @@ public final class NativeWindowManager {
                     ImGuiWindowFlags_NoSavedSettings.rawValue
                 )
                 if ImGui.BeginPopup(popupWindowId, menuFlags) {
-                    if ImGui.IsKeyPressed(ImGuiKey_Escape, false) {
+                    if CImGui_IsCancelKeyPressed() {
                         ImGui.CloseCurrentPopup()
                         shouldClosePopup = true
                     }
@@ -1232,7 +1262,9 @@ public final class NativeWindowManager {
         }
 
         if shouldClosePopup {
-            activePopups.removeValue(forKey: overlayKey)
+            if let closed = activePopups.removeValue(forKey: overlayKey) {
+                restoreFocusToParent(closed.parentKey)
+            }
         }
     }
 
@@ -1303,6 +1335,7 @@ public final class NativeWindowManager {
             handle.pendingOSClose = false
             open?.value = false
             openModals.removeValue(forKey: overlayKey)
+            restoreFocusToParent(parentKey)
             return
         }
 
@@ -1344,6 +1377,7 @@ public final class NativeWindowManager {
                 }
                 if !open.value {
                     openModals.removeValue(forKey: overlayKey)
+                    restoreFocusToParent(parentKey)
                 }
             } else {
                 visible = ImGui.Begin(name, nil, effectiveFlags)
@@ -1475,6 +1509,16 @@ public final class NativeWindowManager {
         let prev = ImGui.GetCurrentContext()
         ImGui.SetCurrentContext(targetCtx)
         CImGui_SendTextEditShortcut(key)
+        ImGui.SetCurrentContext(prev)
+    }
+
+    /// Injects a synthetic key press into the currently focused native window's `ImGuiContext`
+    /// (used by keyboard QA screenshot captures and automated UI tests).
+    public func injectKeyPressToFocusedWindow(_ key: ImGuiKey, shift: Bool = false, command: Bool = false) {
+        guard isEnabled, let targetCtx = focusedOrLastContext else { return }
+        let prev = ImGui.GetCurrentContext()
+        ImGui.SetCurrentContext(targetCtx)
+        CImGui_InjectKeyPress(key, shift, command)
         ImGui.SetCurrentContext(prev)
     }
 
