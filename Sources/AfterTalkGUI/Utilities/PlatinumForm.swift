@@ -360,7 +360,9 @@ enum PlatinumForm {
     /// Window-local content left inset (`WindowPadding.x = 8` in Application.swift).
     static let windowPadX: Float = 8
 
-    /// Bottom grow-box gutter height reserved by resizable Platinum WDEF windows.
+    /// Bottom grow-box gutter height (15pt) drawn by resizable Platinum WDEF windows.
+    /// Note: ImGui already reserves this gutter in `window->DecoOuterSizeY2`, so
+    /// `UI.contentRegionAvail.y` already excludes it — do not subtract it again from `avail.y`.
     static let resizableBottomGutter: Float = Window.resizableBottomGutter
 
     /// Standard multi-column Platinum data-browser table flags.

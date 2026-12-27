@@ -163,8 +163,8 @@ extension SettingsScreen {
         // Group 2: Retro TLS Bridge (Mini stunnel)
         let tlsRunningReserve: Float = proxy.isTLSRunning ? 20 : 0
         let tlsErrorReserve: Float = proxy.tlsErrorMessage.isEmpty ? 0 : 24
-        // TLS Bridge box chrome + checkbox (~62) + add/remove row (~32) + ClassicSoftwareLinks (~26)
-        let tlsRulesTableH = max(114, (UI.contentRegionAvail.y - 120 - tlsRunningReserve - tlsErrorReserve).rounded(.down))
+        // TLS Bridge box chrome + checkbox (~60) + add/remove row (~30) + ClassicSoftwareLinks (~24)
+        let tlsRulesTableH = max(114, (UI.contentRegionAvail.y - 114 - tlsRunningReserve - tlsErrorReserve).rounded(.down))
 
         PlatinumGroupBox("Retro TLS Bridge", width: width) { [self] in
             BeginDisabled(locked) { [self] in

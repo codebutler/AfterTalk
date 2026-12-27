@@ -174,8 +174,8 @@ extension SettingsScreen {
 
         // Group 3: Recent syncs table (stretches to fill remaining height)
         let timeErrorReserve: Float = timeServer.errorMessage.isEmpty ? 0 : 24
-        // Recent Syncs box chrome + caption (~58) + Spacing + ClassicSoftwareLinks (~26)
-        let syncsTableH = max(104, (UI.contentRegionAvail.y - 84 - timeErrorReserve).rounded(.down))
+        // Recent Syncs box chrome + caption (~56) + Spacing + ClassicSoftwareLinks (~22)
+        let syncsTableH = max(104, (UI.contentRegionAvail.y - 78 - timeErrorReserve).rounded(.down))
 
         PlatinumGroupBox("Recent Syncs", width: width) { [self] in
             ListFontScope { [self] in

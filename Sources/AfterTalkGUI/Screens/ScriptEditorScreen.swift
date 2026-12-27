@@ -50,8 +50,12 @@ struct ScriptEditorScreen: Screen {
             Spacing()
 
             // 3. Main split body: Syntax-Highlighted Script Editor (top) + Result / Event Log tabs (bottom)
+            // (`avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`).
             ContentRegion { [self] avail in
-                let footerHeight: Float = 26 + PlatinumForm.resizableBottomGutter
+                let itemGap = UI.itemSpacing.y
+                let statusRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 2
+                // Exact height below ContentRegion: ItemSpacing.y + Spacing() + Separator(1 + ItemSpacing.y) + Spacing() + statusRowH
+                let footerHeight = (itemGap * 4 + 1 + statusRowH).rounded(.up)
                 let bodyHeight = max(240, avail.y - footerHeight)
                 let editorHeight = max(140, (bodyHeight * 0.50).rounded(.down))
                 let bottomHeight = max(100, bodyHeight - editorHeight - 8)
@@ -99,6 +103,7 @@ struct ScriptEditorScreen: Screen {
             }
 
             // 4. Bottom Classic Mac status placard
+            Spacing()
             Separator()
             Spacing()
             renderStatusFooter()

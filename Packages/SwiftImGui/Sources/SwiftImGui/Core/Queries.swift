@@ -155,13 +155,15 @@ public enum UI {
         Window.currentBottomGutter
     }
 
-    /// Available content region size minus the current window's resizable bottom gutter.
-    /// Use this for scrollable lists and bottom-anchored panes in resizable windows so
-    /// content never collides with the Platinum WDEF 64 grow box.
+    /// Available content region size above the current window's bottom gutter.
+    ///
+    /// Platinum WDEF resizable top-level windows already reserve the 15pt grow-box gutter
+    /// in `window->DecoOuterSizeY2` (`imgui.cpp`), so `ImGui.GetContentRegionAvail()` already
+    /// excludes it. Returning `GetContentRegionAvail()` directly prevents double-subtracting
+    /// the gutter.
     @MainActor
     public static var usableContentRegionAvail: ImVec2 {
-        let avail = ImGui.GetContentRegionAvail()
-        return ImVec2(avail.x, max(0, avail.y - Window.currentBottomGutter))
+        ImGui.GetContentRegionAvail()
     }
 
     /// Current cursor position (window-local).

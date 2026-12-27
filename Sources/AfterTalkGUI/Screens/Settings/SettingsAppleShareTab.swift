@@ -158,8 +158,8 @@ extension SettingsScreen {
         Spacing()
 
         let shareErrorReserve: Float = sharing.errorMessage.isEmpty ? 0 : 24
-        // Shared Folders box chrome + button row (~68) + Spacing (10) + Access box (~90) + software links (~24)
-        let foldersTableH = max(96, (UI.contentRegionAvail.y - 192 - shareErrorReserve).rounded(.down))
+        // Shared Folders box chrome + button row (~64) + Spacing (8) + Access box (~83) + software links (~21)
+        let foldersTableH = max(96, (UI.contentRegionAvail.y - 176 - shareErrorReserve).rounded(.down))
 
         PlatinumGroupBox("Shared Folders", width: width) { [self] in
             ListFontScope { [self] in
