@@ -33,8 +33,6 @@ archives, exports files as MacBinary III, and browses Classic HFS disk images (`
 [Linux FUSE 3 mounts](Documentation/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) ·
 [macOS FSKit mounts](Documentation/REFERENCE.md#fskit-extension-macos-26)
 
-<img src="docs/test-matrix/artifacts/20261226-m68k-rootless-l2/afps-mounted-sys761.png" width="620" alt="An AfterTalk shared volume mounted and open in System 7.6.1 Finder">
-
 ## Printing
 
 Host virtual AppleTalk printers simultaneously — **LaserWriter**, **ImageWriter II** (with
@@ -93,11 +91,6 @@ Prebuilt, checksummed releases are published on [GitHub Releases](https://github
   ```sh
   cd packaging/arch && makepkg -si
   ```
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-linux-dark.png">
-  <img src="docs/screenshots/aftertalk-linux.png" alt="AfterTalkGUI running natively on Linux Wayland (Sway, SDL3 and OpenGL 3.3) with Platinum Finder, Chooser, Floating Toolbar, and Get Info">
-</picture>
 
 ### Build from source
 
