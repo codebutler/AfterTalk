@@ -1144,8 +1144,8 @@ struct AppleTalkRouterEndToEndTests {
         func receivedDDPs() -> [DDPDatagram] { sentDDPs }
     }
 
-    @Test("Strict pairwise P2P isolation: forbids P2P<->P2P and P2P<->AURP routes & DDP, preserves P2P<->LAN bridge and AURP<->AURP transit")
-    func p2pStrictPairwiseIsolationAndAURPTransit() async throws {
+    @Test("Strict exterior-to-exterior isolation: forbids P2P<->P2P, P2P<->AURP, and AURP<->AURP routes & DDP, preserves Local LAN<->P2P and Local LAN<->AURP")
+    func exteriorToExteriorIsolationAndLocalLANBridging() async throws {
         // Topology around central router (`hub`):
         //   - Local EtherTalk LAN: net 100-105, zone "LocalLAN"
         //   - P2P Peer A (`p2p-a`): net 200, zone "PeerAZone" (allowLocalLANBridge = true)
@@ -1186,7 +1186,7 @@ struct AppleTalkRouterEndToEndTests {
 
         // Remote AURP Router B (net 500-505) — actively connects to Hub via RFC 1504 AURP
         // AFTER Hub starts with LocalLAN (100-105), AURP A (400-405), and P2P peers (200/300/350),
-        // proving Hub exports LocalLAN + AURP A (AURP <-> AURP transit) while NEVER exporting P2P!
+        // proving Hub exports ONLY LocalLAN (100-105) and NEVER re-advertises AURP A or P2P routes!
         let aurpBEthCfg = RouterPortConfig(
             id: "aurp-b-eth", kind: .etherTalk, interface: "aurp-b-eth", seedMode: .seed,
             networkRange: AppleTalkNetworkRange(start: 500, end: 505), zones: ["AURPZoneB"], preferredNode: 1
@@ -1231,7 +1231,7 @@ struct AppleTalkRouterEndToEndTests {
             Task { await routerAurpA.stop() }
         }
 
-        // Hot-plug P2P Peer A (even with `.unrestricted`, router MUST unconditionally isolate `.p2p`!)
+        // Hot-plug P2P Peer A (even with `.unrestricted`, router MUST unconditionally isolate exterior ports!)
         let portA = MockP2PExteriorPort(
             id: "p2p-a",
             address: AppleTalkAddress(network: 100, node: 1, socket: 0),
@@ -1278,23 +1278,16 @@ struct AppleTalkRouterEndToEndTests {
         #expect(exportForP2PC.isEmpty, "P2P Peer C without LAN bridge must receive zero routes")
 
         let exportForAurpA = Set(await routerHub.exportRoutesAndZones(forDestinationPort: "aurp-a").routes.map(\.rangeStart))
-        #expect(exportForAurpA.contains(100), "AURP A must receive LocalLAN (100)")
-        #expect(!exportForAurpA.contains(200), "AURP A must NEVER receive P2P Peer A (200)")
-        #expect(!exportForAurpA.contains(300), "AURP A must NEVER receive P2P Peer B (300)")
-        #expect(!exportForAurpA.contains(350), "AURP A must NEVER receive P2P Peer C (350)")
+        #expect(exportForAurpA == [100], "AURP A must ONLY receive LocalLAN (100), NEVER P2P or other AURP routes")
 
         let exportForAurpB = Set(await routerHub.exportRoutesAndZones(forDestinationPort: "aurp-b").routes.map(\.rangeStart))
-        #expect(exportForAurpB.contains(100), "AURP B must receive LocalLAN (100)")
-        #expect(exportForAurpB.contains(400), "AURP B must receive AURP A (400) — AURP <-> AURP transit remains enabled")
-        #expect(!exportForAurpB.contains(200), "AURP B must NEVER receive P2P Peer A (200)")
-        #expect(!exportForAurpB.contains(300), "AURP B must NEVER receive P2P Peer B (300)")
-        #expect(!exportForAurpB.contains(350), "AURP B must NEVER receive P2P Peer C (350)")
+        #expect(exportForAurpB == [100], "AURP B must ONLY receive LocalLAN (100), NEVER AURP A (400) or P2P routes")
 
-        // Verify Router B's live routing table learned 100-105 & 400-405 over AURP and NEVER learned P2P nets!
+        // Verify Router B's live routing table learned ONLY LocalLAN (100-105) over AURP and NEVER AURP A or P2P!
         let snapAurpB = await routerAurpB.snapshot()
         let aurpBRouteStarts = Set(snapAurpB.routes.map(\.networkRange.start))
         #expect(aurpBRouteStarts.contains(100), "Router B must learn Hub's LocalLAN (100) over AURP")
-        #expect(aurpBRouteStarts.contains(400), "Router B must learn Router A's 400-405 via Hub AURP <-> AURP transit")
+        #expect(!aurpBRouteStarts.contains(400), "Router B must NEVER learn Router A's 400-405 (AURP <-> AURP transit is forbidden)")
         #expect(!aurpBRouteStarts.contains(200), "Router B must NEVER learn P2P Peer A (200)")
         #expect(!aurpBRouteStarts.contains(300), "Router B must NEVER learn P2P Peer B (300)")
         #expect(!aurpBRouteStarts.contains(350), "Router B must NEVER learn P2P Peer C (350)")
@@ -1303,7 +1296,6 @@ struct AppleTalkRouterEndToEndTests {
         let lock = NSLock()
         nonisolated(unsafe) var localLanPayloads: [Data] = []
         nonisolated(unsafe) var aurpALanPayloads: [Data] = []
-        nonisolated(unsafe) var aurpBLanPayloads: [Data] = []
 
         lanLocal.tap { frame in
             guard let parsed = EtherTalkFramer.parse(frame), parsed.isAppleTalk,
@@ -1316,12 +1308,6 @@ struct AppleTalkRouterEndToEndTests {
                   let ddp = DDPHelper.parse(parsed.payload, lapType: 2),
                   ddp.protocolType == DDPConstants.protocolAEP else { return }
             lock.withLock { aurpALanPayloads.append(ddp.payload) }
-        }
-        lanAurpB.tap { frame in
-            guard let parsed = EtherTalkFramer.parse(frame), parsed.isAppleTalk,
-                  let ddp = DDPHelper.parse(parsed.payload, lapType: 2),
-                  ddp.protocolType == DDPConstants.protocolAEP else { return }
-            lock.withLock { aurpBLanPayloads.append(ddp.payload) }
         }
 
         // 2a. Peer A -> Peer B DDP MUST BE DROPPED
@@ -1360,7 +1346,7 @@ struct AppleTalkRouterEndToEndTests {
             payload: p2pAtoLanPayload
         ))
 
-        // 2e. Local EtherTalk LAN -> Peer A (allowLocalLANBridge == true) MUST SUCCEED
+        // 2e. Local EtherTalk LAN -> Peer A (allowLocalLANBridge == true) AND Local EtherTalk LAN -> AURP A MUST SUCCEED
         let localClientMac: [UInt8] = [0x02, 0xCC, 0x00, 0, 0, 0x42]
         let localClientDev = lanLocal.attachDevice(mac: localClientMac)
         defer { localClientDev.close() }
@@ -1376,10 +1362,15 @@ struct AppleTalkRouterEndToEndTests {
             protocolType: DDPConstants.protocolAEP,
             payload: lanToP2PAPayload
         )
+        let lanToAurpAPayload = Data([0x01]) + Data("ALLOWED-LAN-TO-AURP-A".utf8)
+        try await localClientIO.sendDDP(
+            destination: AppleTalkAddress(network: 400, node: 20, socket: DDPConstants.aepSocket),
+            sourceSocket: 0x41,
+            protocolType: DDPConstants.protocolAEP,
+            payload: lanToAurpAPayload
+        )
 
-        // 2f. AURP A -> AURP B DDP transit MUST SUCCEED (and AURP A -> P2P A MUST BE DROPPED!)
-        // Wait for Router East-A to learn AURP B's 500-505 route via Hub's AURP re-advertisement
-        // (note: Hub's aurp-b was opened after aurp-a, so verify Hub->AURP-B transit from Router East-B -> Router East-A!).
+        // 2f. AURP B -> Local EtherTalk LAN MUST SUCCEED
         let aurpBClientMac: [UInt8] = [0x02, 0xBB, 0x00, 0, 0, 0x20]
         let aurpBClientDev = lanAurpB.attachDevice(mac: aurpBClientMac)
         defer { aurpBClientDev.close() }
@@ -1388,16 +1379,28 @@ struct AppleTalkRouterEndToEndTests {
             interface: "aurp-b-eth", io: aurpBClientIO, replySocket: 0x42, fetchZoneList: false,
             probeTimeout: .seconds(2), queryTimeout: .seconds(2)
         )
-        let aurpBToAurpAPayload = Data([0x01]) + Data("ALLOWED-AURP-B-TO-AURP-A".utf8)
+        let aurpBToLocalLanPayload = Data([0x01]) + Data("ALLOWED-AURP-B-TO-LOCAL-LAN".utf8)
         try await aurpBClientIO.sendDDP(
-            destination: AppleTalkAddress(network: 400, node: 20, socket: DDPConstants.aepSocket),
+            destination: AppleTalkAddress(network: 100, node: 42, socket: DDPConstants.aepSocket),
             sourceSocket: 0x42,
+            protocolType: DDPConstants.protocolAEP,
+            payload: aurpBToLocalLanPayload
+        )
+
+        // 2g. Spoofed AURP B -> AURP A AND AURP B -> P2P A injected directly onto the AURP wire link MUST BE DROPPED!
+        let aurpBToAurpAPayload = Data([0x01]) + Data("FORBIDDEN-AURP-B-TO-AURP-A".utf8)
+        let spoofedAurpToAurp = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 400, node: 20, socket: DDPConstants.aepSocket),
+            source: AppleTalkAddress(network: 500, node: 20, socket: 0x42),
             protocolType: DDPConstants.protocolAEP,
             payload: aurpBToAurpAPayload
         )
+        try await linkAurpBToHub.send(AURPPacket.appleTalkDDP(
+            destinationDI: .ipv4(10, 0, 0, 1),
+            sourceDI: .ipv4(10, 2, 0, 1),
+            ddpBytes: spoofedAurpToAurp
+        ).encode())
 
-        // Also send a packet from AURP B targeting P2P Peer A (200) directly via the AURP wire link
-        // to prove Hub's DDP forwarder drops AURP -> P2P even if a remote AURP peer spoofs/forces a route!
         let aurpBToP2PAPayload = Data([0x01]) + Data("FORBIDDEN-AURP-B-TO-P2P-A".utf8)
         let spoofedAurpToP2P = DDPHelper.buildLongHeader(
             destination: AppleTalkAddress(network: 200, node: 10, socket: DDPConstants.aepSocket),
@@ -1405,20 +1408,20 @@ struct AppleTalkRouterEndToEndTests {
             protocolType: DDPConstants.protocolAEP,
             payload: aurpBToP2PAPayload
         )
-        let aurpPkt = AURPPacket.appleTalkDDP(
+        try await linkAurpBToHub.send(AURPPacket.appleTalkDDP(
             destinationDI: .ipv4(10, 0, 0, 1),
             sourceDI: .ipv4(10, 2, 0, 1),
             ddpBytes: spoofedAurpToP2P
-        )
-        try await linkAurpBToHub.send(aurpPkt.encode())
+        ).encode())
 
         // Wait for all allowed packets to arrive
         let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline {
-            let gotLan = lock.withLock { localLanPayloads.contains(p2pAtoLanPayload) }
-            let gotAurpTransit = lock.withLock { aurpALanPayloads.contains(aurpBToAurpAPayload) }
-            let gotP2PA = await portA.receivedDDPs().contains { $0.payload == lanToP2PAPayload }
-            if gotLan && gotAurpTransit && gotP2PA { break }
+            let gotP2pToLan = lock.withLock { localLanPayloads.contains(p2pAtoLanPayload) }
+            let gotAurpBToLan = lock.withLock { localLanPayloads.contains(aurpBToLocalLanPayload) }
+            let gotLanToAurpA = lock.withLock { aurpALanPayloads.contains(lanToAurpAPayload) }
+            let gotLanToP2PA = await portA.receivedDDPs().contains { $0.payload == lanToP2PAPayload }
+            if gotP2pToLan && gotAurpBToLan && gotLanToAurpA && gotLanToP2PA { break }
             try await Task.sleep(for: .milliseconds(15))
         }
         // Small settle window to verify forbidden packets never arrive
@@ -1432,16 +1435,108 @@ struct AppleTalkRouterEndToEndTests {
 
         #expect(finalLocalLan.contains(p2pAtoLanPayload), "Peer A -> Local EtherTalk LAN must succeed when allowLocalLANBridge == true")
         #expect(finalPortA.contains(lanToP2PAPayload), "Local EtherTalk LAN -> Peer A must succeed when allowLocalLANBridge == true")
-        #expect(finalAurpALan.contains(aurpBToAurpAPayload), "AURP B -> Hub -> AURP A transit must continue working")
+        #expect(finalAurpALan.contains(lanToAurpAPayload), "Local EtherTalk LAN -> AURP A must succeed")
+        #expect(finalLocalLan.contains(aurpBToLocalLanPayload), "AURP B -> Local EtherTalk LAN must succeed")
 
-        // Assert forbidden paths NEVER delivered
+        // Assert ALL exterior-to-exterior and non-bridged paths NEVER delivered
         #expect(!finalPortB.contains(p2pAtoBPayload), "Peer A -> Peer B DDP must be unconditionally dropped")
         #expect(!finalAurpALan.contains(p2pAtoAurpAPayload), "Peer A -> AURP A DDP must be unconditionally dropped")
+        #expect(!finalAurpALan.contains(aurpBToAurpAPayload), "AURP B -> AURP A DDP must be unconditionally dropped")
         #expect(!finalPortA.contains(aurpBToP2PAPayload), "AURP B -> Peer A DDP must be unconditionally dropped")
         #expect(!finalLocalLan.contains(p2pCtoLanPayload), "Peer C -> Local LAN must be dropped when allowLocalLANBridge == false")
 
+        await routerAurpB.stop()
         await routerHub.stop()
         await routerAurpA.stop()
-        await routerAurpB.stop()
+    }
+
+    @Test("RFC 1504 exportRoutesAndZones increments hop count by +1 and drops routes reaching >= 15")
+    func exportRoutesIncrementsHopCountAndDropsHopLimit() async throws {
+        let lan = RouterTestSwitch()
+        let localEthCfg = RouterPortConfig(
+            id: "local-eth", kind: .etherTalk, interface: "local-eth", seedMode: .seed,
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105), zones: ["LocalLAN"], preferredNode: 1
+        )
+        let hubMac: [UInt8] = [0x02, 0xDD, 0x01, 0, 0, 1]
+        let hubDev = lan.attachDevice(mac: hubMac)
+        defer { hubDev.close() }
+
+        let router = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [localEthCfg]),
+            ports: [
+                EtherTalkRouterPort(config: localEthCfg, device: hubDev, mac: hubMac, probeCount: 1, probeInterval: .milliseconds(5)),
+            ]
+        )
+        try await router.start()
+        defer { Task { await router.stop() } }
+
+        // Attach an exterior P2P port with local LAN bridging enabled so we can inspect exported hop counts.
+        let p2pPort = MockP2PExteriorPort(
+            id: "p2p-hop-test",
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            policy: .trustedPeer(allowLocalLANBridge: true)
+        )
+        try await router.attachPort(p2pPort)
+
+        // Inject a neighbor RTMP Data packet on `local-eth` (from downstream router 100.2) advertising:
+        //   - net 600 at RTMP distance 0  -> learned at distance 1  -> must export at distance 2
+        //   - net 601 at RTMP distance 12 -> learned at distance 13 -> must export at distance 14
+        //   - net 602 at RTMP distance 13 -> learned at distance 14 -> advertisedDistance == 15 -> MUST BE OMITTED!
+        let rtmpTuples: [RTMPRouteTuple] = [
+            RTMPRouteTuple(networkRange: AppleTalkNetworkRange(start: 600, end: 600), distance: 0, isExtended: false),
+            RTMPRouteTuple(networkRange: AppleTalkNetworkRange(start: 601, end: 601), distance: 12, isExtended: false),
+            RTMPRouteTuple(networkRange: AppleTalkNetworkRange(start: 602, end: 602), distance: 13, isExtended: false),
+        ]
+        let rtmpPayloads = RTMPBuilder.dataPackets(
+            routerNet: 100,
+            routerNode: 2,
+            portRange: AppleTalkNetworkRange(start: 100, end: 105),
+            isExtended: true,
+            tuples: rtmpTuples
+        )
+        let neighborMac: [UInt8] = [0x02, 0xDD, 0x02, 0, 0, 2]
+        for payload in rtmpPayloads {
+            let ddpBytes = DDPHelper.buildLongHeader(
+                destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
+                source: AppleTalkAddress(network: 100, node: 2, socket: RTMPConstants.socket),
+                protocolType: RTMPConstants.dataProtocolType,
+                payload: payload
+            )
+            let frame = EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: hubMac),
+                source: MacAddress(bytes: neighborMac),
+                payload: ddpBytes
+            )
+            lan.forward(frame, from: neighborMac)
+        }
+
+        // Wait until router learns nets 600, 601, and 602 via RTMP
+        let learnDeadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < learnDeadline {
+            let routes = await router.snapshot().routes
+            if routes.contains(where: { $0.networkRange.start == 600 }),
+               routes.contains(where: { $0.networkRange.start == 601 }),
+               routes.contains(where: { $0.networkRange.start == 602 }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+
+        let snapRoutes = await router.snapshot().routes
+        #expect(snapRoutes.first(where: { $0.networkRange.start == 100 })?.hops == 0)
+        #expect(snapRoutes.first(where: { $0.networkRange.start == 600 })?.hops == 1)
+        #expect(snapRoutes.first(where: { $0.networkRange.start == 601 })?.hops == 13)
+        #expect(snapRoutes.first(where: { $0.networkRange.start == 602 })?.hops == 14)
+
+        // Verify RFC 1504 export increments each distance by +1 and drops net 602 (14 + 1 == 15)
+        let exported = await router.exportRoutesAndZones(forDestinationPort: p2pPort.id).routes
+        let distByStart = Dictionary(uniqueKeysWithValues: exported.map { ($0.rangeStart, $0.distance) })
+
+        #expect(distByStart[100] == 1, "Directly connected local LAN (distance 0) must export at distance 1")
+        #expect(distByStart[600] == 2, "1-hop local routed network (distance 1) must export at distance 2")
+        #expect(distByStart[601] == 14, "13-hop local routed network (distance 13) must export at distance 14")
+        #expect(distByStart[602] == nil, "14-hop local routed network (14 + 1 == 15 >= maxDistance) must be omitted")
+
+        await router.stop()
     }
 }

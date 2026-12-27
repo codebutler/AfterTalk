@@ -757,8 +757,8 @@
     {
       "id": "TR-008",
       "area": "transports",
-      "title": "P2P per-folder ACLs, per-peer overrides, & strict pairwise transit isolation",
-      "description": "Verifies per-folder P2P ACLs and per-peer overrides in AppleShare and confirms pairwise P2P isolation unconditionally blocks transit between peers and between P2P and AURP.",
+      "title": "P2P per-folder ACLs, per-peer overrides, & strict exterior transit isolation",
+      "description": "Verifies per-folder P2P ACLs and per-peer overrides in AppleShare and confirms exterior-to-exterior isolation unconditionally blocks transit across P2P<->P2P, P2P<->AURP, and AURP<->AURP.",
       "verification": "Unauthorized peer receives access denied; third-party peer transit frames are dropped.",
       "targets": [
         "host-macos",
