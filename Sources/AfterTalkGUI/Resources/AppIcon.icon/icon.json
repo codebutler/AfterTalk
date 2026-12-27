@@ -1,0 +1,129 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.97647,0.96863,0.93725,1.00000",
+      "srgb:0.93333,0.91765,0.86667,1.00000"
+    ]
+  },
+  "fill-specializations": [
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.11765,0.12549,0.15686,1.00000",
+          "srgb:0.07059,0.07451,0.09804,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "glass-arrow-top.svg",
+          "name": "Modern Liquid Glass Arrow"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Modern Glass Arrow",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.88
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.22
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "pixel-arrow-bottom.svg",
+          "name": "Classic Pixel Arrow"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Classic Pixel Arrow",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.86
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.0
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "arrow-elevation-shadow.png",
+          "name": "Gaussian Elevation Shadow"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Elevation Shadow",
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0.0
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "hidden-specializations": [
+            {
+              "value": true
+            },
+            {
+              "appearance": "dark",
+              "value": false
+            }
+          ],
+          "image-name": "bg-gradient-dark.svg",
+          "name": "Full Rainbow Gradient (Dark)"
+        },
+        {
+          "glass": false,
+          "hidden-specializations": [
+            {
+              "value": false
+            },
+            {
+              "appearance": "dark",
+              "value": true
+            }
+          ],
+          "image-name": "bg-gradient-light.svg",
+          "name": "Full Rainbow Gradient (Light)"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Background",
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0.0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

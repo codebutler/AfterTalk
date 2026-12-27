@@ -115,7 +115,7 @@ struct SetupWizardScreen: Screen {
         // Icon (32x32), Title (Charcoal), and beveled [?] Help button
         let startLocal = UI.cursorPos
         SetCursorPos(ImVec2(startLocal.x + 20, startLocal.y + 15))
-        Image(textureID: step.iconTexture(), size: ImVec2(32, 32))
+        Image(textureID: step.iconTexture(dark: isDark), size: ImVec2(32, 32))
 
         SetCursorPos(ImVec2(startLocal.x + 70, startLocal.y + 22))
         Text(step.title)

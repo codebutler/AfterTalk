@@ -85,9 +85,10 @@ h1 {
   gap: 22px;
   margin: 0 0 26px;
 }
-h1 img {
+h1 img.app-icon {
   flex: none;
-  width: 64px;
+  display: block;
+  width: 72px;
   height: 72px;
 }
 h1 span,
@@ -407,9 +408,9 @@ footer a {
   }
 }
 @media (max-width: 380px) {
-  h1 img {
-    width: 48px;
-    height: 54px;
+  h1 img.app-icon {
+    width: 52px;
+    height: 52px;
   }
   .button {
     min-width: 0;

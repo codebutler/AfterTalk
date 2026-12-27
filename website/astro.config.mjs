@@ -54,8 +54,16 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'AfterTalk',
-      favicon: '/mac.svg',
+      favicon: '/favicon.png',
       head: [
+        {
+          tag: 'link',
+          attrs: {
+            rel: 'apple-touch-icon',
+            sizes: '180x180',
+            href: `${siteBase}apple-touch-icon.png`,
+          },
+        },
         {
           tag: 'script',
           attrs: {

@@ -65,7 +65,8 @@ const guides = [
     <title>AfterTalk — Connect vintage Macs to modern Macs and Linux</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={new URL(base, Astro.site)} />
-    <link rel="icon" href={base + 'mac.svg'} />
+    <link rel="icon" type="image/png" sizes="64x64" href={base + 'favicon.png'} />
+    <link rel="apple-touch-icon" sizes="180x180" href={base + 'apple-touch-icon.png'} />
     <meta property="og:title" content="AfterTalk" />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={new URL(base + 'gui/light/aftertalk-action.png', Astro.site)} />
@@ -84,7 +85,8 @@ const guides = [
         <div class="hero wrap">
           <div class="copy">
             <h1 id="hero-brand">
-              <img src={base + 'mac.svg'} alt="" width="64" height="72" />
+              <img class="app-icon app-icon-light" src={base + 'app-icon.png'} alt="" width="72" height="72" />
+              <img class="app-icon app-icon-dark" src={base + 'app-icon-dark.png'} alt="" width="72" height="72" />
               <span>AfterTalk</span>
             </h1>
             <p>{description}</p>

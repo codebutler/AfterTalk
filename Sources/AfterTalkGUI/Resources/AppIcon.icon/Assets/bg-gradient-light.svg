@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="fullRainbow" x1="0.08" y1="0.06" x2="0.92" y2="0.94">
+      <stop offset="0%" stop-color="#59a842"/>
+      <stop offset="14%" stop-color="#6bab4e"/>
+      <stop offset="30%" stop-color="#ffc341"/>
+      <stop offset="47%" stop-color="#fb853a"/>
+      <stop offset="64%" stop-color="#e34849"/>
+      <stop offset="82%" stop-color="#a35aa7"/>
+      <stop offset="100%" stop-color="#3d86e0"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#fullRainbow)"/>
+</svg>

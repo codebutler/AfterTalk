@@ -14,12 +14,14 @@ const { docs = false, home = false } = Astro.props;
         aria-hidden="true"
         tabindex="-1"
       >
-        <img width="32" height="36" src={base + 'mac.svg'} alt="" />
+        <img class="app-icon app-icon-light" width="32" height="32" src={base + 'app-icon.png'} alt="" />
+        <img class="app-icon app-icon-dark" width="32" height="32" src={base + 'app-icon-dark.png'} alt="" />
         <span>AfterTalk</span>
       </a>
     ) : (
       <a class="brand" href={base}>
-        <img width="32" height="36" src={base + 'mac.svg'} alt="" />
+        <img class="app-icon app-icon-light" width="34" height="34" src={base + 'app-icon.png'} alt="" />
+        <img class="app-icon app-icon-dark" width="34" height="34" src={base + 'app-icon-dark.png'} alt="" />
         <span>AfterTalk</span>
       </a>
     )
@@ -60,8 +62,9 @@ const { docs = false, home = false } = Astro.props;
   .brand {
     gap: 10px;
   }
-  .brand img {
-    image-rendering: pixelated;
+  .brand img.app-icon {
+    display: block;
+    flex: none;
   }
   .brand span {
     font:
@@ -80,8 +83,8 @@ const { docs = false, home = false } = Astro.props;
       transform 0.22s ease;
   }
   .mast.home .brand img {
-    width: 28px;
-    height: 32px;
+    width: 30px;
+    height: 30px;
   }
   .mast.home .brand span {
     font-size: 30px;
@@ -120,8 +123,8 @@ const { docs = false, home = false } = Astro.props;
       gap: 8px;
     }
     .brand img {
-      width: 26px;
-      height: 29px;
+      width: 28px;
+      height: 28px;
     }
     .brand span {
       font-size: 28px;
