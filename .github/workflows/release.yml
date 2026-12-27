@@ -3,6 +3,10 @@ name: Release Packaging
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 on:
   push:
     tags:
@@ -274,6 +278,7 @@ jobs:
           SENTRY_URL: ${{ secrets.SENTRY_URL }}
         run: |
           set -euo pipefail
+          [ -n "${SENTRY_URL:-}" ] || unset SENTRY_URL
           if ! command -v sentry-cli >/dev/null 2>&1; then
             brew install getsentry/tools/sentry-cli
           fi
@@ -409,6 +414,7 @@ jobs:
           SENTRY_URL: ${{ secrets.SENTRY_URL }}
         run: |
           set -euo pipefail
+          [ -n "${SENTRY_URL:-}" ] || unset SENTRY_URL
           if ! command -v sentry-cli >/dev/null 2>&1; then
             curl -fsSL https://sentry.io/get-cli/ | sh
           fi
