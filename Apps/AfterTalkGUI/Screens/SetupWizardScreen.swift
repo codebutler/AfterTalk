@@ -51,6 +51,9 @@ struct SetupWizardScreen: Screen {
             flags: windowFlags
         ) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .setupWizard }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) { [self] in
+                wizard.skip(appState: appState)
+            }
 
             let availW = UI.contentRegionAvail.x
 
@@ -931,15 +934,14 @@ struct SetupWizardScreen: Screen {
                 Text(wizard.currentStep.title)
                 Separator()
                 Spacing()
-                let wrapEnd = UI.cursorPos.x + popupW
-                let _ = ImGui.PushTextWrapPos(wrapEnd)
-                Caption(wizard.currentStep.helpText, wrapped: false)
-                let _ = ImGui.PopTextWrapPos()
+                Child("##setup_help_text", size: ImVec2(popupW, 0), childFlags: ImGuiChildFlags(ImGuiChildFlags_AutoResizeY.rawValue)) {
+                    Caption(wizard.currentStep.helpText, wrapped: true)
+                }
                 Spacing()
                 DialogButtonBar(
                     trailing: [
                         DialogButton("OK", minWidth: 68, isDefault: true) {
-                            ImGui.CloseCurrentPopup()
+                            CloseCurrentPopup.now()
                         }
                     ],
                     width: popupW
@@ -962,15 +964,14 @@ struct SetupWizardScreen: Screen {
                 Text(wizard.infoPopupTitle)
                 Separator()
                 Spacing()
-                let wrapEnd = UI.cursorPos.x + popupW
-                let _ = ImGui.PushTextWrapPos(wrapEnd)
-                Caption(wizard.infoPopupDetail, wrapped: false)
-                let _ = ImGui.PopTextWrapPos()
+                Child("##setup_info_text", size: ImVec2(popupW, 0), childFlags: ImGuiChildFlags(ImGuiChildFlags_AutoResizeY.rawValue)) {
+                    Caption(wizard.infoPopupDetail, wrapped: true)
+                }
                 Spacing()
                 DialogButtonBar(
                     trailing: [
                         DialogButton("OK", minWidth: 68, isDefault: true) {
-                            ImGui.CloseCurrentPopup()
+                            CloseCurrentPopup.now()
                         }
                     ],
                     width: popupW

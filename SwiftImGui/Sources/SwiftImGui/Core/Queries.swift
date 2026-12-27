@@ -60,6 +60,55 @@ public enum UI {
         ImGui.IsKeyPressed(key, allowRepeat)
     }
 
+    /// Whether a Classic Mac cancel key (`Escape` or `Cmd+.`) was pressed this frame.
+    public static var isCancelPressed: Bool {
+        CImGui_IsCancelKeyPressed()
+    }
+
+    /// Current ImGui keyboard navigation item ID (0 when none).
+    public static var navId: ImGuiID {
+        CImGui_GetNavId()
+    }
+
+    /// Whether the keyboard navigation focus ring is currently visible.
+    public static var isNavCursorVisible: Bool {
+        CImGui_IsNavCursorVisible()
+    }
+
+    /// Sets whether the keyboard navigation focus ring is currently visible.
+    public static func setNavCursorVisible(_ visible: Bool) {
+        CImGui_SetNavCursorVisible(visible)
+    }
+
+    /// Whether any interactive control currently has a visible keyboard focus ring.
+    public static var hasVisibleNavFocus: Bool {
+        CImGui_HasVisibleNavFocusOnControl()
+    }
+
+    /// Active Platinum Appearance Manager keyboard focus ring color as `ImVec4`.
+    public static var platinumFocusRingColor: ImVec4 {
+        var r: UInt8 = 0x66
+        var g: UInt8 = 0x66
+        var b: UInt8 = 0xCC
+        PlatinumGetFocusRingColor(&r, &g, &b)
+        return ImVec4(Float(r) / 255.0, Float(g) / 255.0, Float(b) / 255.0, 1.0)
+    }
+
+    /// Injects a synthetic key press (down + up) into the active ImGui context (for tests & QA captures).
+    public static func injectKeyPress(_ key: ImGuiKey, shift: Bool = false, command: Bool = false) {
+        CImGui_InjectKeyPress(key, shift, command)
+    }
+
+    /// Injects a synthetic key press into the currently focused native window (or active context).
+    @MainActor
+    public static func injectKeyPressInFocusedWindow(_ key: ImGuiKey, shift: Bool = false, command: Bool = false) {
+        if NativeWindowManager.shared.isEnabled {
+            NativeWindowManager.shared.injectKeyPressToFocusedWindow(key, shift: shift, command: command)
+        } else {
+            CImGui_InjectKeyPress(key, shift, command)
+        }
+    }
+
     /// Whether the current window is appearing for the first time (e.g. just opened).
     public static var isWindowAppearing: Bool {
         ImGui.IsWindowAppearing()
@@ -170,11 +219,49 @@ public enum UI {
         PlatinumIsDarkMode()
     }
 
+    /// Window / CDEF 21 placard surface background (`#DDDDDD` in Light Platinum, `#2B2B2F` in Dark Platinum).
+    public static var platinumWindowBgColor: ImVec4 {
+        isDarkMode
+            ? ImVec4(0.169, 0.169, 0.184, 1.0)
+            : ImVec4(0.867, 0.867, 0.867, 1.0)
+    }
+
     /// Document / list / table interior background (`#FFFFFF` in Light Platinum, `#1B1B1F` in Dark Platinum).
     public static var platinumDocumentBgColor: ImVec4 {
         isDarkMode
             ? ImVec4(0.106, 0.106, 0.122, 1.0)
             : ImVec4(1.0, 1.0, 1.0, 1.0)
+    }
+
+    /// Packed ImU32 document / well interior background (`#FFFFFF` Light, `#1B1B1F` Dark).
+    public static var platinumDocumentBgU32: ImU32 {
+        isDarkMode ? 0xFF1F1B1B : 0xFFFFFFFF
+    }
+
+    /// Recessed Platinum well top/left outer bevel shadow (`#888888` Light, `#16161A` Dark).
+    public static var platinumRecessedBevelShadowU32: ImU32 {
+        isDarkMode ? 0xFF1A1616 : 0xFF888888
+    }
+
+    /// Recessed Platinum well bottom/right outer bevel highlight (`#DDDDDD` Light, `#42424A` Dark).
+    public static var platinumRecessedBevelHighlightU32: ImU32 {
+        isDarkMode ? 0xFF4A4242 : 0xFFDDDDDD
+    }
+
+    /// Crisp 1px inner frame for recessed wells and viewports (`#000000` Light, `#08080A` Dark).
+    public static var platinumRecessedBorderU32: ImU32 {
+        isDarkMode ? 0xFF0A0808 : 0xFF000000
+    }
+
+    /// Subtle interior rule/baseline inside document wells (`#CCCCCC` Light, `#464652` Dark).
+    public static var platinumHairlineRuleU32: ImU32 {
+        isDarkMode ? 0xFF524646 : 0xFFCCCCCC
+    }
+
+    /// Crisp 1px border for color swatches so dark swatches remain distinct in Dark Platinum
+    /// (`#000000` Light, `#585864` Dark).
+    public static var platinumSwatchBorderU32: ImU32 {
+        isDarkMode ? 0xFF645858 : 0xFF000000
     }
 
     /// Primary table row background matching `platinumDocumentBgColor`.
@@ -215,6 +302,38 @@ public enum UI {
         isDarkMode
             ? ImVec4(0.96, 0.67, 0.27, 1.0)
             : ImVec4(0.58, 0.27, 0.05, 1.0)
+    }
+
+    /// Adaptive icon tint for selectable Platinum icon tiles (e.g. Chooser service icons):
+    /// unmodified when unselected, subtly tinted with the active Platinum accent when active,
+    /// and softly dimmed when the window is inactive.
+    public static func platinumSelectedIconTintColor(
+        selected: Bool,
+        active: Bool = isWindowActive
+    ) -> ImVec4 {
+        guard selected else {
+            return ImVec4(1.0, 1.0, 1.0, 1.0)
+        }
+        guard active else {
+            return isDarkMode
+                ? ImVec4(0.76, 0.76, 0.80, 1.0)
+                : ImVec4(0.80, 0.80, 0.80, 1.0)
+        }
+        let accent = platinumHighlightColor
+        if isDarkMode {
+            return ImVec4(
+                0.62 + accent.x * 0.38,
+                0.62 + accent.y * 0.38,
+                0.62 + accent.z * 0.38,
+                1.0
+            )
+        }
+        return ImVec4(
+            0.58 + accent.x * 0.42,
+            0.58 + accent.y * 0.42,
+            0.58 + accent.z * 0.42,
+            1.0
+        )
     }
 
     /// Active Platinum scheme highlight/accent color as ImVec4.

@@ -72,6 +72,17 @@ Documentation is mandatory at **all three levels**:
 2. **ALWAYS** use a real, spec-compliant parser or tokenizer (a vetted Swift package or a proper lexer, state machine, or DOM parser).
 3. **Regexes are acceptable ONLY** for trivial, bounded lexical patterns (e.g., matching a fixed token or validating a simple identifier), never for nested or grammar-defined formats.
 
+### Swift Concurrency - NEVER Block the Cooperative Thread Pool with POSIX / Subprocess I/O
+**IMPORTANT**: Swift's cooperative thread pool is width-limited to CPU core count (and strictly enforced under `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` and 3-core CI runners). Blocking even a handful of cooperative threads causes pool starvation and deadlocks.
+1. **NEVER** invoke synchronous blocking POSIX, DNS, terminal, or subprocess calls directly inside `async` functions, `actor` methods, `Task`, or `Task.detached` (note: `Task.detached` still executes on Swift's cooperative executor!):
+   - Blocking socket/FD calls: `read`, `write`, `recv`, `recvfrom`, `recvmsg`, `send`, `sendto`, `sendmsg`, `accept`, `connect`, `poll`, `select`, `kevent`, `epoll_wait`, `waitpid`, `getaddrinfo`, `usleep`, `sleep`
+   - Blocking Foundation/stdio calls: `Process.waitUntilExit()`, `FileHandle.readDataToEndOfFile()`, `FileHandle.availableData`, `readLine()`, `LineNoise.getLine()`, `DispatchSemaphore.wait()`
+2. **ALWAYS** move blocking or event-driven I/O off the cooperative executor using one of:
+   - **`O_NONBLOCK` + `DispatchSource.makeReadSource`** on a dedicated serial `DispatchQueue` (closing the FD strictly inside `setCancelHandler`), matching `UnixSocketBridge.swift`, `SerialPort.swift`, and `RawFrameSource.swift`
+   - **SwiftNIO `EventLoop`** (`NIOPosix`) for TCP/UDP network servers and clients
+   - **Dedicated non-cooperative `DispatchQueue`** (e.g., `DispatchQueue(label: ...)` or `DispatchQueue.global(qos: ...)`) bridged back via `withCheckedContinuation` / `withCheckedThrowingContinuation` for inherently blocking C/Foundation APIs (`getaddrinfo`, `Process.waitUntilExit`, `STDIN` reads, `SCM_RIGHTS`)
+3. Verify networking and concurrency changes under `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test`.
+
 ### Xcode Project Changes - NEVER Edit or Commit .xcodeproj
 **IMPORTANT**: `project.yml` is the source of truth for the Xcode project. `AfterTalk.xcodeproj/` is **gitignored** and generated locally with XcodeGen so parallel PRs never conflict on `project.pbxproj`.
 1. **NEVER** edit `AfterTalk.xcodeproj/project.pbxproj` directly and **NEVER** commit `AfterTalk.xcodeproj/` to git
@@ -120,11 +131,24 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 3. **Upload & embed directly in GitHub**: **MUST** upload and embed the actual images/videos directly in the GitHub PR description using `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit <num> --attach '<path>#<alt text>'`) — do NOT leave text-only notes, unattached filenames, or local `/tmp/...` paths.
 4. **Purely non-UI, non-bug-fix PRs** (e.g., docs-only, CI config, internal refactors): must explicitly note `Screenshots / Media: N/A (no UI changes or visual bug fix)` in the PR description.
 
-### README & Documentation - ALWAYS Keep `README.md` Up to Date
-**IMPORTANT**: Every PR that adds or modifies user-facing features, CLI commands/flags, transports, protocols, GUI screens/dialogs, platforms, or library targets:
-1. **MUST** update `README.md` in the same PR (Overview / Key Capabilities, CLI examples, Supported Features, and Project Structure).
-2. **MUST** verify every CLI command and flag documented in `README.md` matches the actual `ArgumentParser` definitions in `Apps/AfterTalkCLI/`.
-3. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible surface change) do not need `README.md` edits.
+### Documentation & Screenshots — Keep In Sync
+**IMPORTANT**: AfterTalk maintains a clean separation between its human-facing front door (`README.md`) and its dense technical, CLI, packaging, and protocol reference (`Documentation/REFERENCE.md`). Every PR that adds or modifies user-facing features, CLI commands/flags, MCP tools, transports, protocols, services, GUI screens/dialogs, platforms, or library targets:
+1. **Keep `README.md` concise and human-readable (~120–200 lines max, leading with file sharing)**:
+   - **NEVER** dump walls of CLI flags, protocol tables, or low-level specs back into `README.md`.
+   - Only update `README.md` when top-level capabilities, installation steps, featured workflows, or showcase links/screenshots change.
+2. **Keep `Documentation/REFERENCE.md` complete and accurate**:
+   - Put exhaustive CLI, REPL, protocol, packaging, and project structure details in `Documentation/REFERENCE.md`.
+   - **MUST** verify every CLI command and flag documented in `README.md` and `Documentation/REFERENCE.md` matches the actual `ArgumentParser` definitions in `Apps/AfterTalkCLI/`.
+3. **Keep `docs/screenshots/` clean and theme-paired**:
+   - Every `AfterTalkGUI` screenshot in `docs/screenshots/` **MUST** be paired in **both Light and Dark Platinum** (`--light` / `--dark`), captured with an isolated clean `$HOME` (no personal servers, IPs, or usernames), and embedded in `README.md` with a theme-aware `<picture>` element.
+   - **NEVER fake screenshots or synthesize third-party app windows**: Never paint fake UTM, QEMU, macOS, or third-party app chrome/titlebars, and never present synthetic mock/placeholder framebuffers as real Classic Mac screens.
+   - **Compositing real captured windows is allowed**: Composite macOS desktop hero screenshots (`docs/screenshots/aftertalk-action.png` and `aftertalk-action-dark.png`) **MUST** use only **real captured `AfterTalkGUI` windows** — AfterTalk's own Platinum Remote Control window displaying a genuine Classic Mac OS desktop capture alongside Platinum Finder, Chooser, Floating Toolbar, and Get Info — composited cleanly onto a Light/Dark desktop backdrop and menu bar with natural drop shadows.
+   - Keep real Classic Mac OS captures unchanged from `docs/test-matrix/artifacts/`.
+   - **Modern native Wayland only for Linux screenshots (NEVER X11)**: Every Linux desktop screenshot used in `README.md`, documentation, or PRs **MUST** be captured on a **modern native Wayland** compositor (`SDL_VIDEODRIVER=wayland`, Sway + `grim` via `./scripts/test-wayland-headless.sh`) — **never** X11, XWayland, or XFCE/Xvfb.
+4. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible behavior change) do not need `README.md` or `Documentation/REFERENCE.md` updates.
+
+### User-Facing Branding — Never Expose "AfterTalkGUI"
+**IMPORTANT**: Never display `"AfterTalkGUI"` in any user-facing UI, CLI help/output, MCP tool/resource/error text, packaging description, README, or website copy — always refer to the app as `"AfterTalk"` (or `"the AfterTalk desktop app"` when distinguishing from the headless CLI/MCP). Keep `"AfterTalkGUI"` strictly for internal SwiftPM target names, source paths (`Apps/AfterTalkGUI/`), resource bundle names, `UserDefaults` keys, and existing `Application Support/AfterTalkGUI/` storage paths.
 
 ### Classic Mac OS 8/9 Platinum Visual Design Rules (HIG)
 **IMPORTANT**: `AfterTalkGUI` must strictly follow period-authentic **Mac OS 8/9 Appearance Manager / Platinum HIG** — never modern web or Electron styling.

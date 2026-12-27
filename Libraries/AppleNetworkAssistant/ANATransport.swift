@@ -295,6 +295,23 @@ public final class ANAUDPSocket: @unchecked Sendable {
         return UInt32(bigEndian: local.sin_addr.s_addr)
     }
 
+    /// Async wrapper over ``resolveIPv4(_:)`` that parses IPv4 literals inline and dispatches
+    /// blocking `getaddrinfo(3)` hostname lookups onto a non-cooperative GCD queue.
+    public static func resolveIPv4Async(_ host: String) async throws -> UInt32 {
+        if let parsed = ANANetAddress.parseIPv4(host) {
+            return parsed
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    continuation.resume(returning: try Self.resolveIPv4(host))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     /// Resolve an IPv4 dotted-quad or hostname string into a host-byte-order `UInt32`.
     public static func resolveIPv4(_ host: String) throws -> UInt32 {
         if let parsed = ANANetAddress.parseIPv4(host) {
@@ -417,8 +434,13 @@ internal final class ANAUDPTransport: ANADatagramTransport, @unchecked Sendable 
     private let remoteIPv4: UInt32
     private let remotePort: UInt16
 
-    init(remoteHost: String, remotePort: UInt16 = ANAConstants.udpPort, bindPort: UInt16 = 0) throws {
-        self.remoteIPv4 = try ANAUDPSocket.resolveIPv4(remoteHost)
+    convenience init(remoteHost: String, remotePort: UInt16 = ANAConstants.udpPort, bindPort: UInt16 = 0) throws {
+        let resolvedIP = try ANAUDPSocket.resolveIPv4(remoteHost)
+        try self.init(remoteIPv4: resolvedIP, remotePort: remotePort, bindPort: bindPort)
+    }
+
+    init(remoteIPv4: UInt32, remotePort: UInt16 = ANAConstants.udpPort, bindPort: UInt16 = 0) throws {
+        self.remoteIPv4 = remoteIPv4
         self.remotePort = remotePort
         // Classic Mac ANA 4.0 / ARD 1.0–1.2 (`PROC 600` `FUN_10004a6c`) always replies to static
         // UDP port 3283 rather than the sender's ephemeral port, so bind 3283 for non-loopback targets.

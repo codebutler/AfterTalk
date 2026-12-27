@@ -106,6 +106,9 @@ struct TimbuktuActionModals: Screen {
 
             Text("Send a FlashNote to \"\(name)\":")
             Spacing()
+            if UI.isWindowAppearing {
+                SetKeyboardFocusHere()
+            }
             SetNextItemWidth(modalW)
             InputTextWithHint("##tb_fn_body", hint: "Message text...", text: tb.$flashNoteDraft)
 
@@ -153,11 +156,18 @@ struct TimbuktuRemoteScreenView: Screen {
         let displayH: Float = 480
         let outerW: Float = displayW + 4 + 29
 
+        let capturingRemoteKeys = window.isControlMode && !window.showFlashNoteModal
+        // Disable ImGui keyboard nav only while actively forwarding keystrokes to the remote Classic Mac
+        // so Tab, Space, Return, Escape, Cmd+., and Arrow keys are never stolen from the remote session.
+        let effectiveFlags = capturingRemoteKeys
+            ? (windowFlags | ImGuiWindowFlags(ImGuiWindowFlags_NoNavInputs.rawValue))
+            : windowFlags
+
         Window("\(window.windowTitle)\(window.windowID)",
                open: window.$isOpen,
                size: ImVec2(outerW, 0),
                sizeCondition: .always,
-               flags: windowFlags) { [self] in
+               flags: effectiveFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .timbuktuRemoteScreen(window) }
 
             let entry = tb.hosts.first(where: { $0.id == window.hostID })
@@ -183,7 +193,7 @@ struct TimbuktuRemoteScreenView: Screen {
 
             // Crisp Beveled Remote Display Viewport
             let screenOrigin = UI.cursorScreenPos
-            TapArea("##tb_remote_canvas_\(window.id.uuidString)", size: ImVec2(displayW + 4, displayH + 4)) { [self] in
+            TapArea("##tb_remote_canvas_\(window.id.uuidString)", size: ImVec2(displayW + 4, displayH + 4), navFocusable: false) { [self] in
                 Canvas(width: displayW + 4, height: displayH + 4) { dl, rect in
                     dl.pointee.AddRectFilled(
                         ImVec2(rect.minX, rect.minY),
@@ -201,7 +211,7 @@ struct TimbuktuRemoteScreenView: Screen {
                             0xFFFFFFFF
                         )
                     }
-                    let borderCol: ImU32 = window.isControlMode ? UI.platinumHighlightU32() : 0xFF000000
+                    let borderCol: ImU32 = window.isControlMode ? UI.platinumHighlightU32() : UI.platinumRecessedBorderU32
                     dl.pointee.AddRect(
                         ImVec2(rect.minX, rect.minY),
                         ImVec2(rect.maxX, rect.maxY),
@@ -242,6 +252,9 @@ struct TimbuktuRemoteScreenView: Screen {
                 let modalW: Float = 380
                 Text("Send a FlashNote to \"\(window.computerName)\":")
                 Spacing()
+                if UI.isWindowAppearing {
+                    SetKeyboardFocusHere()
+                }
                 SetNextItemWidth(modalW)
                 InputTextWithHint("##tb_wfn_body", hint: "Message text...", text: window.$flashNoteDraft)
                 Spacing()

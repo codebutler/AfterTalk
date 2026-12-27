@@ -1276,5 +1276,141 @@ struct PAPProtocolTests {
         await serverAURP.close()
         await clientAURP.close()
     }
+
+    @Test("PrintOutputBackend async wrappers execute off Swift's cooperative pool")
+    func testPrintOutputBackendAsyncWrappersOffloadFromCooperativePool() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-pap-async-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let inputTxt = tmpDir.appendingPathComponent("hello.txt")
+        try Data("Hello from strict cooperative pool test\n".utf8).write(to: inputTxt)
+
+        let prepared = try await PrintOutputBackend.prepareJobAsync(from: inputTxt, for: .laserWriter)
+        #expect(!prepared.isEmpty)
+
+        let processed = try await PrintOutputBackend.processAsync(
+            data: prepared,
+            title: "StrictPoolJob",
+            mode: .savePostScript(directory: tmpDir)
+        )
+        #expect(processed.outputURL != nil)
+
+        // Ensure listCUPSPrintersAsync completes cleanly off-pool without blocking cooperative threads.
+        _ = await PrintOutputBackend.listCUPSPrintersAsync()
+    }
+
+    @Test("PAPServer replays OpenConnReply(NoError) for retransmitted OpenConn after transitioning to blocked")
+    func testDuplicateOpenConnReplaysAcceptedReplyInsteadOfBusy() async throws {
+        let hub = VirtualHub()
+        defer { hub.closeAll() }
+
+        let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x09, 0x01])
+        let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x09, 0x02])
+        defer {
+            serverNode.close()
+            clientNode.close()
+        }
+
+        let server = PAPServer(
+            node: serverNode,
+            configuration: PAPServerConfiguration(printerName: "LW Idempotent", maxConcurrentJobs: 1, timing: Self.fastTiming)
+        )
+        let sls = try await server.start()
+        defer { Task { await server.stop() } }
+
+        let rawSock = try await clientNode.openSocket()
+        defer { Task { await rawSock.close() } }
+
+        let connID: UInt8 = 0x5A
+        let open1 = PAPWire.buildOpenConn(
+            transactionID: 101,
+            connID: connID,
+            workstationSocket: rawSock.number,
+            flowQuantum: 8,
+            waitTime: 0
+        )
+        try await rawSock.sendDDP(
+            destination: sls,
+            sourceSocket: rawSock.number,
+            protocolType: PAPConstants.ddpProtocolType,
+            payload: open1
+        )
+
+        func awaitOpenReply(tid: UInt16) async throws -> PAPOpenConnReply {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < deadline {
+                if let dgram = try await rawSock.readDDP() {
+                    if dgram.protocolType == PAPConstants.ddpProtocolType,
+                       let hdr = PAPATPHeader.parse(dgram.payload),
+                       hdr.transactionID == tid,
+                       hdr.connID == connID,
+                       let reply = PAPWire.parseOpenConnReply(hdr) {
+                        return reply
+                    }
+                } else {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+            }
+            throw PAPError.openTimedOut
+        }
+
+        let firstReply = try await awaitOpenReply(tid: 101)
+        #expect(firstReply.result == .noError)
+        #expect(firstReply.serverSocket != 0)
+        // Server's single job slot is now occupied (`.blocked`).
+        #expect(await server.serverState == .blocked)
+
+        // Retransmit OpenConn for the SAME `(requester, workstationSocket, connID)` (e.g. client retry race).
+        let openDup = PAPWire.buildOpenConn(
+            transactionID: 102,
+            connID: connID,
+            workstationSocket: rawSock.number,
+            flowQuantum: 8,
+            waitTime: 0
+        )
+        try await rawSock.sendDDP(
+            destination: sls,
+            sourceSocket: rawSock.number,
+            protocolType: PAPConstants.ddpProtocolType,
+            payload: openDup
+        )
+        let dupReply = try await awaitOpenReply(tid: 102)
+        #expect(dupReply.result == .noError)
+        #expect(dupReply.serverSocket == firstReply.serverSocket)
+
+        // Meanwhile, a DIFFERENT `connID` from another job must still receive `.printerBusy`.
+        let otherConn = PAPWire.buildOpenConn(
+            transactionID: 103,
+            connID: 0x5B,
+            workstationSocket: rawSock.number,
+            flowQuantum: 8,
+            waitTime: 0
+        )
+        try await rawSock.sendDDP(
+            destination: sls,
+            sourceSocket: rawSock.number,
+            protocolType: PAPConstants.ddpProtocolType,
+            payload: otherConn
+        )
+        let deadline = ContinuousClock.now + .seconds(2)
+        var otherReply: PAPOpenConnReply?
+        while ContinuousClock.now < deadline {
+            if let dgram = try await rawSock.readDDP() {
+                if dgram.protocolType == PAPConstants.ddpProtocolType,
+                   let hdr = PAPATPHeader.parse(dgram.payload),
+                   hdr.transactionID == 103,
+                   hdr.connID == 0x5B,
+                   let reply = PAPWire.parseOpenConnReply(hdr) {
+                    otherReply = reply
+                    break
+                }
+            } else {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        #expect(otherReply?.result == .printerBusy)
+    }
     #endif
 }

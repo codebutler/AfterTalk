@@ -37,21 +37,40 @@ extension UIComponent {
         )
     }
 
-    /// Shows a right-click context menu on the previous item.
+    /// Shows a right-click (or Shift+F10 / Menu key) context menu on the previous item.
     public func contextMenu(@UIBuilder content: @escaping () -> Void) -> ModifiedComponent {
         modifier(
             after: {
+                let itemID = ImGui.GetItemID()
+                let io = ImGui.GetIO()
+                let keyboardMenuKey = CImGui_IsNavFocusOnItem(itemID) && !io.pointee.WantTextInput && (
+                    ImGui.IsKeyPressed(ImGuiKey_Menu, false) ||
+                    (io.pointee.KeyShift && ImGui.IsKeyPressed(ImGuiKey_F10, false))
+                )
                 if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
-                    let popupKey = "##ctx_item_\(ImGui.GetItemID())"
+                    let popupKey = "##ctx_item_\(itemID)"
                     if ImGui.IsItemHovered(0) && ImGui.IsMouseReleased(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue)) {
                         NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
+                    } else if keyboardMenuKey {
+                        let rMin = ImGui.GetItemRectMin()
+                        let rMax = ImGui.GetItemRectMax()
+                        NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImVec2(rMin.x + 8, rMax.y))
                     }
                     if NativeWindowManager.shared.isPopupOpen(id: popupKey) {
                         NativeWindowManager.shared.enqueueMenuPopup(id: popupKey, content: content)
                     }
-                } else if ImGui.BeginPopupContextItem() {
-                    content()
-                    ImGui.EndPopup()
+                } else {
+                    if keyboardMenuKey {
+                        ImGui.OpenPopup("##ctx_item_kbd_\(itemID)", 0)
+                    }
+                    if ImGui.BeginPopupContextItem() {
+                        content()
+                        ImGui.EndPopup()
+                    }
+                    if ImGui.BeginPopup("##ctx_item_kbd_\(itemID)", 0) {
+                        content()
+                        ImGui.EndPopup()
+                    }
                 }
             }
         )

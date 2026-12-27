@@ -989,22 +989,11 @@ extern "C" void platinum_draw_edit_text_frame(ImDrawList* dl, int left, int top,
     ImU32 col_highlight = cdef_qd_u32(C17_FRAME_HIGHLIGHT, {0x4B, 0x4B, 0x56});
     ImU32 col_inactive  = cdef_qd_u32(C17_FRAME_INACTIVE,  {0x48, 0x48, 0x52});
 
-    // Step 1: Draw focus ring (behind frame, 3px outset) — tracks active Platinum color scheme
+    // Step 1: Draw crisp 2px Classic Mac OS 8/9 Appearance Manager focus ring (2px outset)
     if (focused && active) {
-        bool is_colored = (platinum_scheme_c0[0] != platinum_scheme_c0[1] ||
-                           platinum_scheme_c0[1] != platinum_scheme_c0[2]);
-        uint8_t r = is_colored ? platinum_scheme_c2[0] : (PlatinumIsDarkMode() ? 0x58 : C17_FOCUS_RING.r);
-        uint8_t g = is_colored ? platinum_scheme_c2[1] : (PlatinumIsDarkMode() ? 0x80 : C17_FOCUS_RING.g);
-        uint8_t b = is_colored ? platinum_scheme_c2[2] : (PlatinumIsDarkMode() ? 0xCC : C17_FOCUS_RING.b);
+        uint8_t r = C17_FOCUS_RING.r, g = C17_FOCUS_RING.g, b = C17_FOCUS_RING.b;
+        PlatinumGetFocusRingColor(&r, &g, &b);
         ImU32 ring = IM_COL32(r, g, b, 255);
-        ImU32 ring_outer = IM_COL32(
-            std::min(255, (int)r + (PlatinumIsDarkMode() ? 0x22 : 0x33)),
-            std::min(255, (int)g + (PlatinumIsDarkMode() ? 0x22 : 0x33)),
-            std::min(255, (int)b + (PlatinumIsDarkMode() ? 0x22 : 0x33)),
-            255
-        );
-
-        draw_outline_rect(dl, left - 3, top - 3, right + 2, bottom + 2, ring_outer);
         draw_outline_rect(dl, left - 2, top - 2, right + 1, bottom + 1, ring);
         draw_outline_rect(dl, left - 1, top - 1, right, bottom, ring);
     }

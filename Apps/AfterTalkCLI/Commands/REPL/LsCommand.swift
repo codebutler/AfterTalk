@@ -53,7 +53,7 @@ struct Ls: AsyncParsableCommand {
         // Simple format (default): multi-column with icons, like lsd
         if !long {
             // Check Kitty support once (for custom icons from resource forks)
-            let kittySupported = KittyGraphics.isSupported()
+            let kittySupported = await KittyGraphics.isSupportedAsync()
 
             // Build display entries with fallback icons first
             var formattedItems: [FormattedItem] = sorted.map { item in
@@ -142,7 +142,7 @@ struct Ls: AsyncParsableCommand {
         let useLargeIcons = iconSize == .large
 
         // Check Kitty support once (for custom icons from resource forks)
-        let kittySupported = KittyGraphics.isSupported()
+        let kittySupported = await KittyGraphics.isSupportedAsync()
 
         // First pass: calculate column widths and collect items
         var maxSizeWidth = 4  // minimum for "Size" header

@@ -100,11 +100,12 @@ public actor AppleTalkTransport: AFPTransport {
         await dispatcher?.stop()
         await unpin()
         await io?.close()
-        io = nil
-        dispatcher = nil
+        self.io = nil
+        self.dispatcher = nil
         aspClient = nil
         isConnected = false
         hasSession = false
+        lost = false
         lossHandler = nil
     }
 
@@ -126,11 +127,12 @@ public actor AppleTalkTransport: AFPTransport {
         await dispatcher?.stop()
         await unpin()
         await io?.close()
-        io = nil
-        dispatcher = nil
+        self.io = nil
+        self.dispatcher = nil
         aspClient = nil
         isConnected = false
         hasSession = false
+        lost = false
         lossHandler = nil
     }
 
@@ -223,16 +225,23 @@ public actor AppleTalkTransport: AFPTransport {
         await dispatcher.onPeerClose { [weak self] in Task { await self?.sessionLost(.closedByServer) } }
         self.aspClient = aspClient
         self.isConnected = true
+        self.lost = false
     }
 
     public func disconnect() async {
-        // For AppleTalk, disconnect() before session is opened is a no-op
-        // (DSI needs reconnect after GetStatus, but AppleTalk doesn't)
-        guard hasSession else { return }
+        // For AppleTalk, disconnect() before session is opened is a no-op unless the
+        // session was already marked lost (DSI needs reconnect after GetStatus, whereas
+        // AppleTalk keeps its bound socket across GetStatus -> OpenSess).
+        guard hasSession || lost else { return }
 
-        if let aspClient {
+        // Per Inside AppleTalk, 2nd Ed., Ch. 11 ("Closing an ASP Session", p. 11-36):
+        // only send SPCloseSess when the session was not already terminated by the server
+        // or maintenance timeout; otherwise abandon immediately to avoid stalling ~11 s
+        // retrying ATP against a dead server session socket (SSS).
+        if hasSession, !lost, let aspClient {
             try? await aspClient.closeSession()
         }
+        await aspClient?.abandon()
         if let dispatcher {
             await dispatcher.stop()
         }
@@ -245,6 +254,7 @@ public actor AppleTalkTransport: AFPTransport {
         aspClient = nil
         isConnected = false
         hasSession = false
+        lost = false
     }
 
     public func getServerStatus() async throws -> Data {
@@ -260,9 +270,16 @@ public actor AppleTalkTransport: AFPTransport {
         }
         try await aspClient.openSession()
         hasSession = true
+        lost = false
     }
 
     public func sendAFPCommand(_ commandData: Data) async throws -> Data {
+        // Fail fast when the server already sent SPCloseSess or the ASP maintenance timer
+        // expired (Inside AppleTalk, 2nd Ed., Ch. 11, pp. 11-35–11-36) so callers such as
+        // AfterTalkFS / AFPFuse can reconnect immediately without waiting for ATP retries.
+        guard !lost else {
+            throw AFPError.notConnected
+        }
         guard let aspClient else {
             throw AFPError.protocolError("ASP client not configured.")
         }
@@ -272,6 +289,9 @@ public actor AppleTalkTransport: AFPTransport {
     }
 
     public func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
+        guard !lost else {
+            throw AFPError.notConnected
+        }
         guard let aspClient else {
             throw AFPError.protocolError("ASP client not configured.")
         }

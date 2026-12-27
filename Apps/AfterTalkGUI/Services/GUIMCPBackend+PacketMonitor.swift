@@ -59,7 +59,7 @@ extension GUIMCPBackend {
                     targetID = UInt64(pidStr)
                 }
                 guard let id = targetID, let pkt = guiState.packets.first(where: { $0.id == id }) else {
-                    throw AfterTalkMCPError.invalidArgument("Packet '\(pidStr)' not found in AfterTalkGUI Packet Monitor.")
+                    throw AfterTalkMCPError.invalidArgument("Packet '\(pidStr)' not found in AfterTalk Packet Monitor.")
                 }
                 return StandaloneMCPBackend.encodePacket(pkt, includeDetails: true, includeHex: true, redactCredentials: redactCredentials)
             }

@@ -4,26 +4,25 @@
 #
 # Modes:
 #   qa      Capture the full deterministic ~25-window Platinum UI QA suite (no VM required).
-#   macos   Capture live AfterTalkGUI windows connected to a Classic Mac VM running in UTM
-#           (Shared Network / vmenet0) and composite them alongside the UTM VM window into
-#           docs/screenshots/aftertalk-action.png.
-#   linux   Run on a Linux X11 desktop (e.g. XFCE4 + nested QEMU over tap0/AF_PACKET), wait for
-#           AfterTalkGUI's live desktop layout, and capture docs/screenshots/aftertalk-linux.png.
+#   macos   Capture live AfterTalkGUI windows connected to a running Classic Mac VM
+#           (Shared Network / vmenet0) for compositing real AfterTalkGUI Platinum windows
+#           (Remote Control viewing a genuine Classic Mac desktop, Finder, Chooser, Floating
+#           Toolbar, and Get Info — never synthesized third-party app chrome) into
+#           docs/screenshots/aftertalk-action.png (and aftertalk-action-dark.png for --dark).
+#   linux   Capture AfterTalkGUI on a modern native Wayland desktop (Sway + grim,
+#           SDL_VIDEODRIVER=wayland — never X11/XWayland/XFCE) into
+#           docs/screenshots/aftertalk-linux.png (see also ./scripts/test-wayland-headless.sh).
 #
 # Environment variables (for macos / linux live modes):
 #   AFTERTALK_LIVE_SERVER     AFP server NBP name (default: "Quadra 800")
 #   AFTERTALK_LIVE_USER       AFP username (default: "eric")
 #   AFTERTALK_LIVE_PASSWORD   AFP password (required for live modes unless guest)
 #   AFTERTALK_LIVE_VOLUME     AFP volume name (default: "Macintosh HD")
-#   UTM_VM                    macOS: Optional UTM VM name or UUID (e.g. "Mac OS 8.1") — starts
-#                             automatically via utmctl if stopped, and prefers its display window.
+#   UTM_VM                    macOS: Optional UTM VM name or UUID (e.g. "Mac OS 8.1") to boot
+#                             via utmctl if stopped so AfterTalkGUI can connect live.
 #   UTMCTL                    macOS: Path to utmctl (default: PATH or UTM.app/Contents/MacOS/utmctl)
 #   UTM_STOP_ON_EXIT          macOS: Set to 1 to stop UTM_VM on exit if this script started it (default: 0)
-#   VM_BOOT_WAIT              Seconds to wait after starting a VM (default: 30 for UTM, 45 for QEMU)
-#   QEMU_ROM                  Linux / plain-QEMU fallback: path to Quadra 800 ROM
-#   QEMU_DISK                 Linux / plain-QEMU fallback: path to Mac OS 8.1 disk image
-#   QEMU_PRAM                 Linux / plain-QEMU fallback: path to PRAM image (default: /tmp/aftertalk-pram.img)
-#   QEMU_BOOT_WAIT            Legacy alias for VM_BOOT_WAIT
+#   VM_BOOT_WAIT              Seconds to wait after starting a VM (default: 30)
 #   OUT_DIR                   Scratch directory for individual window PNGs (default: /tmp/aftertalk-shots)
 #   OUTPUT_IMAGE              Final output image path (defaults to docs/screenshots/aftertalk-*.png)
 
@@ -288,21 +287,21 @@ fi
 
 if [[ "$MODE" == "linux" ]]; then
   if [[ "$(uname -s)" != "Linux" ]]; then
-    echo "linux mode must be run inside a Linux X11 session (e.g. XFCE4)." >&2
+    echo "linux mode requires a native Wayland Linux session (Sway + grim). On macOS, run ./scripts/test-wayland-headless.sh --docker." >&2
     exit 1
   fi
-  command -v scrot >/dev/null 2>&1 || {
-    echo "scrot is required for Linux desktop capture (apt-get install scrot)." >&2
+  command -v grim >/dev/null 2>&1 || {
+    echo "grim is required for native Wayland desktop capture (never use X11/scrot; see ./scripts/test-wayland-headless.sh)." >&2
     exit 1
   }
   build_gui
-  maybe_start_qemu
 
   OUTPUT_IMAGE="${OUTPUT_IMAGE:-$REPO_ROOT/docs/screenshots/aftertalk-linux.png}"
   READY_FILE="$OUT_DIR/live-ready.txt"
   rm -f "$READY_FILE"
 
-  echo "==> Launching AfterTalkGUI in live desktop layout mode..."
+  echo "==> Launching AfterTalkGUI natively on Wayland (SDL_VIDEODRIVER=wayland)..."
+  SDL_VIDEODRIVER=wayland \
   AFTERTALK_CAPTURE_DIR="$OUT_DIR" \
   AFTERTALK_LIVE_HERO=1 \
   AFTERTALK_LIVE_DESKTOP=1 \
@@ -330,8 +329,8 @@ if [[ "$MODE" == "linux" ]]; then
 
   sleep 1
   mkdir -p "$(dirname "$OUTPUT_IMAGE")"
-  scrot -o "$OUTPUT_IMAGE"
+  grim "$OUTPUT_IMAGE"
   kill "$GUI_PID" 2>/dev/null || true
   wait "$GUI_PID" 2>/dev/null || true
-  echo "==> Wrote Linux README screenshot: $OUTPUT_IMAGE"
+  echo "==> Wrote native Wayland Linux README screenshot: $OUTPUT_IMAGE"
 fi

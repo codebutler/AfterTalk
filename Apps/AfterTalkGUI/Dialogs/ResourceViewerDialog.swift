@@ -77,6 +77,7 @@ struct ResourceViewerDialog: Screen {
                         let entry = session.resourceViewerTypes[i]
                         Text("\(entry.type)  (\(entry.count))")
                     }
+                    .typeAheadLabels { i in session.resourceViewerTypes[i].type }
                 }
                 let _ = {
                     if session.resourceViewerSelectedTypeIndex != prevType {
@@ -100,6 +101,10 @@ struct ResourceViewerDialog: Screen {
                         let r = resources[i]
                         let namePart = (r.name?.isEmpty == false) ? " \"\(r.name!)\"" : ""
                         Text("\(r.id)\(namePart)")
+                    }
+                    .typeAheadLabels { i in
+                        let r = resources[i]
+                        return (r.name?.isEmpty == false) ? r.name : "\(r.id)"
                     }
                 }
                 let _ = {
@@ -186,22 +191,29 @@ struct ResourceViewerDialog: Screen {
             let isPlaying = player.isPlaying
             let playProgress = player.progress
 
+            let wellBgCol = UI.platinumDocumentBgU32
+            let bevelShadowCol = UI.platinumRecessedBevelShadowU32
+            let bevelHighlightCol = UI.platinumRecessedBevelHighlightU32
+            let innerFrameCol = UI.platinumRecessedBorderU32
+            let baselineCol = UI.platinumHairlineRuleU32
+            let playheadCol = UI.colorU32(UI.platinumErrorTextColor)
+
             Canvas(width: waveW, height: waveH) { dl, rect in
                 let p0 = ImVec2(rect.minX, rect.minY)
                 let p1 = ImVec2(rect.maxX, rect.maxY)
 
-                // Authentic Mac OS 9 Platinum recessed #FFFFFF beveled well
-                dl.pointee.AddRectFilled(p0, p1, IM_COL32(0xFF, 0xFF, 0xFF, 255), 0, 0)
+                // Authentic Mac OS 9 Platinum recessed beveled well (adapts to Light & Dark Platinum)
+                dl.pointee.AddRectFilled(p0, p1, wellBgCol, 0, 0)
                 // Outer shadow (top/left) & highlight (bottom/right)
-                dl.pointee.AddLine(ImVec2(rect.minX, rect.minY), ImVec2(rect.maxX - 1, rect.minY), IM_COL32(0x88, 0x88, 0x88, 255), 1.0)
-                dl.pointee.AddLine(ImVec2(rect.minX, rect.minY), ImVec2(rect.minX, rect.maxY - 1), IM_COL32(0x88, 0x88, 0x88, 255), 1.0)
-                dl.pointee.AddLine(ImVec2(rect.minX, rect.maxY - 1), ImVec2(rect.maxX, rect.maxY - 1), IM_COL32(0xDD, 0xDD, 0xDD, 255), 1.0)
-                dl.pointee.AddLine(ImVec2(rect.maxX - 1, rect.minY), ImVec2(rect.maxX - 1, rect.maxY), IM_COL32(0xDD, 0xDD, 0xDD, 255), 1.0)
-                // Inner 1px black frame matching Platinum text/list wells
+                dl.pointee.AddLine(ImVec2(rect.minX, rect.minY), ImVec2(rect.maxX - 1, rect.minY), bevelShadowCol, 1.0)
+                dl.pointee.AddLine(ImVec2(rect.minX, rect.minY), ImVec2(rect.minX, rect.maxY - 1), bevelShadowCol, 1.0)
+                dl.pointee.AddLine(ImVec2(rect.minX, rect.maxY - 1), ImVec2(rect.maxX, rect.maxY - 1), bevelHighlightCol, 1.0)
+                dl.pointee.AddLine(ImVec2(rect.maxX - 1, rect.minY), ImVec2(rect.maxX - 1, rect.maxY), bevelHighlightCol, 1.0)
+                // Inner 1px frame matching Platinum text/list wells
                 dl.pointee.AddRect(
                     ImVec2(rect.minX + 1, rect.minY + 1),
                     ImVec2(rect.maxX - 1, rect.maxY - 1),
-                    IM_COL32(0x00, 0x00, 0x00, 255), 0, 0, 1.0
+                    innerFrameCol, 0, 0, 1.0
                 )
 
                 // Center zero-amplitude baseline
@@ -209,7 +221,7 @@ struct ResourceViewerDialog: Screen {
                 dl.pointee.AddLine(
                     ImVec2(rect.minX + 4, midY),
                     ImVec2(rect.maxX - 4, midY),
-                    IM_COL32(0xCC, 0xCC, 0xCC, 255), 1.0
+                    baselineCol, 1.0
                 )
 
                 // Waveform vertical bars
@@ -240,7 +252,7 @@ struct ResourceViewerDialog: Screen {
                     dl.pointee.AddLine(
                         ImVec2(headX, rect.minY + 2),
                         ImVec2(headX, rect.maxY - 2),
-                        IM_COL32(0xCC, 0x22, 0x22, 255), 2.0
+                        playheadCol, 2.0
                     )
                 }
             }
@@ -277,7 +289,7 @@ struct ResourceViewerDialog: Screen {
             Spacing()
             GenevaScope {
                 TextWrapped(player.statusMessage)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.70, 0.12, 0.12, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
         }
     }
@@ -335,7 +347,7 @@ struct ResourceViewerDialog: Screen {
                         Image(textureID: session.resourceViewerPreviewTextureID, size: ImVec2(drawW, drawH))
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             }
         }
     }
@@ -390,6 +402,7 @@ struct ResourceViewerDialog: Screen {
                         Text(rec.face.label)
                         TableNextColumn()
                         let colU32 = IM_COL32(rec.color.r, rec.color.g, rec.color.b, 255)
+                        let swatchBorderCol = UI.platinumSwatchBorderU32
                         Canvas(width: 12, height: 12) { dl, rect in
                             dl.pointee.AddRectFilled(
                                 ImVec2(rect.minX, rect.minY + 1),
@@ -399,13 +412,16 @@ struct ResourceViewerDialog: Screen {
                             dl.pointee.AddRect(
                                 ImVec2(rect.minX, rect.minY + 1),
                                 ImVec2(rect.maxX, rect.maxY - 1),
-                                IM_COL32(0, 0, 0, 255), 0, 0, 1.0
+                                swatchBorderCol, 0, 0, 1.0
                             )
                         }
                         SameLine(spacing: 4)
                         Text(rec.color.hexString)
                     }
                 }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }

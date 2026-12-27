@@ -137,7 +137,7 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
 }
 
 /// Manages Timbuktu Pro host discovery, authentication prompts, live remote screen windows,
-/// and FlashNotes for `AfterTalkGUI`.
+/// and FlashNotes for AfterTalk.
 @MainActor
 final class TimbuktuService {
     var hosts: [TimbuktuHostEntry] = []

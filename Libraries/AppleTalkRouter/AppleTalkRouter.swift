@@ -95,7 +95,11 @@ public actor AppleTalkRouter {
                     },
                     exportRoutesAndZones: { [weak self] in
                         guard let self else { return ([], [:]) }
-                        return await self.exportRoutesAndZones(excludingPort: port.id)
+                        return await self.exportRoutesAndZones(
+                            forDestinationPort: port.id,
+                            fallbackKind: port.config.kind,
+                            fallbackPolicy: port.config.forwardingPolicy
+                        )
                     }
                 )
 
@@ -145,7 +149,23 @@ public actor AppleTalkRouter {
                 await sendInitialDiscoveryProbes(on: portID)
                 let timeout = config.softSeedProbeTimeout
                 softSeedTasks[portID] = Task { [weak self] in
-                    try? await Task.sleep(for: timeout)
+                    let deadline = ContinuousClock.now + timeout
+                    // Re-probe periodically across the soft-seed window (AIR 3.0.1 `actChkNet`
+                    // retries GetNetInfo / Route Data Request before asserting fallback seed)
+                    // so a single delayed reply under heavy CPU load never causes false fallback.
+                    let retryInterval: Duration = timeout < .milliseconds(180)
+                        ? timeout
+                        : min(timeout / 3, .milliseconds(300))
+                    while !Task.isCancelled {
+                        let now = ContinuousClock.now
+                        if now >= deadline { break }
+                        let step = min(retryInterval, deadline - now)
+                        try? await Task.sleep(for: step)
+                        guard !Task.isCancelled, let self else { return }
+                        if ContinuousClock.now < deadline {
+                            await self.retrySoftSeedProbeIfNeeded(portID: portID)
+                        }
+                    }
                     guard !Task.isCancelled else { return }
                     await self?.completeSoftSeedFallbackIfNeeded(portID: portID)
                 }
@@ -206,7 +226,11 @@ public actor AppleTalkRouter {
             },
             exportRoutesAndZones: { [weak self] in
                 guard let self else { return ([], [:]) }
-                return await self.exportRoutesAndZones(forDestinationPort: port.id)
+                return await self.exportRoutesAndZones(
+                    forDestinationPort: port.id,
+                    fallbackKind: port.config.kind,
+                    fallbackPolicy: port.config.forwardingPolicy
+                )
             }
         )
 
@@ -437,6 +461,14 @@ public actor AppleTalkRouter {
         }
     }
 
+    private func retrySoftSeedProbeIfNeeded(portID: String) async {
+        guard isRunning, let active = activePorts[portID], !active.isSeeded,
+              active.port.config.seedMode == .softSeed else {
+            return
+        }
+        await sendInitialDiscoveryProbes(on: portID)
+    }
+
     private func completeSoftSeedFallbackIfNeeded(portID: String) async {
         softSeedTasks.removeValue(forKey: portID)
         guard isRunning, var active = activePorts[portID], !active.isSeeded,
@@ -541,6 +573,10 @@ public actor AppleTalkRouter {
 
             // Node 0x00 = "any router directly connected to target network" (e.g. NBP FwdReq)
             if dest.node == 0x00 {
+                if route.portID != packet.portID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+                    recordDrop(on: packet.portID)
+                    return
+                }
                 await deliverLocally(packet, effectivePortID: route.portID)
                 return
             }
@@ -598,6 +634,31 @@ public actor AppleTalkRouter {
         await forwardPacket(forwarded, ingressPortID: packet.portID, egressPortID: route.portID, target: target)
     }
 
+    /// Evaluates whether DDP traffic or NBP/route forwarding may cross between two distinct ports.
+    ///
+    /// Security & GlobalTalk topology invariant: **all** exterior-to-exterior transit is
+    /// unconditionally forbidden (`.p2p <-> .p2p`, `.p2p <-> .aurp`, and `.aurp <-> .aurp`).
+    /// AfterTalk bridges local non-exterior LAN ports (EtherTalk, LToUDP, TashTalk, ARAP) to each
+    /// exterior peer (governed by `allowLocalLANBridge`), never exterior <-> exterior — eliminating
+    /// confused-deputy privilege escalation and exterior routing loops by design.
+    private func isCrossPortFlowAllowed(ingress: ActivePort, egress: ActivePort) -> Bool {
+        let inKind = ingress.port.config.kind
+        let outKind = egress.port.config.kind
+        let inExt = inKind.isExterior
+        let outExt = outKind.isExterior
+
+        if inExt && outExt {
+            // Unconditionally forbid ALL exterior-to-exterior transit (.p2p <-> .p2p,
+            // .p2p <-> .aurp, and .aurp <-> .aurp).
+            return false
+        } else if inExt && !outExt {
+            return ingress.policy.allowLocalLANBridge
+        } else if !inExt && outExt {
+            return egress.policy.allowLocalLANBridge
+        }
+        return true
+    }
+
     private func forwardPacket(
         _ datagram: DDPDatagram,
         ingressPortID: String,
@@ -610,27 +671,10 @@ public actor AppleTalkRouter {
             return
         }
 
-        // Enforce per-port forwarding policies (P2P isolation, Hub Mode, LAN bridge guard)
-        if ingressPortID != egressPortID {
-            let inExt = ingress.port.config.kind.isExterior
-            let outExt = egress.port.config.kind.isExterior
-            if inExt && outExt {
-                // Prevent accidental Peer A <-> Peer B transitive bridging unless both opt in
-                guard ingress.policy.allowPeerToPeerTransit && egress.policy.allowPeerToPeerTransit else {
-                    recordDrop(on: ingressPortID)
-                    return
-                }
-            } else if inExt && !outExt {
-                guard ingress.policy.allowLocalLANBridge else {
-                    recordDrop(on: ingressPortID)
-                    return
-                }
-            } else if !inExt && outExt {
-                guard egress.policy.allowLocalLANBridge else {
-                    recordDrop(on: ingressPortID)
-                    return
-                }
-            }
+        // Enforce unconditional P2P exterior isolation and per-port LAN bridge guard
+        if ingressPortID != egressPortID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+            recordDrop(on: ingressPortID)
+            return
         }
 
         do {
@@ -767,15 +811,13 @@ public actor AppleTalkRouter {
             if !ingress.isSeeded && ingress.port.config.kind != .aurp {
                 softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
                 let learnedRange = rtmp.header.networkRange
+                // Commit `isSeeded = true` and `networkRange` synchronously BEFORE awaiting
+                // `port.updateAddress(...)` so neither a concurrent `GetNetInfoReply` nor a
+                // racing `completeSoftSeedFallbackIfNeeded` task can re-enter and seed the
+                // fallback conflict range during the AARP suspension point.
                 var updated = ingress
                 updated.networkRange = learnedRange
                 updated.isSeeded = true
-                if !learnedRange.contains(updated.address.network) {
-                    let newNet = learnedRange.start
-                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
-                    try? await updated.port.updateAddress(network: newNet, node: prefNode)
-                    updated.address = await updated.port.currentAddress()
-                }
                 activePorts[packet.portID] = updated
                 routingTable.addDirectlyConnected(
                     range: learnedRange,
@@ -783,6 +825,17 @@ public actor AppleTalkRouter {
                     isExtended: updated.port.isExtended
                 )
                 zit.ensureNetwork(learnedRange)
+                if !learnedRange.contains(updated.address.network) {
+                    let newNet = learnedRange.start
+                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
+                    try? await updated.port.updateAddress(network: newNet, node: prefNode)
+                    let newAddr = await updated.port.currentAddress()
+                    if var refreshed = activePorts[packet.portID] {
+                        refreshed.address = newAddr
+                        activePorts[packet.portID] = refreshed
+                        updated = refreshed
+                    }
+                }
                 routerLogger.info("Port '\(packet.portID)' learned cable range \(learnedRange.start)-\(learnedRange.end) from router \(rtmp.header.routerNet).\(rtmp.header.routerNode)")
                 await sendZIPQuery(for: [learnedRange.start], outPort: packet.portID, target: .broadcast)
                 if updated.port.isExtended {
@@ -923,14 +976,12 @@ public actor AppleTalkRouter {
             guard let reply = ZIPParser.parseGetNetInfoReply(ddp.payload) else { return }
             if !ingress.isSeeded && ingress.port.config.kind != .aurp {
                 softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
+                // Commit `isSeeded = true` and `networkRange` synchronously BEFORE awaiting
+                // `port.updateAddress(...)` to avoid actor-reentrancy races with RTMP Data or
+                // the soft-seed fallback timer.
                 var updated = ingress
                 updated.networkRange = reply.networkRange
                 updated.isSeeded = true
-                if !reply.networkRange.contains(updated.address.network) {
-                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
-                    try? await updated.port.updateAddress(network: reply.networkRange.start, node: prefNode)
-                    updated.address = await updated.port.currentAddress()
-                }
                 activePorts[packet.portID] = updated
                 routingTable.addDirectlyConnected(
                     range: reply.networkRange,
@@ -938,6 +989,26 @@ public actor AppleTalkRouter {
                     isExtended: updated.port.isExtended
                 )
                 zit.ensureNetwork(reply.networkRange)
+                // Populate learned zone info immediately before any `await` so snapshots see it atomically.
+                if let defZone = reply.effectiveZone {
+                    zit.setDefaultZone(defZone, for: reply.networkRange)
+                    if reply.onlyOneZone {
+                        zit.setCompleteZones(for: reply.networkRange, zones: [defZone], defaultZone: defZone)
+                    }
+                }
+                if !reply.networkRange.contains(updated.address.network) {
+                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
+                    try? await updated.port.updateAddress(network: reply.networkRange.start, node: prefNode)
+                    let newAddr = await updated.port.currentAddress()
+                    if var refreshed = activePorts[packet.portID] {
+                        refreshed.address = newAddr
+                        activePorts[packet.portID] = refreshed
+                    }
+                }
+                if reply.effectiveZone != nil && !reply.onlyOneZone {
+                    await sendZIPQuery(for: [reply.networkRange.start], outPort: packet.portID, target: .broadcast)
+                }
+                return
             }
             if let defZone = reply.effectiveZone {
                 zit.setDefaultZone(defZone, for: reply.networkRange)
@@ -1098,6 +1169,9 @@ public actor AppleTalkRouter {
                   let egress = activePorts[route.portID] else {
                 continue
             }
+            if route.portID != ingressPortID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+                continue
+            }
 
             if route.distance == 0 {
                 // Directly connected target network -> convert BrRq directly to LkUp on egress port
@@ -1218,26 +1292,51 @@ public actor AppleTalkRouter {
 
     // MARK: - Exterior Routing Integration (AURP & P2P)
 
-    private func exportRoutesAndZones(excludingPort excludedPortID: String) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
-        exportRoutesAndZones(forDestinationPort: excludedPortID)
-    }
-
-    private func exportRoutesAndZones(forDestinationPort destPortID: String) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
+    /// Computes routes and zones eligible for exterior advertisement to `destPortID`.
+    ///
+    /// Security & RFC 1504 invariants:
+    /// - **Unconditionally forbids all exterior-to-exterior route re-advertisement**
+    ///   (`.p2p <-> .p2p`, `.p2p <-> .aurp`, and `.aurp <-> .aurp`). AfterTalk bridges local
+    ///   non-exterior LAN ports <-> each exterior peer, never exterior <-> exterior.
+    /// - Exports local non-exterior LAN routes to an exterior port iff `destPolicy.allowLocalLANBridge == true`.
+    /// - Increments hop distance by `+1` per RFC 1504 / *Inside AppleTalk* Ch. 5
+    ///   (directly connected local LAN `distance == 0` -> `1`; 1-hop local routed sub-network
+    ///   `distance == 1` -> `2`) and omits routes that would reach `>= RTMPConstants.maxDistance` (`15`).
+    /// - Fails closed when `destPortID` is unknown and no fallback kind is supplied (e.g. during
+    ///   `port.open()` before `activePorts[port.id]` is registered, callers pass `fallbackKind`
+    ///   and `fallbackPolicy` so initial route sync enforces the exact same isolation rules).
+    internal func exportRoutesAndZones(
+        forDestinationPort destPortID: String,
+        fallbackKind: RouterPortKind? = nil,
+        fallbackPolicy: PortForwardingPolicy? = nil
+    ) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
         let destActive = activePorts[destPortID]
-        let destPolicy = destActive?.policy ?? .unrestricted
-        let destIsExterior = destActive?.port.config.kind.isExterior ?? false
+        guard let destKind = destActive?.port.config.kind ?? fallbackKind else {
+            return ([], [:])
+        }
+        let destPolicy = destActive?.policy ?? fallbackPolicy ?? .unrestricted
+        let destIsExterior = destKind.isExterior
 
         var routes: [AURPRouteTuple] = []
         var zones: [UInt16: [String]] = [:]
         for entry in routingTable.entries where entry.portID != destPortID && !entry.state.isBad && entry.distance < RTMPConstants.maxDistance {
-            let srcActive = activePorts[entry.portID]
-            let srcIsExterior = srcActive?.port.config.kind.isExterior ?? false
+            guard let srcActive = activePorts[entry.portID] else { continue }
+            let srcKind = srcActive.port.config.kind
+            let srcIsExterior = srcKind.isExterior
 
             if destIsExterior && srcIsExterior {
-                let srcPolicy = srcActive?.policy ?? .unrestricted
-                guard destPolicy.allowPeerToPeerTransit && srcPolicy.allowPeerToPeerTransit else { continue }
+                // Unconditionally forbid ALL exterior-to-exterior route re-advertisement
+                // (.p2p <-> .p2p, .p2p <-> .aurp, and .aurp <-> .aurp).
+                continue
             }
             if destIsExterior && !srcIsExterior && !destPolicy.allowLocalLANBridge {
+                continue
+            }
+
+            // RFC 1504 / Inside AppleTalk Ch. 5: increment hop count by 1 when exporting across
+            // an exterior tunnel (distance 0 -> 1, distance 1 -> 2), and omit routes reaching >= 15.
+            let advertisedDistance = entry.distance + 1
+            guard advertisedDistance < RTMPConstants.maxDistance else {
                 continue
             }
 
@@ -1247,12 +1346,11 @@ public actor AppleTalkRouter {
                 continue
             }
 
-            let dist = max(1, entry.distance)
             routes.append(AURPRouteTuple(
                 rangeStart: entry.networkRange.start,
                 rangeEnd: entry.networkRange.end,
                 isExtended: entry.isExtended,
-                distance: dist
+                distance: advertisedDistance
             ))
             if !filteredZones.isEmpty {
                 zones[entry.networkRange.start] = filteredZones

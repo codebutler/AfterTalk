@@ -174,7 +174,7 @@ extension StandaloneMCPBackend {
                         onJobReceived: { job in
                             let title = job.metadata.title ?? "Untitled"
                             let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                            let detail = (try? PrintOutputBackend.process(
+                            let detail = (try? await PrintOutputBackend.processAsync(
                                 job: job,
                                 mode: outputMode,
                                 options: processingOptions
@@ -198,7 +198,7 @@ extension StandaloneMCPBackend {
             if parsed.serviceConfig.enableLPR {
                 let lprCfg = parsed.serviceConfig.buildLPRConfiguration()
                 let lpr = LPRServer(configuration: lprCfg) { job in
-                    let detail = (try? PrintOutputBackend.process(job: job, mode: outputMode).detail) ?? "saved"
+                    let detail = (try? await PrintOutputBackend.processAsync(job: job, mode: outputMode).detail) ?? "saved"
                     recorder.record(title: job.metadata.title ?? "LPR Job", source: "LPR", byteCount: job.data.count, outputDetail: detail)
                 }
                 boundLPRPort = try await lpr.start()

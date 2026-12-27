@@ -2,6 +2,23 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261226-macos81-fskit-100pct",
+      "timestamp": "2026-12-27T00:16:33Z",
+      "gitSha": "9d5078e",
+      "gitBranch": "test/macos81-fskit-100pct",
+      "label": "100.0% Matrix Complete (462/462): Live macOS 8.1 FSKit EtherTalk FS-002..004 + AfterTalkFS Fixes",
+      "resultsFile": "runs/20261226-macos81-fskit-100pct.json",
+      "summary": {
+        "pass": 462,
+        "fail": 0,
+        "skip": 0,
+        "untested": 0,
+        "planned": 0,
+        "applicable": 462,
+        "passRate": 100.0
+      }
+    },
+    {
       "runId": "20261226-wave5b",
       "timestamp": "2026-12-26T21:00:00Z",
       "gitSha": "3f190f1",

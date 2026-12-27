@@ -368,7 +368,7 @@ public enum AfterTalkMCPError: Error, LocalizedError, Sendable {
         case .sessionNotFound(let id): return "AFP session '\(id)' not found. Call afp_connect or inspect aftertalk://sessions."
         case .serviceNotFound(let id): return "Managed service '\(id)' not found. Call service_list or inspect aftertalk://services."
         case .notSupported(let msg): return "Not supported: \(msg)"
-        case .guiNotAttached: return "This tool requires AfterTalkMCP to be attached to a running AfterTalkGUI instance."
+        case .guiNotAttached: return "This tool requires AfterTalkMCP to be attached to a running AfterTalk desktop app instance."
         case .approvalDenied(let msg): return "MCP client approval denied: \(msg)"
         case .operationFailed(let msg): return msg
         }

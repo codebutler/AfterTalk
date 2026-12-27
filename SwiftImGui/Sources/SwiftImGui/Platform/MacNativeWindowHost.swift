@@ -245,6 +245,14 @@ final class MacNativeWindowHost: NativeWindowHost {
 
     fileprivate func handleWindowDidBecomeKey(_ key: String) {
         focusedWindowKey = key
+        // Keep KeyEventResponder (added as subview of metalView by ImGui_ImplOSX_Init)
+        // as firstResponder so Tab, Shift-Tab, arrows, Return, Space, Escape, Cmd+.,
+        // and type-ahead characters always reach ImGui cleanly.
+        if let handle = handlesByKey[key],
+           let responder = handle.metalView.subviews.first,
+           handle.window.firstResponder !== responder {
+            handle.window.makeFirstResponder(responder)
+        }
     }
 
     fileprivate func handleWindowDidResignKey(_ key: String) {
@@ -323,9 +331,6 @@ final class MacNativeWindowHost: NativeWindowHost {
         window.acceptsMouseMovedEvents = true
         window.isPaletteWindow = isPalette
         window.collectionBehavior = [.managed, .participatesInCycle]
-        if isPalette {
-            window.level = .floating
-        }
 
         let metalView = PlatinumMetalView(frame: NSRect(origin: .zero, size: rect.size), device: device)
         metalView.autoresizingMask = [.width, .height]

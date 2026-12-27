@@ -45,12 +45,14 @@ public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
 }
 
 /// Wire-level forwarding and zone-export policy for a router port.
+///
 /// Used to isolate P2P Trusted Peers and Public Guests cleanly at the router layer.
+/// All exterior ports (`.p2p` and `.aurp`) are unconditionally isolated from exterior-to-exterior
+/// transit (`.p2p <-> .p2p`, `.p2p <-> .aurp`, and `.aurp <-> .aurp`) inside `AppleTalkRouter` —
+/// bridging local LAN ports <-> each exterior peer only.
 public struct PortForwardingPolicy: Equatable, Codable, Sendable {
-    /// When false (safe default for P2P), prevents transitive forwarding between
-    /// two exterior/P2P ports (Peer A <-> Peer B). Set true for opt-in Hub Mode.
-    public var allowPeerToPeerTransit: Bool
-    /// When false, prevents forwarding between this port and local physical LAN ports.
+    /// When false, prevents forwarding and route export between this exterior port and local
+    /// physical LAN ports (EtherTalk, LToUDP, TashTalk, ARAP).
     public var allowLocalLANBridge: Bool
     /// Whether this port may reach local AppleShare (AFP/ASP) services.
     public var allowAppleShare: Bool
@@ -64,14 +66,12 @@ public struct PortForwardingPolicy: Equatable, Codable, Sendable {
     public static let unrestricted = PortForwardingPolicy()
 
     public init(
-        allowPeerToPeerTransit: Bool = true,
         allowLocalLANBridge: Bool = true,
         allowAppleShare: Bool = true,
         allowPrinting: Bool = true,
         isPublicGuest: Bool = false,
         allowedZones: [String]? = nil
     ) {
-        self.allowPeerToPeerTransit = allowPeerToPeerTransit
         self.allowLocalLANBridge = allowLocalLANBridge
         self.allowAppleShare = allowAppleShare
         self.allowPrinting = allowPrinting
@@ -79,16 +79,14 @@ public struct PortForwardingPolicy: Equatable, Codable, Sendable {
         self.allowedZones = allowedZones
     }
 
-    /// Safe default policy for a Trusted Peer (no Peer A <-> Peer B transit).
+    /// Policy for a Trusted Peer (strictly pairwise-isolated from all other exterior ports).
     public static func trustedPeer(
         allowAppleShare: Bool = true,
         allowPrinting: Bool = false,
         allowLocalLANBridge: Bool = false,
-        allowPeerToPeerTransit: Bool = false,
         allowedZones: [String]? = nil
     ) -> PortForwardingPolicy {
         PortForwardingPolicy(
-            allowPeerToPeerTransit: allowPeerToPeerTransit,
             allowLocalLANBridge: allowLocalLANBridge,
             allowAppleShare: allowAppleShare,
             allowPrinting: allowPrinting,
@@ -104,7 +102,6 @@ public struct PortForwardingPolicy: Equatable, Codable, Sendable {
         allowedZones: [String]? = nil
     ) -> PortForwardingPolicy {
         PortForwardingPolicy(
-            allowPeerToPeerTransit: false,
             allowLocalLANBridge: false,
             allowAppleShare: allowAppleShare,
             allowPrinting: allowPrinting,

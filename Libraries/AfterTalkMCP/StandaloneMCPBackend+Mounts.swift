@@ -5,6 +5,7 @@
 // via `AFPFuse` (Linux FUSE 3) or macOS FSKit (`mount -F -t aft`).
 
 #if !os(WASI)
+import Dispatch
 import Foundation
 import MCP
 import AFPFuse
@@ -34,7 +35,7 @@ extension StandaloneMCPBackend {
         ])
         #else
         var mounts: [Value] = []
-        let procRes = Self.runSubprocessWithStatus("/sbin/mount", args: [])
+        let procRes = await Self.runSubprocessWithStatus("/sbin/mount", args: [])
         if procRes.exitCode == 0 {
             for line in procRes.output.split(separator: "\n") where line.contains("(aft,") || line.contains("aft://") {
                 mounts.append(.object(["raw": .string(String(line)), "backend": .string("fskit")]))
@@ -110,7 +111,7 @@ extension StandaloneMCPBackend {
             args.append(contentsOf: ["-o", "rdonly"])
         }
         args.append(contentsOf: [urlStr, resolvedMP])
-        let procRes = Self.runSubprocessWithStatus("/sbin/mount", args: args)
+        let procRes = await Self.runSubprocessWithStatus("/sbin/mount", args: args)
         if procRes.exitCode != 0 {
             throw AfterTalkMCPError.operationFailed("FSKit mount failed (exit \(procRes.exitCode)): \(procRes.output.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
@@ -134,10 +135,10 @@ extension StandaloneMCPBackend {
             await entry.client.disconnect()
             return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         }
-        try FuseMountSession.unmount(mountPoint: resolvedMP)
+        try await FuseMountSession.unmountAsync(mountPoint: resolvedMP)
         return .object(["mount_point": .string(resolvedMP), "unmounted": .bool(true)])
         #else
-        let procRes = Self.runSubprocessWithStatus("/sbin/umount", args: [resolvedMP])
+        let procRes = await Self.runSubprocessWithStatus("/sbin/umount", args: [resolvedMP])
         if procRes.exitCode != 0 {
             throw AfterTalkMCPError.operationFailed("Unmount failed (exit \(procRes.exitCode)): \(procRes.output.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
@@ -145,20 +146,26 @@ extension StandaloneMCPBackend {
         #endif
     }
 
-    private static func runSubprocessWithStatus(_ path: String, args: [String]) -> (exitCode: Int32, output: String) {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: path)
-        proc.arguments = args
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            return (proc.terminationStatus, String(data: data, encoding: .utf8) ?? "")
-        } catch {
-            return (-1, error.localizedDescription)
+    /// Executes a host command off Swift's cooperative thread pool so blocking `Process.waitUntilExit()`
+    /// and pipe reads never starve the cooperative executor or freeze the backend actor.
+    private static func runSubprocessWithStatus(_ path: String, args: [String]) async -> (exitCode: Int32, output: String) {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: path)
+                proc.arguments = args
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = pipe
+                do {
+                    try proc.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    proc.waitUntilExit()
+                    continuation.resume(returning: (proc.terminationStatus, String(data: data, encoding: .utf8) ?? ""))
+                } catch {
+                    continuation.resume(returning: (-1, error.localizedDescription))
+                }
+            }
         }
     }
 }

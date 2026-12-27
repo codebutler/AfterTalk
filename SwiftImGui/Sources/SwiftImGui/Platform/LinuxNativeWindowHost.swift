@@ -211,10 +211,24 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         }
 
         // Dispatch the event to the target window's ImGuiContext (or all contexts for global events).
+        // On Wayland, compositors may deliver keyboard events to the parent xdg_toplevel while a child
+        // xdg_popup (combo/menu) is open; redirect keyboard/text events to the active child popup so
+        // Up/Down/Return/Escape/Cmd+. always control the popup cleanly.
         let targetWindowID = extractWindowID(from: event)
+        let isKeyboardEvent = event.type == SDL_EVENT_KEY_DOWN.rawValue
+            || event.type == SDL_EVENT_KEY_UP.rawValue
+            || event.type == SDL_EVENT_TEXT_INPUT.rawValue
+            || event.type == SDL_EVENT_TEXT_EDITING.rawValue
         let prevCtx = ImGui.GetCurrentContext()
         if targetWindowID != 0, let handle = handlesByWindowID[targetWindowID] {
-            ImGui.SetCurrentContext(handle.imguiContext)
+            if isKeyboardEvent,
+               !handle.isPopup,
+               let popupKey = NativeWindowManager.shared.activePopupKey(forParentKey: handle.key),
+               let popupHandle = handlesByKey[popupKey] {
+                ImGui.SetCurrentContext(popupHandle.imguiContext)
+            } else {
+                ImGui.SetCurrentContext(handle.imguiContext)
+            }
             _ = ImGui_ImplSDL3_ProcessEvent(&event)
         } else {
             for (_, handle) in handlesByKey {

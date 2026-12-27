@@ -108,7 +108,7 @@ public enum ANAClient {
         immediate: Bool = true,
         timeout: Duration = .seconds(2)
     ) async throws -> [(endpoint: ANAClientEndpoint, discovery: ANADiscoveryReply)] {
-        let targetIP = try ANAUDPSocket.resolveIPv4(targetHost)
+        let targetIP = try await ANAUDPSocket.resolveIPv4Async(targetHost)
         // Classic Mac `PROC 600` (`FUN_10004a6c`) sends 0x06 discovery replies back to static UDP 3283.
         let sock = try ANAUDPSocket.openClientSocket(
             remoteIPv4: targetIP,
@@ -175,7 +175,8 @@ public enum ANAClient {
         priority: UInt8 = 3,
         timeout: Duration = .seconds(3)
     ) async throws -> ANAWorkstationStatus {
-        let transport = try ANAUDPTransport(remoteHost: host, remotePort: port)
+        let remoteIP = try await ANAUDPSocket.resolveIPv4Async(host)
+        let transport = try ANAUDPTransport(remoteIPv4: remoteIP, remotePort: port)
         defer { Task { await transport.close() } }
         return try await pollStatus(over: transport, priority: priority, timeout: timeout)
     }
@@ -192,7 +193,7 @@ public enum ANAClient {
         let wire = try ANAWireCodec.encodeDatagram(dgram, maxPayloadSize: ANAConstants.maxUDPPayloadSize)
         let sock = try ANAUDPSocket(bindPort: 0, allowBroadcast: true)
         defer { sock.closeSync() }
-        let ip = try ANAUDPSocket.resolveIPv4(broadcastHost)
+        let ip = try await ANAUDPSocket.resolveIPv4Async(broadcastHost)
         // Remote Desktop sends the 106B WoL packet twice per `ard12_admin_send_summary.txt`.
         try sock.send(wire, toIPv4: ip, port: port)
         try sock.send(wire, toIPv4: ip, port: port)
@@ -327,7 +328,8 @@ public enum ANAClient {
         preferredTier: ANAAuthTier? = nil,
         requestTimeout: Duration = .seconds(6)
     ) async throws -> ANASession {
-        let transport = try ANAUDPTransport(remoteHost: host, remotePort: port)
+        let remoteIP = try await ANAUDPSocket.resolveIPv4Async(host)
+        let transport = try ANAUDPTransport(remoteIPv4: remoteIP, remotePort: port)
         let endpoint = ANAClientEndpoint(name: name ?? host, host: host, port: port)
         return try await authenticate(
             transport: transport,

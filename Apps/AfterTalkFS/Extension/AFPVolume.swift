@@ -107,6 +107,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     private let client: AFPClient
     private var _afpVolumeID: UInt16
     private var _reconnectGeneration: UInt64 = 0
+    private var _needsReconnect: Bool = false
     private var _rootItem: AFPItem?
     private var _openForks: [UInt32: OpenForkEntry] = [:]
     private var _directoryVerifiers: [UInt32: UInt64] = [:]
@@ -202,21 +203,53 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
 
     // MARK: - Auto-Reconnection
 
+    /// Determines whether an error indicates transport or AFP/ASP/DSI session loss
+    /// that warrants reconnecting the FSKit volume session.
+    ///
+    /// Covers DSI-over-TCP framing/session drops (AFP over TCP/DSI spec Ch. 1),
+    /// AppleTalk ATP transaction timeouts after retry exhaustion (*Inside AppleTalk,
+    /// 2nd Ed.*, Ch. 9 pp. 9-12–9-15 & Ch. 11), AARP link verification failures,
+    /// AFP session-loss result codes (`kFPSessClsd` -5022, `kFPServerGoingDown` -5027,
+    /// `kFPNoServer` -5016; *Inside AppleTalk*, Ch. 13), POSIX socket disconnects,
+    /// and XPC helper interruptions.
     private func isConnectionError(_ error: Error) -> Bool {
         if let dsiError = error as? DSIError {
             switch dsiError {
-            case .connectionClosed, .sessionClosed, .notConnected, .connectionCancelled:
+            case .connectionClosed, .sessionClosed, .notConnected,
+                 .connectionCancelled, .incompleteRead, .timeout:
                 return true
             default:
                 break
             }
         }
+        // AppleTalk ATP retry exhaustion or AARP binding failure indicates a dropped ASP peer.
+        if error is ATPResponseTimeout || error is AppleTalkBindingError {
+            return true
+        }
         if let afpError = error as? AFPError {
             switch afpError {
             case .notConnected, .connectionFailed:
                 return true
-            default:
-                break
+            case .afpError(let code, _):
+                switch AFPResultCode(rawValue: code) {
+                case .sessClsd, .serverGoingDown, .noServer:
+                    return true
+                default:
+                    // Normal AFP file/dir errors (e.g. kFPEOFErr -5009, kFPObjectNotFound -5018)
+                    // must never be misclassified as transport disconnects.
+                    return false
+                }
+            case .protocolError(let message):
+                let lower = message.lowercased()
+                return lower.contains("asp session not open")
+                    || lower.contains("asp client not configured")
+                    || lower.contains("session closed")
+                    || lower.contains("connection closed")
+                    || lower.contains("not connected")
+                    || lower.contains("broken pipe")
+                    || lower.contains("connection reset")
+            case .authenticationFailed, .unsupportedVersion, .unsupportedUAM, .readOnlyMode:
+                return false
             }
         }
         if let posixError = error as? POSIXError {
@@ -266,6 +299,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
             self.withStateLock {
                 self._afpVolumeID = newVolID
                 self._reconnectGeneration &+= 1
+                self._needsReconnect = false
                 self._openForks.removeAll()
                 self._rootItem = nil
                 if let volParams, volParams.totalBytes > 0 {
@@ -300,13 +334,25 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
         _ policy: RetryOnReconnect,
         _ operation: () async throws -> T
     ) async throws -> T {
+        // If a prior reconnect failed after AFPClient.disconnect() cleared its local
+        // session/volume state, proactively heal before dispatching so we don't fail
+        // with kFPParamErr (-5019) instead of reconnecting.
+        let needsHeal = withStateLock { _needsReconnect }
+        if needsHeal {
+            try await reconnect()
+        }
+
         do {
             return try await operation()
         } catch {
             guard isConnectionError(error) else {
                 throw error
             }
-            logger.debug("withReconnect: Connection lost, reconnecting...")
+            withStateLock {
+                _needsReconnect = true
+                _openForks.removeAll()
+            }
+            logger.debug("withReconnect: Connection lost (\(error)), reconnecting...")
             try await reconnect()
             switch policy {
             case .safeToRepeat:
@@ -1377,19 +1423,29 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
             do {
                 try await self.withReconnect(.mustNotRepeat) {
                     let forkRef = try await self.ensureValidFork(for: afpItem, requireWrite: true)
-                    // Chunk large writes to stay well within AFP/XPC payload limits
+                    // Clamp each FPWrite to the transport's maximum single-request write quantum
+                    // (8 × 578 = 4,624 B on AppleTalk/ASP per Inside AppleTalk, 2nd Ed., Ch. 11;
+                    // negotiated serverQuantum on DSI/TCP) and honor FPWrite's returned LastWritten
+                    // offset (Inside AppleTalk, 2nd Ed., Ch. 13, p. 13-116) because Classic Mac
+                    // File Sharing may accept fewer bytes than requested (e.g. 4,608 B per ASP burst).
+                    let maxChunk = max(1, min(Self.writeChunkSize, await self.client.maximumWriteSize))
                     var written = 0
                     while written < data.count {
-                        let chunkEnd = min(written + Self.writeChunkSize, data.count)
+                        let chunkEnd = min(written + maxChunk, data.count)
                         let sliceStart = data.index(data.startIndex, offsetBy: written)
                         let sliceEnd = data.index(data.startIndex, offsetBy: chunkEnd)
                         let chunk = Data(data[sliceStart..<sliceEnd])
-                        _ = try await self.client.write(
+                        let writeOffset = Int32(offset + Int64(written))
+                        let lastWritten = try await self.client.write(
                             forkRefNum: forkRef,
-                            offset: Int32(offset + Int64(written)),
+                            offset: writeOffset,
                             data: chunk
                         )
-                        written = chunkEnd
+                        let advanced = Int(lastWritten) - Int(writeOffset)
+                        guard advanced > 0 else {
+                            throw AFPError.protocolError("AFP write made no forward progress at offset \(writeOffset)")
+                        }
+                        written += min(advanced, chunk.count)
                     }
                 }
 

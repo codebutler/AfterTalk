@@ -503,7 +503,7 @@ public actor EncryptedUDPPeerTransport: PeerChannelLink {
             }
         }
         for c in candidates {
-            if let addr = Self.makeSockaddr(host: c.host, port: c.port) {
+            if let addr = await Self.makeSockaddrAsync(host: c.host, port: c.port) {
                 if !candidateAddrs.contains(where: { $0.sin_addr.s_addr == addr.sin_addr.s_addr && $0.sin_port == addr.sin_port }) {
                     candidateAddrs.append(addr)
                 }
@@ -580,7 +580,7 @@ public actor EncryptedUDPPeerTransport: PeerChannelLink {
     private func probeSTUN() async -> STUNMappedAddress? {
         guard fd >= 0 else { return nil }
         for server in STUNClient.defaultServers {
-            guard let addr = Self.makeSockaddr(host: server.host, port: server.port) else { continue }
+            guard let addr = await Self.makeSockaddrAsync(host: server.host, port: server.port) else { continue }
             let (req, txID) = STUNClient.buildBindingRequest()
             let mapped: STUNMappedAddress? = await withCheckedContinuation { cont in
                 self.stunWaiter = (txID, cont)
@@ -808,6 +808,26 @@ public actor EncryptedUDPPeerTransport: PeerChannelLink {
                     return Glibc.sendto(fd, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
                     #endif
                 }
+            }
+        }
+    }
+
+    /// Resolves `(host, port)` to a `sockaddr_in` without blocking Swift's cooperative pool:
+    /// numeric IPv4 literals parse inline via `inet_pton`, while hostnames (e.g. STUN servers)
+    /// run `getaddrinfo(3)` on a non-cooperative GCD queue.
+    private static func makeSockaddrAsync(host: String, port: UInt16) async -> sockaddr_in? {
+        var direct = sockaddr_in()
+        #if canImport(Darwin)
+        direct.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
+        direct.sin_family = sa_family_t(AF_INET)
+        direct.sin_port = port.bigEndian
+        if inet_pton(AF_INET, host, &direct.sin_addr) == 1 {
+            return direct
+        }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: Self.makeSockaddr(host: host, port: port))
             }
         }
     }
