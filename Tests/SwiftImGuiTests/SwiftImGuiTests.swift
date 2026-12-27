@@ -910,7 +910,7 @@ struct NativeWindowManagerLifecycleTests {
         var openToolbarPopup = false
         var showDeleteModal = false
 
-        func stepFrame() {
+        @MainActor func stepFrame() {
             ImGuiBootstrap.prepareFrame()
             mgr.beginFrame()
 
@@ -1042,7 +1042,7 @@ struct NativeWindowManagerLifecycleTests {
         var selected: Int32 = 0
         var openCombo = false
 
-        func stepFrame() {
+        @MainActor func stepFrame() {
             ImGuiBootstrap.prepareFrame()
             mgr.beginFrame()
 

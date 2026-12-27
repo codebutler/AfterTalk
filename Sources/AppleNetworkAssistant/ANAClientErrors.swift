@@ -10,7 +10,7 @@
 #if os(WASI)
 import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - Client Errors
@@ -51,6 +51,12 @@ public enum ANAClientError: Error, Sendable, Equatable, CustomStringConvertible 
         }
     }
 }
+
+#if !os(WASI)
+extension ANAClientError: LocalizedError {
+    public var errorDescription: String? { description }
+}
+#endif
 
 // MARK: - Live Screen Frame Stream Item
 

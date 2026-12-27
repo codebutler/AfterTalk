@@ -127,7 +127,9 @@ public enum ANAClient {
         var resultsByKey: [String: (ANAClientEndpoint, ANADiscoveryReply)] = [:]
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while ContinuousClock.now < deadline && !Task.isCancelled {
-            let received = try await sock.receiveOnceAsync(maxBytes: 2048)
+            let remaining = deadline - ContinuousClock.now
+            let pollTimeout = remaining < .milliseconds(100) ? remaining : .milliseconds(100)
+            let received = try await sock.receiveOnceAsync(maxBytes: 2048, timeout: pollTimeout)
             guard let (raw, srcIP, srcPort) = received else {
                 // Re-send the UDP discovery probe every 400 ms while waiting for an initial reply
                 // so transient packet loss or listener startup jitter never stalls discovery.

@@ -1228,11 +1228,11 @@ struct AfterTalkMCPTests {
             "target": .string("127.0.0.1:\(port)"),
             "admin_name": .string("AfterTalk MCP"),
             "message": .string("Hello Mac OS 9!"),
-            "wait_seconds": .double(1.0),
+            "wait_seconds": .double(3.0),
             "transport": .object(["type": .string("udp")]),
             "credentials": .object(["username": .string("admin")]),
         ])
-        #expect(startRes.isError != true)
+        #expect(startRes.isError != true, "ana_chat start failed: \(startRes.content)")
         let startText = Self.firstText(startRes.content)
         #expect(startText.contains("\"ana_session_id\" : \"ana_1\""))
         #expect(startText.contains("\"state\" : \"active\""))
@@ -1241,13 +1241,13 @@ struct AfterTalkMCPTests {
         // 2. Simulate live typing on workstation and verify action='read' reports peer_typing
         await agent.simulatePeerChatTyping("Typing a follow-up...")
         var readTypingText = ""
-        let typingDeadline = ContinuousClock.now + .seconds(2)
+        let typingDeadline = ContinuousClock.now + .seconds(3)
         while ContinuousClock.now < typingDeadline {
             let readTypingRes = try await client.callTool(name: "ana_chat", arguments: [
                 "action": .string("read"),
                 "ana_session_id": .string("ana_1"),
             ])
-            #expect(readTypingRes.isError != true)
+            #expect(readTypingRes.isError != true, "ana_chat read typing failed: \(readTypingRes.content)")
             readTypingText = Self.firstText(readTypingRes.content)
             if readTypingText.contains("\"peer_typing\" : \"Typing a follow-up...\"") {
                 break
@@ -1256,15 +1256,34 @@ struct AfterTalkMCPTests {
         }
         #expect(readTypingText.contains("\"peer_typing\" : \"Typing a follow-up...\""))
 
-        // 3. Commit live line on workstation and send another admin line
+        // 3. Commit live line on workstation and confirm it is recorded BEFORE sending the next
+        //    admin message; otherwise the UDP nextLine packet can arrive after `sendMessage`
+        //    allocates its sequence number and satisfy `waitForRemoteChatActivity` early before
+        //    the auto-responder's reply to the second line arrives.
         await agent.simulatePeerChatNextLine()
+        var commitReadText = ""
+        let commitDeadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < commitDeadline {
+            let commitReadRes = try await client.callTool(name: "ana_chat", arguments: [
+                "action": .string("read"),
+                "ana_session_id": .string("ana_1"),
+            ])
+            #expect(commitReadRes.isError != true, "ana_chat read commit failed: \(commitReadRes.content)")
+            commitReadText = Self.firstText(commitReadRes.content)
+            if commitReadText.contains("Typing a follow-up...") && commitReadText.contains("\"peer_typing\" : \"\"") {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(commitReadText.contains("Typing a follow-up..."))
+
         let sendRes = try await client.callTool(name: "ana_chat", arguments: [
             "action": .string("send"),
             "ana_session_id": .string("ana_1"),
             "message": .string("Second line via MCP"),
-            "wait_seconds": .double(1.0),
+            "wait_seconds": .double(3.0),
         ])
-        #expect(sendRes.isError != true)
+        #expect(sendRes.isError != true, "ana_chat send failed: \(sendRes.content)")
         let sendText = Self.firstText(sendRes.content)
         #expect(sendText.contains("Typing a follow-up..."))
         #expect(sendText.contains("Mac OS 9 received: Second line via MCP"))
@@ -1275,7 +1294,7 @@ struct AfterTalkMCPTests {
             "ana_session_id": .string("ana_1"),
             "disconnect_session": .bool(true),
         ])
-        #expect(closeRes.isError != true)
+        #expect(closeRes.isError != true, "ana_chat close failed: \(closeRes.content)")
         let closeText = Self.firstText(closeRes.content)
         #expect(closeText.contains("\"state\" : \"closed\""))
         #expect(closeText.contains("\"close_reason\" : \"localClosed\""))
