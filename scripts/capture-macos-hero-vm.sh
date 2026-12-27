@@ -5,18 +5,18 @@
 # developer's daily-driver desktop).
 #
 # Usage (inside macOS 27 UTM VM at repo root):
-#   ./scripts/capture-macos-hero-vm.sh [--skip-build]
+#   ./scripts/capture-macos-hero-vm.sh [--skip-build] [--mount-path <mounted-volume-dir>]
 #
 # Produces pixel-aligned 2720x1530 (1360x765 @ 2x) Retina hero composites matching
 # docs/screenshots/aftertalk-linux{,-dark}.png:
-#   - docs/screenshots/aftertalk-action.png       (Light mode, focused Finder)
-#   - docs/screenshots/aftertalk-action-dark.png  (Dark mode, focused Finder)
+#   - docs/screenshots/aftertalk-action.png       (Light mode, focused Finder + sidebar)
+#   - docs/screenshots/aftertalk-action-dark.png  (Dark mode, focused Finder + sidebar)
 #
 # Window layout (exact logical coordinates matching Ubuntu Wayland hero):
-#   - Top-left:     AfterTalk             (14,   40), 644x444
-#   - Bottom-left:  Peers Activity        (14,  498), 644x360
-#   - Top-right:    Finder (Macintosh HD) (673,  40), 673x320  [ACTIVE / FOCUSED]
-#   - Bottom-right: PowerMac G4 — Control (673, 374), 673x579
+#   - Top-left:     AfterTalk             (14,   40), 644x444  [ACTIVE]
+#   - Bottom-left:  Peers Activity        (14,  498), 644x360  [ACTIVE]
+#   - Top-right:    Finder (Macintosh HD) (673,  40), 673x320  [ACTIVE / FOCUSED, 170px sidebar]
+#   - Bottom-right: PowerMac G4 — Control (673, 374), 673x579  [ACTIVE]
 
 set -euo pipefail
 
@@ -27,21 +27,26 @@ fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SKIP_BUILD=0
+CUSTOM_MOUNT_PATH=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
+    --mount-path) CUSTOM_MOUNT_PATH="$2"; shift 2 ;;
     -h|--help) sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
 WORK_DIR="$(mktemp -d /tmp/aftertalk-macos-hero.XXXXXX)"
-STAGE_DIR="$WORK_DIR/stage/Macintosh HD"
+ATTACHED_DEV=""
 ORIG_DARK="$(osascript -e 'tell application "System Events" to tell appearance preferences to get dark mode')"
 ORIG_APP="$(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>/dev/null || true)"
 
 cleanup() {
   osascript -e 'tell application "Finder" to close (every Finder window whose name is "Macintosh HD")' >/dev/null 2>&1 || true
+  if [[ -n "$ATTACHED_DEV" ]]; then
+    hdiutil detach -force "$ATTACHED_DEV" >/dev/null 2>&1 || true
+  fi
   osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to ${ORIG_DARK}" >/dev/null 2>&1 || true
   if [[ -n "$ORIG_APP" && "$ORIG_APP" != "Finder" ]]; then
     osascript -e "tell application \"${ORIG_APP}\" to activate" >/dev/null 2>&1 || true
@@ -68,11 +73,11 @@ if [[ ! -x "$GUI_BIN" ]]; then
   exit 1
 fi
 
-echo "==> Capturing AfterTalkGUI Platinum windows (Light & Dark, isolated HOME)..."
+echo "==> Capturing AfterTalkGUI Platinum windows headlessly via offscreen Metal (Light & Dark)..."
 mkdir -p "$WORK_DIR/mac-light" "$WORK_DIR/mac-dark" "$WORK_DIR/home-light" "$WORK_DIR/home-dark"
 HOME="$WORK_DIR/home-light" \
 AFTERTALK_NO_TELEMETRY=1 \
-AFTERTALK_HEADLESS=1 \
+AFTERTALK_FORCE_ACTIVE=1 \
 AFTERTALK_CAPTURE_DIR="$WORK_DIR/mac-light" \
 AFTERTALK_ALIGNED_HERO=1 \
 AFTERTALK_APPEARANCE=light \
@@ -80,21 +85,51 @@ AFTERTALK_APPEARANCE=light \
 
 HOME="$WORK_DIR/home-dark" \
 AFTERTALK_NO_TELEMETRY=1 \
-AFTERTALK_HEADLESS=1 \
+AFTERTALK_FORCE_ACTIVE=1 \
 AFTERTALK_CAPTURE_DIR="$WORK_DIR/mac-dark" \
 AFTERTALK_ALIGNED_HERO=1 \
 AFTERTALK_APPEARANCE=dark \
   "$GUI_BIN" >"$WORK_DIR/gui-dark.log" 2>&1
 
-echo "==> Staging Macintosh HD directory with authentic Classic Mac items..."
-swift - "$STAGE_DIR" <<'SWIFT'
+# Mount a real local HFS+ disk image volume named "Macintosh HD" (unless --mount-path
+# points to an already-mounted FSKit / AFP volume) so Finder's sidebar automatically
+# displays "Macintosh HD" with an eject icon under Locations — matching Ubuntu Nautilus.
+if [[ -n "$CUSTOM_MOUNT_PATH" ]]; then
+  STAGE_DIR="$CUSTOM_MOUNT_PATH"
+  echo "==> Using existing mounted volume at $STAGE_DIR"
+else
+  echo "==> Creating and attaching temporary HFS+ volume 'Macintosh HD'..."
+  DMG_PATH="$WORK_DIR/MacintoshHD.dmg"
+  hdiutil create -size 32m -fs HFS+ -volname "Macintosh HD" "$DMG_PATH" >/dev/null
+  ATTACH_PLIST="$WORK_DIR/attach.plist"
+  hdiutil attach -readwrite -plist "$DMG_PATH" >"$ATTACH_PLIST"
+  IFS=$'\t' read -r ATTACHED_DEV STAGE_DIR < <(python3 - "$ATTACH_PLIST" <<'PY'
+import plistlib, sys
+data = plistlib.load(open(sys.argv[1], "rb"))
+dev = ""
+mp = ""
+for ent in data.get("system-entities", []):
+    if ent.get("mount-point"):
+        mp = ent["mount-point"]
+    if ent.get("dev-entry") and not dev:
+        dev = ent["dev-entry"]
+print(f"{dev}\t{mp}")
+PY
+)
+  if [[ -z "$STAGE_DIR" || ! -d "$STAGE_DIR" ]]; then
+    echo "Error: failed to attach temporary Macintosh HD disk image" >&2
+    exit 1
+  fi
+  echo "==> Attached $ATTACHED_DEV at $STAGE_DIR"
+
+  echo "==> Populating Macintosh HD volume with authentic Classic Mac items..."
+  swift - "$STAGE_DIR" <<'SWIFT'
 import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
 let stageRoot = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let fm = FileManager.default
-try fm.createDirectory(at: stageRoot, withIntermediateDirectories: true)
 
 for folder in ["Applications (Mac OS 9)", "Documents", "System Folder", "Utilities"] {
     try fm.createDirectory(at: stageRoot.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
@@ -136,6 +171,7 @@ try writeFile("QuickTime READ ME", data: readmeData, typeCode: "TEXT", creatorCo
 try writeFile("Sample Movie", data: movData, typeCode: "MooV", creatorCode: "TVOD", icon: movIcon)
 try writeFile("SimpleText", data: appStub, typeCode: "APPL", creatorCode: "ttxt", icon: appIcon)
 SWIFT
+fi
 
 find_finder_wid() {
   swift -e '
@@ -174,23 +210,26 @@ on run argv
         set toolbar visible of w to true
         set statusbar visible of w to true
         set pathbar visible of w to false
-        set sidebar width of w to 0
+        -- Keep Finder's sidebar visible (~170px) so Macintosh HD appears under Locations
+        -- with an eject icon, mirroring Ubuntu Nautilus's mounted-volume sidebar.
+        set sidebar width of w to 170
         set bounds of w to {200, 120, 873, 440}
         set ivo to icon view options of w
         set arrangement of ivo to not arranged
         set icon size of ivo to 48
-        set text size of ivo to 12
+        set text size of ivo to 11
         set shows item info of ivo to false
         set shows icon preview of ivo to true
         set label position of ivo to bottom
-        set position of item "Applications (Mac OS 9)" of stageFolder to {86, 48}
-        set position of item "Documents" of stageFolder to {252, 48}
-        set position of item "System Folder" of stageFolder to {418, 48}
-        set position of item "Utilities" of stageFolder to {584, 48}
-        set position of item "Disk Copy" of stageFolder to {86, 148}
-        set position of item "QuickTime READ ME" of stageFolder to {252, 148}
-        set position of item "Sample Movie" of stageFolder to {418, 148}
-        set position of item "SimpleText" of stageFolder to {584, 148}
+        -- Centered 4x2 grid inside the 503px content pane (673px window - 170px sidebar)
+        set position of item "Applications (Mac OS 9)" of stageFolder to {64, 46}
+        set position of item "Documents" of stageFolder to {188, 46}
+        set position of item "System Folder" of stageFolder to {312, 46}
+        set position of item "Utilities" of stageFolder to {436, 46}
+        set position of item "Disk Copy" of stageFolder to {64, 146}
+        set position of item "QuickTime READ ME" of stageFolder to {188, 146}
+        set position of item "Sample Movie" of stageFolder to {312, 146}
+        set position of item "SimpleText" of stageFolder to {436, 146}
         set selection to {}
         set index of w to 1
         activate
