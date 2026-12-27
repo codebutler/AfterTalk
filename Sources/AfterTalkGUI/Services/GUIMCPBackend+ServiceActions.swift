@@ -14,6 +14,7 @@ import RetroProxy
 import AFPServer
 import ARAPServer
 import AppleTalkRouter
+import MacIPGateway
 import TimeServer
 
 extension GUIMCPBackend {
@@ -177,11 +178,19 @@ extension GUIMCPBackend {
                     let clients: [Value] = s.snapshot.clients.map { c -> Value in
                         let usernameVal: Value = c.username.isEmpty ? .null : .string(c.username)
                         let addrVal: Value = c.assignedAddress.map { Value.string("\($0.network).\($0.node)") } ?? .null
+                        let ipv4Val: Value = c.assignedIPv4.map { Value.string($0.description) } ?? .null
+                        let authVal: Value = c.authMethod.map { Value.string($0) } ?? .null
                         return .object([
                             "id": .string(c.id),
+                            "protocol": .string(c.dialInProtocol.rawValue),
                             "phase": .string(c.phase.rawValue),
                             "username": usernameVal,
+                            "auth_method": authVal,
                             "assigned_address": addrVal,
+                            "assigned_ipv4": ipv4Val,
+                            "address_display": .string(c.addressDisplay),
+                            "rx_packets": .int(Int(c.rxPackets)),
+                            "tx_packets": .int(Int(c.txPackets)),
                             "rx_bytes": .int(Int(c.rxBytes)),
                             "tx_bytes": .int(Int(c.txBytes)),
                         ])
@@ -193,9 +202,14 @@ extension GUIMCPBackend {
                         "kind": .string("arap"),
                         "managed_by": .string("gui"),
                         "is_running": .bool(s.isRunning),
+                        "protocol_mode": .string(s.snapshot.protocolMode.rawValue),
                         "server_name": .string(s.serverName),
                         "zone": .string(s.snapshot.zone),
                         "network": .int(Int(s.snapshot.network)),
+                        "ppp_subnet": s.snapshot.pppSubnet.map { .string($0.description) } ?? .null,
+                        "ppp_gateway_ip": s.snapshot.pppGatewayIP.map { .string($0.description) } ?? .null,
+                        "ppp_primary_dns": s.snapshot.pppPrimaryDNS.map { .string($0.description) } ?? .null,
+                        "ppp_secondary_dns": s.snapshot.pppSecondaryDNS.map { .string($0.description) } ?? .null,
                         "tcp_port": tcpPortVal,
                         "serial_active": .bool(s.snapshot.serialActive),
                         "active_clients": .int(s.snapshot.clients.count),

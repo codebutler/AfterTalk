@@ -80,7 +80,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "service_start",
-            description: "Start a host-side AfterTalk daemon using canonical shared library defaults: afp_server, print_server/lpr (supports all 5 classic printer types + green_bar + pdf/png/raw/ps/cups), router, macip, time_server (TimeLord ATP + SNTP), netboot (BSDP 2.0 + optional NetBoot 1.0 BOOTP), retro_proxy (HTTP transform + TLS bridge presets/forwards), arap (serial + TCP dial-in + router bridge), adsp_bridge, or packet_monitor.",
+            description: "Start a host-side AfterTalk daemon using canonical shared library defaults: afp_server, print_server/lpr (supports all 5 classic printer types + green_bar + pdf/png/raw/ps/cups), router, macip, time_server (TimeLord ATP + SNTP), netboot (BSDP 2.0 + optional NetBoot 1.0 BOOTP), retro_proxy (HTTP transform + TLS bridge presets/forwards), arap (unified ARAP & PPP dial-in over serial/TCP with auto-detect + router bridge + userspace NAT), adsp_bridge, or packet_monitor.",
             inputSchema: objSchema(
                 properties: [
                     "kind": ["type": "string", "enum": ["packet_monitor", "afp_server", "print_server", "print", "lpr", "router", "macip", "time_server", "netboot", "retro_proxy", "arap", "adsp_bridge"]],

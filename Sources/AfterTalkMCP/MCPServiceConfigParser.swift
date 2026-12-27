@@ -406,8 +406,30 @@ public enum MCPServiceConfigParser {
         public let primaryAuthPassword: String
     }
 
-    /// Parse MCP `arap` config using ``ARAPServerConfiguration/build``.
+    /// Parse MCP `arap` (ARAP & PPP Dial-In) config using ``ARAPServerConfiguration/build``.
     public static func parseARAP(_ cfg: [String: Value]) throws -> ParsedARAPConfig {
+        let protocolMode: DialInProtocolMode
+        if let rawProto = (cfg["protocol_mode"] ?? cfg["mode"])?.stringValue {
+            guard let parsed = DialInProtocolMode.parse(rawProto) else {
+                throw AfterTalkMCPError.invalidArgument("Invalid dial-in protocol_mode '\(rawProto)'. Expected 'auto', 'arap', or 'ppp'.")
+            }
+            protocolMode = parsed
+        } else if cfg["ppp"]?.boolValue == true {
+            protocolMode = .ppp
+        } else {
+            protocolMode = ARAPServerConfiguration.Defaults.protocolMode
+        }
+
+        let pppAuthMode: PPPAuthMode
+        if let rawAuth = (cfg["ppp_auth_mode"] ?? cfg["ppp_auth"])?.stringValue {
+            guard let parsed = PPPAuthMode.parse(rawAuth) else {
+                throw AfterTalkMCPError.invalidArgument("Invalid ppp_auth_mode '\(rawAuth)'. Expected 'auto', 'pap', 'chap', or 'none'.")
+            }
+            pppAuthMode = parsed
+        } else {
+            pppAuthMode = ARAPServerConfiguration.Defaults.pppAuthMode
+        }
+
         let serialPath = cfg["serial_device"]?.stringValue ?? cfg["serial_device_path"]?.stringValue
         let enableSerialFlag = cfg["enable_serial"]?.boolValue
         let effectiveSerial: String? = (enableSerialFlag == false) ? nil : serialPath
@@ -457,7 +479,11 @@ public enum MCPServiceConfigParser {
             }
         }
 
+        let pppMRU = UInt16(clamping: cfg["ppp_mru"]?.intValue ?? Int(ARAPServerConfiguration.Defaults.pppMRU))
+        let pppICMP = cfg["ppp_enable_icmp_proxy"]?.boolValue ?? ARAPServerConfiguration.Defaults.pppEnableICMPProxy
+
         let config = try ARAPServerConfiguration.build(
+            protocolMode: protocolMode,
             serialDevicePath: effectiveSerial,
             serialBaudRate: baud,
             serialHardwareFlowControl: flowControl,
@@ -472,7 +498,16 @@ public enum MCPServiceConfigParser {
             banner: cfg["banner"]?.stringValue,
             allowGuest: allowGuest,
             users: users,
-            maxConnectTimeSeconds: maxConnect
+            maxConnectTimeSeconds: maxConnect,
+            pppSubnetCIDR: (cfg["ppp_subnet"] ?? cfg["ppp_subnet_cidr"])?.stringValue,
+            pppGatewayIP: (cfg["ppp_gateway_ip"] ?? cfg["ppp_gateway"])?.stringValue,
+            pppPoolStart: cfg["ppp_pool_start"]?.stringValue,
+            pppPoolEnd: cfg["ppp_pool_end"]?.stringValue,
+            pppPrimaryDNS: (cfg["ppp_primary_dns"] ?? cfg["ppp_dns"])?.stringValue,
+            pppSecondaryDNS: cfg["ppp_secondary_dns"]?.stringValue,
+            pppAuthMode: pppAuthMode,
+            pppMRU: pppMRU,
+            pppEnableICMPProxy: pppICMP
         )
 
         let bridgeSpecs = cfg["bridge_ports"]?.arrayValue?.compactMap(\.stringValue) ?? []

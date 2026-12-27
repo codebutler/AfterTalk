@@ -330,6 +330,7 @@ extension GUIMCPBackend {
                 var allowEphemeral = false
                 if hasConfig {
                     let parsed = try MCPServiceConfigParser.parseARAP(cfg)
+                    svc.setProtocolMode(parsed.config.protocolMode)
                     svc.enableSerial = (parsed.config.serialDevicePath != nil)
                     svc.serialDevicePath = parsed.config.serialDevicePath ?? ""
                     if let preset = ARAPBaudRatePreset.allCases.first(where: { $0.bps == parsed.config.serialBaudRate }) {
@@ -349,6 +350,15 @@ extension GUIMCPBackend {
                     svc.banner = parsed.config.banner
                     svc.networkText = "\(parsed.config.network)"
                     svc.zoneName = parsed.config.zone
+                    svc.pppSubnetCIDR = parsed.config.pppSubnet.description
+                    svc.pppGatewayIP = parsed.config.pppGatewayIP.description
+                    svc.pppPoolStart = parsed.config.pppPoolRange.lowerBound.description
+                    svc.pppPoolEnd = parsed.config.pppPoolRange.upperBound.description
+                    svc.pppPrimaryDNS = parsed.config.pppPrimaryDNS.description
+                    svc.pppSecondaryDNS = parsed.config.pppSecondaryDNS?.description ?? ""
+                    svc.pppAuthMode = parsed.config.pppAuthMode
+                    svc.pppMRU = parsed.config.pppMRU
+                    svc.pppEnableICMPProxy = parsed.config.pppEnableICMPProxy
                     svc.allowGuest = parsed.config.authPolicy.allowGuest
                     svc.registeredUsername = parsed.primaryAuthUser ?? ""
                     svc.registeredPassword = parsed.primaryAuthPassword

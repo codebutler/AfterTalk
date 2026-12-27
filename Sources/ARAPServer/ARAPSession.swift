@@ -30,6 +30,7 @@ public import Foundation
 #endif
 import Logging
 public import AppleTalkCore
+public import MacIPGateway
 
 private let sessionLogger = Logger(label: "com.codebutler.aftertalk.arap.session")
 
@@ -118,18 +119,21 @@ public struct ARAPSessionConfiguration: Equatable, Sendable {
 
 // MARK: - Live Client Snapshot
 
-/// Lifecycle phase of a single ARAP dial-in session.
+/// Lifecycle phase of a single ARAP or PPP dial-in session.
 public enum ARAPSessionPhase: String, Codable, Equatable, Sendable {
     case awaitingCarrier = "Awaiting Carrier"
+    case detectingProtocol = "Detecting Protocol"
     case mnpNegotiation = "MNP4 Handshake"
+    case lcpNegotiation = "LCP Handshake"
     case versionNegotiation = "ARAP Version"
     case authenticating = "Authenticating"
+    case ipcpNegotiation = "IPCP Negotiating"
     case configuring = "Configuring"
     case active = "Connected"
     case disconnected = "Disconnected"
 }
 
-/// Immutable snapshot of an active or recently connected ARAP dial-in client for CLI & Platinum GUI.
+/// Immutable snapshot of an active or recently connected ARAP or PPP dial-in client for CLI, Platinum GUI, and MCP.
 public struct ARAPClientSnapshot: Identifiable, Equatable, Sendable {
     public let id: String
     public let transportDescription: String
@@ -144,17 +148,39 @@ public struct ARAPClientSnapshot: Identifiable, Equatable, Sendable {
     public let txPackets: UInt64
     public let rxBytes: UInt64
     public let txBytes: UInt64
+    /// Negotiated dial-in protocol (`.arap` or `.ppp`).
+    public let dialInProtocol: DialInProtocol
+    /// Assigned IPv4 address for PPP dial-in clients (or `nil` for ARAP / pre-IPCP).
+    public let assignedIPv4: IPv4Address?
+    /// Authentication method label (`"DES"`, `"PAP"`, `"CHAP-MD5"`, `"Guest"`), if determined.
+    public let authMethod: String?
 
-    /// Formatted AppleTalk address (`"500.2"`) or `"—"` prior to node assignment.
+    /// Formatted client address (`"192.168.200.10"` for PPP, `"500.2"` for ARAP, or `"—"` prior to assignment).
     public var addressDisplay: String {
-        guard let addr = assignedAddress else { return "—" }
-        return "\(addr.network).\(addr.node)"
+        switch dialInProtocol {
+        case .ppp:
+            return assignedIPv4?.description ?? "—"
+        case .arap:
+            guard let addr = assignedAddress else { return "—" }
+            return "\(addr.network).\(addr.node)"
+        }
+    }
+
+    /// Compact protocol badge label (`"PPP"`, `"ARAP 2.0"`, `"ARAP 1.0"`, or active handshake phase).
+    public var protocolDisplay: String {
+        switch dialInProtocol {
+        case .ppp:
+            return "PPP"
+        case .arap:
+            return arapVersion?.displayName ?? (phase == .detectingProtocol ? "Auto" : "ARAP")
+        }
     }
 
     /// Display user label (`"Guest"` or registered username).
     public var userDisplay: String {
+        if !username.isEmpty { return username }
         if isGuest { return "Guest" }
-        return username.isEmpty ? "Negotiating..." : username
+        return "Negotiating..."
     }
 
     public init(
@@ -170,7 +196,10 @@ public struct ARAPClientSnapshot: Identifiable, Equatable, Sendable {
         rxPackets: UInt64,
         txPackets: UInt64,
         rxBytes: UInt64,
-        txBytes: UInt64
+        txBytes: UInt64,
+        dialInProtocol: DialInProtocol = .arap,
+        assignedIPv4: IPv4Address? = nil,
+        authMethod: String? = nil
     ) {
         self.id = id
         self.transportDescription = transportDescription
@@ -185,6 +214,9 @@ public struct ARAPClientSnapshot: Identifiable, Equatable, Sendable {
         self.txPackets = txPackets
         self.rxBytes = rxBytes
         self.txBytes = txBytes
+        self.dialInProtocol = dialInProtocol
+        self.assignedIPv4 = assignedIPv4
+        self.authMethod = authMethod
     }
 }
 

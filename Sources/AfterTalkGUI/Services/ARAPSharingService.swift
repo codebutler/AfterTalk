@@ -1,15 +1,17 @@
 // ARAPSharingService.swift
 // AfterTalkGUI
 //
-// In-app ARAP (AppleTalk Remote Access Protocol 1.0/2.0) dial-in server service
-// wrapping `ARAPServer` for the Settings -> ARAP Platinum control panel.
-// Persists serial/TCP, baud, modem, AppleTalk network/zone, and auth settings
-// across launches and polls live connected dial-in client snapshots.
+// In-app unified Dial-In server service (ARAP 1.0/2.0 & PPP RFC 1661/1662/1332)
+// wrapping `ARAPServer` for the Settings -> Dial-In Platinum control panel.
+// Persists protocol mode, serial/TCP, baud, modem, AppleTalk network/zone,
+// PPP IPv4 subnet/DNS, and auth settings across launches and tracks live
+// connected ARAP & PPP dial-in client snapshots.
 
 import Foundation
 import AppleTalkCore
 import AppleTalkRouter
 import ARAPServer
+import MacIPGateway
 import SwiftImGui
 
 /// A single timestamped runtime event recorded for the dedicated `ARAPActivityScreen` log.
@@ -39,6 +41,7 @@ struct ARAPActivityLogEntry: Identifiable, Equatable, Sendable {
 }
 
 private struct PersistedARAPConfig: Codable {
+    var protocolModeRaw: String?
     var enableSerial: Bool
     var serialDevicePath: String
     var baudRateIndex: Int32
@@ -49,12 +52,15 @@ private struct PersistedARAPConfig: Codable {
     var serverName: String
     var networkText: String
     var zoneName: String
+    var pppSubnetCIDR: String?
+    var pppPrimaryDNS: String?
+    var pppSecondaryDNS: String?
     var allowGuest: Bool
     var registeredUsername: String
     var autoStart: Bool?
 }
 
-/// Supported standard async serial baud rates for Classic Mac ARAP dial-in links.
+/// Supported standard async serial baud rates for Classic Mac dial-in links.
 enum ARAPBaudRatePreset: Int32, CaseIterable {
     case b9600 = 0
     case b19200 = 1
@@ -92,6 +98,8 @@ final class ARAPSharingService {
 
     // MARK: - User Configuration State
 
+    @State var protocolModeIndex: Int32 = 0 // 0 = Auto, 1 = ARAP Only, 2 = PPP Only
+
     @State var enableSerial: Bool = false
     @State var serialDevicePath: String = ""
     @State var useCustomSerialPath: Bool = false
@@ -107,6 +115,10 @@ final class ARAPSharingService {
     @State var networkText: String = "\(ARAPServerConfiguration.Defaults.network)"
     @State var zoneName: String = ARAPServerConfiguration.Defaults.zone
 
+    @State var pppSubnetCIDR: String = ARAPServerConfiguration.Defaults.pppSubnetCIDR
+    @State var pppPrimaryDNS: String = ARAPServerConfiguration.Defaults.pppPrimaryDNS.description
+    @State var pppSecondaryDNS: String = ARAPServerConfiguration.Defaults.pppSecondaryDNS.description
+
     @State var allowGuest: Bool = ARAPServerConfiguration.Defaults.allowGuest
     @State var registeredUsername: String = ""
     @State var registeredPassword: String = ""
@@ -118,6 +130,12 @@ final class ARAPSharingService {
     var maxConnectTimeSeconds: UInt32 = ARAPServerConfiguration.Defaults.maxConnectTimeSeconds
     var modemModeOverride: ATModemMode? = nil
     var additionalUsers: [ARAPUserAccount] = []
+    var pppGatewayIP: String? = nil
+    var pppPoolStart: String? = nil
+    var pppPoolEnd: String? = nil
+    var pppAuthMode: PPPAuthMode = ARAPServerConfiguration.Defaults.pppAuthMode
+    var pppMRU: UInt16 = ARAPServerConfiguration.Defaults.pppMRU
+    var pppEnableICMPProxy: Bool = ARAPServerConfiguration.Defaults.pppEnableICMPProxy
 
     // MARK: - Live Service State
 
@@ -144,6 +162,18 @@ final class ARAPSharingService {
         loadPersistedConfig()
     }
 
+    var selectedProtocolMode: DialInProtocolMode {
+        let all = DialInProtocolMode.allCases
+        let idx = Int(protocolModeIndex)
+        return (idx >= 0 && idx < all.count) ? all[idx] : .auto
+    }
+
+    func setProtocolMode(_ mode: DialInProtocolMode) {
+        if let idx = DialInProtocolMode.allCases.firstIndex(of: mode) {
+            protocolModeIndex = Int32(idx)
+        }
+    }
+
     var selectedBaudRate: UInt32 {
         (ARAPBaudRatePreset(rawValue: baudRateIndex) ?? .b57600).bps
     }
@@ -160,18 +190,39 @@ final class ARAPSharingService {
         return net
     }
 
+    var parsedPPPSubnet: IPv4Subnet? {
+        let trimmed = pppSubnetCIDR.trimmingCharacters(in: .whitespacesAndNewlines)
+        return IPv4Subnet(cidr: trimmed)
+    }
+
+    var parsedPPPPrimaryDNS: IPv4Address? {
+        let trimmed = pppPrimaryDNS.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let ip = IPv4Address(trimmed), !ip.isZero else { return nil }
+        return ip
+    }
+
+    var parsedPPPSecondaryDNSValid: Bool {
+        let trimmed = pppSecondaryDNS.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        guard let ip = IPv4Address(trimmed), !ip.isZero else { return false }
+        return true
+    }
+
     var canStart: Bool {
         let trimmedSerial = serialDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let serialOK = !enableSerial || !trimmedSerial.isEmpty
         let tcpOK = !enableTCP || parsedTCPPort != nil
         let hasTransport = enableSerial || enableTCP
-        let netOK = parsedNetwork != nil
+        let mode = selectedProtocolMode
+        let netOK = (mode == .ppp) || (parsedNetwork != nil)
+        let pppOK = (mode == .arap) || (parsedPPPSubnet != nil && parsedPPPPrimaryDNS != nil && parsedPPPSecondaryDNSValid)
         let authOK = allowGuest || !registeredUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return hasTransport && serialOK && tcpOK && netOK && authOK
+        return hasTransport && serialOK && tcpOK && netOK && pppOK && authOK
     }
 
     func persistConfig() {
         let cfg = PersistedARAPConfig(
+            protocolModeRaw: selectedProtocolMode.rawValue,
             enableSerial: enableSerial,
             serialDevicePath: serialDevicePath,
             baudRateIndex: baudRateIndex,
@@ -182,6 +233,9 @@ final class ARAPSharingService {
             serverName: serverName,
             networkText: networkText,
             zoneName: zoneName,
+            pppSubnetCIDR: pppSubnetCIDR,
+            pppPrimaryDNS: pppPrimaryDNS,
+            pppSecondaryDNS: pppSecondaryDNS,
             allowGuest: allowGuest,
             registeredUsername: registeredUsername,
             autoStart: autoStart
@@ -196,6 +250,9 @@ final class ARAPSharingService {
               let cfg = try? JSONDecoder().decode(PersistedARAPConfig.self, from: data) else {
             return
         }
+        if let raw = cfg.protocolModeRaw, let mode = DialInProtocolMode.parse(raw) {
+            setProtocolMode(mode)
+        }
         enableSerial = cfg.enableSerial
         serialDevicePath = cfg.serialDevicePath
         baudRateIndex = cfg.baudRateIndex
@@ -206,6 +263,9 @@ final class ARAPSharingService {
         serverName = cfg.serverName
         networkText = cfg.networkText
         zoneName = cfg.zoneName
+        if let sub = cfg.pppSubnetCIDR, !sub.isEmpty { pppSubnetCIDR = sub }
+        if let dns = cfg.pppPrimaryDNS, !dns.isEmpty { pppPrimaryDNS = dns }
+        if let sec = cfg.pppSecondaryDNS { pppSecondaryDNS = sec }
         allowGuest = cfg.allowGuest
         registeredUsername = cfg.registeredUsername
         autoStart = cfg.autoStart ?? false
@@ -217,6 +277,7 @@ final class ARAPSharingService {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
 
+        let mode = selectedProtocolMode
         let trimmedSerial = serialDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard enableSerial || enableTCP else {
             errorMessage = "Enable a serial port and/or TCP listener before starting."
@@ -237,7 +298,8 @@ final class ARAPSharingService {
                 return
             }
         }
-        guard let net = parsedNetwork else {
+        let net = parsedNetwork ?? ARAPServerConfiguration.Defaults.network
+        if mode != .ppp && parsedNetwork == nil {
             errorMessage = "Enter a valid AppleTalk network number (1–65279)."
             return
         }
@@ -257,6 +319,7 @@ final class ARAPSharingService {
         let serverCfg: ARAPServerConfiguration
         do {
             serverCfg = try ARAPServerConfiguration.build(
+                protocolMode: mode,
                 serialDevicePath: enableSerial ? trimmedSerial : nil,
                 serialBaudRate: selectedBaudRate,
                 serialHardwareFlowControl: hardwareFlowControl,
@@ -271,7 +334,16 @@ final class ARAPSharingService {
                 banner: banner,
                 allowGuest: allowGuest,
                 users: accounts,
-                maxConnectTimeSeconds: maxConnectTimeSeconds
+                maxConnectTimeSeconds: maxConnectTimeSeconds,
+                pppSubnetCIDR: pppSubnetCIDR,
+                pppGatewayIP: pppGatewayIP,
+                pppPoolStart: pppPoolStart,
+                pppPoolEnd: pppPoolEnd,
+                pppPrimaryDNS: pppPrimaryDNS,
+                pppSecondaryDNS: pppSecondaryDNS,
+                pppAuthMode: pppAuthMode,
+                pppMRU: pppMRU,
+                pppEnableICMPProxy: pppEnableICMPProxy
             )
         } catch {
             errorMessage = error.localizedDescription
@@ -387,28 +459,46 @@ final class ARAPSharingService {
             parts.append("TCP :\(port)")
         }
         let listeners = parts.isEmpty ? "Ready" : parts.joined(separator: " + ")
-        statusMessage = "\(listeners) · Net \(snap.network) · Zone \"\(snap.zone)\""
+        switch snap.protocolMode {
+        case .auto:
+            let pppPart = snap.pppSubnet.map { " · PPP \($0)" } ?? ""
+            statusMessage = "\(listeners) · Auto · Net \(snap.network)\(pppPart)"
+        case .arap:
+            statusMessage = "\(listeners) · ARAP · Net \(snap.network) · Zone \"\(snap.zone)\""
+        case .ppp:
+            let pppPart = snap.pppSubnet.map { "\($0)" } ?? ARAPServerConfiguration.Defaults.pppSubnetCIDR
+            statusMessage = "\(listeners) · PPP · \(pppPart)"
+        }
         if Int(selectedClientIndex) >= snap.clients.count {
             selectedClientIndex = snap.clients.isEmpty ? -1 : 0
         }
 
-        // Diff client phases to populate the live ARAP Activity session log.
+        // Diff client phases to populate the live Dial-In Activity session log.
         var currentPhases: [String: ARAPSessionPhase] = [:]
         var currentLabels: [String: String] = [:]
         for client in snap.clients {
             currentPhases[client.id] = client.phase
             currentLabels[client.id] = "\(client.userDisplay) (\(client.transportDescription))"
             if lastClientPhases[client.id] != client.phase {
-                let ver = client.arapVersion?.displayName ?? "ARAP"
+                let proto = client.protocolDisplay
                 let detail: String
                 switch client.phase {
                 case .active:
-                    detail = "\(ver) authenticated · assigned \(client.addressDisplay)"
+                    let authSuffix = client.authMethod.map { " (\($0))" } ?? ""
+                    detail = "\(proto)\(authSuffix) connected · assigned \(client.addressDisplay)"
                 case .mnpNegotiation:
                     let speed = client.connectSpeed.map { "\($0) bps" } ?? "carrier up"
-                    detail = "Carrier established (\(speed)) · MNP4 LR handshake"
+                    detail = "Carrier established (\(speed)) · AR2/MNP4 LR handshake"
+                case .lcpNegotiation:
+                    let speed = client.connectSpeed.map { "\($0) bps" } ?? "carrier up"
+                    detail = "Carrier established (\(speed)) · PPP LCP negotiation"
+                case .ipcpNegotiation:
+                    detail = "PPP IPCP negotiating IPv4 & DNS"
+                case .detectingProtocol:
+                    let speed = client.connectSpeed.map { "\($0) bps" } ?? "carrier up"
+                    detail = "Carrier established (\(speed)) · auto-detecting ARAP vs PPP"
                 default:
-                    detail = "\(ver) · \(client.phase.rawValue)"
+                    detail = "\(proto) · \(client.phase.rawValue)"
                 }
                 appendLog(
                     event: client.phase.rawValue,
@@ -428,6 +518,7 @@ final class ARAPSharingService {
     // MARK: - Demo Seed for Automated Platinum Screenshot QA
 
     func seedDemo(active: Bool) {
+        setProtocolMode(.auto)
         enableSerial = true
         serialDevicePath = "/dev/cu.usbserial-FT232R"
         useCustomSerialPath = false
@@ -436,9 +527,12 @@ final class ARAPSharingService {
         physicalModemAnswer = false
         enableTCP = true
         tcpPortText = "2323"
-        serverName = "AfterTalk ARAP"
+        serverName = "AfterTalk Dial-In"
         networkText = "500"
         zoneName = "Dial-In"
+        pppSubnetCIDR = "192.168.200.0/24"
+        pppPrimaryDNS = "1.1.1.1"
+        pppSecondaryDNS = "8.8.8.8"
         allowGuest = true
         registeredUsername = "eric"
         registeredPassword = "secret"
@@ -462,68 +556,79 @@ final class ARAPSharingService {
                     rxPackets: 184,
                     txPackets: 219,
                     rxBytes: 42_180,
-                    txBytes: 118_940
+                    txBytes: 118_940,
+                    dialInProtocol: .arap,
+                    assignedIPv4: nil,
+                    authMethod: "DES"
                 ),
                 ARAPClientSnapshot(
-                    id: "demo-arap-2",
+                    id: "demo-ppp-2",
                     transportDescription: "tcp://192.168.1.94:51422",
                     phase: .active,
                     username: "Guest",
                     isGuest: true,
-                    arapVersion: .v2_0,
-                    assignedAddress: AppleTalkAddress(network: 500, node: 3, socket: 0),
+                    arapVersion: nil,
+                    assignedAddress: nil,
                     connectSpeed: 57_600,
                     connectedAt: now.addingTimeInterval(-95),
-                    rxPackets: 46,
-                    txPackets: 52,
-                    rxBytes: 8_640,
-                    txBytes: 19_320
+                    rxPackets: 312,
+                    txPackets: 428,
+                    rxBytes: 64_520,
+                    txBytes: 389_120,
+                    dialInProtocol: .ppp,
+                    assignedIPv4: IPv4Address(192, 168, 200, 10),
+                    authMethod: "Guest"
                 ),
             ]
             snapshot = ARAPServerSnapshot(
                 isRunning: true,
                 startedAt: now.addingTimeInterval(-600),
+                protocolMode: .auto,
                 serialDevice: "/dev/cu.usbserial-FT232R",
                 serialActive: true,
                 tcpBoundAddress: "0.0.0.0:2323",
                 tcpBoundPort: 2323,
                 network: 500,
                 zone: "Dial-In",
+                pppSubnet: IPv4Subnet(cidr: "192.168.200.0/24"),
+                pppGatewayIP: IPv4Address(192, 168, 200, 1),
+                pppPrimaryDNS: IPv4Address(1, 1, 1, 1),
+                pppSecondaryDNS: IPv4Address(8, 8, 8, 8),
                 clients: clients,
                 totalSessionsServed: 2
             )
-            statusMessage = "cu.usbserial-FT232R + TCP :2323 · Net 500 · Zone \"Dial-In\""
+            statusMessage = "cu.usbserial-FT232R + TCP :2323 · Auto · Net 500 · PPP 192.168.200.0/24"
             selectedClientIndex = 0
             logEntries = [
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-95),
                     event: "Connected",
                     clientLabel: "tcp://192.168.1.94:51422",
-                    detail: "Guest: ARAP 2.0 authenticated · assigned 500.3 (Zone \"Dial-In\")"
+                    detail: "Guest: PPP (Guest) connected · assigned 192.168.200.10 (DNS 1.1.1.1)"
                 ),
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-96),
-                    event: "MNP4 Handshake",
+                    event: "LCP Handshake",
                     clientLabel: "tcp://192.168.1.94:51422",
-                    detail: "ATDT accepted (57,600 bps) · MNP4 LR k=8 N401=256"
+                    detail: "Auto-detected PPP (0x7E) after ATDT (57,600 bps) · LCP & IPCP open"
                 ),
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-420),
                     event: "Connected",
                     clientLabel: "/dev/cu.usbserial-FT232R",
-                    detail: "eric: ARAP 2.0 DES mutual auth · assigned 500.2 (Zone \"Dial-In\")"
+                    detail: "eric: ARAP 2.0 (DES) connected · assigned 500.2 (Zone \"Dial-In\")"
                 ),
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-421),
                     event: "MNP4 Handshake",
                     clientLabel: "/dev/cu.usbserial-FT232R",
-                    detail: "Direct MNP4 detected (57,600 bps) · MNP4 LR k=8 N401=256"
+                    detail: "Auto-detected ARAP AR2 (57,600 bps) · MNP4 LR k=8 N401=256"
                 ),
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-600),
                     event: "Started",
                     clientLabel: "Server",
-                    detail: "cu.usbserial-FT232R + TCP :2323 · Net 500 · Zone \"Dial-In\""
+                    detail: "cu.usbserial-FT232R + TCP :2323 · Auto · Net 500 · PPP 192.168.200.0/24"
                 ),
             ]
         } else {

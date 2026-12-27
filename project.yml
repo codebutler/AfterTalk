@@ -669,6 +669,7 @@ targets:
       - target: AppleTalkCore
       - target: AppleTalkRouter
       - target: AFPProtocol
+      - target: MacIPGateway
       - target: Utilities
       - package: swift-log
         product: Logging
