@@ -16,6 +16,7 @@ import AFPProtocol
 import AFPServer
 import AppleTalkCore
 import AppleTalkRouter
+import AppleNetworkAssistant
 import RetroProxy
 import ClassicMacArchives
 import Utilities
@@ -339,6 +340,7 @@ extension ScreenshotCapture {
 
     static func runHeroCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.showSetupWizard = false
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.slpBrowser.clearResults()
@@ -436,6 +438,154 @@ extension ScreenshotCapture {
         appState.showMainWindow = false
 
         PlatformBridge.exitProcess(0)
+    }
+
+    /// Populates the 5-window hero desktop composition (unified AfterTalk Chooser,
+    /// Peers Activity, Macintosh HD Finder, Disk Copy Info, and PowerMac G4 — Control
+    /// displaying a genuine Mac OS 9.2.2 capture) without exiting, for native Linux
+    /// Wayland (Sway + grim) Light & Dark Platinum README/website hero captures.
+    static func setupWaylandHeroDemo(appState: AppState) async {
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.showSetupWizard = false
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.clearResults()
+        appState.discoveryError = ""
+
+        // 1. Unified AfterTalk window: Chooser (AppleShare, 4 zones, Engineering selected,
+        //    PowerMac G4 highlighted) + active File Sharing, Print Server, and Peers toolbar badges.
+        appState.appleTalkBrowsingMode = 1
+        appState.browseScope = .automatic
+        appState.selectedChooserService = .appleShare
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 200, node: 88, socket: 254, interface: "eth0"),
+                DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "Engineering", network: 200, node: 142, socket: 254, interface: "eth0"),
+                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 200, node: 42, socket: 250, interface: "eth0"),
+            ],
+            statuses: [InterfaceBrowseStatus(interface: "eth0", state: .browsing)],
+            zones: ["Accounting", "Engineering", "Media Lab", "Twilight"],
+            selectedZone: "Engineering"
+        )
+        if let g4Idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == "PowerMac G4" }) {
+            appState.selectedChooserIndex = Int32(g4Idx)
+        }
+        appState.syncChooserSelectionIDFromIndex()
+
+        appState.fileSharingService.serverName = "AfterTalk"
+        appState.fileSharingService.volumes = [
+            SharedVolumeConfig(name: "Shared Files", path: "/srv/Shared Files"),
+        ]
+        appState.fileSharingService.isRunning = true
+        appState.printSharingService.printerName = "AfterTalk"
+        appState.printSharingService.isRunning = true
+
+        // 2. Peers Activity window
+        appState.p2pService.seedDemo()
+        appState.showP2PActivity = true
+
+        // 3. Macintosh HD Finder window (9 items, 3.2 GB available, Disk Copy selected)
+        let modDate = Date(timeIntervalSince1970: 943_920_000)
+        let items: [AFPFileInfo] = [
+            makeDemoItem(nodeID: 10, parentID: 2, name: "System Folder", isDir: true, label: 0, loc: (46, 18), offspring: 24, modDate: modDate),
+            makeDemoItem(nodeID: 11, parentID: 2, name: "Applications (Mac OS 9)", isDir: true, label: 0, loc: (204, 18), offspring: 12, modDate: modDate),
+            makeDemoItem(nodeID: 12, parentID: 2, name: "Documents", isDir: true, label: 0, loc: (364, 18), offspring: 6, modDate: modDate),
+            makeDemoItem(nodeID: 13, parentID: 2, name: "Utilities", isDir: true, label: 0, loc: (46, 108), offspring: 8, modDate: modDate),
+            makeDemoItem(nodeID: 14, parentID: 2, name: "SimpleText", isDir: false, type: "APPL", creator: "ttxt", label: 0, loc: (204, 108), dataLen: 40_960, rsrcLen: 18_432, modDate: modDate),
+            makeDemoItem(nodeID: 15, parentID: 2, name: "Disk Copy", isDir: false, type: "APPL", creator: "dCpy", label: 0, loc: (364, 108), dataLen: 426_598, rsrcLen: 645_800, modDate: modDate),
+            makeDemoItem(nodeID: 16, parentID: 2, name: "QuickTime READ ME", isDir: false, type: "TEXT", creator: "ttxt", label: 0, loc: (46, 198), dataLen: 12_288, rsrcLen: 2_048, modDate: modDate),
+            makeDemoItem(nodeID: 17, parentID: 2, name: "Sample Movie", isDir: false, type: "MooV", creator: "TVOD", label: 0, loc: (204, 198), dataLen: 1_843_200, rsrcLen: 4_096, modDate: modDate),
+            makeDemoItem(nodeID: 18, parentID: 2, name: "Sample Image", isDir: false, type: "PICT", creator: "ogle", label: 0, loc: (364, 198), dataLen: 98_304, rsrcLen: 2_048, modDate: modDate),
+        ]
+        let client = AFPClient(transport: DemoNoOpAFPTransport())
+        let session = BrowserSession(
+            client: client,
+            volumeID: 1,
+            volumeName: "Macintosh HD",
+            serverName: "PowerMac G4",
+            ownsVolume: false
+        )
+        var volInfo = AFPVolumeInfo()
+        volInfo.volumeID = 1
+        volInfo.name = "Macintosh HD"
+        volInfo.totalBytes = 4_294_967_296
+        volInfo.freeBytes = 3_435_973_836 // 3.2 GB available
+        session.volumeInfo = volInfo
+        var dirFI = FinderInfo(isDirectory: true)
+        dirFI.windowRect = (top: 60, left: 60, bottom: 396, right: 540)
+        session.directoryFinderInfo = dirFI
+        session.items = items
+        session.rebuildListRows()
+        session.viewMode = .icon
+        session.selectedNodeIDs = [15]
+        appState.browserSessions = [session]
+
+        // 4. Disk Copy Info window
+        if let diskCopy = items.first(where: { $0.nodeID == 15 }) {
+            appState.openGetInfo(item: diskCopy, session: session)
+        }
+
+        // 5. PowerMac G4 — Control window with genuine Mac OS 9.2.2 framebuffer
+        let ana = appState.anaService
+        ana.stopAll()
+        ana.remoteWindows.removeAll()
+        ana.isDemoMode = true
+        let g4Endpoint = ANAClientEndpoint(
+            name: "PowerMac G4",
+            nbpType: ANAConstants.primaryNBPType,
+            zone: "Engineering",
+            address: AppleTalkAddress(network: 200, node: 142, socket: ANAConstants.ddpSocket),
+            interface: "eth0"
+        )
+        let g4Inv = ANAInventoryReport(
+            computerName: "PowerMac G4",
+            machineModel: "Power Mac G4",
+            cpuDescription: "PowerPC G4 @ 400 MHz",
+            ramMegabytes: 256,
+            osVersion: "Mac OS 9.2.2",
+            networkAssistantVersion: "Network Assistant Client 4.0.3",
+            appleTalkAddress: "200.142.39",
+            ipAddress: "192.168.1.42",
+            macAddress: "00:0A:95:20:01:42",
+            screenWidth: 1024,
+            screenHeight: 768,
+            colorDepthBits: 32,
+            frontmostApplication: "Finder",
+            runningApplications: ["Finder", "SimpleText"],
+            mountedVolumes: ["Macintosh HD"],
+            uptimeSeconds: 18_420,
+            isScreenLocked: false,
+            curtainMessage: ""
+        )
+        let g4Machine = ANALabMachine(
+            endpoint: g4Endpoint,
+            inventory: g4Inv,
+            statusText: "Controlling",
+            isScreenLocked: false,
+            curtainMessage: "",
+            desktopTheme: 0
+        )
+        ana.machines = [g4Machine]
+        ana.openRemoteScreen(for: g4Machine, controlMode: true, useHelper: false)
+        if let anaWin = ana.remoteWindows.last,
+           let decoded = TimbuktuService.loadRealCapturePNG(
+               envKey: "AFTERTALK_ANA_CAPTURE_PNG",
+               fallbackRelativePath: "website/public/classic/file-sharing.png"
+           ) ?? TimbuktuService.loadRealCapturePNG(
+               envKey: "AFTERTALK_ANA_CAPTURE_PNG",
+               fallbackRelativePath: "docs/test-matrix/artifacts/20261226-wave5b/ana003-after-udp-ana4-fullscreen.png"
+           ),
+           var fb = try? ANAFramebuffer(width: decoded.width, height: decoded.height) {
+            try? fb.replaceRGBA(decoded.rgba, width: decoded.width, height: decoded.height)
+            anaWin.uploadFramebuffer(fb)
+            anaWin.frameCount = 1
+        }
+
+        appState.setMainWindowCompact(false, persist: false)
+        appState.showMainWindow = true
+        appState.showSetupWizard = false
+        await waitFrames(250)
+        SetWindowFocus.now(AfterTalkWindowID.main)
     }
 
 }

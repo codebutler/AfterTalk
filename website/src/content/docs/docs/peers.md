@@ -1,38 +1,39 @@
 ---
-title: "Trusted Peers"
-description: "Invite a friend to share folders or printers over the Internet."
+title: Easy peering
+description: Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
 ---
 
-You and a friend can connect your vintage Macs even if you live miles apart. Exchange Peer Codes or send a one-time invite link. Each of you decides which folders, printers and local Macs to share.
+Link your vintage Mac network directly to a friend’s over the internet with a single invite code — no port forwarding, VPN, or central server required. Their Macs show up right in your Chooser so you can share files, print across town, or play classic LAN games like Marathon and Bolo.
 
-![Trusted computers and pending requests in Peers settings](/AfterTalk/gui/light/09-peers.png)
-![Trusted computers and pending requests in Peers settings](/AfterTalk/gui/dark/09-peers.png)
+Connections are end-to-end encrypted and isolated per peer. Friends who connect to you can’t reach one another through your computer, and you control which folders, printers, and local Macs each person can access.
 
-*Trusted computers and pending requests in Peers settings*
+## Link with a friend
 
-## Pair two hosts
+1. Both of you open **Settings → Peers**. Check **Display Name**, **Zone** and **Visibility**, then click **Start** if Peer Sharing is off.
+2. Click **Create Invite Link…** to generate a single-use invite, or **Copy My Peer Code** to share your peer code directly, and send it to your friend privately.
+3. Have your friend click **Add Peer…**, paste the invite link or peer code, and click **Send Request**.
+4. In **Requests**, double-click the incoming request. Compare the public key fingerprint with your friend over the phone or another separate channel before approving it.
+5. Choose what to share: **AppleShare** for shared folders, **Printing** for virtual printers, or local AppleTalk network linking so your friend’s Macs and your local Macs appear in each other’s Chooser. Click **Approve**.
 
-1. On each computer, open **Settings → Peers** and start peer sharing. Choose a recognizable display name. Leave public discovery off for a private pairing.
-2. Click **Copy My Peer Code** on the first host. Send the code directly to the other administrator.
-3. On the second host, choose **Add Peer**, paste the code and send a trust request.
-4. In **Pending** on the first host, compare the fingerprint with the other administrator over a separate channel. Approve only the permissions needed for the test.
+![Peers settings in AfterTalk with three trusted peers and their connection status](/AfterTalk/gui/light/09-peers.png)
+![Peers settings in AfterTalk with three trusted peers and their connection status](/AfterTalk/gui/dark/09-peers.png)
 
-## Verify access
+*Peers settings in AfterTalk*
 
-Check **Peers Activity** while both computers are online. With AppleShare permission, start a [share](/AfterTalk/docs/file-sharing/) and open it from the other computer. A Classic Mac on the LAN needs bridging permission and a [router port](/AfterTalk/docs/routing/) to reach a remote zone.
+## Share folders and play LAN games
 
-![System 7.6.1 with a volume mounted across zones](/AfterTalk/test-matrix/artifacts/20261226-m68k-rootless-l2/rtr-crosszone-mount-sys761.png)
+1. To share a folder, set up [file sharing](/AfterTalk/docs/file-sharing/). In **Settings → AppleShare**, select the folder, click **Edit…** and choose a **Peer Access** level (read-only or read & write).
+2. Ask your friend to open **Settings → Peers → Trusted**, double-click your name and click **Open in Chooser** once connected — or open the Chooser on their vintage Mac to see your zone, servers, printers, and games directly.
+3. To change permissions later, double-click your friend in **Trusted**. Adjust what’s shared, or click **Remove** to revoke trust.
 
-*System 7.6.1 with a volume mounted across zones*
+If a peer appears offline, click **Activity…** in Peers settings to check direct UDP connectivity and relay status.
 
-Use **Remove Peer** to withdraw access and check that the host disappears from the trusted list. A one-time invite can grant permissions on acceptance. Treat the link as private.
+## Manage peers from Terminal
 
-## Share one folder
+The first command prints your peer code and fingerprint. The second generates an invite link, and the third lists saved peers and pending requests.
 
-Choose **Create Invite Link** to send a single-use invitation with preset permissions. Grant AppleShare, leave Printing and LAN bridging off, and review the per-peer access controls for each shared folder. Try mounting the allowed folder and check that a private folder stays hidden. Verified P2P Guest login is independent of the LAN Guest switch.
-
-## How connections work
-
-Trusted Peers carries AppleTalk over the Internet without a central AfterTalk server. Each installation keeps an Ed25519 identity and uses X25519 for key agreement. Native peers use encrypted UDP with hole punching. The [browser client](/AfterTalk/docs/embed/) uses WebRTC data channels secured by DTLS. Trystero and Nostr provide signaling. AfterTalk remaps overlapping AppleTalk network ranges.
-
-Connections are strictly pairwise. If Alice and Bob both connect to your host, neither can reach the other through it. The router also blocks P2P to AURP and AURP to AURP transit. LAN bridging only extends access to your local network.
+```bash
+aft p2p id
+aft p2p invite --apple-share --printing
+aft p2p status
+```

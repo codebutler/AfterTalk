@@ -1,0 +1,20 @@
+---
+const guide = import.meta.env.BASE_URL + 'docs/';
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Retro Proxy and MacIP guides</title>
+    <meta name="robots" content="noindex" />
+  </head>
+  <body>
+    <a id="proxy" href={guide + 'retro-proxy/'}>Retro Proxy</a>
+    <a id="gateway" href={guide + 'macip/'}>MacIP</a>
+    <script is:inline>
+      // Preserve bookmarks to the gateway section of the former combined guide.
+      const gateway = ['#get-an-address-over-appletalk', '#macip'].includes(location.hash);
+      location.replace(document.getElementById(gateway ? 'gateway' : 'proxy').href);
+    </script>
+  </body>
+</html>

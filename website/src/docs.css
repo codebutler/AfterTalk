@@ -68,7 +68,7 @@ h1 {
   padding: clamp(12px, 3vw, 30px);
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 0;
 }
 .sl-markdown-content p img {
   margin: 0 auto;
@@ -86,6 +86,120 @@ h1 {
 .sl-markdown-content p > em:only-child {
   font-style: normal;
 }
+
+/*
+ * Code examples are drawn as Mac OS 8/9 Platinum windows: a square 1px frame, a title bar
+ * with a beveled edge, horizontal pinstripes, a close box on the left and a centered title
+ * that interrupts the stripes. Expressive Code renders every block as a terminal frame
+ * (astro.config.mjs) so each one has the same title bar.
+ */
+.expressive-code .frame.is-terminal {
+  --titlebar: 22px;
+  --button-spacing: calc(var(--titlebar) + 7px);
+  border: 1px solid var(--frame);
+  border-radius: 0;
+  background: var(--plat);
+  box-shadow: 1px 1px 0 var(--frame);
+}
+.expressive-code .frame.is-terminal .header {
+  height: var(--titlebar);
+  padding: 0 34px;
+  border: 0;
+  border-bottom: 1px solid var(--frame);
+  border-radius: 0;
+  background: var(--plat);
+  box-shadow:
+    inset 1px 1px var(--plat-hi),
+    inset -1px -1px var(--plat-lo);
+  color: var(--plat-ink);
+  font:
+    600 0.8rem/1 Inter,
+    sans-serif;
+  letter-spacing: 0;
+}
+/* Six ridges, each a dark line over a light one, running the width of the title bar. */
+.expressive-code .frame.is-terminal .header::after {
+  inset: 5px 5px auto;
+  height: 11px;
+  border: 0;
+  background: repeating-linear-gradient(var(--stripe-lo) 0 1px, var(--stripe-hi) 1px 2px);
+}
+/* The close box: a square bevel button. Its outline masks the stripes around it. */
+.expressive-code .frame.is-terminal .header::before {
+  z-index: 1;
+  top: 5px;
+  left: 8px;
+  width: 11px;
+  height: 11px;
+  opacity: 1;
+  mask: none;
+  -webkit-mask: none;
+  background: var(--plat);
+  border: 1px solid var(--frame);
+  box-sizing: border-box;
+  box-shadow:
+    inset 1px 1px var(--plat-hi),
+    inset -1px -1px var(--plat-lo);
+  outline: 3px solid var(--plat);
+}
+.expressive-code .frame.is-terminal .header .title {
+  position: relative;
+  z-index: 1;
+  padding: 0 8px;
+  background: var(--plat);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.expressive-code .frame.is-terminal .header .title:empty {
+  display: none;
+}
+.expressive-code .frame.is-terminal pre {
+  margin: 0;
+  border: 0;
+  background: var(--well);
+}
+/* Copy is a square Platinum bevel button in the corner of the code well. */
+.expressive-code .frame .copy button {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--frame);
+  border-radius: 0;
+  background: var(--plat);
+  box-shadow:
+    inset 1px 1px var(--plat-hi),
+    inset -1px -1px var(--plat-lo);
+  opacity: 1;
+  transition: none;
+}
+.expressive-code .frame .copy button div,
+.expressive-code .frame .copy button::before {
+  display: none;
+}
+.expressive-code .frame .copy button::after {
+  margin: 2px;
+  background-color: var(--plat-ink);
+  mask-size: 24px 24px;
+  -webkit-mask-size: 24px 24px;
+}
+.expressive-code .frame .copy button:active {
+  background: var(--plat-down);
+  box-shadow:
+    inset 1px 1px var(--plat-lo),
+    inset -1px -1px var(--plat-hi);
+}
+.expressive-code .frame .copy .feedback {
+  border: 1px solid var(--frame);
+  border-radius: 0;
+  box-shadow: inset 1px 1px var(--plat-hi);
+}
+
+/* Square, unshadowed Previous and Next links, like Platinum list cells. */
+.pagination-links a {
+  border-radius: 0;
+  box-shadow: none;
+}
+
 @media (max-width: 799px) {
   :root,
   :root[data-theme='light'] {

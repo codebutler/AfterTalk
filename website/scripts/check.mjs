@@ -77,7 +77,7 @@ assert(full.startsWith(index));
 assert(!full.includes('AfterTalk' + 'GUI'));
 assert(!full.includes('](/AfterTalk/'));
 for (const page of pages.keys()) {
-  if (!page.startsWith('docs/')) continue;
+  if (!page.startsWith('docs/') || page === 'docs/web/index.html') continue;
   const url = new URL('.', new URL(page, base)).href;
   assert(index.includes('](' + url + ')'), url);
   assert(full.includes('\n' + url + '\n'), url);
