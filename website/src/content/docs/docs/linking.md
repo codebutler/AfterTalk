@@ -1,5 +1,5 @@
 ---
-title: Program Linking and AppleScript
+title: Program Linking
 description: Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
 ---
 
@@ -10,7 +10,7 @@ Program Linking lets AfterTalk send Apple events to Finder and other scriptable 
 1. On Mac OS 8 or 9, open the **File Sharing** control panel. On System 7, open **Sharing Setup**.
 2. Enter an **Owner Name**, **Owner Password** and **Computer Name**. Under **Program Linking**, click **Start**. On Mac OS 9, select **Enable Program Linking clients to connect over TCP/IP** to connect by IP address as well.
 3. In **Users & Groups**, open the account you’ll sign in with and allow it to link to programs.
-4. Open the application you want to script, such as Finder or SimpleText.
+4. Open the application you want to script, such as Finder or [SimpleText](https://macintoshgarden.org/apps/simpletext).
 
 ![The File Sharing control panel on Mac OS 9.2.2 with Program Linking on](/AfterTalk/classic/program-linking.png)
 
@@ -71,4 +71,4 @@ aft ppc run Disks.applescript --host eppc://192.168.1.50 \
   --user alex --password-stdin
 ```
 
-To check a script’s syntax locally without sending it, add `--check-only` to `aft ppc eval` or `aft ppc run`.
+To check a script’s syntax locally without sending it, add `--check-only` to `aft ppc eval` or `aft ppc run`. See [`aft ppc`](/AfterTalk/docs/cli/#aft-ppc--program-linking--applescript) in the [CLI reference](/AfterTalk/docs/cli/) for all Program Linking flags and subcommands.

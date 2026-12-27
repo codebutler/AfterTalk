@@ -1,46 +1,197 @@
 ---
 title: File sharing
-description: Share a folder from your Mac or Linux computer with vintage Macs, or open a vintage Mac’s shared disks in AfterTalk.
+description: Use AfterTalk as an AppleShare file server or AFP client, mount vintage Mac disks in Finder or Linux FUSE, preview classic Mac files and resource forks, and browse StuffIt/MacBinary/BinHex archives and HFS disk images.
 ---
 
-AfterTalk shares a folder on your Mac or Linux computer as a disk that vintage Macs open from the Chooser, just like any other AppleShare server. Files you copy in either direction keep their classic Mac icons, file types and resource forks.
+AfterTalk works in both directions over AFP 1.1 through 3.2 (AppleTalk and TCP/IP): share folders from your modern Mac or Linux computer so they appear in a vintage Mac’s Chooser, or connect to a vintage Mac’s shared disks from AfterTalk. Resource forks, Type/Creator codes, Finder flags, labels, and Desktop Database icons are preserved in both directions (via native macOS extended attributes or AppleDouble `._*` sidecars on Linux).
 
-## Share a folder
+## As a server
 
-1. Make a folder called `Shared Files` and put a small text file in it so you can test the connection.
-2. In AfterTalk, open **Settings → AppleShare**. If AppleShare is running, click **Stop** before you change its settings.
-3. Enter `AfterTalk` as the **Server Name**. Under **Share on**, choose the network connection the vintage Mac uses.
-4. Under **Shared Folders**, click **Add…**, select your folder and click **Share Folder**. To change the name the Mac sees, select the folder, click **Edit…** and change **Volume Name**.
-5. Under **Access**, clear **Allow guests** and enter a **Username** and **Password**. Select **Read-only access** if Macs should only copy files from the folder. Click **Start**.
+Share one or more local folders as AppleShare volumes for System 6 through Mac OS X and Apple IIgs clients.
 
-To connect by IP address as well, select **Enable TCP/IP**. Mac OS 8.5 through 9 can also find the server in Network Browser if you select **Advertise via SLP**.
+1. Open **Settings → AppleShare** (click **Stop** first if the server is already running).
+2. Set **Server Name** (for example `AfterTalk`) and choose the transport(s) under **Share on**.
+3. Under **Shared Folders**, add each local folder and set its **Volume Name** and optional per-folder read-only or peer access rules.
+4. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests** for open read/write or read-only shares), then click **Start**.
+5. For TCP/IP clients (Mac OS 7.5+ with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372)+ and Mac OS X), enable **Enable TCP/IP** (port `548`), **Advertise via SLP** (Mac OS 8.5–9 Network Browser), and **Advertise via Bonjour** (Mac OS X).
 
 ![AppleShare settings in AfterTalk sharing two folders over AppleTalk and TCP/IP with Bonjour and SLP enabled](/AfterTalk/gui/light/appleshare.png)
 ![AppleShare settings in AfterTalk sharing two folders over AppleTalk and TCP/IP with Bonjour and SLP enabled](/AfterTalk/gui/dark/appleshare.png)
 
-*AppleShare file sharing settings in AfterTalk*
+*AppleShare server settings in AfterTalk*
 
-## Open the disk on the vintage Mac
-
-1. Choose **Apple menu → Chooser**, make sure AppleTalk is **Active** and select **AppleShare**.
-2. Select **AfterTalk** and click **OK**. Sign in as a registered user with the name and password you entered in AfterTalk.
-3. Select **Shared Files** and click **OK**. The disk appears on the desktop. Open it and drag the text file to **Macintosh HD** to copy it.
+On the vintage Mac, open **Apple menu → Chooser → AppleShare**, select your AfterTalk server (or click **Server IP Address…** for TCP/IP), sign in, and mount the shared volume.
 
 ![Mac OS 9.2.2 with AfterTalk selected in the Chooser and the Shared Files disk open in the Finder](/AfterTalk/classic/file-sharing.png)
 
-*Mac OS 9.2.2 with the Shared Files disk from AfterTalk*
+*Mac OS 9.2.2 mounted to a folder shared by AfterTalk*
 
-When you’re finished, drag the **Shared Files** icon to the Trash to disconnect. The files stay in the folder on your computer.
-
-## Open a vintage Mac’s disk in AfterTalk
-
-On the vintage Mac, turn on file sharing and give your account access to the disk or folder. Then follow [Browse a Mac’s files](/AfterTalk/docs/desktop/) to open it in AfterTalk. To use the disk in other applications, [mount it in Finder or on Linux](/AfterTalk/docs/mounts/).
-
-## Share a folder from Terminal
-
-This command shares `Shared Files` from your home folder as a read-only disk that guests can open. Replace `en0` with the network interface connected to the Mac.
+### Run from Terminal
 
 ```bash
-aft afp serve --interface en0 --name AfterTalk --read-only \
+aft afp serve --interface en0 --tcp --name AfterTalk --read-only \
   --volume "$HOME/Shared Files:Shared Files"
 ```
+
+See [`aft afp serve`](/AfterTalk/docs/cli/#aft-afp-serve) for authentication, guest policies, and transport flags.
+
+## As a client
+
+Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from AfterTalk’s Chooser.
+
+1. Enable File Sharing on the vintage Mac and grant access to the disk or folder.
+2. In AfterTalk’s **Chooser**, select **AppleShare** and pick the server from the list (or click **Server Address…** to connect directly by TCP/IP hostname/IP or AppleTalk `net.node.socket`).
+3. Authenticate as a **Registered User** (supports Guest, Cleartext, Randnum, 2-Way Randnum, DHCAST128, and DHX2) or **Guest**.
+4. Select a volume and choose **AfterTalk** under **Open with** to open it in AfterTalk’s built-in Platinum file browser — or choose **macOS Finder** / **File Manager (FUSE)** to [mount it natively in your OS](#mounting-shared-disks).
+
+![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](/AfterTalk/gui/light/chooser.png)
+![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](/AfterTalk/gui/dark/chooser.png)
+
+*The Chooser in AfterTalk*
+
+![AfterTalk Finder window showing Macintosh HD in Icon View with classic Mac folders, Finder labels, and applications](/AfterTalk/gui/light/finder-window.png)
+![AfterTalk Finder window showing Macintosh HD in Icon View with classic Mac folders, Finder labels, and applications](/AfterTalk/gui/dark/finder-window.png)
+
+*Browsing a vintage Mac’s shared volume in AfterTalk*
+
+- **Carrying classic apps across non-Mac filesystems:** Right-click any item and choose **Export as MacBinary (.bin)…** to bundle both forks and Finder metadata into a single portable file (see [Archives and disk images](#archives-and-disk-images)).
+- **Previewing files & resources in place:** Double-click files or choose **View Resources** — see [File and resource viewers](#file-and-resource-viewers).
+- **Headless CLI:** For interactive or scripted transfers, use [`aft afp connect`](/AfterTalk/docs/cli/#aft-afp-connect).
+
+## Mounting shared disks
+
+Mount a vintage Mac’s shared volume directly in the host OS so any application can read and write its files while preserving resource forks and Finder metadata.
+
+### macOS Finder (FSKit)
+
+Requires **macOS 26 or later** and AfterTalk installed in `/Applications`.
+
+1. Open **Settings → Finder**, click **Install Helper**, then **Enable Driver…**.
+2. In **System Settings → General → Login Items & Extensions → File System Extensions**, enable AfterTalk (toggle off and back on after replacing the app).
+3. Connect in AfterTalk’s Chooser, select a volume, choose **macOS Finder** under **Open with**, and click **Mount**. Click **Mounted Volumes…** to view or eject mounted disks.
+
+![Finder settings in AfterTalk with the Install Helper and Enable Driver buttons](/AfterTalk/gui/light/02-finder.png)
+![Finder settings in AfterTalk with the Install Helper and Enable Driver buttons](/AfterTalk/gui/dark/02-finder.png)
+
+*Finder settings in AfterTalk*
+
+![Mounted Volumes in AfterTalk with two vintage Mac disks mounted in the macOS Finder](/AfterTalk/gui/light/mounted-volumes.png)
+![Mounted Volumes in AfterTalk with two vintage Mac disks mounted in the macOS Finder](/AfterTalk/gui/dark/mounted-volumes.png)
+
+*Two vintage Mac disks mounted in the macOS Finder*
+
+You can also mount TCP/IP AFP servers directly from Terminal (using Keychain credentials):
+
+```bash
+mkdir -p "$HOME/MacShare"
+mount -F -t aft "aft://alex@192.168.1.50:548/" "$HOME/MacShare"
+```
+
+Eject the disk in Finder before shutting down the vintage Mac.
+
+### Linux (FUSE 3)
+
+1. Install `fuse3` (for example `sudo apt install fuse3`) and verify readiness under **Settings → FUSE Mounts**.
+2. Connect from AfterTalk’s Chooser, select a volume, choose **File Manager (FUSE)** under **Open with**, and click **Mount**.
+
+For headless Linux systems, mount with `aft afp mount` and unmount with `fusermount3 -u`:
+
+```bash
+mkdir -p "$HOME/MacShare"
+aft afp mount "$HOME/MacShare" --host 192.168.1.50 \
+  --user alex --password-stdin --volume "Macintosh HD"
+```
+
+Each file’s resource fork and Finder metadata are exposed as extended attributes (`user.com.apple.ResourceFork` and `user.com.apple.FinderInfo`). Copying files across filesystems that drop xattrs will strip forks — export classic applications as [MacBinary](#archives-and-disk-images) before moving them.
+
+## File and resource viewers
+
+Inspect classic Mac documents, graphics, sounds, application resources, and metadata directly inside AfterTalk — press **⌘O** (or double-click) for the Content Viewer, choose **View Resources** for the Resource Fork Viewer, press **⌘I** for **Get Info**, and press **Escape** to close any viewer dialog.
+
+### SimpleText & TeachText rich-text viewer
+
+When a `TEXT` document includes a `'styl'` (`StScrpRec`) resource, AfterTalk renders its classic typography directly: classic Font Manager IDs (Chicago, Charcoal, Geneva, Monaco, New York, Times, Helvetica, Courier, Palatino, Symbol, and more), **bold**, *italic*, underline, outline, shadow, and 48-bit `RGBColor` text inks (contrast-lifted in Dark Platinum). Toggle **Styled View**, switch character encoding (**Auto**, **MacRoman**, **UTF-8**), load files up to 16 MB, or click **Copy All**.
+
+![AfterTalk Content Viewer rendering a SimpleText styled document with Chicago, Helvetica, Geneva, and Monaco fonts, colors, underline, outline, and shadow](/AfterTalk/gui/light/viewer-simpletext.png)
+![AfterTalk Content Viewer rendering a SimpleText styled document with Chicago, Helvetica, Geneva, and Monaco fonts, colors, underline, outline, and shadow](/AfterTalk/gui/dark/viewer-simpletext.png)
+
+*SimpleText `'styl'` rich-text preview in AfterTalk*
+
+### QuickDraw `PICT` and image previews
+
+Pure-Swift QuickDraw `PICT` v1 and v2 / Extended v2 decoding handles standalone `.pict`/`.pct` files (stripping the 512-byte header automatically) and `'PICT'` resources — covering `BitsRect`/`PackBitsRect`/`DirectBitsRect`, `CompressedQuickTime` JPEG/PNG payloads, and QuickDraw vector/text opcodes — alongside standard raster images (PNG, JPEG, GIF, BMP, TIFF on macOS; PNG + `PICT` on Linux), with **Fit to Window** and **Export PNG…**.
+
+![AfterTalk Content Viewer rendering a QuickDraw PICT v2 graphic with rainbow stripes and Export PNG button](/AfterTalk/gui/light/viewer-pict.png)
+![AfterTalk Content Viewer rendering a QuickDraw PICT v2 graphic with rainbow stripes and Export PNG button](/AfterTalk/gui/dark/viewer-pict.png)
+
+*QuickDraw PICT v2 file viewer with PNG export*
+
+### Playable `'snd '` sound resources
+
+Sampled `'snd '` resources (Sound Manager Format 1 and HyperCard Format 2; `stdSH`, `extSH`, and `cmpSH` headers; uncompressed PCM, **MACE 3:1**, **MACE 6:1**, **IMA 4:1 ADPCM**, **G.711 μ-Law**, and **A-Law**) render with a waveform preview, live playhead, **Play / Stop** controls, and **Export WAV…**.
+
+![AfterTalk Resource Viewer inspecting a classic Mac snd sound resource with waveform visualization and Play and Export WAV buttons](/AfterTalk/gui/light/viewer-sound.png)
+![AfterTalk Resource Viewer inspecting a classic Mac snd sound resource with waveform visualization and Play and Export WAV buttons](/AfterTalk/gui/dark/viewer-sound.png)
+
+*Playable `'snd '` sound resource with waveform and WAV export*
+
+### 3-pane Resource Fork Viewer
+
+Modeled on [ResEdit](https://macintoshgarden.org/apps/resedit), the Resource Viewer transparently decompresses System `dcmp 0–3` resources across three panes (types, IDs/names, and inspector with a **Show Hex** toggle):
+
+| Resource types | Preview |
+| --- | --- |
+| `ICN#`, `icl8`, `icl4`, `ics#`, `ics8`, `ics4` | 2× and 1× classic pixel-art icons with companion masks |
+| `PICT` | Rendered QuickDraw picture with **Fit** toggle and **Export PNG…** |
+| `snd ` | Sampled waveform, **Play / Stop**, and **Export WAV…** |
+| `styl`, `TEXT` | Rendered [SimpleText](https://macintoshgarden.org/apps/simpletext) preview plus **Style Table** (offset, font, size, style bits, RGB swatch) |
+| `STR `, `STR#` | Decoded MacRoman Pascal string and numbered string lists |
+| `vers` | Parsed major/minor/bugfix version, release stage, short version, and Get Info string |
+| All other types (`CODE`, `MENU`, `DLOG`, `BNDL`, etc.) | Formatted hex and ASCII inspector |
+
+![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](/AfterTalk/gui/light/resource-viewer.png)
+![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](/AfterTalk/gui/dark/resource-viewer.png)
+
+*3-pane Resource Fork Viewer displaying a decoded `icl8` color icon and hex dump*
+
+### Get Info metadata inspector
+
+Press **⌘I** on any file or folder to view its 32×32 icon, rename it, inspect separate **Data Fork** and **Resource Fork** sizes and timestamps, change its 7-color Finder **Label**, edit 4-character **Type** and **Creator** codes (or click **Detect** to infer them from file contents), and toggle **Locked** and **Invisible** flags.
+
+![AfterTalk Get Info window for SimpleText showing data and resource fork sizes, Finder label, and Type and Creator codes](/AfterTalk/gui/light/get-info.png)
+![AfterTalk Get Info window for SimpleText showing data and resource fork sizes, Finder label, and Type and Creator codes](/AfterTalk/gui/dark/get-info.png)
+
+*Inspecting and editing classic Mac metadata in Get Info*
+
+## Archives and disk images
+
+### Browse Classic HFS disk images
+
+AfterTalk opens read-only Classic HFS disk images in a Platinum Finder window (Icon and List views) — supporting raw HFS (`.dsk`, `.hfv`), [Disk Copy](https://macintoshgarden.org/apps/disk-copy) 4.2 (`.img`, `.dc42`), uncompressed Apple Partition Map `.img`/`.smi`, and MacBinary-wrapped variants.
+
+- Choose **File → Open Disk Image…** for a local image, or right-click an image on a shared disk and choose **Browse Disk Image…**.
+- Extract individual files or the entire volume locally (**Extract to Disk…**), export as MacBinary III, or copy items straight into an open writable AFP window.
+
+![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](/AfterTalk/gui/light/disk-image.png)
+![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](/AfterTalk/gui/dark/disk-image.png)
+
+*Browsing a Disk Copy 4.2 HFS disk image in AfterTalk*
+
+### Unpack StuffIt, MacBinary & BinHex
+
+Right-click any archive on a shared volume to unpack it while preserving both forks, Type/Creator codes, and Finder metadata (extracts directly onto writable volumes, or prompts for a local folder on read-only volumes):
+
+- **[StuffIt](https://macintoshgarden.org/apps/stuffit-expander-55) (`.sit` & classic Mac-fork `.sea`):** Choose **Extract StuffIt Archive…** (supports StuffIt Classic 1.5–4.x and StuffIt 5, compression Methods 0, 1, 2, 3, 13, and 15).
+- **MacBinary I/II/III (`.bin`) & BinHex 4.0 (`.hqx`):** Choose **Decode MacBinary/BinHex…**, or enable automatic decoding on upload in Finder settings. Right-click any file and choose **Export as MacBinary (.bin)…** to create a portable MacBinary III copy.
+
+### Work with local archives from Terminal
+
+```bash
+aft mac inspect Fonts.sit
+aft mac decode Fonts.sit --output-dir ./Unpacked
+aft mac diskimage list Utilities.dsk
+aft mac resources SimpleText.bin
+aft mac icon SimpleText.bin --size 32 --output simpletext.png
+```
+
+See [`aft mac`](/AfterTalk/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for every encode, decode, disk image, resource, and icon flag.

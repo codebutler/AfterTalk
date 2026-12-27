@@ -37,7 +37,7 @@ const features = [
   },
   {
     slug: 'peers',
-    title: 'Internet peering',
+    title: 'Internet Peering',
     icon: 'peers_32.png',
     image: { gui: '09-peers' },
     alt: 'Trusted peers in AfterTalk with their connection status and shared services',
@@ -45,14 +45,15 @@ const features = [
   },
 ];
 const guides = [
-  ['transports', 'appleTalk_32.png', 'Connect Macs over Ethernet, LocalTalk or USB'],
-  ['mounts', 'finder_32.png', 'Open a vintage Mac’s disks in Finder or on Linux'],
-  ['dial-in', 'modem_32.png', 'Connect a Mac by modem or serial cable'],
-  ['macip', 'macip_32.png', 'Get a LocalTalk Mac online'],
-  ['tls-bridge', 'proxy_32.png', 'Connect classic mail, news and chat apps'],
-  ['network-tools', 'tools_32.png', 'Inspect AppleTalk zones, nodes and packets'],
-  ['time', 'time_32.png', 'Set a vintage Mac’s clock from your computer'],
-  ['compatibility', 'devices_32.png', 'Supported vintage Macs and operating systems'],
+  ['docs/transports/', 'appleTalk_32.png', 'Connect Macs over Ethernet, LocalTalk or USB'],
+  ['docs/file-sharing/#file-and-resource-viewers', 'finder_32.png', 'Preview SimpleText, PICT, sounds, resource forks and archives'],
+  ['docs/file-sharing/#mounting-shared-disks', 'volume_32.png', 'Mount vintage Mac disks in Finder or on Linux'],
+  ['docs/dial-in/', 'modem_32.png', 'Connect a Mac by modem or serial cable'],
+  ['docs/dial-in/#macip', 'macip_32.png', 'Get a LocalTalk Mac online'],
+  ['docs/retro-proxy/#retro-tls-bridge', 'proxy_32.png', 'Connect classic mail, news and chat apps'],
+  ['docs/network-tools/', 'tools_32.png', 'Inspect AppleTalk zones, nodes and packets'],
+  ['docs/time/', 'time_32.png', 'Set a vintage Mac’s clock from your computer'],
+  ['docs/compatibility/', 'devices_32.png', 'Supported vintage Macs and operating systems'],
 ] as const;
 ---
 
@@ -77,24 +78,22 @@ const guides = [
   </head>
   <body>
     <a class="skip" href="#content">Skip to main content</a>
-    <header><div class="wrap"><Nav home /></div></header>
+    <header id="site-header"><div class="wrap"><Nav home /></div></header>
     <main id="content">
       <section class="cover">
         <div class="hero wrap">
           <div class="copy">
-            <h1>
+            <h1 id="hero-brand">
               <img src={base + 'mac.svg'} alt="" width="64" height="72" />
               <span>AfterTalk</span>
             </h1>
             <p>{description}</p>
             <div class="actions">
               <a class="button default" href={base + 'docs/start/'}>Get started</a>
-              <a class="button" href="https://github.com/codebutler/AfterTalk/releases/latest">Download</a>
             </div>
           </div>
           <div class="preview">
             <div class="stack">
-              <div class="colors"></div>
               <div class="shot" id="shot-macos">
                 <PlatinumImage
                   name="aftertalk-action"
@@ -191,11 +190,11 @@ const guides = [
         }
       </section>
       <section class="topics wrap">
-        <h2>More guides</h2>
+        <h2>More documentation</h2>
         <div>
           {
-            guides.map(([slug, icon, label]) => (
-              <a href={base + 'docs/' + slug + '/'}>
+            guides.map(([href, icon, label]) => (
+              <a href={base + href}>
                 <img
                   class="pixel-icon"
                   src={base + 'icons/' + icon}
@@ -228,6 +227,39 @@ const guides = [
             button.setAttribute('aria-pressed', String(selected));
             document.getElementById(button.getAttribute('aria-controls')!)!.hidden = !selected;
           }
+        });
+      }
+
+      const siteHeader = document.getElementById('site-header');
+      const heroBrand = document.getElementById('hero-brand');
+      const headerBrand = siteHeader?.querySelector<HTMLAnchorElement>('.brand');
+      if (siteHeader && heroBrand) {
+        const updateHeader = () => {
+          const stuck = window.scrollY > 4;
+          const showBrand = heroBrand.getBoundingClientRect().bottom <= siteHeader.offsetHeight;
+          siteHeader.classList.toggle('stuck', stuck);
+          siteHeader.classList.toggle('show-brand', showBrand);
+          if (headerBrand) {
+            headerBrand.tabIndex = showBrand ? 0 : -1;
+            headerBrand.setAttribute('aria-hidden', showBrand ? 'false' : 'true');
+          }
+        };
+        let ticking = false;
+        const onScroll = () => {
+          if (ticking) return;
+          ticking = true;
+          requestAnimationFrame(() => {
+            ticking = false;
+            updateHeader();
+          });
+        };
+        updateHeader();
+        window.addEventListener('scroll', onScroll, { passive: true });
+        window.addEventListener('resize', updateHeader, { passive: true });
+        headerBrand?.addEventListener('click', (e) => {
+          e.preventDefault();
+          const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
         });
       }
     </script>

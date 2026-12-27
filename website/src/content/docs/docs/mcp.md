@@ -1,17 +1,18 @@
 ---
-title: Connect an assistant with MCP
-description: Let an assistant discover Macs, review its activity and control access from AfterTalk.
+title: MCP & AI assistants
+description: Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
 ---
 
-An assistant that supports the Model Context Protocol (MCP) can use AfterTalk to find computers and explore shared files. Try asking which Macs offer file sharing before giving it permission to make changes.
+AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server so AI assistants can discover vintage Macs, browse and transfer files, inspect resource forks, manage services, print, and run AppleScript — with per-client approval and optional Read-Only Mode.
 
 ## Connect through the desktop app
 
-1. Open **Settings → MCP**. Select **Read-Only Mode** and click **Start** if the server is off.
-2. Click **Agent Instructions…** to open the guided setup window for Claude Code, Claude Desktop, Codex, Cursor, VS Code, or other MCP clients, and copy the command or JSON snippet for your assistant.
-3. To require the desktop app's approval and access settings, add `"--require-gui"` after `"mcp"` in the `args` array. Without that flag, the command can run independently if the app is unavailable.
-4. Reload the client. In AfterTalk's **Clients** list, select the pending request from your client and click **Approve**.
-5. Ask “Which file servers can you find on my network?” Click **Activity…** to see what the assistant called. To withdraw access, select the client and click **Revoke**.
+1. Open **Settings → MCP**, choose whether to enable **Read-Only Mode**, and click **Start** if the server is off.
+2. Configure your assistant using one of the setups below — or click **Agent Instructions…** in **Settings → MCP** to copy pre-filled snippets with your exact `aft` executable path.
+3. Restart or reload your assistant. The first time it connects, select it in AfterTalk’s **Clients** list and click **Approve**.
+4. Click **Activity…** to audit every tool call, or select a client and click **Revoke** to withdraw access.
+
+To require the desktop app’s approval and access policies (failing instead of falling back to standalone mode when the app is closed), add `"--require-gui"` to the `args` array (for example `["mcp", "--require-gui"]`).
 
 ![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](/AfterTalk/gui/light/mcp.png)
 ![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](/AfterTalk/gui/dark/mcp.png)
@@ -23,9 +24,109 @@ An assistant that supports the Model Context Protocol (MCP) can use AfterTalk to
 
 *Agent Setup Instructions in AfterTalk*
 
+> **macOS path note:** To put `aft` on your `PATH` (`/usr/local/bin/aft`) with one click, open **File → Setup Assistant…** and click **Install Command…** under **System Integration**. If `aft` is still not found (for example in GUI apps like Claude Desktop, Cursor, or VS Code that don’t inherit your shell `PATH`), replace `aft` with `/Applications/AfterTalk.app/Contents/MacOS/aft` — or click **Agent Instructions…** in **Settings → MCP** to copy snippets pre-filled with your exact executable path.
+
+## Setup by AI assistant
+
+### Claude Code
+
+Run in Terminal, then start Claude Code and approve it in **Settings → MCP**:
+
+```bash
+claude mcp add aftertalk -- aft mcp
+```
+
+### Claude Desktop
+
+Add to your Claude Desktop config file (if it already lists servers, add just the `"aftertalk"` entry), restart Claude Desktop, and approve it in **Settings → MCP**:
+
+- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Linux:** `~/.config/Claude/claude_desktop_config.json`
+
+```json title="claude_desktop_config.json"
+{
+  "mcpServers": {
+    "aftertalk": {
+      "command": "aft",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Codex
+
+Run in Terminal, or add the TOML table to `~/.codex/config.toml`, then restart Codex and approve it in **Settings → MCP**:
+
+```bash
+codex mcp add aftertalk -- aft mcp
+```
+
+```toml title="~/.codex/config.toml"
+[mcp_servers.aftertalk]
+command = "aft"
+args = ["mcp"]
+```
+
+### Cursor
+
+Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` inside a single project), restart Cursor, and approve it in **Settings → MCP**:
+
+```json title="~/.cursor/mcp.json"
+{
+  "mcpServers": {
+    "aftertalk": {
+      "command": "aft",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### VS Code
+
+Add to `.vscode/mcp.json` in your workspace (or run **MCP: Open User Configuration** to enable it everywhere), then approve it in **Settings → MCP**:
+
+```json title=".vscode/mcp.json"
+{
+  "servers": {
+    "aftertalk": {
+      "type": "stdio",
+      "command": "aft",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Other MCP clients
+
+Most stdio MCP clients accept the standard `mcpServers` JSON or launch command directly:
+
+```json title="mcp.json"
+{
+  "mcpServers": {
+    "aftertalk": {
+      "command": "aft",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+```bash
+aft mcp
+```
+
+For clients that connect over Streamable HTTP, turn on **Local HTTP Endpoint** in **Settings → MCP** and point your client at:
+
+```text
+http://127.0.0.1:8748/mcp
+```
+
 ## Run without the desktop app
 
-On a headless computer, have the client launch `aft` with its own access limits. This example for Cursor enables the core tools in read-only mode. If Cursor can't find `aft`, replace it with the full path to the executable.
+On a headless computer or Raspberry Pi, launch `aft mcp --standalone` directly with explicit profile and read-only limits:
 
 ```json title=".cursor/mcp.json"
 {
@@ -38,4 +139,4 @@ On a headless computer, have the client launch `aft` with its own access limits.
 }
 ```
 
-The standalone server communicates over standard input and output. It runs outside the desktop app's **Clients** list.
+Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. See [`aft mcp`](/AfterTalk/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.

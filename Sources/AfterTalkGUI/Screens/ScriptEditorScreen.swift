@@ -44,7 +44,7 @@ struct ScriptEditorScreen: Screen {
 
             Spacing()
 
-            // 2. Target Host & Program Linking Auth bar
+            // 2. Target Host bar
             renderTargetBar()
 
             Spacing()
@@ -138,15 +138,15 @@ struct ScriptEditorScreen: Screen {
         }
 
         // Right-aligned Open Dictionary... button linking cleanly to Program Linking's AETE viewer
-        let dictBtnWidth: Float = 136
-        let rightX = max(276, UI.contentRegionAvail.x + UI.cursorPos.x - dictBtnWidth)
+        let btnWidth: Float = 136
+        let rightX = max(276, UI.contentRegionAvail.x + UI.cursorPos.x - btnWidth)
         SameLine(offsetFromStartX: rightX)
-        Button("Open Dictionary...", size: ImVec2(dictBtnWidth, 0)) { [self] in
+        Button("Open Dictionary...", size: ImVec2(btnWidth, 0)) { [self] in
             appState.openDictionaryFromScriptEditor()
         }
     }
 
-    // MARK: - Target Host & Auth Bar
+    // MARK: - Target Host Bar
 
     @UIBuilder private func renderTargetBar() -> Void {
         let choices = editor.targetChoices(from: ppc)
@@ -164,17 +164,12 @@ struct ScriptEditorScreen: Screen {
             InputTextWithHint("##script_custom_eppc", hint: "eppc://192.168.1.50:3031", text: editor.$customEPPCAddress)
         }
 
-        SameLine(spacing: 12)
-        let authSummary: String = switch ppc.currentAuth {
-        case .guest: "Auth: Guest"
-        case .registeredUser(let user, _): "Auth: \(user)"
-        }
-        GenevaScope {
-            Text(authSummary).alignTextToFramePadding()
-        }
-
-        SameLine(spacing: 8)
-        Button("Program Linking...", size: ImVec2(126, 0)) { [self] in
+        // Right-aligned Program Linking... button aligned flush with Open Dictionary... above
+        let btnWidth: Float = 136
+        let minLeftX: Float = active.kind == .customEPPC ? 468 : 346
+        let rightX = max(minLeftX, UI.contentRegionAvail.x + UI.cursorPos.x - btnWidth)
+        SameLine(offsetFromStartX: rightX)
+        Button("Program Linking...", size: ImVec2(btnWidth, 0)) { [self] in
             appState.openProgramLinkingWindow()
         }
     }
@@ -285,20 +280,25 @@ struct ScriptEditorScreen: Screen {
 
     @UIBuilder private func renderStatusFooter() -> Void {
         let icons = SystemIconTextures.shared
-        if !editor.errorMessage.isEmpty {
-            if icons.stop32 != ImTextureID_Invalid {
-                Image(textureID: icons.stop32, size: ImVec2(14, 14))
-                SameLine(spacing: 6)
-            }
-            Caption(editor.statusMessage)
-        } else {
-            Caption(editor.statusMessage)
+        let hasErrorIcon = !editor.errorMessage.isEmpty && icons.stop32 != ImTextureID_Invalid
+        if hasErrorIcon {
+            Image(textureID: icons.stop32, size: ImVec2(14, 14))
+            SameLine(spacing: 6)
         }
+        Caption(editor.statusMessage)
 
-        let posText = "Ln \(editor.cursorLine), Col \(editor.cursorColumn)"
-        let posWidth = UI.calcTextSize(posText).x + 8
-        let rightX = max(240, UI.windowSize.x - posWidth - 16)
+        let authText: String = switch ppc.currentAuth {
+        case .guest: "Guest"
+        case .registeredUser(let user, _): "Signed in as \(user)"
+        }
+        let rightText = "\(authText)  ·  Ln \(editor.cursorLine), Col \(editor.cursorColumn)"
+        let rightWidth = UI.calcTextSize(rightText, font: AppFonts.geneva).x
+        let iconWidth: Float = hasErrorIcon ? 20 : 0
+        let leftWidth = iconWidth + UI.calcTextSize(editor.statusMessage, font: AppFonts.geneva).x
+        let contentStartX = UI.cursorPos.x
+        let contentRightEdge = contentStartX + UI.contentRegionAvail.x
+        let rightX = max(contentStartX + leftWidth + 16, contentRightEdge - rightWidth)
         SameLine(offsetFromStartX: rightX)
-        Caption(posText)
+        Caption(rightText)
     }
 }

@@ -1,11 +1,11 @@
 ---
-title: Network Inspector & Packet Monitor
-description: Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS Helper daemon.
+title: AppleTalk Tools
+description: Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
 ---
 
-AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like InterPoll. Use them to verify cables and routers, see every service advertised on your network, test round-trip latency, and decode live AppleTalk packets.
+AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to verify cables and routers, see every service advertised on your network, test round-trip latency, and decode live AppleTalk packets.
 
-## Open the diagnostic tools
+## Open AppleTalk Tools
 
 - **macOS menu bar:** Choose **Network → Network Inspector…**, **Network → Packet Monitor…**, or **Network → Helper Monitor…**.
 - **Toolbar:** Click **Utilities** and choose **Network Inspector…**, **Packet Monitor…**, or **Helper Monitor…**.
@@ -25,7 +25,7 @@ The **Zones & NBP** tab scans your network for AppleTalk zones and queries every
 The remaining tabs inspect lower-level state:
 
 - **Routing Table:** Live view of RTMP routes and ZIP zone mappings when [AppleTalk Router](/AfterTalk/docs/routing/) is running.
-- **MacIP Leases:** Active IPv4 leases assigned by [MacIP](/AfterTalk/docs/macip/).
+- **MacIP Leases:** Active IPv4 leases assigned by [MacIP](/AfterTalk/docs/dial-in/#macip).
 - **Resolve:** Look up an NBP name or AppleTalk address (`net.node.socket`) and resolve its Ethernet MAC address via AARP.
 - **Ping:** Send AEP echo requests to an NBP name or AppleTalk address and measure packet loss and round-trip time.
 
@@ -40,14 +40,13 @@ Packet Monitor decodes **AARP**, **DDP**, **RTMP**, **ZIP**, **NBP**, **ATP**, *
 
 *Live AppleTalk packet dissector in AppleTalk Tools*
 
-## Helper Monitor (macOS)
+## AfterTalk Helper Monitor (macOS)
 
-On macOS, **Helper Monitor** connects to the background `AfterTalkHelper` daemon over XPC. Use it when troubleshooting physical Ethernet permissions or Finder mounts:
+On macOS, **Helper Monitor** connects over XPC to the background `AfterTalkHelper` daemon (polling every 2 seconds while open) to diagnose physical Ethernet (`/dev/bpf`) access and Finder FSKit sessions:
 
-- **Connections:** Shows active helper clients and open network sessions by protocol.
-- **Log:** Streams live diagnostic messages from the helper daemon.
-
-If Helper Monitor reports **Not Connected**, click **Enable Helper** (or **Finder Settings…**) to register and approve it in System Settings.
+- **Status bar:** Displays `AfterTalk Helper: Connected` with active client and session counts, or `AfterTalk Helper: Not Connected` with an **Enable Helper** / **Finder Settings…** button to register and approve the daemon in System Settings.
+- **Connections tab:** Lists every active session proxied through the helper (**Protocol** — `TCP/IP` or `AppleTalk` — **Server**, **Started**, and **Session** ID).
+- **Log tab:** Streams the last 500 timestamped helper log entries with **Copy Log** and **Clear Log** buttons.
 
 ## Diagnostics from Terminal
 
@@ -70,4 +69,4 @@ aft talk ping --interface en0 Mac9 --count 4 --size 32
 aft talk sniff --interface en0 --filter nbp,asp,zip --hex
 ```
 
-To check TCP/IP discovery protocols as well, run `aft talk discover --slp` (for Mac OS 8.5–9 Network Browser) or `aft talk discover --bonjour` (for Mac OS X).
+To check TCP/IP discovery protocols as well, run `aft talk discover --slp` (for Mac OS 8.5–9 Network Browser) or `aft talk discover --bonjour` (for Mac OS X). See [`aft talk`](/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--dial-in) in the [CLI reference](/AfterTalk/docs/cli/) for all discovery, ping, resolve, and packet-sniffer flags. For common connection problems, see [Troubleshooting](/AfterTalk/docs/troubleshooting/).

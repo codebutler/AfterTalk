@@ -9,10 +9,26 @@ export type VintageColumnKey =
   | 'time'
   | 'netboot';
 
+export type SupportStatus = 'full' | 'partial' | 'none';
+
+export interface CellSupport {
+  status: SupportStatus;
+  detail?: string;
+}
+
 export interface VintageColumn {
   key: VintageColumnKey;
   label: string;
-  title: string;
+  href: string;
+  description: string;
+}
+
+export interface HostColumn {
+  key: 'desktop' | 'cli' | 'mounts' | 'autoUpdate';
+  label: string;
+  href: string;
+  icon: string;
+  description: string;
 }
 
 export interface VintageRow {
@@ -24,23 +40,29 @@ export interface VintageRow {
 export interface HostRow {
   name: string;
   subtitle: string;
-  desktop: { supported: boolean; label?: string; detail?: string };
-  cli: { supported: boolean; label?: string; detail?: string };
-  mounts: string | null;
-  autoUpdate: { supported: boolean; label?: string; detail?: string };
-  note: string;
+  desktop: CellSupport;
+  cli: CellSupport;
+  mounts: CellSupport;
+  autoUpdate: CellSupport;
 }
 
 export const vintageColumns: VintageColumn[] = [
-  { key: 'files', label: 'Files', title: 'AFP file sharing' },
-  { key: 'print', label: 'Print', title: 'Virtual AppleTalk & LPR printing' },
-  { key: 'remote', label: 'Remote', title: 'Timbuktu Pro, Apple Network Assistant & ARD 1.x' },
-  { key: 'scripting', label: 'Scripting', title: 'Program Linking & AppleScript' },
-  { key: 'webProxy', label: 'Web Proxy', title: 'Retro Web Proxy & TLS Bridge' },
-  { key: 'macip', label: 'MacIP', title: 'TCP/IP over AppleTalk (MacIP)' },
-  { key: 'dialIn', label: 'Dial-In', title: 'ARAP & PPP Dial-In' },
-  { key: 'time', label: 'Time', title: 'TimeLord & SNTP clock sync' },
-  { key: 'netboot', label: 'NetBoot', title: 'NetBoot 1.0 (8.6) & 2.0 BSDP (9.x)' },
+  { key: 'files', label: 'Files', href: 'docs/file-sharing/', description: 'AFP file sharing' },
+  { key: 'print', label: 'Print', href: 'docs/printing/', description: 'Virtual AppleTalk & LPR printing' },
+  { key: 'remote', label: 'Remote', href: 'docs/remote/', description: 'Apple Network Assistant, ARD 1.x & Timbuktu Pro' },
+  { key: 'scripting', label: 'Scripting', href: 'docs/linking/', description: 'Program Linking & AppleScript' },
+  { key: 'webProxy', label: 'Web Proxy', href: 'docs/retro-proxy/', description: 'Retro Web Proxy & TLS Bridge' },
+  { key: 'macip', label: 'MacIP', href: 'docs/dial-in/#macip', description: 'TCP/IP over AppleTalk (MacIP)' },
+  { key: 'dialIn', label: 'Dial-In', href: 'docs/dial-in/', description: 'ARAP & PPP Dial-In' },
+  { key: 'time', label: 'Time', href: 'docs/time/', description: 'TimeLord & SNTP clock sync' },
+  { key: 'netboot', label: 'NetBoot', href: 'docs/netboot/', description: 'NetBoot 1.0 (8.6) & 2.0 BSDP (9.x)' },
+];
+
+export const hostColumns: HostColumn[] = [
+  { key: 'desktop', label: 'Desktop App', href: 'docs/install/', icon: 'aftertalk_32.png', description: 'AfterTalk desktop app' },
+  { key: 'cli', label: 'CLI', href: 'docs/cli/', icon: 'tools_32.png', description: 'aft command-line tool' },
+  { key: 'mounts', label: 'Mounts', href: 'docs/file-sharing/#mounting-shared-disks', icon: 'volume_32.png', description: 'Native OS disk mounting' },
+  { key: 'autoUpdate', label: 'Auto-Update', href: 'docs/install/', icon: 'application_32.png', description: 'Built-in and package repository updates' },
 ];
 
 export const vintageRows: VintageRow[] = [
@@ -48,10 +70,10 @@ export const vintageRows: VintageRow[] = [
     name: 'System 6.0.8',
     arch: '68k',
     support: {
-      files: 'AFP 1.1',
-      print: 'ImageWriter & LaserWriter',
-      macip: 'MacTCP',
-      time: 'TimeLord',
+      files: 'AFP 1.1 over AppleTalk',
+      print: 'ImageWriter II & LaserWriter',
+      macip: 'MacTCP over AppleTalk',
+      time: 'TimeLord over AppleTalk',
     },
   },
   {
@@ -59,35 +81,35 @@ export const vintageRows: VintageRow[] = [
     arch: 'GS/OS 6.0.1 · 65C816',
     support: {
       files: 'AFP 1.1 / 2.0 + ProDOS Info',
-      print: 'ImageWriter & LaserWriter',
-      time: 'TimeLord',
+      print: 'ImageWriter II & LaserWriter',
+      time: 'TimeLord over AppleTalk',
     },
   },
   {
     name: 'System 7.5–7.6.1',
     arch: '68k / PPC',
     support: {
-      files: 'AFP 2.1',
-      print: 'ImageWriter, LaserWriter, DeskWriter, StyleWriter',
+      files: 'AFP 2.1 (AppleTalk; TCP/IP with AppleShare Client 3.7+)',
+      print: 'ImageWriter II/LQ, LaserWriter, DeskWriter, StyleWriter',
       remote: 'Timbuktu Pro 3–5',
-      scripting: 'Program Linking & AppleScript',
+      scripting: 'Program Linking (ADSP) & AppleScript',
       webProxy: 'Retro Proxy & TLS Bridge',
       macip: 'MacTCP / Open Transport',
-      dialIn: 'ARAP & PPP',
-      time: 'TimeLord',
+      dialIn: 'ARAP 1.0/2.0 & PPP',
+      time: 'TimeLord over AppleTalk',
     },
   },
   {
     name: 'Mac OS 8.0–8.6',
     arch: '68k / PPC',
     support: {
-      files: 'AFP 2.1 / 2.2 (AppleTalk & TCP/IP)',
-      print: 'All virtual printers & LPR',
-      remote: 'ANA 3.6–4.0 & Timbuktu Pro',
-      scripting: 'Program Linking & AppleScript',
+      files: 'AFP 2.1 / 2.2 (AppleTalk, TCP/IP & SLP on 8.5+)',
+      print: 'All virtual AppleTalk printers & LPR',
+      remote: 'Apple Network Assistant 3.6–4.0 & Timbuktu Pro',
+      scripting: 'Program Linking (ADSP) & AppleScript',
       webProxy: 'Retro Proxy & TLS Bridge',
       macip: 'Open Transport',
-      dialIn: 'ARAP & PPP',
+      dialIn: 'ARAP 1.0/2.0 & PPP',
       time: 'TimeLord & SNTP (8.5+)',
       netboot: 'NetBoot 1.0 (Mac OS 8.6)',
     },
@@ -97,12 +119,12 @@ export const vintageRows: VintageRow[] = [
     arch: 'PPC',
     support: {
       files: 'AFP 2.2 (DHCAST128, AppleTalk, TCP/IP & SLP)',
-      print: 'All virtual printers & LPR',
-      remote: 'ANA 4.0, ARD 1.x & Timbuktu Pro',
+      print: 'All virtual AppleTalk printers & LPR',
+      remote: 'Apple Network Assistant 4.0, ARD 1.x & Timbuktu Pro',
       scripting: 'Program Linking (ADSP & eppc:// TCP 3031)',
       webProxy: 'Retro Proxy & TLS Bridge',
       macip: 'Open Transport',
-      dialIn: 'ARAP & PPP',
+      dialIn: 'ARAP 1.0/2.0 & PPP',
       time: 'TimeLord & SNTP',
       netboot: 'NetBoot 2.0 (BSDP)',
     },
@@ -113,7 +135,7 @@ export const vintageRows: VintageRow[] = [
     support: {
       files: 'AFP 3.0–3.2 over TCP/IP (DHX2, UTF-8, >2 GB, Bonjour)',
       print: 'LPR printing',
-      remote: 'Apple Remote Desktop 1.x',
+      remote: 'Apple Remote Desktop 1.0–1.2',
     },
   },
 ];
@@ -122,47 +144,45 @@ export const hostRows: HostRow[] = [
   {
     name: 'macOS 26+',
     subtitle: 'Apple Silicon & Intel',
-    desktop: { supported: true, detail: 'Universal signed & notarized .dmg app' },
-    cli: { supported: true, detail: 'Bundled aft CLI' },
-    mounts: 'Finder (FSKit)',
-    autoUpdate: { supported: true, label: 'Sparkle 2', detail: 'In-app Sparkle 2 updates' },
-    note: 'Universal signed .dmg & EtherTalk Helper',
+    desktop: { status: 'full', detail: 'Universal signed & notarized .dmg app with AfterTalk Helper for EtherTalk' },
+    cli: { status: 'full', detail: 'Bundled aft CLI inside AfterTalk.app' },
+    mounts: { status: 'full', detail: 'Finder (FSKit) native filesystem extension' },
+    autoUpdate: { status: 'full', detail: 'Sparkle 2 in-app updates' },
   },
   {
     name: 'macOS 15+ (source)',
     subtitle: 'Swift 6.2+',
-    desktop: { supported: true, detail: 'SwiftPM desktop app build' },
-    cli: { supported: true, detail: 'Built from source with swift build' },
-    mounts: null,
-    autoUpdate: { supported: false },
-    note: 'Build from source, no Finder FSKit',
+    desktop: { status: 'full', detail: 'SwiftPM desktop app built from source (no Finder FSKit)' },
+    cli: { status: 'full', detail: 'Built from source with swift build' },
+    mounts: { status: 'none', detail: 'Finder FSKit mounting requires macOS 26+' },
+    autoUpdate: { status: 'none', detail: 'Update from git and rebuild with Swift' },
   },
   {
     name: 'Linux (x86_64 & arm64)',
     subtitle: 'glibc 2.36+',
-    desktop: { supported: true, detail: 'Native Wayland & X11' },
-    cli: { supported: true, detail: 'aft CLI included in packages' },
-    mounts: 'FUSE 3',
-    autoUpdate: { supported: true, label: 'APT / Pacman', detail: 'Channel-aware updates via self-hosted APT, Pacman, or AppImage zsync' },
-    note: 'Wayland & X11, .deb / Arch / AppImage',
+    desktop: { status: 'full', detail: 'Native Wayland & X11 desktop app (OpenGL 3.3 Core; .deb, Arch Pacman, AppImage)' },
+    cli: { status: 'full', detail: 'aft CLI included in .deb, Pacman, and tarball releases' },
+    mounts: { status: 'full', detail: 'FUSE 3 native filesystem mounts' },
+    autoUpdate: { status: 'full', detail: 'APT / Pacman repositories or AppImage zsync' },
   },
   {
     name: 'Raspberry Pi (64-bit)',
     subtitle: 'Pi 3, 4, 5, Zero 2 W',
-    desktop: { supported: true, label: 'Pi 4 / 5', detail: 'Desktop app with automatic OpenGL ES 3.0 fallback on Pi 4 / 5' },
-    cli: { supported: true, detail: 'Zero-GUI aftertalk-cli .deb' },
-    mounts: 'FUSE 3',
-    autoUpdate: { supported: true, label: 'APT', detail: 'Updates via APT / .deb' },
-    note: 'Headless CLI .deb, GLES 3.0 on Pi 4/5',
+    desktop: {
+      status: 'full',
+      detail: 'Full Platinum desktop GUI on Raspberry Pi 4 & 5 (OpenGL ES 3.0 / Wayland & X11); headless aftertalk-cli package for Pi 3 & Zero 2 W',
+    },
+    cli: { status: 'full', detail: 'Zero-GUI aftertalk-cli .deb package' },
+    mounts: { status: 'full', detail: 'FUSE 3 native filesystem mounts' },
+    autoUpdate: { status: 'full', detail: 'Self-hosted APT repository (.deb)' },
   },
   {
     name: 'WebAssembly',
     subtitle: 'WASI reactor',
-    desktop: { supported: false, label: 'Browser module', detail: 'Embeddable browser module' },
-    cli: { supported: true, label: 'Node 22+', detail: 'Runs in Node.js 22+' },
-    mounts: 'Host API',
-    autoUpdate: { supported: false },
-    note: 'Pure-Swift AfterTalkEmbed.wasm',
+    desktop: { status: 'partial', detail: 'Pure-Swift AfterTalkEmbed.wasm browser module (no standalone desktop app)' },
+    cli: { status: 'partial', detail: 'Node.js 22+ host harness (no native aft CLI binary)' },
+    mounts: { status: 'full', detail: 'Host API — virtual volume callbacks supplied by host page' },
+    autoUpdate: { status: 'none', detail: 'Distributed as AfterTalkEmbed.wasm on GitHub Releases' },
   },
 ];
 
@@ -184,16 +204,21 @@ export function renderVintageMarkdownTable(): string {
   ].join('\n');
 }
 
+function formatHostCell(cell: CellSupport): string {
+  if (cell.status === 'full') return cell.detail ? `Yes (${cell.detail})` : 'Yes';
+  if (cell.status === 'partial') return cell.detail ? `Partial (${cell.detail})` : 'Partial';
+  return '—';
+}
+
 export function renderHostMarkdownTable(): string {
-  const header = ['Host platform', 'Desktop App', 'CLI (`aft`)', 'Native Mounts', 'Auto-Update', 'Notes'];
+  const header = ['Host platform', 'Desktop App', 'CLI (`aft`)', 'Mounts', 'Auto-Update'];
   const sep = header.map(() => '---');
   const rows = hostRows.map((row) => [
     `**${row.name}** (${row.subtitle})`,
-    row.desktop.supported ? (row.desktop.label ? `Yes (${row.desktop.label})` : 'Yes') : (row.desktop.label ?? '—'),
-    row.cli.supported ? (row.cli.label ? `Yes (${row.cli.label})` : 'Yes') : '—',
-    row.mounts ?? '—',
-    row.autoUpdate.supported ? (row.autoUpdate.label ? `Yes (${row.autoUpdate.label})` : 'Yes') : '—',
-    row.note,
+    formatHostCell(row.desktop),
+    formatHostCell(row.cli),
+    formatHostCell(row.mounts),
+    formatHostCell(row.autoUpdate),
   ]);
   return [
     `| ${header.join(' | ')} |`,

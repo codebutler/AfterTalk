@@ -13,6 +13,7 @@
 :root {
   color-scheme: light;
   --paper: #faf9f4;
+  --header-glass: rgba(250, 249, 244, 0.72);
   --ink: #19191e;
   --text: #393940;
   --quiet: #62636c;
@@ -43,18 +44,11 @@
   --well: #ffffff;
   --stripe-hi: #ffffff;
   --stripe-lo: #999999;
-  --rainbow: linear-gradient(
-    #6bab4e 0 16.667%,
-    #ffc341 16.667% 33.333%,
-    #fb853a 33.333% 50%,
-    #e34849 50% 66.667%,
-    #a35aa7 66.667% 83.333%,
-    #448ce2 83.333%
-  );
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
   --paper: #17181d;
+  --header-glass: rgba(23, 24, 29, 0.72);
   --ink: #f9f7ef;
   --text: #dedee3;
   --quiet: #b2b2bf;
@@ -94,6 +88,7 @@
   :root:not([data-theme='light']) {
     color-scheme: dark;
     --paper: #17181d;
+  --header-glass: rgba(23, 24, 29, 0.72);
     --ink: #f9f7ef;
     --text: #dedee3;
     --quiet: #b2b2bf;
