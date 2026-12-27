@@ -343,8 +343,8 @@ public final class NativeWindowManager {
         queuedOverlays.removeAll(keepingCapacity: true)
         activeTooltipThisFrame = false
 
-        // Dismiss non-modal popups if the application lost OS focus (unless capturing screenshots).
-        let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
+        // Dismiss non-modal popups if the application lost OS focus (unless capturing screenshots or running checks).
+        let isCapturing = HeadlessCaptureConfig.isCaptureOrCheckActive()
         if let host, !host.isAppActive, !isCapturing, !activePopups.isEmpty {
             activePopups.removeAll()
         }

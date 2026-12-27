@@ -3,10 +3,9 @@ import CImGui
 #if os(macOS)
 import AppKit
 import CoreGraphics
-import ImageIO
 import Metal
 import MetalKit
-import UniformTypeIdentifiers
+import QuartzCore
 
 /// The main application class that owns the Metal device, ImGui contexts, and native OS windows.
 ///
@@ -25,6 +24,9 @@ public final class Application {
 
     /// If set, the next Metal main-window frame is written to this PNG path after encoding.
     nonisolated(unsafe) public static var pendingFramebufferCapturePath: String?
+
+    /// Optional completion callback invoked after `pendingFramebufferCapturePath` is written.
+    @MainActor internal static var pendingFramebufferCaptureCompletion: (() -> Void)?
 
     public init() {}
 
@@ -45,7 +47,7 @@ public final class Application {
             NativeWindowManager.shared.requestSnapshot(to: url, focusedOnly: focusedOnly, completion: completion)
         } else {
             pendingFramebufferCapturePath = url.path
-            completion?()
+            pendingFramebufferCaptureCompletion = completion
         }
     }
 
@@ -84,45 +86,62 @@ public final class Application {
         onSettings: (() -> Void)?,
         onWillTerminate: (() -> Void)?
     ) {
+        let isHeadless = HeadlessCaptureConfig.isHeadlessCaptureMode()
         let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(isHeadless ? .prohibited : .regular)
 
         guard let device = MTLCreateSystemDefaultDevice(),
               let commandQueue = device.makeCommandQueue() else {
             return
         }
 
-        let dpiScale = Float(NSScreen.main?.backingScaleFactor ?? 1.0)
+        let screenScale = Float(NSScreen.main?.backingScaleFactor ?? 1.0)
+        let dpiScale = HeadlessCaptureConfig.effectiveBackingScale(screenScale: screenScale)
         ImGui_ImplMetal_Bridge_SetDevice(Unmanaged.passUnretained(device).toOpaque())
-        ImGui_ImplOSX_Bridge_SetFileDropCallback { cPath, _ in
-            guard let cPath else { return }
-            let path = String(cString: cPath)
-            let url = URL(fileURLWithPath: path)
-            DispatchQueue.main.async {
-                Application.onDropFile?(url)
+        if !isHeadless {
+            ImGui_ImplOSX_Bridge_SetFileDropCallback { cPath, _ in
+                guard let cPath else { return }
+                let path = String(cString: cPath)
+                let url = URL(fileURLWithPath: path)
+                DispatchQueue.main.async {
+                    Application.onDropFile?(url)
+                }
             }
         }
 
         if showsMainWindow {
-            runSingleWindowMode(
-                app: app,
-                device: device,
-                commandQueue: commandQueue,
-                dpiScale: dpiScale,
-                scene: scene,
-                menuElements: menuElements,
-                onConfigure: onConfigure,
-                onAbout: onAbout,
-                onCheckForUpdates: onCheckForUpdates,
-                onSettings: onSettings,
-                onWillTerminate: onWillTerminate
-            )
+            if isHeadless {
+                runSingleWindowHeadlessMode(
+                    app: app,
+                    device: device,
+                    commandQueue: commandQueue,
+                    dpiScale: dpiScale,
+                    scene: scene,
+                    onConfigure: onConfigure,
+                    onWillTerminate: onWillTerminate
+                )
+            } else {
+                runSingleWindowMode(
+                    app: app,
+                    device: device,
+                    commandQueue: commandQueue,
+                    dpiScale: dpiScale,
+                    scene: scene,
+                    menuElements: menuElements,
+                    onConfigure: onConfigure,
+                    onAbout: onAbout,
+                    onCheckForUpdates: onCheckForUpdates,
+                    onSettings: onSettings,
+                    onWillTerminate: onWillTerminate
+                )
+            }
         } else {
             runNativeMultiWindowMode(
                 app: app,
                 device: device,
                 commandQueue: commandQueue,
                 dpiScale: dpiScale,
+                isHeadless: isHeadless,
                 scene: scene,
                 menuElements: menuElements,
                 onConfigure: onConfigure,
@@ -142,6 +161,7 @@ public final class Application {
         device: MTLDevice,
         commandQueue: MTLCommandQueue,
         dpiScale: Float,
+        isHeadless: Bool,
         scene: S,
         menuElements: [NativeMenuElement]?,
         onConfigure: ((Float) -> Void)?,
@@ -168,7 +188,12 @@ public final class Application {
             CImGui_LoadDefaultVectorFont(13.0 * dpiScale)
         }
 
-        let macHost = MacNativeWindowHost(device: device, commandQueue: commandQueue, dpiScale: dpiScale)
+        let macHost = MacNativeWindowHost(
+            device: device,
+            commandQueue: commandQueue,
+            dpiScale: dpiScale,
+            isHeadless: isHeadless
+        )
         NativeWindowManager.shared.start(
             host: macHost,
             rootContext: rootCtx,
@@ -176,7 +201,10 @@ public final class Application {
             iniFilename: Self.iniFilePath()
         )
 
-        let renderTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in
+        let renderInterval: TimeInterval = isHeadless
+            ? HeadlessCaptureConfig.headlessFrameInterval
+            : (1.0 / 60.0)
+        let renderTimer = Timer(timeInterval: renderInterval, repeats: true) { _ in
             MainActor.assumeIsolated {
                 ImGuiBootstrap.prepareFrame()
                 NativeWindowManager.shared.beginFrame()
@@ -190,15 +218,18 @@ public final class Application {
         let appDelegate = AppDelegate(showsMainWindow: false, onWillTerminate: onWillTerminate)
         app.delegate = appDelegate
 
-        let menuController = menuElements.map {
-            NativeMenuController(appName: appName, menus: $0, onAbout: onAbout, onCheckForUpdates: onCheckForUpdates, onSettings: onSettings)
-        }
-        if let menuController {
-            app.mainMenu = menuController.mainMenu
-        }
+        var menuController: NativeMenuController?
+        if !isHeadless {
+            menuController = menuElements.map {
+                NativeMenuController(appName: appName, menus: $0, onAbout: onAbout, onCheckForUpdates: onCheckForUpdates, onSettings: onSettings)
+            }
+            if let menuController {
+                app.mainMenu = menuController.mainMenu
+            }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            NSApp.activate()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                NSApp.activate()
+            }
         }
         app.run()
 
@@ -210,6 +241,67 @@ public final class Application {
         ImGui.DestroyContext(rootCtx)
         CImGui_DestroySharedFontAtlas(sharedAtlas)
         _ = menuController
+    }
+
+    // MARK: - Headless Offscreen Single-Window Mode (macOS)
+
+    @MainActor
+    private func runSingleWindowHeadlessMode<S: Scene>(
+        app: NSApplication,
+        device: MTLDevice,
+        commandQueue: MTLCommandQueue,
+        dpiScale: Float,
+        scene: S,
+        onConfigure: ((Float) -> Void)?,
+        onWillTerminate: (() -> Void)?
+    ) {
+        ImGuiBootstrap.configureContext(
+            dpiScale: dpiScale,
+            showsMainWindow: true,
+            nativeWindowMode: false,
+            iniFilename: Self.iniFilePath()
+        )
+
+        ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
+
+        onConfigure?(dpiScale)
+        if ImGuiBootstrap.loadedFontCount == 0 {
+            CImGui_LoadDefaultVectorFont(13.0 * dpiScale)
+        }
+
+        let logicalWidth = max(1.0, Float(initialWindowSize.width))
+        let logicalHeight = max(1.0, Float(initialWindowSize.height))
+        guard let renderer = HeadlessMetalRenderer(
+            device: device,
+            commandQueue: commandQueue,
+            logicalWidth: logicalWidth,
+            logicalHeight: logicalHeight,
+            dpiScale: dpiScale,
+            scene: scene
+        ) else {
+            ImGui_ImplMetal_Bridge_Shutdown()
+            ImGui.DestroyContext(nil)
+            return
+        }
+
+        let renderTimer = Timer(
+            timeInterval: HeadlessCaptureConfig.headlessFrameInterval,
+            repeats: true
+        ) { _ in
+            MainActor.assumeIsolated {
+                renderer.renderFrame()
+            }
+        }
+        RunLoop.current.add(renderTimer, forMode: .common)
+
+        let appDelegate = AppDelegate(showsMainWindow: false, onWillTerminate: onWillTerminate)
+        app.delegate = appDelegate
+        app.run()
+
+        SystemTray.destroyAll()
+        renderTimer.invalidate()
+        ImGui_ImplMetal_Bridge_Shutdown()
+        ImGui.DestroyContext(nil)
     }
 
     // MARK: - Single-Window Mode (e.g. --widget-gallery)
@@ -302,14 +394,18 @@ public final class Application {
     }
 
     /// Activates the application, bringing it to the foreground.
+    /// No-op in headless offscreen capture mode.
     @MainActor
     public static func activate() {
+        guard !HeadlessCaptureConfig.isHeadlessCaptureMode() else { return }
         NSApplication.shared.activate()
     }
 
     /// Brings all visible application windows to the front.
+    /// No-op in headless offscreen capture mode.
     @MainActor
     public static func bringAllWindowsToFront() {
+        guard !HeadlessCaptureConfig.isHeadlessCaptureMode() else { return }
         if NativeWindowManager.shared.isEnabled {
             NativeWindowManager.shared.bringAllToFront()
         } else {
@@ -373,6 +469,112 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+@MainActor
+private final class HeadlessMetalRenderer<S: Scene> {
+    let commandQueue: MTLCommandQueue
+    let offscreenTexture: MTLTexture
+    let renderPassDescriptor: MTLRenderPassDescriptor
+    let logicalWidth: Float
+    let logicalHeight: Float
+    let dpiScale: Float
+    let scene: S
+    private var lastFrameTime: CFTimeInterval = 0
+
+    init?(
+        device: MTLDevice,
+        commandQueue: MTLCommandQueue,
+        logicalWidth: Float,
+        logicalHeight: Float,
+        dpiScale: Float,
+        scene: S
+    ) {
+        let texDesc = HeadlessCaptureConfig.makeOffscreenTextureDescriptor(
+            logicalWidth: logicalWidth,
+            logicalHeight: logicalHeight,
+            scale: dpiScale,
+            hasUnifiedMemory: device.hasUnifiedMemory
+        )
+        guard let offscreenTexture = device.makeTexture(descriptor: texDesc) else {
+            return nil
+        }
+        let renderPassDescriptor = MTLRenderPassDescriptor()
+        renderPassDescriptor.colorAttachments[0].texture = offscreenTexture
+        renderPassDescriptor.colorAttachments[0].loadAction = .clear
+        renderPassDescriptor.colorAttachments[0].storeAction = .store
+
+        self.commandQueue = commandQueue
+        self.offscreenTexture = offscreenTexture
+        self.renderPassDescriptor = renderPassDescriptor
+        self.logicalWidth = logicalWidth
+        self.logicalHeight = logicalHeight
+        self.dpiScale = dpiScale
+        self.scene = scene
+    }
+
+    func renderFrame() {
+        if PlatinumIsDarkMode() {
+            renderPassDescriptor.colorAttachments[0].clearColor = MTLClearColor(
+                red: 32.0 / 255.0, green: 32.0 / 255.0, blue: 46.0 / 255.0, alpha: 1.0
+            )
+        } else {
+            renderPassDescriptor.colorAttachments[0].clearColor = MTLClearColor(
+                red: 102.0 / 255.0, green: 102.0 / 255.0, blue: 153.0 / 255.0, alpha: 1.0
+            )
+        }
+
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+            return
+        }
+
+        ImGuiBootstrap.prepareFrame()
+        ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(renderPassDescriptor).toOpaque())
+
+        let io = ImGui.GetIO()
+        io.pointee.DisplaySize = ImVec2(logicalWidth, logicalHeight)
+        io.pointee.DisplayFramebufferScale = ImVec2(dpiScale, dpiScale)
+        let now = CACurrentMediaTime()
+        if lastFrameTime > 0 {
+            io.pointee.DeltaTime = max(1.0 / 240.0, min(0.1, Float(now - lastFrameTime)))
+        } else {
+            io.pointee.DeltaTime = 1.0 / 60.0
+        }
+        lastFrameTime = now
+        io.pointee.AppFocused = true
+
+        ImGuiBootstrap.applyFrameEnvironmentOverrides()
+        ImGui.NewFrame()
+
+        scene.render()
+        WindowFocusTracker.shared.endFrame()
+
+        ImGui.Render()
+
+        guard let renderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
+            return
+        }
+        ImGui_ImplMetal_Bridge_RenderDrawData(
+            ImGui.GetDrawData(),
+            Unmanaged.passUnretained(commandBuffer as MTLCommandBuffer).toOpaque(),
+            Unmanaged.passUnretained(renderEncoder as MTLRenderCommandEncoder).toOpaque()
+        )
+        renderEncoder.endEncoding()
+
+        let capturePath = Application.pendingFramebufferCapturePath
+        let captureCompletion = Application.pendingFramebufferCaptureCompletion
+        if capturePath != nil {
+            Application.pendingFramebufferCapturePath = nil
+            Application.pendingFramebufferCaptureCompletion = nil
+            HeadlessCaptureConfig.synchronizeTextureIfManaged(offscreenTexture, commandBuffer: commandBuffer)
+        }
+        commandBuffer.commit()
+        if let path = capturePath {
+            commandBuffer.waitUntilCompleted()
+            HeadlessCaptureConfig.writeBGRA8Texture(offscreenTexture, to: path)
+            captureCompletion?()
+        }
+    }
+}
+
 private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
@@ -428,16 +630,21 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
 
         renderEncoder.endEncoding()
         let capturePath = Application.pendingFramebufferCapturePath
+        let captureCompletion = Application.pendingFramebufferCaptureCompletion
         var captureTexture: MTLTexture?
         if capturePath != nil {
             Application.pendingFramebufferCapturePath = nil
+            Application.pendingFramebufferCaptureCompletion = nil
             captureTexture = Self.blitToShared(drawable.texture, device: device, commandBuffer: commandBuffer)
         }
         commandBuffer.present(drawable)
         commandBuffer.commit()
-        if let path = capturePath, let shared = captureTexture {
-            commandBuffer.waitUntilCompleted()
-            Self.writePNG(shared, to: path)
+        if let path = capturePath {
+            if let shared = captureTexture {
+                commandBuffer.waitUntilCompleted()
+                HeadlessCaptureConfig.writeBGRA8Texture(shared, to: path)
+            }
+            captureCompletion?()
         }
     }
 
@@ -452,7 +659,7 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
             height: texture.height,
             mipmapped: false
         )
-        desc.storageMode = .shared
+        desc.storageMode = device.hasUnifiedMemory ? .shared : .managed
         desc.usage = [.shaderRead]
         guard let readable = device.makeTexture(descriptor: desc),
               let blit = commandBuffer.makeBlitCommandEncoder()
@@ -461,57 +668,11 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
             return nil
         }
         blit.copy(from: texture, to: readable)
+        if readable.storageMode == .managed {
+            blit.synchronize(resource: readable)
+        }
         blit.endEncoding()
         return readable
-    }
-
-    private static func writePNG(_ texture: MTLTexture, to path: String) {
-        let width = texture.width
-        let height = texture.height
-        let bytesPerRow = width * 4
-        var pixels = Data(count: bytesPerRow * height)
-        pixels.withUnsafeMutableBytes { ptr in
-            guard let base = ptr.baseAddress else { return }
-            texture.getBytes(
-                base, bytesPerRow: bytesPerRow,
-                from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0
-            )
-        }
-
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.union(
-            CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)
-        )
-        guard let provider = CGDataProvider(data: pixels as CFData),
-              let image = CGImage(
-                width: width, height: height,
-                bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow,
-                space: colorSpace, bitmapInfo: bitmapInfo,
-                provider: provider, decode: nil, shouldInterpolate: false,
-                intent: .defaultIntent
-              )
-        else {
-            fputs("Framebuffer capture: could not build CGImage\n", stderr)
-            return
-        }
-
-        let url = URL(fileURLWithPath: path)
-        try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true
-        )
-        guard let dest = CGImageDestinationCreateWithURL(
-            url as CFURL, UTType.png.identifier as CFString, 1, nil
-        )
-        else {
-            fputs("Framebuffer capture: could not create PNG destination\n", stderr)
-            return
-        }
-        CGImageDestinationAddImage(dest, image, nil)
-        if CGImageDestinationFinalize(dest) {
-            fputs("Wrote framebuffer capture to \(path)\n", stderr)
-        } else {
-            fputs("Framebuffer capture: PNG finalize failed\n", stderr)
-        }
     }
 }
 
