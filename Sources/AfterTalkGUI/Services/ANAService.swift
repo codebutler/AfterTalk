@@ -125,13 +125,15 @@ final class ANARemoteScreenWindow: Identifiable {
     var lastPointerY: Int = -1
     var wasLeftMouseDown: Bool = false
 
-    /// Per-window modal state (Send Message, Lock Curtain, Inventory).
+    /// Per-window modal state (Send Message, Lock Curtain, Inventory, Copy Items, Quit Apps).
     @State var showSendMessageModal: Bool = false
     @State var messageTitleDraft: String = "Message from Administrator"
     @State var messageBodyDraft: String = ""
     @State var showLockCurtainModal: Bool = false
     @State var curtainMessageDraft: String = "Eyes on the front of the room."
     @State var showInventoryModal: Bool = false
+    @State var showCopyItemsModal: Bool = false
+    @State var showQuitAppsModal: Bool = false
 
     init(machine: ANALabMachine, controlMode: Bool) {
         self.machineID = machine.id
@@ -270,6 +272,22 @@ final class ANAService {
     @State var showPowerConfirmModal: Bool = false
     var pendingPowerAction: ANAPowerAction = .restart
 
+    // Copy Items & Quit Applications modal state (see ANAService+CopyQuit.swift)
+    @State var showCopyItemsModal: Bool = false
+    @State var copyItemsSourcePathDraft: String = ""
+    @State var copyItemsDestIndex: Int32 = 0
+    @State var copyItemsCustomPathDraft: String = "Macintosh HD:"
+    @State var copyItemsConflictMode: Int32 = 0
+    @State var copyItemsUnwrapArchives: Bool = true
+    @State var copyItemsInProgress: Bool = false
+    @State var copyItemsProgressFraction: Float = 0
+    @State var copyItemsProgressLabel: String = ""
+    @State var copyItemsErrorText: String = ""
+    var copyItemsTargetMachineID: String?
+
+    @State var showQuitAppsModal: Bool = false
+    var quitAppsTargetMachineID: String?
+
     enum PendingAuthAction {
         case observe(controlMode: Bool)
         case textChat
@@ -277,6 +295,14 @@ final class ANAService {
         case sendMessage(title: String, body: String)
         case setScreenLock(locked: Bool, message: String)
         case openApp(String)
+        case copyItems(
+            localPath: String,
+            destination: ANACopyDestination,
+            conflictPolicy: ANACopyConflictPolicy,
+            copyAndOpen: Bool,
+            unwrapArchives: Bool
+        )
+        case quitApplications
         case emptyTrash
         case logoutUser
         case powerAction(ANAPowerAction)
@@ -1104,7 +1130,7 @@ final class ANAService {
         promptPassword(for: machine, action: .openAudioDialog)
     }
 
-    private func promptPassword(for machine: ANALabMachine, action: PendingAuthAction) {
+    func promptPassword(for machine: ANALabMachine, action: PendingAuthAction) {
         pendingAuthMachineID = machine.id
         pendingAuthAction = action
         usernameDraft = machine.sessionUsername
@@ -1197,6 +1223,18 @@ final class ANAService {
                     self.setScreenLocked(for: machine, locked: locked, message: msg, useHelper: useHelper)
                 case .openApp(let name):
                     self.openApplication(name, on: machine, useHelper: useHelper)
+                case .copyItems(let localPath, let dest, let policy, let copyAndOpen, let unwrap):
+                    self.copyItems(
+                        localPath: localPath,
+                        destination: dest,
+                        conflictPolicy: policy,
+                        copyAndOpen: copyAndOpen,
+                        unwrapArchives: unwrap,
+                        on: machine,
+                        useHelper: useHelper
+                    )
+                case .quitApplications:
+                    self.quitApplications(on: machine, useHelper: useHelper)
                 case .emptyTrash:
                     self.emptyTrash(on: machine, useHelper: useHelper)
                 case .logoutUser:
@@ -1457,7 +1495,7 @@ final class ANAService {
         return fb
     }
 
-    private func refreshSyntheticVisuals(for machine: ANALabMachine) {
+    func refreshSyntheticVisuals(for machine: ANALabMachine) {
         guard let fb = renderSyntheticFramebuffer(for: machine, width: 640, height: 480) else { return }
         machine.updateThumbnail(from: fb)
         for win in remoteWindows where win.machineID == machine.id && win.isOpen {

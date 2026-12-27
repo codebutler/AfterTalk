@@ -1,0 +1,245 @@
+// ANAService+CopyQuit.swift
+// AfterTalkGUI
+//
+// MainActor service actions for authentic Apple Network Assistant 4.0 / ARD 1.x
+// Copy Items (`0x28`/`0x0F`/`0x2A`/`0x02`/`0x2B` dual-fork push + Copy & Open)
+// and Quit Applications (`0x41`, 0-byte payload).
+
+import Foundation
+import AppleNetworkAssistant
+import AfterTalkMCP
+import SwiftImGui
+
+/// Authentic ANA 4.0 `MENU 2900` destination choices (`Network_Assistant.pef @ 0x91B32`)
+/// exposed in the Classic Mac OS 9 Platinum Copy Items dialog.
+enum ANACopyDestinationChoice: Int32, CaseIterable {
+    case desktopFolder = 0
+    case topOfDisk = 1
+    case systemFolder = 2
+    case extensionsFolder = 3
+    case controlPanelsFolder = 4
+    case preferencesFolder = 5
+    case appleMenuItemsFolder = 6
+    case documentsFolder = 7
+    case fontsFolder = 8
+    case startupItemsFolder = 9
+    case shutdownItemsFolder = 10
+    case sameRelativeLocation = 11
+    case customPath = 12
+
+    static let labels: [String] = [
+        "Desktop Folder",
+        "Top Folder of the Disk",
+        "System Folder",
+        "Extensions Folder",
+        "Control Panels Folder",
+        "Preferences Folder",
+        "Apple Menu Items Folder",
+        "Documents Folder",
+        "Fonts Folder",
+        "Startup Items Folder",
+        "Shutdown Items Folder",
+        "Same Relative Location",
+        "Specify full path...",
+    ]
+
+    func destination(customPath: String) -> ANACopyDestination {
+        switch self {
+        case .desktopFolder: return .desktop
+        case .topOfDisk: return .topOfDisk
+        case .systemFolder: return .systemFolder
+        case .extensionsFolder: return .extensions
+        case .controlPanelsFolder: return .controlPanels
+        case .preferencesFolder: return .preferences
+        case .appleMenuItemsFolder: return .appleMenuItems
+        case .documentsFolder: return .documents
+        case .fontsFolder: return .fonts
+        case .startupItemsFolder: return .startupItems
+        case .shutdownItemsFolder: return .shutdownItems
+        case .sameRelativeLocation: return .sameRelative()
+        case .customPath:
+            return .customPath(customPath.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+}
+
+extension ANAService {
+
+    /// Open the Copy Items modal pre-targeted at `machine`.
+    func openCopyItemsModal(for machine: ANALabMachine, initialPath: String? = nil) {
+        selectedMachineID = machine.id
+        copyItemsTargetMachineID = machine.id
+        if let initialPath {
+            copyItemsSourcePathDraft = initialPath
+        }
+        copyItemsErrorText = ""
+        showCopyItemsModal = true
+    }
+
+    /// Open the Quit Applications confirmation modal pre-targeted at `machine`.
+    func openQuitAppsModal(for machine: ANALabMachine) {
+        selectedMachineID = machine.id
+        quitAppsTargetMachineID = machine.id
+        showQuitAppsModal = true
+    }
+
+    /// Copy a local file or folder (preserving dual forks + FinderInfo, with optional
+    /// MacBinary/BinHex unwrapping and Copy & Open) to `machine`.
+    func copyItems(
+        localPath: String,
+        destination: ANACopyDestination,
+        conflictPolicy: ANACopyConflictPolicy,
+        copyAndOpen: Bool,
+        unwrapArchives: Bool,
+        on machine: ANALabMachine,
+        useHelper: Bool
+    ) {
+        let trimmedPath = localPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPath.isEmpty else { return }
+
+        let displayName = URL(fileURLWithPath: (trimmedPath as NSString).expandingTildeInPath).lastPathComponent
+        let destLabel = destination.displayName
+
+        if isDemoMode {
+            if copyAndOpen {
+                var state = machine.syntheticState ?? ANASyntheticDesktop.State(
+                    computerName: machine.endpoint.name,
+                    desktopTheme: machine.desktopTheme
+                )
+                state.frontmostApplication = displayName
+                machine.syntheticState = state
+                refreshSyntheticVisuals(for: machine)
+                statusFeedback = "Copied and opened \"\(displayName)\" in \(destLabel) on \(machine.endpoint.name)."
+            } else {
+                statusFeedback = "Copied \"\(displayName)\" to \(destLabel) on \(machine.endpoint.name)."
+            }
+            for win in remoteWindows where win.machineID == machine.id {
+                win.statusText = copyAndOpen ? "Copied & opened \(displayName)" : "Copied \(displayName)"
+            }
+            return
+        }
+
+        if let session = machine.activeSession {
+            copyItemsInProgress = true
+            copyItemsProgressFraction = 0
+            copyItemsProgressLabel = "Preparing \(displayName)..."
+            statusFeedback = "Copying \"\(displayName)\" to \(machine.endpoint.name)..."
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer {
+                    self.copyItemsInProgress = false
+                }
+                do {
+                    // Load local file / forks / MacBinary off the cooperative thread pool.
+                    let item: ANACopyItem = try await withCheckedThrowingContinuation { cont in
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            do {
+                                let loaded = try ANACopyItemLoader.load(
+                                    fromLocalPath: trimmedPath,
+                                    unwrapArchives: unwrapArchives
+                                )
+                                cont.resume(returning: loaded)
+                            } catch {
+                                cont.resume(throwing: error)
+                            }
+                        }
+                    }
+
+                    let result = try await session.copyItem(
+                        item,
+                        to: destination,
+                        conflictPolicy: conflictPolicy,
+                        copyAndOpen: copyAndOpen
+                    ) { [weak self] update in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.copyItemsProgressFraction = Float(update.fractionCompleted)
+                            let pct = Int((update.fractionCompleted * 100.0).rounded())
+                            self.copyItemsProgressLabel = "Copying \(update.currentItemName) (\(pct)%)"
+                            self.statusFeedback = "Copying \"\(update.currentItemName)\" to \(machine.endpoint.name) (\(pct)%)..."
+                        }
+                    }
+
+                    self.copyItemsProgressFraction = 1.0
+                    let verb = result.openedAfterCopy ? "Copied and opened" : "Copied"
+                    let forkSummary = result.totalResourceForkBytes > 0
+                        ? " (\(result.totalDataForkBytes) B data + \(result.totalResourceForkBytes) B rsrc)"
+                        : " (\(result.totalDataForkBytes) B)"
+                    self.statusFeedback = "\(verb) \"\(item.name)\"\(forkSummary) to \(result.destination) on \(machine.endpoint.name)."
+                    self.errorMessage = ""
+                    for win in self.remoteWindows where win.machineID == machine.id {
+                        win.statusText = win.isControlMode ? "Controlling" : "Observing"
+                    }
+                } catch {
+                    self.errorMessage = PlatinumForm.friendlyError(error)
+                }
+            }
+        } else {
+            promptPassword(
+                for: machine,
+                action: .copyItems(
+                    localPath: trimmedPath,
+                    destination: destination,
+                    conflictPolicy: conflictPolicy,
+                    copyAndOpen: copyAndOpen,
+                    unwrapArchives: unwrapArchives
+                )
+            )
+        }
+    }
+
+    /// Quit all running applications on `machine` via authentic ANA 4.0 opcode `0x41`
+    /// (leaves Finder open on Classic Mac OS; logs out console user on Mac OS X ARD).
+    func quitApplications(on machine: ANALabMachine, useHelper: Bool) {
+        if isDemoMode {
+            var state = machine.syntheticState ?? ANASyntheticDesktop.State(
+                computerName: machine.endpoint.name,
+                desktopTheme: machine.desktopTheme
+            )
+            state.frontmostApplication = "Finder"
+            machine.syntheticState = state
+            if var inv = machine.inventory {
+                inv = ANAInventoryReport(
+                    computerName: inv.computerName,
+                    machineModel: inv.machineModel,
+                    cpuDescription: inv.cpuDescription,
+                    ramMegabytes: inv.ramMegabytes,
+                    osVersion: inv.osVersion,
+                    networkAssistantVersion: inv.networkAssistantVersion,
+                    appleTalkAddress: inv.appleTalkAddress,
+                    ipAddress: inv.ipAddress,
+                    macAddress: inv.macAddress,
+                    screenWidth: inv.screenWidth,
+                    screenHeight: inv.screenHeight,
+                    colorDepthBits: inv.colorDepthBits,
+                    frontmostApplication: "Finder",
+                    runningApplications: ["Finder"],
+                    mountedVolumes: inv.mountedVolumes,
+                    uptimeSeconds: inv.uptimeSeconds,
+                    isScreenLocked: inv.isScreenLocked,
+                    curtainMessage: inv.curtainMessage
+                )
+                machine.inventory = inv
+            }
+            refreshSyntheticVisuals(for: machine)
+            statusFeedback = "Quit all running applications on \(machine.endpoint.name)."
+            return
+        }
+
+        if let session = machine.activeSession {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let res = try await session.quitApplications(.allApplications)
+                    self.statusFeedback = res.message
+                    self.errorMessage = ""
+                } catch {
+                    self.errorMessage = PlatinumForm.friendlyError(error)
+                }
+            }
+        } else {
+            promptPassword(for: machine, action: .quitApplications)
+        }
+    }
+}

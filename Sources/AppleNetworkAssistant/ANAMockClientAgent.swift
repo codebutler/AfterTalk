@@ -33,6 +33,9 @@ public struct ANAMockAgentLog: Sendable, Equatable {
     public var openedItems: [ANAOpenItemRequest] = []
     public var emptyTrashCount: Int = 0
     public var logoutUserCount: Int = 0
+    public var quitApplicationsCount: Int = 0
+    public var copiedTransfers: [ANAMockCopiedTransfer] = []
+    public var abortedCopyTransferCount: Int = 0
     public var renamedTo: [String] = []
     public var failedAuthCount: Int = 0
     public var successfulAuthCount: Int = 0
@@ -456,7 +459,7 @@ public actor ANAMockClientAgent {
         }
     }
 
-    private enum PeerKey: Hashable, Sendable {
+    internal enum PeerKey: Hashable, Sendable {
         case appleTalk(AppleTalkAddress)
         case udp(ipv4: UInt32, port: UInt16)
     }
@@ -485,7 +488,7 @@ public actor ANAMockClientAgent {
         var audioPeers: [ANANetAddress] = []
     }
 
-    private var config: Configuration
+    internal var config: Configuration
     private let node: AppleTalkNode?
     private var ddpSocket: AppleTalkSocket?
     private var ddpTask: Task<Void, Never>?
@@ -499,9 +502,16 @@ public actor ANAMockClientAgent {
     private var activeChatPeer: PeerKey?
     private var activeChatRemoteLine: String = ""
     private var chatAutoResponder: (@Sendable (String) -> String?)?
-    private var desktopState: ANASyntheticDesktop.State
-    private var runningApps: [String]
-    private var log = ANAMockAgentLog()
+    internal var desktopState: ANASyntheticDesktop.State
+    internal var runningApps: [String]
+    internal var log = ANAMockAgentLog()
+    internal var copyQuitConfig = ANAMockCopyQuitConfig()
+    internal var fileTransferState = ANAMockFileTransferState()
+
+    /// Configure mock Copy Items & Quit Applications behavior (conflict simulation, packet drops, quit error injection).
+    public func setCopyQuitConfig(_ newConfig: ANAMockCopyQuitConfig) {
+        self.copyQuitConfig = newConfig
+    }
 
     /// Create a mock agent optionally attached to a virtual `AppleTalkNode` (DDP `0x27`/`0xAF`).
     public init(node: AppleTalkNode? = nil, configuration: Configuration = Configuration()) {
@@ -598,7 +608,7 @@ public actor ANAMockClientAgent {
 
     // MARK: - Authentic NetCommander Opcode Dispatch
 
-    private func send(_ dgram: ANADatagram, to peer: PeerKey) async {
+    internal func send(_ dgram: ANADatagram, to peer: PeerKey) async {
         switch peer {
         case .appleTalk(let addr):
             guard let sock = ddpSocket else { return }
@@ -620,7 +630,7 @@ public actor ANAMockClientAgent {
         }
     }
 
-    private func sendStatus(_ status: ANAStatusCode, forOpcode opcode: UInt16, to peer: PeerKey) async {
+    internal func sendStatus(_ status: ANAStatusCode, forOpcode opcode: UInt16, to peer: PeerKey) async {
         await send(ANAWireCodec.makeStatusReplyDatagram(echoedOpcode: opcode, status: status), to: peer)
     }
 
@@ -907,11 +917,7 @@ public actor ANAMockClientAgent {
             await sendStatus(.ok, forOpcode: dgram.handlerID, to: peer)
 
         case ANAOpcodes.logoutUser:
-            guard config.privileges.contains(.openQuitLogout) else {
-                await sendStatus(.noPrivileges, forOpcode: dgram.handlerID, to: peer); return
-            }
-            log.logoutUserCount += 1
-            await sendStatus(.ok, forOpcode: dgram.handlerID, to: peer)
+            await handleMockQuitApplications(from: peer)
 
         case ANAOpcodes.openApplication:
             guard config.privileges.contains(.openQuitLogout) else {
@@ -953,9 +959,17 @@ public actor ANAMockClientAgent {
             }
             await sendStatus(.ok, forOpcode: dgram.handlerID, to: peer)
 
+        case ANAOpcodes.fileTransferStart:
+            await handleMockFileTransferStart(dgram.payload, from: peer)
+
+        case ANAOpcodes.fileTransferData:
+            await handleMockFileTransferData(dgram.payload, from: peer)
+
+        case ANAOpcodes.fileTransferStatus:
+            await handleMockFileTransferProbe(dgram.payload, from: peer)
+
         case ANAOpcodes.audioControl:
             await handleAudioControl(dgram.payload, from: peer)
-
         case ANAOpcodes.screenControl:
             await handleScreenControl(dgram.payload, from: peer)
 

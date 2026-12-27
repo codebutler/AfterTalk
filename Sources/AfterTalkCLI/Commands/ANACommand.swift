@@ -46,6 +46,8 @@ struct ANACommand: AsyncParsableCommand {
             Lock.self,
             Unlock.self,
             Launch.self,
+            Copy.self,
+            Quit.self,
             Rename.self,
             EmptyTrash.self,
             Logout.self,

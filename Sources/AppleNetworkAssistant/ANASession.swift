@@ -73,6 +73,11 @@ public actor ANASession {
     internal var activeChatSession: ANAChatSession?
     /// Deduplication transaction ID for `0x42` Open Application / Item.
     private var openItemTxID: UInt32 = 1
+    /// Active Copy Items (`0x28`/`0x0F`/`0x2A`/`0x02`/`0x2B`) session counter and ACK queue.
+    internal var nextFileTransferSessionID: UInt16 = 0x1001
+    internal var fileTransferAckQueue: [ANAFileTransferAck] = []
+    internal var fileTransferAckWaiter: CheckedContinuation<ANAFileTransferAck?, Never>?
+    internal var fileCopyProgressContinuation: AsyncStream<ANAFileCopyProgress>.Continuation?
 
     internal init(
         endpoint: ANAClientEndpoint,
@@ -471,7 +476,17 @@ public actor ANASession {
             handleIncomingScreenData(datagram.payload)
             return
         }
-        // 5. Audio Announce / Talk data stream (`0x33`; Classic `PROc 1001` `FUN_00004bf2` / `FUN_00005cee`).
+        // 5. File Transfer ACK/NACK (`0x02`) & Copy Items Progress (`0x2B`).
+        if datagram.handlerID == ANAOpcodes.fileTransferAck {
+            handleIncomingFileTransferAck(datagram.payload)
+            return
+        }
+        if datagram.handlerID == ANAOpcodes.fileCopyProgress {
+            handleIncomingFileCopyProgress(datagram.payload)
+            return
+        }
+
+        // 6. Audio Announce / Talk data stream (`0x33`; Classic `PROc 1001` `FUN_00004bf2` / `FUN_00005cee`).
         if datagram.handlerID == ANAOpcodes.audioData {
             handleIncomingAudioData(datagram.payload)
             return
@@ -508,6 +523,11 @@ public actor ANASession {
 
         screenStreamContinuation?.finish()
         screenStreamContinuation = nil
+        fileTransferAckWaiter?.resume(returning: nil)
+        fileTransferAckWaiter = nil
+        fileTransferAckQueue.removeAll()
+        fileCopyProgressContinuation?.finish()
+        fileCopyProgressContinuation = nil
         audioStreamContinuation?.finish()
         audioStreamContinuation = nil
         activeAudioMode = nil
