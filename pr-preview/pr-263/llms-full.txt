@@ -7,7 +7,6 @@
 - [Get started](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/start/): Download AfterTalk, finish Setup Assistant, and make your first connection to a vintage Mac.
 - [Installation & platforms](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/): Install AfterTalk on macOS, Debian, Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, or build it from source.
 - [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/): Connect vintage Macs to AfterTalk over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, AURP, or TCP/IP.
-- [Browse a Mac’s files](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/files/): Sign in to a shared disk from the Chooser and copy files in either direction.
 - [File and resource viewers](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/viewers/): Preview SimpleText styled documents, QuickDraw PICT images, playable classic Mac sounds, resource forks, Get Info metadata, and HFS disk images in AfterTalk.
 - [Finder and FUSE](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mounts/): Mount a vintage Mac’s shared disk in the macOS Finder or as a folder on Linux.
 - [Archives and disk images](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/archives/): Recover files from a floppy image, unpack a StuffIt archive or inspect a Mac application’s resources.
@@ -16,7 +15,7 @@
 
 ## Classic Mac services
 
-- [File sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/): Share a folder from your Mac or Linux computer with vintage Macs, or open a vintage Mac’s shared disks in AfterTalk.
+- [File sharing (AppleShare)](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/): Use AfterTalk as an AppleShare file server for vintage Macs or as an AFP client to browse and manage their shared disks.
 - [Printing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/printing/): Print in both directions between vintage Macs and modern printers, or save printouts as PDF files.
 - [Remote control and screen sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/remote/): View and control a vintage Mac’s screen, or show a window from your computer on it.
 - [Program Linking and AppleScript](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
@@ -75,8 +74,8 @@ Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for
 
 ## 4. Pick your first task
 
-- **Browse a vintage Mac’s files:** Turn on file sharing on the Mac, then [open its disk in AfterTalk](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/files/).
-- **Share a folder to the vintage Mac:** [Share a folder from AfterTalk](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/) so it appears in the Mac’s Chooser.
+- **Browse a vintage Mac’s files:** Turn on file sharing on the Mac, then [connect to it as a client in AfterTalk](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#as-a-client).
+- **Share a folder to the vintage Mac:** [Run AfterTalk as an AppleShare server](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#as-a-server) so your folder appears in the Mac’s Chooser.
 - **Browse modern websites or print:** Try [Retro Proxy](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/retro-proxy/) or [Printing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/printing/).
 
 # Installation & platforms
@@ -325,47 +324,6 @@ If you would rather skip router setup, bypass Wi-Fi by connecting the two comput
 
 For Macs connected over a serial cable or modem, see [Dial-In](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/dial-in/). To give a LocalTalk-only Mac an IP address over AppleTalk, see [MacIP](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/macip/).
 
-# Browse a Mac’s files
-
-https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/files/
-
-Open a vintage Mac’s shared disk in AfterTalk to browse its folders and copy files in either direction.
-
-## Connect from the Chooser
-
-1. On the vintage Mac, enable file sharing and give your account access to the disk or folder you want.
-2. In AfterTalk's **Chooser**, select **AppleShare**. If your network has zones, pick the one containing the Mac.
-3. Select the server and click **OK**. If it doesn't appear, try [connecting by address](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/).
-4. Choose **Registered User** and enter the account name and password for that Mac. Use **Guest** only if the server allows it. Click **Connect**.
-5. Select a volume. Under **Open with**, choose **AfterTalk** and click **Open**.
-
-![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/chooser.png)
-![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/chooser.png)
-
-*The Chooser in AfterTalk*
-
-## Make a copy
-
-Double-click a folder to look inside. Right-click a file and choose **Get Info** to check its size and type before copying.
-
-- To bring a file here, right-click it, choose **Download…** and select a destination. For a folder, choose **Download Folder…**.
-- To send files to the Mac, open a writable folder, right-click the background and choose **Upload Files…**.
-- To carry a classic application on a drive that may discard its Mac-specific data, choose **Export as MacBinary (.bin)…**. [Decode the file](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/archives/) before using it again.
-
-![AfterTalk Finder window showing Macintosh HD in Icon View with classic Mac folders, Finder labels, and applications](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/finder-window.png)
-![AfterTalk Finder window showing Macintosh HD in Icon View with classic Mac folders, Finder labels, and applications](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/finder-window.png)
-
-*Browsing a vintage Mac’s shared disk in AfterTalk*
-
-![AfterTalk Get Info window for SimpleText showing data and resource fork sizes, Finder label, and Type and Creator codes](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/get-info.png)
-![AfterTalk Get Info window for SimpleText showing data and resource fork sizes, Finder label, and Type and Creator codes](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/get-info.png)
-
-*Inspecting a classic Mac application with Get Info*
-
-To preview SimpleText documents, QuickDraw PICT graphics, playable `'snd '` sounds, and resource forks directly inside AfterTalk, see [File and resource viewers](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/viewers/).
-
-If you want other programs on your computer to work directly with the shared files, [mount the disk with Finder or FUSE](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mounts/).
-
 # File and resource viewers
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/viewers/
@@ -374,7 +332,7 @@ AfterTalk includes built-in classic Mac file and resource viewers so you can ins
 
 ## Open a viewer
 
-- **Double-click** any file in an AfterTalk [Finder window](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/files/) (or press **⌘O** / choose **File → Open**) to open it in the Content Viewer. AfterTalk detects QuickDraw `PICT` files, standard images, SimpleText `'styl'` documents, and plain text automatically.
+- **Double-click** any file in an AfterTalk [Finder window](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#as-a-client) (or press **⌘O** / choose **File → Open**) to open it in the Content Viewer. AfterTalk detects QuickDraw `PICT` files, standard images, SimpleText `'styl'` documents, and plain text automatically.
 - Right-click a file with a resource fork and choose **View Resources** (or **File → View Resources**) to open the 3-pane ResEdit-style Resource Viewer.
 - Press **⌘I** (or right-click and choose **Get Info**) to inspect or edit classic Mac metadata.
 - Double-click a classic disk image (or choose **File → Open Disk Image…** for a local image) to browse its HFS volume directly.
@@ -470,7 +428,7 @@ https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mounts/
 
 Mount a vintage Mac’s shared disk on your computer to use its files in any application. On macOS, the disk appears in the Finder next to your other disks. On Linux, it appears as a folder. Classic Mac file information, including resource forks, stays with each file.
 
-Before you start, make sure you can [open the disk in AfterTalk](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/files/), and note the server address, your account name and the exact name of the disk.
+Before you start, make sure you can [connect to the disk in AfterTalk](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#as-a-client), and note the server address, your account name and the exact name of the disk.
 
 ## Mount in the Finder
 
@@ -526,7 +484,7 @@ AfterTalk can open a copy of a Mac disk and extract just the files you need. You
 
 ## Look inside a disk image
 
-1. On macOS, choose **File → Open Disk Image…** for a local image. For an image on a [shared disk](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/files/), right-click it in AfterTalk and choose **Browse Disk Image…**.
+1. On macOS, choose **File → Open Disk Image…** for a local image. For an image on a [shared disk](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#as-a-client), right-click it in AfterTalk and choose **Browse Disk Image…**.
 2. Open the folders on the image until you find the item you want.
 3. Right-click the item, choose **Extract to Disk…** and pick a destination.
 
@@ -640,51 +598,69 @@ Open the volume with **AfterTalk** first. If the files appear, check the [Finder
 
 Right-click empty space in the open volume and choose **Connection & Volume Info…**. Look for a shutdown notice or a message from the server administrator.
 
-# File sharing
+# File sharing (AppleShare)
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/
 
-AfterTalk shares a folder on your Mac or Linux computer as a disk that vintage Macs open from the Chooser, just like any other AppleShare server. Files you copy in either direction keep their classic Mac icons, file types and resource forks.
+AfterTalk works in both directions over AFP 1.1 through 3.2 (AppleTalk and TCP/IP): share folders from your modern Mac or Linux computer so they appear in a vintage Mac’s Chooser, or connect to a vintage Mac’s shared disks from AfterTalk. Resource forks, Type/Creator codes, Finder flags, labels, and Desktop Database icons are preserved in both directions (via native macOS extended attributes or AppleDouble `._*` sidecars on Linux).
 
-## Share a folder
+## As a server
 
-1. Make a folder called `Shared Files` and put a small text file in it so you can test the connection.
-2. In AfterTalk, open **Settings → AppleShare**. If AppleShare is running, click **Stop** before you change its settings.
-3. Enter `AfterTalk` as the **Server Name**. Under **Share on**, choose the network connection the vintage Mac uses.
-4. Under **Shared Folders**, click **Add…**, select your folder and click **Share Folder**. To change the name the Mac sees, select the folder, click **Edit…** and change **Volume Name**.
-5. Under **Access**, clear **Allow guests** and enter a **Username** and **Password**. Select **Read-only access** if Macs should only copy files from the folder. Click **Start**.
+Share one or more local folders as AppleShare volumes for System 6 through Mac OS X and Apple IIgs clients.
 
-To connect by IP address as well, select **Enable TCP/IP**. Mac OS 8.5 through 9 can also find the server in Network Browser if you select **Advertise via SLP**.
+1. Open **Settings → AppleShare** (click **Stop** first if the server is already running).
+2. Set **Server Name** (for example `AfterTalk`) and choose the transport(s) under **Share on**.
+3. Under **Shared Folders**, add each local folder and set its **Volume Name** and optional per-folder read-only or peer access rules.
+4. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests** for open read/write or read-only shares), then click **Start**.
+5. For TCP/IP clients (Mac OS 7.5+ with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372)+ and Mac OS X), enable **Enable TCP/IP** (port `548`), **Advertise via SLP** (Mac OS 8.5–9 Network Browser), and **Advertise via Bonjour** (Mac OS X).
 
 ![AppleShare settings in AfterTalk sharing two folders over AppleTalk and TCP/IP with Bonjour and SLP enabled](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/appleshare.png)
 ![AppleShare settings in AfterTalk sharing two folders over AppleTalk and TCP/IP with Bonjour and SLP enabled](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/appleshare.png)
 
-*AppleShare file sharing settings in AfterTalk*
+*AppleShare server settings in AfterTalk*
 
-## Open the disk on the vintage Mac
-
-1. Choose **Apple menu → Chooser**, make sure AppleTalk is **Active** and select **AppleShare**.
-2. Select **AfterTalk** and click **OK**. Sign in as a registered user with the name and password you entered in AfterTalk.
-3. Select **Shared Files** and click **OK**. The disk appears on the desktop. Open it and drag the text file to **Macintosh HD** to copy it.
+On the vintage Mac, open **Apple menu → Chooser → AppleShare**, select your AfterTalk server (or click **Server IP Address…** for TCP/IP), sign in, and mount the shared volume.
 
 ![Mac OS 9.2.2 with AfterTalk selected in the Chooser and the Shared Files disk open in the Finder](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/classic/file-sharing.png)
 
-*Mac OS 9.2.2 with the Shared Files disk from AfterTalk*
+*Mac OS 9.2.2 mounted to a folder shared by AfterTalk*
 
-When you’re finished, drag the **Shared Files** icon to the Trash to disconnect. The files stay in the folder on your computer.
-
-## Open a vintage Mac’s disk in AfterTalk
-
-On the vintage Mac, turn on file sharing and give your account access to the disk or folder. Then follow [Browse a Mac’s files](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/files/) to open it in AfterTalk. To use the disk in other applications, [mount it in Finder or on Linux](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mounts/).
-
-## Share a folder from Terminal
-
-This command shares `Shared Files` from your home folder as a read-only disk that guests can open. Replace `en0` with the network interface connected to the Mac.
+### Run from Terminal
 
 ```bash
-aft afp serve --interface en0 --name AfterTalk --read-only \
+aft afp serve --interface en0 --tcp --name AfterTalk --read-only \
   --volume "$HOME/Shared Files:Shared Files"
 ```
+
+See [`aft afp serve`](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/#aft-afp-serve) for authentication, guest policies, and transport flags.
+
+## As a client
+
+Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from AfterTalk’s Chooser.
+
+1. Enable File Sharing on the vintage Mac and grant access to the disk or folder.
+2. In AfterTalk’s **Chooser**, select **AppleShare** and pick the server from the list (or click **Server Address…** to connect directly by TCP/IP hostname/IP or AppleTalk `net.node.socket`).
+3. Authenticate as a **Registered User** (supports Guest, Cleartext, Randnum, 2-Way Randnum, DHCAST128, and DHX2) or **Guest**.
+4. Select a volume and choose **AfterTalk** under **Open with** to open it in AfterTalk’s built-in Platinum file browser — or choose **macOS Finder** / **File Manager (FUSE)** to [mount it natively in your OS](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mounts/).
+
+![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/chooser.png)
+![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/chooser.png)
+
+*The Chooser in AfterTalk*
+
+![AfterTalk Finder window showing Macintosh HD in Icon View with classic Mac folders, Finder labels, and applications](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/finder-window.png)
+![AfterTalk Finder window showing Macintosh HD in Icon View with classic Mac folders, Finder labels, and applications](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/finder-window.png)
+
+*Browsing a vintage Mac’s shared volume in AfterTalk*
+
+![AfterTalk Get Info window for SimpleText showing data and resource fork sizes, Finder label, and Type and Creator codes](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/get-info.png)
+![AfterTalk Get Info window for SimpleText showing data and resource fork sizes, Finder label, and Type and Creator codes](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/get-info.png)
+
+*Inspecting and editing classic Mac metadata with Get Info*
+
+- **Carrying classic apps across non-Mac filesystems:** Right-click any item and choose **Export as MacBinary (.bin)…** to bundle both forks and Finder metadata into a single portable file (see [Archives and disk images](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/archives/)).
+- **Previewing files & resources in place:** Double-click files or choose **View Resources** to inspect SimpleText documents, QuickDraw `PICT` graphics, playable `'snd '` sounds, and resource forks — see [File and resource viewers](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/viewers/).
+- **Native OS mounts & CLI:** To access shared volumes from any application on macOS or Linux, see [Finder and FUSE](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mounts/). For headless scripting, use [`aft afp connect`](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/#aft-afp-connect).
 
 # Printing
 

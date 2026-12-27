@@ -7,7 +7,6 @@
 - [Get started](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/start/): Download AfterTalk, finish Setup Assistant, and make your first connection to a vintage Mac.
 - [Installation & platforms](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/): Install AfterTalk on macOS, Debian, Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, or build it from source.
 - [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/): Connect vintage Macs to AfterTalk over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, AURP, or TCP/IP.
-- [Browse a Mac’s files](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/files/): Sign in to a shared disk from the Chooser and copy files in either direction.
 - [File and resource viewers](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/viewers/): Preview SimpleText styled documents, QuickDraw PICT images, playable classic Mac sounds, resource forks, Get Info metadata, and HFS disk images in AfterTalk.
 - [Finder and FUSE](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mounts/): Mount a vintage Mac’s shared disk in the macOS Finder or as a folder on Linux.
 - [Archives and disk images](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/archives/): Recover files from a floppy image, unpack a StuffIt archive or inspect a Mac application’s resources.
@@ -16,7 +15,7 @@
 
 ## Classic Mac services
 
-- [File sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/): Share a folder from your Mac or Linux computer with vintage Macs, or open a vintage Mac’s shared disks in AfterTalk.
+- [File sharing (AppleShare)](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/): Use AfterTalk as an AppleShare file server for vintage Macs or as an AFP client to browse and manage their shared disks.
 - [Printing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/printing/): Print in both directions between vintage Macs and modern printers, or save printouts as PDF files.
 - [Remote control and screen sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/remote/): View and control a vintage Mac’s screen, or show a window from your computer on it.
 - [Program Linking and AppleScript](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
