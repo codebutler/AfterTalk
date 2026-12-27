@@ -18,6 +18,7 @@ interface FeatureCard {
   title: string;
   icon: string;
   back: string;
+  backAlt: string;
   backWidth?: number;
   backHeight?: number;
   front: CompositeFront;
@@ -31,7 +32,13 @@ const features: FeatureCard[] = [
     title: 'Printing',
     icon: 'laserWriter_32.png',
     back: 'printing',
-    front: { src: 'classic/windows/macos9-lw8-print-dialog.png', width: 504, height: 314 },
+    backAlt: 'AfterTalk Print Server settings with virtual LaserWriter, ImageWriter, DeskWriter, and LPR printers enabled',
+    front: {
+      src: 'classic/windows/macos9-lw8-print-dialog.png',
+      width: 504,
+      height: 314,
+      alt: 'Mac OS 9.2.2 LaserWriter 8 Print dialog printing to AfterTalk LW',
+    },
     alt: 'AfterTalk Print Server settings with the Mac OS 9.2.2 LaserWriter 8 Print dialog printing to AfterTalk LW',
     text: 'Print in both directions: print from classic Mac apps to PDF files or a modern printer on your computer, or send files from your modern computer to a vintage AppleTalk printer.',
   },
@@ -40,9 +47,15 @@ const features: FeatureCard[] = [
     title: 'Remote control',
     icon: 'remoteControl_32.png',
     back: 'remote',
+    backAlt: 'AfterTalk Remote Control computer list showing vintage Macs on the AppleTalk network',
     backWidth: 1708,
     backHeight: 1166,
-    front: { gui: 'remote-screen', width: 1346, height: 1158 },
+    front: {
+      gui: 'remote-screen',
+      width: 1346,
+      height: 1158,
+      alt: 'AfterTalk Control window displaying Lab PowerMac G3’s live Mac OS 9 desktop',
+    },
     alt: 'AfterTalk Remote Control list with a live Control window showing Lab PowerMac G3’s Mac OS 9 desktop',
     text: 'See a vintage Mac’s screen in a window and control it with your own keyboard and mouse. You can also show a window from your computer on the vintage Mac’s screen.',
   },
@@ -51,7 +64,13 @@ const features: FeatureCard[] = [
     title: 'Web browsing',
     icon: 'proxy_32.png',
     back: 'proxy',
-    front: { src: 'classic/windows/macos9-ie5-hacker-news.png', width: 844, height: 652 },
+    backAlt: 'AfterTalk Retro Proxy settings with Retro HTTP Proxy and Retro TLS Bridge enabled',
+    front: {
+      src: 'classic/windows/macos9-ie5-hacker-news.png',
+      width: 844,
+      height: 652,
+      alt: 'Internet Explorer 5 on Mac OS 9.2.2 showing the Hacker News front page through AfterTalk',
+    },
     alt: 'AfterTalk Retro Proxy settings with Internet Explorer 5 on Mac OS 9.2.2 showing the Hacker News front page',
     text: 'Browse current websites in Netscape or Internet Explorer. AfterTalk loads each page, simplifies its layout and converts its images so the older browser can display them.',
   },
@@ -60,7 +79,13 @@ const features: FeatureCard[] = [
     title: 'Internet Peering',
     icon: 'peers_32.png',
     back: '09-peers',
-    front: { src: 'classic/windows/classic-chooser-zones.png', width: 473, height: 320 },
+    backAlt: 'AfterTalk Peers settings showing connected remote peers and shared AppleTalk zones',
+    front: {
+      src: 'classic/windows/classic-chooser-zones.png',
+      width: 473,
+      height: 320,
+      alt: 'Classic Mac OS Chooser browsing remote AppleTalk zones and AfterTalk file servers',
+    },
     alt: 'AfterTalk Peers settings with the Classic Mac OS Chooser browsing remote AppleTalk zones and servers',
     text: 'Link your vintage Mac network directly to a friend’s over the internet with a single invite code. Their Macs show up right in your Chooser to share files, print across town, or play classic LAN games like Marathon and Bolo without port forwarding or a VPN.',
   },
@@ -162,7 +187,13 @@ const guides = [
           <figure>
             <WindowComposite
               back="appleshare"
-              front={{ src: 'classic/windows/macos9-finder-shared.png', width: 416, height: 246 }}
+              backAlt="AfterTalk AppleShare File Sharing settings with Macintosh Files and Classic Software shared"
+              front={{
+                src: 'classic/windows/macos9-finder-shared.png',
+                width: 416,
+                height: 246,
+                alt: 'The AftShareRW shared disk open in the Mac OS 9.2.2 Finder',
+              }}
               alt="AfterTalk AppleShare File Sharing settings with the AftShareRW shared disk open in the Mac OS 9.2.2 Finder"
             />
             <figcaption>A folder shared by AfterTalk, open in the Mac OS 9.2.2 Finder</figcaption>
@@ -171,11 +202,12 @@ const guides = [
       </section>
       <section class="gallery wrap" aria-label="More features">
         {
-          features.map(({ slug, title, icon, back, backWidth, backHeight, front, alt, text }) => (
+          features.map(({ slug, title, icon, back, backAlt, backWidth, backHeight, front, alt, text }) => (
             <article>
               <div class="frame">
                 <WindowComposite
                   back={back}
+                  backAlt={backAlt}
                   backWidth={backWidth}
                   backHeight={backHeight}
                   front={front}

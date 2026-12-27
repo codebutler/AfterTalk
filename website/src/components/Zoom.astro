@@ -12,12 +12,19 @@ import Close from '../assets/icons/close.svg';
   const stage = dialog.querySelector('div')!;
   const caption = dialog.querySelector('p')!;
   const preview = new Image();
+  let openedAt = 0;
 
-  const openImage = (image: HTMLImageElement) => {
-    preview.src = image.currentSrc;
-    preview.alt = image.alt;
+  const openImage = (image: HTMLImageElement, label?: string) => {
+    const text = label || image.alt;
+    preview.src = image.currentSrc || image.src;
+    preview.alt = text;
+    // Scale up small 1x Classic Mac window crops cleanly (up to 2x / 960px) so zooming
+    // genuinely enlarges them rather than rendering smaller than the card.
+    const naturalW = image.naturalWidth;
+    preview.style.width = naturalW > 0 && naturalW < 600 ? `${Math.min(naturalW * 2, 960)}px` : '';
     stage.replaceChildren(preview);
-    caption.textContent = image.alt;
+    caption.textContent = text;
+    openedAt = performance.now();
     dialog.showModal();
   };
 
@@ -36,29 +43,21 @@ import Close from '../assets/icons/close.svg';
     });
   }
 
-  for (const composite of document.querySelectorAll<HTMLElement>('[data-zoom-composite]')) {
-    const openComposite = () => {
-      const clone = composite.cloneNode(true) as HTMLElement;
-      clone.removeAttribute('data-zoom-composite');
-      clone.removeAttribute('tabindex');
-      clone.removeAttribute('role');
-      clone.removeAttribute('aria-haspopup');
-      clone.removeAttribute('aria-label');
-      clone.classList.add('zoom-composite');
-      stage.replaceChildren(clone);
-      caption.textContent = composite.dataset.zoomCaption ?? '';
-      dialog.showModal();
-    };
-    composite.addEventListener('click', openComposite);
-    composite.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        openComposite();
-      }
+  for (const trigger of document.querySelectorAll<HTMLElement>('[data-zoom-trigger]')) {
+    trigger.addEventListener('click', () => {
+      const visible =
+        Array.from(trigger.querySelectorAll<HTMLImageElement>('img')).find(
+          (img) => getComputedStyle(img).display !== 'none',
+        ) ?? trigger.querySelector('img');
+      if (visible) openImage(visible, trigger.dataset.zoomCaption);
     });
   }
 
-  dialog.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', () => {
+    // Ignore synthetic follow-up events from the same Enter/Space keystroke that opened the dialog.
+    if (performance.now() - openedAt < 120) return;
+    dialog.close();
+  });
 </script>
 <style>
   #viewer {
@@ -78,20 +77,10 @@ import Close from '../assets/icons/close.svg';
   #viewer :global(img) {
     display: block;
     margin: auto;
+    height: auto;
     max-width: 94vw;
     max-height: 76dvh;
     object-fit: contain;
-  }
-  #viewer :global(.zoom-composite) {
-    width: min(90vw, 1080px, calc(74dvh * 100 / 72));
-    margin: auto;
-    cursor: zoom-out;
-  }
-  #viewer :global(.zoom-composite img) {
-    width: 100%;
-    height: auto;
-    max-width: none;
-    max-height: none;
   }
   #viewer button {
     display: block;
