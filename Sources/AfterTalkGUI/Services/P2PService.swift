@@ -878,8 +878,10 @@ final class P2PService {
             )]
         ]
 
-        let peerCode = identity?.peerCode ?? "aft1qpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8gf2tvdw0s3jn54khce6mua7l"
-        let fp = identity?.fingerprint ?? "A7F2-91C4"
+        // Always use deterministic demo identity values so visual QA and hero captures
+        // show the exact same Peer ID across macOS and Linux regardless of $HOME state.
+        let peerCode = "aft1qpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8gf2tvdw0s3jn54khce6mua7l"
+        let fp = "A7F2-91C4"
         let now = Date()
 
         let demoRelays: [SignalingRelayStatus] = [
@@ -917,10 +919,10 @@ final class P2PService {
         isStarting = false
         snapshot = P2PSnapshot(
             isRunning: true,
-            peerID: identity?.peerID ?? aliceID,
+            peerID: aliceID,
             peerCode: peerCode,
             fingerprint: fp,
-            virtualNetwork: identity?.defaultVirtualNetwork ?? 24810,
+            virtualNetwork: 24810,
             visibility: .discoverable,
             connectedRelayCount: 3,
             relayStatuses: demoRelays,

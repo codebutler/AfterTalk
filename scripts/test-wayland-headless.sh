@@ -9,8 +9,9 @@
 # Options:
 #   --out <path>          Output PNG path for the live Sway grim capture
 #                         (default: /tmp/wayland-sway-multiwindow.png)
-#   --hero                Capture the 5-window README/website hero layout matching
+#   --hero                Capture the 4-window README/website hero layout matching
 #                         docs/screenshots/aftertalk-action.png (2720x1530 HiDPI)
+#                         with real GNOME Files (Nautilus) showing Macintosh HD
 #   --appearance <mode>   Platinum appearance for --hero: light (default) or dark
 #   --skip-build          Skip `swift build` and `swift test --filter SwiftImGuiTests`
 #   --docker              Run inside an Ubuntu 24.04 Swift 6.2 Docker container
@@ -30,6 +31,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_PATH="/tmp/wayland-sway-multiwindow.png"
+OUT_DARK_PATH=""
 HERO_MODE=0
 APPEARANCE="light"
 SKIP_BUILD=0
@@ -40,6 +42,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --out)
       OUT_PATH="$2"
+      shift 2
+      ;;
+    --out-dark)
+      OUT_DARK_PATH="$2"
       shift 2
       ;;
     --hero)
@@ -83,6 +89,23 @@ if [[ "$USE_DOCKER" == "1" ]]; then
   [[ "$HERO_MODE" == "1" ]] && INNER_FLAGS+=(--hero --appearance "$APPEARANCE")
   [[ "$SKIP_BUILD" == "1" ]] && INNER_FLAGS+=(--skip-build)
 
+  SECOND_RUN_CMD=""
+  if [[ -n "$OUT_DARK_PATH" ]]; then
+    mkdir -p "$(dirname "$OUT_DARK_PATH")"
+    OUT_DARK_ABS="$(cd "$(dirname "$OUT_DARK_PATH")" && pwd)/$(basename "$OUT_DARK_PATH")"
+    OUT_DARK_BASE="$(basename "$OUT_DARK_ABS")"
+    if [[ "$(dirname "$OUT_DARK_ABS")" != "$OUT_DIR" ]]; then
+      echo "Error: --out and --out-dark must be in the same directory when using --docker" >&2
+      exit 2
+    fi
+    SECOND_RUN_CMD="./scripts/test-wayland-headless.sh --out \"/out/${OUT_DARK_BASE}\" --hero --appearance dark --skip-build"
+  fi
+
+  HERO_APT_PKGS=""
+  if [[ "$HERO_MODE" == "1" ]]; then
+    HERO_APT_PKGS="nautilus adwaita-icon-theme gsettings-desktop-schemas dconf-cli dconf-gsettings-backend dbus fonts-cantarell shared-mime-info librsvg2-common xdg-user-dirs"
+  fi
+
   echo "==> Running headless Wayland (Sway) verification in Docker (swift:6.2-noble)..."
   docker run --rm \
     -v "$ROOT_DIR":/src \
@@ -101,7 +124,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
         libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
         libwayland-dev wayland-protocols libxkbcommon-dev \
         libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
-        libdbus-1-dev libfuse3-dev libpng-dev >/dev/null
+        libdbus-1-dev libfuse3-dev libpng-dev ${HERO_APT_PKGS} >/dev/null
 
       if [[ ! -f /opt/sdl3-cache/lib/pkgconfig/sdl3.pc ]]; then
         echo '==> Building SDL ${SDL3_VERSION} into cached volume...'
@@ -121,8 +144,10 @@ if [[ "$USE_DOCKER" == "1" ]]; then
       ldconfig
 
       ./scripts/test-wayland-headless.sh ${INNER_FLAGS[*]}
+      ${SECOND_RUN_CMD}
     "
   echo "==> Live Wayland screenshot saved to: $OUT_ABS"
+  [[ -n "$OUT_DARK_PATH" ]] && echo "==> Live Wayland dark screenshot saved to: $OUT_DARK_ABS"
   exit 0
 fi
 
@@ -197,6 +222,7 @@ default_border none
 default_floating_border none
 focus_follows_mouse no
 for_window [app_id="aftertalk"] floating enable, border none
+for_window [app_id="org.gnome.Nautilus"] floating enable, border none
 bar {
     position top
     height 26
@@ -221,11 +247,21 @@ fi
 
 SWAY_PID=""
 APP_PID=""
+NAUTILUS_PID=""
+DBUS_PID=""
 
 cleanup() {
+  if [[ -n "$NAUTILUS_PID" ]] && kill -0 "$NAUTILUS_PID" 2>/dev/null; then
+    kill "$NAUTILUS_PID" 2>/dev/null || true
+    wait "$NAUTILUS_PID" 2>/dev/null || true
+  fi
   if [[ -n "$APP_PID" ]] && kill -0 "$APP_PID" 2>/dev/null; then
     kill "$APP_PID" 2>/dev/null || true
     wait "$APP_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$DBUS_PID" ]] && kill -0 "$DBUS_PID" 2>/dev/null; then
+    kill "$DBUS_PID" 2>/dev/null || true
+    wait "$DBUS_PID" 2>/dev/null || true
   fi
   if [[ -n "$SWAY_PID" ]] && kill -0 "$SWAY_PID" 2>/dev/null; then
     kill "$SWAY_PID" 2>/dev/null || true
@@ -274,8 +310,108 @@ echo "==> Sway ready (WAYLAND_DISPLAY=$WAYLAND_DISPLAY)"
 
 echo "==> Launching AfterTalkGUI natively on Wayland..."
 if [[ "$HERO_MODE" == "1" ]]; then
+  command -v nautilus >/dev/null 2>&1 || { echo "Error: nautilus not found for --hero mode" >&2; exit 1; }
   CLEAN_HOME="$WORK_DIR/home"
-  mkdir -p "$CLEAN_HOME"
+  MAC_HD_DIR="$CLEAN_HOME/Macintosh HD"
+  mkdir -p \
+    "$CLEAN_HOME/.config/gtk-4.0" \
+    "$CLEAN_HOME/.config/gtk-3.0" \
+    "$MAC_HD_DIR/System Folder" \
+    "$MAC_HD_DIR/Applications (Mac OS 9)" \
+    "$MAC_HD_DIR/Documents" \
+    "$MAC_HD_DIR/Utilities"
+
+  # Populate identical Classic Mac items with valid MIME magic bytes so GNOME Files
+  # renders genuine native Adwaita folder, document, application, and video icons.
+  python3 - "$MAC_HD_DIR" <<'PY'
+import os, struct, sys
+
+root = sys.argv[1]
+# Plain text document -> Adwaita text document icon
+with open(os.path.join(root, "QuickTime READ ME"), "w", encoding="utf-8") as f:
+    f.write("QuickTime 4.1.2 for Mac OS 9\n\nWelcome to QuickTime.\n")
+
+# Minimal valid QuickTime movie header (ftypqt  ) -> Adwaita video icon
+ftyp = struct.pack(">I4s4sI4s", 20, b"ftyp", b"qt  ", 0x20050300, b"qt  ")
+with open(os.path.join(root, "Sample Movie"), "wb") as f:
+    f.write(ftyp + struct.pack(">I4s", 8, b"moov"))
+
+# Minimal valid ELF executable header -> Adwaita application/executable icon
+elf_hdr = (
+    b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 8 +
+    struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0)
+)
+for app_name in ("SimpleText", "Disk Copy"):
+    p = os.path.join(root, app_name)
+    with open(p, "wb") as f:
+        f.write(elf_hdr)
+    os.chmod(p, 0o755)
+PY
+
+  # Configure genuine GTK4 / Libadwaita Light or Dark appearance for Nautilus
+  if [[ "$APPEARANCE" == "dark" ]]; then
+    NAUTILUS_COLOR_SCHEME="prefer-dark"
+    NAUTILUS_GTK_DARK="1"
+    NAUTILUS_GTK_THEME="Adwaita:dark"
+  else
+    NAUTILUS_COLOR_SCHEME="prefer-light"
+    NAUTILUS_GTK_DARK="0"
+    NAUTILUS_GTK_THEME="Adwaita"
+  fi
+  cat > "$CLEAN_HOME/.config/gtk-4.0/settings.ini" <<EOF
+[Settings]
+gtk-application-prefer-dark-theme=${NAUTILUS_GTK_DARK}
+gtk-icon-theme-name=Adwaita
+gtk-font-name=Cantarell 9.5
+EOF
+  cp "$CLEAN_HOME/.config/gtk-4.0/settings.ini" "$CLEAN_HOME/.config/gtk-3.0/settings.ini"
+  # Slightly tighten Nautilus grid padding so all 8 Classic Mac items + labels fit cleanly
+  # in a 4x2 grid inside the 673px top-right hero slot above PowerMac G4 — Control (y=374).
+  cat > "$CLEAN_HOME/.config/gtk-4.0/gtk.css" <<'EOF'
+.nautilus-grid-view gridview {
+  padding: 0px 8px;
+  border-spacing: 0px;
+}
+.nautilus-grid-view gridview > child {
+  margin-top: -16px;
+  margin-bottom: -10px;
+}
+.nautilus-grid-view #NautilusViewCell {
+  padding: 2px;
+}
+.nautilus-grid-view .image-frame {
+  margin: 2px;
+}
+EOF
+
+  # Start a private session D-Bus so GSettings/dconf and Nautilus single-instance IPC work cleanly
+  DBUS_ADDR_FILE="$WORK_DIR/dbus.addr"
+  DBUS_PID_FILE="$WORK_DIR/dbus.pid"
+  dbus-daemon --session --fork --print-address=3 --print-pid=4 3>"$DBUS_ADDR_FILE" 4>"$DBUS_PID_FILE"
+  export DBUS_SESSION_BUS_ADDRESS="$(cat "$DBUS_ADDR_FILE")"
+  DBUS_PID="$(cat "$DBUS_PID_FILE")"
+
+  # Use GLib keyfile backend so gsettings persists cleanly to $XDG_CONFIG_HOME without dconf-service
+  mkdir -p "$CLEAN_HOME/.config/glib-2.0/settings"
+  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
+    gsettings set org.gnome.desktop.interface color-scheme "$NAUTILUS_COLOR_SCHEME" || true
+  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
+    gsettings set org.gnome.desktop.interface icon-theme 'Adwaita' || true
+  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
+    gsettings set org.gnome.desktop.interface font-name 'Cantarell 9.5' || true
+  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
+    gsettings set org.gnome.nautilus.preferences default-folder-viewer 'icon-view' || true
+  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
+    gsettings set org.gnome.nautilus.preferences migrated-gtk-settings true || true
+  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
+    gsettings set org.gnome.nautilus.icon-view default-zoom-level 'small' || true
+  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
+    gsettings set org.gnome.nautilus.window-state initial-size '(673, 320)' || true
+  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
+    gsettings set org.gtk.Settings.FileChooser sort-directories-first true || true
+  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
+    gsettings set org.gtk.gtk4.Settings.FileChooser sort-directories-first true || true
+
   HOME="$CLEAN_HOME" \
   SDL_VIDEODRIVER=wayland \
   LIBGL_ALWAYS_SOFTWARE=1 \
@@ -284,6 +420,18 @@ if [[ "$HERO_MODE" == "1" ]]; then
   AFTERTALK_APPEARANCE="$APPEARANCE" \
     "$GUI_BIN" >"$APP_LOG" 2>&1 &
   APP_PID=$!
+
+  echo "==> Launching real GNOME Files (Nautilus) natively on Wayland..."
+  NAUTILUS_LOG="$WORK_DIR/nautilus.log"
+  HOME="$CLEAN_HOME" \
+  XDG_CONFIG_HOME="$CLEAN_HOME/.config" \
+  GSETTINGS_BACKEND=keyfile \
+  GDK_BACKEND=wayland \
+  GTK_THEME="$NAUTILUS_GTK_THEME" \
+  GSK_RENDERER=cairo \
+  LIBGL_ALWAYS_SOFTWARE=1 \
+    nautilus --new-window "$MAC_HD_DIR" >"$NAUTILUS_LOG" 2>&1 &
+  NAUTILUS_PID=$!
 else
   SDL_VIDEODRIVER=wayland \
   LIBGL_ALWAYS_SOFTWARE=1 \
@@ -307,20 +455,27 @@ for _ in $(seq 1 80); do
 import json, sys
 tree = json.load(open(sys.argv[1]))
 hero = sys.argv[2] == "1"
-names = set()
+aftertalk_names = set()
+nautilus_names = set()
 def walk(n):
-    if n.get("app_id") == "aftertalk" and n.get("name"):
-        names.add(n["name"])
+    aid = n.get("app_id")
+    nm = n.get("name")
+    if aid == "aftertalk" and nm:
+        aftertalk_names.add(nm)
+    elif aid == "org.gnome.Nautilus" and nm:
+        nautilus_names.add(nm)
     for k in ("nodes", "floating_nodes"):
         for c in n.get(k, []):
             walk(c)
 walk(tree)
-required = (
-    {"AfterTalk", "Peers Activity", "Macintosh HD", "Disk Copy Info", "PowerMac G4 — Control"}
-    if hero
-    else {"Macintosh HD", "AfterTalk", "SimpleText Info"}
-)
-sys.exit(0 if required.issubset(names) else 1)
+if hero:
+    ok = (
+        {"AfterTalk", "Peers Activity", "PowerMac G4 — Control"}.issubset(aftertalk_names)
+        and any("Macintosh HD" in nm for nm in nautilus_names)
+    )
+else:
+    ok = {"Macintosh HD", "AfterTalk", "SimpleText Info"}.issubset(aftertalk_names)
+sys.exit(0 if ok else 1)
 PY
     then
       READY=1
@@ -331,51 +486,67 @@ PY
 done
 
 if [[ "$READY" != "1" ]]; then
-  echo "Error: Timed out waiting for AfterTalkGUI windows in Sway." >&2
+  echo "Error: Timed out waiting for hero windows in Sway." >&2
   echo "--- AfterTalkGUI log ---" >&2
   cat "$APP_LOG" >&2
+  if [[ -f "${NAUTILUS_LOG:-}" ]]; then
+    echo "--- Nautilus log ---" >&2
+    cat "$NAUTILUS_LOG" >&2
+  fi
   echo "--- Sway tree ---" >&2
   cat "$TREE_JSON" >&2 || true
   exit 1
 fi
 
 if [[ "$HERO_MODE" == "1" ]]; then
-  # Arrange the 5 native Wayland windows into the exact hero layout matching aftertalk-action.png
-  # Logical canvas is 1360x765 (2720x1530 at scale 2); positions are below the 26px top bar.
-  sleep 0.8
-  swaymsg '[app_id="aftertalk" title="^Peers Activity$"] resize set width 684 px height 278 px, move position 16 px 476 px' >/dev/null
-  swaymsg '[app_id="aftertalk" title="^Macintosh HD$"] resize set width 476 px height 344 px, move position 722 px 16 px' >/dev/null
-  swaymsg '[app_id="aftertalk" title="^Disk Copy Info$"] move position 980 px 218 px' >/dev/null
-  swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] move position 674 px 370 px' >/dev/null
-  swaymsg '[app_id="aftertalk" title="^AfterTalk$"] resize set width 640 px height 444 px, move position 16 px 16 px' >/dev/null
+  # Arrange the 4 native Wayland windows into the exact 2x2 hero layout matching aftertalk-action.png:
+  # Logical canvas is 1360x765 (2720x1530 at scale 2); y positions are below the 26px top bar.
+  #   Left column  (x=14,  w=644): AfterTalk (y_ws=14, h=444), Peers Activity (y_ws=472, h=360)
+  #   Right column (x=673, w=673): Nautilus Macintosh HD (y_ws=14, h=320), PowerMac G4 — Control (y_ws=348)
+  sleep 1.0
+  swaymsg '[app_id="aftertalk" title="^Peers Activity$"] resize set width 644 px height 360 px, move position 14 px 472 px' >/dev/null
+  swaymsg '[app_id="org.gnome.Nautilus"] resize set width 673 px height 320 px, move position 673 px 14 px' >/dev/null
+  swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] move position 673 px 348 px' >/dev/null
+  swaymsg '[app_id="aftertalk" title="^AfterTalk$"] resize set width 644 px height 444 px, move position 14 px 14 px' >/dev/null
 
-  # Set back-to-front stacking order: Peers Activity -> Macintosh HD -> Disk Copy Info -> PowerMac G4 — Control -> AfterTalk
-  for win_title in "^Peers Activity$" "^Macintosh HD$" "^Disk Copy Info$" "^PowerMac G4 — Control$" "^AfterTalk$"; do
-    swaymsg "[app_id=\"aftertalk\" title=\"${win_title}\"] focus" >/dev/null
-    sleep 0.15
-  done
-  sleep 0.8
+  # Set back-to-front stacking order and leave AfterTalk focused
+  swaymsg '[app_id="aftertalk" title="^Peers Activity$"] focus' >/dev/null
+  sleep 0.15
+  swaymsg '[app_id="org.gnome.Nautilus"] focus' >/dev/null
+  sleep 0.15
+  swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] focus' >/dev/null
+  sleep 0.15
+  swaymsg '[app_id="aftertalk" title="^AfterTalk$"] focus' >/dev/null
+  sleep 1.0
   swaymsg -t get_tree >"$TREE_JSON"
   python3 - "$TREE_JSON" <<'PY'
 import json, sys
 tree = json.load(open(sys.argv[1]))
 found = {}
 def walk(node):
-    if node.get("app_id") == "aftertalk" and node.get("name"):
-        found[node["name"]] = (node.get("shell"), node.get("rect"))
+    aid = node.get("app_id")
+    nm = node.get("name")
+    if aid in ("aftertalk", "org.gnome.Nautilus") and nm:
+        found[f"{aid}:{nm}"] = (node.get("shell"), node.get("rect"))
     for k in ("nodes", "floating_nodes"):
         for c in node.get(k, []):
             walk(c)
 walk(tree)
-required = ("AfterTalk", "Peers Activity", "Macintosh HD", "Disk Copy Info", "PowerMac G4 — Control")
-for name in required:
-    if name not in found:
-        print(f"FAIL: Missing window {name!r} in Sway tree: {found}", file=sys.stderr)
+for key in ("aftertalk:AfterTalk", "aftertalk:Peers Activity", "aftertalk:PowerMac G4 — Control"):
+    if key not in found:
+        print(f"FAIL: Missing window {key!r} in Sway tree: {found}", file=sys.stderr)
         sys.exit(1)
-    if found[name][0] != "xdg_shell":
-        print(f"FAIL: Window {name!r} shell={found[name][0]!r}, expected xdg_shell", file=sys.stderr)
+    if found[key][0] != "xdg_shell":
+        print(f"FAIL: Window {key!r} shell={found[key][0]!r}, expected xdg_shell", file=sys.stderr)
         sys.exit(1)
-print("PASS: Native Wayland 5-window hero layout ready (all xdg_shell):", found)
+naut = [k for k in found if k.startswith("org.gnome.Nautilus:") and "Macintosh HD" in k]
+if not naut:
+    print(f"FAIL: Missing Nautilus Macintosh HD window in Sway tree: {found}", file=sys.stderr)
+    sys.exit(1)
+if found[naut[0]][0] != "xdg_shell":
+    print(f"FAIL: Nautilus shell={found[naut[0]][0]!r}, expected xdg_shell", file=sys.stderr)
+    sys.exit(1)
+print("PASS: Native Wayland 4-window hero layout ready (all xdg_shell):", found)
 PY
 else
   # Allow the demo overflowing toolbar xdg_popup menu to open & render
