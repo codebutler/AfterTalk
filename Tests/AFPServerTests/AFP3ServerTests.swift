@@ -1069,6 +1069,228 @@ struct AFP3ServerTests {
         let token21: [UInt8] = [0x40, 0x00, 0x00, 0x00]
         #expect(await send(Data(token21), to: h21, session: s21).errorCode == AFPServerResultCode.callNotSupported.rawValue)
     }
+
+    // MARK: - 8. Live Third-Party AFP 3.2 Interop Regressions (GNOME gvfsd-afp & Netatalk afp_spectest)
+
+    @Test("FPGetUserInfo (0x25) fixed 8-byte wire format, AFP 3.2 UUID bit (0x0004), and error validation")
+    func getUserInfoFixed8ByteWireLayoutAndAFP32UUID() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "Vol", volumeID: 1, rootPath: rootDir)
+        let config = AFPServerConfig(
+            serverName: "InteropHost",
+            enableAppleTalk: false,
+            enableTCP: true,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: true,
+            users: [AFPServerUser(username: "alice", password: "secret")]
+        )
+        let shared = AFPServerSharedState(users: config.users, volumes: [volume])
+
+        // 1. AFP 3.2 registered user: fixed 8-byte request [0x25, flags, uid(4), bitmap(2)]
+        let s32 = StubSession(clientDescription: "gvfs-afp32")
+        let h32 = AFPSessionHandler(session: s32, id: 1, config: config, volumes: [volume], shared: shared)
+        #expect(try await performDHX2LoginExt(version: "AFP3.2", user: "alice", password: "secret", handler: h32, session: s32).errorCode == 0)
+
+        // ThisUser == 0 must return kFPParamErr (-5019) per Inside AppleTalk p. 13-100 & Netatalk test75
+        let noThisUser = Data([0x25, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01])
+        #expect(await send(noThisUser, to: h32, session: s32).errorCode == AFPServerResultCode.paramErr.rawValue)
+
+        // Invalid bitmap bits (0x00FF) must return kFPBitmapErr (-5004)
+        let badBitmap = Data([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF])
+        #expect(await send(badBitmap, to: h32, session: s32).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+
+        // GNOME gvfsd-afp & macOS afpfs mount request: ThisUser=1, bitmap=0x0007 (UID | GID | 16B UUID)
+        let req07 = Data([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07])
+        let resp07 = await send(req07, to: h32, session: s32)
+        #expect(resp07.errorCode == 0)
+        // Reply = bitmap(2) + uid(4) + gid(4) + uuid(16) = 26 bytes
+        #expect(resp07.payload.count == 26)
+        #expect(readBE16(resp07.payload, at: 0) == 0x0007)
+        #expect(readBE32(resp07.payload, at: 2) == 2) // alice UID = 2
+        #expect(readBE32(resp07.payload, at: 6) == 0) // PrimaryGroupID = 0 (matches FPGetFileDirParms/FPMapID)
+        // Compatibility UUID ends with 32-bit UID
+        #expect(readBE32(resp07.payload, at: 22) == 2)
+
+        // 2. AFP 3.1 rejects bit 2 (0x0004 UUID) with kFPBitmapErr (-5004), accepts 0x0003 (10 bytes)
+        let s31 = StubSession(clientDescription: "afp31")
+        let h31 = AFPSessionHandler(session: s31, id: 2, config: config, volumes: [volume], shared: shared)
+        #expect(try await performDHX2LoginExt(version: "AFP3.1", user: "alice", password: "secret", handler: h31, session: s31).errorCode == 0)
+        #expect(await send(req07, to: h31, session: s31).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+
+        let req03 = Data([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03])
+        let resp03 = await send(req03, to: h31, session: s31)
+        #expect(resp03.errorCode == 0)
+        #expect(resp03.payload.count == 10)
+        #expect(readBE32(resp03.payload, at: 2) == 2)
+        #expect(readBE32(resp03.payload, at: 6) == 0)
+    }
+
+    @Test("In-session FPGetSrvrInfo (0x0F), FPCloseVol validation, AFP 3.x 0xFFFF file bitmap rejection, 0-byte FPWrite, FPSetForkParms strict validation, FPDisconnectOldSession authorization, and FPZzzzz sleep")
+    func spectestInteropRegressions() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "ShareName", volumeID: 1, rootPath: rootDir)
+        let config = AFPServerConfig(
+            serverName: "SpecHost",
+            enableAppleTalk: false,
+            enableTCP: true,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: true,
+            users: [AFPServerUser(username: "alice", password: "pw")]
+        )
+        let shared = AFPServerSharedState(users: config.users, volumes: [volume])
+
+        let s1 = StubSession(clientDescription: "alice-1")
+        let h1 = AFPSessionHandler(session: s1, id: 1, config: config, volumes: [volume], shared: shared)
+        #expect(try await performDHX2LoginExt(version: "AFP3.2", user: "alice", password: "pw", handler: h1, session: s1).errorCode == 0)
+
+        // 1. In-session FPGetSrvrInfo (0x0F) returns server status block
+        let infoResp = await send(Data([0x0F]), to: h1, session: s1)
+        #expect(infoResp.errorCode == 0)
+        #expect(infoResp.payload.count >= 10)
+
+        // 2. FPCloseVol on an unopened volume returns kFPParamErr (-5019), and double-close returns -5019
+        let closeVol1 = Data([0x02, 0x00, 0x00, 0x01])
+        #expect(await send(closeVol1, to: h1, session: s1).errorCode == AFPServerResultCode.paramErr.rawValue)
+        #expect(await send(buildOpenVol(bitmap: 0x0021, name: "ShareName"), to: h1, session: s1).errorCode == 0)
+        #expect(await send(closeVol1, to: h1, session: s1).errorCode == 0)
+        #expect(await send(closeVol1, to: h1, session: s1).errorCode == AFPServerResultCode.paramErr.rawValue)
+
+        // Re-open for subsequent file/fork checks
+        #expect(await send(buildOpenVol(bitmap: 0x0021, name: "ShareName"), to: h1, session: s1).errorCode == 0)
+
+        // 3. AFP 3.2 FPGetFileDirParms with fileBitmap = 0xFFFF rejects reserved bit 12 (0x1000) -> kFPBitmapErr (-5004)
+        var createFile: [UInt8] = [0x07, 0x00]
+        createFile.append(contentsOf: be16(1))
+        createFile.append(contentsOf: be32(2))
+        createFile.append(contentsOf: utf8Path("test.bin"))
+        #expect(await send(Data(createFile), to: h1, session: s1).errorCode == 0)
+
+        var badFileBmp: [UInt8] = [0x22, 0x00]
+        badFileBmp.append(contentsOf: be16(1))
+        badFileBmp.append(contentsOf: be32(2))
+        badFileBmp.append(contentsOf: be16(0xFFFF))
+        badFileBmp.append(contentsOf: be16(0x0000))
+        badFileBmp.append(contentsOf: utf8Path("test.bin"))
+        #expect(await send(Data(badFileBmp), to: h1, session: s1).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+
+        // 4. Open data fork, verify 0-byte classic FPWrite succeeds and returns LastWritten == offset
+        var openData: [UInt8] = [0x1A, 0x00]
+        openData.append(contentsOf: be16(1))
+        openData.append(contentsOf: be32(2))
+        openData.append(contentsOf: be16(0x0000))
+        openData.append(contentsOf: be16(0x0003)) // read + write
+        openData.append(contentsOf: utf8Path("test.bin"))
+        let openDataResp = await send(Data(openData), to: h1, session: s1)
+        #expect(openDataResp.errorCode == 0)
+        let dataForkRef = readBE16(openDataResp.payload, at: 2)
+
+        // 0-byte FPWrite at offset 2048 -> kFPNoErr + LastWritten = 2048
+        var zeroWrite: [UInt8] = [0x21, 0x00]
+        zeroWrite.append(contentsOf: be16(dataForkRef))
+        zeroWrite.append(contentsOf: be32(2048))
+        zeroWrite.append(contentsOf: be32(0))
+        let zeroWriteResp = await send(Data(zeroWrite), to: h1, session: s1)
+        #expect(zeroWriteResp.errorCode == 0)
+        #expect(readBE32(zeroWriteResp.payload, at: 0) == 2048)
+
+        // 5. FPSetForkParms strict validation:
+        //    - Resource fork bitmap (0x0400) on data fork -> kFPBitmapErr (-5004)
+        var wrongForkBmp: [UInt8] = [0x1F, 0x00]
+        wrongForkBmp.append(contentsOf: be16(dataForkRef))
+        wrongForkBmp.append(contentsOf: be16(0x0400))
+        wrongForkBmp.append(contentsOf: be32(0))
+        #expect(await send(Data(wrongForkBmp), to: h1, session: s1).errorCode == AFPServerResultCode.bitmapErr.rawValue)
+
+        //    - Signed negative 32-bit length (0x80000000) -> kFPParamErr (-5019)
+        var negLen: [UInt8] = [0x1F, 0x00]
+        negLen.append(contentsOf: be16(dataForkRef))
+        negLen.append(contentsOf: be16(0x0200))
+        negLen.append(contentsOf: be32(0x8000_0000))
+        #expect(await send(Data(negLen), to: h1, session: s1).errorCode == AFPServerResultCode.paramErr.rawValue)
+
+        //    - Set size to 1024, acquire byte-range lock on [0, 1024) on fork1, open fork2 and attempt truncate -> kFPLockErr (-5013)
+        var set1024: [UInt8] = [0x1F, 0x00]
+        set1024.append(contentsOf: be16(dataForkRef))
+        set1024.append(contentsOf: be16(0x0200))
+        set1024.append(contentsOf: be32(1024))
+        #expect(await send(Data(set1024), to: h1, session: s1).errorCode == 0)
+
+        var lockReq: [UInt8] = [0x01, 0x00]
+        lockReq.append(contentsOf: be16(dataForkRef))
+        lockReq.append(contentsOf: be32(0))
+        lockReq.append(contentsOf: be32(1024))
+        #expect(await send(Data(lockReq), to: h1, session: s1).errorCode == 0)
+
+        let openDataResp2 = await send(Data(openData), to: h1, session: s1)
+        #expect(openDataResp2.errorCode == 0)
+        let dataForkRef2 = readBE16(openDataResp2.payload, at: 2)
+
+        var truncLocked: [UInt8] = [0x1F, 0x00]
+        truncLocked.append(contentsOf: be16(dataForkRef2))
+        truncLocked.append(contentsOf: be16(0x0200))
+        truncLocked.append(contentsOf: be32(0))
+        #expect(await send(Data(truncLocked), to: h1, session: s1).errorCode == AFPServerResultCode.lockErr.rawValue)
+
+        // 6. FPDisconnectOldSession (0x41): Guest cannot disconnect registered user's token (-5014 kFPMiscErr),
+        //    while a second session for the same user disconnects the prior session cleanly.
+        var tokenReq: [UInt8] = [0x40, 0x00]
+        tokenReq.append(contentsOf: be16(3))
+        tokenReq.append(contentsOf: be32(4))
+        tokenReq.append(contentsOf: be32(1))
+        tokenReq.append(contentsOf: [0x61, 0x62, 0x63, 0x64])
+        let tokResp = await send(Data(tokenReq), to: h1, session: s1)
+        #expect(tokResp.errorCode == 0)
+        let tokLen = Int(readBE32(tokResp.payload, at: 0))
+        let tokBytes = Array(tokResp.payload[4..<(4 + tokLen)])
+
+        var discReq: [UInt8] = [0x41, 0x00]
+        discReq.append(contentsOf: be16(0))
+        discReq.append(contentsOf: be32(UInt32(tokBytes.count)))
+        discReq.append(contentsOf: tokBytes)
+
+        // Guest session attempting to disconnect alice's session -> kFPMiscErr (-5014)
+        let sGuest = StubSession(clientDescription: "guest-attacker")
+        let hGuest = AFPSessionHandler(session: sGuest, id: 2, config: config, volumes: [volume], shared: shared)
+        var guestLogin: [UInt8] = [0x12]
+        guestLogin.append(contentsOf: pstr("AFP3.2"))
+        guestLogin.append(contentsOf: pstr("No User Authent"))
+        #expect(await send(Data(guestLogin), to: hGuest, session: sGuest).errorCode == 0)
+        #expect(await send(Data(discReq), to: hGuest, session: sGuest).errorCode == AFPServerResultCode.miscErr.rawValue)
+        // Token must still be intact after rejected cross-user attempt
+        #expect(shared.sessionTokenRecord(for: Data(tokBytes))?.sessionID == 1)
+
+        // Same user ("alice") on session 3 succeeds and invokes disconnect handler for session 1
+        final class DisconnectedTracker: @unchecked Sendable {
+            let lock = NSLock()
+            var ids: [UInt32] = []
+            func record(_ id: UInt32) { lock.withLock { ids.append(id) } }
+        }
+        let tracker = DisconnectedTracker()
+        shared.setDisconnectSessionHandler { sid in tracker.record(sid) }
+
+        let sAlice2 = StubSession(clientDescription: "alice-2")
+        let hAlice2 = AFPSessionHandler(session: sAlice2, id: 3, config: config, volumes: [volume], shared: shared)
+        #expect(try await performDHX2LoginExt(version: "AFP3.2", user: "alice", password: "pw", handler: hAlice2, session: sAlice2).errorCode == 0)
+        #expect(await send(Data(discReq), to: hAlice2, session: sAlice2).errorCode == 0)
+        #expect(tracker.ids == [1])
+
+        // 7. FPZzzzz (0x7A) returns non-zero sleep hours (1h normal / 24h extended)
+        var zzzNormal: [UInt8] = [0x7A, 0x00]
+        zzzNormal.append(contentsOf: be32(0))
+        let zzzNormalResp = await send(Data(zzzNormal), to: hAlice2, session: sAlice2)
+        #expect(zzzNormalResp.errorCode == 0)
+        #expect(readBE32(zzzNormalResp.payload, at: 0) == 1)
+
+        var zzzExtended: [UInt8] = [0x7A, 0x00]
+        zzzExtended.append(contentsOf: be32(2))
+        let zzzExtResp = await send(Data(zzzExtended), to: hAlice2, session: sAlice2)
+        #expect(zzzExtResp.errorCode == 0)
+        #expect(readBE32(zzzExtResp.payload, at: 0) == 24)
+    }
 }
 
 #endif // !os(WASI)

@@ -101,10 +101,13 @@ public enum AFPServerProtocolVersion: Int, Comparable, Sendable, CaseIterable {
     ///
     /// - AFP 1.1: bits `0..10` (`0x07FF`); bit 13 (`ProDOSInfo`) did not exist yet (*Inside AppleTalk* p. 13-83).
     /// - AFP 2.0–2.3: bits `0..10` plus bit 13 `ProDOSInfo` (`0x27FF`).
-    /// - AFP 3.0+: all 16 bits (`0xFFFF`), adding bit 11 (`ExtDataForkLen`), bit 12 (`LaunchLimit`),
+    /// - AFP 3.0+: bits `0..11` plus `13..15` (`0xEFFF`), adding bit 11 (`ExtDataForkLen`),
     ///   bit 13 (`UTF8Name`, replacing `ProDOSInfo`), bit 14 (`ExtRsrcForkLen`), and bit 15 (`UnixPrivs`).
+    ///   Bit 12 (`0x1000`) is reserved/undefined in the AFP 3.x File Parameters Bitmap (bit 12 is
+    ///   `AccessRights` on directories only; verified against *Apple Filing Protocol Reference*
+    ///   and Netatalk `afp_spectest` `FPGetFileDirParms:test132`).
     public var validFileBitmapMask: UInt16 {
-        if self >= .afp30 { return 0xFFFF }
+        if self >= .afp30 { return 0xEFFF }
         return self == .afp11 ? 0x07FF : 0x27FF
     }
 
