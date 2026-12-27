@@ -12,7 +12,7 @@
 // - FlashNotes & Send File delivery (`Service ID 2`, `0xFF`..`0xFE`, mandatory 46+8 B header)
 //
 // Authoritative reverse-engineered specification:
-// `docs/ReverseEngineering/11-timbuktu.md` §§2–6.
+// `docs/reverse-engineering/11-timbuktu.md` §§2–6.
 
 #if os(WASI)
 import FoundationEssentials

@@ -4,7 +4,7 @@
 // Authentic Apple Network Assistant 4.0 / Apple Remote Desktop 1.0–1.2 real-time two-way
 // Text Chat wire codec (`0x0035` Admin→Client / `0x0036` Client→Admin) and `ANAChatSession` actor.
 //
-// Authoritative reverse-engineered specifications (`docs/ReverseEngineering/01-ana-ard.md` §6.3):
+// Authoritative reverse-engineered specifications (`docs/reverse-engineering/01-ana-ard.md` §6.3):
 // - ARD 1.2 Agent (`ARD Agent.app/Contents/MacOS/ARD Agent`, PPC Mach-O):
 //   - `Handler_0x35 @ 0x0003b56c` (privilege check `naprivs & 0x80000001`, status rejections
 //     `0x13`/`0x18`/`0x1E`/`0x20`, peer-address lock, `0x0000` RPC replies on open & `sub=2` close)

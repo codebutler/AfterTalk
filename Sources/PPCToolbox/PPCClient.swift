@@ -635,7 +635,7 @@ public enum PPCClient {
     /// return the exact server-advertised ``PPCPortRec``.
     ///
     /// Classic Mac OS `PPCStart` (`'SREQ'`, `nlib -20987` `FUN_10008518`/`FUN_100087ec`,
-    /// `docs/ReverseEngineering/04-ppc-eppc.md` §2.4) performs exact port matching on
+    /// `docs/reverse-engineering/04-ppc-eppc.md` §2.4) performs exact port matching on
     /// `(name, portKindSelector, union)` and rejects wildcard `portTypeStr = "="` with
     /// `'SREJ'` code `2` (`destPortErr = -906`). Real Mac OS 9.2.2 registers High-Level Event
     /// ports with `portKindSelector = 2` (`ppcByString`) and `"<creator>ep01"` (e.g. `"MACSep01"`
@@ -985,7 +985,7 @@ public actor EPPCClient {
     /// Resolve a linkable application's exact ``PPCPortRec`` on a Mac OS 9 `eppc://` host via a
     /// dedicated `IPCListPorts` (`'LPRT'`) TCP connection.
     ///
-    /// Per `nlib -20987` `FUN_10008200` / `FUN_100073fc` (`docs/ReverseEngineering/04-ppc-eppc.md`
+    /// Per `nlib -20987` `FUN_10008200` / `FUN_100073fc` (`docs/reverse-engineering/04-ppc-eppc.md`
     /// §2.3 & §2.4), Mac OS 9.2.2 closes the TCP 3031 connection immediately after sending `'LRSP'`,
     /// AND `'SREQ'` rejects wildcard `portTypeStr = "="` with `'SREJ'` code `2` (`destPortErr = -906`).
     /// Resolving on a dedicated short-lived TCP connection ensures the subsequent `startSession`

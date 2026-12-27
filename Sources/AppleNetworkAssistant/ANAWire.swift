@@ -6,7 +6,7 @@
 // beacons, screen-sharing control/stream/ARQ envelopes, input events, and administration
 // payloads for Apple Network Assistant (ANA 3.6–4.0) and Apple Remote Desktop (ARD 1.0–1.2).
 //
-// Authoritative reverse-engineered specifications (`docs/AppleTalk/Apple_Network_Assistant_Protocol.md`):
+// Authoritative reverse-engineered specifications (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`):
 // - Classic Client (`Remote Desktop Startup` / `Network Assistant Startup` `INIT`/`mcp `):
 //   - `PROC` ID `600` (PPC PEF `Joy!peff`): `entry @ 0x10000000`, dispatcher `FUN_10001888`,
 //     OT DDP/NBP init `FUN_100027a0`, raw DDP send `FUN_100032dc`, DDP recv `FUN_10004450`,
@@ -37,7 +37,7 @@ import Utilities
 // MARK: - Authentic NetCommander Protocol Constants
 
 /// Wire-level protocol constants verified directly from authentic ANA 3.6.1, ANA 4.0.x,
-/// ARD 1.0, and ARD 1.2 Classic & Mac OS X binaries (`docs/AppleTalk/Apple_Network_Assistant_Protocol.md`).
+/// ARD 1.0, and ARD 1.2 Classic & Mac OS X binaries (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`).
 public enum ANAConstants {
     /// Authentic AppleTalk NBP entity type registered by all ANA 3.6–4.0 and Classic ARD 1.0–1.2
     /// clients (`STR# 160` index 1 in `Network Assistant Startup` & `Remote Desktop Startup`;
@@ -646,7 +646,7 @@ public struct ANARPCReply: Sendable, Equatable {
 
 /// Authentic 10-byte `NetAddress` wire struct embedded inside `0x01` status beacons,
 /// `0x23` screen-share control packets, and `0x29` file-copy target lists
-/// (`docs/AppleTalk/Apple_Network_Assistant_Protocol.md`).
+/// (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`).
 ///
 /// Wire layout (10 bytes):
 /// - `+0`: `type` (`0`=empty, `1`=AppleTalk DDP, `2`=IPv4 UDP, `3`=Ethernet MAC)

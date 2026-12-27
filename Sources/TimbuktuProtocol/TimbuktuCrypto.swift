@@ -3,7 +3,7 @@
 //
 // Pure-Swift, WASI-compatible implementations of Farallon / Netopia Timbuktu Pro's
 // authentic cryptographic & obfuscation primitives, verified byte-for-byte against
-// `pef_2_TimbuktuHost.ppc.pef` (`docs/ReverseEngineering/11-timbuktu.md` §4):
+// `pef_2_TimbuktuHost.ppc.pef` (`docs/reverse-engineering/11-timbuktu.md` §4):
 //
 // 1. Legacy XOR/LCG Pascal string scrambler (`FUN_1000a8d8 @ 0x1000a8d8`)
 // 2. 16-byte polynomial + bit-extraction password hash (`FUN_1000aaa4 @ 0x1000aaa4` + `DAT_10024c54`)
@@ -23,7 +23,7 @@ import Utilities
 /// All methods are pure-Swift with zero platform crypto dependencies so they run identically
 /// on macOS, Linux, and WASI (`AfterTalkEmbed`).
 ///
-/// Citations: `docs/ReverseEngineering/11-timbuktu.md` §4;
+/// Citations: `docs/reverse-engineering/11-timbuktu.md` §4;
 /// `pef_2_TimbuktuHost.ppc.pef` (`SHA-256: ef4bf652731678b92bc6e1711e19f151a63989b8ef9dc28fe7476ae6fbb3f58d`).
 public enum TimbuktuCrypto {
     // MARK: - Verified Constants from `pef_2_TimbuktuHost.ppc.pef`

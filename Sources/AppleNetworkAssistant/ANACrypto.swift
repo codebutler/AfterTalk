@@ -5,7 +5,7 @@
 // the authentic Apple Network Assistant (ANA 3.6–4.0) and Apple Remote Desktop
 // (ARD 1.0–1.2) `NetCommander` authentication & input-encryption schemes.
 //
-// Authoritative reverse-engineered specifications (`docs/AppleTalk/Apple_Network_Assistant_Protocol.md`):
+// Authoritative reverse-engineered specifications (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`):
 // - Classic ANA 3.x / 4.0 & Classic ARD 1.0–1.2 `Hash32`:
 //   - `Remote Desktop Startup` (`PROC` ID `600`, PPC PEF) `FUN_10006554 @ 0x10006554`
 //   - `Remote Desktop.app/Contents/MacOS/Remote Desktop` (ARD 1.2 GM) `FUN_0001729c @ 0x0001729c`

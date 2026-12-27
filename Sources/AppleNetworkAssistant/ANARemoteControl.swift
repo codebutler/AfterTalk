@@ -13,7 +13,7 @@
 // - *Inside Macintosh: Toolbox Essentials* (1992), Chapter 2 (Event Manager),
 //   Figure 2-10 "Virtual key codes for the Apple Extended Keyboard" (US ANSI `KCHR`).
 // - *Inside Macintosh: Text* (1993), Appendix B "Mac OS Roman Character Encoding".
-// - `docs/ReverseEngineering/01-ana-ard.md` — `NetCommander` screen sharing
+// - `docs/reverse-engineering/01-ana-ard.md` — `NetCommander` screen sharing
 //   (`0x23` control, `0x03` tile/rect/CLUT stream, `0x05` ARQ) and unified input (`0x20`).
 
 #if os(WASI)

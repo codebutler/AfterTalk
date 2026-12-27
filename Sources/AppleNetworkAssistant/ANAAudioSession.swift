@@ -6,7 +6,7 @@
 // over authentic NetCommander opcodes `0x0032` (516 B Audio Control) and `0x0033` (<= 512 B
 // raw audio data packets) across both AppleTalk DDP (`0x27`/`0xAF`) and IPv4 UDP (`3283`).
 //
-// Authoritative reverse-engineered specifications (`docs/ReverseEngineering/01-ana-ard.md` §6.3):
+// Authoritative reverse-engineered specifications (`docs/reverse-engineering/01-ana-ard.md` §6.3):
 // - Classic ANA 4.0.3 Client (`Network Assistant Startup.bin`, resource `PROc 1001`, SHA-256
 //   `dd6781b2598d4f84c5f4fab92a56bdba2b83cac803eebf8a984d383f4f9e3216`):
 //   - `FUN_00004936 @ 0x4936`: `0x0032` handler (516 B exact length, `naprivs & 0x80000001`).
