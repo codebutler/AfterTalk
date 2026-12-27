@@ -1409,6 +1409,11 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func anaCommand(target: String?, action: String, anaSessionID: String?, params: [String: Value]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func anaScreenshot(target: String?, anaSessionID: String?, controlMode: Bool, keepSession: Bool, refresh: Bool, useTileProtocol: Bool?, timeoutSeconds: Double, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
     func anaInput(target: String?, anaSessionID: String?, action: String, x: Int?, y: Int?, toX: Int?, toY: Int?, steps: Int?, key: String?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, keepSession: Bool, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
+    func timbuktuDiscover(transport: TransportSpec?, zone: String?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
+    func timbuktuInfo(target: String, service: String?, transport: TransportSpec?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
+    func timbuktuScreenshot(target: String, transport: TransportSpec?, credentials: CredentialRef?, settleMilliseconds: Int?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
+    func timbuktuInput(target: String, action: String, x: Int?, y: Int?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
+    func timbuktuFlashNote(target: String, message: String, attachments: [String]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
 
     func guiGetState(path: String?) async throws -> Value {
         let root: Value = .object([

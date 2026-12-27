@@ -230,6 +230,137 @@ extension MCPToolRegistrar {
             let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
             return MCPValueCodec.result(payload, extraContent: extra)
         }
+
+        // MARK: Timbuktu Pro (`timbuktu_*`)
+
+        await ctx.add(Tool(
+            name: "timbuktu_discover",
+            description: "Discover Classic Macs running Farallon / Netopia Timbuktu Pro (including pre-ANA System 7.5.5 / 7.6.1 hosts) via AppleTalk NBP ('Timbuktu Host', 'Timbuktu Host Windows', 'Timbuktu').",
+            inputSchema: objSchema(properties: [
+                "transport": transportSchema(),
+                "zone": ["type": "string", "description": "AppleTalk zone for NBP lookup (default '*')."],
+                "timeout_seconds": ["type": "number", "description": "Discovery timeout in seconds (default 2.5)."],
+            ]),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            MCPValueCodec.result(try await backend.timbuktuDiscover(
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                zone: args["zone"]?.stringValue,
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 2.5
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "timbuktu_info",
+            description: "Query a Timbuktu Pro host's identity, protocol version, auth method (double-pass DES or legacy scrambled), and Guest/Registered User privileges via 0x0023/0x00 (with legacy 0x0020 fallback) over AppleTalk ATP or TCP/IP UDP 407.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "AppleTalk address ('net.node.socket'), NBP 'Timbuktu Host' name, or IP/hostname ('timbuktu://host[:407]')."],
+                    "service": ["type": "string", "enum": ["control", "observe", "send", "exchange"], "description": "Service capability to inspect (default 'observe')."],
+                    "transport": transportSchema(),
+                    "timeout_seconds": ["type": "number", "description": "Transaction timeout in seconds (default 5.0)."],
+                ],
+                required: ["target"]
+            ),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            MCPValueCodec.result(try await backend.timbuktuInfo(
+                target: try reqString(args, "target"),
+                service: args["service"]?.stringValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 5.0
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "timbuktu_screenshot",
+            description: "Capture a live screen observation frame from a Classic Mac running Timbuktu Pro over AppleTalk ADSP or TCP/IP (decoding native QDP 1/4/8/16/32-bit QuickDraw streams) and return geometry metadata plus an inline PNG image.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "AppleTalk address, NBP name, or IP/hostname."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "settle_ms": ["type": "integer", "description": "Wait duration in ms for trailing QDP paint bands (default 600)."],
+                    "timeout_seconds": ["type": "number", "description": "Session & capture timeout in seconds (default 8.0)."],
+                ],
+                required: ["target"]
+            ),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            let (payload, png) = try await backend.timbuktuScreenshot(
+                target: try reqString(args, "target"),
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                settleMilliseconds: args["settle_ms"]?.intValue,
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 8.0
+            )
+            return MCPValueCodec.result(payload, extraContent: [.image(png, mimeType: "image/png")])
+        }
+
+        await ctx.add(Tool(
+            name: "timbuktu_input",
+            description: "Inject Timbuktu Pro Control-mode mouse (move, click, double_click) or keyboard (type) events into a remote Classic Mac, optionally capturing an updated inline PNG screenshot.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "AppleTalk address, NBP name, or IP/hostname."],
+                    "action": ["type": "string", "enum": ["move", "click", "double_click", "type"]],
+                    "x": ["type": "integer", "description": "QuickDraw X coordinate (required for move/click/double_click)."],
+                    "y": ["type": "integer", "description": "QuickDraw Y coordinate (required for move/click/double_click)."],
+                    "text": ["type": "string", "description": "Text to type character-by-character for action='type'."],
+                    "modifiers": ["type": "array", "items": ["type": "string"], "description": "Optional Classic Mac modifiers: command, shift, option, control, capslock."],
+                    "capture_screenshot": ["type": "boolean", "description": "Return an updated inline PNG screenshot after injecting input."],
+                    "settle_ms": ["type": "integer", "description": "Post-input settle delay in ms before screenshot (default 400)."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "timeout_seconds": ["type": "number", "description": "Session timeout in seconds (default 8.0)."],
+                ],
+                required: ["target", "action"]
+            ),
+            annotations: [.destructive, .openWorld]
+        ), mutating: true) { args, _ in
+            let mods = args["modifiers"]?.arrayValue?.compactMap(\.stringValue)
+            let (payload, png) = try await backend.timbuktuInput(
+                target: try reqString(args, "target"),
+                action: try reqString(args, "action"),
+                x: args["x"]?.intValue,
+                y: args["y"]?.intValue,
+                text: args["text"]?.stringValue,
+                modifiers: mods,
+                captureScreenshot: args["capture_screenshot"]?.boolValue ?? false,
+                settleMilliseconds: args["settle_ms"]?.intValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 8.0
+            )
+            let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
+            return MCPValueCodec.result(payload, extraContent: extra)
+        }
+
+        await ctx.add(Tool(
+            name: "timbuktu_flashnote",
+            description: "Deliver a Timbuktu Pro FlashNote instant message (and optional local file attachments) over Service ID 2 to a Classic Mac.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "AppleTalk address, NBP name, or IP/hostname."],
+                    "message": ["type": "string", "description": "FlashNote message body (MacRoman, CR-delimited on the wire)."],
+                    "attachments": ["type": "array", "items": ["type": "string"], "description": "Optional local file path(s) to attach to the FlashNote."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "timeout_seconds": ["type": "number", "description": "Transfer timeout in seconds (default 10.0)."],
+                ],
+                required: ["target", "message"]
+            ),
+            annotations: [.destructive, .openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.timbuktuFlashNote(
+                target: try reqString(args, "target"),
+                message: try reqString(args, "message"),
+                attachments: args["attachments"]?.arrayValue?.compactMap(\.stringValue),
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 10.0
+            ))
+        }
     }
 
     static func registerGUI(_ ctx: Context) async {

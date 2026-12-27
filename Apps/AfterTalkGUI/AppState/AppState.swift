@@ -132,6 +132,7 @@ final class AppState {
     let p2pService = P2PService()
     let mcpService = MCPBridgeService()
     let anaService = ANAService()
+    let timbuktuService = TimbuktuService()
     let telemetryClient = TelemetryClient()
     private var hasSentLaunchTelemetry: Bool = false
     let nbpBrowser = NBPBrowseService()

@@ -25,6 +25,8 @@ extension ScreenshotCapture {
 
         let ana = appState.anaService
         ana.seedDemoLab()
+        let tb = appState.timbuktuService
+        tb.seedDemoHosts()
 
         // Seed realistic Program Linking (PPCToolBox) hosts alongside ANA/ARD demo machines
         // to exercise dual-protocol deduplication (Lab PowerMac G3, iMac DV 400) plus a
@@ -47,6 +49,14 @@ extension ScreenshotCapture {
                     address: AppleTalkAddress(network: 100, node: 34, socket: 249)
                 ),
                 interface: "en0"
+            ),
+            PPCHostEntry(
+                host: PPCHost(
+                    name: "Quadra 700",
+                    zone: "Computer Lab",
+                    address: AppleTalkAddress(network: 100, node: 68, socket: 249)
+                ),
+                interface: "vmenet0"
             ),
             PPCHostEntry(
                 host: PPCHost(
@@ -145,16 +155,46 @@ extension ScreenshotCapture {
         ana.showInventoryModal = false
         await waitFrames(200)
 
-        // 6. Dedicated Remote Screen Control window (640x480 Classic Mac OS 9 desktop)
+        // 6. Dedicated Remote Screen Control window displaying genuine Mac OS 9.2.2 ANA capture
         appState.showMainWindow = false
         if let first = ana.machines.first {
             ana.openRemoteScreen(for: first, controlMode: true, useHelper: false)
+            if let anaWin = ana.remoteWindows.last,
+               let decoded = TimbuktuService.loadRealCapturePNG(
+                   envKey: "AFTERTALK_ANA_CAPTURE_PNG",
+                   fallbackRelativePath: "docs/test-matrix/artifacts/20261226-wave5b/ana003-after-ddp-fullscreen.png"
+               ),
+               var fb = try? ANAFramebuffer(width: decoded.width, height: decoded.height) {
+                try? fb.replaceRGBA(decoded.rgba, width: decoded.width, height: decoded.height)
+                anaWin.uploadFramebuffer(fb)
+                anaWin.frameCount = 1
+            }
         }
         await waitFrames(400)
         await snap("ana-remote-control.png", in: outputDir, focusedOnly: true)
 
         ana.remoteWindows.removeAll()
         ana.stopAll()
+
+        // 7. Dedicated Platinum Timbuktu Remote Screen Control window displaying genuine System 7.5.5 pixels
+        //    (captured in both Light and Dark Platinum modes)
+        if let q700 = tb.hosts.first(where: { $0.endpoint.name == "Quadra 700" }) {
+            let prevAppearance = appState.currentAppearanceMode
+            appState.selectAppearanceMode(.light)
+            tb.openDemoRemoteScreen(for: q700, controlMode: true)
+            await waitFrames(400)
+            await snap("timbuktu-remote-control-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            await waitFrames(350)
+            await snap("timbuktu-remote-control-dark.png", in: outputDir, focusedOnly: true)
+            await snap("timbuktu-remote-control.png", in: outputDir, focusedOnly: true)
+            appState.selectAppearanceMode(prevAppearance)
+        }
+        tb.remoteWindows.removeAll()
+        tb.stopAll()
+        tb.isDemoMode = false
+        tb.hosts = []
         ppc.isDemoMode = false
         ppc.hosts = []
         await waitFrames(150)

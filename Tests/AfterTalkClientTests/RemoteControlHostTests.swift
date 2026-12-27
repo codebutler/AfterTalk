@@ -265,5 +265,57 @@ struct RemoteControlHostTests {
         #expect(eppcDefault.host == "mac9.local")
         #expect(eppcDefault.port == 3031)
         #expect(eppcDefault.resolvedProtocol == .programLinking)
+
+        let tbURL = RemoteControlHost.parseAddressInput(
+            "timbuktu://192.168.1.75",
+            portText: "",
+            selectedProtocol: .anaARD
+        )
+        #expect(tbURL.host == "192.168.1.75")
+        #expect(tbURL.port == 407)
+        #expect(tbURL.resolvedProtocol == .timbuktu)
+    }
+
+    @Test("Timbuktu-only host and Timbuktu + Program Linking merge cleanly for pre-ANA Classic Macs")
+    func timbuktuHostMerge() {
+        let tb = RemoteControlTimbuktuEndpoint(
+            id: "vmenet0|Quadra 800@65280.1.251",
+            name: "Quadra 800",
+            zone: "Computer Lab",
+            network: 65280,
+            node: 1,
+            socket: 251,
+            interface: "vmenet0",
+            addressString: "65280.1.251",
+            isIP: false,
+            nbpType: "Timbuktu Host",
+            statusText: "Available"
+        )
+        let ppc = RemoteControlProgramLinkingEndpoint(
+            id: "vmenet0|Quadra 800@65280.1.249",
+            name: "Quadra 800",
+            zone: "Computer Lab",
+            network: 65280,
+            node: 1,
+            socket: 249,
+            interface: "vmenet0",
+            addressString: "65280.1.249",
+            isEPPCTCP: false
+        )
+        let tbIP = RemoteControlTimbuktuEndpoint.tcpIP(host: "192.168.1.75", udpPort: 407, displayName: "Macintosh SE/30")
+
+        let hosts = RemoteControlHost.merged(ana: [], timbuktu: [tb, tbIP], programLinking: [ppc])
+        #expect(hosts.count == 2)
+        #expect(hosts[0].name == "Macintosh SE/30")
+        #expect(hosts[0].protocols == [.timbuktu])
+        #expect(hosts[0].supportsTimbuktu)
+        #expect(hosts[0].supportsScreenControl)
+        #expect(!hosts[0].isProgramLinkingOnly)
+        #expect(hosts[0].capabilitiesSummary == "Timbuktu (TCP/IP) · Available")
+
+        #expect(hosts[1].name == "Quadra 800")
+        #expect(hosts[1].protocols == [.timbuktu, .programLinking])
+        #expect(hosts[1].addressDisplayString == "65280.1")
+        #expect(hosts[1].capabilitiesSummary == "Timbuktu · Program Linking")
     }
 }

@@ -557,4 +557,48 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             timeoutSeconds: timeoutSeconds
         )
     }
+
+    func timbuktuDiscover(transport: TransportSpec?, zone: String?, timeoutSeconds: Double) async throws -> Value {
+        try await standalone.timbuktuDiscover(transport: transport, zone: zone, timeoutSeconds: timeoutSeconds)
+    }
+
+    func timbuktuInfo(target: String, service: String?, transport: TransportSpec?, timeoutSeconds: Double) async throws -> Value {
+        try await standalone.timbuktuInfo(target: target, service: service, transport: transport, timeoutSeconds: timeoutSeconds)
+    }
+
+    func timbuktuScreenshot(target: String, transport: TransportSpec?, credentials: CredentialRef?, settleMilliseconds: Int?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data) {
+        try await standalone.timbuktuScreenshot(target: target, transport: transport, credentials: credentials, settleMilliseconds: settleMilliseconds, timeoutSeconds: timeoutSeconds)
+    }
+
+    func timbuktuInput(
+        target: String,
+        action: String,
+        x: Int?,
+        y: Int?,
+        text: String?,
+        modifiers: [String]?,
+        captureScreenshot: Bool,
+        settleMilliseconds: Int?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> (payload: Value, pngData: Data?) {
+        try await standalone.timbuktuInput(
+            target: target,
+            action: action,
+            x: x,
+            y: y,
+            text: text,
+            modifiers: modifiers,
+            captureScreenshot: captureScreenshot,
+            settleMilliseconds: settleMilliseconds,
+            transport: transport,
+            credentials: credentials,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    func timbuktuFlashNote(target: String, message: String, attachments: [String]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value {
+        try await standalone.timbuktuFlashNote(target: target, message: message, attachments: attachments, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
+    }
 }

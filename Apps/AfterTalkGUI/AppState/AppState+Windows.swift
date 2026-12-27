@@ -191,6 +191,9 @@ extension AppState {
         case .anaRemoteScreen(let win):
             anaService.disconnectRemoteWindow(win)
             _focusedWindow = nil
+        case .timbuktuRemoteScreen(let win):
+            timbuktuService.disconnectRemoteWindow(win)
+            _focusedWindow = nil
         case .setupWizard:
             setupWizard.skip(appState: self)
             _focusedWindow = nil
@@ -215,6 +218,7 @@ extension AppState {
             || showProgramLinking || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity
             || anaService.remoteWindows.contains(where: \.isOpen)
+            || timbuktuService.remoteWindows.contains(where: \.isOpen)
     }
 
     /// Show (or bring to front) the unified AfterTalk main window in its current expanded/compact mode.

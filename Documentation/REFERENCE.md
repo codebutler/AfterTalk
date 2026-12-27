@@ -24,6 +24,7 @@ Complete technical, CLI, packaging, protocol, and repository reference for conne
   - [Model Context Protocol Server (`aft mcp`)](#model-context-protocol-server-aft-mcp)
   - [Built-in AppleTalk Router (`aft router`)](#built-in-appletalk-router-aft-router)
   - [Apple Network Assistant (`aft ana`)](#apple-network-assistant-aft-ana)
+  - [Timbuktu Pro Remote Control (`aft timbuktu`)](#timbuktu-pro-remote-control-aft-timbuktu)
   - [MacIP Gateway (`aft macip`)](#macip-gateway-aft-macip)
   - [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](#retro-http-proxy--tls-bridge-aft-proxy)
   - [Network Time Server (`aft time`)](#network-time-server-aft-time)
@@ -48,8 +49,9 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI** - Native multi-window spatial Finder, Mac OS 9–style **First-Time Setup Assistant** (preconfigured with sensible defaults for AppleShare `~/Public`, all 5 virtual AppleTalk printers, Retro Web Proxy, Discoverable P2P, and MCP Server, with persistent auto-start for running services), resizable **Chooser** (AppleShare, **Printers**, unified **Remote Control** combining ANA/ARD + Program Linking, automatic AppleTalk Zones when 2+ zones exist, Bonjour, SLP, plus live Observe/Control Remote Screen windows, inventory, messages, and Screen Curtain), dedicated **AppleShare Activity**, **Printing Activity**, **Proxy Activity**, **NetBoot Activity**, **Dial-In Activity**, **Peers Activity**, **Router Activity**, & **MCP Activity** monitors, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (Network, Finder on macOS / FUSE Mounts on Linux, Application with Login Item startup and Appearance **System / Light / Dark Platinum** modes + **System** & 21 Classic Platinum Variations, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Peers, Router, and MCP) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Classic Mac OS 9 Platinum GUI** - Native multi-window spatial Finder, Mac OS 9–style **First-Time Setup Assistant** (preconfigured with sensible defaults for AppleShare `~/Public`, all 5 virtual AppleTalk printers, Retro Web Proxy, Discoverable P2P, and MCP Server, with persistent auto-start for running services), resizable **Chooser** (AppleShare, **Printers**, unified **Remote Control** combining ANA/ARD + **Timbuktu Pro** + Program Linking, automatic AppleTalk Zones when 2+ zones exist, Bonjour, SLP, plus live Observe/Control Remote Screen windows, FlashNotes, inventory, messages, and Screen Curtain), dedicated **AppleShare Activity**, **Printing Activity**, **Proxy Activity**, **NetBoot Activity**, **Dial-In Activity**, **Peers Activity**, **Router Activity**, & **MCP Activity** monitors, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (Network, Finder on macOS / FUSE Mounts on Linux, Application with Login Item startup and Appearance **System / Light / Dark Platinum** modes + **System** & 21 Classic Platinum Variations, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Peers, Router, and MCP) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
 - **Apple Network Assistant (`Libraries/AppleNetworkAssistant`, `aft ana`)** - Authentic Apple Network Assistant (ANA 3.6–4.0) & Apple Remote Desktop (ARD 1.0–1.2) `NetCommander` client over **AppleTalk DDP** (static socket `0x27`, DDP protocol type `0xAF`, NBP `"MLS 2.0"`) and **IPv4 UDP port `3283`**: unauthenticated discovery (`0x15`→`0x06`) & 226 B status polling (`0x14`→`0x01`), 4-tier `0x7D01`→`0x7D00` auth (Classic `Hash32`+`"Mike"`, ANA 3.x `Hash32`, ARD 1.2 `"DHEX"` 512-bit DH + MD5 + AES-128-ECB, ARD 1.0 `crypt`+SHA-1), inventory (`0x16`), messages (`0x1E`), Screen Curtain (`0x1F`), open apps (`0x42`), Empty Trash (`0x26`), logout (`0x41`), power (`0x3D`), Wake-on-LAN (`0x1388`), 32×32 adaptive-palette RGB555 tile streaming (`0x03`) with 4,001-slot tile cache, Classic CLUT/rects, 32-packet selective-repeat ARQ (`0x05`), and unified `0x20` mouse/keyboard input (40 B cleartext / 48 B AES-128-ECB)
+- **Timbuktu Pro Remote Control (`Libraries/TimbuktuProtocol`, `aft timbuktu`)** - Clean-room Farallon / Netopia Timbuktu Pro (v3.x–5.x, compatible with 68k System 7.5.5 / 7.6.1 and PowerPC Mac OS 8/9) client over **AppleTalk ATP + ADSP** (NBP `"Timbuktu Host"` / `"Timbuktu Host Windows"`) and **TCP/IP** (UDP port `407` + dynamic TCP streams): `0x0023` host info query, Guest, Legacy Scrambled & Registered User Double-Pass FIPS 46-3 DES challenge-response authentication (`0x0020`), live **Observe** QuickDraw Protocol (QDP) framebuffer decoder (1/2/4/8/16/32 bpp, `PUP_SmallCache`/`PUP_BigCache`, `PixPat` tiling, `RegionData` XOR scanlines), interactive **Control** mouse & ADB keyboard injection, and Service 2 **FlashNotes** with Mac file attachments (`'T$2a'`)
 - **Serverless P2P Trusted Peers (`Libraries/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
 - **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), **TashTalk** USB LocalTalk, **ARAP Dial-In**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and strict exterior-to-exterior isolation (no Peer A ↔ Peer B, P2P ↔ AURP, or AURP ↔ AURP transit)
 - **ARAP Dial-In / Serial Server (`Libraries/ARAPServer`, `aft talk arap`)** - AppleTalk Remote Access Protocol (ARAP 1.0/2.0) server with MNP4 async framing (ITU-T V.42 Annex A `SYN DLE STX` / `DLE ETX` + CRC-16-IBM), mutual DES challenge-response & guest authentication, regex-free Hayes AT modem emulator/answerer, direct USB-to-serial (`/dev/cu.*`, `/dev/ttyUSB*`), and TCP dial-in (WiModem232 / emulator serial-over-TCP) routed directly into `AppleTalkRouter`
@@ -177,7 +179,7 @@ open AfterTalk.xcodeproj
 aft [--log-level <level>] <command> [subcommand] [options]
 ```
 
-Subcommands: `talk`, `afp`, `print`, `ppc`, `macip`, `time`, `netboot`, `router`, `p2p`, `proxy`, `ana`, `mac`, `mcp`.
+Subcommands: `talk`, `afp`, `print`, `ppc`, `macip`, `time`, `netboot`, `router`, `p2p`, `proxy`, `ana`, `timbuktu`, `mac`, `mcp`.
 
 ### AppleTalk Operations (`aft talk`)
 
@@ -288,7 +290,7 @@ In AfterTalk, configure Peer Sharing and manage **Trusted** peers, verify full 6
 
 ### Model Context Protocol Server (`aft mcp`)
 
-Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, network time queries (`time_query`), AFP file sharing & password changes (`afp_change_password`, plus live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), Apple Network Assistant (ANA/ARD) remote administration, screen capture, and mouse/keyboard control (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`), OS mounts, and live AfterTalk desktop app inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
+Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, network time queries (`time_query`), AFP file sharing & password changes (`afp_change_password`, plus live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), Apple Network Assistant (ANA/ARD) remote administration, screen capture, and mouse/keyboard control (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`), Timbuktu Pro remote observation, control, and FlashNotes (`timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`), OS mounts, and live AfterTalk desktop app inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
 
 ```bash
 # Auto-attaches to the running AfterTalk desktop app over an owner-only Unix socket (mcp.sock),
@@ -391,7 +393,36 @@ aft ana wake --interface vmenet0 --password-stdin "Lab PowerMac G3"
 aft ana wol 00:0A:95:10:21:01
 ```
 
-In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD) & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283` and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, send messages, lock screens, or run remote admin/power actions.
+In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, send messages, lock screens, or run remote admin/power actions.
+
+### Timbuktu Pro Remote Control (`aft timbuktu`)
+
+Discover, observe, control, and send FlashNotes (with optional file attachments) to Classic Macs running **Farallon / Netopia Timbuktu Pro** (including pre-ANA 68k Macs on System 7.5.5 / 7.6.1 as well as PowerPC Mac OS 8/9) over **AppleTalk ATP + ADSP** (EtherTalk, rootless `udp://`, `--ltoudp`, `--serial-device` TashTalk, or `--aurp`) or **TCP/IP** (`--transport tcp`, UDP port `407` + dynamic TCP streams). Supply passwords via `--password-stdin` or `AFTERTALK_PASSWORD` (omit `--user` for Guest access):
+
+```bash
+# Discover Timbuktu hosts via AppleTalk NBP ('Timbuktu Host', 'Timbuktu Host Windows', 'Timbuktu')
+aft timbuktu list --interface vmenet0
+aft timbuktu list --ltoudp
+
+# Query host name, machine info, auth method (Double-Pass DES / Legacy), and service capabilities
+aft timbuktu info --interface vmenet0 "Quadra 800"
+aft timbuktu info --transport tcp 192.168.10.25
+
+# Capture a live Observe screenshot (Guest or Registered User Double-Pass DES auth) to PNG
+aft timbuktu observe --interface vmenet0 "Quadra 800" --out /tmp/mac-screen.png
+AFTERTALK_PASSWORD="<password>" aft timbuktu observe \
+  --interface vmenet0 --user testuser "Quadra 800" --out /tmp/mac-screen.png
+
+# Inject remote mouse and keyboard input in Control mode (with optional before/after PNGs)
+aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
+  --double-click 755,55 --before-out before.png --after-out after.png "Quadra 800"
+aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
+  --type "Hello System 7!" --press-return "Quadra 800"
+
+# Send a FlashNote message with optional file attachments (Service 2)
+aft timbuktu flashnote --interface vmenet0 --user testuser --password-stdin \
+  --attach ./readme.txt "Quadra 800" "Check out this file from AfterTalk!"
+```
 
 ### MacIP Gateway (`aft macip`)
 
@@ -697,6 +728,7 @@ When connected to an AFP server, the following commands are available:
 - **Serverless P2P (Trystero/Nostr)** - Mutual-consent encrypted peer-to-peer AppleTalk tunneling over UDP hole-punching / optional TURN relay, with automatic network-number collision remapping (`40000–64999`)
 - **AppleTalk Routing & Zones** - Built-in Phase 2 RTMP/ZIP router (Seed, Soft-Seed, Non-Seed), ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`
 - **Apple Network Assistant (ANA 3.6–4.0) & ARD 1.0–1.2 (`NetCommander`)** - Authentic AppleTalk DDP (`socket 0x27`, `type 0xAF`, NBP `"MLS 2.0"`) & IPv4 UDP `3283` admin client (`Libraries/AppleNetworkAssistant`, `aft ana`, and **Chooser → Remote Control** + live Remote Screen windows): 4-tier auth (Classic `Hash32`+`"Mike"`, ANA 3.x `Hash32`, ARD 1.2 `"DHEX"` 512-bit DH + MD5 + AES-128-ECB, ARD 1.0 `crypt`+SHA-1), unauthenticated discovery (`0x15`→`0x06`) & 226 B status (`0x14`→`0x01`), inventory, messages, Screen Curtain, open apps, Empty Trash, logout, power, Wake-on-LAN, 32×32 adaptive-palette RGB555 tiles + 4,001-slot cache + Classic CLUT/rects + 32-packet ARQ, and interactive Control (`0x20`)
+- **Timbuktu Pro (Classic 68k / PowerPC)** - Authentic AppleTalk ATP+ADSP (NBP `"Timbuktu Host"`) & TCP/IP (`UDP 407` + dynamic TCP) remote screen, control, and FlashNote client (`Libraries/TimbuktuProtocol`, `aft timbuktu`, and **Chooser → Remote Control** + Platinum Remote Screen windows): Guest, Legacy Scrambled & Double-Pass FIPS 46-3 DES challenge-response auth, QuickDraw Protocol (QDP) 1/2/4/8/16/32 bpp framebuffer decoder with `PUP_SmallCache`/`PUP_BigCache` & `PixPat` tiling, interactive mouse/ADB keyboard injection, and Service 2 FlashNotes with file attachments
 - **MacIP (`IPGATEWAY`)** - IP-over-AppleTalk (DDP type 22) gateway with userspace TCP/UDP/ICMP NAT for MacTCP & Open Transport
 - **Retro HTTP Proxy & TLS Bridge (`Libraries/RetroProxy`)** - HTTP/1.0–1.1 proxy (`passthrough`, `retro` HTML/CSS + image transcoding, `wayback`) and plaintext-to-TLS 1.3 / STARTTLS port-forwarding bridge
 - **Network Time (`Libraries/TimeServer`)** - AppleTalk TimeLord (`ATP` socket `204`) and local RFC 4330 SNTP/NTP (`UDP 123`)
@@ -736,7 +768,7 @@ mount -F -t aft "aft://<username>@192.168.1.100:548/" /tmp/afpmount
 ```
 AfterTalk/
 ├── Apps/
-│   ├── AfterTalkCLI/          # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana, mac, mcp)
+│   ├── AfterTalkCLI/          # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana, timbuktu, mac, mcp)
 │   ├── AfterTalkFS/           # macOS 26+ FSKit extension
 │   ├── AfterTalkGUI/          # Classic Mac OS 9 Platinum Finder/Chooser GUI (also hosts AfterTalk.app on macOS)
 │   └── AfterTalkHelper/       # Privileged macOS XPC helper daemon
@@ -759,6 +791,7 @@ AfterTalk/
 │   ├── PPCToolbox/            # Program Linking / PPC Toolbox client (ADSP & eppc://), AEDesc & 'aete' codecs
 │   ├── RetroProxy/            # Retro HTTP proxy (passthrough/retro/wayback) & TLS 1.3 / STARTTLS bridge
 │   ├── Shared/                # Common networking types
+│   ├── TimbuktuProtocol/      # Farallon/Netopia Timbuktu Pro (AppleTalk ATP+ADSP & TCP/IP UDP 407), DES auth, QDP & FlashNotes
 │   ├── TimeServer/            # AppleTalk TimeLord (ATP) & RFC 4330 SNTP/NTP server/client
 │   └── Utilities/             # MacRoman, AppleDouble, resource fork, icon, snd, PICT & styl decoders
 ├── Embed/                     # WebAssembly (WASI) embeddable station & static browser P2P client (web/)

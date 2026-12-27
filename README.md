@@ -47,14 +47,17 @@ printers, check PAP status, and print PostScript, PDF, text, or images directly 
 
 Discover, observe, and control Classic Mac and Mac OS X screens using **Apple Network
 Assistant (ANA 3.6–4.0)** and **Apple Remote Desktop (ARD 1.0–1.2)** over AppleTalk DDP or
-IPv4 UDP 3283. Inspect hardware and software inventory, send messages, lock screens with
-Screen Curtain, or trigger remote admin and power actions.
+IPv4 UDP 3283, or **Farallon / Netopia Timbuktu Pro** over AppleTalk ATP/ADSP or TCP/IP
+(UDP 407) for pre-ANA 68k Macs running System 7.5.5 / 7.6.1 as well as Mac OS 8/9. Inspect
+hardware and software inventory, send messages or FlashNotes with file attachments, lock
+screens with Screen Curtain, or trigger remote admin and power actions.
 
 AfterTalk also implements **Program Linking** (PPC Toolbox over ADSP and Mac OS 9 `eppc://`
 over TCP 3031) to list linkable applications, inspect live `GetAETE` scripting dictionaries,
 and send Remote Apple Events.
 
 [Apple Network Assistant (`aft ana`)](Documentation/REFERENCE.md#apple-network-assistant-aft-ana) ·
+[Timbuktu Pro (`aft timbuktu`)](Documentation/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) ·
 [Program Linking (`aft ppc`)](Documentation/REFERENCE.md#program-linking--remote-apple-events-aft-ppc)
 
 ## Retro web proxy

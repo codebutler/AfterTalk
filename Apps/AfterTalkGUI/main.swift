@@ -112,6 +112,16 @@ struct AfterTalkScene: Scene {
             state.anaService.remoteWindows.removeAll { !$0.isOpen }
             state.anaService.handleClosedRemoteWindows(closedRemote)
         }
+        for tbWin in state.timbuktuService.remoteWindows {
+            if tbWin.isOpen {
+                TimbuktuRemoteScreenView(window: tbWin, appState: state).render()
+            }
+        }
+        let closedTB = state.timbuktuService.remoteWindows.filter { !$0.isOpen }
+        if !closedTB.isEmpty {
+            state.timbuktuService.remoteWindows.removeAll { !$0.isOpen }
+            state.timbuktuService.handleClosedRemoteWindows(closedTB)
+        }
 
         // Render Login dialog if connecting to a new server
         if let server = state.loginServer {
@@ -863,6 +873,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(remoteWin.windowID)
+                    }
+                }
+                for tbWin in appState.timbuktuService.remoteWindows where tbWin.isOpen {
+                    NativeMenuItem(tbWin.windowTitle, isChecked: {
+                        if case .timbuktuRemoteScreen(let w) = appState._focusedWindow { return w === tbWin }
+                        return false
+                    }) {
+                        SetWindowFocus.now(tbWin.windowID)
                     }
                 }
                 if appState.showHelperMonitor {

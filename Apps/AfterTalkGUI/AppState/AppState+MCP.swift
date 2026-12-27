@@ -60,6 +60,7 @@ extension AppState {
             case .arapActivity: return "arap_activity"
             case .mcpActivity: return "mcp_activity"
             case .anaRemoteScreen(let win): return "ana_remote:\(win.id.uuidString)"
+            case .timbuktuRemoteScreen(let win): return "timbuktu_remote:\(win.id.uuidString)"
             case .setupWizard: return "setup_wizard"
             case nil: return "none"
             }
@@ -115,6 +116,7 @@ extension AppState {
                 "arap_activity": .bool(showARAPActivity),
                 "mcp_activity": .bool(showMCPActivity),
                 "ana_remote_windows": .int(anaService.remoteWindows.filter(\.isOpen).count),
+                "timbuktu_remote_windows": .int(timbuktuService.remoteWindows.filter(\.isOpen).count),
                 "browsers": .array(browserValues),
                 "disk_images": .array(diskImageValues),
             ]),
@@ -133,6 +135,7 @@ extension AppState {
                 "printers": .int(discoveredPrinters.count),
                 "remote_control_hosts": .int(remoteControlHosts.count),
                 "network_assistant_machines": .int(anaService.machines.count),
+                "timbuktu_hosts": .int(timbuktuService.hosts.count),
                 "program_linking_hosts": .int(ppcService.hosts.count + ppcService.manualEPPCHosts.count),
                 "saved_servers": .array(savedServerStore.servers.map { .string($0.name) }),
                 "discovery_error": .string(discoveryError),
