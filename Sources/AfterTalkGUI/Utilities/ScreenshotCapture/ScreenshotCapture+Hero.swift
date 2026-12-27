@@ -517,8 +517,8 @@ extension ScreenshotCapture {
             appleTalkAddress: "200.142.39",
             ipAddress: "192.168.1.42",
             macAddress: "00:0A:95:20:01:42",
-            screenWidth: 1024,
-            screenHeight: 768,
+            screenWidth: 800,
+            screenHeight: 600,
             colorDepthBits: 32,
             frontmostApplication: "Finder",
             runningApplications: ["Finder", "SimpleText"],
@@ -540,10 +540,10 @@ extension ScreenshotCapture {
         if let anaWin = ana.remoteWindows.last,
            let decoded = TimbuktuService.loadRealCapturePNG(
                envKey: "AFTERTALK_ANA_CAPTURE_PNG",
-               fallbackRelativePath: "website/public/classic/file-sharing.png"
+               fallbackRelativePath: "website/public/classic/hero-macos9-finder.png"
            ) ?? TimbuktuService.loadRealCapturePNG(
                envKey: "AFTERTALK_ANA_CAPTURE_PNG",
-               fallbackRelativePath: "docs/test-matrix/artifacts/20261226-wave5b/ana003-after-udp-ana4-fullscreen.png"
+               fallbackRelativePath: "website/public/classic/file-sharing.png"
            ),
            var fb = try? ANAFramebuffer(width: decoded.width, height: decoded.height) {
             try? fb.replaceRGBA(decoded.rgba, width: decoded.width, height: decoded.height)
