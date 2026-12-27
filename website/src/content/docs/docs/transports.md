@@ -1,35 +1,32 @@
 ---
 title: Connecting vintage Macs
-description: Connect vintage Macs to AfterTalk over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, AURP, or TCP/IP.
+description: Connect vintage Macs to AfterTalk over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, or TCP/IP.
 ---
 
-AfterTalk speaks every common way vintage Macs connect to a network, from physical Ethernet and LocalTalk cables to emulators and internet tunnels. You can enable more than one transport at a time in **Settings → Network**.
+AfterTalk supports every common way vintage Macs connect to a local network — physical Ethernet, USB LocalTalk adapters, emulators, and TCP/IP. You can enable more than one transport at a time under **Settings → Network**.
 
 ## Ethernet (EtherTalk)
 
-Any vintage Mac with built-in Ethernet, a NuBus/PDS Ethernet card, or a SCSI-to-Ethernet adapter can connect directly to your modern computer or home switch over AppleTalk Phase 2 (EtherTalk).
+Any vintage Mac with built-in Ethernet, a NuBus or PDS Ethernet card, or a SCSI-to-Ethernet adapter works directly over AppleTalk Phase 2 (EtherTalk).
 
-1. Connect your vintage Mac and modern computer to the same Ethernet switch (or directly with an Ethernet cable). Make sure the switch does not filter multicast or non-IP Ethernet frames.
-2. In AfterTalk, open **Settings → Network → Interfaces**. Leave **Automatically use all active interfaces** selected, or clear it and pick the exact wired Ethernet port.
-3. On **macOS**, install and approve **AfterTalk Helper** under **Settings → Finder** (or click **Enable Helper** in Network settings). macOS restricts raw Ethernet packet access, and the Helper daemon provides it in the background without requiring `sudo`.
-4. On **Linux**, `.deb` and Arch packages grant `cap_net_raw` and `cap_net_admin` automatically. If you built from source, run:
-
-```bash
-sudo setcap cap_net_raw,cap_net_admin=eip /path/to/aft
-```
+1. Connect your vintage Mac and modern computer to the same unmanaged Ethernet switch, or directly to each other with an Ethernet cable.
+2. On **macOS**, **Setup Assistant** installs the **AfterTalk Helper** automatically so AfterTalk can use physical Ethernet without `sudo`. On **Linux**, the `.deb` and Arch packages configure Ethernet access automatically on install.
+3. Open **Settings → Network → Interfaces**. Leave **Automatically use all active interfaces** selected, or clear it to pick a specific wired Ethernet port.
 
 ![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](/AfterTalk/gui/light/network-interfaces.png)
 ![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](/AfterTalk/gui/dark/network-interfaces.png)
 
 *Network interface selection in Settings → Network → Interfaces*
 
-On the vintage Mac, open **Apple menu → Control Panels → AppleTalk** and verify **Connect via** is set to **Ethernet**.
+4. On the vintage Mac, open **Apple menu → Control Panels → AppleTalk**, confirm **Connect via** is set to **Ethernet**, and open the **Chooser**.
 
 ![Mac OS 9.2.2 AppleTalk control panel configured to connect via Ethernet](/AfterTalk/classic/appletalk-ethernet.png)
 
 *Mac OS 9.2.2 AppleTalk control panel set to Ethernet*
 
-In Terminal, pass your Ethernet interface with `--interface`:
+If either computer is on Wi-Fi, see [AppleTalk over Wi-Fi](/AfterTalk/docs/troubleshooting/#appletalk-over-wi-fi).
+
+From Terminal, pass your Ethernet interface with `--interface`:
 
 ```bash
 aft talk discover --interface en0
@@ -37,11 +34,11 @@ aft talk discover --interface en0
 
 ## TashTalk USB LocalTalk
 
-Vintage Macs without Ethernet — such as a Macintosh Plus, SE, Classic, PowerBook 100-series, or Apple IIgs — connect through their printer port using LocalTalk or PhoneNET cabling. A **TashTalk** USB adapter connects that LocalTalk network directly to a modern USB port.
+Vintage Macs without Ethernet — such as a Macintosh Plus, SE, Classic, PowerBook 100-series, or Apple IIgs — connect through their printer port using LocalTalk or PhoneNET cabling. A **TashTalk** USB adapter plugs that LocalTalk chain straight into a modern USB port.
 
-AfterTalk talks to TashTalk directly over USB serial at 1,000,000 baud (8N1, RTS/CTS hardware flow control). No separate `tashtalkd` daemon or root privileges are required.
+AfterTalk talks to TashTalk directly over USB serial (1,000,000 baud, 8N1, RTS/CTS) — no separate `tashtalkd` daemon or root privileges needed.
 
-1. Plug the TashTalk adapter into your modern computer and connect it to the vintage Mac’s printer port using PhoneNET adapters and phone cable (with terminators at both ends).
+1. Plug the TashTalk adapter into your modern computer and connect it to the vintage Mac’s printer port using PhoneNET adapters, phone cable, and terminators at both ends.
 2. On the vintage Mac, open the **Chooser** (or **AppleTalk** control panel) and confirm AppleTalk is active on the **Printer Port**.
 3. In AfterTalk, open **Settings → Network → LocalTalk**, select **Enable TashTalk USB LocalTalk**, and pick the adapter under **USB Device**.
 
@@ -60,7 +57,7 @@ To let Macs on a LocalTalk cable see Ethernet Macs and servers, add both ports i
 
 ## LocalTalk over UDP (LToUDP)
 
-**LocalTalk over UDP** sends LocalTalk frames over standard UDP multicast (`239.192.76.84:1954`) with zero elevated privileges. It works out of the box with classic Mac and Apple IIgs emulators — including **Mini vMac**, **Snow**, and **GSport** — as well as **TashRouter**.
+**LocalTalk over UDP** sends LocalTalk frames over standard UDP multicast (`239.192.76.84:1954`) with zero special permissions. It works out of the box with classic Mac and Apple IIgs emulators — including **Mini vMac**, **Snow**, and **GSport** — as well as **TashRouter**.
 
 1. Enable LocalTalk over UDP in your emulator’s network settings.
 2. In AfterTalk, open **Settings → Network → LocalTalk** and select **Enable LocalTalk over UDP**.
@@ -71,27 +68,9 @@ From Terminal, pass `--ltoudp`:
 aft talk discover --ltoudp --all
 ```
 
-## AURP and GlobalTalk
-
-**AURP** (AppleTalk Update-Based Routing Protocol, UDP port `387`) tunnels AppleTalk networks over IP. Use it to connect with an [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), `jrouter`, or a **GlobalTalk** peer.
-
-- In the desktop app, open **Settings → Router → AURP Tunnels**, add your remote peer’s hostname or IP address, and start the router. See [AppleTalk Router](/AfterTalk/docs/routing/) for zone and network-number setup.
-
-![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](/AfterTalk/gui/light/router-aurp.png)
-![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](/AfterTalk/gui/dark/router-aurp.png)
-
-*AURP tunnel configuration in Settings → Router → AURP Tunnels*
-- From Terminal, pass `--aurp` to any `aft talk`, `aft afp`, or `aft print` command:
-
-```bash
-aft talk discover --aurp router.example.com --all
-```
-
-To connect directly with another AfterTalk user without manual port forwarding or static IPs, use [Internet Peering](/AfterTalk/docs/peers/) instead.
-
 ## TCP/IP
 
-Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshgarden.org/apps/open-transport) and [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372) or later) and **Mac OS X 10.0 through 10.6** can share files over standard TCP/IP on port `548`, without AppleTalk.
+Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshgarden.org/apps/open-transport) and [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372) or later) and **Mac OS X 10.0 through 10.6** can also share files over standard TCP/IP on port `548`, without AppleTalk.
 
 - In AfterTalk’s **Chooser**, click **Server Address…**, choose **TCP/IP**, and enter the Mac’s IP address or hostname.
 - To let vintage Macs connect to AfterTalk’s shared folders over TCP/IP, select **Enable TCP/IP** under **Settings → AppleShare** (and optionally **Advertise via SLP** for Mac OS 8.5–9 Network Browser or **Advertise via Bonjour** for Mac OS X).
@@ -105,15 +84,9 @@ Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshga
 
 *Mac OS 9.2.2 TCP/IP control panel configured for Ethernet*
 
-## Using Wi-Fi
+## Connecting over the internet
 
-Most Wi-Fi routers and access points drop raw EtherTalk frames, so AppleTalk discovery does not cross Wi-Fi natively — even when your vintage Mac and modern computer are on the same home network.
-
-To run AppleTalk over Wi-Fi, tunnel it over IP with **AURP** (UDP port `387`):
-
-1. Install [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) with the **AppleTalk/IP Wide Area Extension** on the vintage Mac, and configure it to peer with your modern computer’s IP address.
-2. In AfterTalk, open **Settings → Router → AURP Tunnels**, add the vintage Mac’s IP address, and start the router (see [AppleTalk Router](/AfterTalk/docs/routing/)).
-
-If you would rather skip router setup, bypass Wi-Fi by connecting the two computers directly with an Ethernet cable (or a cheap unmanaged Ethernet switch).
+- **[Internet Peering](/AfterTalk/docs/peers/):** Link your AppleTalk network directly to a friend’s over the internet with a single invite code — no port forwarding, static IP, or VPN required.
+- **[AppleTalk Router (AURP & GlobalTalk)](/AfterTalk/docs/routing/#aurp-tunnels):** Tunnel AppleTalk over UDP port `387` to connect with [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), `jrouter`, or **GlobalTalk** peers.
 
 For Macs connected over a serial cable or modem, see [Dial-In](/AfterTalk/docs/dial-in/). To give a LocalTalk-only Mac an IP address over AppleTalk, see [MacIP](/AfterTalk/docs/dial-in/#macip). For every transport flag in Terminal (`--interface`, `--ltoudp`, `--serial-device`, `--aurp`), see [Common AppleTalk transport options](/AfterTalk/docs/cli/#common-appletalk-transport-options) in the [CLI reference](/AfterTalk/docs/cli/).

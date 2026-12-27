@@ -176,5 +176,10 @@ The compiled CLI is placed at `.build/release/aft`.
 - **macOS app with Finder support (macOS 26+):** Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), run `xcodegen generate`, and build the `AfterTalk` scheme in `AfterTalk.xcodeproj`.
 - **macOS 15+ SwiftPM build (CLI + desktop app without Finder FSKit):** Run `swift build -c release` directly.
 - **Linux desktop app:** Install the development packages for SDL3, OpenGL, `libpng`, and `fuse3`, then run `swift build -c release` to build both `aft` and the desktop app.
+- **Linux raw Ethernet permissions (source builds only):** Prebuilt `.deb` and Arch packages grant network capabilities automatically on install. If you built from source on Linux and want rootless native Ethernet AppleTalk, grant capabilities to your compiled binary:
 
-For WebAssembly builds, see [WebAssembly](/AfterTalk/docs/embed/). For all command-line subcommands, see the [CLI reference](/AfterTalk/docs/cli/). Once installed, continue with [Connecting vintage Macs](/AfterTalk/docs/transports/) or [Get started](/AfterTalk/docs/start/).
+```bash
+sudo setcap cap_net_raw,cap_net_admin=eip .build/release/aft
+```
+
+For WebAssembly builds, see [WebAssembly](/AfterTalk/docs/embed/). For all command-line subcommands, see the [CLI reference](/AfterTalk/docs/cli/). Once installed, continue with [Connecting vintage Macs](/AfterTalk/docs/transports/) or [Quick start](/AfterTalk/docs/start/).

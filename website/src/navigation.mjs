@@ -27,6 +27,7 @@ export const sidebar = [
     label: 'Tools & developers',
     items: [
       'docs/network-tools',
+      'docs/troubleshooting',
       'docs/cli',
       'docs/mcp',
       'docs/embed',
