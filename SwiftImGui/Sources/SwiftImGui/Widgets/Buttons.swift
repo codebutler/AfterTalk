@@ -369,7 +369,7 @@ public struct PlatinumBevelButton: UIComponent {
     private static var standardSuppressReopen: Set<String> = []
 
     /// Standard height (in logical points) for compact Control-Strip-style labeled bevel buttons.
-    public static let compactHeight: Float = 26
+    public static let compactHeight: Float = 28
     /// Outer bevel frame thickness (in logical points) for small CDEF 2 bevel buttons (`variant = 0`).
     public static let compactBevelInset: Float = 2
     /// Exact symmetric horizontal inset (in logical points) from each outer edge to content
@@ -400,8 +400,8 @@ public struct PlatinumBevelButton: UIComponent {
         hasPopupArrow: Bool = true,
         iconSize: Float = 16
     ) -> CompactLayout {
-        let iconW = ceil(iconSize)
-        let textW = ceil(max(0, labelWidth))
+        let iconW = iconSize.rounded(.up)
+        let textW = max(0, labelWidth).rounded(.up)
         let gap = compactElementGap
 
         let badgeW: Float
@@ -675,9 +675,10 @@ public struct PlatinumBevelButton: UIComponent {
                     tint
                 )
 
-                // 2. Crisp label optically centered vertically (-1pt corrects Charcoal ascender headroom)
+                // 2. Crisp label optically centered vertically (aligns Charcoal cap-height midline
+                //    to the exact vertical center of the 16x16 icon and 7x4 disclosure arrow).
                 let textX = (contentOriginX + layout.labelOffsetX).rounded()
-                let textY = (pos.y + (buttonSize.y - textSz.y) * 0.5 - 1.0).rounded() + pressShift
+                let textY = (pos.y + (buttonSize.y - textSz.y) * 0.5 - 0.5).rounded() + pressShift
                 let textCol: ImU32 = {
                     if pressedVisual {
                         return 0xFFFFFFFF
