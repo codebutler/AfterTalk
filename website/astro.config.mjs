@@ -54,7 +54,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'AfterTalk',
-      favicon: '/favicon.png',
+      favicon: '/favicon.svg',
       head: [
         {
           tag: 'link',

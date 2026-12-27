@@ -15,8 +15,8 @@ const features = [
     slug: 'printing',
     title: 'Printing',
     icon: 'laserWriter_32.png',
-    image: { src: 'classic/chooser-printer.png', width: 474, height: 321 },
-    alt: 'The Mac OS 9.2.2 Chooser with AfterTalk ImageWriter II available as a printer',
+    image: { gui: 'printing' },
+    alt: 'Virtual LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR printer settings in AfterTalk',
     text: 'Print in both directions: print from classic Mac apps to PDF files or a modern printer on your computer, or send files from your modern computer to a vintage AppleTalk printer.',
   },
   {
@@ -65,7 +65,7 @@ const guides = [
     <title>AfterTalk — Connect vintage Macs to modern Macs and Linux</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={new URL(base, Astro.site)} />
-    <link rel="icon" type="image/png" sizes="64x64" href={base + 'favicon.png'} />
+    <link rel="icon" type="image/svg+xml" href={base + 'favicon.svg'} />
     <link rel="apple-touch-icon" sizes="180x180" href={base + 'apple-touch-icon.png'} />
     <meta property="og:title" content="AfterTalk" />
     <meta property="og:description" content={description} />
@@ -141,16 +141,13 @@ const guides = [
             <a href={base + 'docs/file-sharing/'}>Share a folder <Next aria-hidden="true" /></a>
           </div>
           <figure>
-            <img
-              src={base + 'classic/file-sharing.png'}
-              width="1024"
-              height="768"
-              loading="lazy"
-              decoding="async"
-              data-zoom
-              alt="Mac OS 9.2.2 with AfterTalk selected in the Chooser and the Shared Files disk open in the Finder"
+            <PlatinumImage
+              name="appleshare"
+              width={1800}
+              height={1216}
+              alt="AppleShare file sharing settings in AfterTalk with shared folders, network identity, and access controls"
             />
-            <figcaption>A folder shared by AfterTalk, open on Mac OS 9.2.2</figcaption>
+            <figcaption>AppleShare file sharing settings in AfterTalk</figcaption>
           </figure>
         </div>
       </section>

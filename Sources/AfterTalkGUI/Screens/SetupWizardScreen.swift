@@ -142,7 +142,7 @@ struct SetupWizardScreen: Screen {
         let isWelcome = (wizard.currentStep == .welcome)
 
         // Authentic Install Mac OS 9 styling:
-        // - Welcome step uses the pale lavender-tinted paper canvas + Finder Happy Mac watermark
+        // - Welcome step uses the pale lavender-tinted paper canvas
         // - Configuration steps use a crisp white canvas (dark document surface in Dark Mode)
         let bgCol: ImU32 = {
             if isDark {
@@ -158,42 +158,12 @@ struct SetupWizardScreen: Screen {
             }
             return packRGBA(255, 255, 255, 255)
         }()
-        let wmCol = isDark
-            ? packRGBA(255, 255, 255, 13)
-            : packRGBA(scheme.c0.0, scheme.c0.1, scheme.c0.2, 46)
         let borderCol = isDark ? packRGBA(20, 20, 24, 255) : packRGBA(52, 52, 58, 255)
 
         DrawList(.window) { dl in
             let pMin = origin
             let pMax = ImVec2(origin.x + width, origin.y + height)
             dl.pointee.AddRectFilled(pMin, pMax, bgCol)
-
-            // Classic Finder / Happy Mac geometric watermark on the Welcome page (matching Install Mac OS 9)
-            if isWelcome {
-                dl.pointee.PushClipRect(pMin, pMax, true)
-                let cx = pMax.x - 118
-                let cy = pMax.y - 114
-                dl.pointee.AddRect(
-                    ImVec2(cx - 72, cy - 86),
-                    ImVec2(cx + 96, cy + 98),
-                    wmCol,
-                    10.0,
-                    0,
-                    9.0
-                )
-                dl.pointee.AddLine(ImVec2(cx + 10, cy - 58), ImVec2(cx - 4, cy + 12), wmCol, 8.0)
-                dl.pointee.AddLine(ImVec2(cx - 4, cy + 12), ImVec2(cx + 16, cy + 12), wmCol, 8.0)
-                dl.pointee.AddRectFilled(ImVec2(cx - 34, cy - 42), ImVec2(cx - 22, cy - 18), wmCol)
-                dl.pointee.AddRectFilled(ImVec2(cx + 42, cy - 42), ImVec2(cx + 54, cy - 18), wmCol)
-                dl.pointee.AddBezierQuadratic(
-                    ImVec2(cx - 40, cy + 40),
-                    ImVec2(cx + 10, cy + 78),
-                    ImVec2(cx + 58, cy + 36),
-                    wmCol,
-                    8.0
-                )
-                dl.pointee.PopClipRect()
-            }
 
             // Bottom separator rule between body canvas and Platinum button strip
             dl.pointee.AddLine(ImVec2(pMin.x, pMax.y - 1), ImVec2(pMax.x, pMax.y - 1), borderCol, 1.0)

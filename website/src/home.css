@@ -47,7 +47,7 @@ header {
   position: sticky;
   top: 0;
   z-index: 50;
-  height: 56px;
+  height: 4.4rem;
   display: flex;
   align-items: center;
   background: transparent;
@@ -349,10 +349,12 @@ footer a {
     font-size: 16px;
   }
 }
-@media (max-width: 790px) {
+@media (max-width: 799px) {
   header {
-    height: 52px;
+    height: 3.8rem;
   }
+}
+@media (max-width: 790px) {
   .wrap {
     width: 89%;
   }

@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/screenshots/aftertalk-icon.png" width="64" height="72" alt="AfterTalk">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-icon-dark.png">
+    <img src="docs/screenshots/aftertalk-icon.png" width="76" height="76" alt="AfterTalk">
+  </picture>
 </p>
 
 <h1 align="center">AfterTalk</h1>
