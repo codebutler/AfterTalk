@@ -80,6 +80,11 @@ echo "==> Assembling AfterTalk browser virtual AppleTalk LAN demo in $OUT..."
 cp "$GUI_DIST/AfterTalkGUI.wasm" "$OUT/AfterTalkGUI.wasm"
 cp "$GUI_DIST/wasi-shim.js" "$GUI_DIST/webgl-imgui.js" "$OUT/"
 cp -R "$GUI_DIST/assets/." "$OUT/assets/"
+for app_icon in website/public/app-icon.png website/public/app-icon-dark.png; do
+  if [[ -f "$app_icon" ]]; then
+    cp "$app_icon" "$OUT/assets/Icons/"
+  fi
+done
 
 # Copy browser desktop shell, L2 learning switch, COOP/COEP SW shim, and Basilisk II harness
 cp scripts/wasm/demo/index.html \
@@ -97,7 +102,7 @@ cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/machines.json \
    "$OUT/"
 
-# Optionally rewrite defaultAssetBaseUrl for remote R2 / CDN hosting
+# Optionally rewrite assetBaseUrl for remote R2 / CDN hosting
 if [[ -n "$ASSET_BASE_URL" ]]; then
   echo "==> Configuring remote machine asset base URL: $ASSET_BASE_URL"
   python3 - "$OUT/machines.json" "$ASSET_BASE_URL" <<'PY'
@@ -105,7 +110,8 @@ import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 data = json.loads(p.read_text())
 base = sys.argv[2]
-data["defaultAssetBaseUrl"] = base if base.endswith("/") else base + "/"
+normalized = base if base.endswith("/") else base + "/"
+data["assetBaseUrl"] = normalized
 p.write_text(json.dumps(data, indent=2) + "\n")
 PY
 else

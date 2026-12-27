@@ -20,7 +20,7 @@
       --stripe-a: #ffffff;
       --stripe-b: #999999;
       --inactive-title: #cccccc;
-      --icon-label-bg: rgba(221, 221, 221, 0.92);
+      --icon-label-bg: rgba(255, 255, 255, 0.86);
       --icon-label-fg: #000000;
       --accent-bg: #333366;
       --accent-fg: #ffffff;
@@ -45,8 +45,8 @@
       --stripe-a: #3f3f4c;
       --stripe-b: #202028;
       --inactive-title: #26262f;
-      --icon-label-bg: rgba(34, 34, 46, 0.92);
-      --icon-label-fg: #ececf2;
+      --icon-label-bg: rgba(24, 24, 34, 0.82);
+      --icon-label-fg: #f0f0f6;
       --accent-bg: #6666aa;
       --accent-fg: #ffffff;
       --taskbar-active-bg: #1e1e26;
@@ -85,10 +85,10 @@
     #desktop-icons {
       position: absolute;
       top: 16px;
-      right: 10px;
+      right: 12px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 16px;
       align-items: center;
       z-index: 1;
     }
@@ -96,9 +96,9 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 4px;
-      width: 82px;
-      padding: 4px 2px;
+      gap: 3px;
+      width: 88px;
+      padding: 2px;
       border: 0;
       background: transparent;
       color: var(--icon-label-fg);
@@ -109,23 +109,28 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      width: 40px;
-      height: 40px;
+      width: 48px;
+      height: 48px;
+      flex-shrink: 0;
     }
     .desktop-icon-art img {
-      width: 32px;
-      height: 32px;
+      display: block;
+      width: 48px;
+      height: 48px;
+      object-fit: contain;
+    }
+    .desktop-icon-art img.is-pixelated {
       image-rendering: pixelated;
     }
     .desktop-icon-label {
-      font-size: 11px;
-      font-weight: 600;
-      line-height: 1.25;
-      padding: 1px 5px;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.15;
+      padding: 2px 5px;
       background: var(--icon-label-bg);
       color: var(--icon-label-fg);
-      border: 1px solid var(--win-border);
       text-align: center;
+      white-space: nowrap;
     }
     .desktop-icon.selected .desktop-icon-label,
     .desktop-icon:focus-visible .desktop-icon-label {
@@ -344,6 +349,8 @@
       width: 16px;
       height: 16px;
       flex-shrink: 0;
+    }
+    .taskbar-win-btn img.is-pixelated {
       image-rendering: pixelated;
     }
     .taskbar-win-label {

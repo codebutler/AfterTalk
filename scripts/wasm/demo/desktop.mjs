@@ -16,7 +16,13 @@ const MAX_RECENT_FRAMES = 200;
 
 function resolveAssetBase(manifest) {
   const params = new URLSearchParams(location.search);
-  const override = params.get('assetBase') || window.AFTERTALK_DEMO_ASSET_BASE || manifest.defaultAssetBaseUrl || './machines/';
+  const override =
+    params.get('assets') ||
+    params.get('assetBase') ||
+    window.AFTERTALK_DEMO_ASSET_BASE ||
+    manifest.assetBaseUrl ||
+    manifest.defaultAssetBaseUrl ||
+    './assets/';
   return override.endsWith('/') ? override : `${override}/`;
 }
 
@@ -166,9 +172,17 @@ async function bootDesktop() {
   let currentTheme = darkMediaQuery?.matches ? 'dark' : 'light';
   let aftertalkHost = null;
 
+  function updateThemeAwareIcons() {
+    const isDark = currentTheme === 'dark';
+    for (const img of document.querySelectorAll('img[data-light-src][data-dark-src]')) {
+      img.src = isDark ? img.dataset.darkSrc : img.dataset.lightSrc;
+    }
+  }
+
   function applySystemTheme(isDark) {
     currentTheme = isDark ? 'dark' : 'light';
     document.documentElement.dataset.theme = currentTheme;
+    updateThemeAwareIcons();
     aftertalkHost?.setSystemDarkMode(isDark);
   }
   applySystemTheme(currentTheme === 'dark');
@@ -193,16 +207,27 @@ async function bootDesktop() {
     if (!taskbarWindowsEl) return;
     taskbarWindowsEl.innerHTML = '';
 
-    const addBtn = ({ id, title, iconUrl, onClick }) => {
+    const addBtn = ({ id, title, iconUrl, darkIconUrl, pixelated, onClick }) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'taskbar-win-btn';
       if (wm.activeId === id) btn.classList.add('is-active');
       btn.dataset.taskbarId = id;
-      btn.innerHTML = `
-        <img src="${iconUrl}" alt="" width="16" height="16" />
-        <span class="taskbar-win-label">${title}</span>
-      `;
+      const img = document.createElement('img');
+      img.src = (currentTheme === 'dark' && darkIconUrl) ? darkIconUrl : iconUrl;
+      img.alt = '';
+      img.width = 16;
+      img.height = 16;
+      if (darkIconUrl) {
+        img.dataset.lightSrc = iconUrl;
+        img.dataset.darkSrc = darkIconUrl;
+      }
+      if (pixelated) img.classList.add('is-pixelated');
+      const label = document.createElement('span');
+      label.className = 'taskbar-win-label';
+      label.textContent = title;
+      btn.appendChild(img);
+      btn.appendChild(label);
       btn.addEventListener('click', () => {
         closeTrayMenu();
         onClick();
@@ -214,6 +239,8 @@ async function bootDesktop() {
       id: 'aftertalk',
       title: 'AfterTalk',
       iconUrl: './assets/Icons/aftertalk_32.png',
+      darkIconUrl: './assets/Icons/aftertalk_32_dark.png',
+      pixelated: false,
       onClick: () => {
         if ((aftertalkHost?.getWindowRects()?.length || 0) === 0) {
           aftertalkHost?.openChooser();
@@ -228,6 +255,7 @@ async function bootDesktop() {
         id: winId,
         title: rec.spec.name,
         iconUrl: rec.spec.icon,
+        pixelated: rec.spec.pixelatedIcon !== false,
         onClick: () => wm.focus(winId),
       });
     }
@@ -455,8 +483,8 @@ async function bootDesktop() {
     const macW = spec.screenWidth || 640;
     const macH = spec.screenHeight || 480;
     const offsetIdx = machines.size;
-    const rightGutter = 98;
-    const idealLeft = 696 + offsetIdx * 28;
+    const rightGutter = 104;
+    const idealLeft = 692 + offsetIdx * 28;
     const defaultLeft = Math.min(
       Math.max(24, stageEl.clientWidth - (macW + 4) - rightGutter),
       idealLeft,
@@ -616,16 +644,33 @@ async function bootDesktop() {
   // 3. Classic Mac Desktop Icons (right side of Platinum desktop)
   const iconButtons = new Map();
 
-  function addDesktopIcon({ id, label, subtitle, iconUrl, onOpen }) {
+  function addDesktopIcon({ id, label, subtitle, iconUrl, darkIconUrl, pixelated, onOpen }) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'desktop-icon';
     btn.dataset.iconId = id;
     btn.title = subtitle || label;
-    btn.innerHTML = `
-      <span class="desktop-icon-art"><img src="${iconUrl}" alt="" width="32" height="32" /></span>
-      <span class="desktop-icon-label">${label}</span>
-    `;
+
+    const art = document.createElement('span');
+    art.className = 'desktop-icon-art';
+    const img = document.createElement('img');
+    img.src = (currentTheme === 'dark' && darkIconUrl) ? darkIconUrl : iconUrl;
+    img.alt = '';
+    img.width = 48;
+    img.height = 48;
+    if (darkIconUrl) {
+      img.dataset.lightSrc = iconUrl;
+      img.dataset.darkSrc = darkIconUrl;
+    }
+    if (pixelated) img.classList.add('is-pixelated');
+    art.appendChild(img);
+
+    const lbl = document.createElement('span');
+    lbl.className = 'desktop-icon-label';
+    lbl.textContent = label;
+
+    btn.appendChild(art);
+    btn.appendChild(lbl);
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       closeTrayMenu();
@@ -668,7 +713,9 @@ async function bootDesktop() {
     id: 'aftertalk',
     label: 'AfterTalk',
     subtitle: 'Double-click to open or focus AfterTalk Chooser',
-    iconUrl: './assets/Icons/aftertalk_128.png',
+    iconUrl: './assets/Icons/app-icon.png',
+    darkIconUrl: './assets/Icons/app-icon-dark.png',
+    pixelated: false,
     onOpen: () => {
       aftertalkHost?.openChooser();
       wm.focus('aftertalk');
@@ -681,6 +728,7 @@ async function bootDesktop() {
       label: spec.name,
       subtitle: `Double-click to boot ${spec.name} (${spec.subtitle}) on virtual AppleTalk LAN`,
       iconUrl: spec.icon,
+      pixelated: spec.pixelatedIcon !== false,
       onOpen: () => void launchMachine(spec.id),
     });
   }
