@@ -30,7 +30,7 @@ packages:
     url: https://github.com/apple/swift-binary-parsing.git
     revision: 223d08d5e8886c4e844dfc9d9a168b466cbc0cb6
   SwiftImGui:
-    path: SwiftImGui
+    path: Packages/SwiftImGui
 
 settings:
   base:
@@ -97,27 +97,27 @@ targets:
     type: application
     platform: macOS
     sources:
-      - path: Apps/AfterTalkGUI
+      - path: Sources/AfterTalkGUI
         excludes:
           - "**/.DS_Store"
           - "Resources/**"
           - "*.entitlements"
           - "Info.plist"
-      - path: Apps/AfterTalkGUI/Resources/Fonts
+      - path: Sources/AfterTalkGUI/Resources/Fonts
         type: folder
         buildPhase: resources
-      - path: Apps/AfterTalkGUI/Resources/Icons
+      - path: Sources/AfterTalkGUI/Resources/Icons
         type: folder
         buildPhase: resources
-      - path: Apps/AfterTalkGUI/Resources/Assets.xcassets
+      - path: Sources/AfterTalkGUI/Resources/Assets.xcassets
         buildPhase: resources
-      - path: Apps/AfterTalkHelper/com.codebutler.aftertalk.helper.plist
+      - path: Sources/AfterTalkHelper/com.codebutler.aftertalk.helper.plist
         buildPhase:
           copyFiles:
             destination: wrapper
             subpath: Contents/Library/LaunchDaemons
     info:
-      path: Apps/AfterTalkGUI/Info.plist
+      path: Sources/AfterTalkGUI/Info.plist
       properties:
         NSBonjourServices:
           - _afpovertcp._tcp
@@ -163,9 +163,9 @@ targets:
           - "-lUtilities"
       configs:
         Debug:
-          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkGUI/AfterTalk.debug.entitlements
+          CODE_SIGN_ENTITLEMENTS: Sources/AfterTalkGUI/AfterTalk.debug.entitlements
         Release:
-          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkGUI/AfterTalk.entitlements
+          CODE_SIGN_ENTITLEMENTS: Sources/AfterTalkGUI/AfterTalk.entitlements
     dependencies:
       - target: AFPProtocol
       - target: AFPServer
@@ -226,17 +226,17 @@ targets:
     type: extensionkit-extension
     platform: macOS
     sources:
-      - path: Apps/AfterTalkFS/Extension
+      - path: Sources/AfterTalkFS/Extension
         excludes:
           - "**/.DS_Store"
-      - path: Apps/AfterTalkFS/FileSystem
+      - path: Sources/AfterTalkFS/FileSystem
         excludes:
           - "**/.DS_Store"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk.fs
         PRODUCT_NAME: AfterTalkFS
-        INFOPLIST_FILE: Apps/AfterTalkFS/Info.plist
+        INFOPLIST_FILE: Sources/AfterTalkFS/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
         CODE_SIGN_STYLE: Automatic
@@ -247,9 +247,9 @@ targets:
           - "-lUtilities"
       configs:
         Debug:
-          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkFS/AfterTalkFS.debug.entitlements
+          CODE_SIGN_ENTITLEMENTS: Sources/AfterTalkFS/AfterTalkFS.debug.entitlements
         Release:
-          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkFS/AfterTalkFS.entitlements
+          CODE_SIGN_ENTITLEMENTS: Sources/AfterTalkFS/AfterTalkFS.entitlements
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
@@ -269,7 +269,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/AfterTalkClient
+      - path: Sources/AfterTalkClient
         excludes:
           - "**/.DS_Store"
     settings:
@@ -298,7 +298,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/AFPSession
+      - path: Sources/AFPSession
         excludes:
           - "**/.DS_Store"
     settings:
@@ -317,7 +317,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/AFPFuse
+      - path: Sources/AFPFuse
         excludes:
           - "**/.DS_Store"
     settings:
@@ -334,7 +334,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/AfterTalkMCP
+      - path: Sources/AfterTalkMCP
         excludes:
           - "**/.DS_Store"
     settings:
@@ -377,7 +377,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/AFPServer
+      - path: Sources/AFPServer
         excludes:
           - "**/.DS_Store"
     settings:
@@ -407,7 +407,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/AFPProtocol
+      - path: Sources/AFPProtocol
         excludes:
           - "**/.DS_Store"
     settings:
@@ -437,7 +437,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/AppleTalkCore
+      - path: Sources/AppleTalkCore
         excludes:
           - "**/.DS_Store"
     settings:
@@ -463,7 +463,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/AppleNetworkAssistant
+      - path: Sources/AppleNetworkAssistant
         excludes:
           - "**/.DS_Store"
     settings:
@@ -483,7 +483,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/TimbuktuProtocol
+      - path: Sources/TimbuktuProtocol
         excludes:
           - "**/.DS_Store"
     settings:
@@ -507,7 +507,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/AppleTalkRouter
+      - path: Sources/AppleTalkRouter
         excludes:
           - "**/.DS_Store"
     settings:
@@ -526,7 +526,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/AppleTalkP2P
+      - path: Sources/AppleTalkP2P
         excludes:
           - "**/.DS_Store"
     settings:
@@ -557,7 +557,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/PAPProtocol
+      - path: Sources/PAPProtocol
         excludes:
           - "**/.DS_Store"
     settings:
@@ -581,7 +581,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/MacIPGateway
+      - path: Sources/MacIPGateway
         excludes:
           - "**/.DS_Store"
     settings:
@@ -605,7 +605,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/PPCToolbox
+      - path: Sources/PPCToolbox
         excludes:
           - "**/.DS_Store"
     settings:
@@ -630,7 +630,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/TimeServer
+      - path: Sources/TimeServer
         excludes:
           - "**/.DS_Store"
     settings:
@@ -655,7 +655,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/ARAPServer
+      - path: Sources/ARAPServer
         excludes:
           - "**/.DS_Store"
     settings:
@@ -681,7 +681,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/NetBootServer
+      - path: Sources/NetBootServer
         excludes:
           - "**/.DS_Store"
     settings:
@@ -704,7 +704,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/RetroProxy
+      - path: Sources/RetroProxy
         excludes:
           - "**/.DS_Store"
     settings:
@@ -730,7 +730,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/Utilities
+      - path: Sources/Utilities
         excludes:
           - "**/.DS_Store"
     settings:
@@ -752,7 +752,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/ClassicMacArchives
+      - path: Sources/ClassicMacArchives
         excludes:
           - "**/.DS_Store"
     settings:
@@ -771,7 +771,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Libraries/Shared
+      - path: Sources/Shared
         excludes:
           - "**/.DS_Store"
     settings:
@@ -808,7 +808,7 @@ targets:
     type: tool
     platform: macOS
     sources:
-      - path: Apps/AfterTalkHelper
+      - path: Sources/AfterTalkHelper
         excludes:
           - "**/.DS_Store"
           - "Info.plist"
@@ -817,11 +817,11 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk.helper
         PRODUCT_NAME: AfterTalkHelper
-        INFOPLIST_FILE: Apps/AfterTalkHelper/Info.plist
+        INFOPLIST_FILE: Sources/AfterTalkHelper/Info.plist
         CREATE_INFOPLIST_SECTION_IN_BINARY: YES
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
-        CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkHelper/AfterTalkHelper.entitlements
+        CODE_SIGN_ENTITLEMENTS: Sources/AfterTalkHelper/AfterTalkHelper.entitlements
         OTHER_LDFLAGS:
           - "-lAFPProtocol"
           - "-lAppleTalkCore"

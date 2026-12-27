@@ -20,37 +20,37 @@ Return only the relevant lines and a brief summary of findings.
 ### Protocol Implementation - ALWAYS Consult Documentation First
 **IMPORTANT**: When implementing or debugging protocol features (AFP, ASP, ATP, SMB, NTLM, etc.):
 1. **NEVER** guess how a protocol works based on general knowledge
-2. **ALWAYS** read the relevant spec in `Documentation/` before writing code
+2. **ALWAYS** read the relevant spec in `docs/` before writing code
 3. **ALWAYS** spawn a Task agent to research documentation (spec files are large)
 
 Quick reference for which spec to consult:
-- **AFP commands/responses**: `Documentation/AppleTalk/Inside_AppleTalk_Second_Edition_1990_Chapter13_AppleTalk_Filing_Protocol.txt`, `Documentation/AppleTalk/AppleTalk_Filing_Protocol_Version_2.1.txt`, and `Documentation/ReverseEngineering/06-afp-appleshare.md` (UAMs, `FPChangePassword`, Attention flags, shutdown cadence, `FastRelString`)
-- **ASP session/write flow**: `Inside_AppleTalk_..._Chapter11_AppleTalk_Session_Protocol.txt` and `Documentation/ReverseEngineering/09-appletalk-core-aurp.md` (`.XPP` tickle/write quirks)
-- **ATP / ADSP / AARP / DDP / AURP**: `Inside_AppleTalk_...` Chapters 2–10 and `Documentation/ReverseEngineering/09-appletalk-core-aurp.md`
-- **Apple Network Assistant (ANA 3.6–4.0) & ARD 1.0–1.2 (`NetCommander`)**: `Documentation/ReverseEngineering/01-ana-ard.md`
-- **TimeLord, InterPoll, MacIP (`IPGATEWAY`) & Apple Internet Router**: `Documentation/ReverseEngineering/02-timelord-interpoll-macip.md`
-- **ARAP 1.0/2.0, MNP4/AR2 & Stock CCL Scripts**: `Documentation/ReverseEngineering/03-arap.md`
-- **PPC Toolbox (ADSP), Classic Apple Events & Mac OS 9 `eppc://` (TCP 3031)**: `Documentation/ReverseEngineering/04-ppc-eppc.md`
-- **Classic Printers (ImageWriter II/LQ, DeskWriter, GrayShare/StyleWriter, LaserWriter 8, LPR)**: `Documentation/ReverseEngineering/05-printers.md`
-- **Classic Mac NetBoot 1.0/2.0 (BSDP/TFTP/`.LANDisk`) & Mac OS 9 SLPv1/v2**: `Documentation/ReverseEngineering/07-netboot-slp.md`
-- **StuffIt Classic/5 (Methods 13/15), MacBinary, BinHex & Disk Copy 4.2/6.x (NDIF)**: `Documentation/ReverseEngineering/08-archives-media.md`
-- **System `dcmp 0–3`, ResourceFork, QuickDraw PICT, Sound `snd `, `styl`, Classic Icons**: `Documentation/ReverseEngineering/10-utilities-dcmp-media.md`
-- **Master Binary Verification Index & Diff Matrix**: `Documentation/ReverseEngineering/INDEX.md` and `Documentation/ReverseEngineering/DIFF_VS_AFTERTALK.md`
-- **SMB2/3 messages**: `Documentation/[MS-SMB2]-250728.txt`
-- **NTLM auth**: `Documentation/[MS-NLMP].txt`
-- **DCE/RPC**: `Documentation/[MS-RPCE].txt`
+- **AFP commands/responses**: `docs/AppleTalk/Inside_AppleTalk_Second_Edition_1990_Chapter13_AppleTalk_Filing_Protocol.txt`, `docs/AppleTalk/AppleTalk_Filing_Protocol_Version_2.1.txt`, and `docs/ReverseEngineering/06-afp-appleshare.md` (UAMs, `FPChangePassword`, Attention flags, shutdown cadence, `FastRelString`)
+- **ASP session/write flow**: `Inside_AppleTalk_..._Chapter11_AppleTalk_Session_Protocol.txt` and `docs/ReverseEngineering/09-appletalk-core-aurp.md` (`.XPP` tickle/write quirks)
+- **ATP / ADSP / AARP / DDP / AURP**: `Inside_AppleTalk_...` Chapters 2–10 and `docs/ReverseEngineering/09-appletalk-core-aurp.md`
+- **Apple Network Assistant (ANA 3.6–4.0) & ARD 1.0–1.2 (`NetCommander`)**: `docs/ReverseEngineering/01-ana-ard.md`
+- **TimeLord, InterPoll, MacIP (`IPGATEWAY`) & Apple Internet Router**: `docs/ReverseEngineering/02-timelord-interpoll-macip.md`
+- **ARAP 1.0/2.0, MNP4/AR2 & Stock CCL Scripts**: `docs/ReverseEngineering/03-arap.md`
+- **PPC Toolbox (ADSP), Classic Apple Events & Mac OS 9 `eppc://` (TCP 3031)**: `docs/ReverseEngineering/04-ppc-eppc.md`
+- **Classic Printers (ImageWriter II/LQ, DeskWriter, GrayShare/StyleWriter, LaserWriter 8, LPR)**: `docs/ReverseEngineering/05-printers.md`
+- **Classic Mac NetBoot 1.0/2.0 (BSDP/TFTP/`.LANDisk`) & Mac OS 9 SLPv1/v2**: `docs/ReverseEngineering/07-netboot-slp.md`
+- **StuffIt Classic/5 (Methods 13/15), MacBinary, BinHex & Disk Copy 4.2/6.x (NDIF)**: `docs/ReverseEngineering/08-archives-media.md`
+- **System `dcmp 0–3`, ResourceFork, QuickDraw PICT, Sound `snd `, `styl`, Classic Icons**: `docs/ReverseEngineering/10-utilities-dcmp-media.md`
+- **Master Binary Verification Index & Diff Matrix**: `docs/ReverseEngineering/INDEX.md` and `docs/ReverseEngineering/DIFF_VS_AFTERTALK.md`
+- **SMB2/3 messages**: `docs/[MS-SMB2]-250728.txt`
+- **NTLM auth**: `docs/[MS-NLMP].txt`
+- **DCE/RPC**: `docs/[MS-RPCE].txt`
 
 ### Undocumented & Classic Mac OS Protocols - Decompile Original Binaries First
 **IMPORTANT**: Whenever a Classic Mac OS protocol, driver, or wire format is undocumented, partially documented, or suspected of having OS-specific quirks (e.g., Apple Network Assistant, PPC Toolbox / `eppc://`, ARAP / Remote Access, Color StyleWriter / GrayShare, ImageWriter / DeskWriter drivers, NetBoot, File Sharing, Network Browser SLP, TimeLord, MacIP, StuffIt, Disk Copy, `dcmp`):
 1. **NEVER** invent clean-room/placeholder wire protocols, guess undocumented fields, or rely solely on black-box packet sniffing when the original Classic Mac OS binary is available.
-2. **ALWAYS** check `Documentation/ReverseEngineering/` first, and if a protocol or quirk is not yet documented there, decompile and inspect the original Classic Mac OS 68k/PPC/Mach-O binary (system extension, control panel, driver, shared library, or resource `CODE`/`DRVR`/`PDEF`/`dcmp`/PEF fragment extracted from local System 7.x / Mac OS 8.x / Mac OS 9.x / OS X disk images) **before** sniffing or writing protocol code, to confirm exact wire structs, opcodes, auth transforms, padding, and state machines.
+2. **ALWAYS** check `docs/ReverseEngineering/` first, and if a protocol or quirk is not yet documented there, decompile and inspect the original Classic Mac OS 68k/PPC/Mach-O binary (system extension, control panel, driver, shared library, or resource `CODE`/`DRVR`/`PDEF`/`dcmp`/PEF fragment extracted from local System 7.x / Mac OS 8.x / Mac OS 9.x / OS X disk images) **before** sniffing or writing protocol code, to confirm exact wire structs, opcodes, auth transforms, padding, and state machines.
 3. **THEN** cross-verify the implementation against live packet captures and real Classic Mac OS VMs in QEMU.
 4. **NEVER** merge or advertise an implementation as interoperable if its wire format has not been verified against authoritative specifications or the original binary; any prototype with unverified framing **MUST** remain a Draft PR with an explicit note.
 5. **NEVER treat mock-agent loopback tests as proof of Classic Mac wire compatibility.** Tests written against your own mock client/server prove internal codec round-trip consistency only — they will happily pass on completely invented wire formats (as happened with `"ANA1"`, `'PBLK'`/`'PEND'`, ARAP `0x16 0x10 0x02`, ImageWriter ASCII status, and Mac OS 9's 16-byte inner-SHA1 HMAC bug). Every protocol PR **MUST** include a **Protocol Verification Proof** section in the PR description citing:
-   - Exact authoritative spec sections and/or `Documentation/ReverseEngineering/*.md` binary findings (OS/app version, filename, SHA-256, resource/fragment ID, function symbol/offset), **and/or**
+   - Exact authoritative spec sections and/or `docs/ReverseEngineering/*.md` binary findings (OS/app version, filename, SHA-256, resource/fragment ID, function symbol/offset), **and/or**
    - Live packet capture / QEMU interop results against real Classic Mac OS (`Mac7` / `Mac9`).
 6. **Cite binary findings** in your 3-level protocol doc comments (e.g., exact Classic Mac OS version, extension/driver filename, fragment/resource ID, function symbol or offset).
-7. **NEVER commit copyrighted Apple/third-party binaries, ROMs, disk images, or raw Ghidra dumps to git.** Keep all extracted binaries, `.gpr` Ghidra projects, and raw disassembly dumps outside the repo in `~/AfterTalkRE/`. Commit **only** clean-room markdown analysis specs and diff tables under `Documentation/ReverseEngineering/`.
+7. **NEVER commit copyrighted Apple/third-party binaries, ROMs, disk images, or raw Ghidra dumps to git.** Keep all extracted binaries, `.gpr` Ghidra projects, and raw disassembly dumps outside the repo in `~/AfterTalkRE/`. Commit **only** clean-room markdown analysis specs and diff tables under `docs/ReverseEngineering/`.
 
 **Local reverse-engineering workflow on macOS:**
 - **Sandboxed Ghidra 11.3.2 in Docker (Preferred — avoids macOS Gatekeeper popups & isolates analysis):** Run `analyzeHeadless` via `~/AfterTalkRE/scripts/ghidra_headless.sh` (`docker run --rm --platform linux/amd64 --network=none -v <ghidra>:/opt/ghidra:ro -v ~/AfterTalkRE:~/AfterTalkRE aftertalk-ghidra:11.3.2`). Cap concurrent Ghidra containers to at most **3** (`MAXMEM=3G`).
@@ -110,19 +110,19 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 ```
 
 ### Shared Libraries First - NEVER Duplicate Logic Across CLI, GUI, and MCP
-**IMPORTANT**: Business logic, protocol codecs, transport opening, NBP/PAP/SLP/Bonjour resolution, AFP probing, resource fork/DTDB inspection, and service management **MUST** live in `Libraries/`, never copy-pasted across frontends.
-1. **NEVER** duplicate protocol, transport, parsing, or inspection logic across `Apps/AfterTalkCLI/`, `Apps/AfterTalkGUI/`, and `Libraries/AfterTalkMCP/`.
-2. **ALWAYS** place reusable logic in the appropriate library under `Libraries/` (returning pure `Sendable` / `Codable` models, free of `SwiftImGui` or `ArgumentParser` dependencies) so CLI, GUI, and MCP stay thin adapters over a single implementation.
-3. Keep `Libraries/` targets used by `AfterTalkEmbed` (WASI) free of non-WASI dependencies (`#if !os(WASI)` where needed).
+**IMPORTANT**: Business logic, protocol codecs, transport opening, NBP/PAP/SLP/Bonjour resolution, AFP probing, resource fork/DTDB inspection, and service management **MUST** live in shared library targets under `Sources/`, never copy-pasted across frontends.
+1. **NEVER** duplicate protocol, transport, parsing, or inspection logic across `Sources/AfterTalkCLI/`, `Sources/AfterTalkGUI/`, and `Sources/AfterTalkMCP/`.
+2. **ALWAYS** place reusable logic in the appropriate shared library target under `Sources/` (returning pure `Sendable` / `Codable` models, free of `SwiftImGui` or `ArgumentParser` dependencies) so CLI, GUI, and MCP stay thin adapters over a single implementation.
+3. Keep library targets under `Sources/` used by `AfterTalkEmbed` (WASI) free of non-WASI dependencies (`#if !os(WASI)` where needed).
 
 ### CLI, GUI & MCP Feature Parity - ALWAYS Expose New Features Across All Frontends
 **IMPORTANT**: When implementing a new user-facing protocol feature, transport, service, archive/media decoder, or `aft` CLI subcommand:
 1. **GUI parity**: Check whether it belongs in `AfterTalkGUI` (for example, `aft talk` diagnostics in `AppleTalkToolsScreen`, services in `SettingsScreen` / `ToolbarScreen`, AFP operations in `FileBrowserScreen` / dialogs) and expose it in the GUI in the same PR unless the user or issue explicitly scopes it to CLI-only.
-2. **MCP parity (`Libraries/AfterTalkMCP`)**: Expose the new capability in `AfterTalkMCP` in the same PR — extending existing generalized surfaces first (`TransportSpec`, `FileTarget`, `talk_probe`, `service_*` daemon kinds, `mac_*` decoders, or `AppState.buildMCPStateTree()` / `dispatchMCPGUIAction()` for GUI windows) rather than adding redundant one-off tools, and add tests in `Tests/AfterTalkMCPTests/`.
-3. When adding a GUI feature, also add a demo seed / capture step in `Apps/AfterTalkGUI/Utilities/ScreenshotCapture/` so it is covered by screenshot QA.
+2. **MCP parity (`Sources/AfterTalkMCP`)**: Expose the new capability in `AfterTalkMCP` in the same PR — extending existing generalized surfaces first (`TransportSpec`, `FileTarget`, `talk_probe`, `service_*` daemon kinds, `mac_*` decoders, or `AppState.buildMCPStateTree()` / `dispatchMCPGUIAction()` for GUI windows) rather than adding redundant one-off tools, and add tests in `Tests/AfterTalkMCPTests/`.
+3. When adding a GUI feature, also add a demo seed / capture step in `Sources/AfterTalkGUI/Utilities/ScreenshotCapture/` so it is covered by screenshot QA.
 
 ### Pull Requests - ALWAYS Include Screenshots / Media for UI Changes & Bug/Crash Fixes
-**IMPORTANT**: Every PR that touches GUI/visual code (`Apps/AfterTalkGUI/`, `SwiftImGui/`, `Apps/AfterTalk/`, icons, themes, layout, dialogs, web dashboards such as `docs/test-matrix/`) **OR** fixes a crash or user-visible/VM-reproducible bug:
+**IMPORTANT**: Every PR that touches GUI/visual code (`Sources/AfterTalkGUI/`, `Packages/SwiftImGui/`, icons, themes, layout, dialogs, web dashboards such as `docs/test-matrix/`) **OR** fixes a crash or user-visible/VM-reproducible bug:
 1. **UI / visual changes**: **MUST** capture and visually inspect screenshots (and/or short screen-recording videos/GIFs for animations, interactions, or multi-step flows) of every affected window/state (using `./scripts/capture-readme-screenshots.sh qa`, `AFTERTALK_CAPTURE_DIR=/tmp/shots .build/debug/AfterTalkGUI`, or live VM captures) before opening or merging the PR.
 2. **Crash & bug fix PRs (Before & After proof)**: **MUST** include **Before** and **After** visual evidence (screenshots and/or video/GIF) demonstrating the bug/crash reproducing before the fix and the working behavior after the fix:
    - Covers host GUI crashes/glitches (`AfterTalkGUI` / `AfterTalk`) as well as Classic Mac VM interop crashes and bugs (e.g. Mac OS bomb / Bus Error dialogs, mangled IE rendering, stalled PrintMonitor / Chooser dialogs, broken icons — capture via `scripts/vm-lab/aft-vm-lab screenshot` / QMP `screendump`, `AFTERTALK_CAPTURE_DIR`, or screen recording).
@@ -132,23 +132,23 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 4. **Purely non-UI, non-bug-fix PRs** (e.g., docs-only, CI config, internal refactors): must explicitly note `Screenshots / Media: N/A (no UI changes or visual bug fix)` in the PR description.
 
 ### Documentation & Screenshots — Keep In Sync
-**IMPORTANT**: AfterTalk maintains a clean separation between its human-facing front door (`README.md`) and its dense technical, CLI, packaging, and protocol reference (`Documentation/REFERENCE.md`). Every PR that adds or modifies user-facing features, CLI commands/flags, MCP tools, transports, protocols, services, GUI screens/dialogs, platforms, or library targets:
+**IMPORTANT**: AfterTalk maintains a clean separation between its human-facing front door (`README.md`) and its dense technical, CLI, packaging, and protocol reference (`docs/REFERENCE.md`). Every PR that adds or modifies user-facing features, CLI commands/flags, MCP tools, transports, protocols, services, GUI screens/dialogs, platforms, or library targets:
 1. **Keep `README.md` concise and human-readable (~120–200 lines max, leading with file sharing)**:
    - **NEVER** dump walls of CLI flags, protocol tables, or low-level specs back into `README.md`.
    - Only update `README.md` when top-level capabilities, installation steps, featured workflows, or showcase links/screenshots change.
-2. **Keep `Documentation/REFERENCE.md` complete and accurate**:
-   - Put exhaustive CLI, REPL, protocol, packaging, and project structure details in `Documentation/REFERENCE.md`.
-   - **MUST** verify every CLI command and flag documented in `README.md` and `Documentation/REFERENCE.md` matches the actual `ArgumentParser` definitions in `Apps/AfterTalkCLI/`.
+2. **Keep `docs/REFERENCE.md` complete and accurate**:
+   - Put exhaustive CLI, REPL, protocol, packaging, and project structure details in `docs/REFERENCE.md`.
+   - **MUST** verify every CLI command and flag documented in `README.md` and `docs/REFERENCE.md` matches the actual `ArgumentParser` definitions in `Sources/AfterTalkCLI/`.
 3. **Keep `docs/screenshots/` clean and theme-paired**:
    - Every `AfterTalkGUI` screenshot in `docs/screenshots/` **MUST** be paired in **both Light and Dark Platinum** (`--light` / `--dark`), captured with an isolated clean `$HOME` (no personal servers, IPs, or usernames), and embedded in `README.md` with a theme-aware `<picture>` element.
    - **NEVER fake screenshots or synthesize third-party app windows**: Never paint fake UTM, QEMU, macOS, or third-party app chrome/titlebars, and never present synthetic mock/placeholder framebuffers as real Classic Mac screens.
    - **Compositing real captured windows is allowed**: Composite macOS desktop hero screenshots (`docs/screenshots/aftertalk-action.png` and `aftertalk-action-dark.png`) **MUST** use only **real captured `AfterTalkGUI` windows** — AfterTalk's own Platinum Remote Control window displaying a genuine Classic Mac OS desktop capture alongside Platinum Finder, Chooser, Floating Toolbar, and Get Info — composited cleanly onto a Light/Dark desktop backdrop and menu bar with natural drop shadows.
    - Keep real Classic Mac OS captures unchanged from `docs/test-matrix/artifacts/`.
    - **Modern native Wayland only for Linux screenshots (NEVER X11)**: Every Linux desktop screenshot used in `README.md`, documentation, or PRs **MUST** be captured on a **modern native Wayland** compositor (`SDL_VIDEODRIVER=wayland`, Sway + `grim` via `./scripts/test-wayland-headless.sh`) — **never** X11, XWayland, or XFCE/Xvfb.
-4. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible behavior change) do not need `README.md` or `Documentation/REFERENCE.md` updates.
+4. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible behavior change) do not need `README.md` or `docs/REFERENCE.md` updates.
 
 ### User-Facing Branding — Never Expose "AfterTalkGUI"
-**IMPORTANT**: Never display `"AfterTalkGUI"` in any user-facing UI, CLI help/output, MCP tool/resource/error text, packaging description, README, or website copy — always refer to the app as `"AfterTalk"` (or `"the AfterTalk desktop app"` when distinguishing from the headless CLI/MCP). Keep `"AfterTalkGUI"` strictly for internal SwiftPM target names, source paths (`Apps/AfterTalkGUI/`), resource bundle names, `UserDefaults` keys, and existing `Application Support/AfterTalkGUI/` storage paths.
+**IMPORTANT**: Never display `"AfterTalkGUI"` in any user-facing UI, CLI help/output, MCP tool/resource/error text, packaging description, README, or website copy — always refer to the app as `"AfterTalk"` (or `"the AfterTalk desktop app"` when distinguishing from the headless CLI/MCP). Keep `"AfterTalkGUI"` strictly for internal SwiftPM target names, source paths (`Sources/AfterTalkGUI/`), resource bundle names, `UserDefaults` keys, and existing `Application Support/AfterTalkGUI/` storage paths.
 
 ### Classic Mac OS 8/9 Platinum Visual Design Rules (HIG)
 **IMPORTANT**: `AfterTalkGUI` must strictly follow period-authentic **Mac OS 8/9 Appearance Manager / Platinum HIG** — never modern web or Electron styling.
@@ -247,7 +247,7 @@ aft [--log-level debug] <command> [subcommand] [options]
   - `resolve <address>` - Resolve AppleTalk address to MAC via AARP
 - `afp` - AFP client & server operations
   - `connect` - Connect to an AFP server (supports `--password-stdin` or `AFTERTALK_PASSWORD`)
-  - `serve` - Serve a local directory over EtherTalk/ASP AFP 2.x (`Libraries/AFPServer`)
+  - `serve` - Serve a local directory over EtherTalk/ASP AFP 2.x (`Sources/AFPServer`)
 
 **Additional macOS targets:**
 - `AfterTalkGUI` - Classic Mac OS Platinum Finder/Chooser GUI (`SwiftImGui` + Metal)
@@ -339,7 +339,7 @@ FSKit Extension (fskitd namespace) ──XPC──> AfterTalkHelper (system daem
 **Why daemon, not agent?** FSKit extensions run under `fskitd` which is in the system/global bootstrap namespace. Launchd agents (user namespace) are invisible to fskitd. Only daemons in `/Library/LaunchDaemons/` are accessible.
 
 ### Prerequisites
-1. **AfterTalkHelper daemon must be running** - installed via `install-daemon.sh`
+1. **AfterTalkHelper daemon must be running** - installed via `scripts/install-daemon.sh`
 2. **Extension must be enabled** in System Settings
 
 ### Build and Install
@@ -528,7 +528,7 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 ### AppleTalk/AFP Specs
 | Topic | File |
 |-------|------|
-| Protocol overview | `Documentation/AppleTalk/Introduction_to_AppleTalk.txt` |
+| Protocol overview | `docs/AppleTalk/Introduction_to_AppleTalk.txt` |
 | AFP commands | `Inside_AppleTalk_..._Chapter13_AppleTalk_Filing_Protocol.txt` |
 | AFP 2.1 extensions | `AppleTalk_Filing_Protocol_Version_2.1.txt` |
 | ASP sessions | `Inside_AppleTalk_..._Chapter11_AppleTalk_Session_Protocol.txt` |
@@ -539,19 +539,19 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 ### Microsoft Protocol Specs (SMB Server)
 | Topic | File |
 |-------|------|
-| SMB2/3 protocol | `Documentation/[MS-SMB2]-250728.txt` |
-| NTLM auth | `Documentation/[MS-NLMP].txt` |
-| SPNEGO wrapper | `Documentation/[MS-SPNG].txt` |
-| DCE/RPC | `Documentation/[MS-RPCE].txt` |
-| Share enumeration | `Documentation/[MS-SRVS].txt` |
+| SMB2/3 protocol | `docs/[MS-SMB2]-250728.txt` |
+| NTLM auth | `docs/[MS-NLMP].txt` |
+| SPNEGO wrapper | `docs/[MS-SPNG].txt` |
+| DCE/RPC | `docs/[MS-RPCE].txt` |
+| Share enumeration | `docs/[MS-SRVS].txt` |
 
 ### Inside Macintosh (Driver Development)
 | Topic | File |
 |-------|------|
-| Device drivers | `Documentation/Inside Macintosh/Devices/Device_Manager.txt` |
-| LAP Manager | `Documentation/Inside Macintosh/Networking/LAP_Manager.txt` |
-| Open Transport | `Documentation/Inside Macintosh/NetworkingOT/NetworkingOpenTransport.txt` |
-| Memory Manager | `Documentation/Inside Macintosh/Memory/Memory_Manager.txt` |
+| Device drivers | `docs/Inside Macintosh/Devices/Device_Manager.txt` |
+| LAP Manager | `docs/Inside Macintosh/Networking/LAP_Manager.txt` |
+| Open Transport | `docs/Inside Macintosh/NetworkingOT/NetworkingOpenTransport.txt` |
+| Memory Manager | `docs/Inside Macintosh/Memory/Memory_Manager.txt` |
 
 ### SMB Implementation Notes
 

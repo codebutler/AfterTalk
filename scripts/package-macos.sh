@@ -161,9 +161,9 @@ if [[ ! "$BUNDLE_SHORT_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
 fi
 
 # Entitlements source files (source of truth from project.yml Release configs)
-APP_ENTITLEMENTS_SRC="${ROOT_DIR}/Apps/AfterTalkGUI/AfterTalk.entitlements"
-FS_ENTITLEMENTS_SRC="${ROOT_DIR}/Apps/AfterTalkFS/AfterTalkFS.entitlements"
-HELPER_ENTITLEMENTS_SRC="${ROOT_DIR}/Apps/AfterTalkHelper/AfterTalkHelper.entitlements"
+APP_ENTITLEMENTS_SRC="${ROOT_DIR}/Sources/AfterTalkGUI/AfterTalk.entitlements"
+FS_ENTITLEMENTS_SRC="${ROOT_DIR}/Sources/AfterTalkFS/AfterTalkFS.entitlements"
+HELPER_ENTITLEMENTS_SRC="${ROOT_DIR}/Sources/AfterTalkHelper/AfterTalkHelper.entitlements"
 
 for ent in "$APP_ENTITLEMENTS_SRC" "$FS_ENTITLEMENTS_SRC" "$HELPER_ENTITLEMENTS_SRC"; do
   if [[ ! -f "$ent" ]]; then

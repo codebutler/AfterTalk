@@ -10,8 +10,7 @@ COPY Package.swift Package.resolved ./
 RUN swift package resolve
 
 # Copy source and test files
-COPY Libraries/ ./Libraries/
-COPY Apps/AfterTalkCLI/ ./Apps/AfterTalkCLI/
+COPY Sources/ ./Sources/
 COPY Tests/ ./Tests/
 
 # Build and run the full test suite (fails the build if any test fails)
