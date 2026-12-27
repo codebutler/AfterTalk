@@ -118,6 +118,12 @@ struct AfterTalkScene: Scene {
             state.anaService.remoteWindows.removeAll { !$0.isOpen }
             state.anaService.handleClosedRemoteWindows(closedRemote)
         }
+        if state.anaService.audioController.isOpen {
+            ANAAudioDialog(appState: state).render()
+            if !state.anaService.audioController.isOpen {
+                state.anaService.audioController.stop()
+            }
+        }
         for chatWin in state.anaService.chatWindows {
             if chatWin.isOpen {
                 ANATextChatView(window: chatWin, appState: state).render()

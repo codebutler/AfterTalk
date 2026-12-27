@@ -435,6 +435,21 @@ public protocol AfterTalkMCPBackend: Sendable {
         credentials: CredentialRef?,
         timeoutSeconds: Double
     ) async throws -> Value
+    func anaAnnounceAudio(
+        target: String?,
+        anaSessionID: String?,
+        filePath: String?,
+        chime: Bool,
+        toneHz: Double?,
+        durationSeconds: Double?,
+        codec: String?,
+        sampleRateHz: Double?,
+        gain: Double?,
+        paceRealTime: Bool,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
     func anaChat(
         action: String,
         target: String?,

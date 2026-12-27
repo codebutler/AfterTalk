@@ -611,6 +611,37 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         )
     }
 
+    func anaAnnounceAudio(
+        target: String?,
+        anaSessionID: String?,
+        filePath: String?,
+        chime: Bool,
+        toneHz: Double?,
+        durationSeconds: Double?,
+        codec: String?,
+        sampleRateHz: Double?,
+        gain: Double?,
+        paceRealTime: Bool,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value {
+        try await standalone.anaAnnounceAudio(
+            target: target,
+            anaSessionID: anaSessionID,
+            filePath: filePath,
+            chime: chime,
+            toneHz: toneHz,
+            durationSeconds: durationSeconds,
+            codec: codec,
+            sampleRateHz: sampleRateHz,
+            gain: gain,
+            paceRealTime: paceRealTime,
+            transport: transport,
+            credentials: credentials,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
     func anaChat(
         action: String,
         target: String?,

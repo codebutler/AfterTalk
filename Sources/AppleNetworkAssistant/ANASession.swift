@@ -63,6 +63,10 @@ public actor ANASession {
     internal var classicBatchReceivedMask: UInt32 = 0
     internal var screenTilesApplied: Int = 0
 
+    /// Active audio announce/talk state (`0x32` / `0x33`; `ANAAudioSession.swift`).
+    internal var activeAudioMode: ANAAudioMode?
+    internal var audioStreamContinuation: AsyncStream<Data>.Continuation?
+
     /// Strictly increasing per-session `0x20` input event sequence counter (starts at 2 per `Remote Desktop`).
     internal var inputSequence: UInt32 = 2
     /// Active real-time Text Chat session (`0x0035` / `0x0036`), if open.
@@ -94,6 +98,7 @@ public actor ANASession {
     deinit {
         readerTask?.cancel()
         screenStreamContinuation?.finish()
+        audioStreamContinuation?.finish()
     }
 
     /// Whether the session is currently open.
@@ -311,6 +316,11 @@ public actor ANASession {
             let stopPayload = ANAWireCodec.encodeScreenControl(.stop(sessionID: activeScreenSessionID))
             try? await transport.send(ANADatagram(handlerID: ANAOpcodes.screenControl, payload: stopPayload))
         }
+        if activeAudioMode != nil {
+            let stopAudioPayload = ANAAudioControlPacket.stop().encode()
+            try? await transport.send(ANADatagram(handlerID: ANAOpcodes.audioControl, payload: stopAudioPayload))
+            activeAudioMode = nil
+        }
         try? await transport.send(ANADatagram(handlerID: ANAOpcodes.authLogout, payload: Data()))
         handleTransportClosed(error: ANAClientError.sessionClosed)
         await transport.close()
@@ -476,6 +486,12 @@ public actor ANASession {
             return
         }
 
+        // 6. Audio Announce / Talk data stream (`0x33`; Classic `PROc 1001` `FUN_00004bf2` / `FUN_00005cee`).
+        if datagram.handlerID == ANAOpcodes.audioData {
+            handleIncomingAudioData(datagram.payload)
+            return
+        }
+
         // 6. Real-time Text Chat packets from workstation (`0x0036`; `FUN_0000ec88`).
         if datagram.handlerID == ANAOpcodes.textChatClient {
             guard let chat = activeChatSession else { return }
@@ -512,6 +528,9 @@ public actor ANASession {
         fileTransferAckQueue.removeAll()
         fileCopyProgressContinuation?.finish()
         fileCopyProgressContinuation = nil
+        audioStreamContinuation?.finish()
+        audioStreamContinuation = nil
+        activeAudioMode = nil
 
         if let chat = activeChatSession {
             activeChatSession = nil

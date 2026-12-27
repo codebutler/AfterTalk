@@ -326,6 +326,42 @@ extension MCPToolRegistrar {
         }
 
         await ctx.add(Tool(
+            name: "ana_announce_audio",
+            description: "Broadcast one-way Audio Announce (a .wav PCM file, synthesized sine tone, or Classic Mac two-note attention chime) to a remote Classic Mac's speaker using authentic Apple Network Assistant 4.0 opcodes 0x32 (516 B Audio Control) and 0x33 (<=512 B PCM/MACE 3:1/MACE 6:1 audio packets). Remote Mac requirement: **ANA 4.0 Client** installed and enabled with Send audio/text message privileges.",
+            inputSchema: objSchema(properties: [
+                "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address (net.node[.sock]), or NBP 'MLS 2.0' name (omit when reusing ana_session_id)."],
+                "ana_session_id": ["type": "string", "description": "Optional persistent ANA session ID to reuse."],
+                "file_path": ["type": "string", "description": "Optional path to a RIFF WAVE (.wav) PCM audio file to resample and broadcast."],
+                "chime": ["type": "boolean", "description": "If true (or if neither file_path nor tone_hz is set), broadcast a two-note Classic Mac attention chime."],
+                "tone_hz": ["type": "number", "description": "Optional sine tone frequency in Hz (e.g. 880) to synthesize and broadcast."],
+                "duration_seconds": ["type": "number", "description": "Duration in seconds for synthesized tone_hz (default 0.75)."],
+                "codec": ["type": "string", "enum": ["pcm", "mace3", "mace6"], "description": "Wire audio codec: 'pcm' (8-bit NONE), 'mace3' (MACE 3:1, default), or 'mace6' (MACE 6:1)."],
+                "sample_rate_hz": ["type": "number", "description": "Target sample rate in Hz (default 22050)."],
+                "gain": ["type": "number", "description": "Optional linear software gain multiplier (0.0-2.0, default 1.0)."],
+                "transport": transportSchema(),
+                "credentials": credentialSchema(),
+                "timeout_seconds": ["type": "number", "description": "RPC timeout in seconds (default 3.0)."],
+            ]),
+            annotations: [.openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.anaAnnounceAudio(
+                target: args["target"]?.stringValue,
+                anaSessionID: args["ana_session_id"]?.stringValue,
+                filePath: args["file_path"]?.stringValue,
+                chime: args["chime"]?.boolValue ?? false,
+                toneHz: args["tone_hz"]?.doubleValue,
+                durationSeconds: args["duration_seconds"]?.doubleValue,
+                codec: args["codec"]?.stringValue,
+                sampleRateHz: args["sample_rate_hz"]?.doubleValue,
+                gain: args["gain"]?.doubleValue,
+                paceRealTime: args["pace_real_time"]?.boolValue ?? true,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 3.0
+            ))
+        }
+
+        await ctx.add(Tool(
             name: "ana_chat",
             description: "Run an authentic Apple Network Assistant 4.0 / ARD 1.0-1.2 real-time two-way Text Chat session (opcodes 0x0035/0x0036) with the 'Text Chat With Administrator' window on Mac OS 8.1-9.2.2 or Mac OS X. Supports actions: 'start' (open chat, optionally sending an initial message), 'send' (send a message line, optionally waiting for a reply), 'read' (read committed transcript messages and live peer_typing text), and 'close' (send 0x0035 sub=2 to dismiss the client chat window cleanly).",
             inputSchema: objSchema(

@@ -508,11 +508,11 @@ struct ANARemoteScreenView: Screen {
                 }
             )
             RadioButtonInt("Observe", value: modeBinding, buttonValue: 0)
-            SameLine(spacing: 6)
+            SameLine(spacing: 8)
             RadioButtonInt("Control", value: modeBinding, buttonValue: 1)
 
-            SameLine(spacing: 6)
-            Button(window.isScreenLocked ? "Unlock" : "Lock...", size: ImVec2(58, 0)) { [self] in
+            SameLine(spacing: 12)
+            Button(window.isScreenLocked ? "Unlock" : "Lock...", size: ImVec2(72, 0)) { [self] in
                 guard let m = machine else { return }
                 if window.isScreenLocked {
                     ana.setScreenLocked(for: m, locked: false, message: "", useHelper: useHelper(for: m))
@@ -521,44 +521,60 @@ struct ANARemoteScreenView: Screen {
                     window.showLockCurtainModal = true
                 }
             }
-            SameLine(spacing: 3)
-            Button("Copy...", size: ImVec2(56, 0)) { [self] in
+            SameLine(spacing: 6)
+            Button("Copy...", size: ImVec2(66, 0)) { [self] in
                 if let m = machine {
                     ana.copyItemsTargetMachineID = m.id
                 }
                 window.showCopyItemsModal = true
             }
-            SameLine(spacing: 3)
-            Button("Quit...", size: ImVec2(50, 0)) { [self] in
-                if let m = machine {
-                    ana.quitAppsTargetMachineID = m.id
+            SameLine(spacing: 6)
+            let actionsPopupID = "##ana_win_actions_\(window.id.uuidString)"
+            Button("Actions...", size: ImVec2(84, 0)) {
+                OpenPopup.now(actionsPopupID)
+            }
+            Popup(actionsPopupID) { [self] in
+                MenuItem("Copy Items...") { [self] in
+                    if let m = machine {
+                        ana.copyItemsTargetMachineID = m.id
+                    }
+                    window.showCopyItemsModal = true
                 }
-                window.showQuitAppsModal = true
-            }
-            SameLine(spacing: 3)
-            Button("Chat...", size: ImVec2(54, 0)) { [self] in
-                if let m = machine {
-                    ana.openTextChat(for: m, useHelper: useHelper(for: m))
+                MenuItem("Quit Applications...") { [self] in
+                    if let m = machine {
+                        ana.quitAppsTargetMachineID = m.id
+                    }
+                    window.showQuitAppsModal = true
+                }
+                Separator()
+                MenuItem("Send Message...") { [self] in
+                    window.messageTitleDraft = "Message from Administrator"
+                    window.messageBodyDraft = ""
+                    window.showSendMessageModal = true
+                }
+                MenuItem("Text Chat...") { [self] in
+                    if let m = machine {
+                        ana.openTextChat(for: m, useHelper: useHelper(for: m))
+                    }
+                }
+                MenuItem("Audio Announce / Talk...") { [self] in
+                    if let m = machine {
+                        ana.audioController.open(for: m)
+                    }
+                }
+                Separator()
+                MenuItem("Computer Info...") { [self] in
+                    if let m = machine {
+                        ana.requestInventory(for: m, useHelper: useHelper(for: m), targetWindow: window)
+                    }
                 }
             }
-            SameLine(spacing: 3)
-            Button("Message...", size: ImVec2(72, 0)) { [self] in
-                window.messageTitleDraft = "Message from Administrator"
-                window.messageBodyDraft = ""
-                window.showSendMessageModal = true
-            }
-            SameLine(spacing: 3)
-            Button("Info...", size: ImVec2(46, 0)) { [self] in
-                if let m = machine {
-                    ana.requestInventory(for: m, useHelper: useHelper(for: m), targetWindow: window)
-                }
-            }
-            SameLine(spacing: 3)
-            Button("Refresh", size: ImVec2(58, 0)) { [self] in
+            SameLine(spacing: 6)
+            Button("Refresh", size: ImVec2(68, 0)) { [self] in
                 ana.requestFullFrameRefresh(for: window)
             }
-            SameLine(spacing: 3)
-            Button("Disconnect", size: ImVec2(76, 0)) { [self] in
+            SameLine(spacing: 6)
+            Button("Disconnect", size: ImVec2(86, 0)) { [self] in
                 ana.disconnectRemoteWindow(window)
             }
 
