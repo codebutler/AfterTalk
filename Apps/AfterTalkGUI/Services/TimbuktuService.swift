@@ -450,107 +450,64 @@ final class TimbuktuService {
         hosts = [se30, q700]
     }
 
-    func openDemoRemoteScreen(for entry: TimbuktuHostEntry, controlMode: Bool) {
+    func openDemoRemoteScreen(
+        for entry: TimbuktuHostEntry,
+        controlMode: Bool,
+        capturePNGPath: String? = nil
+    ) {
         let win = TimbuktuRemoteScreenWindow(entry: entry, controlMode: controlMode)
         win.statusText = controlMode ? "Controlling" : "Observing"
-        // Paint a crisp classic System 7.5.5 teal 8x8 desktop preview for screenshot QA.
-        let w = 640
-        let h = 480
-        var rgba = Data(count: w * h * 4)
-        rgba.withUnsafeMutableBytes { raw in
-            let p = raw.bindMemory(to: UInt8.self)
-            func setPx(_ x: Int, _ y: Int, _ r: UInt8, _ g: UInt8, _ b: UInt8) {
-                guard x >= 0, x < w, y >= 0, y < h else { return }
-                let o = (y * w + x) * 4
-                p[o] = r; p[o + 1] = g; p[o + 2] = b; p[o + 3] = 0xFF
-            }
-            func fillRect(_ rx: Int, _ ry: Int, _ rw: Int, _ rh: Int, _ r: UInt8, _ g: UInt8, _ b: UInt8) {
-                for y in max(0, ry)..<min(h, ry + rh) {
-                    for x in max(0, rx)..<min(w, rx + rw) {
-                        setPx(x, y, r, g, b)
-                    }
-                }
-            }
-            func strokeRect(_ rx: Int, _ ry: Int, _ rw: Int, _ rh: Int, _ r: UInt8, _ g: UInt8, _ b: UInt8) {
-                fillRect(rx, ry, rw, 1, r, g, b)
-                fillRect(rx, ry + rh - 1, rw, 1, r, g, b)
-                fillRect(rx, ry, 1, rh, r, g, b)
-                fillRect(rx + rw - 1, ry, 1, rh, r, g, b)
-            }
-
-            // 1. System 7.5.5 teal 8x8 desktop pattern
-            for y in 20..<h {
-                for x in 0..<w {
-                    let grid = ((x & 7) == 0 || (y & 7) == 0)
-                    setPx(x, y, grid ? 0x22 : 0x33, grid ? 0x77 : 0x99, grid ? 0x88 : 0xAA)
-                }
-            }
-            // 2. Classic white menu bar with rainbow Apple mark & divider
-            fillRect(0, 0, w, 19, 0xFF, 0xFF, 0xFF)
-            fillRect(0, 19, w, 1, 0x00, 0x00, 0x00)
-            let appleColors: [(UInt8, UInt8, UInt8)] = [
-                (0x61, 0xBB, 0x46), (0xFD, 0xB8, 0x27), (0xF5, 0x82, 0x1F),
-                (0xE0, 0x3A, 0x3E), (0x96, 0x3D, 0x97), (0x00, 0x9D, 0xDC)
-            ]
-            for (idx, col) in appleColors.enumerated() {
-                fillRect(14, 4 + idx * 2, 10, 2, col.0, col.1, col.2)
-            }
-            // Menu bar placeholder bars (File, Edit, View, Label, Special)
-            for bx in [40, 74, 108, 146, 190] {
-                fillRect(bx, 7, 22, 6, 0x22, 0x22, 0x22)
-            }
-
-            // 3. System 7 Finder window ("MacHD") with drop shadow, pinstripe titlebar, close box & scrollbars
-            fillRect(72, 62, 412, 272, 0x11, 0x22, 0x26) // drop shadow
-            fillRect(70, 60, 412, 272, 0xFF, 0xFF, 0xFF)
-            strokeRect(70, 60, 412, 272, 0x00, 0x00, 0x00)
-            fillRect(71, 61, 410, 19, 0xEE, 0xEE, 0xEE)
-            for sy in stride(from: 64, through: 76, by: 2) {
-                fillRect(76, sy, 400, 1, 0x77, 0x77, 0x77)
-            }
-            // Close box
-            fillRect(80, 65, 11, 11, 0xFF, 0xFF, 0xFF)
-            strokeRect(80, 65, 11, 11, 0x00, 0x00, 0x00)
-            // Centered title plaque
-            fillRect(238, 63, 76, 15, 0xEE, 0xEE, 0xEE)
-            fillRect(256, 68, 40, 5, 0x11, 0x11, 0x11)
-            fillRect(71, 80, 410, 1, 0x00, 0x00, 0x00)
-            // Header bar (items / MB in disk / MB available)
-            fillRect(71, 81, 410, 18, 0xF8, 0xF8, 0xF8)
-            fillRect(71, 99, 410, 1, 0x00, 0x00, 0x00)
-            fillRect(71, 101, 410, 1, 0x00, 0x00, 0x00)
-            // Right scrollbar & bottom scrollbar
-            fillRect(466, 102, 15, 229, 0xDD, 0xDD, 0xDD)
-            fillRect(465, 102, 1, 229, 0x00, 0x00, 0x00)
-            fillRect(71, 316, 410, 15, 0xDD, 0xDD, 0xDD)
-            fillRect(71, 315, 410, 1, 0x00, 0x00, 0x00)
-            // Classic folder icons inside MacHD window
-            for (fx, fy) in [(106, 126), (206, 126), (306, 126), (106, 212), (206, 212)] {
-                fillRect(fx, fy, 16, 5, 0x99, 0xBB, 0xEE)
-                fillRect(fx, fy + 4, 38, 26, 0x99, 0xBB, 0xEE)
-                strokeRect(fx, fy + 4, 38, 26, 0x00, 0x00, 0x00)
-                fillRect(fx - 4, fy + 34, 46, 10, 0xFF, 0xFF, 0xFF)
-                fillRect(fx + 2, fy + 37, 34, 4, 0x22, 0x22, 0x22)
-            }
-
-            // 4. Desktop MacHD icon (top-right) & Trash icon (bottom-right)
-            fillRect(558, 42, 42, 24, 0xDD, 0xDD, 0xDD)
-            strokeRect(558, 42, 42, 24, 0x00, 0x00, 0x00)
-            fillRect(564, 56, 6, 3, 0x22, 0xAA, 0x44)
-            fillRect(552, 70, 54, 12, 0xFF, 0xFF, 0xFF)
-            fillRect(560, 74, 38, 4, 0x11, 0x11, 0x11)
-
-            fillRect(564, 410, 28, 32, 0xCC, 0xCC, 0xCC)
-            strokeRect(564, 410, 28, 32, 0x00, 0x00, 0x00)
-            fillRect(560, 406, 36, 4, 0xCC, 0xCC, 0xCC)
-            strokeRect(560, 406, 36, 4, 0x00, 0x00, 0x00)
-            fillRect(558, 446, 40, 12, 0xFF, 0xFF, 0xFF)
-            fillRect(566, 450, 24, 4, 0x11, 0x11, 0x11)
+        // Always load a genuine Classic Mac OS capture PNG (never synthesize a placeholder framebuffer).
+        if let decoded = Self.loadRealCapturePNG(
+            explicitPath: capturePNGPath,
+            envKey: "AFTERTALK_TIMBUKTU_CAPTURE_PNG",
+            fallbackRelativePath: "docs/test-matrix/artifacts/20261226-m68k-rootless-l2/afps-mounted-sys755.png"
+        ) {
+            win.uploadFrame(TimbuktuFrame(
+                width: decoded.width,
+                height: decoded.height,
+                pixelDepth: 32,
+                rgba: Data(decoded.rgba),
+                sequenceNumber: 1
+            ))
         }
-        win.uploadFrame(TimbuktuFrame(width: w, height: h, pixelDepth: 32, rgba: rgba, sequenceNumber: 1))
         remoteWindows.append(win)
         SetWindowFocus.now(win.windowID)
         entry.statusText = controlMode ? "Controlling" : "Observing"
+    }
+
+    /// Loads a genuine Classic Mac OS screenshot PNG from disk (explicit path, env override, or
+    /// committed `docs/test-matrix/artifacts/` capture) so QA windows never paint synthetic mock pixels.
+    static func loadRealCapturePNG(
+        explicitPath: String? = nil,
+        envKey: String,
+        fallbackRelativePath: String,
+        sourceFile: String = #filePath
+    ) -> (rgba: [UInt8], width: Int, height: Int)? {
+        var candidates: [URL] = []
+        if let explicitPath, !explicitPath.isEmpty {
+            candidates.append(URL(fileURLWithPath: explicitPath))
+        }
+        if let envPath = ProcessInfo.processInfo.environment[envKey], !envPath.isEmpty {
+            candidates.append(URL(fileURLWithPath: envPath))
+        }
+        candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent(fallbackRelativePath))
+        var dir = URL(fileURLWithPath: sourceFile).deletingLastPathComponent()
+        for _ in 0..<8 {
+            candidates.append(dir.appendingPathComponent(fallbackRelativePath))
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path { break }
+            dir = parent
+        }
+        for url in candidates {
+            if let data = try? Data(contentsOf: url),
+               let decoded = PlatformBridge.decodePNG(data),
+               decoded.width > 0, decoded.height > 0 {
+                return decoded
+            }
+        }
+        return nil
     }
 
     // MARK: - Transport Factory
