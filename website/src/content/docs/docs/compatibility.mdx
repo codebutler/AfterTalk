@@ -1,0 +1,28 @@
+---
+title: Supported systems & compatibility
+description: Vintage Macs, Apple IIgs, and modern macOS, Linux, Raspberry Pi, and WebAssembly platforms supported by AfterTalk.
+---
+
+import CompatibilityMatrix from '../../../components/CompatibilityMatrix.astro';
+
+AfterTalk is tested against real vintage Mac operating systems in automated QEMU virtual machines and on original hardware.
+
+<CompatibilityMatrix section="callout" />
+
+## Vintage Macs and Apple IIgs
+
+<CompatibilityMatrix section="vintage" />
+
+## Modern host platforms
+
+<CompatibilityMatrix section="hosts" />
+
+## Protocol highlights
+
+- **AFP versions:** AFP 1.1, 2.0 (with ProDOS Info), 2.1, 2.2, 3.0, 3.1, and 3.2 (client and server), preserving data forks, resource forks, FinderInfo, comments, and desktop icons.
+- **Authentication:** Guest, Cleartext, Randnum Exchange, 2-Way Randnum Exchange, DHCAST128, and DHX2 (including password changes). Kerberos (`Client Krb v2`) is not supported.
+- **Transports:** EtherTalk Phase 2, TashTalk USB LocalTalk, LocalTalk over UDP, ARAP 1.0/2.0 & PPP Dial-In, AURP (RFC 1504), TCP/IP (DSI, Bonjour, SLP), and Serverless P2P Trusted Peers.
+
+## Live test matrix
+
+The interactive [Compatibility Test Matrix](/AfterTalk/test-matrix/) tracks 17 subsystems across 10 targets (macOS, Linux, System 6.0.8, System 7.5.5, System 7.6.1, Mac OS 8.1, Mac OS 9.2.2, Mac OS X 10.4 Tiger, Apple IIgs GS/OS, and WebAssembly) with historical runs and captured screenshots. To run the QEMU test lab locally, see [VM Lab Setup](https://github.com/codebutler/AfterTalk/blob/main/docs/testing/VM_LAB_SETUP.md).

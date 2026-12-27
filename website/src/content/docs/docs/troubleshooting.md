@@ -14,6 +14,17 @@ If a Mac is missing from the Chooser, try connecting to it directly. The point w
 
 To look up a server’s AppleTalk address in Terminal, run `aft talk discover --interface en0` with your Ethernet interface in place of `en0`. Use the full address from the result, including the socket number. For deeper cable, zone, packet, and Helper diagnostics, see [Network Inspector & Packet Monitor](/AfterTalk/docs/network-tools/) and [Connecting vintage Macs](/AfterTalk/docs/transports/).
 
+## My vintage Mac (or laptop) is on Wi-Fi and doesn't show up in the Chooser
+
+Most Wi-Fi routers and access points drop raw EtherTalk and AppleTalk multicast frames, so AppleTalk discovery stops at the wireless link. Pick whichever setup fits your gear:
+
+1. **Use TCP/IP instead (Mac OS 7.5–9 and Mac OS X):** In the Chooser, open **AppleShare → Server IP Address…** (port `548`). **LPR** printing (port `515`), IP/UDP remote control (ANA/ARD `3283`, Timbuktu `407`), Program Linking (`eppc://` `3031`), [Retro Proxy](/AfterTalk/docs/retro-proxy/) (`1984`), and [TLS Bridge](/AfterTalk/docs/tls-bridge/) all work over Wi-Fi.
+2. **Bridge with a wired Raspberry Pi or Mac/PC:** Put a wired computer running AfterTalk on Ethernet next to the vintage Mac and link it to your Wi-Fi laptop with [Easy peering](/AfterTalk/docs/peers/) (or [AURP](/AfterTalk/docs/routing/)). Your Wi-Fi laptop gets full AppleTalk Chooser access without raw EtherTalk crossing Wi-Fi.
+3. **BlueSCSI Wi-Fi:** Connect over **AURP** (UDP `387`, using AfterTalk’s passive LAN AURP mode) or over TCP/IP.
+4. **Plug in directly over Ethernet:** Connect the vintage Mac directly to your modern computer with an Ethernet cable (and a USB-C Ethernet adapter if needed), or plug both into a cheap unmanaged switch — no router required.
+
+See [Using Wi-Fi](/AfterTalk/docs/transports/#using-wi-fi) for the full transport guide.
+
 ## The server rejects my login
 
 Choose **Registered User** and use an account on the server. A password prompt after you select a disk can be asking for a separate **Volume Password**. Check the sharing permissions on the vintage Mac if you can sign in but the folder you want is missing.
