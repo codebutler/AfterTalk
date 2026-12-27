@@ -563,6 +563,38 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         )
     }
 
+    func anaShareScreen(
+        target: String?,
+        anaSessionID: String?,
+        imagePath: String?,
+        imageBase64: String?,
+        displayIndex: Int?,
+        mode: String?,
+        fps: Double?,
+        durationSeconds: Double,
+        scaleToFit: Bool,
+        keepSession: Bool,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value {
+        try await standalone.anaShareScreen(
+            target: target,
+            anaSessionID: anaSessionID,
+            imagePath: imagePath,
+            imageBase64: imageBase64,
+            displayIndex: displayIndex,
+            mode: mode,
+            fps: fps,
+            durationSeconds: durationSeconds,
+            scaleToFit: scaleToFit,
+            keepSession: keepSession,
+            transport: transport,
+            credentials: credentials,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
     func anaCopyItems(
         target: String?,
         anaSessionID: String?,
@@ -642,6 +674,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             timeoutSeconds: timeoutSeconds
         )
     }
+
     func anaChat(
         action: String,
         target: String?,

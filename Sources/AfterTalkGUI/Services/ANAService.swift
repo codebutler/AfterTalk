@@ -241,6 +241,9 @@ final class ANAService {
     /// Controller for the Audio Announce / Two-Way Voice Talk window (`0x32` / `0x33`).
     let audioController = ANAAudioController()
 
+    /// Share Screen dialog & live broadcast state (`ANAService+ShareScreen.swift`).
+    let shareScreen = ANAShareScreenGUIState()
+
     // MARK: - Main Window Modal States
 
     @State var showPasswordModal: Bool = false
@@ -290,6 +293,7 @@ final class ANAService {
 
     enum PendingAuthAction {
         case observe(controlMode: Bool)
+        case shareScreen
         case textChat
         case fetchInventory
         case sendMessage(title: String, body: String)
@@ -564,6 +568,7 @@ final class ANAService {
         }
         let ios = activeIOs.values
         activeIOs.removeAll()
+        stopShareScreen()
         for io in ios {
             Task { await io.close() }
         }
@@ -1213,6 +1218,8 @@ final class ANAService {
                 switch action {
                 case .observe(let controlMode):
                     self.startLiveRemoteScreen(for: machine, controlMode: controlMode)
+                case .shareScreen:
+                    self.beginLiveShareScreen(for: machine)
                 case .textChat:
                     self.startLiveTextChat(for: machine)
                 case .fetchInventory:

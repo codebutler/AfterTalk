@@ -57,6 +57,8 @@ public actor ANASession {
     internal var screenFramebuffer: ANAFramebuffer?
     internal var screenARQ: ANAScreenARQReceiver?
     internal var screenStreamContinuation: AsyncStream<ANAScreenFrame>.Continuation?
+    /// Active outbound Share Screen broadcast session (`0x23 sub=4` -> `0x03` -> `0x05` ARQ).
+    internal var activeShareScreenSession: ANAShareScreenSession?
     /// Classic `0x03 sub=2/3` per-batch received packet bitmap (`PROC_501.bin` `FUN_10002448`:
     /// bit `pktIdx` = `1 << pktIdx` for `pktIdx` in `0...min(31, lastPacketIndex)`).
     internal var classicBatchFrameSeq: UInt32 = 0
@@ -301,6 +303,9 @@ public actor ANASession {
     /// Gracefully send `0x7D02` logout (one-way, 0 B payload) and close the transport.
     public func disconnect() async {
         guard !isClosed else { return }
+        if let shareSession = activeShareScreenSession {
+            await shareSession.stop()
+        }
         if let chat = activeChatSession {
             activeChatSession = nil
             // Dismiss `Text Chat With Administrator` cleanly before logging out.
@@ -476,7 +481,21 @@ public actor ANASession {
             handleIncomingScreenData(datagram.payload)
             return
         }
-        // 5. File Transfer ACK/NACK (`0x02`) & Copy Items Progress (`0x2B`).
+        // 5. Inbound Share Screen ARQ (`0x05`), ready/error (`0x04`), and unsolicited control (`0x23`, e.g. `sub=7` leave).
+        if datagram.handlerID == ANAOpcodes.screenARQ {
+            handleIncomingShareScreenARQ(datagram.payload)
+            return
+        }
+        if datagram.handlerID == ANAOpcodes.screenControl {
+            handleIncomingShareScreenControl(datagram.payload)
+            return
+        }
+        if datagram.handlerID == ANAOpcodes.screenError {
+            handleIncomingShareScreenError(datagram.payload)
+            return
+        }
+
+        // 6. File Transfer ACK/NACK (`0x02`) & Copy Items Progress (`0x2B`).
         if datagram.handlerID == ANAOpcodes.fileTransferAck {
             handleIncomingFileTransferAck(datagram.payload)
             return
@@ -486,13 +505,13 @@ public actor ANASession {
             return
         }
 
-        // 6. Audio Announce / Talk data stream (`0x33`; Classic `PROc 1001` `FUN_00004bf2` / `FUN_00005cee`).
+        // 7. Audio Announce / Talk data stream (`0x33`; Classic `PROc 1001` `FUN_00004bf2` / `FUN_00005cee`).
         if datagram.handlerID == ANAOpcodes.audioData {
             handleIncomingAudioData(datagram.payload)
             return
         }
 
-        // 6. Real-time Text Chat packets from workstation (`0x0036`; `FUN_0000ec88`).
+        // 8. Real-time Text Chat packets from workstation (`0x0036`; `FUN_0000ec88`).
         if datagram.handlerID == ANAOpcodes.textChatClient {
             guard let chat = activeChatSession else { return }
             guard let packet = try? ANAWireCodec.decodeTextChat(datagram.payload) else {
@@ -523,6 +542,7 @@ public actor ANASession {
 
         screenStreamContinuation?.finish()
         screenStreamContinuation = nil
+        activeShareScreenSession = nil
         fileTransferAckWaiter?.resume(returning: nil)
         fileTransferAckWaiter = nil
         fileTransferAckQueue.removeAll()

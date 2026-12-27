@@ -97,6 +97,7 @@ struct ANAActionModals: Screen {
             targetMachine: nil
         )
         renderPowerConfirmModal()
+        ANAShareScreenModal(appState: appState)
     }
 
     @UIBuilder private func renderConnectIPModal() -> Void {
@@ -471,6 +472,7 @@ struct ANARemoteScreenView: Screen {
             || window.showInventoryModal
             || window.showCopyItemsModal
             || window.showQuitAppsModal
+            || ana.shareScreen.showModal
         let capturingRemoteKeys = window.isControlMode && !window.isScreenLocked && !hasRemoteModal
         // Disable ImGui keyboard nav only while actively forwarding keystrokes to the remote Classic Mac
         // so Tab, Space, Return, Escape, Cmd+., and Arrow keys are never stolen from the remote session.
@@ -534,6 +536,12 @@ struct ANARemoteScreenView: Screen {
                 OpenPopup.now(actionsPopupID)
             }
             Popup(actionsPopupID) { [self] in
+                MenuItem("Share Screen...") { [self] in
+                    if let m = machine {
+                        ana.openShareScreenDialog(for: m)
+                    }
+                }
+                Separator()
                 MenuItem("Copy Items...") { [self] in
                     if let m = machine {
                         ana.copyItemsTargetMachineID = m.id
@@ -650,7 +658,7 @@ struct ANARemoteScreenView: Screen {
                 Text(statsText)
             }
 
-            // Per-window Send Message, Lock Curtain, Copy Items, Quit Apps, and Computer Info modals
+            // Per-window Send Message, Lock Curtain, Copy Items, Quit Apps, Computer Info, and Share Screen modals
             renderWindowMessageModal(machine: machine)
             renderWindowLockModal(machine: machine)
             ANACopyItemsModal(
@@ -666,6 +674,9 @@ struct ANARemoteScreenView: Screen {
                 targetMachine: machine
             )
             renderWindowInventoryModal()
+            if !appState.showMainWindow {
+                ANAShareScreenModal(appState: appState)
+            }
         }
     }
 
@@ -733,7 +744,8 @@ struct ANARemoteScreenView: Screen {
               !window.showLockCurtainModal,
               !window.showInventoryModal,
               !window.showCopyItemsModal,
-              !window.showQuitAppsModal else { return }
+              !window.showQuitAppsModal,
+              !ana.shareScreen.showModal else { return }
 
         let mods = currentModifiers()
 

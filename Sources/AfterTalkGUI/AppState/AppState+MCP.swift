@@ -122,6 +122,8 @@ extension AppState {
                 "arap_activity": .bool(showARAPActivity),
                 "mcp_activity": .bool(showMCPActivity),
                 "ana_remote_windows": .int(anaService.remoteWindows.filter(\.isOpen).count),
+                "ana_share_screen_active": .bool(anaService.shareScreen.isSharing),
+                "ana_share_screen_target": .string(anaService.shareScreen.activeTargetName),
                 "ana_chat_windows": .int(anaService.chatWindows.filter(\.isOpen).count),
                 "timbuktu_remote_windows": .int(timbuktuService.remoteWindows.filter(\.isOpen).count),
                 "browsers": .array(browserValues),

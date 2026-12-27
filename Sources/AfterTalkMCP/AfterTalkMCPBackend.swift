@@ -413,6 +413,21 @@ public protocol AfterTalkMCPBackend: Sendable {
         credentials: CredentialRef?,
         timeoutSeconds: Double
     ) async throws -> (payload: Value, pngData: Data?)
+    func anaShareScreen(
+        target: String?,
+        anaSessionID: String?,
+        imagePath: String?,
+        imageBase64: String?,
+        displayIndex: Int?,
+        mode: String?,
+        fps: Double?,
+        durationSeconds: Double,
+        scaleToFit: Bool,
+        keepSession: Bool,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
     func anaCopyItems(
         target: String?,
         anaSessionID: String?,

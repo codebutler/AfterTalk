@@ -318,8 +318,23 @@ All session control uses fixed 542-byte packets on opcode `0x23` with `subComman
   - `+0x12..+0x15`: initial cursor global `Point`
   - `+0x16..+0x1A`: flags (`+0x17` = `1` use tile protocol, `+0x18` = fast/Ethernet flag, `+0x19` = show/hide cursor, `+0x1A` = scale/half-res)
   - `+0x1C..+0x23`: requested QuickDraw `Rect` (`top, left, bottom, right`, rounded up to 32-pixel multiples)
-- **`sub = 3` / `6` / `7` (Stop Observe / Control / Share Screen)**
-- **`sub = 4` (Start Share Admin Screen to Client)**
+- **`sub = 4` (Start Share Admin Screen to Client):** Verified directly in `Remote Desktop` `FUN_00066ec4 @ 0x00066ec4`, `ARD Agent` `Handler_0x23 @ 0x00012550 case 4`, and Classic `Network Assistant Startup` v4.0.3 (`PROC_1002.bin @ 0x00000ff4..0x0000107e`, 68k, 77,417 B):
+  - `+0x00..+0x09` (`peerAddress`): **MUST be populated with the Sharer's concrete 10-byte `NetAddress` (not `.empty`) for Classic Mac OS 8/9 compatibility!** While OS X `ARD Agent` (`Handler_0x23 case 4`) falls back to the packet sender `param_2` when `peerAddress.type == 0`, Classic `Network Assistant Startup` v4.0.3 (`PROC_1002.bin @ 0x0000103c`) **unconditionally** copies `+0x00..+0x09` into `sharerAddress` (`0x66(a0)`). Leaving `peerAddress` empty causes Classic `Handler_0x03` (`FUN_00002484 @ 0x000024aa`) to reject all `0x03` frames and drops all `0x05` ARQ replies (`FUN_00002ff2 @ 0x000031c2`). Populating `peerAddress = localNetAddress` satisfies both Classic `PROC_1002.bin` and OS X `ARD Agent`.
+  - `+0x0A..+0x0B`: non-zero `sessionID` (random `Int16` in `FUN_00066ec4`), echoed on all subsequent `0x03` & `0x05` packets.
+  - `+0x0C..+0x0D`: `clientIndex` (`0` for first/single viewer).
+  - `+0x17`: `1` (init bounds flag); `+0x18`: `fastNetwork`; `+0x19`: `compressionFlag` (`iVar6 + 0x8e8`); `+0x1A`: `scaleToFit` (`iVar6 + 0x8e9`).
+  - `+0x1C..+0x23`: shared screen QuickDraw `Rect(top, left, bottom, right)`.
+  - `+0x24..+0x25`: `colorDepth` (`16` for 32×32 RGB555 tiles / Classic 16-bit RGB555 rects, `8` for Classic CLUT, `32` for OS X direct color); `+0x26..+0x27`: `isColor` (`1`). Note: Classic `PROC_1002.bin` `FUN_0000ccba @ 0x0000ccba` supports `1..8`-bit indexed and `16`-bit RGB555 (`pixelType = 16, cmpCount = 3, cmpSize = 5`).
+  - `+0x28..+0x29`: `observerCount` (e.g., `1`).
+  - Receiver initializes its offscreen `PixMap`, registers `Handler_0x03`, sets `frameSeq` (`*(iVar6 + 0xB6) = 1` on OS X; `0x9E(a0) = 1` on Classic `PROC_1002.bin @ 0x00001060`) and tile `lastInOrderSeq = 0` (OS X), replies `0x0000` (2 B status `0` = OK) on `0x23`, and then sends a 22-byte **opcode `0x04`** status packet (`ANAARQPacket` layout; `ARD Agent` `FUN_00033ec0(0x10)` / Classic `PROC_1002.bin` `FUN_00002e08 @ 0x00002e08` / `Remote Desktop` `FUN_0007350c`, live-verified on Mac OS 9.2.2 `Network Assistant Startup` v4.0.3): **`status = 0x0010`** = Receiver Ready to accept `0x03` frames (Admin replies `0x0000` echoing `0x0004`), or **`status = 0x0020`** = Receiver setup failed/busy!
+  - **Classic `Network Assistant Startup` v4.0.3 `Handler_0x03` constraints (`PROC_1002.bin` `FUN_00002484 @ 0x00002484` & `FUN_000031e0`, live-verified on Mac OS 9.2.2 QEMU):**
+    1. `0x0000254a`: `cmpi.l #0xb, D0; bhi 0x2db2` — Classic ANA 4.0 **rejects `0x03` subtypes `> 0x0B`** (so 32×32 tiles `sub=0x0D/0x0E` are OS X ARD 1.x+ only; Classic Share Screen uses `sub=5` + `sub=2/3` scanline rects).
+    2. `FUN_000031e0` & `FUN_00009f20`: Classic `sub=2` blitting (`_CopyBits`) is gated on `bVar18` (and `bVar9` in OS X `ARD Agent`), which is ONLY set after processing a **`0x03 sub=5`** depth/CLUT packet (`2` planar chunks for 8-bit; `1` empty-palette chunk for 16-bit/32-bit).
+    3. `0x00002848`: Each completed `sub=2` band sets the blit flag only when `endOfFrame != 0` (`+0x1A`), enabling progressive band-by-band painting on Classic displays.
+- **`sub = 5` (Abort / Rollback Share Screen):** Used by `Remote Desktop` `FUN_00066ec4` if multi-client setup fails (`Handler_0x23 case 5`: if not busy, falls through to `case 3` stop).
+- **`sub = 6` (Remote Stop Share Screen / Observe):** Sent by Sharer → Receiver: OS X `ARD Agent` `Handler_0x23 case 6` compares sender `param_2` against `sharerAddress` and sets `*(iVar6 + 0x6F) = 1`; Classic `PROC_1002.bin @ 0x000012be` compares payload `peerAddress` (`+0x00..+0x09`) against `sharerAddress` (`0x66(a0)`) and sets `0x67(a0) = 1`! Populating `peerAddress = localNetAddress` satisfies both. Also sent by observed Agent → Observers on exit (`INIT_26.bin @ 0x5c28`).
+- **`sub = 7` (Observer / Receiver Leave):** Sent by Receiver → Sharer when exiting Share Screen (`INIT_26.bin @ 0x5ca0` when state is `4` or `10`), or by Observer → Agent when leaving (`Handler_0x23 case 7`: marks viewer left and stops when 0 remain).
+- **`sub = 3` (Stop Observe / Control):** Admin stops Observe/Control session.
 - **`sub = 0x0C` (Request Dirty Rect Refresh)** (`+0x1C..+0x23` = QuickDraw `Rect`)
 
 ### 5.2 Framebuffer Stream (Opcode `0x03`) & Selective-Repeat ARQ (Opcode `0x05`)

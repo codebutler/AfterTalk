@@ -59,6 +59,7 @@ struct ANACommand: AsyncParsableCommand {
             Ping.self,
             Observe.self,
             Input.self,
+            ShareScreen.self,
             Announce.self,
             Talk.self,
         ]
