@@ -550,7 +550,7 @@ public actor P2PManager {
         notifCont.yield(.snapshotChanged)
     }
 
-    /// Live-update per-peer permissions (AppleShare, Printing, Router Bridge, Hub Mode)
+    /// Live-update per-peer permissions (AppleShare, Printing, Router Bridge)
     /// without restarting the router or dropping other peers!
     public func updatePeerPermissions(peerID: String, _ mutate: @Sendable (inout PeerPermissions) -> Void) async {
         let key = peerID.lowercased()

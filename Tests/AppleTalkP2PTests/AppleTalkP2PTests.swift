@@ -5,7 +5,7 @@
 // - NodeIdentity (Ed25519 + X25519, Bech32 `aft1...`, invite URI, fingerprint, backup/restore, BIP-340 Schnorr, NIP-13 PoW)
 // - TrustStore (requests, ignore 24h cooldown, blocklist, one-time invite auto-approval & burn, mutual auto-approval, per-share ACLs)
 // - NetworkNumberRemapper (identity pass-through, collision alias allocation, bidirectional DDP + checksum + NBP tuple rewriting)
-// - AppleTalkRouter hot-plug (`attachPort`/`detachPort`) & peer-to-peer transit isolation (Hub Mode off vs on)
+// - AppleTalkRouter hot-plug (`attachPort`/`detachPort`) & strict pairwise P2P transit isolation
 // - AFPServer per-peer ACL enforcement (`Hidden` omitted from FPGetSrvrParms, `Read-Only` write refusal, `disconnectPeer`)
 // - STUN RFC 5389 packet encode/decode + EncryptedUDPPeerTransport real localhost UDP loopback
 // - Full End-to-End P2P Trust + Offline Inbox + NBP/AFP + Live Revocation loopback
@@ -230,6 +230,76 @@ struct TrustStoreTests {
         // Local LAN is unaffected
         #expect(store.effectiveShareAccess(origin: .localLAN, shareName: "Private", defaultAudience: .localLANOnly, volumeReadOnly: false) == .readWrite)
     }
+
+    @Test("Legacy peers.json containing allowPeerToPeerTransit decodes cleanly without throwing")
+    func legacyPeersJSONDecodesCleanly() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-p2p-legacy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let alice = try NodeIdentity()
+        let bob = try NodeIdentity()
+        let legacyJSON = """
+        {
+          "version": 1,
+          "trustedPeers": [
+            {
+              "peerID": "\(alice.peerID)",
+              "encryptionPublicKeyHex": "\(alice.encryptionPublicKey.p2pHexString)",
+              "displayName": "Alice",
+              "zoneName": "AliceLab",
+              "note": "",
+              "permissions": {
+                "allowAppleShare": true,
+                "allowPrinting": true,
+                "allowRouterBridge": true,
+                "allowPeerToPeerTransit": true
+              },
+              "shareOverrides": {},
+              "approvedAt": 750000000
+            },
+            {
+              "peerID": "\(bob.peerID)",
+              "encryptionPublicKeyHex": "\(bob.encryptionPublicKey.p2pHexString)",
+              "displayName": "Bob",
+              "zoneName": "BobDen",
+              "note": "",
+              "permissions": {
+                "allowAppleShare": true,
+                "allowPrinting": false,
+                "allowRouterBridge": false,
+                "allowPeerToPeerTransit": false
+              },
+              "shareOverrides": {},
+              "approvedAt": 750000000
+            }
+          ],
+          "pendingRequests": [],
+          "blockedPeers": [],
+          "inviteTokens": [],
+          "ignoredCooldownUntil": {}
+        }
+        """
+        let peersURL = tmpDir.appendingPathComponent("p2p_trust.json")
+        try Data(legacyJSON.utf8).write(to: peersURL, options: .atomic)
+
+        // Also verify standalone PeerPermissions Codable backwards compatibility directly
+        let permsJSON = Data(#"{"allowAppleShare":true,"allowPrinting":false,"allowRouterBridge":true,"allowPeerToPeerTransit":true}"#.utf8)
+        let decodedPerms = try JSONDecoder().decode(PeerPermissions.self, from: permsJSON)
+        #expect(decodedPerms == PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true))
+
+        let store = TrustStore(storageURL: peersURL)
+        #expect(store.trustedPeers.count == 2)
+        let loadedAlice = try #require(store.trustedPeer(for: alice.peerID))
+        #expect(loadedAlice.permissions.allowAppleShare == true)
+        #expect(loadedAlice.permissions.allowPrinting == true)
+        #expect(loadedAlice.permissions.allowRouterBridge == true)
+        let loadedBob = try #require(store.trustedPeer(for: bob.peerID))
+        #expect(loadedBob.permissions.allowAppleShare == true)
+        #expect(loadedBob.permissions.allowPrinting == false)
+        #expect(loadedBob.permissions.allowRouterBridge == false)
+    }
 }
 
 // MARK: - 3. RFC 1504-Style Automatic Network Number Remapper
@@ -401,13 +471,13 @@ struct PeerTransportTests {
 @Suite("P2P Router Hot-Plug & Isolation")
 struct P2PRouterIntegrationTests {
 
-    @Test("Router hot-plugs P2P peer ports and blocks Peer A <-> Peer B transit by default")
+    @Test("Router hot-plugs P2P peer ports and strictly isolates Peer A <-> Peer B routes & DDP while bridging local LAN")
     func routerHotPlugAndTransitIsolation() async throws {
         let alice = try NodeIdentity()
         let bob = try NodeIdentity()
-        let hub = try NodeIdentity()
+        let localNode = try NodeIdentity()
 
-        // Hub router starts with just a local LToUDP LAN port (net 100)
+        // Local router starts with a local LToUDP LAN port (net 100)
         let lanBus = LToUDPPacketBus()
         let lanConfig = RouterPortConfig(
             id: "lan-ltoudp",
@@ -415,8 +485,8 @@ struct P2PRouterIntegrationTests {
             interface: "239.192.76.84:1954",
             seedMode: .seed,
             networkRange: AppleTalkNetworkRange(start: 100, end: 100),
-            zones: ["HubLAN"],
-            defaultZone: "HubLAN"
+            zones: ["LocalLAN"],
+            defaultZone: "LocalLAN"
         )
         let lanPort = LToUDPRouterPort(config: lanConfig, bus: lanBus, probeCount: 1, probeInterval: .milliseconds(5))
         let router = AppleTalkRouter(
@@ -425,48 +495,75 @@ struct P2PRouterIntegrationTests {
         )
         try await router.start()
 
-        // Hot-plug Peer A & Peer B dynamically without restarting the router!
-        let (linkHubToA, linkA) = InMemoryPeerChannelLink.makePair(peerA: hub.peerID, peerB: alice.peerID)
-        let (linkHubToB, linkB) = InMemoryPeerChannelLink.makePair(peerA: hub.peerID, peerB: bob.peerID)
+        // Hot-plug Peer A first and let Alice advertise net 200 BEFORE Peer B attaches
+        let (linkLocalToA, linkA) = InMemoryPeerChannelLink.makePair(peerA: localNode.peerID, peerB: alice.peerID)
+        let (linkLocalToB, linkB) = InMemoryPeerChannelLink.makePair(peerA: localNode.peerID, peerB: bob.peerID)
 
         let portA = P2PRouterPort(
             peerID: alice.peerID,
             displayName: "Alice",
-            policy: .trustedPeer(allowLocalLANBridge: true, allowPeerToPeerTransit: false),
-            link: linkHubToA,
-            localPeerID: hub.peerID,
-            localDisplayName: "Hub",
-            localZoneName: "HubLAN",
+            policy: .trustedPeer(allowLocalLANBridge: true),
+            link: linkLocalToA,
+            localPeerID: localNode.peerID,
+            localDisplayName: "Local",
+            localZoneName: "LocalLAN",
             localVirtualNetwork: 100,
             occupiedRangesProvider: { await router.usedNetworkRanges() }
         )
-        let portB = P2PRouterPort(
-            peerID: bob.peerID,
-            displayName: "Bob",
-            policy: .trustedPeer(allowLocalLANBridge: true, allowPeerToPeerTransit: false),
-            link: linkHubToB,
-            localPeerID: hub.peerID,
-            localDisplayName: "Hub",
-            localZoneName: "HubLAN",
-            localVirtualNetwork: 100,
-            occupiedRangesProvider: { await router.usedNetworkRanges() }
-        )
-
         try await router.attachPort(portA)
-        try await router.attachPort(portB)
 
-        // Simulate Alice advertising net 200 and Bob advertising net 300
         let routesA = try JSONEncoder().encode(P2PControlMessage.routesSync(routes: [
             P2PRouteAdvertisement(networkStart: 200, networkEnd: 200, distance: 1, zones: ["AliceZone"])
         ]))
+        try await linkA.sendControl(routesA)
+
+        // Wait for Alice's route 200 to land in the router table BEFORE attaching Peer B
+        let routeADeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < routeADeadline {
+            if await router.snapshot().routes.contains(where: { $0.networkRange.start == 200 }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+
+        // Collect all control messages sent to Peer B upon attach to confirm Peer A's net 200 is NEVER exported!
+        let bSyncedRoutesTask = Task<[P2PRouteAdvertisement], Never> {
+            var adverts: [P2PRouteAdvertisement] = []
+            for await raw in linkB.incomingControl {
+                if let msg = try? JSONDecoder().decode(P2PControlMessage.self, from: raw),
+                   case .routesSync(let routes) = msg {
+                    adverts.append(contentsOf: routes)
+                    break
+                }
+            }
+            return adverts
+        }
+
+        let portB = P2PRouterPort(
+            peerID: bob.peerID,
+            displayName: "Bob",
+            policy: .trustedPeer(allowLocalLANBridge: true),
+            link: linkLocalToB,
+            localPeerID: localNode.peerID,
+            localDisplayName: "Local",
+            localZoneName: "LocalLAN",
+            localVirtualNetwork: 100,
+            occupiedRangesProvider: { await router.usedNetworkRanges() }
+        )
+        try await router.attachPort(portB)
+
+        // Confirm Peer B's initial routesSync contains ONLY LocalLAN (100), NEVER Peer A's route (200)!
+        let bInitialRoutes = await bSyncedRoutesTask.value
+        #expect(bInitialRoutes.contains { $0.networkStart == 100 })
+        #expect(!bInitialRoutes.contains { $0.networkStart == 200 })
+
+        // Now Bob advertises net 300
         let routesB = try JSONEncoder().encode(P2PControlMessage.routesSync(routes: [
             P2PRouteAdvertisement(networkStart: 300, networkEnd: 300, distance: 1, zones: ["BobZone"])
         ]))
-        try await linkA.sendControl(routesA)
         try await linkB.sendControl(routesB)
 
         // Wait for both asynchronous P2P control route advertisements to reach the router
-        // (avoids fixed-sleep races under heavy parallel Swift Testing load on Linux/CI).
         let routeDeadline = ContinuousClock.now + .seconds(5)
         var snap = await router.snapshot()
         while ContinuousClock.now < routeDeadline {
@@ -483,13 +580,9 @@ struct P2PRouterIntegrationTests {
         #expect(snap.routes.contains { $0.networkRange.start == 200 })
         #expect(snap.routes.contains { $0.networkRange.start == 300 })
 
-        // Verify Peer A -> Peer B packet is BLOCKED when allowPeerToPeerTransit == false!
+        // Verify Peer A -> Peer B packet is UNCONDITIONALLY BLOCKED!
         let bReceived = Task<Bool, Never> {
-            let timeout = Task {
-                try? await Task.sleep(for: .milliseconds(150))
-            }
             for await _ in linkB.incomingDDP {
-                timeout.cancel()
                 return true
             }
             return false

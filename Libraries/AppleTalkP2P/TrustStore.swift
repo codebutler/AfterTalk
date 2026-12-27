@@ -63,34 +63,29 @@ public struct PeerPermissions: Codable, Equatable, Sendable {
     public var allowAppleShare: Bool
     public var allowPrinting: Bool
     /// When true, attaches this peer dynamically to `AppleTalkRouter` so local Classic Macs can see them.
+    /// P2P peers are always pairwise-isolated from other P2P peers and AURP tunnels at the router layer.
     public var allowRouterBridge: Bool
-    /// Explicit opt-in Hub Mode (default false: never transit-bridges Peer A <-> Peer B!).
-    public var allowPeerToPeerTransit: Bool
 
     public init(
         allowAppleShare: Bool = true,
         allowPrinting: Bool = false,
-        allowRouterBridge: Bool = false,
-        allowPeerToPeerTransit: Bool = false
+        allowRouterBridge: Bool = false
     ) {
         self.allowAppleShare = allowAppleShare
         self.allowPrinting = allowPrinting
         self.allowRouterBridge = allowRouterBridge
-        self.allowPeerToPeerTransit = allowPeerToPeerTransit
     }
 
     public static let defaultTrusted = PeerPermissions(
         allowAppleShare: true,
         allowPrinting: false,
-        allowRouterBridge: false,
-        allowPeerToPeerTransit: false
+        allowRouterBridge: false
     )
 
     public static let publicGuest = PeerPermissions(
         allowAppleShare: true,
         allowPrinting: false,
-        allowRouterBridge: false,
-        allowPeerToPeerTransit: false
+        allowRouterBridge: false
     )
 
     public func toRouterPolicy(allowedZones: [String]? = nil, isPublicGuest: Bool = false) -> PortForwardingPolicy {
@@ -105,7 +100,6 @@ public struct PeerPermissions: Codable, Equatable, Sendable {
             allowAppleShare: allowAppleShare,
             allowPrinting: allowPrinting,
             allowLocalLANBridge: allowRouterBridge,
-            allowPeerToPeerTransit: allowPeerToPeerTransit,
             allowedZones: allowedZones
         )
     }

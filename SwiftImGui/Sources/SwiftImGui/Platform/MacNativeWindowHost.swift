@@ -331,9 +331,6 @@ final class MacNativeWindowHost: NativeWindowHost {
         window.acceptsMouseMovedEvents = true
         window.isPaletteWindow = isPalette
         window.collectionBehavior = [.managed, .participatesInCycle]
-        if isPalette {
-            window.level = .floating
-        }
 
         let metalView = PlatinumMetalView(frame: NSRect(origin: .zero, size: rect.size), device: device)
         metalView.autoresizingMask = [.width, .height]

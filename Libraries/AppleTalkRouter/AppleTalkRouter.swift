@@ -95,7 +95,11 @@ public actor AppleTalkRouter {
                     },
                     exportRoutesAndZones: { [weak self] in
                         guard let self else { return ([], [:]) }
-                        return await self.exportRoutesAndZones(excludingPort: port.id)
+                        return await self.exportRoutesAndZones(
+                            forDestinationPort: port.id,
+                            fallbackKind: port.config.kind,
+                            fallbackPolicy: port.config.forwardingPolicy
+                        )
                     }
                 )
 
@@ -222,7 +226,11 @@ public actor AppleTalkRouter {
             },
             exportRoutesAndZones: { [weak self] in
                 guard let self else { return ([], [:]) }
-                return await self.exportRoutesAndZones(forDestinationPort: port.id)
+                return await self.exportRoutesAndZones(
+                    forDestinationPort: port.id,
+                    fallbackKind: port.config.kind,
+                    fallbackPolicy: port.config.forwardingPolicy
+                )
             }
         )
 
@@ -565,6 +573,10 @@ public actor AppleTalkRouter {
 
             // Node 0x00 = "any router directly connected to target network" (e.g. NBP FwdReq)
             if dest.node == 0x00 {
+                if route.portID != packet.portID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+                    recordDrop(on: packet.portID)
+                    return
+                }
                 await deliverLocally(packet, effectivePortID: route.portID)
                 return
             }
@@ -622,6 +634,30 @@ public actor AppleTalkRouter {
         await forwardPacket(forwarded, ingressPortID: packet.portID, egressPortID: route.portID, target: target)
     }
 
+    /// Evaluates whether DDP traffic or NBP/route forwarding may cross between two distinct ports.
+    ///
+    /// Security invariant: `.p2p` Trusted Peer ports are **unconditionally pairwise-isolated** from
+    /// all other exterior ports (`.p2p <-> .p2p` and `.p2p <-> .aurp`) — eliminating confused-deputy
+    /// privilege escalation and P2P routing loops by design. Traditional RFC 1504 `.aurp <-> .aurp`
+    /// exterior transit remains allowed, and bridging a `.p2p` port to local non-exterior LAN ports
+    /// (EtherTalk, LToUDP, TashTalk, ARAP) remains governed by `allowLocalLANBridge`.
+    private func isCrossPortFlowAllowed(ingress: ActivePort, egress: ActivePort) -> Bool {
+        let inKind = ingress.port.config.kind
+        let outKind = egress.port.config.kind
+        let inExt = inKind.isExterior
+        let outExt = outKind.isExterior
+
+        if inExt && outExt {
+            // Unconditionally forbid any P2P <-> P2P or P2P <-> AURP transit; keep AURP <-> AURP working.
+            return inKind != .p2p && outKind != .p2p
+        } else if inExt && !outExt {
+            return ingress.policy.allowLocalLANBridge
+        } else if !inExt && outExt {
+            return egress.policy.allowLocalLANBridge
+        }
+        return true
+    }
+
     private func forwardPacket(
         _ datagram: DDPDatagram,
         ingressPortID: String,
@@ -634,27 +670,10 @@ public actor AppleTalkRouter {
             return
         }
 
-        // Enforce per-port forwarding policies (P2P isolation, Hub Mode, LAN bridge guard)
-        if ingressPortID != egressPortID {
-            let inExt = ingress.port.config.kind.isExterior
-            let outExt = egress.port.config.kind.isExterior
-            if inExt && outExt {
-                // Prevent accidental Peer A <-> Peer B transitive bridging unless both opt in
-                guard ingress.policy.allowPeerToPeerTransit && egress.policy.allowPeerToPeerTransit else {
-                    recordDrop(on: ingressPortID)
-                    return
-                }
-            } else if inExt && !outExt {
-                guard ingress.policy.allowLocalLANBridge else {
-                    recordDrop(on: ingressPortID)
-                    return
-                }
-            } else if !inExt && outExt {
-                guard egress.policy.allowLocalLANBridge else {
-                    recordDrop(on: ingressPortID)
-                    return
-                }
-            }
+        // Enforce unconditional P2P exterior isolation and per-port LAN bridge guard
+        if ingressPortID != egressPortID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+            recordDrop(on: ingressPortID)
+            return
         }
 
         do {
@@ -1149,6 +1168,9 @@ public actor AppleTalkRouter {
                   let egress = activePorts[route.portID] else {
                 continue
             }
+            if route.portID != ingressPortID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+                continue
+            }
 
             if route.distance == 0 {
                 // Directly connected target network -> convert BrRq directly to LkUp on egress port
@@ -1269,24 +1291,39 @@ public actor AppleTalkRouter {
 
     // MARK: - Exterior Routing Integration (AURP & P2P)
 
-    private func exportRoutesAndZones(excludingPort excludedPortID: String) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
-        exportRoutesAndZones(forDestinationPort: excludedPortID)
-    }
-
-    private func exportRoutesAndZones(forDestinationPort destPortID: String) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
+    /// Computes routes and zones eligible for exterior advertisement to `destPortID`.
+    ///
+    /// Security invariant:
+    /// - Never exports routes from a `.p2p` port to any other exterior port (`.p2p` or `.aurp`).
+    /// - Never exports routes from any exterior port (`.p2p` or `.aurp`) to a `.p2p` port.
+    /// - Allows RFC 1504 `.aurp <-> .aurp` route re-advertisement normally.
+    /// - Exports local non-exterior LAN routes to an exterior port iff `destPolicy.allowLocalLANBridge == true`.
+    /// - Fails closed when `destPortID` is unknown and no fallback kind is supplied (e.g. during
+    ///   `port.open()` before `activePorts[port.id]` is registered, callers pass `fallbackKind`
+    ///   and `fallbackPolicy` so initial route sync enforces the exact same isolation rules).
+    internal func exportRoutesAndZones(
+        forDestinationPort destPortID: String,
+        fallbackKind: RouterPortKind? = nil,
+        fallbackPolicy: PortForwardingPolicy? = nil
+    ) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
         let destActive = activePorts[destPortID]
-        let destPolicy = destActive?.policy ?? .unrestricted
-        let destIsExterior = destActive?.port.config.kind.isExterior ?? false
+        guard let destKind = destActive?.port.config.kind ?? fallbackKind else {
+            return ([], [:])
+        }
+        let destPolicy = destActive?.policy ?? fallbackPolicy ?? .unrestricted
+        let destIsExterior = destKind.isExterior
 
         var routes: [AURPRouteTuple] = []
         var zones: [UInt16: [String]] = [:]
         for entry in routingTable.entries where entry.portID != destPortID && !entry.state.isBad && entry.distance < RTMPConstants.maxDistance {
-            let srcActive = activePorts[entry.portID]
-            let srcIsExterior = srcActive?.port.config.kind.isExterior ?? false
+            guard let srcActive = activePorts[entry.portID] else { continue }
+            let srcKind = srcActive.port.config.kind
+            let srcIsExterior = srcKind.isExterior
 
             if destIsExterior && srcIsExterior {
-                let srcPolicy = srcActive?.policy ?? .unrestricted
-                guard destPolicy.allowPeerToPeerTransit && srcPolicy.allowPeerToPeerTransit else { continue }
+                // Unconditionally forbid any P2P <-> P2P or P2P <-> AURP route re-advertisement;
+                // keep traditional AURP <-> AURP exterior transit working normally.
+                guard destKind != .p2p && srcKind != .p2p else { continue }
             }
             if destIsExterior && !srcIsExterior && !destPolicy.allowLocalLANBridge {
                 continue

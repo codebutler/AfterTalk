@@ -76,7 +76,6 @@ extension StandaloneMCPBackend {
                     "apple_share": .bool(p.permissions.allowAppleShare),
                     "printing": .bool(p.permissions.allowPrinting),
                     "bridge_local_macs": .bool(p.permissions.allowRouterBridge),
-                    "hub_mode": .bool(p.permissions.allowPeerToPeerTransit),
                 ])
             }),
             "incoming_requests": .array(snap.incomingRequests.map { r in
@@ -229,7 +228,6 @@ extension StandaloneMCPBackend {
                 if let v = p["apple_share"]?.boolValue { perms.allowAppleShare = v }
                 if let v = p["printing"]?.boolValue { perms.allowPrinting = v }
                 if let v = p["bridge_local_macs"]?.boolValue { perms.allowRouterBridge = v }
-                if let v = p["hub_mode"]?.boolValue { perms.allowPeerToPeerTransit = v }
             }
             let parsedOverrides = try parseShareOverrides(shareOverrides)
             let expiresIn = max(60.0, (expiresHours ?? 168.0) * 3600.0)
@@ -263,7 +261,6 @@ extension StandaloneMCPBackend {
                 if let v = p["apple_share"]?.boolValue { perms.allowAppleShare = v }
                 if let v = p["printing"]?.boolValue { perms.allowPrinting = v }
                 if let v = p["bridge_local_macs"]?.boolValue { perms.allowRouterBridge = v }
-                if let v = p["hub_mode"]?.boolValue { perms.allowPeerToPeerTransit = v }
             }
             try await mgr.approveRequest(peerID: resolved, permissions: perms)
             return .object(["action": .string("approve"), "peer_id": .string(resolved), "ok": .bool(true)])
@@ -300,7 +297,6 @@ extension StandaloneMCPBackend {
                 if let v = p["apple_share"]?.boolValue { perms.allowAppleShare = v }
                 if let v = p["printing"]?.boolValue { perms.allowPrinting = v }
                 if let v = p["bridge_local_macs"]?.boolValue { perms.allowRouterBridge = v }
-                if let v = p["hub_mode"]?.boolValue { perms.allowPeerToPeerTransit = v }
             }
             return .object(["action": .string("set_permissions"), "peer_id": .string(resolved), "ok": .bool(true)])
 

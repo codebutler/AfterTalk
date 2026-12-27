@@ -15,8 +15,10 @@ import AFPServer
 extension ScreenshotCapture {
     static func runSettingsNavCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
+        let initialAppearance = appState.appearanceOverride ?? .light
         appState.selectScheme(10)
-        appState.selectAppearanceMode(.light)
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
         await waitFrames(250)
 
         // Seed a realistic mix of service statuses so all dot states and inline badges are visible:
@@ -172,7 +174,8 @@ extension ScreenshotCapture {
         }
 
         // 14–15: Dark Platinum spot-checks (AppleShare + Peers)
-        appState.selectAppearanceMode(.dark)
+        appState.appearanceOverride = .dark
+        appState.applyCurrentAppearance()
         appState.selectedSettingsTab = 2
         await waitFrames(300)
         await snap("14-appleshare-dark.png", in: outputDir, focusedOnly: true)
@@ -181,9 +184,10 @@ extension ScreenshotCapture {
         await waitFrames(250)
         await snap("15-peers-dark.png", in: outputDir, focusedOnly: true)
 
-        // 16–23: All 8 unified Service Activity windows (alphabetical, Light Platinum)
+        // 16–23: All 8 unified Service Activity windows (alphabetical, respecting --light/--dark)
         appState.showSettings = false
-        appState.selectAppearanceMode(.light)
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
         await waitFrames(200)
 
         appState.showAppleShareActivity = true
@@ -272,7 +276,8 @@ extension ScreenshotCapture {
         appState.timeServerService.isStarting = false
         appState.arapService.errorMessage = ""
         appState.showSettings = false
-        appState.selectAppearanceMode(.light)
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
         await waitFrames(150)
         Application.quit()
     }

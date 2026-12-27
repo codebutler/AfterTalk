@@ -122,7 +122,6 @@ struct P2PActivityScreen: Screen {
                 if peer.permissions.allowAppleShare { perms.append("AppleShare") }
                 if peer.permissions.allowPrinting { perms.append("Printing") }
                 if peer.permissions.allowRouterBridge { perms.append("Bridge") }
-                if peer.permissions.allowPeerToPeerTransit { perms.append("Hub") }
                 return perms.isEmpty ? "No services" : perms.joined(separator: ", ")
             }()
             rows.append(ActivePeerRow(

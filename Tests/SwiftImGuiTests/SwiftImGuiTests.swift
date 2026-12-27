@@ -451,6 +451,57 @@ struct HeadlessImGuiTests {
         }
     }
 
+    @Test("Platinum semantic color helpers adapt cleanly across Light and Dark modes")
+    func platinumSemanticColorHelpersLightAndDark() {
+        withHeadlessImGuiContext {
+            let wasDark = PlatinumIsDarkMode()
+            defer { PlatinumSetDarkMode(wasDark) }
+
+            func luma(_ c: ImVec4) -> Float {
+                0.299 * c.x + 0.587 * c.y + 0.114 * c.z
+            }
+
+            // Light Platinum
+            PlatinumSetDarkMode(false)
+            #expect(UI.isDarkMode == false)
+            #expect(luma(UI.platinumWindowBgColor) > 0.80)
+            #expect(luma(UI.platinumDocumentBgColor) > 0.95)
+            #expect(UI.platinumDocumentBgU32 == 0xFFFFFFFF)
+            #expect(luma(UI.platinumTableRowAltBgColor) > 0.90)
+            #expect(UI.platinumSwatchBorderU32 == 0xFF000000)
+            #expect(UI.platinumRecessedBorderU32 == 0xFF000000)
+            #expect(UI.platinumRecessedBevelShadowU32 == 0xFF888888)
+            #expect(UI.platinumRecessedBevelHighlightU32 == 0xFFDDDDDD)
+            #expect(UI.platinumHairlineRuleU32 == 0xFFCCCCCC)
+            #expect(luma(UI.platinumErrorTextColor) < 0.45)
+            #expect(luma(UI.platinumWarningTextColor) < 0.45)
+            let lightUnselected = UI.platinumSelectedIconTintColor(selected: false, active: true)
+            #expect(lightUnselected.x == 1.0 && lightUnselected.y == 1.0 && lightUnselected.z == 1.0)
+            let lightSelected = UI.platinumSelectedIconTintColor(selected: true, active: true)
+            #expect(lightSelected.x < 1.0 && lightSelected.y < 1.0 && lightSelected.z < 1.0)
+
+            // Dark Platinum
+            PlatinumSetDarkMode(true)
+            #expect(UI.isDarkMode == true)
+            #expect(luma(UI.platinumWindowBgColor) < 0.25)
+            #expect(luma(UI.platinumDocumentBgColor) < 0.15)
+            #expect(UI.platinumDocumentBgU32 == 0xFF1F1B1B)
+            #expect(luma(UI.platinumTableRowAltBgColor) < 0.20)
+            #expect(UI.platinumSwatchBorderU32 == 0xFF645858)
+            #expect(UI.platinumRecessedBorderU32 == 0xFF0A0808)
+            #expect(UI.platinumRecessedBevelShadowU32 == 0xFF1A1616)
+            #expect(UI.platinumRecessedBevelHighlightU32 == 0xFF4A4242)
+            #expect(UI.platinumHairlineRuleU32 == 0xFF524646)
+            // Semantic alert/warning colors must remain bright & readable on dark document surfaces
+            #expect(luma(UI.platinumErrorTextColor) > 0.55)
+            #expect(luma(UI.platinumWarningTextColor) > 0.65)
+            let darkRowText = UI.platinumRowTextColor(selected: false)
+            #expect(luma(darkRowText) > 0.85)
+            let darkSelected = UI.platinumSelectedIconTintColor(selected: true, active: true)
+            #expect(darkSelected.x > 0.60 && darkSelected.y > 0.60 && darkSelected.z > 0.60)
+        }
+    }
+
     @Test("WindowFocusTracker preserves lastNonPaletteWindowName when a palette window is focused")
     func windowFocusTrackerPaletteBehavior() {
         let tracker = WindowFocusTracker.shared

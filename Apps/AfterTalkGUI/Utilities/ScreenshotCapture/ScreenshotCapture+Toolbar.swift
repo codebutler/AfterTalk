@@ -19,6 +19,7 @@ import PPCToolbox
 
 extension ScreenshotCapture {
     static func runToolbarCaptureSequence(appState: AppState, outputDir: URL) async {
+        let initialAppearance = appState.appearanceOverride
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
@@ -123,7 +124,8 @@ extension ScreenshotCapture {
         appState.mcpService.clearDemo()
 
         func capturePair(_ suffix: String, mode: AppearanceMode) async {
-            appState.selectAppearanceMode(mode)
+            appState.appearanceOverride = mode
+            appState.applyCurrentAppearance()
             await waitFrames(250)
 
             // 1. Expanded Main Window — AppleShare + AppleTalk Zones
@@ -188,7 +190,8 @@ extension ScreenshotCapture {
         await capturePair("dark", mode: .dark)
 
         // Cleanup
-        appState.selectAppearanceMode(.light)
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
         appState.pinnedToolbarServices = savedPinned
         appState.fileSharingService.isRunning = false
         appState.retroProxyService.clearDemo()
