@@ -174,17 +174,25 @@ struct TimbuktuRemoteScreenView: Screen {
 
             // Top Classic Platinum Control Strip (Observe vs Control + FlashNote + Disconnect)
             let modeLabel = window.isControlMode ? "Control Mode (Timbuktu)" : "Observe Mode (Timbuktu)"
-            Image(textureID: SystemIconTextures.shared.monitor16, size: ImVec2(14, 14))
+            let rowOrigin = UI.cursorPos
+            let frameH = ImGui.GetFrameHeight()
+            let iconSize: Float = 16
+            let iconOffsetY = max(0, ((frameH - iconSize) * 0.5).rounded())
+            SetCursorPosY(rowOrigin.y + iconOffsetY)
+            Image(textureID: SystemIconTextures.shared.monitor16, size: ImVec2(iconSize, iconSize))
             SameLine(spacing: 6)
+            SetCursorPosY(rowOrigin.y)
             Text(modeLabel).alignTextToFramePadding()
 
             let rightBtnsW: Float = 96 + 8 + 86
             SameLine(offsetFromStartX: PlatinumForm.windowPadX + displayW + 4 - rightBtnsW)
+            SetCursorPosY(rowOrigin.y)
             Button("FlashNote...", size: ImVec2(96, 0)) { [self] in
                 window.flashNoteDraft = ""
                 window.showFlashNoteModal = true
             }
             SameLine(spacing: 8)
+            SetCursorPosY(rowOrigin.y)
             Button("Disconnect", size: ImVec2(86, 0)) { [self] in
                 tb.disconnectRemoteWindow(window)
             }
