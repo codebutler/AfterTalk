@@ -1,0 +1,203 @@
+---
+import ThemeProvider from '@astrojs/starlight/components/ThemeProvider.astro';
+import Install from '../components/Install.astro';
+import PlatinumImage from '../components/PlatinumImage.astro';
+import { ArrowRight, Download } from '@lucide/astro';
+import Nav from '../components/Nav.astro';
+import Zoom from '../components/Zoom.astro';
+import '../common.css';
+import '../home.css';
+
+const repo = 'https://github.com/codebutler/AfterTalk';
+const base = import.meta.env.BASE_URL;
+const artifacts = base + 'test-matrix/artifacts/20261226-';
+const features = [
+  [
+    'peers',
+    'Trusted Peers',
+    'Invite a friend to mount one folder or print over the Internet. Choose permissions for each peer. AfterTalk never routes traffic between peers.',
+    '09-peers',
+    'Choosing trusted computers in Peers settings',
+  ],
+  [
+    'linking',
+    'Program Linking',
+    'Ask Finder for the names of every disk. Browse a live dictionary, run AppleScript in the Script Editor and inspect each Apple event.',
+    'm68k-zero-sudo/06-macos81-file-sharing',
+    'Program Linking enabled in the Mac OS 8.1 File Sharing control panel',
+  ],
+  [
+    'printing',
+    'Vintage printing',
+    'Print from SimpleText to PDF or a host printer over PAP or LPR. Send jobs back to a real LaserWriter or ImageWriter.',
+    'ppc-macos922-netboot/09-macos922-lw8-pap-print-dialog',
+    'The LaserWriter 8 print dialog in Mac OS 9.2.2',
+  ],
+  [
+    'remote',
+    'Remote control',
+    'Observe or control a Mac with Network Assistant or Timbuktu Pro. Chat, talk, share your screen or copy an application with File Sharing off.',
+    'wave5b/ana003-after-udp-ana4-fullscreen',
+    'A live Apple Network Assistant 4 screen capture',
+  ],
+  [
+    'web',
+    'Retro Proxy',
+    'Browse simplified HTTPS pages in Netscape or Internet Explorer. The MacIP Gateway gives a Mac on AppleTalk an IPv4 connection.',
+    'ppc-macos922-netboot/13-macos922-ie5-hn-https',
+    'Internet Explorer 5 on Mac OS 9.2.2',
+  ],
+  [
+    'netboot',
+    'NetBoot 2.0',
+    'Start a PowerPC Mac from a Mac OS 9 image over Ethernet. Each Mac saves its changes separately.',
+    'socket-vmnet-netboot/05-netboot-macos9-desktop',
+    'Mac OS 9 after a network boot',
+  ],
+];
+const topics = [
+  ['routing', 'AppleTalk routing and zones'],
+  ['mounts', 'Finder and Linux mounts'],
+  ['dial-in', 'Dial-in with ARAP and PPP'],
+  ['desktop', 'The Platinum desktop'],
+  ['time', 'TimeLord and SNTP'],
+  ['cli', 'Command line'],
+  ['mcp', 'MCP server for AI agents'],
+  ['embed', 'WebAssembly for emulators'],
+  ['archives', 'Archives and resource forks'],
+  ['troubleshooting', 'Troubleshooting'],
+  ['architecture', 'Project layout'],
+  ['start', 'Installation'],
+];
+---
+
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AfterTalk — AppleTalk for macOS and Linux</title>
+    <meta
+      name="description"
+      content="Share files and printers, control a Classic Mac and boot Mac OS 9 over Ethernet from macOS or Linux."
+    />
+    <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />
+    <link rel="icon" href={base + 'mac.svg'} />
+    <meta
+      property="og:image"
+      content={new URL(base + 'gui/light/aftertalk-action.png', Astro.site)}
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <ThemeProvider />
+  </head>
+  <body>
+    <a class="skip" href="#content">
+      Skip to content
+    </a>
+    <header>
+      <div class="wrap">
+        <Nav />
+      </div>
+    </header>
+    <main id="content">
+      <div class="cover">
+        <section class="hero wrap">
+          <div class="copy">
+            <h1>AfterTalk</h1>
+            <p>
+              Share files and printers with a Classic Mac from macOS or Linux. Keep resource forks,
+              icons and file types intact.
+            </p>
+            <div class="actions">
+              <a class="primary" href={base + 'docs/start/'}>
+                Get started <ArrowRight size={17} />
+              </a>
+              <a href={repo + '/releases'}>
+                <Download size={16} /> Download
+              </a>
+            </div>
+            <small>macOS · Linux · Raspberry Pi</small>
+          </div>
+          <div class="stack">
+            <div class="colors"></div>
+            <PlatinumImage
+              name="aftertalk-action"
+              eager
+              alt="AfterTalk with the unified Chooser, Peers Activity, Macintosh HD and a live Mac OS 9.2.2 remote desktop"
+            />
+          </div>
+        </section>
+      </div>
+      <section class="sharing">
+        <div class="wrap split">
+          <div>
+            <svg class="folder" viewBox="0 0 38 29" shape-rendering="crispEdges" aria-hidden="true">
+              <path fill="#191c2e" d="M0 1h1V0h14v1h1v1h2v1h19v1h1v24h-1v1H1v-1H0z" />
+              <path fill="#788ed5" d="M1 1h13v2h2v1h21v24H1z" />
+              <path fill="#374563" d="M1 6h36v1H1z" />
+              <path fill="#e5f6ff" d="M1 7h35v20H1z" />
+              <path fill="#a7c9fa" d="M2 8h34v19H2z" />
+            </svg>
+            <h2>File sharing</h2>
+            <p>
+              Share a folder with AppleShare. Add or edit volumes while the server runs. AFP 1.1
+              through 3.2 spans System 6, Apple IIgs, System 7 through Mac OS 9 and early Mac OS X.
+            </p>
+            <p>
+              In the other direction, open a Mac’s disks in AfterTalk or mount them with FSKit in
+              Finder or FUSE on Linux.
+            </p>
+            <a href={base + 'docs/file-sharing/'}>
+              Set up file sharing <ArrowRight size={17} />
+            </a>
+          </div>
+          <figure>
+            <img
+              data-zoom
+              loading="lazy"
+              src={artifacts + 'm68k-rootless-l2/afps-mounted-sys761.png'}
+              alt="System 7.6.1 Finder with a volume served by AfterTalk"
+            />
+            <figcaption>System 7.6.1 · An AfterTalk volume open in Finder</figcaption>
+          </figure>
+        </div>
+      </section>
+      <div class="wrap gallery">
+        {features.map(([slug, title, text, file, alt]) => (
+          <section>
+            {file.includes('/') ? (
+              <img loading="lazy" data-zoom src={artifacts + file + '.png'} alt={alt} />
+            ) : (
+              <PlatinumImage name={file} alt={alt} />
+            )}
+            <h2>
+              <a href={`${base}docs/${slug}/`}>
+                {title} <ArrowRight size={24} />
+              </a>
+            </h2>
+            <p>{text}</p>
+          </section>
+        ))}
+      </div>
+      <Install />
+      <section class="wrap topics">
+        <h2>More guides</h2>
+        <div>
+          {topics.map(([slug, name]) => (
+            <a href={`${base}docs/${slug}/`}>
+              {name} <ArrowRight size={16} />
+            </a>
+          ))}
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a href={repo}>AfterTalk on GitHub</a>
+      <a href={base + 'test-matrix/'}>Test matrix</a>
+      <a href={repo + '/blob/main/docs/REFERENCE.md'}>Reference</a>
+      <a href={base + 'llms.txt'}>llms.txt</a>
+      <a href={base + 'llms-full.txt'}>llms-full.txt</a>
+    </footer>
+    <Zoom />
+  </body>
+</html>

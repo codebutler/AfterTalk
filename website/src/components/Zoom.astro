@@ -1,0 +1,70 @@
+<dialog id="viewer" aria-label="Screenshot">
+  <button aria-label="Close screenshot">×</button>
+  <div></div>
+  <p></p>
+</dialog>
+<script>
+  const dialog = document.querySelector<HTMLDialogElement>('#viewer')!;
+  const preview = new Image();
+  dialog.querySelector('div')!.append(preview);
+  for (const image of document.querySelectorAll<HTMLImageElement>(
+    '.sl-markdown-content p img, [data-zoom]',
+  )) {
+    image.tabIndex = 0;
+    image.setAttribute('role', 'button');
+    image.setAttribute('aria-haspopup', 'dialog');
+    const open = () => {
+      preview.src = image.currentSrc;
+      preview.alt = image.alt;
+      dialog.querySelector('p')!.textContent = image.alt;
+      dialog.showModal();
+    };
+    image.addEventListener('click', open);
+    image.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        open();
+      }
+    });
+  }
+  dialog.addEventListener('click', () => dialog.close());
+</script>
+<style>
+  #viewer {
+    margin: auto;
+    border: 0;
+    padding: 0;
+    max-width: 94vw;
+    background: none;
+    color: white;
+    cursor: zoom-out;
+    text-align: center;
+    overflow: visible;
+  }
+  #viewer::backdrop {
+    background: rgba(7, 7, 14, 0.89);
+  }
+  #viewer :global(img) {
+    display: block;
+    margin: auto;
+    max-width: 94vw;
+    max-height: 76dvh;
+    object-fit: contain;
+  }
+  #viewer button {
+    display: block;
+    color: white;
+    font-size: 30px;
+    line-height: 1.2;
+    margin: 0 0 6px auto;
+    background: none;
+    border: none;
+    cursor: pointer;
+  }
+  #viewer p {
+    font:
+      14px/1.4 Inter,
+      sans-serif;
+    margin: 12px 0;
+  }
+</style>

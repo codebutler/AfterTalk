@@ -1,0 +1,20 @@
+---
+const base = import.meta.env.BASE_URL;
+---
+
+<div>
+  <a href={base + 'test-matrix/'}>Test matrix</a>
+  <a href="https://github.com/codebutler/AfterTalk">GitHub</a>
+</div>
+<style>
+  div {
+    display: flex;
+    gap: 2rem;
+    padding: 1rem 0;
+  }
+  @media (min-width: 961px) {
+    div {
+      display: none;
+    }
+  }
+</style>

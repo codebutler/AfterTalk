@@ -1,0 +1,10 @@
+---
+import Head from '@astrojs/starlight/components/Head.astro';
+const route = Astro.locals.starlightRoute;
+// Pages serves Astro's 404.html at the failed URL. It has no canonical route.
+if (route.entry.id === '404') {
+  route.head = route.head.filter((item) => item.tag !== 'link' || item.attrs.rel !== 'canonical');
+}
+---
+
+<Head />
