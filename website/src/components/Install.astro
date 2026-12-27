@@ -1,28 +1,28 @@
 ---
 const platforms = [
   [
-    'macOS',
-    'Open the signed disk image and drag AfterTalk to Applications. The desktop app uses Metal on macOS 14 or later. For Finder mounts, use macOS 26 or later and enable the FSKit extension.',
+    'Mac',
+    'On macOS 14 or later, open the download and drag AfterTalk to Applications. On macOS 26 or later, you can also open your vintage Mac’s shared disks right in Finder.',
     'start',
     'Installation guide',
   ],
   [
-    'Linux & Pi',
-    'Choose the desktop Debian package for SDL3 and FUSE, or the CLI package for a headless Pi. Arch builds and an optional AppImage are also available.',
+    'Linux',
+    'Choose the desktop app to browse your vintage Mac’s files in classic Mac windows. For a Raspberry Pi without a monitor, pick the smaller command-line download.',
     'start',
-    'Compare packages',
+    'Choose a download',
   ],
   [
-    'CLI',
-    'The macOS app includes aft in Contents/MacOS. To build just the command-line tool, run swift build --product aft in a checkout with Swift 6.2 or later.',
+    'Terminal',
+    'Prefer typing commands? The Mac app includes a tool for finding Macs and copying files from Terminal. On Linux, you can install just that tool.',
     'cli',
-    'Find a server',
+    'Try your first transfer',
   ],
   [
-    'MCP',
-    'Add aft mcp to your agent’s configuration. Approve the client in AfterTalk and watch requests in MCP Activity, or start a standalone session in read-only mode.',
+    'AI help',
+    'Ask an AI assistant which Macs are online or where you saved a file. Start with read-only access so you can try it without changing anything.',
     'mcp',
-    'Configure a client',
+    'Connect an assistant',
   ],
 ];
 ---
@@ -30,7 +30,7 @@ const platforms = [
 <section class="install wrap" id="install">
   <h2>Install AfterTalk</h2>
   <div>
-    <div role="tablist" aria-label="Platform">
+    <div role="tablist" aria-label="Ways to use AfterTalk">
       {platforms.map(([name], i) => (
         <button
           role="tab"

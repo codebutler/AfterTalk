@@ -1,9 +1,11 @@
 ---
 title: "Network time server"
-description: "Set a Classic Mac clock with TimeLord over AppleTalk or SNTP over IP."
+description: "Set your vintage Mac’s clock from your modern computer."
 ---
 
-Check the host clock first. Use TimeLord for an AppleTalk-only Mac or SNTP for a later Mac with TCP/IP.
+If your Mac forgets the date every time you unplug it, let it get the time from AfterTalk. Check the clock on your modern computer first.
+
+Use TimeLord for an AppleTalk-only Mac or SNTP for a later Mac with TCP/IP.
 
 ![TimeLord and SNTP settings in AfterTalk](/AfterTalk/gui/light/13-time.png)
 ![TimeLord and SNTP settings in AfterTalk](/AfterTalk/gui/dark/13-time.png)

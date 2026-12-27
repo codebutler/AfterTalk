@@ -1,9 +1,11 @@
 ---
 title: "Command line"
-description: "Find a server, list its volumes and copy files with aft."
+description: "Find a Mac, see its shared disks and copy a file from Terminal."
 ---
 
-The `aft` tool runs without the desktop interface. The commands below assume that `aft` is on your PATH. In a source checkout, build it with `swift build --product aft` and substitute `.build/debug/aft`.
+You can copy files to and from a vintage Mac without opening the desktop app. This is especially handy if AfterTalk runs on a Raspberry Pi without a monitor.
+
+The commands below assume that `aft` is on your PATH. In a source checkout, build it with `swift build --product aft` and substitute `.build/debug/aft`.
 
 ## Find a server
 

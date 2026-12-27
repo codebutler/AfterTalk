@@ -1,9 +1,11 @@
 ---
 title: "Installation"
-description: "Install AfterTalk on macOS, Linux or Raspberry Pi and find a Classic Mac on your network."
+description: "Install AfterTalk and find your first vintage Mac on the network."
 ---
 
-Download a package for your computer from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases). Check the download against the release’s SHA256SUMS.txt. For a Raspberry Pi with no display, choose the headless command-line package.
+Install AfterTalk on your modern Mac, Linux PC or Raspberry Pi. Then open the Chooser and look for your vintage Mac.
+
+Choose a package from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) and check the download against the release’s SHA256SUMS.txt. For a Raspberry Pi without a display, choose the command-line package.
 
 ## Choose a package
 

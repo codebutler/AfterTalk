@@ -1,7 +1,9 @@
 ---
 title: "ARAP and PPP dial-in"
-description: "Dial into AppleTalk or get IPv4 access over a serial cable, modem or TCP."
+description: "Get a Mac online with a serial cable, a modem or an emulator."
 ---
+
+A Mac without Ethernet can still reach a shared disk or browse the web. Connect a serial cable or dial in with a modem and let AfterTalk answer the call.
 
 Choose **Auto** to detect ARAP 1.0/2.0 or PPP on the same line. Use Apple Remote Access for AppleTalk zones and services. Use PPP for direct TCP/IP and Internet access.
 

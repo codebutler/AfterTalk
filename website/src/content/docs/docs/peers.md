@@ -1,9 +1,9 @@
 ---
 title: "Trusted Peers"
-description: "Exchange Peer Codes and choose which services another AfterTalk installation can reach."
+description: "Invite a friend to share folders or printers over the Internet."
 ---
 
-Pair two AfterTalk installations by exchanging Peer Codes. Decide whether the other computer needs access to files, printers or a whole AppleTalk network.
+You and a friend can connect your vintage Macs even if you live miles apart. Exchange Peer Codes or send a one-time invite link. Each of you decides which folders, printers and local Macs to share.
 
 ![Trusted computers and pending requests in Peers settings](/AfterTalk/gui/light/09-peers.png)
 ![Trusted computers and pending requests in Peers settings](/AfterTalk/gui/dark/09-peers.png)

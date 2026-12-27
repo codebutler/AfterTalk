@@ -1,9 +1,11 @@
 ---
 title: "NetBoot 2.0"
-description: "Start a New World PowerPC Mac from a Mac OS 9 network image."
+description: "Start a PowerPC Mac over the network and keep each Mac’s changes separate."
 ---
 
-NetBoot lets a compatible PowerPC Mac load its startup files over Ethernet. Supply your own Mac OS ROM and system image. Each client gets a writable shadow file for its changes.
+A compatible PowerPC Mac can start up over Ethernet, even if its hard drive has failed. Several Macs can use the same copy of Mac OS 9 without overwriting each other’s work.
+
+For NetBoot, supply your own Mac OS ROM and system image. AfterTalk saves each Mac’s changes in a separate writable shadow file.
 
 ![Boot images and server settings in AfterTalk](/AfterTalk/gui/light/08-netboot.png)
 ![Boot images and server settings in AfterTalk](/AfterTalk/gui/dark/08-netboot.png)

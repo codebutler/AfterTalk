@@ -28,7 +28,7 @@ export const GET: APIRoute = async ({ params, site }) => {
   const guides = new Map((await getCollection('docs', (e) => !e.data.draft)).map((e) => [e.id, e]));
   const sections = [
     '# AfterTalk',
-    '> AppleTalk and AppleShare for macOS and Linux. Share files, printers and screens with vintage Macs. Includes Trusted Peers, AppleScript, dial-in, MCP and WebAssembly.',
+    '> AfterTalk connects vintage Macs to modern Macs and Linux computers. These guides show how to share files, print from classic apps, get online and control a Mac remotely.',
   ];
   const chapters = [];
   for (const { label, items } of sidebar) {

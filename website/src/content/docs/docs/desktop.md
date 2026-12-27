@@ -1,9 +1,9 @@
 ---
 title: "The Platinum desktop"
-description: "Switch between the Chooser and compact toolbar, set the appearance and monitor services."
+description: "Find shared disks, switch to the compact toolbar and choose your colors."
 ---
 
-Open AfterTalk to see the Chooser and Control Strip together in one window. Choose AppleShare for shared disks, Printers for print queues or Remote Control for remote Macs.
+The Chooser and Control Strip share one window. Click **AppleShare** to find a disk, **Printers** to send a document or **Remote Control** to see another Mac’s screen.
 
 ![AfterTalk with the expanded Chooser, a Finder window, Peers Activity and a remote desktop](/AfterTalk/gui/light/aftertalk-action.png)
 ![AfterTalk with the expanded Chooser, a Finder window, Peers Activity and a remote desktop](/AfterTalk/gui/dark/aftertalk-action.png)

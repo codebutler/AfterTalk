@@ -1,9 +1,11 @@
 ---
 title: "Finder and FUSE"
-description: "Mount an AFP volume in Finder on macOS or in a Linux directory."
+description: "Browse a vintage Mac’s disks in Finder or your Linux file manager."
 ---
 
-Start with a volume you can open in [AfterTalk’s Chooser](/AfterTalk/docs/file-sharing/). Note the server address, account name and exact volume name. FSKit and FUSE expose resource forks and FinderInfo on the mounted volume.
+Open a shared disk alongside the other disks on your computer. First check that you can open it in [AfterTalk’s Chooser](/AfterTalk/docs/file-sharing/) and note the server address, account name and exact disk name.
+
+On macOS, FSKit makes the disk available in Finder. On Linux, FUSE makes it available in a directory. Both expose resource forks and FinderInfo on the mounted volume.
 
 ![Finder integration settings on macOS](/AfterTalk/gui/light/02-finder.png)
 ![Finder integration settings on macOS](/AfterTalk/gui/dark/02-finder.png)

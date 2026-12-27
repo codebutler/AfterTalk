@@ -1,7 +1,9 @@
 ---
 title: "Remote control"
-description: "Control screens, chat, share audio and copy items with Network Assistant or connect with Timbuktu Pro."
+description: "See another Mac’s screen, send files and talk someone through a task."
 ---
+
+Watch a vintage Mac’s screen in a window or use your own keyboard and mouse to control it. To help someone at the other end, you can chat, send a file or share your own screen.
 
 Open **Chooser → Remote Control** to find Apple Network Assistant (ANA), Apple Remote Desktop (ARD) and Timbuktu Pro hosts. On a System 7.5.5 Mac, start with [Timbuktu Pro](#timbuktu-pro).
 

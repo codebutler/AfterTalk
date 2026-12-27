@@ -1,9 +1,11 @@
 ---
 title: "MCP server"
-description: "Connect an MCP client in read-only mode or attach it to the running GUI."
+description: "Let an AI assistant find Macs and shared files, starting with read-only access."
 ---
 
-The Model Context Protocol server exposes AfterTalk operations to a local client. Start with a read-only session to inspect the network.
+Try asking an AI assistant which Macs are online. With read-only access, it can look around without changing your files.
+
+AfterTalk’s Model Context Protocol (MCP) server connects the assistant to the desktop app or runs on its own.
 
 ![AfterTalk’s MCP settings and client approvals](/AfterTalk/gui/light/07-mcp.png)
 ![AfterTalk’s MCP settings and client approvals](/AfterTalk/gui/dark/07-mcp.png)

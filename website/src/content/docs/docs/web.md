@@ -1,9 +1,11 @@
 ---
 title: "Retro Proxy and MacIP"
-description: "Configure MacTCP or Open Transport and browse HTTPS sites with Internet Explorer 4 or 5."
+description: "Browse today’s websites in Netscape or Internet Explorer on a vintage Mac."
 ---
 
-MacIP supplies an IP connection over AppleTalk. Retro Proxy fetches HTTPS pages for browsers that can only use older HTTP. If the Mac already has working TCP/IP, skip to the proxy.
+Retro Proxy opens websites on your modern computer and simplifies them for your vintage browser. If your Mac already connects to the Internet, skip to [setting up the proxy](#set-up-the-http-proxy).
+
+MacIP gives a Mac an IP connection over AppleTalk. Retro Proxy fetches HTTPS pages for browsers that only support older HTTP.
 
 ## Get an address over AppleTalk
 

@@ -1,135 +1,129 @@
 # AfterTalk
 
-AfterTalk connects modern macOS and Linux computers to vintage Macs and Apple IIgs systems
-spanning **System 6.0.x & Apple IIgs** through **System 7.5–Mac OS 9.2.2** and **Mac OS X
-10.0–10.6**. Share files with resource forks intact, connect with friends over encrypted
-peer-to-peer AppleTalk, host or print to vintage printers, view and control Classic Mac
-screens, and browse modern HTTPS websites from vintage browsers — all in pure Swift.
+Share files between your vintage Mac and a modern Mac or Linux PC. Open a folder in
+Finder, copy over a favorite app and double-click it just as you remember.
 
-[CLI & Protocol Reference](docs/REFERENCE.md) ·
-[Test Matrix](docs/test-matrix/) ·
+AfterTalk also lets you print from classic apps, browse the web in Netscape and control
+your vintage Mac from across the room. You can even invite a friend to connect over
+the Internet.
+
+[Technical reference](docs/REFERENCE.md) ·
+[Compatibility tests](docs/test-matrix/) ·
 [Releases](https://github.com/codebutler/AfterTalk/releases) ·
 [Agent Rules](AGENTS.md) ·
 [License](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-action-dark.png">
-  <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk on macOS showing the unified AfterTalk main window, Peers Activity, Macintosh HD Finder, Disk Copy Info, and Platinum Remote Control viewing a live Mac OS 9.2.2 desktop">
+  <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk on macOS showing shared disks, connected friends and a live view of a Mac OS 9 desktop">
 </picture>
 
 ## File sharing
 
-AfterTalk is an AppleShare client and server speaking **AFP 1.1** (System 6.0.x & Apple IIgs
-with `ProDOS Info`), **AFP 2.x** (System 7.5–Mac OS 9.2.2), and **AFP 3.0/3.1/3.2** (Mac OS X
-10.0–10.6 with `DHX2`, UTF-8 long names, and >2 GB 64-bit ops) over AppleTalk (EtherTalk,
-LocalTalk over UDP, TashTalk USB, AURP) and TCP/IP, with live shared-folder editing. Browse
-shared disks in **AfterTalk** (Mac OS 9 Platinum Finder and Chooser), script transfers with
-the `aft` CLI, or mount volumes natively using **FSKit** on macOS 26+ and **FUSE 3** on Linux.
+Choose a folder on your modern computer and open it on your vintage Mac. Add or change
+shared folders while you work. You can also browse your vintage Mac’s disks in AfterTalk’s
+classic Platinum windows, in Finder on macOS 26 or later, or in your Linux file manager.
 
-Files and applications transfer with their resource forks, icons, and Finder information
-preserved. AfterTalk also decodes MacBinary (`.bin`), BinHex (`.hqx`), and StuffIt (`.sit`)
-archives, exports files as MacBinary III, and browses Classic HFS disk images (`.dsk`,
-`.img`, `.smi`).
+Classic apps keep their icons and the information they need to run. You can unpack old
+archives, browse disk images and save a whole app as a single file for safekeeping.
 
-[AFP client](docs/REFERENCE.md#afp-client-aft-afp-connect) ·
-[AFP server](docs/REFERENCE.md#afp-server-aft-afp-serve) ·
-[Linux FUSE 3 mounts](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) ·
-[macOS FSKit mounts](docs/REFERENCE.md#fskit-extension-macos-26)
+Share files with Macs from System 6 through Mac OS 9, with early Mac OS X releases
+(10.0–10.6) and even with an Apple IIgs.
+
+[Open a shared disk](docs/REFERENCE.md#afp-client-aft-afp-connect) ·
+[Share a folder](docs/REFERENCE.md#afp-server-aft-afp-serve) ·
+[Browse on Linux](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) ·
+[Open in Finder](docs/REFERENCE.md#fskit-extension-macos-26)
 
 ## Printing
 
-Host virtual AppleTalk printers simultaneously — **LaserWriter**, **ImageWriter II** (with
-optional green-bar tractor-feed paper), **ImageWriter LQ**, **HP DeskWriter**, and **Color
-StyleWriter** — plus RFC 1179 **LPR**, saving jobs as PDF, PNG, or raw spool files or
-forwarding them to a local CUPS printer. You can also discover real vintage AppleTalk
-printers, check PAP status, and print PostScript, PDF, text, or images directly to them.
+Choose **LaserWriter** on your vintage Mac and print from your favorite app. AfterTalk
+can save the page as a PDF or send it to the printer you use today.
 
-[AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print)
+Miss the green stripes on continuous paper? Try the **ImageWriter II** with green-bar
+paper turned on. AfterTalk also works with the ImageWriter LQ, HP DeskWriter and Color
+StyleWriter. If you still have a vintage printer, send it a document from your modern computer.
+
+[Set up printing](docs/REFERENCE.md#appletalk-printing-aft-print)
 
 ## Remote control
 
-Discover, observe, and control Classic Mac and Mac OS X screens using the full **Apple Network
-Assistant (ANA 3.6–4.0)** / **ARD 1.0–1.2** suite over AppleTalk DDP or IPv4 UDP 3283 —
-Observe, Control, Screen Curtain, Send Message, real-time two-way **Text Chat**, **Copy
-Items** (dual-fork push & Copy and Open), **Quit Applications**, **Audio Announce & Two-Way
-Voice Talk**, and **Share Screen** — alongside **Timbuktu Pro 3.0–5.0** over AppleTalk
-ATP/ADSP or TCP/IP (UDP 407) for System 7.5+ Observe, Control, and FlashNotes.
+Open your vintage Mac’s screen in a window and use your modern keyboard and mouse to
+control it. Send files, chat by text or voice, or broadcast an announcement. To walk
+a friend through a task, share your own screen on their Mac. For older Macs, try **Timbuktu Pro**.
 
-AfterTalk also implements **Program Linking** (PPC Toolbox over ADSP and Mac OS 9 `eppc://`
-over TCP 3031) with live `GetAETE` scripting dictionaries, Remote Apple Events, and a
-pure-Swift **AppleScript interpreter & syntax-highlighted Platinum Script Editor**.
+Want Finder to list every disk on another Mac? Open the **Script Editor**,
+look up the commands Finder understands and run an AppleScript from your modern computer.
 
-[Apple Network Assistant (`aft ana`)](docs/REFERENCE.md#apple-network-assistant-aft-ana) ·
-[Timbuktu Pro (`aft timbuktu`)](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) ·
-[Program Linking (`aft ppc`)](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc)
+[Control a Mac](docs/REFERENCE.md#apple-network-assistant-aft-ana) ·
+[Use Timbuktu Pro](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) ·
+[Write a script](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc)
 
 ## Retro web proxy
 
-Browse modern HTTPS websites from vintage Mac browsers such as Internet Explorer 4/5 and
-Netscape using the built-in **Retro HTTP Proxy** (`passthrough`, `retro` HTML/CSS rewriting
-and image transcoding, or `wayback` modes). Pair it with the **Retro TLS Bridge** to connect
-plaintext Classic Mac IRC, IMAP, POP3, SMTP, and NNTP clients to TLS 1.3 servers, and the
-**MacIP Gateway** to give MacTCP and Open Transport Macs IPv4 NAT over AppleTalk.
+Open today’s websites in **Netscape** or **Internet Explorer**. AfterTalk fetches pages
+on your modern computer and simplifies them for older browsers. You can also revisit a
+favorite site as it looked years ago through the **Wayback Machine**.
 
-[Retro HTTP Proxy & TLS Bridge (`aft proxy`)](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) ·
-[MacIP Gateway (`aft macip`)](docs/REFERENCE.md#macip-gateway-aft-macip)
+You can get a Mac online with a serial cable or modem, and connect classic mail and chat
+apps to modern services.
+
+[Set up browsing, mail and chat](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) ·
+[Get online over AppleTalk](docs/REFERENCE.md#macip-gateway-aft-macip)
 
 ## Easy peering
 
-Connect AfterTalk hosts and bridged Classic Macs with friends over the Internet without port
-forwarding or a central server. Each host uses a persistent Ed25519/X25519 identity (`aft1…`
-peer codes and single-use invite links) with mutual-consent approval, per-peer permissions
-(AppleShare, Printing, local LAN Bridge, and per-folder access controls), strict pairwise
-isolation (no peer-to-peer transit), and automatic AppleTalk network-number remapping when
-two LANs share the same range.
+Send a friend a one-time invite link to connect your Macs over the Internet. You each
+choose what to share, from a single folder to a printer, without changing your router
+settings or running a central server.
 
-[Serverless P2P Trusted Peers (`aft p2p`)](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p)
+Each connection is private. Friends who connect to you can’t reach one another through
+your computer. You can change their access or disconnect them at any time.
+
+[Invite a friend](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p)
 
 ## Installation
 
-Prebuilt, checksummed releases are published on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases):
+Choose a download from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
+Each release includes checksums so you can verify your download.
 
-- **macOS (14+ GUI/CLI · 26+ FSKit):** Download the signed and notarized
-  `AfterTalk-<version>-macOS.dmg`, drag **AfterTalk.app** to `/Applications`, and follow the
-  first-time **Setup Assistant** (re-open anytime via **File → Setup Assistant…**). The
-  bundled CLI lives at `AfterTalk.app/Contents/MacOS/aft`.
-- **Headless Linux & Raspberry Pi (`arm64` / `amd64`):** Statically linked Swift runtime
-  (`glibc 2.36+`, runs on Raspberry Pi OS Bookworm & Trixie, Debian 12+, Ubuntu
-  22.04+/24.04+) with zero GUI dependencies and automatic `setcap` for rootless EtherTalk:
+- **macOS 14 or later** — Open the signed disk image, drag **AfterTalk.app** to
+  Applications and follow the **Setup Assistant**. Reopen it from the File menu anytime.
+  The command-line tool is inside the app at `AfterTalk.app/Contents/MacOS/aft`.
+- **Debian and Raspberry Pi OS** — Choose `aftertalk` for the desktop or `aftertalk-cli`
+  for a computer without a display. Pick `arm64` for a 64-bit Pi or `amd64` for an Intel or
+  AMD computer. Run the matching command with the filename you downloaded.
   ```sh
   sudo apt install ./aftertalk-cli_<version>_arm64.deb
-  ```
-- **Desktop Linux & Raspberry Pi OS (`amd64` / `arm64`):** Platinum GUI (SDL3 + OpenGL 3.3,
-  automatic OpenGL ES 3.0 fallback on Pi 4/5, native Wayland), FUSE 3 mounts, and `aft` CLI:
-  ```sh
   sudo apt install ./aftertalk_<version>_amd64.deb
   ```
-- **Arch Linux & Omarchy (`x86_64` / `aarch64`):** Build and install from [`packaging/arch/`](packaging/arch/):
+- **Arch Linux and Omarchy** — Build and install from [the Arch packaging folder](packaging/arch/).
   ```sh
   cd packaging/arch && makepkg -si
   ```
 
 ### Build from source
 
-Requires **Swift 6.2+** on macOS 14+ or Linux (Linux GUI also requires SDL3, OpenGL, and
-`libpng` development files; install `fuse3` for Linux mounts):
+Build the command-line tool on macOS 14+ or Linux with **Swift 6.2 or later**.
 
 ```sh
 git clone https://github.com/codebutler/AfterTalk.git
 cd AfterTalk
-swift run AfterTalkGUI       # Launch the Platinum GUI
-swift build --product aft    # Build only the headless CLI (.build/debug/aft)
+swift build --product aft
 ```
 
-On macOS, generate `AfterTalk.xcodeproj` from `project.yml` via `xcodegen generate` to build
-the signed FSKit app bundle.
+On macOS, run `xcodegen generate` and build the AfterTalk scheme in Xcode for the signed
+app with Finder support. For the Linux desktop, install the SDL3, OpenGL and libpng
+development files, plus FUSE 3 for shared disks.
 
-## AI agents (MCP)
+## AI agents
 
-`aft mcp` exposes discovery, file transfers, printing, remote screen control, and managed
-background services to Claude Desktop, Cursor, and Claude Code. It auto-attaches to a running
-AfterTalk desktop app over an owner-only Unix socket or falls back to standalone headless mode. Add
-to `claude_desktop_config.json` or `.cursor/mcp.json`:
+Ask your AI assistant to find Macs on your network, list the files on a shared disk or
+print a document. Start with read-only access if you just want to look around.
+
+AfterTalk works with Claude Desktop, Cursor and Claude Code. The assistant can connect
+to the running desktop app or work on its own. To connect with the default permissions,
+add this entry to `claude_desktop_config.json` or `.cursor/mcp.json`.
 
 ```json
 {
@@ -142,8 +136,8 @@ to `claude_desktop_config.json` or `.cursor/mcp.json`:
 }
 ```
 
-See [Model Context Protocol Server](docs/REFERENCE.md#model-context-protocol-server-aft-mcp)
-for tool profiles, read-only mode, and Streamable HTTP.
+See [Connect an assistant](docs/REFERENCE.md#model-context-protocol-server-aft-mcp)
+to choose which tools it can use or turn on read-only access.
 
 ## All features & reference guides
 
@@ -170,13 +164,13 @@ for tool profiles, read-only mode, and Streamable HTTP.
 
 ## Development
 
-- [`Sources/`](Sources/) — Swift library targets, `aft` CLI (`AfterTalkCLI`), Platinum GUI (`AfterTalkGUI`), FSKit extension (`AfterTalkFS`), XPC helper (`AfterTalkHelper`), and WASI embed (`AfterTalkEmbed`, `AfterTalkEmbedKit`).
-- [`Packages/SwiftImGui/`](Packages/SwiftImGui/) — declarative Dear ImGui + Mac OS 9 Platinum CDEF/WDEF & native multi-window package.
-- [`scripts/`](scripts/) — release packaging, Wayland verification, WASM build/test/web harness (`scripts/build-wasm.sh`, `scripts/wasm/`), VM lab, and helper scripts.
-- [`docs/`](docs/) — protocol specs, reverse-engineering notes, screenshots, test matrix, and the [full technical reference](docs/REFERENCE.md).
+- [`Sources/`](Sources/) contains the Swift libraries, app, command-line tools and browser support.
+- [`Packages/SwiftImGui/`](Packages/SwiftImGui/) draws the classic Mac windows and controls.
+- [`scripts/`](scripts/) contains the build, packaging and test tools.
+- [`docs/`](docs/) includes screenshots, research notes and the [full technical reference](docs/REFERENCE.md).
 
 Run `swift test` for the Swift test suite. For Classic Mac VM verification, see
-[VM Lab Setup](docs/Testing/VM_LAB_SETUP.md), the [Test Matrix](docs/test-matrix/),
+[VM Lab Setup](docs/Testing/VM_LAB_SETUP.md), the [Compatibility tests](docs/test-matrix/),
 and [`AGENTS.md`](AGENTS.md).
 
 ## Privacy & telemetry

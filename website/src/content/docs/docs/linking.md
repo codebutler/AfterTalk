@@ -1,9 +1,11 @@
 ---
 title: "Program Linking and AppleScript"
-description: "Browse live dictionaries and run AppleScript against a Classic Mac."
+description: "Write a script for a vintage Mac and see which commands its apps understand."
 ---
 
-Program Linking sends Apple events to an application. Use it when you want Finder or another scriptable program to perform an action without taking control of the display.
+Ask Finder on your vintage Mac to list its disks. You can run the script from your modern computer while someone else keeps using the Mac.
+
+Program Linking sends Apple events to Finder or another scriptable application. First, give your account permission to send them.
 
 ![The File Sharing control panel on Mac OS 8.1](/AfterTalk/test-matrix/artifacts/20261226-m68k-zero-sudo/06-macos81-file-sharing.png)
 

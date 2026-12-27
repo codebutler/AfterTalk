@@ -1,9 +1,11 @@
 ---
 title: "WebAssembly"
-description: "Run the WASI station tests and connect AfterTalkEmbed to an emulator."
+description: "Give a Mac emulator a shared disk and a way to find other Macs."
 ---
 
-AfterTalkEmbed runs an AppleTalk station inside a WebAssembly host. The host supplies Ethernet frames, storage and a clock. A station can share a folder and connect to other servers at the same time.
+You can build file sharing into a browser-based Mac emulator. A Mac in the browser can offer its own folder and open disks shared by other computers at the same time.
+
+AfterTalkEmbed runs an AppleTalk station inside a WebAssembly host. The host supplies Ethernet frames, storage and a clock.
 
 ## Run two stations
 

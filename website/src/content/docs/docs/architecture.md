@@ -1,9 +1,9 @@
 ---
 title: "Project layout"
-description: "Find the Swift libraries, desktop components, packaging scripts and compatibility evidence."
+description: "Find the code, build tools and tests behind each AfterTalk feature."
 ---
 
-The [Swift sources](https://github.com/codebutler/AfterTalk/tree/main/Sources) contain shared libraries used by the desktop app, the CLI and the MCP server. Start with the library for the task you want to change.
+If you’re making a change, start with the feature you want to work on. The desktop app, command-line tool and assistant integrations share the same [Swift libraries](https://github.com/codebutler/AfterTalk/tree/main/Sources).
 
 | Area | Under `Sources/` |
 | --- | --- |

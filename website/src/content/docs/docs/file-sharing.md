@@ -1,9 +1,9 @@
 ---
 title: "File sharing"
-description: "Share a folder with a Classic Mac or open an AppleShare volume in AfterTalk."
+description: "Open a folder from your modern computer on a vintage Mac, or browse the Mac’s disks in AfterTalk."
 ---
 
-AfterTalk can serve a folder to a Classic Mac or connect to the Mac’s own File Sharing service. Start with a folder of files you can copy for testing.
+Share a folder on your modern computer and open it in Finder on your vintage Mac. Try copying a document first. If your files are on the vintage Mac, you can share its disk instead.
 
 ![AfterTalk with the unified Chooser and Macintosh HD open](/AfterTalk/gui/light/aftertalk-action.png)
 ![AfterTalk with the unified Chooser and Macintosh HD open](/AfterTalk/gui/dark/aftertalk-action.png)

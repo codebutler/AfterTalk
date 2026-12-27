@@ -1,9 +1,9 @@
 ---
 title: "Vintage printing"
-description: "Capture print jobs from a Mac, forward them to CUPS or print to an AppleTalk printer."
+description: "Save a page as a PDF, print it on a modern printer or send it to a vintage printer."
 ---
 
-Use AfterTalk as a printer in the Mac’s Chooser, or send a document from a modern computer to a real LaserWriter, ImageWriter or DeskWriter.
+Print a page from SimpleText on your vintage Mac and open the result on your modern computer. If you have a working LaserWriter, ImageWriter or DeskWriter, you can also send it a document from AfterTalk.
 
 ## Print from the Mac
 

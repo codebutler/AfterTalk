@@ -1,9 +1,11 @@
 ---
 title: "Archives and resource forks"
-description: "Inspect MacBinary, BinHex, StuffIt and HFS images and preserve Finder metadata."
+description: "Open old archives and disk images without losing the parts that make Mac apps work."
 ---
 
-A Classic application may keep its executable code in the resource fork. Keep a copy of the original archive until the application opens with its icon on the destination Mac.
+If a favorite app turns into a blank icon after a copy, part of the file may be missing. Start with the original download and keep it until the app opens on your Mac.
+
+Classic Mac apps can store their code in a second part of the file called the **resource fork**. MacBinary, BinHex and StuffIt can carry both parts together.
 
 ## Inspect a download
 

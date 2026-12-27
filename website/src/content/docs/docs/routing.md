@@ -1,9 +1,11 @@
 ---
 title: "Router, zones and AURP"
-description: "Connect EtherTalk, LocalTalk and emulator networks and check zone visibility."
+description: "Help Macs on different networks find the same shared disks and printers."
 ---
 
-The Phase 2 AppleTalk Router connects EtherTalk, LocalTalk over UDP, TashTalk USB adapters and AURP tunnels. It lets a Mac in one AppleTalk network find a server in another. Give each network a distinct number range. Zones are the names users see in Chooser.
+A Mac on LocalTalk can use a printer on Ethernet. AfterTalk connects the two networks so you can pick the printer in Chooser. The names you see there for groups of devices are called zones.
+
+The Phase 2 AppleTalk Router connects EtherTalk, LocalTalk over UDP, TashTalk USB adapters and AURP tunnels. Give each network a distinct number range.
 
 ![Port configuration in AfterTalk’s Router settings](/AfterTalk/gui/light/12a-router-ports.png)
 ![Port configuration in AfterTalk’s Router settings](/AfterTalk/gui/dark/12a-router-ports.png)

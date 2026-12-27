@@ -1,9 +1,11 @@
 ---
 title: "Troubleshooting"
-description: "Diagnose missing servers, failed mounts, lost icons and unreachable services."
+description: "Find a missing disk, fix a failed connection or recover an app’s icon."
 ---
 
-Start with one server and one client on the same wired network. Check the [test matrix](/AfterTalk/test-matrix/) for the operating system and transport you are using.
+If your Mac doesn’t appear in Chooser, start with just two computers on the same wired network. If you can see the Mac but can’t open a disk, skip ahead to the sharing settings.
+
+Check the [compatibility tests](/AfterTalk/test-matrix/) for your operating system and connection type.
 
 ## Nothing appears in Chooser
 

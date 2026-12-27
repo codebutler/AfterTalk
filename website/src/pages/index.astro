@@ -14,60 +14,60 @@ const artifacts = base + 'test-matrix/artifacts/20261226-';
 const features = [
   [
     'peers',
-    'Trusted Peers',
-    'Invite a friend to mount one folder or print over the Internet. Choose permissions for each peer. AfterTalk never routes traffic between peers.',
+    'Invite a friend',
+    'Send a one-time invite link to connect your Macs over the Internet. Pick a folder or printer to share. You don’t need to change your router settings or run a central server.',
     '09-peers',
-    'Choosing trusted computers in Peers settings',
+    'AfterTalk showing which friends are connected',
   ],
   [
     'linking',
-    'Program Linking',
-    'Ask Finder for the names of every disk. Browse a live dictionary, run AppleScript in the Script Editor and inspect each Apple event.',
+    'AppleScript',
+    'Ask Finder to list the disks on your vintage Mac. Write and run AppleScripts in a classic Script Editor and see which commands each app understands.',
     'm68k-zero-sudo/06-macos81-file-sharing',
     'Program Linking enabled in the Mac OS 8.1 File Sharing control panel',
   ],
   [
     'printing',
-    'Vintage printing',
-    'Print from SimpleText to PDF or a host printer over PAP or LPR. Send jobs back to a real LaserWriter or ImageWriter.',
+    'Printing',
+    'Choose LaserWriter on your old Mac to save a PDF or print on your modern printer. Try the ImageWriter II’s green-bar paper or print straight to a vintage printer.',
     'ppc-macos922-netboot/09-macos922-lw8-pap-print-dialog',
     'The LaserWriter 8 print dialog in Mac OS 9.2.2',
   ],
   [
     'remote',
-    'Remote control',
-    'Observe or control a Mac with Network Assistant or Timbuktu Pro. Chat, talk, share your screen or copy an application with File Sharing off.',
+    'Screen sharing',
+    'See and control your vintage Mac from your desk. Send files, chat by text or voice, broadcast an announcement or share your screen with the person at the Mac.',
     'wave5b/ana003-after-udp-ana4-fullscreen',
-    'A live Apple Network Assistant 4 screen capture',
+    'A vintage Mac’s desktop as seen from AfterTalk',
   ],
   [
     'web',
-    'Retro Proxy',
-    'Browse simplified HTTPS pages in Netscape or Internet Explorer. The MacIP Gateway gives a Mac on AppleTalk an IPv4 connection.',
+    'Web browsing',
+    'AfterTalk simplifies modern websites for Netscape and Internet Explorer. You can also revisit an old favorite in the Wayback Machine.',
     'ppc-macos922-netboot/13-macos922-ie5-hn-https',
     'Internet Explorer 5 on Mac OS 9.2.2',
   ],
   [
     'netboot',
-    'NetBoot 2.0',
-    'Start a PowerPC Mac from a Mac OS 9 image over Ethernet. Each Mac saves its changes separately.',
+    'Startup disks',
+    'Start a PowerPC Mac over the network, even without a hard drive. Several Macs can share one copy of Mac OS 9 and still save their own changes.',
     'socket-vmnet-netboot/05-netboot-macos9-desktop',
-    'Mac OS 9 after a network boot',
+    'A Mac running Mac OS 9 from a shared startup disk',
   ],
 ];
 const topics = [
-  ['routing', 'AppleTalk routing and zones'],
-  ['mounts', 'Finder and Linux mounts'],
-  ['dial-in', 'Dial-in with ARAP and PPP'],
-  ['desktop', 'The Platinum desktop'],
-  ['time', 'TimeLord and SNTP'],
-  ['cli', 'Command line'],
-  ['mcp', 'MCP server for AI agents'],
-  ['embed', 'WebAssembly for emulators'],
-  ['archives', 'Archives and resource forks'],
-  ['troubleshooting', 'Troubleshooting'],
-  ['architecture', 'Project layout'],
-  ['start', 'Installation'],
+  ['routing', 'Connect LocalTalk and Ethernet'],
+  ['mounts', 'Browse shared disks'],
+  ['dial-in', 'Dial in by serial cable or modem'],
+  ['desktop', 'Explore the classic desktop'],
+  ['time', 'Keep Mac clocks in sync'],
+  ['cli', 'Copy files from Terminal'],
+  ['mcp', 'Connect an AI assistant'],
+  ['embed', 'Share files with a Mac emulator'],
+  ['archives', 'Open archives and disk images'],
+  ['troubleshooting', 'Fix common problems'],
+  ['architecture', 'Find your way around the code'],
+  ['start', 'Install AfterTalk'],
 ];
 ---
 
@@ -76,10 +76,10 @@ const topics = [
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>AfterTalk — AppleTalk for macOS and Linux</title>
+    <title>AfterTalk — Share files with your vintage Mac</title>
     <meta
       name="description"
-      content="Share files and printers, control a Classic Mac and boot Mac OS 9 over Ethernet from macOS or Linux."
+      content="Connect your vintage Mac to a modern Mac or Linux PC to share files, print from classic apps and browse the web."
     />
     <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />
     <link rel="icon" href={base + 'mac.svg'} />
@@ -105,8 +105,8 @@ const topics = [
           <div class="copy">
             <h1>AfterTalk</h1>
             <p>
-              Share files and printers with a Classic Mac from macOS or Linux. Keep resource forks,
-              icons and file types intact.
+              Share files with your vintage Mac. Print from SimpleText, browse the web in Netscape
+              and control your Mac from across the room.
             </p>
             <div class="actions">
               <a class="primary" href={base + 'docs/start/'}>
@@ -123,7 +123,7 @@ const topics = [
             <PlatinumImage
               name="aftertalk-action"
               eager
-              alt="AfterTalk with the unified Chooser, Peers Activity, Macintosh HD and a live Mac OS 9.2.2 remote desktop"
+              alt="AfterTalk showing shared disks, connected friends and a live view of a Mac OS 9 desktop"
             />
           </div>
         </section>
@@ -140,12 +140,14 @@ const topics = [
             </svg>
             <h2>File sharing</h2>
             <p>
-              Share a folder with AppleShare. Add or edit volumes while the server runs. AFP 1.1
-              through 3.2 spans System 6, Apple IIgs, System 7 through Mac OS 9 and early Mac OS X.
+              Share a folder on your modern Mac or Linux PC and open it in Finder on your vintage Mac.
+              Copy apps, documents and disk images back and forth. Classic apps keep their icons and
+              still open when they arrive.
             </p>
             <p>
-              In the other direction, open a Mac’s disks in AfterTalk or mount them with FSKit in
-              Finder or FUSE on Linux.
+              Browse your vintage Mac’s disks in AfterTalk’s classic Platinum windows or your usual
+              file manager. File sharing works with Macs from System 6 through early Mac OS X,
+              and even the Apple IIgs.
             </p>
             <a href={base + 'docs/file-sharing/'}>
               Set up file sharing <ArrowRight size={17} />
@@ -156,9 +158,9 @@ const topics = [
               data-zoom
               loading="lazy"
               src={artifacts + 'm68k-rootless-l2/afps-mounted-sys761.png'}
-              alt="System 7.6.1 Finder with a volume served by AfterTalk"
+              alt="A shared folder open in Finder on System 7.6.1"
             />
-            <figcaption>System 7.6.1 · An AfterTalk volume open in Finder</figcaption>
+            <figcaption>A folder shared from AfterTalk, open in System 7.6.1</figcaption>
           </figure>
         </div>
       </section>
@@ -193,10 +195,10 @@ const topics = [
     </main>
     <footer class="wrap">
       <a href={repo}>AfterTalk on GitHub</a>
-      <a href={base + 'test-matrix/'}>Test matrix</a>
-      <a href={repo + '/blob/main/docs/REFERENCE.md'}>Reference</a>
-      <a href={base + 'llms.txt'}>llms.txt</a>
-      <a href={base + 'llms-full.txt'}>llms-full.txt</a>
+      <a href={base + 'test-matrix/'}>Compatibility</a>
+      <a href={repo + '/blob/main/docs/REFERENCE.md'}>Technical reference</a>
+      <a href={base + 'llms.txt'}>Guide index</a>
+      <a href={base + 'llms-full.txt'}>All guides as text</a>
     </footer>
     <Zoom />
   </body>
