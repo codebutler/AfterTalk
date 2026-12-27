@@ -612,6 +612,7 @@ public enum AppleScriptSyntaxHighlighter {
         "duplicate", "move", "select", "empty", "restart", "sleep", "beep",
         "disk", "disks", "folder", "folders", "file", "files", "item", "items",
         "window", "windows", "document", "documents", "process", "processes",
+        "container", "containers", "alias", "aliases",
         "desktop", "trash", "name", "version", "frontmost", "index", "bounds",
         "visible", "size", "kind", "capacity", "id", "properties", "class",
         "character", "characters", "word", "words", "paragraph", "paragraphs",
@@ -625,6 +626,8 @@ public enum AppleScriptSyntaxHighlighter {
         "creator type", "file type", "local volume", "display dialog",
         "current application", "creation date", "modification date",
         "entire contents", "system folder", "apple menu items folder",
+        "document file", "document files", "application file", "application files",
+        "alias file", "alias files", "physical size", "label index",
     ]
 
     /// Tokenize `source` into contiguous, non-overlapping syntax highlight spans covering

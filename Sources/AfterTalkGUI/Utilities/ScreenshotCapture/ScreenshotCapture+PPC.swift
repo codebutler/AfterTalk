@@ -132,16 +132,49 @@ extension ScreenshotCapture {
         """
         editor.errorMessage = ""
         editor.errorLine = nil
-        editor.resultText = "{version:\"9.2.2\", startup:\"Macintosh HD\", disks:{\"Macintosh HD\", \"Backup\"}, docs:{\"Read Me\", \"ReadFirst\"}}"
+
+        // Rich structured AppleScriptValue showcasing multi-line nested record/list
+        // pretty-printing, inline primitive lists, resolved 'aete' object specifiers,
+        // enumerators, booleans, numbers, and raw data descriptors.
+        let startupDiskSpec = AEObjectSpecifier.property("sdsk", of: .null)
+        let systemFolderSpec = AEObjectSpecifier.element("cfol", named: "System Folder", of: .objectSpecifier(startupDiskSpec))
+        let controlPanelsSpec = AEObjectSpecifier.element("cfol", named: "Control Panels", of: .objectSpecifier(systemFolderSpec))
+        let sampleResult: AppleScriptValue = .record([
+            ("version", .string("9.2.2")),
+            ("startup", .record([
+                ("name", .string("Macintosh HD")),
+                ("local volume", .boolean(true)),
+                ("free space", .integer(4_294_967_296)),
+                ("control panels", .objectSpecifier(controlPanelsSpec)),
+            ])),
+            ("disks", .list([.string("Macintosh HD"), .string("Backup")])),
+            ("docs", .list([.string("Read Me"), .string("ReadFirst")])),
+            ("saving", .enumerated("yes ")),
+        ])
+        editor.setResult(sampleResult, dictionaries: [PPCBuiltinDictionaries.finder])
+
+        let replyProperties: AppleScriptValue = .record([
+            ("name", .string("Macintosh HD")),
+            ("local volume", .boolean(true)),
+            ("free space", .integer(4_294_967_296)),
+            ("control panels", .objectSpecifier(controlPanelsSpec)),
+        ])
+        let prettyReplyProperties = replyProperties.prettyAppleScriptDescription(dictionaries: [PPCBuiltinDictionaries.finder])
+        let loggedSummary: AppleScriptValue = .record([
+            ("mounted", .list([.string("Macintosh HD"), .string("Backup")])),
+            ("docs", .list([.string("Read Me"), .string("ReadFirst")])),
+        ])
+        let prettyLoggedSummary = loggedSummary.prettyAppleScriptDescription(dictionaries: [PPCBuiltinDictionaries.finder])
+
         editor.eventLog = [
             AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .tell, target: "Finder @ Power Mac G4 (Studio)", summary: "tell application \"Finder\" of machine \"Power Mac G4\"", detail: ""),
             AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .dictionaryLoaded, target: "Finder @ Power Mac G4 (Studio)", summary: "Loaded live 'aete' dictionary (2 suites, 8 events)", detail: "Standard Suite, Finder Suite"),
-            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .appleEventSent, target: "Finder @ Power Mac G4 (Studio)", summary: "send 'core'/'getd'", detail: "'----': obj(want: 'prop', form: 'prop', seld: 'vers', from: null)"),
-            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .appleEventReply, target: "Finder @ Power Mac G4 (Studio)", summary: "reply -> \"9.2.2\"", detail: "\"9.2.2\""),
-            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .appleEventSent, target: "Finder @ Power Mac G4 (Studio)", summary: "send 'core'/'getd'", detail: "'----': obj(want: 'prop', form: 'prop', seld: 'pnam', from: obj(want: 'cdis', form: 'indx', seld: 'abso'(4 bytes), from: null))"),
-            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .appleEventReply, target: "Finder @ Power Mac G4 (Studio)", summary: "reply -> {\"Macintosh HD\", \"Backup\"}", detail: "[\"Macintosh HD\", \"Backup\"]"),
-            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .log, target: "Finder @ Power Mac G4 (Studio)", summary: "(* Finder 9.2.2 · 2 volume(s) *)", detail: "\"Finder 9.2.2 · 2 volume(s)\""),
-            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .log, target: "Finder @ Power Mac G4 (Studio)", summary: "(*   Mounted: Macintosh HD *)", detail: "\"  Mounted: Macintosh HD\""),
+            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .appleEventSent, target: "Finder @ Power Mac G4 (Studio)", summary: "send 'core'/'getd'", detail: "'----': version"),
+            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .appleEventReply, target: "Finder @ Power Mac G4 (Studio)", summary: "reply -> \"9.2.2\"", detail: ""),
+            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .appleEventSent, target: "Finder @ Power Mac G4 (Studio)", summary: "send 'core'/'getd'", detail: "'----': properties of startup disk"),
+            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .appleEventReply, target: "Finder @ Power Mac G4 (Studio)", summary: "reply", detail: prettyReplyProperties),
+            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .log, target: "Finder @ Power Mac G4 (Studio)", summary: "(* Finder 9.2.2 · 2 volume(s) *)", detail: ""),
+            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .log, target: "Finder @ Power Mac G4 (Studio)", summary: "log", detail: prettyLoggedSummary),
         ]
         editor.statusMessage = "Finished (8 events)."
         editor.cursorLine = 6
