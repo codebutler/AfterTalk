@@ -716,14 +716,14 @@ public final class Application {
 
             if index > 0 {
                 fputs(
-                    "AfterTalkGUI: Desktop OpenGL 3.3 Core unavailable (\(lastError)); using \(profile.name) (\(profile.glslVersion))\n",
+                    "AfterTalk: Desktop OpenGL 3.3 Core unavailable (\(lastError)); using \(profile.name) (\(profile.glslVersion))\n",
                     stderr
                 )
             }
             return (candidateWindow, candidateContext, profile)
         }
 
-        fputs("AfterTalkGUI: Failed to initialize OpenGL 3.3 Core or OpenGL ES 3.0 context: \(lastError)\n", stderr)
+        fputs("AfterTalk: Failed to initialize OpenGL 3.3 Core or OpenGL ES 3.0 context: \(lastError)\n", stderr)
         return nil
     }
 

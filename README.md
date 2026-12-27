@@ -19,7 +19,7 @@ websites from vintage browsers — all in pure Swift.
 ## File sharing
 
 AfterTalk is an AppleShare client and server speaking AFP over AppleTalk (EtherTalk,
-LocalTalk over UDP, TashTalk USB, AURP) and TCP/IP. Browse shared disks in **AfterTalkGUI**
+LocalTalk over UDP, TashTalk USB, AURP) and TCP/IP. Browse shared disks in **AfterTalk**
 (Mac OS 9 Platinum Finder and Chooser), script transfers with the `aft` CLI, or mount volumes
 natively using **FSKit** on macOS 26+ and **FUSE 3** on Linux.
 
@@ -111,7 +111,7 @@ the signed FSKit app bundle.
 
 `aft mcp` exposes discovery, file transfers, printing, remote screen control, and managed
 background services to Claude Desktop, Cursor, and Claude Code. It auto-attaches to a running
-`AfterTalkGUI` over an owner-only Unix socket or falls back to standalone headless mode. Add
+AfterTalk desktop app over an owner-only Unix socket or falls back to standalone headless mode. Add
 to `claude_desktop_config.json` or `.cursor/mcp.json`:
 
 ```json
@@ -155,7 +155,7 @@ and [`AGENTS.md`](AGENTS.md).
 
 ## Privacy & telemetry
 
-`AfterTalkGUI` sends anonymous launch pings (app version, OS/version, CPU architecture,
+The AfterTalk desktop app sends anonymous launch pings (app version, OS/version, CPU architecture,
 locally hashed install UUID — zero IPs, usernames, zones, or files) to TelemetryDeck in
 release builds. Disabled automatically in debug, CI, and screenshot runs, and opt-out anytime
 in **Settings → Application → General** or via `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1`.

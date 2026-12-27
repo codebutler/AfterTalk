@@ -14,14 +14,14 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "afp_connect",
-            description: "Connect and authenticate an AFP file-sharing session (reusing saved/Keychain credentials or an existing AfterTalkGUI session) and optionally open an initial volume. Remote Mac requirement: built-in Personal File Sharing enabled (Control Panels -> Sharing Setup / File Sharing; check 'Enable File Sharing clients to connect over TCP/IP' on Mac OS 9 for TCP port 548) or AppleShare / AppleShare IP Server / Netatalk running. No third-party guest software needed.",
+            description: "Connect and authenticate an AFP file-sharing session (reusing saved/Keychain credentials or an existing AfterTalk session) and optionally open an initial volume. Remote Mac requirement: built-in Personal File Sharing enabled (Control Panels -> Sharing Setup / File Sharing; check 'Enable File Sharing clients to connect over TCP/IP' on Mac OS 9 for TCP port 548) or AppleShare / AppleShare IP Server / Netatalk running. No third-party guest software needed.",
             inputSchema: objSchema(properties: [
                 "saved_server": ["type": "string", "description": "Saved server name or key from SavedServerStore (uses Keychain credentials automatically)."],
                 "transport": transportSchema(),
                 "credentials": credentialSchema(),
                 "volume": ["type": "string", "description": "Optional volume name to open immediately."],
                 "read_only": ["type": "boolean", "description": "Open session read-only."],
-                "open_in_gui": ["type": "boolean", "description": "When attached to AfterTalkGUI, also open a Platinum Finder window for the volume."],
+                "open_in_gui": ["type": "boolean", "description": "When attached to the AfterTalk desktop app, also open a Platinum Finder window for the volume."],
                 "uam": ["type": "string", "description": "Optional explicit UAM override ('guest', 'cleartext', 'randnum', '2-way-randnum', 'dhcast128', 'dhx2')."],
             ]),
             annotations: [.nonDestructive, .openWorld]
