@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="glassTwin" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.78"/>
+      <stop offset="28%" stop-color="#F6F9FF" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.99"/>
+    </linearGradient>
+    <linearGradient id="innerSheen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+      <stop offset="35%" stop-color="#FFFFFF" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.88"/>
+    </linearGradient>
+  </defs>
+  <g>
+    <path d="M 113.49 279.49 Q 107.00 273.00 116.18 273.00 L 682.64 273.00 Q 687.50 273.00 684.06 269.56 L 635.53 221.03 Q 626.75 212.25 635.53 203.47 L 692.22 146.78 Q 701.00 138.00 709.78 146.78 L 906.90 343.90 Q 917.00 354.00 906.90 364.10 L 709.78 561.22 Q 701.00 570.00 692.22 561.22 L 635.53 504.53 Q 626.75 495.75 635.53 486.97 L 684.06 438.44 Q 687.50 435.00 682.64 435.00 L 278.18 435.00 Q 269.00 435.00 262.51 428.51 Z"
+          fill="url(#glassTwin)" stroke="#3D475C" stroke-opacity="0.42"
+          stroke-width="3.5" stroke-linejoin="round"/>
+    <path d="M 191.2 315.1 L 846.8 315.1 L 871.1 354.0 L 846.8 392.9 L 236.6 392.9 Z" fill="url(#innerSheen)" opacity="0.65"/>
+  </g>
+</svg>

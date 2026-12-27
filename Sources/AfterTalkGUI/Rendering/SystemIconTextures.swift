@@ -14,9 +14,27 @@ import Utilities
 final class SystemIconTextures {
     static let shared = SystemIconTextures()
 
-    // App logo icons (pixel-art Classic Compact Mac)
+    // App logo icons (Liquid Glass hybrid arrows, Light & Dark appearances)
     private(set) var aftertalk32: ImTextureID = ImTextureID_Invalid
+    private(set) var aftertalk32Dark: ImTextureID = ImTextureID_Invalid
     private(set) var aftertalk128: ImTextureID = ImTextureID_Invalid
+    private(set) var aftertalk128Dark: ImTextureID = ImTextureID_Invalid
+
+    /// Returns the 32pt (@2x 64px) AfterTalk app icon matching the current appearance.
+    func aftertalk32(dark: Bool) -> ImTextureID {
+        if dark, aftertalk32Dark != ImTextureID_Invalid {
+            return aftertalk32Dark
+        }
+        return aftertalk32
+    }
+
+    /// Returns the large (@2x 256px) AfterTalk app icon matching the current appearance.
+    func aftertalk128(dark: Bool) -> ImTextureID {
+        if dark, aftertalk128Dark != ImTextureID_Invalid {
+            return aftertalk128Dark
+        }
+        return aftertalk128
+    }
 
     // 32x32 icons
     private(set) var folder32: ImTextureID = ImTextureID_Invalid
@@ -109,7 +127,9 @@ final class SystemIconTextures {
         loaded = true
 
         aftertalk32 = loadIcon("aftertalk_32")
+        aftertalk32Dark = loadIcon("aftertalk_32_dark")
         aftertalk128 = loadIcon("aftertalk_128")
+        aftertalk128Dark = loadIcon("aftertalk_128_dark")
 
         folder32 = loadIcon("folder_32")
         document32 = loadIcon("document_32")

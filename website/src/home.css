@@ -47,7 +47,8 @@ header {
   position: sticky;
   top: 0;
   z-index: 50;
-  height: 56px;
+  height: 4.4rem;
+  padding-block: 0.75rem;
   display: flex;
   align-items: center;
   background: transparent;
@@ -85,9 +86,10 @@ h1 {
   gap: 22px;
   margin: 0 0 26px;
 }
-h1 img {
+h1 img.app-icon {
   flex: none;
-  width: 64px;
+  display: block;
+  width: 72px;
   height: 72px;
 }
 h1 span,
@@ -466,10 +468,12 @@ footer a {
     font-size: 16px;
   }
 }
-@media (max-width: 790px) {
+@media (max-width: 799px) {
   header {
-    height: 52px;
+    height: 3.8rem;
   }
+}
+@media (max-width: 790px) {
   .wrap {
     width: 89%;
   }
@@ -525,9 +529,9 @@ footer a {
   }
 }
 @media (max-width: 380px) {
-  h1 img {
-    width: 48px;
-    height: 54px;
+  h1 img.app-icon {
+    width: 52px;
+    height: 52px;
   }
   .button {
     min-width: 0;

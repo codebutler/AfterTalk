@@ -120,7 +120,8 @@ targetTemplates:
       - path: Sources/AfterTalkGUI/Resources/Icons
         type: folder
         buildPhase: resources
-      - path: Sources/AfterTalkGUI/Resources/Assets.xcassets
+      - path: Sources/AfterTalkGUI/Resources/AppIcon.icon
+        type: file
         buildPhase: resources
       - path: Sources/AfterTalkHelper/com.codebutler.aftertalk.helper.plist
         buildPhase:

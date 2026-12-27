@@ -665,7 +665,7 @@ if enableGUI {
         "Info-MAS.plist",
         "AfterTalk.entitlements",
         "AfterTalk.debug.entitlements",
-        "Resources/Assets.xcassets",
+        "Resources/AppIcon.icon",
         "Resources/AppIcon.icns",
     ]
     if isWasmGUI {
