@@ -155,7 +155,7 @@ public enum DarwinPlatformServices: PlatformServices {
         defer { Darwin.close(sock) }
 
         var ifmr = unsafe ifmediareq()
-        name.withCString { cName in
+        unsafe withCStringCompat(name) { cName in
             unsafe withUnsafeMutableBytes(of: &ifmr.ifm_name) { buf in
                 let maxLen = buf.count - 1
                 var i = 0

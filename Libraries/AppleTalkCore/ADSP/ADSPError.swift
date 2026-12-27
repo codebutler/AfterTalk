@@ -5,9 +5,7 @@
 // per *Inside AppleTalk, Second Edition* (1990), Chapter 12 ("AppleTalk Data
 // Stream Protocol", pp. 12-1–12-39).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
+#if !os(WASI)
 public import Foundation
 #endif
 import Utilities

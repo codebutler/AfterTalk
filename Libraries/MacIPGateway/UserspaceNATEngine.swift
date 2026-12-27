@@ -525,7 +525,7 @@ public actor UserspaceNATEngine {
         addr.sin_addr = in_addr(s_addr: target.rawValue.bigEndian)
 
         let sent = unsafe reqPacket.withUnsafeBytes { ptr -> Int in
-            #if compiler(>=6.3)
+            #if compiler(>=6.4)
             withUnsafePointer(to: &addr) { saPtr in
                 unsafe saPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
                     unsafe sendto(fd, ptr.baseAddress, ptr.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))

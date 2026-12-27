@@ -415,7 +415,7 @@ private func DarwinOrGlibcClose(_ fd: Int32) -> Int32 {
 
 @unsafe
 private func anaWithSockAddr<T, R>(_ addr: inout T, _ body: (UnsafePointer<sockaddr>) throws -> R) rethrows -> R {
-    #if compiler(>=6.3)
+    #if compiler(>=6.4)
     return try withUnsafePointer(to: &addr) { ptr in
         try unsafe ptr.withMemoryRebound(to: sockaddr.self, capacity: 1, body)
     }
@@ -428,7 +428,7 @@ private func anaWithSockAddr<T, R>(_ addr: inout T, _ body: (UnsafePointer<socka
 
 @unsafe
 private func anaWithMutableSockAddr<T, R>(_ addr: inout T, _ body: (UnsafeMutablePointer<sockaddr>) throws -> R) rethrows -> R {
-    #if compiler(>=6.3)
+    #if compiler(>=6.4)
     return try withUnsafeMutablePointer(to: &addr) { ptr in
         try unsafe ptr.withMemoryRebound(to: sockaddr.self, capacity: 1, body)
     }
@@ -441,7 +441,7 @@ private func anaWithMutableSockAddr<T, R>(_ addr: inout T, _ body: (UnsafeMutabl
 
 @unsafe
 private func anaWithMutableByteBuffer<R>(_ buffer: inout [UInt8], _ body: (UnsafeMutableRawBufferPointer) throws -> R) rethrows -> R {
-    #if compiler(>=6.3)
+    #if compiler(>=6.4)
     return try buffer.withUnsafeMutableBytes { raw in
         try unsafe body(raw)
     }
@@ -454,7 +454,7 @@ private func anaWithMutableByteBuffer<R>(_ buffer: inout [UInt8], _ body: (Unsaf
 
 @unsafe
 private func anaWithCString<R>(_ string: String, _ body: (UnsafePointer<CChar>) throws -> R) rethrows -> R {
-    #if compiler(>=6.3)
+    #if compiler(>=6.4)
     return try string.withCString { cStr in
         try unsafe body(cStr)
     }

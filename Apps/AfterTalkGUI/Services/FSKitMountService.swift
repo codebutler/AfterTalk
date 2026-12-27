@@ -613,7 +613,7 @@ final class FSKitMountService {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let transport: AFPTransport
+                let transport: any AFPTransport
                 let hostLabel: String
                 switch selection.transport {
                 case .tcp(let host, let port):
@@ -698,8 +698,8 @@ final class FSKitMountService {
                 )
 
                 let runTask = Task { @MainActor [weak self] in
-                    let mountError: Error? = await Task.detached {
-                        var caughtError: Error?
+                    let mountError: (any Error)? = await Task.detached {
+                        var caughtError: (any Error)?
                         do {
                             try await session.mountAndRun()
                         } catch {

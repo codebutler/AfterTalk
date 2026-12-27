@@ -95,7 +95,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 
         var buffer = [UInt8](repeating: 0, count: bufferLength)
         let bufferCount = buffer.count
-        let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
+        let bytesRead = unsafe withMutableByteBuffer(&buffer) { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
             return unsafe Darwin.read(currentFD, baseAddress, bufferCount)
         }
@@ -125,7 +125,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 
         var buffer = [UInt8](repeating: 0, count: bufferLength)
         let bufferCount = buffer.count
-        let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
+        let bytesRead = unsafe withMutableByteBuffer(&buffer) { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
             return unsafe Darwin.read(currentFD, baseAddress, bufferCount)
         }
@@ -164,7 +164,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         let nameBytes = Array(name.utf8)
         unsafe withUnsafeMutableBytes(of: &ifr.ifr_name) { rawBuffer in
             _ = unsafe rawBuffer.initializeMemory(as: UInt8.self, repeating: 0)
-            nameBytes.withUnsafeBytes { srcBuffer in
+            unsafe withByteBufferCompat(nameBytes) { srcBuffer in
                 let count = min(nameBytes.count, rawBuffer.count - 1)
                 unsafe rawBuffer.copyBytes(from: srcBuffer.prefix(count))
             }
@@ -252,7 +252,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
             bpf_insn(code: UInt16(BPF_RET + BPF_K), jt: 0, jf: 0, k: 0)
         ]
         let instructionCount = instructions.count
-        try instructions.withUnsafeMutableBufferPointer { buffer in
+        try unsafe withMutableBufferPointerCompat(&instructions) { buffer in
             var program = unsafe bpf_program(bf_len: UInt32(instructionCount), bf_insns: buffer.baseAddress)
             if unsafe ioctl(fd, BIOCSETF, &program) < 0 {
                 if errno != EINVAL {
@@ -281,7 +281,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         let safeLimit = min(bytesRead, buffer.count)
         var offset = 0
         while offset + bpfStructSize <= safeLimit {
-            let bpfHeader = buffer.withUnsafeBytes { rawBuffer in
+            let bpfHeader = unsafe withByteBufferCompat(buffer) { rawBuffer in
                 unsafe rawBuffer.loadUnaligned(fromByteOffset: offset, as: bpf_hdr.self)
             }
             let headerLength = Int(bpfHeader.bh_hdrlen)
@@ -308,7 +308,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         let safeLimit = min(bytesRead, buffer.count)
         var offset = 0
         while offset + bpfStructSize <= safeLimit {
-            let bpfHeader = buffer.withUnsafeBytes { rawBuffer in
+            let bpfHeader = unsafe withByteBufferCompat(buffer) { rawBuffer in
                 unsafe rawBuffer.loadUnaligned(fromByteOffset: offset, as: bpf_hdr.self)
             }
             let headerLength = Int(bpfHeader.bh_hdrlen)

@@ -8,13 +8,13 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+
+#if !os(WASI)
 public import AFPProtocol
 public import AppleTalkCore
 public import Shared
 import Utilities
 import Logging
-
-#if !os(WASI)
 /// Factory for creating AFP sessions and related services
 /// (host transports: NIO DSI, raw Ethernet). A wasm embedder
 /// builds `AppleTalkTransport` over an injected `LocalAppleTalkService`.

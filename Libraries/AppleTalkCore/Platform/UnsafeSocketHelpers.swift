@@ -2,15 +2,17 @@
 // UnsafeSocketHelpers.swift
 // AppleTalkCore
 //
-// Cross-Swift-version (6.2 & 6.3+/6.4+) strict-memory-safety wrappers for
-// POSIX sockaddr pointer rebinding and raw byte buffers.
+// Cross-Swift-version (6.2/6.3 & 6.4+) strict-memory-safety wrappers for
+// POSIX sockaddr pointer rebinding, C strings, and raw byte buffers.
 //
-// In Swift 6.2 (SE-0458 initial release), `withUnsafePointer`, `withUnsafeMutablePointer`,
-// `Array.withUnsafeMutableBytes`, and `String.withCString` require `unsafe` at the call site;
-// in Swift 6.3+/6.4+, the stdlib marks their outer wrappers `@safe` and flags an outer `unsafe`
-// as `#UnnecessaryUnsafe`. Isolating `#if compiler(>=6.3)` here keeps every POSIX call site
-// clean with zero warnings under `.strictMemorySafety()` + `.treatAllWarnings(as: .error)`
-// across Swift 6.2 (Linux CI) and Swift 6.4+ (macOS / WASI CI).
+// In Swift 6.2 and 6.3, `withUnsafePointer`, `withUnsafeMutablePointer`,
+// `Array.withUnsafeBytes`, `Array.withUnsafeMutableBytes`,
+// `Array.withUnsafeMutableBufferPointer`, and `String.withCString` require `unsafe`
+// at the call site; in Swift 6.4+, the stdlib marks their outer wrappers `@safe`
+// and flags an outer `unsafe` as `#UnnecessaryUnsafe`. Isolating `#if compiler(>=6.4)`
+// here keeps every POSIX call site clean with zero warnings under
+// `.strictMemorySafety()` + `.treatAllWarnings(as: .error)` across Swift 6.2 (Linux CI),
+// Swift 6.3 (macOS CI), and Swift 6.4+ (local Xcode / WASI CI).
 
 #if canImport(Darwin)
 import Darwin
@@ -23,7 +25,7 @@ internal func withSockAddr<T, R>(
     _ addr: inout T,
     _ body: (UnsafePointer<sockaddr>) throws -> R
 ) rethrows -> R {
-    #if compiler(>=6.3)
+    #if compiler(>=6.4)
     return try withUnsafePointer(to: &addr) { ptr in
         try unsafe ptr.withMemoryRebound(to: sockaddr.self, capacity: 1, body)
     }
@@ -39,7 +41,7 @@ internal func withMutableSockAddr<T, R>(
     _ addr: inout T,
     _ body: (UnsafeMutablePointer<sockaddr>) throws -> R
 ) rethrows -> R {
-    #if compiler(>=6.3)
+    #if compiler(>=6.4)
     return try withUnsafeMutablePointer(to: &addr) { ptr in
         try unsafe ptr.withMemoryRebound(to: sockaddr.self, capacity: 1, body)
     }
@@ -51,11 +53,27 @@ internal func withMutableSockAddr<T, R>(
 }
 
 @unsafe
+internal func withByteBufferCompat<R>(
+    _ buffer: [UInt8],
+    _ body: (UnsafeRawBufferPointer) throws -> R
+) rethrows -> R {
+    #if compiler(>=6.4)
+    return try buffer.withUnsafeBytes { raw in
+        try unsafe body(raw)
+    }
+    #else
+    return try unsafe buffer.withUnsafeBytes { raw in
+        try unsafe body(raw)
+    }
+    #endif
+}
+
+@unsafe
 internal func withMutableByteBuffer<R>(
     _ buffer: inout [UInt8],
     _ body: (UnsafeMutableRawBufferPointer) throws -> R
 ) rethrows -> R {
-    #if compiler(>=6.3)
+    #if compiler(>=6.4)
     return try buffer.withUnsafeMutableBytes { raw in
         try unsafe body(raw)
     }
@@ -67,11 +85,27 @@ internal func withMutableByteBuffer<R>(
 }
 
 @unsafe
+internal func withMutableBufferPointerCompat<T, R>(
+    _ array: inout [T],
+    _ body: (UnsafeMutableBufferPointer<T>) throws -> R
+) rethrows -> R {
+    #if compiler(>=6.4)
+    return try array.withUnsafeMutableBufferPointer { buf in
+        try unsafe body(buf)
+    }
+    #else
+    return try unsafe array.withUnsafeMutableBufferPointer { buf in
+        try unsafe body(buf)
+    }
+    #endif
+}
+
+@unsafe
 internal func withMutablePointerCompat<T, R>(
     to value: inout T,
     _ body: (UnsafeMutablePointer<T>) throws -> R
 ) rethrows -> R {
-    #if compiler(>=6.3)
+    #if compiler(>=6.4)
     return try withUnsafeMutablePointer(to: &value) { ptr in
         try unsafe body(ptr)
     }
@@ -87,7 +121,7 @@ internal func withCStringCompat<R>(
     _ string: String,
     _ body: (UnsafePointer<CChar>) throws -> R
 ) rethrows -> R {
-    #if compiler(>=6.3)
+    #if compiler(>=6.4)
     return try string.withCString { cStr in
         try unsafe body(cStr)
     }

@@ -759,12 +759,21 @@ public enum ANACrypto {
     public static func unixCrypt(password: String, salt: String) -> String? {
         #if canImport(Darwin)
         guard salt.count >= 2 else { return nil }
+        #if compiler(>=6.4)
         return password.withCString { pwPtr in
             salt.withCString { saltPtr in
                 guard let out = unsafe Darwin.crypt(pwPtr, saltPtr) else { return nil }
                 return unsafe String(cString: out)
             }
         }
+        #else
+        return unsafe password.withCString { pwPtr in
+            unsafe salt.withCString { saltPtr in
+                guard let out = unsafe Darwin.crypt(pwPtr, saltPtr) else { return nil }
+                return unsafe String(cString: out)
+            }
+        }
+        #endif
         #else
         // On Linux Glibc, `crypt` lives in libcrypt (`-lcrypt`) which is not linked by default;
         // on WASI, POSIX `crypt` does not exist. Return nil so ARD 1.2 clients fall back cleanly.
