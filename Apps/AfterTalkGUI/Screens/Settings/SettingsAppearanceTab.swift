@@ -144,11 +144,6 @@ extension SettingsScreen {
             Spacing()
             Checkbox("Open AfterTalk window on launch", value: openMainWindowBinding)
             Checkbox("Start in compact toolbar mode", value: compactModeBinding)
-            SameLine(spacing: 12)
-            Button("Customize Toolbar...", size: ImVec2(148, 0)) { [self] in
-                appState.openCustomizeToolbarDialog()
-            }
-            Caption("Uncheck \"Open AfterTalk window on launch\" to start quietly in the menu bar. Click the titlebar Zoom box (or press Cmd+0) anytime to toggle compact mode.", wrapped: true)
         }
 
         Spacing()
@@ -193,6 +188,14 @@ extension SettingsScreen {
             }
             Spacing()
             Caption(activeMode.caption, wrapped: true)
+        }
+
+        Spacing()
+
+        PlatinumGroupBox("Toolbar", width: innerWidth) { [self] in
+            Button("Customize Toolbar...", size: ImVec2(148, 0)) { [self] in
+                appState.openCustomizeToolbarDialog()
+            }
         }
 
         Spacing()

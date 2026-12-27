@@ -50,7 +50,8 @@ final class MCPBridgeService {
 
     @State var selectedPendingIndex: Int32 = -1
     @State var selectedApprovedIndex: Int32 = -1
-    @State var copyFeedback: String = ""
+    @State var configCopied: Bool = false
+    @State var socketPathCopied: Bool = false
     private(set) var startInvocationCount: Int = 0
 
     private let approvalStore: MCPApprovalStore
@@ -59,6 +60,8 @@ final class MCPBridgeService {
     private var guiBackend: GUIMCPBackend?
     private var lifecycleGeneration: UInt64 = 0
     private var lifecycleTask: Task<Void, Never>?
+    private var configCopiedTask: Task<Void, Never>?
+    private var socketPathCopiedTask: Task<Void, Never>?
     private var isStartRequested: Bool = false
     private var notifiedPendingIDs: Set<UUID> = []
     var isDemoSeeded = false
@@ -384,11 +387,23 @@ final class MCPBridgeService {
             executablePath: Bundle.main.executablePath ?? ""
         )
         PlatformBridge.copyToClipboard(SetupWizardDefaults.mcpClientConfigJSON(command: cmdPath))
-        copyFeedback = "Copied MCP config JSON to clipboard."
+        configCopied = true
+        configCopiedTask?.cancel()
+        configCopiedTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.configCopied = false
+        }
     }
 
     func copySocketPath() {
         PlatformBridge.copyToClipboard(socketPath)
-        copyFeedback = "Copied socket path to clipboard."
+        socketPathCopied = true
+        socketPathCopiedTask?.cancel()
+        socketPathCopiedTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.socketPathCopied = false
+        }
     }
 }

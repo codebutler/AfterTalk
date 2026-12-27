@@ -108,6 +108,7 @@ final class P2PService {
     @State var addPeerCodeDraft: String = ""
     @State var addPeerNoteDraft: String = ""
     @State var statusFeedback: String = ""
+    @State var peerCodeCopied: Bool = false
     @State var errorMessage: String = ""
 
     // Passphrase modal state for Export/Import Identity
@@ -122,6 +123,8 @@ final class P2PService {
     private(set) var identity: NodeIdentity?
     private(set) var manager: P2PManager?
     private var notificationTask: Task<Void, Never>?
+    private var peerCodeCopiedTask: Task<Void, Never>?
+    private var statusFeedbackClearTask: Task<Void, Never>?
     private var demoMode = false
 
     var onOpenPeerInChooser: ((String, String) -> Void)?
@@ -384,11 +387,29 @@ final class P2PService {
 
     // MARK: - User Actions
 
+    private func setTransientFeedback(_ message: String) {
+        statusFeedback = message
+        statusFeedbackClearTask?.cancel()
+        statusFeedbackClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            if self?.statusFeedback == message {
+                self?.statusFeedback = ""
+            }
+        }
+    }
+
     func copyMyPeerCode() {
         let code = snapshot.peerCode
         guard !code.isEmpty else { return }
         PlatformBridge.copyToClipboard(code)
-        statusFeedback = "Copied Peer Code (\(snapshot.fingerprint)) to clipboard."
+        peerCodeCopied = true
+        peerCodeCopiedTask?.cancel()
+        peerCodeCopiedTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.peerCodeCopied = false
+        }
     }
 
     func openCreateInviteModal() {
@@ -420,21 +441,21 @@ final class P2PService {
     func copyGeneratedInviteLink() {
         guard !generatedInviteURI.isEmpty else { return }
         PlatformBridge.copyToClipboard(generatedInviteURI)
-        statusFeedback = "Copied one-time Invite Link (single-use, expires in 7 days)."
+        setTransientFeedback("Copied one-time Invite Link (single-use, expires in 7 days).")
     }
 
     func createAndCopyInviteLink() {
         if demoMode {
             let fake = "aftertalk://peer/\(snapshot.peerCode)?invite=7a9c4e12f801"
             PlatformBridge.copyToClipboard(fake)
-            statusFeedback = "Copied one-time Invite Link to clipboard."
+            setTransientFeedback("Copied one-time Invite Link to clipboard.")
             return
         }
         guard let mgr = manager else { return }
         Task { @MainActor [weak self] in
             let res = await mgr.createInviteURI(permissions: .defaultTrusted)
             PlatformBridge.copyToClipboard(res.uri)
-            self?.statusFeedback = "Copied one-time Invite Link (single-use, expires in 7 days)."
+            self?.setTransientFeedback("Copied one-time Invite Link (single-use, expires in 7 days).")
         }
     }
 
@@ -448,7 +469,7 @@ final class P2PService {
             showAddPeerModal = false
             addPeerCodeDraft = ""
             addPeerNoteDraft = ""
-            statusFeedback = "Sent Trust Request."
+            setTransientFeedback("Sent Trust Request.")
             return
         }
 
@@ -463,7 +484,7 @@ final class P2PService {
                 self.addPeerCodeDraft = ""
                 self.addPeerNoteDraft = ""
                 self.showAddPeerModal = false
-                self.statusFeedback = "Sent Trust Request to \(req.displayName) (\(req.fingerprint))."
+                self.setTransientFeedback("Sent Trust Request to \(req.displayName) (\(req.fingerprint)).")
                 self.snapshot = await mgr.snapshot()
             } catch {
                 self.errorMessage = error.localizedDescription
@@ -473,9 +494,9 @@ final class P2PService {
 
     func requestDirectoryPeer(_ card: DirectoryPeerCard, customNote: String? = nil) {
         if demoMode {
-            statusFeedback = card.isPublicOpen
+            setTransientFeedback(card.isPublicOpen
                 ? "Connected as Guest to \(card.displayName)."
-                : "Sent Trust Request to \(card.displayName)."
+                : "Sent Trust Request to \(card.displayName).")
             return
         }
         guard let mgr = manager else { return }
@@ -485,7 +506,7 @@ final class P2PService {
             do {
                 if card.isPublicOpen {
                     try await mgr.connectPublicGuest(peerID: card.peerID)
-                    self.statusFeedback = "Connected to \(card.displayName) (Public Guest)."
+                    self.setTransientFeedback("Connected to \(card.displayName) (Public Guest).")
                 } else {
                     _ = try await mgr.sendTrustRequest(
                         peerID: card.peerID,
@@ -494,7 +515,7 @@ final class P2PService {
                         zoneName: card.zoneName,
                         note: noteToSend
                     )
-                    self.statusFeedback = "Sent Trust Request to \(card.displayName)."
+                    self.setTransientFeedback("Sent Trust Request to \(card.displayName).")
                 }
                 self.snapshot = await mgr.snapshot()
             } catch {
@@ -540,7 +561,7 @@ final class P2PService {
                 connectionStates: snapshot.connectionStates, activeAliases: snapshot.activeAliases,
                 activeGuestPeerIDs: snapshot.activeGuestPeerIDs
             )
-            statusFeedback = "Approved \(req.displayName)."
+            setTransientFeedback("Approved \(req.displayName).")
             return
         }
         guard let mgr = manager else { return }
@@ -548,7 +569,7 @@ final class P2PService {
             guard let self else { return }
             _ = try? await mgr.approveRequest(peerID: req.peerID, permissions: perms)
             self.requestDraftPermissions.removeValue(forKey: req.peerID)
-            self.statusFeedback = "Approved \(req.displayName)."
+            self.setTransientFeedback("Approved \(req.displayName).")
             self.snapshot = await mgr.snapshot()
         }
     }
@@ -600,7 +621,7 @@ final class P2PService {
         Task { @MainActor [weak self] in
             await mgr.revokePeer(peerID: peer.peerID)
             if let self {
-                self.statusFeedback = "Removed \(peer.displayName)."
+                self.setTransientFeedback("Removed \(peer.displayName).")
                 self.snapshot = await mgr.snapshot()
             }
         }
@@ -611,7 +632,7 @@ final class P2PService {
         Task { @MainActor [weak self] in
             await mgr.blockPeer(peerID: peerID, displayName: displayName)
             if let self {
-                self.statusFeedback = "Blocked \(displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName)."
+                self.setTransientFeedback("Blocked \(displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName).")
                 self.snapshot = await mgr.snapshot()
             }
         }
@@ -721,11 +742,11 @@ final class P2PService {
                     blockedPeers: store.blockedPeers
                 )
                 if wasRunning { start() }
-                statusFeedback = "Restored identity \(restored.fingerprint)."
+                setTransientFeedback("Restored identity \(restored.fingerprint).")
             } else if let id = identity {
                 let data = try id.exportEncryptedBackup(passphrase: pass)
                 try data.write(to: url, options: .atomic)
-                statusFeedback = "Exported encrypted identity backup to \(url.lastPathComponent)."
+                setTransientFeedback("Exported encrypted identity backup to \(url.lastPathComponent).")
             }
             showBackupPassphraseModal = false
             backupPassphraseDraft = ""
@@ -777,6 +798,8 @@ final class P2PService {
     func seedDemo() {
         demoMode = true
         isEnabled = true
+        statusFeedback = ""
+        peerCodeCopied = false
         displayName = "Eric's Mac"
         zoneName = "Eric's Lab"
         visibilityIndex = 1 // Discoverable

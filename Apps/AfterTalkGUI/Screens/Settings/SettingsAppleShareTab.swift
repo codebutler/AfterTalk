@@ -24,7 +24,8 @@ extension SettingsScreen {
             title = "AppleShare is on."
             let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
             let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
-            subtitle = "Sharing \(namePart) · \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
+            let tcpPart = sharing.boundTCPAddress.isEmpty ? "" : " · afp://\(sharing.boundTCPAddress)"
+            subtitle = "Sharing \(namePart)\(tcpPart) · \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
             control = .running { [self] in sharing.stop() }
         } else if sharing.isStarting {
             title = "Starting AppleShare..."
@@ -146,13 +147,11 @@ extension SettingsScreen {
                         set: { sharing.enableSLP = $0; sharing.persistConfig() }
                     )
                     Checkbox("Advertise via Bonjour", value: bonjourBinding)
+                        .tooltip("For Mac OS X 10.2+ Finder discovery.")
                     SameLine(spacing: 18)
                     Checkbox("Advertise via SLP", value: slpBinding)
-                    Caption("Bonjour for Mac OS X 10.2+; SLP for Mac OS 8.5–9 Network Browser.", wrapped: true)
+                        .tooltip("For Mac OS 8.5–9 Network Browser discovery.")
                 }
-            }
-            if sharing.isRunning && !sharing.boundTCPAddress.isEmpty {
-                Caption("TCP/IP active at afp://\(sharing.boundTCPAddress)")
             }
         }
 
