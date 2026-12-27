@@ -5,6 +5,14 @@ description: Route AppleTalk between local networks and tunnel AppleTalk over IP
 
 AfterTalk can route AppleTalk between local networks — such as a LocalTalk cable and an Ethernet network — and tunnel AppleTalk over IP with **AURP**. Macs on each network can use the file servers and printers on the other, and each network appears as a zone in the Chooser.
 
+## Network numbers & zone names
+
+Before configuring ports, it helps to know the three concepts AppleTalk routers use:
+
+- **Network numbers (and ranges):** Every AppleTalk network segment needs a unique network number between `1` and `65279`. **LocalTalk** uses a single number (for example `200`), while **EtherTalk Phase 2** uses a range (for example `100–105`, where each number holds up to 253 devices). Never assign overlapping numbers to two ports on the same router.
+- **Zone names:** Friendly labels — such as `Studio`, `Workshop`, or `Engineering` — that group Macs, file servers, and printers in the Classic Mac **Chooser**. Each network segment gets a default zone, and EtherTalk segments can carry multiple zones.
+- **Seed, Soft-Seed & Non-Seed:** Choose **Seed** when AfterTalk is the only router on that cable, **Non-Seed** to learn network numbers and zones from an existing router, or **Soft-Seed** to learn from an existing router if one is present and seed your configured values otherwise.
+
 ## Connect local networks
 
 1. Open **Settings → Router → Ports**. If the router is running, click **Stop** before editing.
