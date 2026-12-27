@@ -14,8 +14,8 @@ const { docs = false, home = false } = Astro.props;
         aria-hidden="true"
         tabindex="-1"
       >
-        <img class="app-icon app-icon-light" width="32" height="32" src={base + 'app-icon.png'} alt="" />
-        <img class="app-icon app-icon-dark" width="32" height="32" src={base + 'app-icon-dark.png'} alt="" />
+        <img class="app-icon app-icon-light" width="34" height="34" src={base + 'app-icon.png'} alt="" />
+        <img class="app-icon app-icon-dark" width="34" height="34" src={base + 'app-icon-dark.png'} alt="" />
         <span>AfterTalk</span>
       </a>
     ) : (
@@ -81,13 +81,6 @@ const { docs = false, home = false } = Astro.props;
     transition:
       opacity 0.22s ease,
       transform 0.22s ease;
-  }
-  .mast.home .brand img {
-    width: 30px;
-    height: 30px;
-  }
-  .mast.home .brand span {
-    font-size: 30px;
   }
   :global(header.show-brand) .mast.home .brand {
     opacity: 1;
