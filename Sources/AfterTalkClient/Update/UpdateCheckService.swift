@@ -14,6 +14,9 @@
 // manifests are read on a dedicated Dispatch queue.
 
 public import Foundation
+#if !os(WASI)
+import Dispatch
+#endif
 import Logging
 
 // MARK: - Policy
@@ -326,6 +329,9 @@ public struct FileUpdateManifestFetcher: UpdateManifestFetching {
 
     public func fetch(_ url: URL, timeoutSeconds: Int) async throws -> Data {
         guard url.isFileURL else { throw UpdateFetchError.unsupportedURL(url.absoluteString) }
+        #if os(WASI)
+        throw UpdateFetchError.unsupportedURL(url.absoluteString)
+        #else
         let path = url.path
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
@@ -340,6 +346,7 @@ public struct FileUpdateManifestFetcher: UpdateManifestFetching {
                 continuation.resume(returning: data)
             }
         }
+        #endif
     }
 }
 

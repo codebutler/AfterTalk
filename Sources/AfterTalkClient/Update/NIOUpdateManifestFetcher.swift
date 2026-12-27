@@ -68,10 +68,13 @@ public struct NIOUpdateManifestFetcher: UpdateManifestFetching {
         let port = url.port ?? (isHTTPS ? 443 : 80)
 
         // RFC 9112 §3.2.1 origin-form request target: absolute-path [ "?" query ].
-        var requestURI = url.path.isEmpty ? "/" : url.path
-        if let query = url.query, !query.isEmpty {
-            requestURI += "?\(query)"
-        }
+        let requestURI: String = {
+            var uri = url.path.isEmpty ? "/" : url.path
+            if let query = url.query, !query.isEmpty {
+                uri += "?\(query)"
+            }
+            return uri
+        }()
         // RFC 9110 §7.2: Host carries the port only when it differs from the scheme default.
         let hostHeader: String
         if let explicitPort = url.port, explicitPort != (isHTTPS ? 443 : 80) {

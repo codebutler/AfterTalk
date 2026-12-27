@@ -13,6 +13,9 @@
 // - Release automation script (`scripts/generate-update-manifest.py`) round-trip verification
 
 import Foundation
+#if !os(WASI)
+import Dispatch
+#endif
 import Testing
 @testable import AfterTalkClient
 #if !os(WASI)
