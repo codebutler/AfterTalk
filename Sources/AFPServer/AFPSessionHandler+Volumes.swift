@@ -52,7 +52,7 @@ extension AFPSessionHandler {
         do {
             var reader = AFPRequestReader(payload, at: 2)
             let bitmap = try reader.u16()
-            let volumeName = try reader.string()
+            let volumeName = try reader.string(utf8: isAFP3)
             reader.alignEven()
             // The volume password: 8 bytes, null-padded, when sent.
             let password = reader.remaining >= 8 ? try reader.take(8) : nil
@@ -163,6 +163,21 @@ extension AFPSessionHandler {
         }
     }
 
+    /// `FPSyncDir` (`0x4E` / `78`; *Apple Filing Protocol Reference*, AFP 3.2+):
+    /// flush directory metadata on an open volume (`cmd(1) | pad(1) | volID(2) | dirID(4)`).
+    func handleSyncDir(_ payload: Data) async -> AFPServerResponse {
+        guard isAFP3 else { return r(.callNotSupported) }
+        guard payload.count >= 8 else { return r(.paramErr) }
+        let volumeID = payload.readUInt16(at: 2)
+        guard let entry = openVolumeEntry(volumeID) else { return r(.paramErr) }
+        do {
+            try await entry.volume.flush()
+            return .success()
+        } catch {
+            return failure(error)
+        }
+    }
+
     /// Encode the reply block for `FPOpenVol` (`0x18`) and `FPGetVolParms` (`0x11`).
     ///
     /// Wire layout and bitmap rules verified against:
@@ -226,15 +241,20 @@ extension AFPSessionHandler {
         // Pack parameters in strict bitmap order (bits 0..11; Inside AppleTalk p. 13-47, ASIP 6.2.0 @ 10078050)
         let access = entry.access
         if bitmap & 0x0001 != 0 {  // Bit 0: Attributes (2B)
-            // Inside AppleTalk pp. 13-102–13-103 & AFP 2.1 p. 8:
+            // Inside AppleTalk pp. 13-102–13-103, AFP 2.1 p. 8, & Apple Filing Protocol Reference (AFP 3.0+):
             // - AFP 1.1 & 2.0 define ONLY bit 0 (ReadOnly, 0x0001); bits 1..15 must be 0.
-            // - AFP 2.1+ adds bit 1 (HasVolumePassword, 0x0002), bit 2 (SupportsFileIDs),
+            // - AFP 2.1–2.3 adds bit 1 (HasVolumePassword, 0x0002), bit 2 (SupportsFileIDs),
             //   bit 3 (SupportsCatSearch), and bit 4 (SupportsBlankAccessPrivs).
+            // - AFP 3.0+ adds bit 5 (kSupportsUnixPrivs 0x0020), bit 6 (kSupportsUTF8Names 0x0040),
+            //   and bit 9 (kNoExchangeFiles 0x0200, since FPExchangeFiles is not implemented).
             var attributes: UInt16
             if isAFP21 {
                 attributes = info.attributes & ~0x0003
                 if isReadOnly(entry) { attributes |= 0x0001 }
                 if access.password != nil { attributes |= 0x0002 }
+                if isAFP3 {
+                    attributes |= 0x0020 | 0x0040 | 0x0200
+                }
             } else {
                 attributes = isReadOnly(entry) ? 0x0001 : 0x0000
             }
@@ -286,13 +306,20 @@ extension AFPSessionHandler {
         }
 
         // Patch Volume Name offset (relative to byte 2, after the 2-byte bitmap) and append Pascal string.
+        // On AFP 3.0+, volume name is UTF-8 (up to 255 bytes); on AFP 1.1–2.2, MacRoman (max 27 bytes).
         if let offsetPos = nameOffsetPos {
             let nameOffset = UInt16(response.count - 2)
             response[offsetPos] = UInt8((nameOffset >> 8) & 0xFF)
             response[offsetPos + 1] = UInt8(nameOffset & 0xFF)
-            let nameBytes = MacRomanCodec.encode(entry.name) ?? Data()
-            response.append(UInt8(min(nameBytes.count, 27)))
-            response.append(nameBytes.prefix(27))
+            if isAFP3 {
+                let utf8Bytes = Array(entry.name.utf8.prefix(255))
+                response.append(UInt8(utf8Bytes.count))
+                response.append(contentsOf: utf8Bytes)
+            } else {
+                let nameBytes = MacRomanCodec.encode(entry.name) ?? Data()
+                response.append(UInt8(min(nameBytes.count, 27)))
+                response.append(nameBytes.prefix(27))
+            }
         }
 
         logger.trace("OpenVol/GetVolParms response: \(response.count) bytes = \(response.hex(separator: " "))")
@@ -334,7 +361,7 @@ extension AFPSessionHandler {
             reqCount = try reader.u16()
             startIndex = try reader.u16()
             maxReply = try reader.u16()
-            pathname = try reader.pathname()
+            pathname = try reader.pathname(allowUTF8: isAFP3)
         } catch {
             return failure(error, default: .paramErr)
         }
@@ -371,10 +398,17 @@ extension AFPSessionHandler {
             // The reply holds whole structures only, up to MaxReplySize
             // (header included) and the ASP quantum.
             let limit = min(Int(maxReply == 0 ? UInt16.max : maxReply), kATPMaxTransactionPayload)
+            let roVol = isReadOnly(entry)
             var entries = Data()
             var count: UInt16 = 0
             for item in returnItems {
-                let entryData = buildFileDirEntry(item: item, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
+                let entryData = buildFileDirEntry(
+                    item: item,
+                    fileBitmap: fileBitmap,
+                    dirBitmap: dirBitmap,
+                    includePadByte: false,
+                    isReadOnlyVolume: roVol
+                )
 
                 // Calculate entry length including length byte itself and any padding
                 let entryWithLengthByte = entryData.count + 1
@@ -411,6 +445,111 @@ extension AFPSessionHandler {
         }
     }
 
+    /// Handle `FPEnumerateExt` (`0x42` / `66`, AFP 3.0+) and `FPEnumerateExt2` (`0x44` / `68`, AFP 3.1+).
+    ///
+    /// Wire request (*Apple Filing Protocol Reference*, `FPEnumerateExt` & `FPEnumerateExt2`):
+    /// - `cmd(1) | pad(1) | volID(2) | dirID(4) | fileBitmap(2) | dirBitmap(2) | reqCount(2)`
+    /// - `FPEnumerateExt`: `startIndex(2, Int16) | maxReplySize(2, Int16) | pathname`
+    /// - `FPEnumerateExt2`: `startIndex(4, Int32) | maxReplySize(4, Int32) | pathname`
+    ///
+    /// Wire reply (identical for both `Ext` and `Ext2`):
+    /// - `fileBitmap(2) | dirBitmap(2) | actCount(2) | entries...`
+    /// - Each entry: `structSize(2, UInt16 BE, total entry bytes including structSize & pad) |
+    ///   fileDirFlag(1) | pad(1) | parameters... | [evenPad]`
+    /// - All variable name offsets (`LongName`, `ShortName`, `UTF8Name`) are measured relative to the
+    ///   start of `parameters` (immediately after `fileDirFlag + pad`, i.e., byte 4 of the entry).
+    func handleEnumerateExt(_ payload: Data, isExt2: Bool) async -> AFPServerResponse {
+        guard isLoggedIn else { return r(.userNotAuth) }
+        guard isExt2 ? isAFP31 : isAFP3 else { return r(.callNotSupported) }
+
+        var reader = AFPRequestReader(payload, at: 2)
+        let volumeID: UInt16, directoryID: UInt32, fileBitmap: UInt16, dirBitmap: UInt16
+        let reqCount: Int, startIndex: Int, maxReply: Int, pathname: AFPPathname
+        do {
+            volumeID = try reader.u16()
+            directoryID = try reader.u32()
+            fileBitmap = try reader.u16()
+            dirBitmap = try reader.u16()
+            reqCount = Int(Int16(bitPattern: try reader.u16()))
+            if isExt2 {
+                startIndex = Int(Int32(bitPattern: try reader.u32()))
+                maxReply = Int(Int32(bitPattern: try reader.u32()))
+            } else {
+                startIndex = Int(Int16(bitPattern: try reader.u16()))
+                maxReply = Int(Int16(bitPattern: try reader.u16()))
+            }
+            pathname = try reader.pathname(allowUTF8: true)
+        } catch {
+            return failure(error, default: .paramErr)
+        }
+
+        guard reqCount > 0, startIndex >= 1, maxReply >= 0 else {
+            return r(.paramErr)
+        }
+        guard let entry = openVolumeEntry(volumeID) else {
+            return r(.paramErr)
+        }
+        guard !(fileBitmap == 0 && dirBitmap == 0),
+              (fileBitmap & ~protocolVersion.validFileBitmapMask) == 0,
+              (dirBitmap & ~protocolVersion.validDirectoryBitmapMask) == 0 else {
+            return r(.bitmapErr)
+        }
+
+        do {
+            let (directory, name) = try await resolve(entry, directoryID, pathname)
+            let items = try await entry.volume.enumerate(directoryID: directory, path: name)
+
+            let startIdx = startIndex - 1
+            if startIdx >= items.count {
+                return r(.objectNotFound)
+            }
+            let endIdx = min(startIdx + reqCount, items.count)
+            let returnItems = Array(items[startIdx..<endIdx])
+
+            let quantum = max(session.maxReplyQuantum, 131_072)
+            let limit = maxReply == 0 ? quantum : min(maxReply, quantum)
+            let roVol = isReadOnly(entry)
+
+            var entries = Data()
+            var count: UInt16 = 0
+            for item in returnItems {
+                let entryData = buildFileDirEntry(
+                    item: item,
+                    fileBitmap: fileBitmap,
+                    dirBitmap: dirBitmap,
+                    includePadByte: true,
+                    isReadOnlyVolume: roVol
+                )
+                // Entry = 2-byte StructSize + (FileDirFlag + Pad + Params) + optional even-alignment pad.
+                let rawLen = 2 + entryData.count
+                let needsPad = (rawLen % 2 != 0)
+                let structSize = needsPad ? rawLen + 1 : rawLen
+                guard structSize <= Int(UInt16.max), 6 + entries.count + structSize <= limit else {
+                    break
+                }
+                entries.append(contentsOf: UInt16(structSize).bigEndianBytes)
+                entries.append(entryData)
+                if needsPad {
+                    entries.append(0)
+                }
+                count += 1
+            }
+            if count == 0 && !returnItems.isEmpty {
+                return r(.paramErr)
+            }
+
+            var response = Data(capacity: 6 + entries.count)
+            response.append(contentsOf: fileBitmap.bigEndianBytes)
+            response.append(contentsOf: dirBitmap.bigEndianBytes)
+            response.append(contentsOf: count.bigEndianBytes)
+            response.append(entries)
+            return .success(response)
+        } catch {
+            logger.error("EnumerateExt\(isExt2 ? "2" : "") FAILED: \(error)")
+            return failure(error)
+        }
+    }
+
     func handleGetFileDirParams(_ payload: Data) async -> AFPServerResponse {
         guard isLoggedIn else {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
@@ -427,7 +566,7 @@ extension AFPSessionHandler {
             directoryID = try reader.u32()
             fileBitmap = try reader.u16()
             dirBitmap = try reader.u16()
-            pathname = try reader.pathname()
+            pathname = try reader.pathname(allowUTF8: isAFP3)
         } catch {
             return failure(error, default: .paramErr)
         }
@@ -464,7 +603,8 @@ extension AFPSessionHandler {
                 item: item,
                 fileBitmap: actualFileBitmap,
                 dirBitmap: actualDirBitmap,
-                includePadByte: true  // FPGetFileDirParams includes pad byte
+                includePadByte: true,  // FPGetFileDirParams includes pad byte
+                isReadOnlyVolume: isReadOnly(entry)
             )
             response.append(entryData)
 
@@ -495,7 +635,7 @@ extension AFPSessionHandler {
             let volumeID = try reader.u16()
             let directoryID = try reader.u32()
             let bitmap = try reader.u16()
-            let pathname = try reader.pathname()
+            let pathname = try reader.pathname(allowUTF8: isAFP3)
             reader.alignEven()
             let parameters = Data(try reader.take(reader.remaining))
             guard let entry = openVolumeEntry(volumeID) else { return .error(AFPServerResultCode.paramErr.rawValue) }
@@ -508,7 +648,7 @@ extension AFPSessionHandler {
             guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             let (directory, name) = try await resolve(entry, directoryID, pathname)
             logger.debug("SetFileDirParms: cmd=0x\(commandCode.hex(2)) volID=\(volumeID) dirID=\(directory) bitmap=0x\(bitmap.hex(4))")
-            var params = try SettableFileDirParams(bitmap: bitmap, parameters: parameters)
+            var params = try SettableFileDirParams(bitmap: bitmap, parameters: parameters, isAFP3: isAFP3)
             if bitmap & SettableFileDirParams.attributesBit != 0 {
                 let targetIsDirectory: Bool
                 switch commandCode {
@@ -535,98 +675,137 @@ extension AFPSessionHandler {
         }
     }
 
-    func buildFileDirEntry(item: ServerFileInfo, fileBitmap: UInt16, dirBitmap: UInt16, includePadByte: Bool = false) -> Data {
+    func buildFileDirEntry(
+        item: ServerFileInfo,
+        fileBitmap: UInt16,
+        dirBitmap: UInt16,
+        includePadByte: Bool = false,
+        isReadOnlyVolume: Bool = false
+    ) -> Data {
         var entry = Data()
 
         // First byte indicates if it's a directory (FileDirFlag)
         entry.append(item.isDirectory ? 0x80 : 0x00)
-        // Pad byte only for FPGetFileDirParams, NOT for FPEnumerate
+        // Pad byte for FPGetFileDirParms / FPEnumerateExt / FPEnumerateExt2 (NOT for classic FPEnumerate)
         if includePadByte {
             entry.append(0x00)
         }
 
         let bitmap = item.isDirectory ? dirBitmap : fileBitmap
 
-        // Build parameters in bitmap order (Inside AppleTalk Ch. 13 pp. 13-83–13-88)
-        if bitmap & 0x0001 != 0 {  // Attributes (masked for negotiated AFP version; p. 13-17, 13-20–13-21)
+        // Build parameters in strict ascending bitmap order (bits 0..15):
+        // - Inside AppleTalk Ch. 13 pp. 13-83–13-88 (AFP 1.1–2.x)
+        // - Apple Filing Protocol Reference (AFP 3.0+: ExtDataForkLen 0x0800, LaunchLimit 0x1000,
+        //   UTF8Name 0x2000 replacing ProDOSInfo, ExtRsrcForkLen 0x4000, UnixPrivs 0x8000)
+        if bitmap & 0x0001 != 0 {  // Bit 0: Attributes (masked for negotiated AFP version; p. 13-17, 13-20–13-21)
             let wireAttrs = protocolVersion.wireAttributes(raw: item.attributes, isDirectory: item.isDirectory)
             entry.append(contentsOf: wireAttrs.bigEndianBytes)
         }
-        if bitmap & 0x0002 != 0 {  // Parent DirID
+        if bitmap & 0x0002 != 0 {  // Bit 1: Parent DirID (4B)
             entry.append(contentsOf: item.parentDirectoryID.bigEndianBytes)
         }
-        if bitmap & 0x0004 != 0 {  // Creation date
+        if bitmap & 0x0004 != 0 {  // Bit 2: Creation date (4B)
             entry.append(contentsOf: item.creationDate.bigEndianBytes)
         }
-        if bitmap & 0x0008 != 0 {  // Modification date
+        if bitmap & 0x0008 != 0 {  // Bit 3: Modification date (4B)
             entry.append(contentsOf: item.modificationDate.bigEndianBytes)
         }
-        if bitmap & 0x0010 != 0 {  // Backup date
+        if bitmap & 0x0010 != 0 {  // Bit 4: Backup date (4B)
             entry.append(contentsOf: UInt32(0x80000000).bigEndianBytes)  // Never
         }
-        if bitmap & 0x0020 != 0 {  // FinderInfo (32 bytes)
-            entry.append(item.finderInfo)
+        if bitmap & 0x0020 != 0 {  // Bit 5: FinderInfo (32B)
+            entry.append(Self.finderInfo32(item.finderInfo))
         }
 
-        // Store position for name offsets
+        // Store placeholder offsets for variable-length names
         var longNameOffset: Int? = nil
         var shortNameOffset: Int? = nil
+        var utf8NameOffset: Int? = nil
 
-        if bitmap & 0x0040 != 0 {  // Long name offset
+        if bitmap & 0x0040 != 0 {  // Bit 6: Long name offset (2B)
             longNameOffset = entry.count
-            entry.append(contentsOf: UInt16(0).bigEndianBytes)  // Placeholder
+            entry.append(contentsOf: UInt16(0).bigEndianBytes)
         }
-        if bitmap & 0x0080 != 0 {  // Short name offset
+        if bitmap & 0x0080 != 0 {  // Bit 7: Short name offset (2B)
             shortNameOffset = entry.count
-            entry.append(contentsOf: UInt16(0).bigEndianBytes)  // Placeholder
+            entry.append(contentsOf: UInt16(0).bigEndianBytes)
         }
 
-        if bitmap & 0x0100 != 0 {  // NodeID
+        if bitmap & 0x0100 != 0 {  // Bit 8: NodeID (4B)
             entry.append(contentsOf: item.nodeID.bigEndianBytes)
         }
 
+        let accessRights: UInt32 = isReadOnlyVolume ? 0x83_03_03_03 : 0x87_07_07_07
+
         if item.isDirectory {
-            // Directory-specific parameters
-            if bitmap & 0x0200 != 0 {  // Offspring count
+            // Directory-specific parameters (bits 9..12)
+            if bitmap & 0x0200 != 0 {  // Bit 9: Offspring count (2B)
                 entry.append(contentsOf: item.offspringCount.bigEndianBytes)
             }
-            if bitmap & 0x0400 != 0 {  // Owner ID (4 bytes)
+            if bitmap & 0x0400 != 0 {  // Bit 10: Owner ID (4B)
+                entry.append(contentsOf: UInt32(isGuest ? 0 : userID).bigEndianBytes)
+            }
+            if bitmap & 0x0800 != 0 {  // Bit 11: Group ID (4B)
                 entry.append(contentsOf: UInt32(0).bigEndianBytes)
             }
-            if bitmap & 0x0800 != 0 {  // Group ID (4 bytes)
-                entry.append(contentsOf: UInt32(0).bigEndianBytes)
-            }
-            if bitmap & 0x1000 != 0 {  // Access Rights (4 bytes)
-                let accessRights: UInt32 = 0x87_07_07_07
+            if bitmap & 0x1000 != 0 {  // Bit 12: Access Rights (4B)
                 entry.append(contentsOf: accessRights.bigEndianBytes)
             }
         } else {
-            // File-specific parameters
-            if bitmap & 0x0200 != 0 {  // Data fork length
-                let dataLen = UInt32(clamping: item.dataForkLength)
+            // File-specific parameters (bits 9..12)
+            if bitmap & 0x0200 != 0 {  // Bit 9: Data fork length (4B; clamped for 32-bit field)
+                let dataLen = isAFP3
+                    ? UInt32(clamping: max(0, item.dataForkLength))
+                    : Self.forkLength(item.dataForkLength)
                 logger.trace("buildFileDirEntry: dataForkLength=\(item.dataForkLength) encoded as \(dataLen)")
                 entry.append(contentsOf: dataLen.bigEndianBytes)
             }
-            if bitmap & 0x0400 != 0 {  // Resource fork length
-                entry.append(contentsOf: UInt32(clamping: item.resourceForkLength).bigEndianBytes)
+            if bitmap & 0x0400 != 0 {  // Bit 10: Resource fork length (4B)
+                let rsrcLen = isAFP3
+                    ? UInt32(clamping: max(0, item.resourceForkLength))
+                    : Self.forkLength(item.resourceForkLength)
+                entry.append(contentsOf: rsrcLen.bigEndianBytes)
+            }
+            if isAFP3 && bitmap & 0x0800 != 0 {  // Bit 11 (AFP 3.0+): ExtDataForkLen (8B UInt64 BE)
+                entry.append(contentsOf: UInt64(max(0, item.dataForkLength)).bigEndianBytes)
+            }
+            if isAFP3 && bitmap & 0x1000 != 0 {  // Bit 12 (AFP 3.0+): LaunchLimit (2B UInt16 BE)
+                entry.append(contentsOf: UInt16(0).bigEndianBytes)
             }
         }
 
-        // Bit 13 (0x2000): 6-byte ProDOS Info (AFP 2.0+ only, Apple IIgs GS/OS;
-        // Inside AppleTalk Ch. 13 p. 13-18 Figure 13-4). Placed after all lower-bit
-        // fixed parameters and before variable-length LongName/ShortName strings.
+        // Bit 13 (0x2000):
+        // - AFP 3.0+: 2-byte UTF8Name offset (pointing to 4B TextEncodingHint + 2B length + UTF-8 bytes)
+        // - AFP 2.0–2.3: 6-byte ProDOS Info (Apple IIgs GS/OS, Inside AppleTalk Figure 13-4)
         if bitmap & 0x2000 != 0 {
-            entry.append(Self.proDOSInfo6(for: item))
+            if isAFP3 {
+                utf8NameOffset = entry.count
+                entry.append(contentsOf: UInt16(0).bigEndianBytes)
+            } else {
+                entry.append(Self.proDOSInfo6(for: item))
+            }
         }
 
-        // Append names at end and update offsets
+        // Bit 14 (0x4000, AFP 3.0+ files only): ExtRsrcForkLen (8B UInt64 BE)
+        if isAFP3 && !item.isDirectory && bitmap & 0x4000 != 0 {
+            entry.append(contentsOf: UInt64(max(0, item.resourceForkLength)).bigEndianBytes)
+        }
+
+        // Bit 15 (0x8000, AFP 3.0+ files & directories): UnixPrivs (16B: UID, GID, Permissions, UA_Permissions)
+        if isAFP3 && bitmap & 0x8000 != 0 {
+            entry.append(contentsOf: Self.unixPrivs16(
+                isDirectory: item.isDirectory,
+                uid: isGuest ? 0 : userID,
+                isReadOnlyVolume: isReadOnlyVolume
+            ))
+        }
+
+        // Append variable-length names at end and patch offsets relative to start of parameters
         let baseOffset = includePadByte ? 2 : 1
-        let nameBytes = MacRomanCodec.encode(item.name) ?? item.name.data(using: .utf8) ?? Data()
+        let nameBytes = MacRomanCodec.encode(item.name) ?? MacRomanCodec.encodeWithReplacement(item.name)
 
         if let offsetPos = longNameOffset {
-            let namePosition = entry.count  // Absolute position in entry
-            let relativeOffset = UInt16(namePosition - baseOffset)
-            logger.trace("buildFileDirEntry: longNameOffset pos=\(offsetPos), namePos=\(namePosition), relativeOffset=\(relativeOffset)")
+            let relativeOffset = UInt16(entry.count - baseOffset)
             entry[offsetPos] = UInt8((relativeOffset >> 8) & 0xFF)
             entry[offsetPos + 1] = UInt8(relativeOffset & 0xFF)
 
@@ -636,14 +815,25 @@ extension AFPSessionHandler {
         }
 
         if let offsetPos = shortNameOffset {
-            let namePosition = entry.count  // Absolute position in entry
-            let relativeOffset = UInt16(namePosition - baseOffset)
+            let relativeOffset = UInt16(entry.count - baseOffset)
             entry[offsetPos] = UInt8((relativeOffset >> 8) & 0xFF)
             entry[offsetPos + 1] = UInt8(relativeOffset & 0xFF)
 
             // Short name (Pascal string, up to 12 chars - 8.3 format)
             entry.append(UInt8(min(nameBytes.count, 12)))
             entry.append(nameBytes.prefix(12))
+        }
+
+        if let offsetPos = utf8NameOffset {
+            let relativeOffset = UInt16(entry.count - baseOffset)
+            entry[offsetPos] = UInt8((relativeOffset >> 8) & 0xFF)
+            entry[offsetPos + 1] = UInt8(relativeOffset & 0xFF)
+
+            // AFP 3.0+ UTF8Name: TextEncodingHint (4B = 0x08000103) + Length (2B BE) + NFD UTF-8 bytes
+            let utf8Bytes = Array(AFPPathname.wireUTF8Bytes(for: item.name).prefix(Int(UInt16.max)))
+            entry.append(contentsOf: Self.utf8TextEncodingHint.bigEndianBytes)
+            entry.append(contentsOf: UInt16(utf8Bytes.count).bigEndianBytes)
+            entry.append(contentsOf: utf8Bytes)
         }
 
         logger.trace("buildFileDirEntry: name='\(item.name)' isDir=\(item.isDirectory) bitmap=0x\(bitmap.hex(4)) entry.count=\(entry.count) fullHex=\(entry.hex(separator: " "))")

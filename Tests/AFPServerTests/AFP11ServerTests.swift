@@ -265,7 +265,15 @@ struct AFP11ServerTests {
         let tcpServer = try await AFPServerCore(config: tcpConfig, volumes: [volume])
         let tcpRaw = await tcpServer.buildServerInfo(forTCP: true, tcpPort: 548)
         let tcpInfo = try AFPServerInfo(data: tcpRaw)
-        #expect(tcpInfo.afpVersions == ["AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"])
+        #expect(tcpInfo.afpVersions == ["AFP3.2", "AFP3.1", "AFPX03", "AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"])
+        #expect(tcpInfo.serverFlags.contains(.supportsUTF8ServerName))
+        #expect(tcpInfo.utf8ServerName == "DualHost")
+
+        // Classic AppleTalk/ASP GetStatus on the same dual-stack server MUST NOT advertise AFP 3.x
+        let aspOnDualRaw = await tcpServer.buildServerInfo(forTCP: false, tcpPort: 548)
+        let aspOnDualInfo = try AFPServerInfo(data: aspOnDualRaw)
+        #expect(aspOnDualInfo.afpVersions == ["AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"])
+        #expect(!aspOnDualInfo.serverFlags.contains(.supportsUTF8ServerName))
 
         // AFPVersionNegotiator prefers AFP 2.x/3.x when present and falls back to AFP 1.1 when 1.1-only
         #expect(AFPVersionNegotiator.selectVersion(serverVersions: atInfo.afpVersions) == .afp21)

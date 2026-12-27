@@ -1411,6 +1411,9 @@ actor ASPServerSessionImpl: AFPServerSession {
 
     nonisolated let clientAddress: AppleTalkAddress
     public nonisolated var workstationAddress: AppleTalkAddress? { clientAddress }
+    /// Classic AppleTalk/ASP strictly supports AFP 1.1–2.2 (AFP 3.x is TCP/DSI-only per Apple AFP spec).
+    public nonisolated var supportsAFP3: Bool { false }
+    public nonisolated var maxReplyQuantum: Int { kATPMaxTransactionPayload }
     private weak var server: ASPServer?
     private var isClosed = false
     /// The server is stopping (`beginDrain`): no new command is handed to

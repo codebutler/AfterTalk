@@ -121,8 +121,13 @@ public struct SettableFileDirParams: Sendable, Equatable {
     public var groupID: UInt32 = 0
     /// 4-byte Access Rights (bit 12 `0x1000`, `FPSetDirParms` only).
     public var accessRights: UInt32 = 0
-    /// 6-byte ProDOS Info (bit 13 `0x2000`, AFP 2.0+ only; *Inside AppleTalk* p. 13-18 Figure 13-4).
+    /// 6-byte ProDOS Info (bit 13 `0x2000`, AFP 2.0–2.3 only; *Inside AppleTalk* p. 13-18 Figure 13-4).
     public var proDOSInfo: Data = Data(count: AFPProDOSInfo.wireLength)
+    /// AFP 3.0+ UNIX privileges (bit 15 `0x8000`, 16 bytes: UID, GID, Permissions, UA_Permissions).
+    public var unixUID: UInt32 = 0
+    public var unixGID: UInt32 = 0
+    public var unixPermissions: UInt32 = 0
+    public var unixAccessRights: UInt32 = 0
 
     public static let attributesBit: UInt16 = 1 << 0
     public static let creationDateBit: UInt16 = 1 << 2
@@ -133,12 +138,13 @@ public struct SettableFileDirParams: Sendable, Equatable {
     public static let groupIDBit: UInt16 = 1 << 11
     public static let accessRightsBit: UInt16 = 1 << 12
     public static let proDOSInfoBit: UInt16 = 1 << 13
+    public static let unixPrivsBit: UInt16 = 1 << 15
 
     public init() {}
 
     /// Parses the parameters that follow the pathname, in ascending bitmap order
-    /// (*Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-132–13-138).
-    public init(bitmap: UInt16, parameters: Data) throws {
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-132–13-138; *Apple Filing Protocol Reference* AFP 3.0+).
+    public init(bitmap: UInt16, parameters: Data, isAFP3: Bool = false) throws {
         self.bitmap = bitmap
         var at = parameters.startIndex
         func take(_ n: Int) throws -> Data {
@@ -156,7 +162,13 @@ public struct SettableFileDirParams: Sendable, Equatable {
         if bitmap & Self.ownerIDBit != 0 { ownerID = try u32() }
         if bitmap & Self.groupIDBit != 0 { groupID = try u32() }
         if bitmap & Self.accessRightsBit != 0 { accessRights = try u32() }
-        if bitmap & Self.proDOSInfoBit != 0 { proDOSInfo = try take(AFPProDOSInfo.wireLength) }
+        if !isAFP3 && bitmap & Self.proDOSInfoBit != 0 { proDOSInfo = try take(AFPProDOSInfo.wireLength) }
+        if isAFP3 && bitmap & Self.unixPrivsBit != 0 {
+            unixUID = try u32()
+            unixGID = try u32()
+            unixPermissions = try u32()
+            unixAccessRights = try u32()
+        }
     }
 }
 

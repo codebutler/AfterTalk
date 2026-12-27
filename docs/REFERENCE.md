@@ -734,8 +734,8 @@ When connected to an AFP server, the following commands are available:
 - Cleartext Password (`Cleartxt Passwrd`)
 - Randnum Exchange (`Randnum Exchange`)
 - 2-Way Randnum Exchange (`2-Way Randnum exchange`)
-- DHCAST128 (`DHCAST128`, client & server) and DHX2 (`DHX2`, client for AFP 3.x servers)
-- Password change (`FPChangePassword` `0x24`, client & server across Cleartext, Randnum, and 2-round-trip DHCAST128)
+- DHCAST128 (`DHCAST128`, client & server) and DHX2 (`DHX2`, client & server for AFP 3.x / Mac OS X)
+- Password change (`FPChangePassword` `0x24`, client & server across Cleartext, Randnum, 2-round-trip DHCAST128, and 3-round-trip DHX2)
 
 ### Transport & Discovery Protocols
 - **TCP/DSI** - AFP over TCP/IP (port 548) client & server, with Bonjour (`_afpovertcp._tcp`) and SLPv1/SLPv2 (UDP 427) discovery and advertisement
@@ -765,12 +765,11 @@ When connected to an AFP server, the following commands are available:
 - Desktop database (DTDB) icon & application mapping support
 
 ### Protocol Support
-- AFP 1.1 (System 6.0.x AppleShare, AppleShare Workstation Boot, Apple IIgs GS/OS), AFP 2.0 (including 6-byte `ProDOS Info` for Apple IIgs GS/OS), 2.1, and 2.2 (client & server), plus AFP 3.x (client: UTF-8 filenames, `FPLoginExt`, DHX2/DHCAST128)
+- AFP 1.1 (System 6.0.x AppleShare, AppleShare Workstation Boot, Apple IIgs GS/OS), AFP 2.0 (including 6-byte `ProDOS Info` for Apple IIgs GS/OS), 2.1, 2.2, and AFP 3.0 / 3.1 / 3.2 (`AFPX03` / `AFP3.1` / `AFP3.2` over TCP/DSI for Mac OS X 10.0–10.6: `FPLoginExt`, DHX2 UAM, UTF-8 long filenames with NFC/NFD normalization, 64-bit `>2 GB` `FPReadExt`/`FPWriteExt`/`FPByteRangeLockExt`/`FPSetForkParms`, `FPEnumerateExt`/`FPEnumerateExt2`, `FPGetSessionToken`/`FPDisconnectOldSession`, and 64-bit volume capacities) — client & server
 - AFP server messages (`FPGetSrvrMsg`, MacRoman & AFP 3.0+ UTF-8) and asynchronous ASP/DSI Attention notifications (login greetings, live server broadcasts, ASIP 6.2.0 shutdown countdown cadence, cancellations, targeted user disconnect, `0x3001` server notifications, and disconnect/crash notices)
-- MacRoman filename encoding and AppleDouble format
+- MacRoman & UTF-8 (`kFPUTF8Name`) filename encoding and AppleDouble format
 
 ### Not Yet Supported
-- AFP 3.x server mode (server currently implements AFP 1.1 / 2.0 / 2.1 / 2.2)
 - Kerberos (`Client Krb v2`) authentication
 
 ## FSKit Extension (macOS 26+)
@@ -789,7 +788,7 @@ AfterTalk/
 ├── Sources/
 │   ├── AFPFuse/               # Pure-Swift Linux FUSE 3 filesystem & /dev/fuse mount driver
 │   ├── AFPProtocol/           # AFP 1.1/2.x/3.x client, DSI, & AppleTalk ASP transport
-│   ├── AFPServer/             # AFP 1.1/2.x file server (ASP/EtherTalk, LToUDP, TashTalk, TCP/DSI, SLP, ProDOS Info, & P2P ACLs)
+│   ├── AFPServer/             # AFP 1.1/2.x/3.x file server (ASP/EtherTalk, LToUDP, TashTalk, TCP/DSI, SLP, DHX2, UTF-8, 64-bit Ext, ProDOS Info, & P2P ACLs)
 │   ├── AFPSession/            # High-level AFP session management
 │   ├── ARAPServer/            # ARAP 1.0/2.0 dial-in server (MNP4 async framing, DES auth, AT modem, RouterPort)
 │   ├── AfterTalkCLI/          # CLI tool (aft: talk, afp, print, ppc, macip, time, netboot, router, p2p, proxy, ana, timbuktu, mac, mcp)

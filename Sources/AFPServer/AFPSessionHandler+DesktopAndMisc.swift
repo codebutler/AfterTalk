@@ -137,7 +137,7 @@ extension AFPSessionHandler {
             let (entry, directoryID, _) = try desktopTarget(&reader)
             let creator = try reader.u32()
             let tag = try reader.u32()
-            let path = try reader.pathname()
+            let path = try reader.pathname(allowUTF8: isAFP3)
             if isReadOnly(entry) { return r(.accessDenied) }
             let file = try await lookUp(entry, directoryID, path)
             guard !file.isDirectory else { return r(.objectTypeErr) }
@@ -155,7 +155,7 @@ extension AFPSessionHandler {
         do {
             let (entry, directoryID, _) = try desktopTarget(&reader)
             let creator = try reader.u32()
-            let path = try reader.pathname()
+            let path = try reader.pathname(allowUTF8: isAFP3)
             if isReadOnly(entry) { return r(.accessDenied) }
             let file = try await lookUp(entry, directoryID, path)
             let removed = try await withDesktop(entry.volume) {
@@ -190,7 +190,7 @@ extension AFPSessionHandler {
             }
             var response = Data(bitmap.bigEndianBytes)
             response.append(contentsOf: mapping.tag.bigEndianBytes)
-            response.append(fileParameters(item: file, bitmap: bitmap))
+            response.append(fileParameters(item: file, bitmap: bitmap, isReadOnlyVolume: isReadOnly(entry)))
             return .success(response)
         } catch {
             return failure(error)
@@ -201,7 +201,7 @@ extension AFPSessionHandler {
         var reader = AFPRequestReader(payload, at: 2)
         do {
             let (entry, directoryID, _) = try desktopTarget(&reader)
-            let path = try reader.pathname()
+            let path = try reader.pathname(allowUTF8: isAFP3)
             reader.alignEven()
             let comment = try reader.pascal()
             if isReadOnly(entry) { return r(.accessDenied) }
@@ -219,7 +219,7 @@ extension AFPSessionHandler {
         var reader = AFPRequestReader(payload, at: 2)
         do {
             let (entry, directoryID, _) = try desktopTarget(&reader)
-            let path = try reader.pathname()
+            let path = try reader.pathname(allowUTF8: isAFP3)
             if isReadOnly(entry) { return r(.accessDenied) }
             let node = try await lookUp(entry, directoryID, path)
             let existed = try await withDesktop(entry.volume) { try await $0.setComment(nodeID: node.nodeID, comment: nil) }
@@ -233,7 +233,7 @@ extension AFPSessionHandler {
         var reader = AFPRequestReader(payload, at: 2)
         do {
             let (entry, directoryID, _) = try desktopTarget(&reader)
-            let path = try reader.pathname()
+            let path = try reader.pathname(allowUTF8: isAFP3)
             let node = try await lookUp(entry, directoryID, path)
             guard let comment = try await withDesktop(entry.volume, { try await $0.comment(nodeID: node.nodeID) }) else {
                 return r(.itemNotFound)
@@ -247,7 +247,10 @@ extension AFPSessionHandler {
 
     // MARK: - ID & Name Mapping
 
-    /// FPMapID: subfunction 1 user ID → name, 2 group ID → name.
+    /// `FPMapID` (`0x15` / `21`):
+    /// - Subfunctions `1` (UID → MacRoman pstr), `2` (GID → MacRoman pstr)
+    /// - AFP 3.0+ subfunctions `3` (UID → `UInt16 BE len + UTF-8`), `4` (GID → `UInt16 BE len + UTF-8`)
+    ///   (*Apple Filing Protocol Reference*, `FPMapID`).
     func handleMapID(_ payload: Data) async -> AFPServerResponse {
         var reader = AFPRequestReader(payload, at: 1)
         guard let function = try? reader.u8(), let mapID = try? reader.u32() else { return r(.paramErr) }
@@ -261,17 +264,44 @@ extension AFPSessionHandler {
             return .success(Data([UInt8(name.count)]) + name)
         case 2:
             return mapID == 0 ? .success(Data([0])) : r(.itemNotFound)
+        case 3 where isAFP3:
+            if mapID == 0 { return .success(Data(UInt16(0).bigEndianBytes)) }
+            let users = await allUsers()
+            let index = Int(mapID) - 2
+            guard index >= 0, index < users.count else { return r(.itemNotFound) }
+            let utf8 = Array(users[index].username.utf8.prefix(Int(UInt16.max)))
+            var out = Data(UInt16(utf8.count).bigEndianBytes)
+            out.append(contentsOf: utf8)
+            return .success(out)
+        case 4 where isAFP3:
+            return mapID == 0 ? .success(Data(UInt16(0).bigEndianBytes)) : r(.itemNotFound)
         default:
             return r(.paramErr)
         }
     }
 
-    /// FPMapName: subfunction 3 user name → ID, 4 group name → ID.
+    /// `FPMapName` (`0x16` / `22`):
+    /// - Subfunctions `3` (MacRoman user → UID), `4` (MacRoman group → GID)
+    /// - AFP 3.0+ subfunctions `1` (`UInt16 BE len + UTF-8` user → UID), `2` (`UInt16 BE len + UTF-8` group → GID)
+    ///   (*Apple Filing Protocol Reference*, `FPMapName`).
     func handleMapName(_ payload: Data) async -> AFPServerResponse {
         var reader = AFPRequestReader(payload, at: 1)
-        guard let function = try? reader.u8(), let name = try? reader.pascal() else { return r(.paramErr) }
+        guard let function = try? reader.u8() else { return r(.paramErr) }
         switch function {
+        case 1 where isAFP3:
+            guard let len = try? reader.u16(), let name = try? reader.take(Int(len)) else { return r(.paramErr) }
+            if name.isEmpty { return .success(Data(UInt32(0).bigEndianBytes)) }
+            let users = await allUsers()
+            guard let user = await findUser(name, isUTF8: true),
+                  let index = users.firstIndex(where: { MacRomanFastRelString.equal($0.username, user.username) }) else {
+                return r(.itemNotFound)
+            }
+            return .success(Data((UInt32(index) + 2).bigEndianBytes))
+        case 2 where isAFP3:
+            guard let len = try? reader.u16(), let name = try? reader.take(Int(len)) else { return r(.paramErr) }
+            return name.isEmpty ? .success(Data(UInt32(0).bigEndianBytes)) : r(.itemNotFound)
         case 3:
+            guard let name = try? reader.pascal() else { return r(.paramErr) }
             if name.isEmpty { return .success(Data(UInt32(0).bigEndianBytes)) }
             let users = await allUsers()
             guard let user = await findUser(name),
@@ -280,6 +310,7 @@ extension AFPSessionHandler {
             }
             return .success(Data((UInt32(index) + 2).bigEndianBytes))
         case 4:
+            guard let name = try? reader.pascal() else { return r(.paramErr) }
             return name.isEmpty ? .success(Data(UInt32(0).bigEndianBytes)) : r(.itemNotFound)
         default:
             return r(.paramErr)
@@ -288,12 +319,30 @@ extension AFPSessionHandler {
 
     // MARK: - Shared File Parameter Encoding
 
-    /// The AFP 1.1 file bitmap bits (0-10); AFP 2.0+ also supports bit 13 (`ProDOSInfo`, `0x2000`).
+    /// The AFP 1.1 file bitmap bits (0-10); AFP 2.0–2.3 adds bit 13 (`ProDOSInfo`);
+    /// AFP 3.0+ adds bits 11–15 (`ExtDataForkLen`, `LaunchLimit`, `UTF8Name`, `ExtRsrcForkLen`, `UnixPrivs`).
     static let fileBitmapBits: UInt16 = 0x07FF
 
-    /// File parameters in bitmap order, without the File/Dir flag; name
-    /// offsets are measured from the start of these parameters.
-    func fileParameters(item: ServerFileInfo, bitmap: UInt16) -> Data {
+    /// Standard AFP 3.0+ UTF-8 TextEncodingHint (`kTextEncodingUnicodeDefault` / `kUnicodeUTF8Format`).
+    static let utf8TextEncodingHint: UInt32 = 0x0800_0103
+
+    /// Encode the 16-byte AFP 3.0+ `FPUnixPrivs` block (`UID`, `GID`, `Permissions`, `UA_Permissions`).
+    static func unixPrivs16(isDirectory: Bool, uid: UInt32, isReadOnlyVolume: Bool) -> Data {
+        let mode: UInt32 = isDirectory
+            ? (isReadOnlyVolume ? 0o040555 : 0o040755)
+            : (isReadOnlyVolume ? 0o100444 : 0o100644)
+        let uaRights: UInt32 = isReadOnlyVolume ? 0x83_03_03_03 : 0x87_07_07_07
+        var out = Data(capacity: 16)
+        out.append(contentsOf: uid.bigEndianBytes)
+        out.append(contentsOf: UInt32(0).bigEndianBytes) // GID
+        out.append(contentsOf: mode.bigEndianBytes)
+        out.append(contentsOf: uaRights.bigEndianBytes)
+        return out
+    }
+
+    /// File parameters in ascending bitmap order, without the File/Dir flag; variable-length name
+    /// offsets (`LongName`, `ShortName`, `UTF8Name`) are measured from the start of these parameters.
+    func fileParameters(item: ServerFileInfo, bitmap: UInt16, isReadOnlyVolume: Bool = false) -> Data {
         var params = Data()
         if bitmap & 0x0001 != 0 {
             let wireAttrs = protocolVersion.wireAttributes(raw: item.attributes, isDirectory: false)
@@ -306,12 +355,42 @@ extension AFPSessionHandler {
         if bitmap & 0x0020 != 0 { params.append(Self.finderInfo32(item.finderInfo)) }
         var longNameAt: Int?
         var shortNameAt: Int?
+        var utf8NameAt: Int?
         if bitmap & 0x0040 != 0 { longNameAt = params.count; params.append(contentsOf: [0, 0]) }
         if bitmap & 0x0080 != 0 { shortNameAt = params.count; params.append(contentsOf: [0, 0]) }
         if bitmap & 0x0100 != 0 { params.append(contentsOf: item.nodeID.bigEndianBytes) }
-        if bitmap & 0x0200 != 0 { params.append(contentsOf: Self.forkLength(item.dataForkLength).bigEndianBytes) }
-        if bitmap & 0x0400 != 0 { params.append(contentsOf: Self.forkLength(item.resourceForkLength).bigEndianBytes) }
-        if bitmap & 0x2000 != 0 { params.append(Self.proDOSInfo6(for: item)) }
+        if bitmap & 0x0200 != 0 {
+            let len = isAFP3 ? UInt32(clamping: max(0, item.dataForkLength)) : Self.forkLength(item.dataForkLength)
+            params.append(contentsOf: len.bigEndianBytes)
+        }
+        if bitmap & 0x0400 != 0 {
+            let len = isAFP3 ? UInt32(clamping: max(0, item.resourceForkLength)) : Self.forkLength(item.resourceForkLength)
+            params.append(contentsOf: len.bigEndianBytes)
+        }
+        if isAFP3 && bitmap & 0x0800 != 0 {
+            params.append(contentsOf: UInt64(max(0, item.dataForkLength)).bigEndianBytes)
+        }
+        if isAFP3 && bitmap & 0x1000 != 0 {
+            params.append(contentsOf: UInt16(0).bigEndianBytes) // LaunchLimit
+        }
+        if bitmap & 0x2000 != 0 {
+            if isAFP3 {
+                utf8NameAt = params.count
+                params.append(contentsOf: [0, 0])
+            } else {
+                params.append(Self.proDOSInfo6(for: item))
+            }
+        }
+        if isAFP3 && bitmap & 0x4000 != 0 {
+            params.append(contentsOf: UInt64(max(0, item.resourceForkLength)).bigEndianBytes)
+        }
+        if isAFP3 && bitmap & 0x8000 != 0 {
+            params.append(contentsOf: Self.unixPrivs16(
+                isDirectory: false,
+                uid: isGuest ? 0 : userID,
+                isReadOnlyVolume: isReadOnlyVolume
+            ))
+        }
         let name = MacRomanCodec.encodeWithReplacement(item.name)
         for (at, limit) in [(longNameAt, 31), (shortNameAt, 12)] {
             guard let at else { continue }
@@ -321,6 +400,15 @@ extension AFPSessionHandler {
             let bytes = name.prefix(limit)
             params.append(UInt8(bytes.count))
             params.append(bytes)
+        }
+        if let at = utf8NameAt {
+            let offset = UInt16(params.count)
+            params[params.startIndex + at] = UInt8(offset >> 8)
+            params[params.startIndex + at + 1] = UInt8(offset & 0xFF)
+            let utf8Bytes = Array(AFPPathname.wireUTF8Bytes(for: item.name).prefix(Int(UInt16.max)))
+            params.append(contentsOf: Self.utf8TextEncodingHint.bigEndianBytes)
+            params.append(contentsOf: UInt16(utf8Bytes.count).bigEndianBytes)
+            params.append(contentsOf: utf8Bytes)
         }
         return params
     }

@@ -19,8 +19,8 @@ extension AFPSessionHandler {
     static let maxLoginFailuresPerSession = 5
 
     /// The only calls an unauthenticated session may make (FPGetSrvrInfo
-    /// travels as ASP GetStatus and never reaches a session).
-    static let preLoginCommands: Set<UInt8> = [0x12, 0x13]
+    /// travels as ASP/DSI GetStatus and never reaches a session).
+    static let preLoginCommands: Set<UInt8> = [0x12, 0x13, 0x3F]
 
     // MARK: - Login & Logout
 
@@ -38,6 +38,10 @@ extension AFPSessionHandler {
         guard let parsedVersion = AFPServerProtocolVersion(wireString: version) else {
             return r(.badVersNum)
         }
+        // Per Apple's AFP 3.x specification, AFP 3.0/3.1/3.2 run exclusively over TCP/DSI.
+        if parsedVersion.isAFP3 && !session.supportsAFP3 {
+            return r(.badVersNum)
+        }
         guard !isLoggedIn else { return r(.miscErr) }  // "User is already authenticated"
         guard !shared.isGoingDown else { return r(.serverGoingDown) }
         // Only a UAM this server advertised (FPGetSrvrInfo) for this session's origin.
@@ -51,9 +55,10 @@ extension AFPSessionHandler {
         }
         // Inside AppleTalk Ch. 13 pp. 13-29–13-30 & AFP 2.1 pp. 3–5: AFP 1.1 only defines
         // "No User Authent", "Cleartxt Passwrd", and "Randnum Exchange".
-        if parsedVersion == .afp11 && (uam == .twoWayRandnum || uam == .dhcast128) {
+        if parsedVersion == .afp11 && (uam == .twoWayRandnum || uam == .dhcast128 || uam == .dhx2) {
             return r(.badUAM)
         }
+        pendingLogin?.zeroFill()
         pendingLogin = nil
         // AFP 2.1: a login that has failed too often is refused as if the
         // account were disabled (afpParmErr). Keyed by per-client endpoint (IP for DSI,
@@ -90,17 +95,7 @@ extension AFPSessionHandler {
             } catch {
                 return r(.paramErr)
             }
-            var challenge = [UInt8](repeating: 0, count: 8)
-            var rng = SystemRandomNumberGenerator()
-            for index in challenge.indices { challenge[index] = rng.next() }
-            let id = nextLoginID
-            nextLoginID = nextLoginID == UInt16.max ? 1 : nextLoginID + 1
-            // An unknown user gets a challenge too, and fails at LoginCont.
-            let user = await findUser(name)
-            pendingLogin = PendingLogin(id: id, user: user, uam: uam, challenge: challenge, version: version)
-            var reply = Data(id.bigEndianBytes)
-            reply.append(contentsOf: challenge)
-            return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: reply)
+            return await startRandnumLogin(name: name, uam: uam, version: version, utf8Name: parsedVersion.isAFP3)
 
         case .dhcast128:
             // Verified against AppleShare Client 3.8.8/3.9.4 (uamc -4096 :: FUN_000007e2) &
@@ -114,37 +109,255 @@ extension AFPSessionHandler {
             } catch {
                 return r(.paramErr)
             }
-            let id = nextLoginID
-            nextLoginID = nextLoginID == UInt16.max ? 1 : nextLoginID + 1
-            let user = await findUser(name)
+            return await startDHCAST128Login(name: name, ma: ma, version: version, utf8Name: parsedVersion.isAFP3)
+
+        case .dhx2:
+            // AFP 2.2 / 3.x DHX2 over FPLogin (0x12):
+            //   [0x12] | pstr(version) | pstr("DHX2") | pstr(user) | [evenPad]
+            let name: [UInt8]
             do {
-                let (dhSession, replyPayload) = try DHCAST128Auth.createServerChallenge(clientMa: ma, id: id)
-                pendingLogin = PendingLogin(
-                    id: id,
-                    user: user,
-                    uam: .dhcast128,
-                    challenge: [],
-                    dhcastKey: dhSession.sessionKey,
-                    dhcastNonce: dhSession.serverNonce,
-                    version: version
-                )
-                return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+                name = try reader.pascal()
             } catch {
                 return r(.paramErr)
             }
+            return await startDHX2Login(name: name, version: version, utf8Name: parsedVersion.isAFP3)
+        }
+    }
+
+    /// Handle `FPLoginExt` (`0x3F` / `63`; *Apple Filing Protocol Reference*, AFP 3.0+).
+    ///
+    /// Wire request layout:
+    /// - Byte 0: `0x3F` (`FPLoginExt`)
+    /// - Byte 1: `Pad` (`0x00`)
+    /// - Bytes 2..3: `Flags` (`UInt16` BE, `0x0000`)
+    /// - `AFPVersion`: Pascal string (must be AFP 3.0+: `"AFPX03"`, `"AFP3.1"`, `"AFP3.2"`)
+    /// - `UAM`: Pascal string
+    /// - `UserName`: Typed string (`type 3`: `UInt16 BE len + UTF-8`, no 4B hint; or type 1/2 Pascal)
+    /// - `PathName`: Typed string (directory service name, typically empty `[0x03, 0x00, 0x00]`)
+    /// - `[evenPad] + UserAuthInfo`: UAM-specific authentication payload
+    ///
+    /// Preserves verified P2P peer Guest (`"No User Authent"`) bypass identically to `FPLogin`.
+    func handleLoginExt(_ payload: Data) async -> AFPServerResponse {
+        var reader = AFPRequestReader(payload, at: 2)
+        let version: String, uamName: String
+        let userNameTyped: (type: UInt8, bytes: [UInt8])
+        do {
+            _ = try reader.u16() // Flags (reserved = 0x0000)
+            version = try reader.string()
+            uamName = try reader.string()
+            userNameTyped = try reader.typedLoginName()
+            _ = try reader.typedLoginName() // PathName (optional directory service name)
+        } catch {
+            return r(.paramErr)
+        }
+        logger.debug("LoginExt: version='\(version)' UAM='\(uamName)'")
+
+        guard let parsedVersion = AFPServerProtocolVersion(wireString: version),
+              parsedVersion.isAFP3,
+              session.supportsAFP3 else {
+            return r(.badVersNum)
+        }
+        guard !isLoggedIn else { return r(.miscErr) }
+        guard !shared.isGoingDown else { return r(.serverGoingDown) }
+
+        // Enforce per-origin UAM advertisement (honors verified P2P peer Guest bypass).
+        let origin = resolvedSessionOrigin
+        guard let uam = AFPServerUAM(name: uamName),
+              config.advertisedUAMs(for: origin).contains(where: { AFPServerUAM(name: $0) == uam }) else {
+            return r(.badUAM)
+        }
+        pendingLogin?.zeroFill()
+        pendingLogin = nil
+
+        if loginFailures >= Self.maxLoginFailuresPerSession || loginThrottle.isLockedOut(session.clientThrottleKey) {
+            return r(.paramErr)
+        }
+
+        let isUTF8Name = userNameTyped.type == 3
+        switch uam {
+        case .guest:
+            return await completeLogin(user: nil, version: version)
+
+        case .cleartext:
+            let password: [UInt8]
+            do {
+                reader.alignEven()
+                password = try reader.take(8)
+            } catch {
+                return r(.paramErr)
+            }
+            let user = await findUser(userNameTyped.bytes, isUTF8: isUTF8Name)
+            let stored = Self.paddedPassword(Self.expectedPasswordBytes(for: user, useUTF8: true))
+            let matches = Self.constantTimeEqual(stored, password) && user != nil
+            guard matches, let user else { return loginFailed() }
+            return await completeLogin(user: user, version: version)
+
+        case .randnum, .twoWayRandnum:
+            return await startRandnumLogin(name: userNameTyped.bytes, uam: uam, version: version, utf8Name: isUTF8Name)
+
+        case .dhcast128:
+            let ma: [UInt8]
+            do {
+                reader.alignEven()
+                ma = try reader.take(DHCAST128Auth.keyLength)
+            } catch {
+                return r(.paramErr)
+            }
+            return await startDHCAST128Login(name: userNameTyped.bytes, ma: ma, version: version, utf8Name: isUTF8Name)
+
+        case .dhx2:
+            return await startDHX2Login(name: userNameTyped.bytes, version: version, utf8Name: isUTF8Name)
+        }
+    }
+
+    private func startRandnumLogin(
+        name: [UInt8],
+        uam: AFPServerUAM,
+        version: String,
+        utf8Name: Bool
+    ) async -> AFPServerResponse {
+        var challenge = [UInt8](repeating: 0, count: 8)
+        var rng = SystemRandomNumberGenerator()
+        for index in challenge.indices { challenge[index] = rng.next() }
+        let id = nextLoginID
+        nextLoginID = nextLoginID == UInt16.max ? 1 : nextLoginID + 1
+        // An unknown user gets a challenge too, and fails at LoginCont.
+        let user = await findUser(name, isUTF8: utf8Name)
+        pendingLogin = PendingLogin(id: id, user: user, uam: uam, challenge: challenge, version: version)
+        var reply = Data(id.bigEndianBytes)
+        reply.append(contentsOf: challenge)
+        return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: reply)
+    }
+
+    private func startDHCAST128Login(
+        name: [UInt8],
+        ma: [UInt8],
+        version: String,
+        utf8Name: Bool
+    ) async -> AFPServerResponse {
+        let id = nextLoginID
+        nextLoginID = nextLoginID == UInt16.max ? 1 : nextLoginID + 1
+        let user = await findUser(name, isUTF8: utf8Name)
+        do {
+            let (dhSession, replyPayload) = try DHCAST128Auth.createServerChallenge(clientMa: ma, id: id)
+            pendingLogin = PendingLogin(
+                id: id,
+                user: user,
+                uam: .dhcast128,
+                challenge: [],
+                dhcastKey: dhSession.sessionKey,
+                dhcastNonce: dhSession.serverNonce,
+                version: version
+            )
+            return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+        } catch {
+            return r(.paramErr)
+        }
+    }
+
+    private func startDHX2Login(
+        name: [UInt8],
+        version: String,
+        utf8Name: Bool
+    ) async -> AFPServerResponse {
+        let id = nextLoginID
+        nextLoginID = nextLoginID == UInt16.max ? 1 : nextLoginID + 1
+        // Unknown users receive a real DHX2 challenge and fail at Stage 3 to avoid username enumeration.
+        let user = await findUser(name, isUTF8: utf8Name)
+        do {
+            let (stage1, replyPayload) = try DHX2Auth.createServerChallenge(id: id)
+            pendingLogin = PendingLogin(
+                id: id,
+                user: user,
+                uam: .dhx2,
+                challenge: [],
+                dhx2Stage: 1,
+                dhx2Stage1: stage1,
+                version: version
+            )
+            return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+        } catch {
+            return r(.paramErr)
         }
     }
 
     func handleLoginCont(_ payload: Data) async -> AFPServerResponse {
         guard var pending = pendingLogin else { return r(.paramErr) }
         pendingLogin = nil
-        defer {
-            for index in pending.challenge.indices { pending.challenge[index] = 0 }
-            pending.dhcastKey.zeroFill()
-            pending.dhcastNonce.zeroFill()
-        }
 
         var reader = AFPRequestReader(payload, at: 2)
+
+        if pending.uam == .dhx2 {
+            if pending.dhx2Stage == 1 {
+                // DHX2 Stage 2 (Apple AFP 3.1+ Reference / Netatalk uams_dhx2):
+                //   [0x13, 0x00] | ID(2) | Ma(keyLength) | CAST128-CBC(K, C2SIV, clientNonce[16])(16)
+                // Reply (-5001 kFPAuthContinue, 34 bytes):
+                //   ID2(2, ID &+ 1) | CAST128-CBC(K, S2CIV, (clientNonce+1)[16] || serverNonce[16])(32)
+                defer { pending.zeroFill() }
+                guard let stage1 = pending.dhx2Stage1 else { return r(.paramErr) }
+                let id: UInt16, ma: [UInt8], encryptedClientNonce: [UInt8]
+                do {
+                    id = try reader.u16()
+                    ma = try reader.take(stage1.keyLength)
+                    encryptedClientNonce = try reader.take(DHX2Auth.stage2EncryptedNonceLength)
+                } catch {
+                    return r(.paramErr)
+                }
+                guard id == pending.id else { return loginFailed() }
+                do {
+                    let (stage2, replyPayload) = try DHX2Auth.processClientStage2(
+                        clientMa: ma,
+                        encryptedClientNonce: encryptedClientNonce,
+                        stage1: stage1
+                    )
+                    // Advance pending login to Stage 3 (Stage 1 private key is zeroed by defer above).
+                    pendingLogin = PendingLogin(
+                        id: stage2.id,
+                        user: pending.user,
+                        uam: .dhx2,
+                        challenge: [],
+                        dhx2Stage: 2,
+                        dhx2Stage2: stage2,
+                        version: pending.version
+                    )
+                    return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+                } catch {
+                    return loginFailed()
+                }
+            } else if pending.dhx2Stage == 2 {
+                // DHX2 Stage 3:
+                //   [0x13, 0x00] | ID2(2) | CAST128-CBC(K, C2SIV, (serverNonce+1)[16] || password[256])(272)
+                defer { pending.zeroFill() }
+                guard let stage2 = pending.dhx2Stage2 else { return r(.paramErr) }
+                let id2: UInt16, ciphertext: [UInt8]
+                do {
+                    id2 = try reader.u16()
+                    ciphertext = try reader.take(DHX2Auth.loginStage3CiphertextLength)
+                } catch {
+                    return r(.paramErr)
+                }
+                guard id2 == pending.id else { return loginFailed() }
+                var candidatePwd: [UInt8]
+                do {
+                    candidatePwd = try DHX2Auth.decryptClientLoginStage3(ciphertext: ciphertext, session: stage2)
+                } catch {
+                    return loginFailed()
+                }
+                defer { candidatePwd.zeroFill() }
+
+                let useUTF8 = AFPServerProtocolVersion(wireString: pending.version)?.isAFP3 ?? false
+                let stored = Self.paddedPassword256(Self.expectedPasswordBytes(for: pending.user, useUTF8: useUTF8))
+                let presented = Self.paddedPassword256(candidatePwd)
+                let matches = Self.constantTimeEqual(stored, presented) && pending.user != nil
+                guard matches, let user = pending.user else { return loginFailed() }
+                return await completeLogin(user: user, version: pending.version)
+            } else {
+                pending.zeroFill()
+                return r(.paramErr)
+            }
+        }
+
+        defer { pending.zeroFill() }
 
         if pending.uam == .dhcast128 {
             // DHCAST128 Stage 2 (uamc -4096 :: FUN_000007e2):
@@ -171,7 +384,8 @@ extension AFPSessionHandler {
             defer { candidatePwd.zeroFill() }
 
             // Constant-time comparison padded to 64 bytes (full DHCAST128 password field width)
-            let stored = Self.paddedPassword64(pending.user?.passwordBytes ?? Self.unknownUserPassword)
+            let useUTF8 = AFPServerProtocolVersion(wireString: pending.version)?.isAFP3 ?? false
+            let stored = Self.paddedPassword64(Self.expectedPasswordBytes(for: pending.user, useUTF8: useUTF8))
             let presented = Self.paddedPassword64(candidatePwd)
             let matches = Self.constantTimeEqual(stored, presented) && pending.user != nil
             guard matches, let user = pending.user else { return loginFailed() }
@@ -210,9 +424,105 @@ extension AFPSessionHandler {
         awaitingPasswordChange = false
         isGuest = false
         username = nil
+        pendingLogin?.zeroFill()
+        pendingLogin = nil
         pendingPasswordChange?.zeroFill()
         pendingPasswordChange = nil
+        shared.removeSessionTokens(for: id)
+        sessionToken = nil
         return .success()
+    }
+
+    // MARK: - AFP 3.1+ Session Management (`FPGetSessionToken`, `FPDisconnectOldSession`, `FPZzzzz`)
+
+    /// Handle `FPGetSessionToken` (`0x40` / `64`; *Apple Filing Protocol Reference*, AFP 3.0/3.1+).
+    ///
+    /// Wire request:
+    /// - Byte 0: `0x40`, Byte 1: `0x00` (Pad)
+    /// - Bytes 2..3: `Type` (`UInt16` BE: `0` = `kLoginWithoutID`, `1` = `kLoginWithID`,
+    ///   `2` = `kReconnWithID`, `3` = `kLoginWithTimeAndID`, `4` = `kReconnWithTimeAndID`, etc.)
+    /// - Optional for `Type != 0`: `IDLength` (`UInt32` BE), optional `TimeStamp` (`UInt32` BE
+    ///   when `Type == 3 || Type == 4`), and `ID` (`IDLength` bytes).
+    ///
+    /// Wire reply (`kFPNoErr`): `TokenLength` (`UInt32` BE = `16`) + opaque 16-byte `Token`.
+    /// Mac OS X 10.2–10.6 Finder routinely calls `FPGetSessionToken(kLoginWithTimeAndID = 3)`
+    /// immediately after AFP 3.1/3.2 login; returning a valid 16-byte opaque token lets mount
+    /// proceed cleanly without warnings.
+    func handleGetSessionToken(_ payload: Data) async -> AFPServerResponse {
+        guard isAFP3 else { return r(.callNotSupported) }
+        var reader = AFPRequestReader(payload, at: 2)
+        let tokenType: UInt16
+        do {
+            tokenType = try reader.u16()
+            switch tokenType {
+            case 0: // kLoginWithoutID
+                break
+            case 1, 2: // kLoginWithID, kReconnWithID
+                let idLen = Int(try reader.u32())
+                guard idLen >= 0, idLen <= 4096 else { return r(.paramErr) }
+                _ = try reader.take(idLen)
+            case 3, 4: // kLoginWithTimeAndID, kReconnWithTimeAndID (AFP 3.1+)
+                let idLen = Int(try reader.u32())
+                _ = try reader.u32() // TimeStamp
+                guard idLen >= 0, idLen <= 4096 else { return r(.paramErr) }
+                _ = try reader.take(idLen)
+            case 5, 6, 7, 8:
+                // Reconnect/Kerberos token types (we do not advertise supportsReconnect or Kerberos)
+                return r(.callNotSupported)
+            default:
+                return r(.paramErr)
+            }
+        } catch {
+            return r(.paramErr)
+        }
+
+        // Reuse or mint a 16-byte opaque session token bound to this session.
+        let token: Data
+        if let existing = sessionToken {
+            token = existing
+        } else {
+            var bytes = [UInt8](repeating: 0, count: 16)
+            var rng = SystemRandomNumberGenerator()
+            for i in bytes.indices { bytes[i] = rng.next() }
+            let minted = Data(bytes)
+            sessionToken = minted
+            shared.registerSessionToken(minted, sessionID: id)
+            token = minted
+        }
+
+        var response = Data(capacity: 4 + token.count)
+        response.append(contentsOf: UInt32(token.count).bigEndianBytes)
+        response.append(token)
+        return .success(response)
+    }
+
+    /// Handle `FPDisconnectOldSession` (`0x41` / `65`; *Apple Filing Protocol Reference*, AFP 3.0+).
+    ///
+    /// Wire request: `cmd(1) | pad(1) | Type(2) | TokenLength(4) | Token(TokenLength)`.
+    /// Consumes the referenced session token if tracked and returns `kFPNoErr` so reconnecting
+    /// Mac OS X clients complete cleanly.
+    func handleDisconnectOldSession(_ payload: Data) async -> AFPServerResponse {
+        guard isAFP3 else { return r(.callNotSupported) }
+        var reader = AFPRequestReader(payload, at: 2)
+        let token: [UInt8]
+        do {
+            _ = try reader.u16() // Type
+            let tokenLen = Int(try reader.u32())
+            guard tokenLen >= 0, tokenLen <= 4096 else { return r(.paramErr) }
+            token = try reader.take(tokenLen)
+        } catch {
+            return r(.paramErr)
+        }
+        shared.consumeSessionToken(Data(token))
+        return .success()
+    }
+
+    /// Handle `FPZzzzz` (`0x7A` / `122`; *Apple Filing Protocol Reference*, AFP 3.2+).
+    /// Sent by Mac OS X 10.4+ when entering or waking from sleep; returns `kFPNoErr` + 4-byte sleep quantum (`0`).
+    func handleZzzzz(_ payload: Data) async -> AFPServerResponse {
+        guard isAFP3 else { return r(.callNotSupported) }
+        guard payload.count >= 6 else { return r(.paramErr) }
+        return .success(Data(UInt32(0).bigEndianBytes))
     }
 
     // MARK: - Password Change
@@ -266,8 +576,8 @@ extension AFPSessionHandler {
         }()
         guard uamAllowed else { return r(.badUAM) }
 
-        // Look up target user via MacRoman FastRelString and ensure caller only changes their own password
-        guard let targetUser = await findUser(userNameBytes) else {
+        // Look up target user via MacRoman/UTF-8 FastRelString and ensure caller only changes their own password
+        guard let targetUser = await findUser(userNameBytes, isUTF8: isAFP3) else {
             return r(.paramErr)
         }
         guard let currentUser = username, MacRomanFastRelString.equal(currentUser, targetUser.username) else {
@@ -354,6 +664,7 @@ extension AFPSessionHandler {
                     let (dhSession, replyPayload) = try DHCAST128Auth.createServerChallenge(clientMa: ma, id: id)
                     pendingPasswordChange = PendingPasswordChange(
                         id: id,
+                        uam: .dhcast128,
                         user: targetUser,
                         sessionKey: dhSession.sessionKey,
                         serverNonce: dhSession.serverNonce
@@ -367,7 +678,8 @@ extension AFPSessionHandler {
                 guard var pending = pendingPasswordChange else { return r(.paramErr) }
                 pendingPasswordChange = nil
                 defer { pending.zeroFill() }
-                guard contID == pending.id,
+                guard pending.uam == .dhcast128,
+                      contID == pending.id,
                       MacRomanFastRelString.equal(pending.user.username, targetUser.username) else {
                     return r(.userNotAuth)
                 }
@@ -399,12 +711,112 @@ extension AFPSessionHandler {
                     decryptedNew.zeroFill()
                     decryptedOld.zeroFill()
                 }
-                let stored64 = Self.paddedPassword64(targetUser.passwordBytes)
+                let stored64 = Self.paddedPassword64(Self.expectedPasswordBytes(for: targetUser, useUTF8: isAFP3))
                 let presentedOld64 = Self.paddedPassword64(decryptedOld)
                 guard Self.constantTimeEqual(stored64, presentedOld64) else {
                     return r(.userNotAuth)
                 }
                 newPasswordBytes = decryptedNew
+            }
+
+        case .dhx2:
+            // 3-round-trip DHX2 FPChangePassword (Apple AFP 3.1+ Reference / Netatalk uams_dhx2):
+            //   RT 1: ID == 0x0000 -> -5001 + Stage 1 (ID | g | len | p | Mb)
+            //   RT 2: ID == pending.id (stage 1) || Ma[len] || encClientNonce[16] -> -5001 + Stage 2 (ID2 | enc[32])
+            //   RT 3: ID2 == pending.id (stage 2) || enc((serverNonce+1)[16] || newPwd[256] || oldPwd[256]) (528B)
+            let contID: UInt16
+            do {
+                contID = try reader.u16()
+            } catch {
+                return r(.paramErr)
+            }
+            if contID == 0 {
+                pendingPasswordChange?.zeroFill()
+                pendingPasswordChange = nil
+                let id = nextLoginID
+                nextLoginID = nextLoginID == UInt16.max ? 1 : nextLoginID + 1
+                do {
+                    let (stage1, replyPayload) = try DHX2Auth.createServerChallenge(id: id)
+                    pendingPasswordChange = PendingPasswordChange(
+                        id: id,
+                        uam: .dhx2,
+                        user: targetUser,
+                        dhx2Stage: 1,
+                        dhx2Stage1: stage1
+                    )
+                    return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+                } catch {
+                    return r(.paramErr)
+                }
+            } else {
+                guard var pending = pendingPasswordChange else { return r(.paramErr) }
+                pendingPasswordChange = nil
+                defer { pending.zeroFill() }
+                guard pending.uam == .dhx2,
+                      contID == pending.id,
+                      MacRomanFastRelString.equal(pending.user.username, targetUser.username) else {
+                    return r(.userNotAuth)
+                }
+                if pending.dhx2Stage == 1 {
+                    guard let stage1 = pending.dhx2Stage1 else { return r(.paramErr) }
+                    let ma: [UInt8], encClientNonce: [UInt8]
+                    do {
+                        ma = try reader.take(stage1.keyLength)
+                        encClientNonce = try reader.take(DHX2Auth.stage2EncryptedNonceLength)
+                    } catch {
+                        return r(.paramErr)
+                    }
+                    do {
+                        let (stage2, replyPayload) = try DHX2Auth.processClientStage2(
+                            clientMa: ma,
+                            encryptedClientNonce: encClientNonce,
+                            stage1: stage1
+                        )
+                        pendingPasswordChange = PendingPasswordChange(
+                            id: stage2.id,
+                            uam: .dhx2,
+                            user: targetUser,
+                            dhx2Stage: 2,
+                            dhx2Stage2: stage2
+                        )
+                        return AFPServerResponse(errorCode: AFPServerResultCode.authContinue.rawValue, payload: replyPayload)
+                    } catch {
+                        return r(.userNotAuth)
+                    }
+                } else if pending.dhx2Stage == 2 {
+                    guard let stage2 = pending.dhx2Stage2 else { return r(.paramErr) }
+                    guard reader.remaining == DHX2Auth.changePasswordStage3CiphertextLength else {
+                        return r(.paramErr)
+                    }
+                    let ciphertext: [UInt8]
+                    do {
+                        ciphertext = try reader.take(DHX2Auth.changePasswordStage3CiphertextLength)
+                    } catch {
+                        return r(.paramErr)
+                    }
+                    var decryptedNew: [UInt8]
+                    var decryptedOld: [UInt8]
+                    do {
+                        (decryptedNew, decryptedOld) = try DHX2Auth.decryptClientChangePasswordStage3(
+                            ciphertext: ciphertext,
+                            session: stage2
+                        )
+                    } catch {
+                        return r(.userNotAuth)
+                    }
+                    defer {
+                        decryptedNew.zeroFill()
+                        decryptedOld.zeroFill()
+                    }
+                    let stored256 = Self.paddedPassword256(Self.expectedPasswordBytes(for: targetUser, useUTF8: isAFP3))
+                    let presentedOld256 = Self.paddedPassword256(decryptedOld)
+                    guard Self.constantTimeEqual(stored256, presentedOld256) else {
+                        return r(.userNotAuth)
+                    }
+                    newPasswordBytes = decryptedNew
+                } else {
+                    return r(.paramErr)
+                }
             }
 
         case .guest, .twoWayRandnum:
@@ -419,7 +831,10 @@ extension AFPSessionHandler {
             return r(.pwdTooShortErr) // -5041
         }
         let forbidSame = config.disallowSamePassword || targetUser.passwordExpired || targetUser.passwordNeedsChange || awaitingPasswordChange
-        if forbidSame && Self.constantTimeEqual(Self.paddedPassword64(newPasswordBytes), Self.paddedPassword64(targetUser.passwordBytes)) {
+        if forbidSame && Self.constantTimeEqual(
+            Self.paddedPassword256(newPasswordBytes),
+            Self.paddedPassword256(Self.expectedPasswordBytes(for: targetUser, useUTF8: isAFP3))
+        ) {
             return r(.pwdSameErr) // -5040
         }
 
@@ -513,30 +928,46 @@ extension AFPSessionHandler {
             let flags: UInt8 = entry.access.password == nil ? 0x00 : 0x80
             response.append(flags)
 
-            // Volume name (Pascal string, MacRoman, max 27 chars)
-            let nameBytes = MacRomanCodec.encode(entry.name) ?? entry.name.data(using: .utf8) ?? Data()
-            response.append(UInt8(min(nameBytes.count, 27)))
-            response.append(nameBytes.prefix(27))
+            // Volume name (Pascal string: UTF-8 up to 255 bytes on AFP 3.0+, MacRoman max 27 bytes on AFP 1.1–2.2)
+            if isAFP3 {
+                let utf8Bytes = Array(entry.name.utf8.prefix(255))
+                response.append(UInt8(utf8Bytes.count))
+                response.append(contentsOf: utf8Bytes)
+            } else {
+                let nameBytes = MacRomanCodec.encode(entry.name) ?? entry.name.data(using: .utf8) ?? Data()
+                response.append(UInt8(min(nameBytes.count, 27)))
+                response.append(nameBytes.prefix(27))
+            }
         }
 
         return .success(response)
     }
 
-    /// FPGetSrvrMsg (AFP 2.1): message type 0 login, 1 server; bitmap bit 0
-    /// asks for the message string (at most 199 bytes).
+    /// `FPGetSrvrMsg` (`0x26` / `38`): message type `0` login, `1` server.
+    /// - AFP 2.1/2.2: bitmap bit 0 (`0x0001`) returns 1-byte length + MacRoman string (max 199B);
+    ///   bit 1 (`0x0002`) is rejected with `kFPBitmapErr (-5004)`.
+    /// - AFP 3.0+: bitmap bit 1 (`0x0002`, `kUTF8SrvrMsg`) returns 2-byte big-endian length + UTF-8 string
+    ///   (*Apple Filing Protocol Reference* `FPGetSrvrMsg`).
     func handleGetServerMessage(_ payload: Data) async -> AFPServerResponse {
         guard isAFP21 else { return r(.callNotSupported) }
         var reader = AFPRequestReader(payload, at: 2)
         guard let type = try? reader.u16(), let bitmap = try? reader.u16() else { return r(.paramErr) }
-        guard bitmap & ~0x0001 == 0 else { return r(.bitmapErr) }
+        let validBitmap: UInt16 = isAFP3 ? 0x0003 : 0x0001
+        guard bitmap & ~validBitmap == 0 else { return r(.bitmapErr) }
         guard type <= 1 else { return r(.paramErr) }
         var response = Data(type.bigEndianBytes)
         response.append(contentsOf: bitmap.bigEndianBytes)
         if bitmap & 0x0001 != 0 {
             let text = type == 1 ? shared.serverMessage : shared.loginMessage
-            let bytes = MacRomanCodec.encodeWithReplacement(text).prefix(199)
-            response.append(UInt8(bytes.count))
-            response.append(bytes)
+            if isAFP3 && (bitmap & 0x0002 != 0) {
+                let utf8Bytes = Array(text.utf8.prefix(Int(UInt16.max)))
+                response.append(contentsOf: UInt16(utf8Bytes.count).bigEndianBytes)
+                response.append(contentsOf: utf8Bytes)
+            } else {
+                let bytes = MacRomanCodec.encodeWithReplacement(text).prefix(199)
+                response.append(UInt8(bytes.count))
+                response.append(bytes)
+            }
         }
         return .success(response)
     }
@@ -609,13 +1040,32 @@ extension AFPSessionHandler {
         return shared.users(fallback: config.users)
     }
 
-    /// Look up a user by MacRoman username bytes using authentic ASIP 6.2.0 `FastRelString` (`s1[0x2904c]`).
-    func findUser(_ name: [UInt8]) async -> AFPServerUser? {
-        if let store = config.userStore {
-            return await store.findUser(macRomanName: name)
+    /// Look up a user by MacRoman or UTF-8 username bytes using `FastRelString` equality.
+    func findUser(_ name: [UInt8], isUTF8: Bool = false) async -> AFPServerUser? {
+        let wanted: String
+        if isUTF8 {
+            wanted = String(decoding: name, as: UTF8.self)
+        } else {
+            wanted = MacRomanCodec.decode(name) ?? String(decoding: name, as: UTF8.self)
         }
-        let wanted = MacRomanCodec.decode(name) ?? String(decoding: name, as: UTF8.self)
+        if let store = config.userStore {
+            let macBytes = Array(MacRomanCodec.encode(wanted) ?? Data(name))
+            if let found = await store.findUser(macRomanName: macBytes) {
+                return found
+            }
+            return await store.allUsers().first { MacRomanFastRelString.equal($0.username, wanted) }
+        }
         return shared.users(fallback: config.users).first { MacRomanFastRelString.equal($0.username, wanted) }
+    }
+
+    /// Return the expected password bytes for `user` in either UTF-8 (AFP 3.x) or MacRoman (AFP 1.1–2.x).
+    /// Falls back to `unknownUserPassword` when `user == nil` so unknown-user timing matches real users.
+    static func expectedPasswordBytes(for user: AFPServerUser?, useUTF8: Bool) -> [UInt8] {
+        guard let user else { return Self.unknownUserPassword }
+        if useUTF8 {
+            return Array(user.password.utf8)
+        }
+        return user.passwordBytes
     }
 
     /// Compared against when the user is unknown, so the work done is the same.
@@ -631,6 +1081,13 @@ extension AFPSessionHandler {
     static func paddedPassword64(_ password: [UInt8]) -> [UInt8] {
         var bytes = Array(password.prefix(DHXConstants.dhcast128PasswordLength))
         while bytes.count < DHXConstants.dhcast128PasswordLength { bytes.append(0) }
+        return bytes
+    }
+
+    /// Zero-pad a password to 256 bytes for constant-time DHX2 password comparisons.
+    static func paddedPassword256(_ password: [UInt8]) -> [UInt8] {
+        var bytes = Array(password.prefix(DHXConstants.dhx2PasswordLength))
+        while bytes.count < DHXConstants.dhx2PasswordLength { bytes.append(0) }
         return bytes
     }
 

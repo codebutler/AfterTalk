@@ -72,7 +72,7 @@ public actor AFPSessionHandler {
         var path: String = ""
     }
 
-    /// A multi-stage login (Randnum, 2-Way Randnum, or DHCAST128) waiting for its `FPLoginCont`.
+    /// A multi-stage login (Randnum, 2-Way Randnum, DHCAST128, or DHX2) waiting for `FPLoginCont`.
     struct PendingLogin {
         let id: UInt16
         /// Nil for an unknown user: it fails at FPLoginCont like a wrong password.
@@ -83,25 +83,48 @@ public actor AFPSessionHandler {
         var dhcastKey: [UInt8] = []
         /// 16-byte DHCAST128 server nonce (non-empty only for `.dhcast128`).
         var dhcastNonce: [UInt8] = []
+        /// DHX2 stage (`1` = awaiting Stage 2 `Ma + encClientNonce`; `2` = awaiting Stage 3 credentials).
+        var dhx2Stage: Int = 0
+        var dhx2Stage1: DHX2Auth.ServerStage1Session? = nil
+        var dhx2Stage2: DHX2Auth.ServerStage2Session? = nil
         let version: String
+
+        mutating func zeroFill() {
+            for index in challenge.indices { challenge[index] = 0 }
+            dhcastKey.zeroFill()
+            dhcastNonce.zeroFill()
+            dhx2Stage1?.zeroFill()
+            dhx2Stage1 = nil
+            dhx2Stage2?.zeroFill()
+            dhx2Stage2 = nil
+        }
     }
 
-    /// An in-progress 2-round-trip `DHCAST128` `FPChangePassword` (`0x24`) handshake
-    /// (`AppleShare Client 3.8.8/3.9.4` `uamc -4096 :: FUN_00000ba2`).
+    /// An in-progress multi-round-trip `DHCAST128` (2-RT) or `DHX2` (3-RT) `FPChangePassword` (`0x24`) handshake.
     struct PendingPasswordChange {
         let id: UInt16
+        let uam: AFPServerUAM
         let user: AFPServerUser
-        var sessionKey: [UInt8]
-        var serverNonce: [UInt8]
+        var sessionKey: [UInt8] = []
+        var serverNonce: [UInt8] = []
+        var dhx2Stage: Int = 0
+        var dhx2Stage1: DHX2Auth.ServerStage1Session? = nil
+        var dhx2Stage2: DHX2Auth.ServerStage2Session? = nil
 
         mutating func zeroFill() {
             sessionKey.zeroFill()
             serverNonce.zeroFill()
+            dhx2Stage1?.zeroFill()
+            dhx2Stage1 = nil
+            dhx2Stage2?.zeroFill()
+            dhx2Stage2 = nil
         }
     }
 
     var pendingLogin: PendingLogin?
     var pendingPasswordChange: PendingPasswordChange?
+    /// Opaque 16-byte AFP 3.1+ session token issued by `FPGetSessionToken` (`0x40`).
+    var sessionToken: Data?
     var loginFailures = 0
     var loginThrottle: AFPLoginThrottle { shared.loginThrottle }
     var nextLoginID: UInt16 = 1
@@ -368,6 +391,8 @@ public actor AFPSessionHandler {
             openForks.removeAll()
             openVolumes.removeAll()
             shared.byteRangeLocks.release(sessionID: id)
+            shared.removeSessionTokens(for: id)
+            sessionToken = nil
             forkClosingTurn += 1
             forkClosing = (forkClosingTurn, Task {
                 for fork in forks { try? await fork.handle.close(reason: .cleanup) }
@@ -402,7 +427,9 @@ public actor AFPSessionHandler {
     static let implementedCommands: Set<UInt8> = [
         0x01, 0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0E, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
         0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
-        0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0xC0,
+        0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A,
+        0x3B, 0x3C, 0x3D, 0x3F, 0x40, 0x41, 0x42, 0x44, 0x4E, 0x4F, 0x7A,
+        0xC0,
     ]
 
     private func dispatch(_ code: UInt8, _ command: AFPIncomingCommand) async -> AFPServerResponse {
@@ -413,8 +440,14 @@ public actor AFPSessionHandler {
             return await handleLogin(command.payload)
         case 0x13:  // FPLoginCont
             return await handleLoginCont(command.payload)
+        case 0x3F:  // FPLoginExt (AFP 3.0+)
+            return await handleLoginExt(command.payload)
         case 0x14:  // FPLogout
             return await handleLogout()
+        case 0x40:  // FPGetSessionToken (AFP 3.0+)
+            return await handleGetSessionToken(command.payload)
+        case 0x41:  // FPDisconnectOldSession (AFP 3.0+)
+            return await handleDisconnectOldSession(command.payload)
         case 0x10:  // FPGetSrvrParms
             return await handleGetServerParams()
         case 0x18:  // FPOpenVol
@@ -423,6 +456,10 @@ public actor AFPSessionHandler {
             return await handleCloseVol(command.payload)
         case 0x09:  // FPEnumerate
             return await handleEnumerate(command.payload)
+        case 0x42:  // FPEnumerateExt (AFP 3.0+)
+            return await handleEnumerateExt(command.payload, isExt2: false)
+        case 0x44:  // FPEnumerateExt2 (AFP 3.1+)
+            return await handleEnumerateExt(command.payload, isExt2: true)
         case 0x22:  // FPGetFileDirParms
             return await handleGetFileDirParams(command.payload)
         case 0x1A:  // FPOpenFork
@@ -431,8 +468,14 @@ public actor AFPSessionHandler {
             return await handleCloseFork(command.payload)
         case 0x1B:  // FPRead
             return await handleRead(command.payload)
+        case 0x3C:  // FPReadExt (AFP 3.0+)
+            return await handleReadExt(command.payload)
         case 0x21:  // FPWrite
             return await handleWrite(command.payload, writeData: command.writeData)
+        case 0x3D:  // FPWriteExt (AFP 3.0+)
+            return await handleWriteExt(command.payload, writeData: command.writeData)
+        case 0x3B:  // FPByteRangeLockExt (AFP 3.0+)
+            return await handleByteRangeLockExt(command.payload)
         case 0x07:  // FPCreateFile
             return await handleCreateFile(command.payload)
         case 0x06:  // FPCreateDir
@@ -449,6 +492,12 @@ public actor AFPSessionHandler {
             return await handleFlush(command.payload)
         case 0x0B:  // FPFlushFork
             return await handleFlushFork(command.payload)
+        case 0x4E:  // FPSyncDir (AFP 3.2+)
+            return await handleSyncDir(command.payload)
+        case 0x4F:  // FPSyncFork (AFP 3.2+)
+            return await handleSyncFork(command.payload)
+        case 0x7A:  // FPZzzzz (AFP 3.2+)
+            return await handleZzzzz(command.payload)
         case 0x0E:  // FPGetForkParms
             return await handleGetForkParms(command.payload)
         case 0x25:  // FPGetUserInfo (37)
@@ -526,6 +575,17 @@ public actor AFPSessionHandler {
         case 0x1E: return "SetFileParms"
         case 0x25: return "GetUserInfo"
         case 0x26: return "GetSrvrMsg"
+        case 0x3B: return "ByteRangeLockExt"
+        case 0x3C: return "ReadExt"
+        case 0x3D: return "WriteExt"
+        case 0x3F: return "LoginExt"
+        case 0x40: return "GetSessionToken"
+        case 0x41: return "DisconnectOldSession"
+        case 0x42: return "EnumerateExt"
+        case 0x44: return "EnumerateExt2"
+        case 0x4E: return "SyncDir"
+        case 0x4F: return "SyncFork"
+        case 0x7A: return "Zzzzz"
         default: return "Unknown"
         }
     }
@@ -541,10 +601,16 @@ public actor AFPSessionHandler {
     /// Whether the negotiated session speaks AFP 2.1 or later.
     var isAFP21: Bool { protocolVersion >= .afp21 }
 
-    /// Whether the negotiated session speaks AFP 2.2+ (`"AFP2.2"` / `"AFP2.3"`), enabling
+    /// Whether the negotiated session speaks AFP 2.2+ (`"AFP2.2"` / `"AFP2.3"` / AFP 3.x), enabling
     /// 64-bit volume space bits (`0x0200`/`0x0400`) and allocation block size (`0x0800`)
     /// per `ASIP 6.2.0` (`AddVolParam__10AFPRequest @ 10078050`).
     var isAFP22: Bool { protocolVersion >= .afp22 }
+
+    /// Whether the negotiated session speaks AFP 3.0+ (`"AFPX03"`, `"AFP3.1"`, `"AFP3.2"`).
+    var isAFP3: Bool { protocolVersion.isAFP3 }
+
+    /// Whether the negotiated session speaks AFP 3.1+ (`"AFP3.1"`, `"AFP3.2"`).
+    var isAFP31: Bool { protocolVersion >= .afp31 }
 
     /// Result code for mutations targeting a read-only volume:
     /// `kFPAccessDenied (-5000)` on AFP 1.1 (before `-5031` existed) and
@@ -631,7 +697,7 @@ public actor AFPSessionHandler {
         var reader = AFPRequestReader(payload, at: 2)
         let volumeID = try reader.u16()
         let directoryID = try reader.u32()
-        let pathname = try reader.pathname()
+        let pathname = try reader.pathname(allowUTF8: isAFP3)
         guard let entry = openVolumeEntry(volumeID) else { throw AFPVolumeError(.paramErr) }
         let (directory, name) = try await resolve(entry, directoryID, pathname)
         return (entry, directory, name, reader)

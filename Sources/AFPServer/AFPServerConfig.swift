@@ -360,7 +360,7 @@ public struct AFPServerConfig: Sendable {
         return supportedUAMs.filter { uam in
             switch AFPServerUAM(name: uam) {
             case .guest: allowGuest
-            case .cleartext, .randnum, .twoWayRandnum, .dhcast128: hasUsers
+            case .cleartext, .randnum, .twoWayRandnum, .dhcast128, .dhx2: hasUsers
             case nil: false
             }
         }
@@ -499,7 +499,7 @@ public struct AFPVolumeAccess: Sendable, Equatable {
     }
 }
 
-/// GetSrvrInfo Flags word bits (AFP 2.1 / 2.2).
+/// GetSrvrInfo Flags word bits (AFP 2.1 / 2.2 / 3.0–3.2; *Apple Filing Protocol Reference* `FPGetSrvrInfo`).
 public enum AFPServerFlags {
     public static let supportsCopyFile: UInt16 = 1 << 0
     public static let supportsChangePassword: UInt16 = 1 << 1
@@ -507,19 +507,25 @@ public enum AFPServerFlags {
     public static let supportsServerMessages: UInt16 = 1 << 3
     public static let supportsServerSignature: UInt16 = 1 << 4
     public static let supportsTCP: UInt16 = 1 << 5
+    public static let supportsServerNotifications: UInt16 = 1 << 6
+    public static let supportsReconnect: UInt16 = 1 << 7
+    public static let supportsOpenDirectory: UInt16 = 1 << 8
+    public static let supportsUTF8ServerName: UInt16 = 1 << 9
 }
 
 /// The user authentication methods this server implements.
 ///
 /// Verified against AppleShare Client 3.8.8/3.9.4 (`AppleShareClientAPI :: AFPGetBestAccessMethod @ 10000ebc`,
-/// preference order `DHCAST128 > 2-Way Randnum > Randnum > Cleartxt > Guest`) and AppleShare IP 6.2.0
-/// (`Login__10AFPRequest @ 1007f708` passthrough for pluggable UAMs).
+/// preference order `DHCAST128 > 2-Way Randnum > Randnum > Cleartxt > Guest`), AppleShare IP 6.2.0
+/// (`Login__10AFPRequest @ 1007f708` passthrough for pluggable UAMs), and *Apple Filing Protocol Reference*
+/// (AFP 3.1+ `"DHX2"` UAM).
 public enum AFPServerUAM: String, CaseIterable, Sendable {
     case guest = "No User Authent"
     case cleartext = "Cleartxt Passwrd"
     case randnum = "Randnum Exchange"
     case twoWayRandnum = "2-Way Randnum exchange"
     case dhcast128 = "DHCAST128"
+    case dhx2 = "DHX2"
 
     /// UAM names compare case-insensitively per *Inside AppleTalk* p. 13-28 and ASIP 6.2.0
     /// (`Login__10AFPRequest @ 1007f708` using `FastRelString`).

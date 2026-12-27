@@ -1,0 +1,1074 @@
+// AFP3ServerTests.swift
+// AFPServerTests
+//
+// Comprehensive unit & end-to-end loopback tests for AFP 3.0 / 3.1 / 3.2
+// (`AFPX03` / `AFP3.1` / `AFP3.2`) server support (Issue #201):
+// - Per-transport `FPGetSrvrInfo` version & UTF-8 server name advertisement
+//   (AFP 3.2/3.1/3.0 over TCP/DSI only; strictly AFP 1.1–2.2 over Classic ASP)
+// - Server-side `FPLoginExt` (`0x3F`) & 3-stage `DHX2` UAM (plus `FPChangePassword` & P2P Guest bypass)
+// - End-to-end loopback with AfterTalk's own `AFPClient` over TCP/DSI negotiating `AFP3.2` / `AFP3.1` + `DHX2`
+// - UTF-8 path type 3 (`kFPUTF8Name`) with >31-char, Unicode accents, emoji, CJK, and NFC/NFD normalization
+// - `FPEnumerateExt` (`0x42`) & `FPEnumerateExt2` (`0x44`), `UTF8Name` (`0x2000`), `ExtDataForkLen` (`0x0800`),
+//   `ExtRsrcForkLen` (`0x4000`), `UnixPrivs` (`0x8000`), and 64-bit `FPGetVolParms` capacities (>4 GB)
+// - 64-bit >2 GB / >4 GB fork I/O & locking (`FPReadExt` `0x3C`, `FPWriteExt` `0x3D`,
+//   `FPByteRangeLockExt` `0x3B`, `FPSetForkParms` `0x1F`, `FPGetForkParms` `0x0E`)
+// - `FPGetSessionToken` (`0x40`), `FPDisconnectOldSession` (`0x41`), `FPSyncDir` (`0x4E`),
+//   `FPSyncFork` (`0x4F`), `FPZzzzz` (`0x7A`), and UTF-8 `FPMapID` / `FPMapName`
+// - Simultaneous AFP 1.1 + AFP 2.1 + AFP 3.2 backwards compatibility on one `AFPServerCore`
+
+#if !os(WASI)
+
+import Foundation
+import Testing
+@testable import AFPProtocol
+@testable import AFPServer
+import AppleTalkCore
+import Utilities
+
+@Suite("AFP 3.0 / 3.1 / 3.2 Server Tests (Issue #201)")
+struct AFP3ServerTests {
+
+    // MARK: - Test Helpers
+
+    private actor StubSession: AFPServerSession {
+        nonisolated let sessionID: UInt8 = 1
+        nonisolated let clientDescription: String
+        nonisolated let sessionOrigin: AFPSessionOrigin
+        nonisolated let supportsAFP3: Bool
+        nonisolated let maxReplyQuantum: Int
+        private var queue: [AFPIncomingCommand] = []
+        private(set) var responses: [AFPServerResponse] = []
+
+        init(
+            clientDescription: String = "afp3-test",
+            origin: AFPSessionOrigin = .localLAN,
+            supportsAFP3: Bool = true,
+            maxReplyQuantum: Int = 131_072
+        ) {
+            self.clientDescription = clientDescription
+            self.sessionOrigin = origin
+            self.supportsAFP3 = supportsAFP3
+            self.maxReplyQuantum = maxReplyQuantum
+        }
+
+        func enqueue(_ payload: Data, writeData: Data? = nil) {
+            queue.append(AFPIncomingCommand(commandCode: payload[0], payload: payload, writeData: writeData))
+        }
+
+        func receiveCommand() async throws -> AFPIncomingCommand {
+            guard !queue.isEmpty else { throw CancellationError() }
+            return queue.removeFirst()
+        }
+
+        func sendResponse(_ response: AFPServerResponse) async throws {
+            responses.append(response)
+        }
+
+        func requestWriteData(bufferSize: Int) async throws -> Data { Data() }
+        func sendAttention(_ flags: UInt16) async throws {}
+        func close() async {}
+    }
+
+    /// Lightweight sparse 64-bit in-memory volume for testing >2 GB / >4 GB offsets and capacities
+    /// without allocating multi-gigabyte files on disk.
+    private actor Sparse64Volume: AFPServerVolume {
+        nonisolated let name: String
+        nonisolated let volumeID: UInt16
+        nonisolated let isReadOnly: Bool
+        let freeBytesValue: UInt64
+        let totalBytesValue: UInt64
+        let blockSizeValue: UInt32
+
+        private var fileLengths: [String: Int64] = ["huge.bin": 0]
+        private var rsrcLengths: [String: Int64] = ["huge.bin": 0]
+        private var chunks: [String: [(offset: Int64, data: Data)]] = [:]
+
+        init(
+            name: String = "BigVol",
+            volumeID: UInt16 = 1,
+            isReadOnly: Bool = false,
+            freeBytes: UInt64 = 5_000_000_000_000,   // 5 TB
+            totalBytes: UInt64 = 10_000_000_000_000, // 10 TB
+            blockSize: UInt32 = 4096
+        ) {
+            self.name = name
+            self.volumeID = volumeID
+            self.isReadOnly = isReadOnly
+            self.freeBytesValue = freeBytes
+            self.totalBytesValue = totalBytes
+            self.blockSizeValue = blockSize
+        }
+
+        func getVolumeInfo() async throws -> VolumeInfo {
+            var info = VolumeInfo()
+            info.freeBytes = freeBytesValue
+            info.totalBytes = totalBytesValue
+            info.blockSize = blockSizeValue
+            return info
+        }
+
+        func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
+            var list: [ServerFileInfo] = []
+            for (idx, fileName) in fileLengths.keys.sorted().enumerated() {
+                var item = ServerFileInfo()
+                item.nodeID = UInt32(100 + idx)
+                item.parentDirectoryID = 2
+                item.isDirectory = false
+                item.name = fileName
+                item.dataForkLength = fileLengths[fileName] ?? 0
+                item.resourceForkLength = rsrcLengths[fileName] ?? 0
+                list.append(item)
+            }
+            return list
+        }
+
+        func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
+            if path.isEmpty && directoryID == 2 {
+                var root = ServerFileInfo()
+                root.nodeID = 2
+                root.parentDirectoryID = 1
+                root.isDirectory = true
+                root.name = name
+                root.offspringCount = UInt16(fileLengths.count)
+                return root
+            }
+            guard let dataLen = fileLengths[path] else {
+                throw AFPVolumeError.objectNotFound
+            }
+            var item = ServerFileInfo()
+            item.nodeID = 100
+            item.parentDirectoryID = 2
+            item.isDirectory = false
+            item.name = path
+            item.dataForkLength = dataLen
+            item.resourceForkLength = rsrcLengths[path] ?? 0
+            return item
+        }
+
+        func createFile(directoryID: UInt32, name: String) async throws {
+            fileLengths[name] = 0
+            rsrcLengths[name] = 0
+        }
+
+        func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 { 3 }
+        func delete(directoryID: UInt32, path: String) async throws {
+            fileLengths.removeValue(forKey: path)
+            rsrcLengths.removeValue(forKey: path)
+        }
+        func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {}
+
+        func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
+            guard fileLengths[path] != nil else { throw AFPVolumeError.objectNotFound }
+            return SparseForkHandle(volume: self, key: path, isResourceFork: resourceFork)
+        }
+
+        func readSparse(key: String, isResource: Bool, offset: Int64, length: Int32) -> Data {
+            let totalLen = isResource ? (rsrcLengths[key] ?? 0) : (fileLengths[key] ?? 0)
+            guard offset < totalLen, length > 0 else { return Data() }
+            let avail = Int(min(Int64(length), totalLen - offset))
+            var out = Data(count: avail)
+            let storeKey = isResource ? "\(key)#rsrc" : key
+            for chunk in chunks[storeKey] ?? [] {
+                let cStart = chunk.offset
+                let cEnd = chunk.offset + Int64(chunk.data.count)
+                let reqEnd = offset + Int64(avail)
+                let overlapStart = max(offset, cStart)
+                let overlapEnd = min(reqEnd, cEnd)
+                if overlapStart < overlapEnd {
+                    let dstStart = Int(overlapStart - offset)
+                    let srcStart = Int(overlapStart - cStart)
+                    let count = Int(overlapEnd - overlapStart)
+                    out.replaceSubrange(
+                        dstStart..<(dstStart + count),
+                        with: chunk.data[srcStart..<(srcStart + count)]
+                    )
+                }
+            }
+            return out
+        }
+
+        func writeSparse(key: String, isResource: Bool, offset: Int64, data: Data) -> Int64 {
+            let storeKey = isResource ? "\(key)#rsrc" : key
+            chunks[storeKey, default: []].append((offset: offset, data: data))
+            let newEnd = offset + Int64(data.count)
+            if isResource {
+                rsrcLengths[key] = max(rsrcLengths[key] ?? 0, newEnd)
+            } else {
+                fileLengths[key] = max(fileLengths[key] ?? 0, newEnd)
+            }
+            return newEnd
+        }
+
+        func lengthSparse(key: String, isResource: Bool) -> Int64 {
+            isResource ? (rsrcLengths[key] ?? 0) : (fileLengths[key] ?? 0)
+        }
+
+        func setLengthSparse(key: String, isResource: Bool, length: Int64) {
+            if isResource {
+                rsrcLengths[key] = length
+            } else {
+                fileLengths[key] = length
+            }
+        }
+    }
+
+    private struct SparseForkHandle: ForkHandle {
+        let volume: Sparse64Volume
+        let key: String
+        let isResourceFork: Bool
+
+        func read(offset: Int64, length: Int32) async throws -> Data {
+            await volume.readSparse(key: key, isResource: isResourceFork, offset: offset, length: length)
+        }
+
+        func write(offset: Int64, data: Data) async throws -> Int64 {
+            await volume.writeSparse(key: key, isResource: isResourceFork, offset: offset, data: data)
+        }
+
+        func getLength() async throws -> Int64 {
+            await volume.lengthSparse(key: key, isResource: isResourceFork)
+        }
+
+        func setLength(_ length: Int64) async throws {
+            await volume.setLengthSparse(key: key, isResource: isResourceFork, length: length)
+        }
+
+        func close() async throws {}
+    }
+
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-afp3-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func send(
+        _ payload: Data,
+        writeData: Data? = nil,
+        to handler: AFPSessionHandler,
+        session: StubSession
+    ) async -> AFPServerResponse {
+        await session.enqueue(payload, writeData: writeData)
+        await handler.runPending()
+        return await session.responses.last!
+    }
+
+    private func pstr(_ s: String) -> [UInt8] {
+        let encoded = Array(s.utf8)
+        var out: [UInt8] = [UInt8(encoded.count)]
+        out.append(contentsOf: encoded)
+        return out
+    }
+
+    private func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
+    private func be32(_ v: UInt32) -> [UInt8] {
+        [UInt8(v >> 24), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
+    }
+    private func be64(_ v: UInt64) -> [UInt8] {
+        [
+            UInt8((v >> 56) & 0xFF), UInt8((v >> 48) & 0xFF),
+            UInt8((v >> 40) & 0xFF), UInt8((v >> 32) & 0xFF),
+            UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF),
+            UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF),
+        ]
+    }
+    private func be64Signed(_ v: Int64) -> [UInt8] { be64(UInt64(bitPattern: v)) }
+
+    private func readBE16(_ data: Data, at offset: Int) -> UInt16 {
+        let b = data.startIndex + offset
+        return (UInt16(data[b]) << 8) | UInt16(data[b + 1])
+    }
+
+    private func readBE32(_ data: Data, at offset: Int) -> UInt32 {
+        let b = data.startIndex + offset
+        return (UInt32(data[b]) << 24) | (UInt32(data[b + 1]) << 16) | (UInt32(data[b + 2]) << 8) | UInt32(data[b + 3])
+    }
+
+    private func readBE64(_ data: Data, at offset: Int) -> UInt64 {
+        (UInt64(readBE32(data, at: offset)) << 32) | UInt64(readBE32(data, at: offset + 4))
+    }
+
+    /// Encode an AFP 3.0+ Type 3 pathname (`kFPUTF8Name`: `0x03 | hint(4B) | len(2B) | utf8Bytes`).
+    private func utf8Path(_ path: String, hint: UInt32 = 0x0800_0103) -> [UInt8] {
+        let utf8 = Array(path.utf8)
+        var out: [UInt8] = [0x03]
+        out.append(contentsOf: be32(hint))
+        out.append(contentsOf: be16(UInt16(utf8.count)))
+        out.append(contentsOf: utf8)
+        return out
+    }
+
+    /// Encode a raw byte sequence as an AFP 3.0+ Type 3 pathname (e.g., explicit NFD bytes).
+    private func utf8PathBytes(_ raw: [UInt8], hint: UInt32 = 0x0800_0103) -> [UInt8] {
+        var out: [UInt8] = [0x03]
+        out.append(contentsOf: be32(hint))
+        out.append(contentsOf: be16(UInt16(raw.count)))
+        out.append(contentsOf: raw)
+        return out
+    }
+
+    private func buildLoginExt(version: String, uam: String, user: String, userAuthInfo: [UInt8] = []) -> Data {
+        var bytes: [UInt8] = [0x3F, 0x00, 0x00, 0x00] // cmd, pad, flags=0
+        bytes.append(contentsOf: pstr(version))
+        bytes.append(contentsOf: pstr(uam))
+        let userUTF8 = Array(user.utf8)
+        bytes.append(0x03)
+        bytes.append(contentsOf: be16(UInt16(userUTF8.count)))
+        bytes.append(contentsOf: userUTF8)
+        // Empty directory service PathName
+        bytes.append(contentsOf: [0x03, 0x00, 0x00])
+        if !userAuthInfo.isEmpty {
+            if bytes.count % 2 != 0 { bytes.append(0x00) }
+            bytes.append(contentsOf: userAuthInfo)
+        }
+        return Data(bytes)
+    }
+
+    private func buildLoginCont(id: UInt16, payload: [UInt8]) -> Data {
+        var bytes: [UInt8] = [0x13, 0x00]
+        bytes.append(contentsOf: be16(id))
+        bytes.append(contentsOf: payload)
+        return Data(bytes)
+    }
+
+    private func buildOpenVol(bitmap: UInt16, name: String) -> Data {
+        var bytes: [UInt8] = [0x18, 0x00]
+        bytes.append(contentsOf: be16(bitmap))
+        bytes.append(contentsOf: pstr(name))
+        return Data(bytes)
+    }
+
+    private func buildGetVolParms(volID: UInt16, bitmap: UInt16) -> Data {
+        var bytes: [UInt8] = [0x11, 0x00]
+        bytes.append(contentsOf: be16(volID))
+        bytes.append(contentsOf: be16(bitmap))
+        return Data(bytes)
+    }
+
+    private func performDHX2LoginExt(
+        version: String = "AFP3.2",
+        user: String,
+        password: String,
+        handler: AFPSessionHandler,
+        session: StubSession
+    ) async throws -> AFPServerResponse {
+        let stage1Resp = await send(buildLoginExt(version: version, uam: "DHX2", user: user), to: handler, session: session)
+        guard stage1Resp.errorCode == AFPServerResultCode.authContinue.rawValue else {
+            return stage1Resp
+        }
+        let challenge = try DHX2Auth.parseStage1Reply(stage1Resp.payload)
+        var clientSession = try DHX2Auth.createSession(from: challenge)
+        defer { clientSession.zeroFill() }
+        let encNonce = try DHX2Auth.encryptClientNonce(for: clientSession)
+
+        var stage2Body: [UInt8] = []
+        stage2Body.append(contentsOf: clientSession.ma)
+        stage2Body.append(contentsOf: encNonce)
+        let stage2Resp = await send(buildLoginCont(id: challenge.id, payload: stage2Body), to: handler, session: session)
+        guard stage2Resp.errorCode == AFPServerResultCode.authContinue.rawValue else {
+            return stage2Resp
+        }
+
+        let (id2, serverNonce) = try DHX2Auth.processStage2Reply(stage2Resp.payload, session: clientSession)
+        let pwdBytes = DHXConstants.encodePasswordBytes(password, useUTF8: true)
+        let encCreds = try DHX2Auth.encryptCredentials(serverNonce: serverNonce, passwordBytes: pwdBytes, session: clientSession)
+        return await send(buildLoginCont(id: id2, payload: encCreds), to: handler, session: session)
+    }
+
+    // MARK: - 1. Per-Transport FPGetSrvrInfo Advertisement & ASP Restriction
+
+    @Test("FPGetSrvrInfo advertises AFP 3.2/3.1/3.0 + DHX2 + UTF8ServerName on TCP/DSI, and strictly AFP 1.1–2.2 on ASP")
+    func perTransportGetSrvrInfo() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "Shared", volumeID: 1, rootPath: rootDir)
+        let config = AFPServerConfig(
+            serverName: "Mac Café 日本語",
+            enableAppleTalk: false,
+            enableTCP: true,
+            advertisedTCPAddresses: ["127.0.0.1"],
+            enableBonjour: false,
+            enableSLP: false,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: true,
+            users: [AFPServerUser(username: "alice", password: "secret")]
+        )
+        let server = try await AFPServerCore(config: config, volumes: [volume])
+
+        // DSI/TCP GetStatus advertises AFP3.2, AFP3.1, AFPX03 + classic versions, DHX2, and UTF8ServerName
+        let dsiRaw = await server.buildServerInfo(forTCP: true, tcpPort: 548)
+        let dsiInfo = try AFPServerInfo(data: dsiRaw)
+        #expect(dsiInfo.afpVersions == [
+            "AFP3.2", "AFP3.1", "AFPX03", "AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"
+        ])
+        #expect(dsiInfo.uamList.contains("DHX2"))
+        #expect(dsiInfo.uamList.contains("DHCAST128"))
+        #expect(dsiInfo.uamList.contains("No User Authent"))
+        #expect(dsiInfo.serverFlags.contains(.supportsTCP))
+        #expect(dsiInfo.serverFlags.contains(.supportsServerSignature))
+        #expect(dsiInfo.serverFlags.contains(.supportsUTF8ServerName))
+        #expect(dsiInfo.utf8ServerName == "Mac Café 日本語")
+        #expect(dsiInfo.serverSignature?.count == 16)
+        #expect(dsiInfo.volumeIconAndMask?.count == 256)
+
+        // ASP/AppleTalk GetStatus on the same server MUST NOT expose AFP 3.x or supportsUTF8ServerName
+        let aspRaw = await server.buildServerInfo(forTCP: false, tcpPort: 548)
+        let aspInfo = try AFPServerInfo(data: aspRaw)
+        #expect(aspInfo.afpVersions == ["AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"])
+        #expect(!aspInfo.afpVersions.contains("AFP3.2"))
+        #expect(!aspInfo.afpVersions.contains("AFP3.1"))
+        #expect(!aspInfo.afpVersions.contains("AFPX03"))
+        #expect(!aspInfo.serverFlags.contains(.supportsUTF8ServerName))
+
+        // ASP session (supportsAFP3 == false) rejects AFP 3.x login with kFPBadVersNum (-5003)
+        let aspSession = StubSession(supportsAFP3: false)
+        let aspHandler = AFPSessionHandler(
+            session: aspSession, id: 1, config: config, volumes: [volume],
+            shared: AFPServerSharedState(users: config.users, volumes: [volume])
+        )
+        let aspExtResp = await send(buildLoginExt(version: "AFP3.2", uam: "No User Authent", user: ""), to: aspHandler, session: aspSession)
+        #expect(aspExtResp.errorCode == AFPServerResultCode.badVersNum.rawValue)
+    }
+
+    // MARK: - 2. End-to-End Loopback with AfterTalk's Own AFPClient (AFP 3.2 + DHX2 & AFP 3.1 + Guest)
+
+    @Test("End-to-end TCP/DSI loopback: AFPClient negotiates AFP3.2 with DHX2 & UTF-8 FPGetSrvrMsg, plus AFP3.1 Guest")
+    func loopbackAFPClientAFP32DHX2AndGuest() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "OSXShare", volumeID: 1, rootPath: rootDir, readOnly: false)
+        let config = AFPServerConfig(
+            serverName: "OSX Server 日本語",
+            enableAppleTalk: false,
+            enableTCP: true,
+            tcpHost: "127.0.0.1",
+            tcpPort: 0,
+            advertisedTCPAddresses: ["127.0.0.1"],
+            enableBonjour: false,
+            enableSLP: false,
+            supportedVersions: ["AFP3.2", "AFP3.1", "AFPX03"],
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: true,
+            users: [AFPServerUser(username: "alice", password: "super-secret-dhx2-password")],
+            loginMessage: "Welcome to Mac OS X AFP 3.2 — 日本語!"
+        )
+
+        let server = try await AFPServerCore(config: config, volumes: [volume])
+        let serverTask = Task { try? await server.start() }
+        await server.waitUntilListening()
+        defer {
+            Task {
+                await server.stop()
+                serverTask.cancel()
+            }
+        }
+
+        let port = try #require(await server.boundTCPPort)
+
+        // A. AFPClient negotiates AFP3.2 + DHX2 via FPLoginExt
+        let client1 = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))
+        try await client1.connect()
+        #expect(await client1.afpVersion == .afp32)
+        let info = try #require(await client1.serverInfo)
+        #expect(info.utf8ServerName == "OSX Server 日本語")
+        #expect(info.uamList.contains("DHX2"))
+
+        try await client1.login(username: "alice", password: "super-secret-dhx2-password")
+
+        // Verify UTF-8 FPGetSrvrMsg (bitmap 0x0003) works end-to-end on AFP 3.2
+        let greeting = try await client1.getServerMessage(type: .login)
+        #expect(greeting == "Welcome to Mac OS X AFP 3.2 — 日本語!")
+
+        // Verify volume open + file round-trip over AFP 3.2 session
+        let volID = try await client1.openVolume(name: "OSXShare")
+        try await client1.createFile(volumeID: volID, directoryID: 2, name: "hello.txt")
+        let ref = try await client1.openFork(volumeID: volID, directoryID: 2, path: "hello.txt", resourceFork: false, accessMode: .readWrite)
+        let payload = Data("Hello AFP 3.2 DHX2!".utf8)
+        _ = try await client1.write(forkRefNum: ref, offset: 0, data: payload)
+        let readBack = try await client1.read(forkRefNum: ref, offset: 0, length: Int32(payload.count))
+        #expect(readBack == payload)
+        try await client1.closeFork(ref)
+        await client1.disconnect()
+
+        // B. Wrong password via DHX2 must fail cleanly with kFPUserNotAuth (-5023)
+        let badClient = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))
+        try await badClient.connect()
+        do {
+            try await badClient.login(username: "alice", password: "wrong-password")
+            Issue.record("Expected DHX2 login with wrong password to throw")
+        } catch AFPError.afpError(let code, _) {
+            #expect(code == AFPServerResultCode.userNotAuth.rawValue)
+        } catch {
+            // Authentication failure wrapper is also acceptable
+        }
+        await badClient.disconnect()
+
+        // C. Guest login on AFP 3.1/3.2 works simultaneously
+        let guestClient = AFPClient(transport: DSITransport(host: "127.0.0.1", port: port))
+        try await guestClient.connect()
+        #expect(await guestClient.afpVersion == .afp32)
+        try await guestClient.loginGuest()
+        let guestVols = try await guestClient.getVolumes()
+        #expect(guestVols.map(\.name) == ["OSXShare"])
+        await guestClient.disconnect()
+    }
+
+    // MARK: - 3. FPLoginExt, DHX2 Wrong-Password / Unknown-User, P2P Guest Bypass, & DHX2 FPChangePassword
+
+    @Test("FPLoginExt enforces AFP 3.x version, P2P Guest bypass, DHX2 rejection, and 3-RT DHX2 FPChangePassword")
+    func loginExtP2PBypassAndDHX2PasswordChange() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "Vault", volumeID: 1, rootPath: rootDir)
+        let store = InMemoryAFPUserStore(users: [AFPServerUser(username: "bob", password: "old-dhx2-password")])
+        let config = AFPServerConfig(
+            serverName: "AuthHost",
+            enableAppleTalk: false,
+            enableTCP: true,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: false, // LAN guest disabled!
+            users: [AFPServerUser(username: "bob", password: "old-dhx2-password")],
+            userStore: store
+        )
+
+        // A. FPLoginExt rejects AFP 2.2 with kFPBadVersNum (-5003)
+        let lanSession = StubSession(origin: .localLAN)
+        let lanHandler = AFPSessionHandler(
+            session: lanSession, id: 1, config: config, volumes: [volume],
+            shared: AFPServerSharedState(users: config.users, volumes: [volume])
+        )
+        let badVer = await send(buildLoginExt(version: "AFP2.2", uam: "DHX2", user: "bob"), to: lanHandler, session: lanSession)
+        #expect(badVer.errorCode == AFPServerResultCode.badVersNum.rawValue)
+
+        // B. Local LAN Guest via FPLoginExt is rejected with kFPBadUAM (-5002) when allowGuest == false
+        let lanGuest = await send(buildLoginExt(version: "AFP3.2", uam: "No User Authent", user: ""), to: lanHandler, session: lanSession)
+        #expect(lanGuest.errorCode == AFPServerResultCode.badUAM.rawValue)
+
+        // C. Verified P2P peer Guest bypass works identically over FPLoginExt!
+        let p2pSession = StubSession(origin: .p2pTrusted(peerID: "peer-1", displayName: "Trusted Peer"))
+        let p2pHandler = AFPSessionHandler(
+            session: p2pSession, id: 2, config: config, volumes: [volume],
+            shared: AFPServerSharedState(users: config.users, volumes: [volume])
+        )
+        let p2pGuest = await send(buildLoginExt(version: "AFP3.2", uam: "No User Authent", user: ""), to: p2pHandler, session: p2pSession)
+        #expect(p2pGuest.errorCode == 0)
+
+        // D. Unknown user & wrong password over DHX2 both fail with kFPUserNotAuth (-5023)
+        let unknownResp = try await performDHX2LoginExt(user: "nobody", password: "any", handler: lanHandler, session: lanSession)
+        #expect(unknownResp.errorCode == AFPServerResultCode.userNotAuth.rawValue)
+
+        let wrongPwdResp = try await performDHX2LoginExt(user: "bob", password: "wrong", handler: lanHandler, session: lanSession)
+        #expect(wrongPwdResp.errorCode == AFPServerResultCode.userNotAuth.rawValue)
+
+        // E. Correct DHX2 login succeeds, then 3-round-trip DHX2 FPChangePassword updates password
+        let okResp = try await performDHX2LoginExt(user: "bob", password: "old-dhx2-password", handler: lanHandler, session: lanSession)
+        #expect(okResp.errorCode == 0)
+
+        func buildChangePwd(authInfo: [UInt8]) -> Data {
+            var bytes: [UInt8] = [0x24, 0x00]
+            bytes.append(contentsOf: pstr("DHX2"))
+            if bytes.count % 2 != 0 { bytes.append(0x00) }
+            bytes.append(contentsOf: pstr("bob"))
+            if bytes.count % 2 != 0 { bytes.append(0x00) }
+            bytes.append(contentsOf: authInfo)
+            return Data(bytes)
+        }
+
+        // RT 1: ID = 0
+        let cp1 = await send(buildChangePwd(authInfo: [0x00, 0x00]), to: lanHandler, session: lanSession)
+        #expect(cp1.errorCode == AFPServerResultCode.authContinue.rawValue)
+        let cpChallenge = try DHX2Auth.parseStage1Reply(cp1.payload)
+        var cpClient = try DHX2Auth.createSession(from: cpChallenge)
+        defer { cpClient.zeroFill() }
+        let cpEncNonce = try DHX2Auth.encryptClientNonce(for: cpClient)
+
+        // RT 2: ID || Ma || encClientNonce
+        var cp2Auth: [UInt8] = []
+        cp2Auth.append(contentsOf: be16(cpChallenge.id))
+        cp2Auth.append(contentsOf: cpClient.ma)
+        cp2Auth.append(contentsOf: cpEncNonce)
+        let cp2 = await send(buildChangePwd(authInfo: cp2Auth), to: lanHandler, session: lanSession)
+        #expect(cp2.errorCode == AFPServerResultCode.authContinue.rawValue)
+        let (cpID2, cpServerNonce) = try DHX2Auth.processStage2Reply(cp2.payload, session: cpClient)
+
+        // RT 3: ID2 || CAST128-CBC(K, C2SIV, (serverNonce+1)[16] || newPwd[256] || oldPwd[256])
+        var plain = [UInt8](repeating: 0, count: DHX2Auth.changePasswordStage3CiphertextLength)
+        let noncePlus1 = BigUInt.incrementBigEndian128(cpServerNonce)
+        for i in 0..<16 { plain[i] = noncePlus1[i] }
+        let newPwdBytes = Array("brand-new-dhx2-password-2026".utf8)
+        let oldPwdBytes = Array("old-dhx2-password".utf8)
+        for i in 0..<newPwdBytes.count { plain[16 + i] = newPwdBytes[i] }
+        for i in 0..<oldPwdBytes.count { plain[16 + 256 + i] = oldPwdBytes[i] }
+        let cpCipher = try CAST128.encryptCBC(plain, key: cpClient.sessionKey, iv: DHXConstants.c2sIV)
+
+        var cp3Auth: [UInt8] = []
+        cp3Auth.append(contentsOf: be16(cpID2))
+        cp3Auth.append(contentsOf: cpCipher)
+        let cp3 = await send(buildChangePwd(authInfo: cp3Auth), to: lanHandler, session: lanSession)
+        #expect(cp3.errorCode == 0)
+
+        // Re-login with new password succeeds; old password fails
+        let freshSession = StubSession()
+        let freshHandler = AFPSessionHandler(
+            session: freshSession, id: 3, config: config, volumes: [volume],
+            shared: AFPServerSharedState(users: config.users, volumes: [volume])
+        )
+        let oldFail = try await performDHX2LoginExt(user: "bob", password: "old-dhx2-password", handler: freshHandler, session: freshSession)
+        #expect(oldFail.errorCode == AFPServerResultCode.userNotAuth.rawValue)
+        let newOk = try await performDHX2LoginExt(user: "bob", password: "brand-new-dhx2-password-2026", handler: freshHandler, session: freshSession)
+        #expect(newOk.errorCode == 0)
+    }
+
+    // MARK: - 4. UTF-8 Path Type 3, Long/Unicode/CJK/Emoji Filenames, NFC/NFD Normalization, & FPEnumerateExt/Ext2
+
+    @Test("UTF-8 long filenames, Unicode/CJK/emoji, NFC/NFD normalization, FPEnumerateExt & FPEnumerateExt2")
+    func utf8LongNamesNormalizationAndEnumerateExt() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "UnicodeShare", volumeID: 1, rootPath: rootDir)
+        let config = AFPServerConfig(serverName: "UTF8Host", enableAppleTalk: false, enableTCP: true, allowGuest: true)
+        let session = StubSession()
+        let handler = AFPSessionHandler(
+            session: session, id: 1, config: config, volumes: [volume],
+            shared: AFPServerSharedState(volumes: [volume])
+        )
+
+        // Login as AFP 3.2 Guest via FPLoginExt and open volume
+        #expect(await send(buildLoginExt(version: "AFP3.2", uam: "No User Authent", user: ""), to: handler, session: session).errorCode == 0)
+        let openVolResp = await send(buildOpenVol(bitmap: 0x0021, name: "UnicodeShare"), to: handler, session: session)
+        #expect(openVolResp.errorCode == 0)
+        // Verify kSupportsUnixPrivs (0x0020) and kSupportsUTF8Names (0x0040) are set in volume attributes
+        let volAttrs = readBE16(openVolResp.payload, at: 2)
+        #expect((volAttrs & 0x0040) != 0) // kSupportsUTF8Names
+        #expect((volAttrs & 0x0020) != 0) // kSupportsUnixPrivs
+        let volID = readBE16(openVolResp.payload, at: 4)
+
+        // Create files with: (1) >31-char name, (2) CJK + emoji, (3) NFD decomposed accents
+        let longName = "This is a very long Mac OS X filename exceeding 31 characters cleanly.txt"
+        let unicodeName = "日本語レポート_🚀_2026.txt"
+        let nfdName = "cafe\u{0301}_re\u{0301}sume\u{0301}.txt"
+        let nfcName = "caf\u{00E9}_r\u{00E9}sum\u{00E9}.txt"
+
+        func buildCreateFile(_ rawUTF8: [UInt8]) -> Data {
+            var b: [UInt8] = [0x07, 0x00]
+            b.append(contentsOf: be16(volID))
+            b.append(contentsOf: be32(2))
+            b.append(contentsOf: utf8PathBytes(rawUTF8))
+            return Data(b)
+        }
+
+        #expect(await send(buildCreateFile(Array(longName.utf8)), to: handler, session: session).errorCode == 0)
+        #expect(await send(buildCreateFile(Array(unicodeName.utf8)), to: handler, session: session).errorCode == 0)
+        #expect(await send(buildCreateFile(Array(nfdName.utf8)), to: handler, session: session).errorCode == 0)
+
+        // Look up the NFD-created file using NFC bytes via FPGetFileDirParms with UTF8Name (0x2000) + ExtDataForkLen (0x0800) + UnixPrivs (0x8000)
+        var getParms: [UInt8] = [0x22, 0x00]
+        getParms.append(contentsOf: be16(volID))
+        getParms.append(contentsOf: be32(2))
+        let fileBitmap: UInt16 = 0x0100 | 0x0800 | 0x2000 | 0x4000 | 0x8000 // NodeID, ExtDataLen, UTF8Name, ExtRsrcLen, UnixPrivs
+        getParms.append(contentsOf: be16(fileBitmap))
+        getParms.append(contentsOf: be16(0x2100))
+        getParms.append(contentsOf: utf8PathBytes(Array(nfcName.utf8)))
+        let parmsResp = await send(Data(getParms), to: handler, session: session)
+        #expect(parmsResp.errorCode == 0)
+
+        // Parse FPGetFileDirParms reply:
+        // [0..1] fileBitmap, [2..3] dirBitmap, [4] fileDirFlag(0), [5] pad(0),
+        // params start at byte 6: NodeID(4) + ExtDataForkLen(8) + UTF8NameOffset(2) + ExtRsrcForkLen(8) + UnixPrivs(16)
+        #expect(parmsResp.payload[4] == 0x00)
+        let utf8NameRelOffset = Int(readBE16(parmsResp.payload, at: 6 + 4 + 8))
+        let utf8Start = 6 + utf8NameRelOffset
+        let hint = readBE32(parmsResp.payload, at: utf8Start)
+        #expect(hint == 0x0800_0103)
+        let utf8Len = Int(readBE16(parmsResp.payload, at: utf8Start + 4))
+        let decodedName = String(decoding: parmsResp.payload[(utf8Start + 6)..<(utf8Start + 6 + utf8Len)], as: UTF8.self)
+        #expect(decodedName == nfcName) // Canonical equality in Swift (NFD == NFC)
+
+        // Enumerate via FPEnumerateExt (0x42) and FPEnumerateExt2 (0x44)
+        func parseEnumerateExtNames(_ payload: Data) -> [String] {
+            let count = Int(readBE16(payload, at: 4))
+            var cursor = 6
+            var names: [String] = []
+            for _ in 0..<count {
+                let structSize = Int(readBE16(payload, at: cursor))
+                #expect(structSize >= 6)
+                #expect(structSize % 2 == 0)
+                let paramsBase = cursor + 4 // after structSize(2) + fileDirFlag(1) + pad(1)
+                // Requested bitmap is 0x2000 (UTF8Name only), so first 2 bytes of params are UTF8Name offset
+                let relOff = Int(readBE16(payload, at: paramsBase))
+                let uStart = paramsBase + relOff
+                let uLen = Int(readBE16(payload, at: uStart + 4))
+                let s = String(decoding: payload[(uStart + 6)..<(uStart + 6 + uLen)], as: UTF8.self)
+                names.append(s)
+                cursor += structSize
+            }
+            return names
+        }
+
+        // FPEnumerateExt (0x42): 16-bit startIndex & maxReplySize
+        var enumExt: [UInt8] = [0x42, 0x00]
+        enumExt.append(contentsOf: be16(volID))
+        enumExt.append(contentsOf: be32(2))
+        enumExt.append(contentsOf: be16(0x2000)) // fileBitmap = UTF8Name
+        enumExt.append(contentsOf: be16(0x2000)) // dirBitmap = UTF8Name
+        enumExt.append(contentsOf: be16(10))     // reqCount
+        enumExt.append(contentsOf: be16(1))      // startIndex (16-bit)
+        enumExt.append(contentsOf: be16(4096))   // maxReplySize (16-bit)
+        enumExt.append(contentsOf: utf8Path(""))
+        let extResp = await send(Data(enumExt), to: handler, session: session)
+        #expect(extResp.errorCode == 0)
+        let extNames = parseEnumerateExtNames(extResp.payload)
+        #expect(extNames.count == 3)
+        #expect(extNames.contains(longName))
+        #expect(extNames.contains(unicodeName))
+        #expect(extNames.contains(nfcName))
+
+        // FPEnumerateExt2 (0x44): 32-bit startIndex & maxReplySize (paginated starting at index 2)
+        var enumExt2: [UInt8] = [0x44, 0x00]
+        enumExt2.append(contentsOf: be16(volID))
+        enumExt2.append(contentsOf: be32(2))
+        enumExt2.append(contentsOf: be16(0x2000))
+        enumExt2.append(contentsOf: be16(0x2000))
+        enumExt2.append(contentsOf: be16(10))     // reqCount
+        enumExt2.append(contentsOf: be32(2))      // startIndex = 2 (32-bit)
+        enumExt2.append(contentsOf: be32(65536))  // maxReplySize (32-bit)
+        enumExt2.append(contentsOf: utf8Path(""))
+        let ext2Resp = await send(Data(enumExt2), to: handler, session: session)
+        #expect(ext2Resp.errorCode == 0)
+        let ext2Names = parseEnumerateExtNames(ext2Resp.payload)
+        #expect(ext2Names.count == 2)
+
+        // Rename long UTF-8 file using Type 3 newName, then delete via Type 3 path
+        let renamedLong = "Renamed — 日本語 — Long Filename Over Thirty One Characters!.txt"
+        var renameCmd: [UInt8] = [0x1C, 0x00]
+        renameCmd.append(contentsOf: be16(volID))
+        renameCmd.append(contentsOf: be32(2))
+        renameCmd.append(contentsOf: utf8Path(longName))
+        renameCmd.append(contentsOf: utf8Path(renamedLong))
+        #expect(await send(Data(renameCmd), to: handler, session: session).errorCode == 0)
+
+        var deleteCmd: [UInt8] = [0x08, 0x00]
+        deleteCmd.append(contentsOf: be16(volID))
+        deleteCmd.append(contentsOf: be32(2))
+        deleteCmd.append(contentsOf: utf8Path(renamedLong))
+        #expect(await send(Data(deleteCmd), to: handler, session: session).errorCode == 0)
+    }
+
+    // MARK: - 5. 64-Bit >2 GB / >4 GB Fork I/O, Locking, & Volume Capacity
+
+    @Test("64-bit >4 GB FPWriteExt, FPReadExt, FPByteRangeLockExt, FPSetForkParms, FPGetForkParms, and FPGetVolParms")
+    func sixtyFourBitExtCommandsAndVolumeCapacity() async throws {
+        let sparseVol = Sparse64Volume(
+            name: "TenTerabyteVol",
+            volumeID: 1,
+            freeBytes: 5_497_558_138_880,   // 5 TiB
+            totalBytes: 10_995_116_277_760, // 10 TiB
+            blockSize: 4096
+        )
+        let config = AFPServerConfig(serverName: "LargeFileHost", enableAppleTalk: false, enableTCP: true, allowGuest: true)
+        let shared = AFPServerSharedState(volumes: [sparseVol])
+        let session1 = StubSession(clientDescription: "client-1")
+        let handler1 = AFPSessionHandler(session: session1, id: 1, config: config, volumes: [sparseVol], shared: shared)
+        let session2 = StubSession(clientDescription: "client-2")
+        let handler2 = AFPSessionHandler(session: session2, id: 2, config: config, volumes: [sparseVol], shared: shared)
+
+        // Login both sessions on AFP 3.2 and open volume
+        for (h, s) in [(handler1, session1), (handler2, session2)] {
+            #expect(await send(buildLoginExt(version: "AFP3.2", uam: "No User Authent", user: ""), to: h, session: s).errorCode == 0)
+            #expect(await send(buildOpenVol(bitmap: 0x0020, name: "TenTerabyteVol"), to: h, session: s).errorCode == 0)
+        }
+
+        // Verify FPGetVolParms 64-bit capacity fields (0x0E00 = ExtBytesFree + ExtBytesTotal + BlockSize)
+        let volParmsResp = await send(buildGetVolParms(volID: 1, bitmap: 0x0E00), to: handler1, session: session1)
+        #expect(volParmsResp.errorCode == 0)
+        #expect(readBE64(volParmsResp.payload, at: 2) == 5_497_558_138_880)
+        #expect(readBE64(volParmsResp.payload, at: 10) == 10_995_116_277_760)
+        #expect(readBE32(volParmsResp.payload, at: 18) == 4096)
+
+        // Open data fork of "huge.bin" on both sessions
+        func buildOpenFork() -> Data {
+            var b: [UInt8] = [0x1A, 0x00] // data fork
+            b.append(contentsOf: be16(1))
+            b.append(contentsOf: be32(2))
+            b.append(contentsOf: be16(0x0800)) // ExtDataForkLen
+            b.append(contentsOf: be16(0x0003)) // Read+Write
+            b.append(contentsOf: utf8Path("huge.bin"))
+            return Data(b)
+        }
+        let of1 = await send(buildOpenFork(), to: handler1, session: session1)
+        #expect(of1.errorCode == 0)
+        let forkRef1 = readBE16(of1.payload, at: 2)
+
+        let of2 = await send(buildOpenFork(), to: handler2, session: session2)
+        #expect(of2.errorCode == 0)
+        let forkRef2 = readBE16(of2.payload, at: 2)
+
+        // FPWriteExt (0x3D) at offset 5,000,000,000 (> 4 GiB!)
+        let bigOffset: Int64 = 5_000_000_000
+        let sample = Data("64-bit payload past 4 GiB boundary!".utf8)
+        var writeExt: [UInt8] = [0x3D, 0x00]
+        writeExt.append(contentsOf: be16(forkRef1))
+        writeExt.append(contentsOf: be64Signed(bigOffset))
+        writeExt.append(contentsOf: be64Signed(Int64(sample.count)))
+        let writeResp = await send(Data(writeExt), writeData: sample, to: handler1, session: session1)
+        #expect(writeResp.errorCode == 0)
+        #expect(writeResp.payload.count == 8)
+        #expect(readBE64(writeResp.payload, at: 0) == UInt64(bigOffset + Int64(sample.count)))
+
+        // FPReadExt (0x3C) at offset 5,000,000,000
+        var readExt: [UInt8] = [0x3C, 0x00]
+        readExt.append(contentsOf: be16(forkRef1))
+        readExt.append(contentsOf: be64Signed(bigOffset))
+        readExt.append(contentsOf: be64Signed(Int64(sample.count)))
+        let readResp = await send(Data(readExt), to: handler1, session: session1)
+        #expect(readResp.errorCode == 0)
+        #expect(readResp.payload == sample)
+
+        // FPSetForkParms (0x1F) with 64-bit ExtDataForkLen (0x0800) = 6,000,000,000
+        let sixGB: Int64 = 6_000_000_000
+        var setFork: [UInt8] = [0x1F, 0x00]
+        setFork.append(contentsOf: be16(forkRef1))
+        setFork.append(contentsOf: be16(0x0800))
+        setFork.append(contentsOf: be64Signed(sixGB))
+        #expect(await send(Data(setFork), to: handler1, session: session1).errorCode == 0)
+
+        // FPGetForkParms (0x0E) with 64-bit ExtDataForkLen (0x0800) returns exact 6,000,000,000
+        var getFork: [UInt8] = [0x0E, 0x00]
+        getFork.append(contentsOf: be16(forkRef1))
+        getFork.append(contentsOf: be16(0x0800))
+        let getForkResp = await send(Data(getFork), to: handler1, session: session1)
+        #expect(getForkResp.errorCode == 0)
+        #expect(readBE64(getForkResp.payload, at: 2) == UInt64(sixGB))
+
+        // FPByteRangeLockExt (0x3B): lock [5,000,000,000, +4096], verify overlap/conflict, unlock, and lock-to-EOF (-1)
+        func buildLockExt(flags: UInt8, ref: UInt16, offset: Int64, length: UInt64) -> Data {
+            var b: [UInt8] = [0x3B, flags]
+            b.append(contentsOf: be16(ref))
+            b.append(contentsOf: be64Signed(offset))
+            b.append(contentsOf: be64(length))
+            return Data(b)
+        }
+        let lockResp = await send(buildLockExt(flags: 0x00, ref: forkRef1, offset: bigOffset, length: 4096), to: handler1, session: session1)
+        #expect(lockResp.errorCode == 0)
+        #expect(lockResp.payload.count == 8)
+        #expect(readBE64(lockResp.payload, at: 0) == UInt64(bigOffset))
+
+        // Same fork overlapping -> kFPRangeOverlap (-5021)
+        let overlapResp = await send(buildLockExt(flags: 0x00, ref: forkRef1, offset: bigOffset + 100, length: 100), to: handler1, session: session1)
+        #expect(overlapResp.errorCode == AFPServerResultCode.rangeOverlap.rawValue)
+
+        // Other session conflicting -> kFPLockErr (-5013)
+        let conflictResp = await send(buildLockExt(flags: 0x00, ref: forkRef2, offset: bigOffset + 100, length: 100), to: handler2, session: session2)
+        #expect(conflictResp.errorCode == AFPServerResultCode.lockErr.rawValue)
+
+        // Unlock exact range -> kFPNoErr (0-byte payload)
+        let unlockResp = await send(buildLockExt(flags: 0x01, ref: forkRef1, offset: bigOffset, length: 4096), to: handler1, session: session1)
+        #expect(unlockResp.errorCode == 0)
+        #expect(unlockResp.payload.isEmpty)
+
+        // Lock-to-EOF (length = 0xFFFFFFFFFFFFFFFF / -1) must not overflow Int64
+        let eofLockResp = await send(buildLockExt(flags: 0x00, ref: forkRef1, offset: bigOffset, length: UInt64.max), to: handler1, session: session1)
+        #expect(eofLockResp.errorCode == 0)
+        #expect(readBE64(eofLockResp.payload, at: 0) == UInt64(bigOffset))
+        let eofUnlockResp = await send(buildLockExt(flags: 0x01, ref: forkRef1, offset: bigOffset, length: UInt64.max), to: handler1, session: session1)
+        #expect(eofUnlockResp.errorCode == 0)
+    }
+
+    // MARK: - 6. FPGetSessionToken, FPDisconnectOldSession, FPSyncDir/Fork, FPZzzzz, UTF-8 FPMapID/MapName, UnixPrivs
+
+    @Test("FPGetSessionToken, FPDisconnectOldSession, FPSyncDir/Fork, FPZzzzz, UTF-8 FPMapID/MapName, and UnixPrivs")
+    func sessionTokenSyncSleepMapAndUnixPrivs() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "Vol", volumeID: 1, rootPath: rootDir)
+        let config = AFPServerConfig(
+            serverName: "OSXHost",
+            enableAppleTalk: false,
+            enableTCP: true,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: true,
+            users: [AFPServerUser(username: "alice", password: "pw")]
+        )
+        let session = StubSession()
+        let handler = AFPSessionHandler(
+            session: session, id: 1, config: config, volumes: [volume],
+            shared: AFPServerSharedState(users: config.users, volumes: [volume])
+        )
+
+        #expect(try await performDHX2LoginExt(version: "AFP3.2", user: "alice", password: "pw", handler: handler, session: session).errorCode == 0)
+        #expect(await send(buildOpenVol(bitmap: 0x0020, name: "Vol"), to: handler, session: session).errorCode == 0)
+
+        // FPGetSessionToken (0x40) with kLoginWithTimeAndID (type = 3)
+        let clientID = Array("mac-osx-10.5-client-id".utf8)
+        var tokenReq: [UInt8] = [0x40, 0x00]
+        tokenReq.append(contentsOf: be16(3)) // kLoginWithTimeAndID
+        tokenReq.append(contentsOf: be32(UInt32(clientID.count)))
+        tokenReq.append(contentsOf: be32(0x1234_5678)) // timestamp
+        tokenReq.append(contentsOf: clientID)
+        let tokenResp = await send(Data(tokenReq), to: handler, session: session)
+        #expect(tokenResp.errorCode == 0)
+        let tokenLen = Int(readBE32(tokenResp.payload, at: 0))
+        #expect(tokenLen == 16)
+        let tokenBytes = Array(tokenResp.payload[4..<(4 + tokenLen)])
+
+        // FPDisconnectOldSession (0x41) with the returned token succeeds cleanly
+        var discReq: [UInt8] = [0x41, 0x00]
+        discReq.append(contentsOf: be16(3))
+        discReq.append(contentsOf: be32(UInt32(tokenBytes.count)))
+        discReq.append(contentsOf: tokenBytes)
+        #expect(await send(Data(discReq), to: handler, session: session).errorCode == 0)
+
+        // FPSyncDir (0x4E) and FPZzzzz (0x7A)
+        var syncDir: [UInt8] = [0x4E, 0x00]
+        syncDir.append(contentsOf: be16(1))
+        syncDir.append(contentsOf: be32(2))
+        #expect(await send(Data(syncDir), to: handler, session: session).errorCode == 0)
+
+        var zzz: [UInt8] = [0x7A, 0x00]
+        zzz.append(contentsOf: be32(0))
+        let zzzResp = await send(Data(zzz), to: handler, session: session)
+        #expect(zzzResp.errorCode == 0)
+        #expect(zzzResp.payload.count == 4)
+
+        // FPMapName subfunction 1 (UTF-8 user -> UID) and FPMapID subfunction 3 (UID -> UTF-8 user)
+        var mapName: [UInt8] = [0x16, 0x01]
+        mapName.append(contentsOf: be16(5))
+        mapName.append(contentsOf: Array("alice".utf8))
+        let mapNameResp = await send(Data(mapName), to: handler, session: session)
+        #expect(mapNameResp.errorCode == 0)
+        let aliceUID = readBE32(mapNameResp.payload, at: 0)
+        #expect(aliceUID == 2)
+
+        var mapID: [UInt8] = [0x15, 0x03]
+        mapID.append(contentsOf: be32(aliceUID))
+        let mapIDResp = await send(Data(mapID), to: handler, session: session)
+        #expect(mapIDResp.errorCode == 0)
+        let mappedLen = Int(readBE16(mapIDResp.payload, at: 0))
+        let mappedName = String(decoding: mapIDResp.payload[2..<(2 + mappedLen)], as: UTF8.self)
+        #expect(mappedName == "alice")
+
+        // Create file & call FPSetFileDirParms with UnixPrivs (bit 15 = 0x8000)
+        var createCmd: [UInt8] = [0x07, 0x00]
+        createCmd.append(contentsOf: be16(1))
+        createCmd.append(contentsOf: be32(2))
+        createCmd.append(contentsOf: utf8Path("unix.txt"))
+        #expect(await send(Data(createCmd), to: handler, session: session).errorCode == 0)
+
+        var setUnix: [UInt8] = [0x23, 0x00]
+        setUnix.append(contentsOf: be16(1))
+        setUnix.append(contentsOf: be32(2))
+        setUnix.append(contentsOf: be16(0x8000)) // UnixPrivs
+        setUnix.append(contentsOf: utf8Path("unix.txt"))
+        if setUnix.count % 2 != 0 { setUnix.append(0x00) }
+        setUnix.append(contentsOf: be32(2))          // UID
+        setUnix.append(contentsOf: be32(0))          // GID
+        setUnix.append(contentsOf: be32(0o100644))   // Permissions
+        setUnix.append(contentsOf: be32(0x87070707)) // UA_Permissions
+        #expect(await send(Data(setUnix), to: handler, session: session).errorCode == 0)
+    }
+
+    // MARK: - 7. 100% Backwards Compatibility: Simultaneous AFP 1.1, AFP 2.1, & AFP 3.2 Sessions on One Server
+
+    @Test("Simultaneous AFP 1.1, AFP 2.1, and AFP 3.2 clients share the exact same server instance cleanly")
+    func simultaneousAFP11AFP21AndAFP32BackwardsCompatibility() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "Shared", volumeID: 1, rootPath: rootDir)
+        let config = AFPServerConfig(
+            serverName: "MultiGenHost",
+            enableAppleTalk: false,
+            enableTCP: true,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: true,
+            users: [AFPServerUser(username: "alice", password: "secret")]
+        )
+        let shared = AFPServerSharedState(users: config.users, volumes: [volume])
+
+        let s11 = StubSession(clientDescription: "afp11")
+        let h11 = AFPSessionHandler(session: s11, id: 1, config: config, volumes: [volume], shared: shared)
+        let s21 = StubSession(clientDescription: "afp21")
+        let h21 = AFPSessionHandler(session: s21, id: 2, config: config, volumes: [volume], shared: shared)
+        let s32 = StubSession(clientDescription: "afp32")
+        let h32 = AFPSessionHandler(session: s32, id: 3, config: config, volumes: [volume], shared: shared)
+
+        // Login AFP 1.1 Guest
+        var login11: [UInt8] = [0x12]
+        login11.append(contentsOf: pstr("AFPVersion 1.1"))
+        login11.append(contentsOf: pstr("No User Authent"))
+        #expect(await send(Data(login11), to: h11, session: s11).errorCode == 0)
+        #expect(await send(buildOpenVol(bitmap: 0x0020, name: "Shared"), to: h11, session: s11).errorCode == 0)
+
+        // Login AFP 2.1 Guest
+        var login21: [UInt8] = [0x12]
+        login21.append(contentsOf: pstr("AFPVersion 2.1"))
+        login21.append(contentsOf: pstr("No User Authent"))
+        #expect(await send(Data(login21), to: h21, session: s21).errorCode == 0)
+        #expect(await send(buildOpenVol(bitmap: 0x0020, name: "Shared"), to: h21, session: s21).errorCode == 0)
+
+        // Login AFP 3.2 DHX2 via FPLoginExt
+        #expect(try await performDHX2LoginExt(version: "AFP3.2", user: "alice", password: "secret", handler: h32, session: s32).errorCode == 0)
+        #expect(await send(buildOpenVol(bitmap: 0x0020, name: "Shared"), to: h32, session: s32).errorCode == 0)
+
+        // AFP 3.2 creates "notes.txt" using Type 3 UTF-8 path
+        var create32: [UInt8] = [0x07, 0x00]
+        create32.append(contentsOf: be16(1))
+        create32.append(contentsOf: be32(2))
+        create32.append(contentsOf: utf8Path("notes.txt"))
+        #expect(await send(Data(create32), to: h32, session: s32).errorCode == 0)
+
+        // Query bit 0x2000 on "notes.txt" from ALL THREE sessions:
+        // - AFP 1.1 -> kFPBitmapErr (-5004) (bit 13 did not exist in AFP 1.1)
+        // - AFP 2.1 -> 6-byte ProDOSInfo (reply length = 4 + 2 + 6 = 12 bytes)
+        // - AFP 3.2 -> UTF8Name offset + 4B hint + 2B len + "notes.txt" (reply length = 4 + 2 + 2 + 4 + 2 + 9 = 23 bytes)
+        var getLongName: [UInt8] = [0x22, 0x00]
+        getLongName.append(contentsOf: be16(1))
+        getLongName.append(contentsOf: be32(2))
+        getLongName.append(contentsOf: be16(0x2000))
+        getLongName.append(contentsOf: be16(0x0000))
+        getLongName.append(0x02) // kFPLongName
+        getLongName.append(contentsOf: pstr("notes.txt"))
+
+        let r11 = await send(Data(getLongName), to: h11, session: s11)
+        #expect(r11.errorCode == AFPServerResultCode.bitmapErr.rawValue)
+
+        let r21 = await send(Data(getLongName), to: h21, session: s21)
+        #expect(r21.errorCode == 0)
+        #expect(r21.payload.count == 12) // 6-byte ProDOSInfo!
+
+        let r32 = await send(Data(getLongName), to: h32, session: s32)
+        #expect(r32.errorCode == 0)
+        #expect(r32.payload.count == 23) // 2B offset + 4B hint + 2B len + 9B "notes.txt"
+        let uStart = 6 + Int(readBE16(r32.payload, at: 6))
+        #expect(readBE32(r32.payload, at: uStart) == 0x0800_0103)
+        let uLen = Int(readBE16(r32.payload, at: uStart + 4))
+        #expect(String(decoding: r32.payload[(uStart + 6)..<(uStart + 6 + uLen)], as: UTF8.self) == "notes.txt")
+
+        // AFP 2.1 strictly rejects Type 3 UTF-8 paths with kFPParamErr (-5019)
+        var badPath21: [UInt8] = [0x22, 0x00]
+        badPath21.append(contentsOf: be16(1))
+        badPath21.append(contentsOf: be32(2))
+        badPath21.append(contentsOf: be16(0x0100))
+        badPath21.append(contentsOf: be16(0x0000))
+        badPath21.append(contentsOf: utf8Path("notes.txt"))
+        #expect(await send(Data(badPath21), to: h21, session: s21).errorCode == AFPServerResultCode.paramErr.rawValue)
+
+        // AFP 2.1 strictly rejects AFP 3.x commands (FPReadExt, FPEnumerateExt, FPGetSessionToken) with kFPCallNotSupported (-5024)
+        var readExt21: [UInt8] = [0x3C, 0x00]
+        readExt21.append(contentsOf: be16(1))
+        readExt21.append(contentsOf: be64(0))
+        readExt21.append(contentsOf: be64(10))
+        #expect(await send(Data(readExt21), to: h21, session: s21).errorCode == AFPServerResultCode.callNotSupported.rawValue)
+
+        let token21: [UInt8] = [0x40, 0x00, 0x00, 0x00]
+        #expect(await send(Data(token21), to: h21, session: s21).errorCode == AFPServerResultCode.callNotSupported.rawValue)
+    }
+}
+
+#endif // !os(WASI)

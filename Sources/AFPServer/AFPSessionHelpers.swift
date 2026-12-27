@@ -40,6 +40,8 @@ struct AFPRequestReader {
 
     mutating func u16() throws -> UInt16 { UInt16(try u8()) << 8 | UInt16(try u8()) }
     mutating func u32() throws -> UInt32 { UInt32(try u16()) << 16 | UInt32(try u16()) }
+    mutating func u64() throws -> UInt64 { UInt64(try u32()) << 32 | UInt64(try u32()) }
+    mutating func i64() throws -> Int64 { Int64(bitPattern: try u64()) }
 
     mutating func take(_ count: Int) throws -> [UInt8] {
         guard count >= 0, remaining >= count else { throw AFPVolumeError(.paramErr) }
@@ -49,22 +51,61 @@ struct AFPRequestReader {
 
     mutating func pascal() throws -> [UInt8] { try take(Int(try u8())) }
 
-    /// A Pascal string in MacRoman.
-    mutating func string() throws -> String {
+    /// A Pascal string decoded as UTF-8 on AFP 3.0+ or MacRoman on AFP 1.1–2.x.
+    mutating func string(utf8: Bool = false) throws -> String {
         let raw = try pascal()
+        if utf8 {
+            return String(decoding: raw, as: UTF8.self)
+        }
         return MacRomanCodec.decode(raw) ?? String(decoding: raw, as: UTF8.self)
     }
 
-    /// PathType + Pathname, validated (`AFPPathname`).
-    mutating func pathname() throws -> AFPPathname {
+    /// Typed name as used in `FPLoginExt` (`0x3F`) `UserName` / `PathName`:
+    /// - Type `3` (`kFPUTF8Name`): `UInt16 BE length + UTF-8 bytes` (NO 4-byte TextEncodingHint).
+    /// - Type `1` / `2` (legacy): `UInt8 length + MacRoman bytes`.
+    mutating func typedLoginName() throws -> (type: UInt8, bytes: [UInt8]) {
         let type = try u8()
+        switch type {
+        case 3:
+            let len = Int(try u16())
+            return (type, try take(len))
+        case 1, 2:
+            return (type, try pascal())
+        default:
+            throw AFPVolumeError(.paramErr, "bad typed login name type")
+        }
+    }
+
+    /// PathType + Pathname, validated (`AFPPathname`).
+    ///
+    /// Supports:
+    /// - Type `1` (`kFPShortName`): 1-byte length + MacRoman (max 12B per component)
+    /// - Type `2` (`kFPLongName`): 1-byte length + MacRoman (max 31B per component)
+    /// - Type `3` (`kFPUTF8Name`, AFP 3.0+ when `allowUTF8 == true`):
+    ///   4-byte `TextEncodingHint` + 2-byte big-endian `Length` + UTF-8 bytes
+    ///   (*Apple Filing Protocol Reference*, "Pathname" / "AFPName").
+    mutating func pathname(allowUTF8: Bool = false) throws -> AFPPathname {
+        let type = try u8()
+        if type == 3 {
+            guard allowUTF8 else { throw AFPVolumeError(.paramErr, "UTF-8 path requires AFP 3.x") }
+            _ = try u32() // 4-byte TextEncodingHint (e.g. 0x08000103)
+            let len = Int(try u16())
+            return try AFPPathname(type: 3, bytes: try take(len))
+        }
         return try AFPPathname(type: type, bytes: try pascal())
     }
 
-    /// PathType + a single name (FPRename's, FPMoveAndRename's and
-    /// FPCopyFile's new name): nil when empty.
-    mutating func newName() throws -> String? {
+    /// PathType + a single name (`FPRename`, `FPMoveAndRename`, `FPCopyFile`): nil when empty.
+    mutating func newName(allowUTF8: Bool = false) throws -> String? {
         let type = try u8()
+        if type == 3 {
+            guard allowUTF8 else { throw AFPVolumeError(.paramErr, "UTF-8 new name requires AFP 3.x") }
+            _ = try u32() // 4-byte TextEncodingHint
+            let len = Int(try u16())
+            let raw = try take(len)
+            if raw.isEmpty { return nil }
+            return try AFPPathname.validatedUTF8Name(raw)
+        }
         guard type == 1 || type == 2 else { throw AFPVolumeError(.paramErr, "bad path type") }
         let raw = try pascal()
         if raw.isEmpty { return nil }
@@ -112,18 +153,28 @@ struct AFPPathname: Equatable {
         return false
     }
 
-    static func limit(forType type: UInt8) -> Int { type == 1 ? 12 : 31 }
+    static func limit(forType type: UInt8) -> Int {
+        switch type {
+        case 1: return 12
+        case 2: return 31
+        default: return 1024
+        }
+    }
 
     init(steps: [Step]) { self.steps = steps }
 
     init(type: UInt8, bytes: [UInt8]) throws {
-        guard type == 1 || type == 2 else { throw AFPVolumeError(.paramErr, "bad path type") }
+        guard type == 1 || type == 2 || type == 3 else { throw AFPVolumeError(.paramErr, "bad path type") }
         let limit = Self.limit(forType: type)
         var tokens = bytes.split(separator: 0, omittingEmptySubsequences: false).map(Array.init)
         // A leading or trailing single null is only a separator.
         if tokens.first?.isEmpty == true { tokens.removeFirst() }
         if tokens.last?.isEmpty == true { tokens.removeLast() }
-        steps = try tokens.map { $0.isEmpty ? .up : .name(try Self.validatedName($0, limit: limit)) }
+        if type == 3 {
+            steps = try tokens.map { $0.isEmpty ? .up : .name(try Self.validatedUTF8Name($0)) }
+        } else {
+            steps = try tokens.map { $0.isEmpty ? .up : .name(try Self.validatedName($0, limit: limit)) }
+        }
     }
 
     static func validatedName(_ raw: [UInt8], limit: Int) throws -> String {
@@ -131,6 +182,36 @@ struct AFPPathname: Equatable {
             throw AFPVolumeError(.paramErr, "bad name")
         }
         return MacRomanCodec.decode(raw) ?? String(decoding: raw, as: UTF8.self)
+    }
+
+    /// Validate and normalize an AFP 3.0+ UTF-8 component (`kFPUTF8Name`, type 3).
+    ///
+    /// Rejects empty names, NUL (`0x00`), HFS colon (`0x3A`), invalid UTF-8 sequences,
+    /// and components exceeding 1024 bytes. Normalizes incoming NFD (Mac OS X HFS+ decomposed
+    /// UTF-8) to NFC (`precomposedStringWithCanonicalMapping`) on non-WASI hosts so macOS APFS
+    /// and Linux ext4/tmpfs store consistent canonical filenames while matching both NFC and NFD.
+    static func validatedUTF8Name(_ raw: [UInt8]) throws -> String {
+        guard !raw.isEmpty, raw.count <= 1024, !raw.contains(0), !raw.contains(0x3A) else {
+            throw AFPVolumeError(.paramErr, "bad UTF-8 name")
+        }
+        guard let decoded = String(bytes: raw, encoding: .utf8) else {
+            throw AFPVolumeError(.paramErr, "invalid UTF-8")
+        }
+        #if os(WASI)
+        return decoded
+        #else
+        return decoded.precomposedStringWithCanonicalMapping
+        #endif
+    }
+
+    /// Encode a filename to AFP 3.0+ wire UTF-8 (NFD canonical decomposition on non-WASI hosts,
+    /// matching Apple `AppleFileServer` & Netatalk `UTF8-MAC` expectations for Mac OS X 10.0–10.6).
+    static func wireUTF8Bytes(for name: String) -> [UInt8] {
+        #if os(WASI)
+        return Array(name.utf8)
+        #else
+        return Array(name.decomposedStringWithCanonicalMapping.utf8)
+        #endif
     }
 }
 
