@@ -190,3 +190,8 @@ See [Telemetry & Privacy](docs/REFERENCE.md#telemetry--privacy).
 ## License
 
 [MIT License](LICENSE)
+
+**Third-party notices:**
+
+- **Dear ImGui** (`Packages/SwiftImGui/Sources/CImGui/imgui/`) — MIT License, Copyright (c) 2014–2025 Omar Cornut.
+- **Swift Package dependencies** (`Package.swift`) — `swift-argument-parser`, `swift-log`, `swift-nio`, `swift-nio-ssl`, `swift-crypto`, `SwiftSoup`, `swift-sdk`, `swift-binary-parsing`, and `linenoise-swift` are governed by their respective licenses.

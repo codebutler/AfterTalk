@@ -154,7 +154,6 @@ DESKTOP_SRC="${ROOT_DIR}/packaging/arch/aftertalk.desktop"
 ICONS_SRC="${ROOT_DIR}/packaging/arch/icons/hicolor"
 LICENSE_SRC="${ROOT_DIR}/LICENSE"
 README_SRC="${ROOT_DIR}/README.md"
-NOTICES_SRC="${ROOT_DIR}/THIRD_PARTY_NOTICES.md"
 
 REQ_ASSETS=("$LICENSE_SRC" "$README_SRC")
 if [[ "$CLI_ONLY" == "0" ]]; then
@@ -391,9 +390,6 @@ if [[ "$CLI_ONLY" == "0" && "$BUILD_TAR" == "1" ]]; then
   install_fhs_payload "$TAR_STAGE"
   install -m 644 "$README_SRC" "${TAR_STAGE}/README.md"
   install -m 644 "$LICENSE_SRC" "${TAR_STAGE}/LICENSE"
-  if [[ -f "$NOTICES_SRC" ]]; then
-    install -m 644 "$NOTICES_SRC" "${TAR_STAGE}/THIRD_PARTY_NOTICES.md"
-  fi
 
   tar -czf "$TAR_PATH" -C "${WORK_DIR}/tar" "$TAR_ROOT_NAME"
   sha256_file "$OUT_DIR" "$TAR_NAME"
@@ -415,9 +411,6 @@ if [[ "$BUILD_TAR" == "1" ]]; then
   install_cli_payload "$CLI_TAR_STAGE"
   install -m 644 "$README_SRC" "${CLI_TAR_STAGE}/README.md"
   install -m 644 "$LICENSE_SRC" "${CLI_TAR_STAGE}/LICENSE"
-  if [[ -f "$NOTICES_SRC" ]]; then
-    install -m 644 "$NOTICES_SRC" "${CLI_TAR_STAGE}/THIRD_PARTY_NOTICES.md"
-  fi
 
   tar -czf "$CLI_TAR_PATH" -C "${WORK_DIR}/tar-cli" "$CLI_TAR_ROOT_NAME"
   sha256_file "$OUT_DIR" "$CLI_TAR_NAME"
@@ -438,9 +431,6 @@ if [[ "$CLI_ONLY" == "0" && "$BUILD_DEB" == "1" ]]; then
   install_fhs_payload "${DEB_STAGE}/usr"
   install -m 644 "$README_SRC" "${DEB_STAGE}/usr/share/doc/aftertalk/README.md"
   install -m 644 "$LICENSE_SRC" "${DEB_STAGE}/usr/share/doc/aftertalk/copyright"
-  if [[ -f "$NOTICES_SRC" ]]; then
-    install -m 644 "$NOTICES_SRC" "${DEB_STAGE}/usr/share/doc/aftertalk/THIRD_PARTY_NOTICES.md"
-  fi
 
   INSTALLED_SIZE_KB="$(du -sk "${DEB_STAGE}/usr" | awk '{print $1}')"
 
@@ -524,9 +514,6 @@ if [[ "$BUILD_DEB" == "1" ]]; then
   install_cli_payload "${CLI_DEB_STAGE}/usr"
   install -m 644 "$README_SRC" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli/README.md"
   install -m 644 "$LICENSE_SRC" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli/copyright"
-  if [[ -f "$NOTICES_SRC" ]]; then
-    install -m 644 "$NOTICES_SRC" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli/THIRD_PARTY_NOTICES.md"
-  fi
 
   CLI_INSTALLED_SIZE_KB="$(du -sk "${CLI_DEB_STAGE}/usr" | awk '{print $1}')"
 
