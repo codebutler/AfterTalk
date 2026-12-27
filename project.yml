@@ -34,6 +34,10 @@ packages:
     from: "9.38.0"
   SwiftImGui:
     path: Packages/SwiftImGui
+  # Sparkle 2 in-app updater for the notarized DMG (`AfterTalk` target only — never `AfterTalkMAS`).
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: "2.6.0"
 
 settings:
   base:
@@ -93,10 +97,13 @@ settings:
       - "-enable-upcoming-feature"
       - "ExistentialAny"
 
-targets:
-  # Shipping application: the Platinum GUI, also hosting the AfterTalkFS FSKit
-  # extension and AfterTalkHelper LaunchDaemon in a single AfterTalk.app bundle.
-  AfterTalk:
+targetTemplates:
+  # Shared definition of the shipping Platinum GUI app bundle (also hosting the
+  # AfterTalkFS FSKit extension and AfterTalkHelper LaunchDaemon). Instantiated by
+  # `AfterTalk` (notarized DMG + Sparkle 2) and `AfterTalkMAS` (Mac App Store flavor:
+  # `AFTERTALK_MAC_APP_STORE` defined, Sparkle never linked). XcodeGen concatenates
+  # template + target `dependencies` and deep-merges `settings` / `info`.
+  AfterTalkApp:
     type: application
     platform: macOS
     sources:
@@ -106,6 +113,7 @@ targets:
           - "Resources/**"
           - "*.entitlements"
           - "Info.plist"
+          - "Info-MAS.plist"
       - path: Sources/AfterTalkGUI/Resources/Fonts
         type: folder
         buildPhase: resources
@@ -120,7 +128,6 @@ targets:
             destination: wrapper
             subpath: Contents/Library/LaunchDaemons
     info:
-      path: Sources/AfterTalkGUI/Info.plist
       properties:
         NSBonjourServices:
           - _afpovertcp._tcp
@@ -236,6 +243,48 @@ targets:
         product: MCP
       - package: sentry-cocoa
         product: Sentry-WithoutUIKitOrAppKit
+
+targets:
+  # Shipping application: the Platinum GUI, also hosting the AfterTalkFS FSKit
+  # extension and AfterTalkHelper LaunchDaemon in a single AfterTalk.app bundle.
+  AfterTalk:
+    templates:
+      - AfterTalkApp
+    info:
+      path: Sources/AfterTalkGUI/Info.plist
+      properties:
+        # Sparkle 2 appcast (EdDSA-signed by .github/workflows/release.yml); the stable
+        # `releases/latest/download/` alias always points at the newest non-prerelease.
+        SUFeedURL: https://github.com/codebutler/AfterTalk/releases/latest/download/appcast.xml
+        # Base64 Ed25519 public key from Sparkle's `generate_keys`, injected at build time
+        # (`SPARKLE_PUBLIC_ED_KEY=... xcodebuild` / `package-macos.sh --sparkle-public-key`).
+        # When empty, AfterTalk keeps Sparkle idle and falls back to its latest.json checker.
+        SUPublicEDKey: $(SPARKLE_PUBLIC_ED_KEY)
+        SUEnableAutomaticChecks: true
+        SUScheduledCheckInterval: 86400
+    settings:
+      base:
+        SPARKLE_PUBLIC_ED_KEY: ""
+    dependencies:
+      - package: Sparkle
+        product: Sparkle
+
+  # Mac App Store flavor: identical bundle minus Sparkle. `AFTERTALK_MAC_APP_STORE`
+  # compiles out every `import Sparkle`, the "Check for Updates…" menu item, and the
+  # Settings auto-update toggle; App Store Review Guideline 2.4.5(vii) forbids
+  # self-updating apps.
+  AfterTalkMAS:
+    templates:
+      - AfterTalkApp
+    info:
+      path: Sources/AfterTalkGUI/Info-MAS.plist
+      properties:
+        CFBundleName: AfterTalk
+        CFBundleDisplayName: AfterTalk
+    settings:
+      base:
+        PRODUCT_NAME: AfterTalkMAS
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) AFTERTALK_MAC_APP_STORE"
 
   AfterTalkFS:
     type: extensionkit-extension
@@ -925,6 +974,43 @@ schemes:
     build:
       targets:
         AfterTalk: all
+        AFPProtocol: all
+        AFPSession: all
+        AFPFuse: all
+        AfterTalkMCP: all
+        AppleNetworkAssistant: all
+        TimbuktuProtocol: all
+        AppleTalkRouter: all
+        AppleTalkP2P: all
+        ClassicMacArchives: all
+        CrashReporting: all
+        MacIPGateway: all
+        PAPProtocol: all
+        PPCToolbox: all
+        AppleScriptEngine: all
+        TimeServer: all
+        ARAPServer: all
+        NetBootServer: all
+        RetroProxy: all
+        Utilities: all
+        Shared: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - AFPProtocolTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+  # Mac App Store flavor (no Sparkle): xcodebuild -scheme AfterTalkMAS
+  AfterTalkMAS:
+    build:
+      targets:
+        AfterTalkMAS: all
         AFPProtocol: all
         AFPSession: all
         AFPFuse: all

@@ -96,6 +96,7 @@ extension AppState {
             case .timbuktuRemoteScreen(let win): return "timbuktu_remote:\(win.id.uuidString)"
             case .setupWizard: return "setup_wizard"
             case .about: return "about"
+            case .updateDialog: return "update"
             case nil: return "none"
             }
         }()
@@ -188,6 +189,8 @@ extension AppState {
                 "auto_decode_archives": .bool(autoDecodeArchivesOnUpload),
                 "telemetry_enabled": .bool(telemetryEnabled),
                 "crash_reporting_enabled": .bool(crashReportingEnabled),
+                "automatic_update_checks": .bool(updateService.automaticChecksEnabled),
+                "install_channel": .string(updateService.detection.channel.rawValue),
                 "scheme_index": .int(currentSchemeIndex),
                 "appearance_mode": .int(Int(appearanceMode)),
                 "pinned_toolbar_services": .array(
@@ -244,6 +247,7 @@ extension AppState {
         case "chooser": openChooserWindow()
         case "setup_wizard", "setup_assistant": openSetupWizard()
         case "about", "about_aftertalk": openAboutDialog()
+        case "update", "software_update", "check_for_updates": openUpdateDialog()
         case "settings": openSettingsWindow()
         case "appleshare_activity": openAppleShareActivityWindow()
         case "printers", "printing_activity": openPrintersWindow()

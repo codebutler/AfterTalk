@@ -164,6 +164,7 @@ to choose which tools it can use or turn on read-only access.
 | Network Time Server (TimeLord & SNTP/NTP) | [Network Time Server (`aft time`)](docs/REFERENCE.md#network-time-server-aft-time) |
 | Classic Mac Archives, HFS Disk Images & Resources (`.bin`, `.hqx`, `.sit`, `.dsk`/`.img`) | [Classic Mac Archives & Resources (`aft mac`)](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) |
 | AI Agents / MCP Server (`aft mcp`) | [Model Context Protocol Server (`aft mcp`)](docs/REFERENCE.md#model-context-protocol-server-aft-mcp) |
+| Channel-Aware Auto-Updates (`aft update`, Sparkle 2, APT/AUR/AppImage) | [Auto-Updates & Release Automation](docs/REFERENCE.md#channel-aware-auto-updates--release-automation) |
 | WebAssembly Embed (WASI AppleTalk/AFP station & browser P2P client) | [WebAssembly Embed (`docs/WASM_EMBED.md`)](docs/WASM_EMBED.md) |
 | Full Technical, CLI, REPL, Protocol & Packaging Reference | [Technical, CLI & Protocol Reference](docs/REFERENCE.md) |
 
@@ -196,4 +197,4 @@ See [Telemetry & Privacy](docs/REFERENCE.md#telemetry--privacy).
 **Third-party notices:**
 
 - **Dear ImGui** (`Packages/SwiftImGui/Sources/CImGui/imgui/`) — MIT License, Copyright (c) 2014–2025 Omar Cornut.
-- **Swift Package dependencies** (`Package.swift`) — `swift-argument-parser`, `swift-log`, `swift-nio`, `swift-nio-ssl`, `swift-crypto`, `SwiftSoup`, `swift-sdk`, `swift-binary-parsing`, and `linenoise-swift` are governed by their respective licenses.
+- **Swift Package dependencies** (`Package.swift`) — `swift-argument-parser`, `swift-log`, `swift-nio`, `swift-nio-ssl`, `swift-crypto`, `SwiftSoup`, `swift-sdk`, `swift-binary-parsing`, `linenoise-swift`, and `Sparkle` (macOS DMG builds only) are governed by their respective licenses.

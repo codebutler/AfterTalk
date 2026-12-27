@@ -239,6 +239,7 @@ enum FocusedWindowKind {
     case timbuktuRemoteScreen(TimbuktuRemoteScreenWindow)
     case setupWizard
     case about
+    case updateDialog
 }
 
 /// Stable ImGui window IDs so renaming visible titles never breaks focus routing
@@ -266,5 +267,6 @@ enum AfterTalkWindowID {
     static let mcpAgentInstructions = "###mcp_agent_instructions"
     static let setupWizard = "###setup_wizard"
     static let about = "###about_aftertalk"
+    static let updateDialog = "###software_update"
 }
 

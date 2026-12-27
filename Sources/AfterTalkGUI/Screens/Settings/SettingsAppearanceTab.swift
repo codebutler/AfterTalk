@@ -118,6 +118,15 @@ extension SettingsScreen {
                 appState.setCrashReportingEnabled(newValue)
             }
         )
+        #if !AFTERTALK_MAC_APP_STORE
+        let automaticUpdatesBinding = Binding<Bool>(
+            get: { appState.updateService.automaticChecksEnabled },
+            set: { newValue in
+                guard newValue != appState.updateService.automaticChecksEnabled else { return }
+                appState.updateService.setAutomaticChecksEnabled(newValue)
+            }
+        )
+        #endif
 
         PlatinumGroupBox("Startup", width: innerWidth) { [self] in
             BeginDisabled(!loginAvailable) {
@@ -162,6 +171,23 @@ extension SettingsScreen {
             Checkbox("Send anonymous crash reports", value: crashReportingBinding)
             Caption("Sends anonymized crash reports (OS version, app version, CPU architecture, and scrubbed stack traces) when AfterTalk crashes. Paths, IP addresses, server names, and personal data are removed before sending.", wrapped: true)
         }
+
+        #if !AFTERTALK_MAC_APP_STORE
+        if appState.updateService.showsUpdateUI {
+            Spacing()
+
+            PlatinumGroupBox("Software Update", width: innerWidth) { [self] in
+                let boxInnerW = max(240, innerWidth - 22)
+                let checkNowW: Float = 112
+                Checkbox("Check for updates automatically", value: automaticUpdatesBinding)
+                SameLine(offsetFromStartX: boxInnerW - checkNowW)
+                Button("Check Now...", size: ImVec2(checkNowW, 0)) { [self] in
+                    appState.checkForUpdates()
+                }
+                Caption(appState.updateService.channelCaption, wrapped: true)
+            }
+        }
+        #endif
 
         Spacing()
 

@@ -209,6 +209,7 @@ jobs:
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || 'ZJ9GEQ36AH' }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
           CAN_UPLOAD_SYMBOLS: ${{ steps.sentry.outputs.can_upload }}
           AFTERTALK_SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
         run: |
@@ -218,6 +219,9 @@ jobs:
             --team-id "$APPLE_TEAM_ID"
             --out-dir dist/macos
           )
+          if [ -n "$SPARKLE_PUBLIC_ED_KEY" ]; then
+            args+=(--sparkle-public-key "$SPARKLE_PUBLIC_ED_KEY")
+          fi
           if [ "$CAN_UPLOAD_SYMBOLS" = "true" ]; then
             args+=(--dsym-dir dist/macos/dsyms)
           fi
@@ -237,6 +241,29 @@ jobs:
           fi
           ./scripts/package-macos.sh "${args[@]}"
 
+      - name: Sign macOS .dmg for Sparkle 2 appcast (EdDSA)
+        env:
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SPARKLE_PRIVATE_ED_KEY" ]; then
+            echo "::warning::SPARKLE_PRIVATE_ED_KEY secret is not configured; skipping Sparkle EdDSA signing and appcast.xml generation."
+            exit 0
+          fi
+          DMG_FILE="$(ls dist/macos/AfterTalk-*.dmg | head -n 1)"
+          SIGN_TOOL="$(find .build -path '*/Sparkle/bin/sign_update' -type f 2>/dev/null | head -n 1 || true)"
+          if [ -z "$SIGN_TOOL" ] || [ ! -x "$SIGN_TOOL" ]; then
+            echo "::warning::Sparkle sign_update binary not found in .build/artifacts; skipping Sparkle EdDSA signature."
+            exit 0
+          fi
+          SIG="$(printf '%s' "$SPARKLE_PRIVATE_ED_KEY" | "$SIGN_TOOL" --ed-key-file - -p "$DMG_FILE" | tr -d '\r\n')"
+          if [ -z "$SIG" ]; then
+            echo "::warning::Sparkle sign_update produced an empty signature; skipping appcast.xml."
+            exit 0
+          fi
+          printf '%s\n' "$SIG" > dist/macos/sparkle-ed-signature.txt
+          echo "Generated Sparkle EdDSA signature for $(basename "$DMG_FILE")."
+
       - name: Upload macOS debug symbols (.dSYM) to Sentry
         if: steps.sentry.outputs.can_upload == 'true'
         env:
@@ -254,7 +281,6 @@ jobs:
           else
             echo "::warning::dist/macos/dsyms not found; skipping macOS .dSYM upload."
           fi
-
       - name: Clean up temporary keychain and secrets
         if: always()
         run: |
@@ -267,7 +293,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-macos-dmg
-          path: dist/macos/AfterTalk-*.dmg
+          path: |
+            dist/macos/AfterTalk-*.dmg
+            dist/macos/sparkle-ed-signature.txt
           if-no-files-found: error
 
   # Built inside Debian 12 (bookworm, glibc 2.36) with `--static-swift-stdlib` so both
@@ -302,7 +330,7 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y --no-install-recommends \
-            ca-certificates curl cmake ninja-build pkg-config dpkg-dev binutils \
+            ca-certificates curl cmake ninja-build pkg-config dpkg-dev binutils zsync \
             libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
             libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
@@ -419,6 +447,7 @@ jobs:
             dist/linux/aftertalk_*.deb
             dist/linux/aftertalk-cli_*.deb
             dist/linux/AfterTalk-*.AppImage
+            dist/linux/AfterTalk-*.AppImage.zsync
           if-no-files-found: error
 
   wasm-embed:
@@ -472,6 +501,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -484,7 +516,7 @@ jobs:
           set -euo pipefail
           cd release-assets
           shopt -s nullglob
-          files=(AfterTalk-*.dmg AfterTalk-*.tar.gz aftertalk_*.deb aftertalk-cli_*.deb AfterTalk-*.AppImage AfterTalkEmbed-*.wasm)
+          files=(AfterTalk-*.dmg AfterTalk-*.tar.gz aftertalk_*.deb aftertalk-cli_*.deb AfterTalk-*.AppImage AfterTalk-*.AppImage.zsync AfterTalkEmbed-*.wasm)
           if [ "${#files[@]}" -eq 0 ]; then
             echo "::error::No release assets found to publish."
             exit 1
@@ -492,6 +524,32 @@ jobs:
           sha256sum "${files[@]}" > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
+
+      - name: Generate latest.json manifest and Sparkle appcast.xml
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          args=(
+            --tag "$TAG"
+            --version "$VERSION"
+            --repo "$REPO"
+            --build-number "$BUILD_NUMBER"
+            --assets-dir release-assets
+            --output-manifest release-assets/latest.json
+            --output-appcast release-assets/appcast.xml
+          )
+          if [ -f release-assets/sparkle-ed-signature.txt ]; then
+            args+=(--sparkle-signature-file release-assets/sparkle-ed-signature.txt)
+          fi
+          python3 scripts/generate-update-manifest.py "${args[@]}"
+          cat release-assets/latest.json
+          if [ -f release-assets/appcast.xml ]; then
+            cat release-assets/appcast.xml
+          fi
 
       - name: Publish GitHub Release
         env:
@@ -530,7 +588,18 @@ jobs:
           EOF
 
           shopt -s nullglob
-          assets=(release-assets/AfterTalk-*.dmg release-assets/AfterTalk-*.tar.gz release-assets/aftertalk_*.deb release-assets/aftertalk-cli_*.deb release-assets/AfterTalk-*.AppImage release-assets/AfterTalkEmbed-*.wasm release-assets/SHA256SUMS.txt)
+          assets=(
+            release-assets/AfterTalk-*.dmg
+            release-assets/AfterTalk-*.tar.gz
+            release-assets/aftertalk_*.deb
+            release-assets/aftertalk-cli_*.deb
+            release-assets/AfterTalk-*.AppImage
+            release-assets/AfterTalk-*.AppImage.zsync
+            release-assets/AfterTalkEmbed-*.wasm
+            release-assets/SHA256SUMS.txt
+            release-assets/latest.json
+            release-assets/appcast.xml
+          )
 
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists; uploading assets with --clobber..."
@@ -549,3 +618,93 @@ jobs:
             fi
             gh release create "${create_args[@]}"
           fi
+
+  # Optional gated static Debian/Ubuntu APT repository builder.
+  # Runs only on stable tagged releases when APT_GPG_PRIVATE_KEY is configured,
+  # so releases never fail before GPG signing secrets are provisioned.
+  apt-repo:
+    name: Build static APT repository (optional, GPG-gated)
+    needs: [prepare, linux-packages, github-release]
+    if: ${{ needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.prerelease != 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check APT GPG signing secret
+        id: gpg_check
+        env:
+          HAS_APT_GPG_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_APT_GPG_KEY" != "true" ]; then
+            echo "APT_GPG_PRIVATE_KEY secret is not configured; skipping static APT repository generation."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download Linux .deb packages
+        if: steps.gpg_check.outputs.enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-linux-*
+          merge-multiple: true
+          path: deb-inputs
+
+      - name: Build and GPG-sign static APT repository
+        if: steps.gpg_check.outputs.enabled == 'true'
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils gnupg
+
+          export GNUPGHOME="${RUNNER_TEMP}/apt-gnupg"
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
+
+          if printf '%s' "$APT_GPG_PRIVATE_KEY" | grep -q "BEGIN PGP PRIVATE KEY BLOCK"; then
+            printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          else
+            printf '%s' "$APT_GPG_PRIVATE_KEY" | base64 --decode | gpg --batch --import
+          fi
+          KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/ { print $5; exit }')"
+
+          REPO_DIR="dist/apt-repo"
+          mkdir -p "${REPO_DIR}/pool/main/a/aftertalk"
+          cp deb-inputs/*.deb "${REPO_DIR}/pool/main/a/aftertalk/"
+          gpg --armor --export "$KEY_ID" > "${REPO_DIR}/aftertalk-archive-keyring.asc"
+          gpg --export "$KEY_ID" > "${REPO_DIR}/aftertalk-archive-keyring.gpg"
+
+          pushd "$REPO_DIR" >/dev/null
+          for arch in amd64 arm64; do
+            mkdir -p "dists/stable/main/binary-${arch}"
+            dpkg-scanpackages --arch "$arch" --multiversion pool/main > "dists/stable/main/binary-${arch}/Packages"
+            gzip -9c "dists/stable/main/binary-${arch}/Packages" > "dists/stable/main/binary-${arch}/Packages.gz"
+          done
+
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin="AfterTalk" \
+            -o APT::FTPArchive::Release::Label="AfterTalk" \
+            -o APT::FTPArchive::Release::Suite="stable" \
+            -o APT::FTPArchive::Release::Codename="stable" \
+            -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+            -o APT::FTPArchive::Release::Components="main" \
+            release dists/stable > dists/stable/Release
+
+          gpg_sign_args=(--batch --yes --pinentry-mode loopback --local-user "$KEY_ID" --digest-algo SHA256)
+          if [ -n "$APT_GPG_PASSPHRASE" ]; then
+            gpg_sign_args+=(--passphrase "$APT_GPG_PASSPHRASE")
+          fi
+          gpg "${gpg_sign_args[@]}" --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
+          gpg "${gpg_sign_args[@]}" --clearsign -o dists/stable/InRelease dists/stable/Release
+          popd >/dev/null
+
+          rm -rf "$GNUPGHOME"
+
+      - name: Upload static APT repository artifact
+        if: steps.gpg_check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apt-repo
+          path: dist/apt-repo
+          if-no-files-found: error

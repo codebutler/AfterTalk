@@ -386,6 +386,19 @@ if [[ -n "$DEBUG_SYMBOLS_DIR" ]]; then
   fi
 fi
 
+# Helper: write channel & version metadata read by `AfterTalkVersionResolver` and `InstallChannelDetector`
+write_build_info() {
+  local prefix="$1"
+  local channel="$2"
+  mkdir -p "${prefix}/share/aftertalk"
+  cat > "${prefix}/share/aftertalk/build-info.json" <<EOF
+{
+  "version": "${VERSION}",
+  "channel": "${channel}"
+}
+EOF
+  chmod 644 "${prefix}/share/aftertalk/build-info.json"
+}
 # Helper: populate standard FHS layout for the full desktop package under a prefix directory
 install_fhs_payload() {
   local prefix="$1"
@@ -431,6 +444,7 @@ if [[ "$CLI_ONLY" == "0" && "$BUILD_TAR" == "1" ]]; then
   rm -rf "$TAR_STAGE"
   mkdir -p "$TAR_STAGE"
   install_fhs_payload "$TAR_STAGE"
+  write_build_info "$TAR_STAGE" "source-build"
   install -m 644 "$README_SRC" "${TAR_STAGE}/README.md"
   install -m 644 "$LICENSE_SRC" "${TAR_STAGE}/LICENSE"
 
@@ -452,6 +466,7 @@ if [[ "$BUILD_TAR" == "1" ]]; then
   rm -rf "$CLI_TAR_STAGE"
   mkdir -p "$CLI_TAR_STAGE"
   install_cli_payload "$CLI_TAR_STAGE"
+  write_build_info "$CLI_TAR_STAGE" "source-build"
   install -m 644 "$README_SRC" "${CLI_TAR_STAGE}/README.md"
   install -m 644 "$LICENSE_SRC" "${CLI_TAR_STAGE}/LICENSE"
 
@@ -472,6 +487,7 @@ if [[ "$CLI_ONLY" == "0" && "$BUILD_DEB" == "1" ]]; then
   rm -rf "$DEB_STAGE"
   mkdir -p "${DEB_STAGE}/DEBIAN" "${DEB_STAGE}/usr/share/doc/aftertalk"
   install_fhs_payload "${DEB_STAGE}/usr"
+  write_build_info "${DEB_STAGE}/usr" "debian-apt"
   install -m 644 "$README_SRC" "${DEB_STAGE}/usr/share/doc/aftertalk/README.md"
   install -m 644 "$LICENSE_SRC" "${DEB_STAGE}/usr/share/doc/aftertalk/copyright"
 
@@ -555,6 +571,7 @@ if [[ "$BUILD_DEB" == "1" ]]; then
   rm -rf "$CLI_DEB_STAGE"
   mkdir -p "${CLI_DEB_STAGE}/DEBIAN" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli"
   install_cli_payload "${CLI_DEB_STAGE}/usr"
+  write_build_info "${CLI_DEB_STAGE}/usr" "debian-apt"
   install -m 644 "$README_SRC" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli/README.md"
   install -m 644 "$LICENSE_SRC" "${CLI_DEB_STAGE}/usr/share/doc/aftertalk-cli/copyright"
 
@@ -615,6 +632,7 @@ if [[ "$CLI_ONLY" == "0" && "$STAGE_ONLY" == "0" && "$BUILD_APPIMAGE" != "no" ]]
     rm -rf "$APPDIR"
     mkdir -p "${APPDIR}/usr/lib"
     install_fhs_payload "${APPDIR}/usr"
+    write_build_info "${APPDIR}/usr" "linux-appimage"
 
     cp "${APPDIR}/usr/share/applications/aftertalk.desktop" "${APPDIR}/aftertalk.desktop"
     cp "${ICONS_SRC}/256x256/apps/aftertalk.png" "${APPDIR}/aftertalk.png"
@@ -656,9 +674,18 @@ esac
 EOF
     chmod 755 "${APPDIR}/AppRun"
 
-    ARCH="$ARCH" "$APPIMAGETOOL_BIN" --no-appstream "$APPDIR" "$APPIMAGE_PATH"
+    APPIMAGE_UPDATE_INFO="gh-releases-zsync|codebutler|AfterTalk|latest|AfterTalk-*-linux-${ARCH}.AppImage.zsync"
+    ARCH="$ARCH" "$APPIMAGETOOL_BIN" --no-appstream -u "$APPIMAGE_UPDATE_INFO" "$APPDIR" "$APPIMAGE_PATH"
     chmod 755 "$APPIMAGE_PATH"
     sha256_file "$OUT_DIR" "$APPIMAGE_NAME"
+    # Generate .zsync delta metadata alongside the AppImage when zsyncmake is available.
+    if [[ ! -f "${APPIMAGE_PATH}.zsync" ]] && command -v zsyncmake >/dev/null 2>&1; then
+      zsyncmake \
+        -u "https://github.com/codebutler/AfterTalk/releases/download/v${VERSION}/${APPIMAGE_NAME}" \
+        -o "${APPIMAGE_PATH}.zsync" \
+        "$APPIMAGE_PATH"
+      echo "  OK: ${APPIMAGE_PATH}.zsync"
+    fi
     echo "  OK: ${APPIMAGE_PATH}"
   elif [[ "$BUILD_APPIMAGE" == "yes" ]]; then
     echo "Error: --appimage requested, but appimagetool was not found on PATH (or APPIMAGETOOL)." >&2
