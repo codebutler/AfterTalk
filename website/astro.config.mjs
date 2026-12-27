@@ -1,7 +1,38 @@
 import { readFileSync } from 'node:fs';
 import { sidebar } from './src/navigation.mjs';
 import { defineConfig } from 'astro/config';
+import { unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
+import { visit } from 'unist-util-visit';
+import { DEFAULT_BASE, getSiteBase, rewriteSiteBaseUrl } from './scripts/site-base.mjs';
+
+const siteBase = getSiteBase();
+
+function remarkRewriteSiteBase() {
+  return (tree) => {
+    if (siteBase === DEFAULT_BASE) return;
+    visit(tree, (node) => {
+      if (node.type === 'link' || node.type === 'image' || node.type === 'definition') {
+        node.url = rewriteSiteBaseUrl(node.url, siteBase);
+      }
+    });
+  };
+}
+
+function rehypeRewriteSiteBase() {
+  return (tree) => {
+    if (siteBase === DEFAULT_BASE) return;
+    visit(tree, 'element', (node) => {
+      const props = node.properties;
+      if (!props) return;
+      for (const attr of ['href', 'src', 'poster']) {
+        if (typeof props[attr] === 'string') {
+          props[attr] = rewriteSiteBaseUrl(props[attr], siteBase);
+        }
+      }
+    });
+  };
+}
 
 // Expressive Code paints its Copy button glyph as a CSS mask, so it needs a data URL.
 const copyIcon = `url("data:image/svg+xml,${encodeURIComponent(
@@ -12,8 +43,14 @@ const copyIcon = `url("data:image/svg+xml,${encodeURIComponent(
 
 export default defineConfig({
   site: 'https://codebutler.github.io',
-  base: '/AfterTalk/',
+  base: siteBase,
   trailingSlash: 'ignore',
+  markdown: {
+    processor: unified({
+      remarkPlugins: [remarkRewriteSiteBase],
+      rehypePlugins: [rehypeRewriteSiteBase],
+    }),
+  },
   integrations: [
     starlight({
       title: 'AfterTalk',
