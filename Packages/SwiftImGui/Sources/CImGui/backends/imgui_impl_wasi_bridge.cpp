@@ -311,6 +311,49 @@ void CImGui_WASI_SetFocused(bool focused) {
     io.AddFocusEvent(focused);
 }
 
+bool CImGui_WASI_HitTest(float x, float y) {
+    ImGuiContext* ctx = ImGui::GetCurrentContext();
+    if (!ctx) return false;
+    // Active widget drag, window move/resize, or open popup/modal always captures pointer events.
+    if (ctx->ActiveId != 0 || ctx->MovingWindow != nullptr || ctx->OpenPopupStack.Size > 0) {
+        return true;
+    }
+    const float borderPad = 4.0f;
+    for (int i = 0; i < ctx->Windows.Size; i++) {
+        ImGuiWindow* w = ctx->Windows[i];
+        if (!w || !w->WasActive || w->Hidden || w->IsFallbackWindow) continue;
+        if ((w->Flags & ImGuiWindowFlags_NoInputs) != 0) continue;
+        if ((w->Flags & ImGuiWindowFlags_Tooltip) != 0) continue;
+        if (w->ChildId != 0) continue;
+        ImRect r = w->Rect();
+        if (x >= (r.Min.x - borderPad) && x <= (r.Max.x + borderPad) &&
+            y >= (r.Min.y - borderPad) && y <= (r.Max.y + borderPad)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int CImGui_WASI_GetWindowRects(float* outXYWH, int maxRects) {
+    ImGuiContext* ctx = ImGui::GetCurrentContext();
+    if (!ctx || !outXYWH || maxRects <= 0) return 0;
+    int count = 0;
+    for (int i = 0; i < ctx->Windows.Size && count < maxRects; i++) {
+        ImGuiWindow* w = ctx->Windows[i];
+        if (!w || !w->WasActive || w->Hidden || w->IsFallbackWindow) continue;
+        if ((w->Flags & ImGuiWindowFlags_NoInputs) != 0) continue;
+        if ((w->Flags & ImGuiWindowFlags_Tooltip) != 0) continue;
+        if (w->ChildId != 0) continue;
+        ImRect r = w->Rect();
+        outXYWH[count * 4 + 0] = r.Min.x;
+        outXYWH[count * 4 + 1] = r.Min.y;
+        outXYWH[count * 4 + 2] = r.GetWidth();
+        outXYWH[count * 4 + 3] = r.GetHeight();
+        count++;
+    }
+    return count;
+}
+
 } // extern "C"
 
 #endif // defined(__wasi__)

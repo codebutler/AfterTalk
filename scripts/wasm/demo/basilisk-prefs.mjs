@@ -12,6 +12,9 @@ export function buildBasiliskPrefs(opts = {}) {
   const nosound = opts.nosound === true;
   const nocdrom = opts.nocdrom !== false;
   const appletalk = opts.appletalk !== false;
+  // Omit Basilisk II ExtFS (`/Shared/` / "The Outside World") by default because Classic
+  // Mac OS 7.5 File Sharing Extension cannot create its AppleShare PDS file on ExtFS volumes.
+  const extfs = opts.extfs ?? null;
 
   return [
     `rom ${rom}`,
@@ -19,7 +22,7 @@ export function buildBasiliskPrefs(opts = {}) {
     ...extras.map((p) => `disk ${p}`),
     `screen win/${w}/${h}`,
     `ramsize ${ram}`,
-    'extfs /Shared/',
+    ...(extfs ? [`extfs ${extfs}`] : []),
     'ether js',
     `appletalk ${appletalk}`,
     'bootdrive 0',

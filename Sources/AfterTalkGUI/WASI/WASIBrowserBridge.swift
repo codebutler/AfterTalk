@@ -182,8 +182,12 @@ private struct BrowserDesktopScene: Scene {
     let appState: AppState
 
     func render() {
-        // Render authentic Classic Mac OS 9 Platinum top menu bar inside the browser canvas
-        renderPlatinumMenuBar()
+        // Render authentic Classic Mac OS 9 Platinum top menu bar in standalone browser mode;
+        // in desktop virtual LAN overlay mode the browser desktop shell owns the top chrome
+        // so every AfterTalk window floats directly on the desktop with zero outer chrome.
+        if !WASIVirtualEnvironment.isVirtualLANMode {
+            renderPlatinumMenuBar()
+        }
 
         // Drain any files dragged & dropped onto the browser canvas
         if !WASIAssetRegistry.pendingDroppedFiles.isEmpty {
@@ -739,6 +743,58 @@ func aftertalk_demo_status_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: In
     let json: String = MainActor.assumeIsolated {
         WASIVirtualEnvironment.shared.statusJSON(appState: g_appState)
     }
+    let bytes = Array(json.utf8)
+    guard bytes.count <= Int(outCap) else { return -1 }
+    bytes.withUnsafeBytes { src in
+        guard let base = src.baseAddress else { return }
+        outPtr.copyMemory(from: base, byteCount: bytes.count)
+    }
+    return Int32(bytes.count)
+}
+
+/// Fast pointer hit-test against visible AfterTalk floating windows, popups, and active drags.
+/// Returns `1` if `(x, y)` (logical viewport coordinates) hits an AfterTalk window/widget,
+/// or `0` if it falls on transparent desktop space so the host can pass pointer events through.
+@_expose(wasm, "aftertalk_hit_test")
+@_cdecl("aftertalk_hit_test")
+func aftertalk_hit_test(_ x: Float, _ y: Float) -> Int32 {
+    guard g_runtimeReady else { return 0 }
+    return CImGui_WASI_HitTest(x, y) ? 1 : 0
+}
+
+/// Re-opens and focuses AfterTalk's Chooser window (called when double-clicking the AfterTalk
+/// desktop icon in transparent desktop overlay mode).
+@_expose(wasm, "aftertalk_open_chooser")
+@_cdecl("aftertalk_open_chooser")
+func aftertalk_open_chooser() {
+    guard g_runtimeReady else { return }
+    MainActor.assumeIsolated {
+        g_appState?.openChooserWindow()
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+/// Writes visible top-level AfterTalk window bounding boxes as a JSON array of
+/// `[x, y, width, height]` objects into `outPtr` for diagnostics and E2E verification.
+@_expose(wasm, "aftertalk_window_rects_json")
+@_cdecl("aftertalk_window_rects_json")
+func aftertalk_window_rects_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: Int32) -> Int32 {
+    guard g_runtimeReady, let outPtr, outCap > 0 else { return -1 }
+    let maxRects = 32
+    var buf = [Float](repeating: 0, count: maxRects * 4)
+    let count = buf.withUnsafeMutableBufferPointer { ptr in
+        Int(CImGui_WASI_GetWindowRects(ptr.baseAddress, Int32(maxRects)))
+    }
+    var parts: [String] = []
+    parts.reserveCapacity(count)
+    for i in 0..<count {
+        let x = Int(buf[i * 4 + 0].rounded())
+        let y = Int(buf[i * 4 + 1].rounded())
+        let w = Int(buf[i * 4 + 2].rounded())
+        let h = Int(buf[i * 4 + 3].rounded())
+        parts.append("{\"x\":\(x),\"y\":\(y),\"w\":\(w),\"h\":\(h)}")
+    }
+    let json = "[" + parts.joined(separator: ",") + "]"
     let bytes = Array(json.utf8)
     guard bytes.count <= Int(outCap) else { return -1 }
     bytes.withUnsafeBytes { src in

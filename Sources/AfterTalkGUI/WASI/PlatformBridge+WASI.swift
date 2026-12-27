@@ -23,6 +23,21 @@ extension PlatformBridge {
     // MARK: - Single-Canvas Desktop Window Placement & Bundled Browser Assets
 
     static func initialWindowPosition(for role: DesktopWindowRole, viewportWidth: Float) -> ImVec2? {
+        if WASIVirtualEnvironment.isVirtualLANMode {
+            // In full-viewport transparent overlay mode, place AfterTalk's floating windows
+            // cleanly on the left half of the desktop alongside the Classic Mac window on the right.
+            switch role {
+            case .mainChooser:
+                return ImVec2(18, 18)
+            case .fileBrowser(let openIndex):
+                let cascade = Float(max(0, openIndex)) * 24
+                return ImVec2(18 + cascade, 496 + cascade)
+            case .textViewer:
+                return ImVec2(64, 68)
+            case .resourceViewer:
+                return ImVec2(120, 96)
+            }
+        }
         switch role {
         case .mainChooser:
             return viewportWidth >= 1000 ? ImVec2(28, 44) : ImVec2(14, 30)
@@ -41,7 +56,10 @@ extension PlatformBridge {
     }
 
     static func initialBrowserWindowSize(viewportWidth: Float) -> ImVec2 {
-        viewportWidth >= 1260 ? ImVec2(680, 456) : ImVec2(580, 380)
+        if WASIVirtualEnvironment.isVirtualLANMode {
+            return ImVec2(660, 360)
+        }
+        return viewportWidth >= 1260 ? ImVec2(680, 456) : ImVec2(580, 380)
     }
 
     static func loadBundledFont(named name: String, ext: String, pixelSize: Float) -> UnsafeMutablePointer<ImFont>? {

@@ -131,8 +131,9 @@ async function fetchAssets(assetRoot, setStatus) {
 }
 
 /**
- * Boots `AfterTalkGUI.wasm` inside `container`/`canvas` and connects its virtual
- * EtherTalk Phase 2 NIC (`aftertalk_eth_tx` / `aftertalk_eth_rx`) to the switch.
+ * Boots `AfterTalkGUI.wasm` inside `container`/`canvas` (optionally as a full-viewport
+ * transparent desktop overlay with hit-tested pointer pass-through) and connects its
+ * virtual EtherTalk Phase 2 NIC (`aftertalk_eth_tx` / `aftertalk_eth_rx`) to the switch.
  */
 export async function startAfterTalkHost({
   canvas,
@@ -140,12 +141,13 @@ export async function startAfterTalkHost({
   wasmUrl = './AfterTalkGUI.wasm',
   assetRoot = './assets/',
   lanMode = true,
+  transparent = true,
   onEthTx,
   onStatus,
   isFocused = () => true,
   onFocusRequest,
 }) {
-  const renderer = new WebGL2ImGuiRenderer(canvas);
+  const renderer = new WebGL2ImGuiRenderer(canvas, { transparent });
   const audioPlayer = new BrowserAudioPlayer();
   const wasi = createWasiShim();
 
@@ -323,34 +325,99 @@ export async function startAfterTalkHost({
   const isMacOS = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
   exports.wasi_gui_init(logicalWidth, logicalHeight, dpr, darkQuery?.matches ? 1 : 0, isMacOS ? 1 : 0);
 
-  // Input forwarding scoped to this AfterTalk window canvas.
+  // Seamless pointer hit-testing & pass-through for transparent desktop overlay mode.
+  // Empty transparent pixels get `pointer-events: none` so clicks/hovers pass natively
+  // through to Classic Mac emulator windows and desktop icons underneath.
   const updateModifiers = (e) => {
     exports.wasi_gui_mod(e.ctrlKey ? 1 : 0, e.shiftKey ? 1 : 0, e.altKey ? 1 : 0, e.metaKey ? 1 : 0);
   };
   const mapMouseButton = (btn) => (btn === 0 ? 0 : btn === 2 ? 1 : btn === 1 ? 2 : -1);
 
-  canvas.addEventListener('pointermove', (e) => {
+  let isPointerDownOnCanvas = false;
+  let lastPointerEvents = transparent ? 'none' : 'auto';
+  canvas.style.pointerEvents = lastPointerEvents;
+
+  function hitTestLocal(x, y) {
+    if (!transparent) return true;
+    if (isPointerDownOnCanvas) return true;
+    if (x < 0 || y < 0 || x > logicalWidth || y > logicalHeight) return false;
+    return typeof exports.aftertalk_hit_test === 'function'
+      ? exports.aftertalk_hit_test(x, y) !== 0
+      : true;
+  }
+
+  function syncPointerPassThrough(clientX, clientY, target) {
     const rect = canvas.getBoundingClientRect();
-    exports.wasi_gui_mouse_pos(e.clientX - rect.left, e.clientY - rect.top);
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+
+    if (isPointerDownOnCanvas) {
+      if (lastPointerEvents !== 'auto') {
+        lastPointerEvents = 'auto';
+        canvas.style.pointerEvents = 'auto';
+      }
+      exports.wasi_gui_mouse_pos(x, y);
+      return true;
+    }
+
+    const hit = hitTestLocal(x, y);
+    const desired = hit ? 'auto' : 'none';
+    if (desired !== lastPointerEvents) {
+      lastPointerEvents = desired;
+      canvas.style.pointerEvents = desired;
+    }
+
+    // Only forward hover coordinates to ImGui when pointer is over the canvas itself
+    // (or uncovered stage space hitting an AfterTalk window), never when covered by
+    // a higher z-index Classic Mac emulator window.
+    const coveredByMachine = target && typeof target.closest === 'function' && Boolean(target.closest('.machine-window, #top-bar'));
+    if (hit && !coveredByMachine) {
+      exports.wasi_gui_mouse_pos(x, y);
+    } else {
+      exports.wasi_gui_mouse_pos(-10000, -10000);
+    }
+    return hit;
+  }
+
+  window.addEventListener('pointermove', (e) => {
+    syncPointerPassThrough(e.clientX, e.clientY, e.target);
   });
 
   canvas.addEventListener('pointerdown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (transparent && !hitTestLocal(x, y)) {
+      // Defensive pass-through if a click lands on transparent pixels before a move event.
+      lastPointerEvents = 'none';
+      canvas.style.pointerEvents = 'none';
+      return;
+    }
     onFocusRequest?.();
     canvas.focus({ preventScroll: true });
-    const rect = canvas.getBoundingClientRect();
-    exports.wasi_gui_mouse_pos(e.clientX - rect.left, e.clientY - rect.top);
+    exports.wasi_gui_mouse_pos(x, y);
     updateModifiers(e);
     const b = mapMouseButton(e.button);
     if (b >= 0) {
+      isPointerDownOnCanvas = true;
       canvas.setPointerCapture?.(e.pointerId);
       exports.wasi_gui_mouse_button(b, 1);
     }
   });
 
   window.addEventListener('pointerup', (e) => {
+    if (!isPointerDownOnCanvas && transparent) return;
     updateModifiers(e);
     const b = mapMouseButton(e.button);
     if (b >= 0) exports.wasi_gui_mouse_button(b, 0);
+    isPointerDownOnCanvas = false;
+    syncPointerPassThrough(e.clientX, e.clientY, e.target);
+  });
+
+  window.addEventListener('pointercancel', () => {
+    if (!isPointerDownOnCanvas) return;
+    isPointerDownOnCanvas = false;
+    exports.wasi_gui_mouse_button(0, 0);
   });
 
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -428,6 +495,28 @@ export async function startAfterTalkHost({
     },
     triggerNBPRefresh() {
       exports.aftertalk_trigger_nbp_refresh?.();
+    },
+    openChooser() {
+      exports.aftertalk_open_chooser?.();
+    },
+    hitTest(x, y) {
+      return typeof exports.aftertalk_hit_test === 'function'
+        ? exports.aftertalk_hit_test(x, y) !== 0
+        : false;
+    },
+    getWindowRects() {
+      if (typeof exports.aftertalk_window_rects_json !== 'function') return [];
+      const cap = 8192;
+      const ptr = exports.wasi_gui_alloc(cap);
+      try {
+        const n = exports.aftertalk_window_rects_json(ptr, cap);
+        if (n <= 0) return [];
+        return JSON.parse(readUTF8(ptr, n));
+      } catch {
+        return [];
+      } finally {
+        exports.wasi_gui_free(ptr);
+      }
     },
     dropFile(name, bytes) {
       const nameBytes = encoder.encode(name);

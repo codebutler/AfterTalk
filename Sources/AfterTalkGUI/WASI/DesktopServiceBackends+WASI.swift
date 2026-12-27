@@ -382,8 +382,17 @@ extension NBPBrowseService {
                 guard !Task.isCancelled && generation == gen else { break }
 
                 let now = Date()
+                let selfAddr = node.address
                 var dirty = false
                 for tuple in tuples {
+                    // In shared virtual LAN demo mode, hide AfterTalk's own locally hosted
+                    // AFPServer from its own Chooser AppleShare list (remote Classic Macs on
+                    // the virtual L2 switch still discover and mount AfterTalk via NBP).
+                    if WASIVirtualEnvironment.isVirtualLANMode,
+                       let selfAddr,
+                       tuple.network == selfAddr.network && tuple.node == selfAddr.node {
+                        continue
+                    }
                     let entity = DiscoveredServer(
                         object: tuple.object,
                         type: tuple.type,

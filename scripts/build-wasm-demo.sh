@@ -119,6 +119,16 @@ else
         cp "$BASILISK_SRC/$f" "$OUT/machines/basiliskii/$f"
       fi
     done
+    # Remove Basilisk II ExtFS (`File System Manager`) and stale `Users & Groups Data File`
+    # from the staged throwaway copy (never modifying the source image) so System 7.5.5
+    # Personal File Sharing can start cleanly out of the box without hitting ExtFS PDS errors.
+    if [[ -f "$OUT/machines/basiliskii/System-7.5.HD.dsk" ]] && command -v hmount >/dev/null 2>&1 && command -v hdel >/dev/null 2>&1; then
+      echo "==> Preparing staged System-7.5.HD.dsk for live System 7.5.5 Personal File Sharing..."
+      hmount "$OUT/machines/basiliskii/System-7.5.HD.dsk" >/dev/null
+      hdel ":System Folder:Extensions:File System Manager" >/dev/null 2>&1 || true
+      hdel ":System Folder:Preferences:Users & Groups Data File" >/dev/null 2>&1 || true
+      humount >/dev/null
+    fi
   else
     echo "==> Note: $BASILISK_SRC not found; pass --yore-dir PATH or set DEMO_ASSET_BASE_URL to host Classic Mac ROM/disk assets."
   fi

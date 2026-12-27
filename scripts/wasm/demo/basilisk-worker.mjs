@@ -208,11 +208,11 @@ async function boot({
         return n;
       },
       write: (id, ptr, start, count) => {
-        if (!disks[id] || id !== 0) return 0;
+        if (!disks[id]) return 0;
         const n = Math.min(count, disks[id].bytes.length - start);
         if (n <= 0) return 0;
         disks[id].bytes.set(module.HEAPU8.subarray(ptr, ptr + n), start);
-        markDirty(start, n);
+        if (id === 0) markDirty(start, n);
         noteDiskActivity();
         return n;
       },

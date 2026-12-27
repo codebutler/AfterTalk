@@ -209,24 +209,11 @@ async function bootDesktop() {
     applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
   });
 
-  // 1. Mount AfterTalk Window (open by default on the left side of the desktop!)
-  const aftertalkWin = document.getElementById('window-aftertalk');
-  const aftertalkBody = document.getElementById('aftertalk-body');
+  // 1. Mount AfterTalk as a full-viewport transparent WebGL2 overlay so every AfterTalk
+  // Platinum window (Chooser, File Browsers, Settings, Get Info) floats independently right
+  // on the desktop alongside Classic Mac emulator windows and desktop icons!
   const aftertalkCanvas = document.getElementById('aftertalk-canvas');
-
-  // Position cleanly for zero-overlap side-by-side layout on 1440x900:
-  // AfterTalk (16..688, width 672 -> fits full Chooser cleanly), gap 12px,
-  // System 7.5.5 (700..1344, width 644), right gutter (1344..1440) for desktop icons.
-  const stageW = Math.max(1024, stageEl.clientWidth || window.innerWidth);
-  const stageH = Math.max(640, stageEl.clientHeight || (window.innerHeight - 28));
-  const atWidth = stageW >= 1400 ? 672 : Math.min(672, Math.max(520, Math.round(stageW * 0.46)));
-  const atHeight = Math.min(620, Math.max(480, stageH - 72));
-  aftertalkWin.style.left = '16px';
-  aftertalkWin.style.top = '18px';
-  aftertalkWin.style.width = `${atWidth}px`;
-  aftertalkWin.style.height = `${atHeight}px`;
-
-  wm.register('aftertalk', aftertalkWin);
+  wm.register('aftertalk', aftertalkCanvas);
   wm.focus('aftertalk');
 
   wm.onFocusChange = (activeId) => {
@@ -235,10 +222,11 @@ async function bootDesktop() {
 
   aftertalkHost = await startAfterTalkHost({
     canvas: aftertalkCanvas,
-    container: aftertalkBody,
+    container: stageEl,
     wasmUrl: './AfterTalkGUI.wasm',
     assetRoot: './assets/',
     lanMode: true,
+    transparent: true,
     onEthTx: (frame) => ethSwitch.send('aftertalk', frame),
     onStatus: setBootStatus,
     isFocused: () => wm.activeId === 'aftertalk',
@@ -297,8 +285,8 @@ async function bootDesktop() {
     const macW = spec.screenWidth || 640;
     const macH = spec.screenHeight || 480;
     const offsetIdx = machines.size;
-    const rightGutter = 96;
-    const idealLeft = 16 + atWidth + 12 + offsetIdx * 28;
+    const rightGutter = 98;
+    const idealLeft = 696 + offsetIdx * 28;
     const defaultLeft = Math.min(
       Math.max(24, stageEl.clientWidth - (macW + 4) - rightGutter),
       idealLeft,
@@ -504,9 +492,12 @@ async function bootDesktop() {
   addDesktopIcon({
     id: 'aftertalk',
     label: 'AfterTalk',
-    subtitle: 'Focus AfterTalk (Mac OS 9 Platinum)',
+    subtitle: 'Double-click to open or focus AfterTalk Chooser',
     iconUrl: './assets/Icons/aftertalk_128.png',
-    onOpen: () => wm.focus('aftertalk'),
+    onOpen: () => {
+      aftertalkHost?.openChooser();
+      wm.focus('aftertalk');
+    },
   });
 
   for (const spec of manifest.machines) {
@@ -565,6 +556,16 @@ async function bootDesktop() {
     },
     getAfterTalkStatus() {
       return aftertalkHost?.getStatus() || null;
+    },
+    getAfterTalkWindowRects() {
+      return aftertalkHost?.getWindowRects() || [];
+    },
+    afterTalkHitTest(x, y) {
+      return aftertalkHost?.hitTest(x, y) || false;
+    },
+    openAfterTalkChooser() {
+      aftertalkHost?.openChooser();
+      wm.focus('aftertalk');
     },
     triggerNBPRefresh() {
       aftertalkHost?.triggerNBPRefresh();

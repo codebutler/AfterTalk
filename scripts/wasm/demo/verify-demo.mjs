@@ -279,6 +279,24 @@ async function main() {
     console.log('==> AfterTalk booted:', JSON.stringify(atStatus.status));
     if (!atStatus.coi) throw new Error('Expected crossOriginIsolated === true');
 
+    // Verify transparent overlay hit-testing & self-filter before booting System 7.5.5
+    const overlayCheck = await cdp.eval(`
+      (function() {
+        const rects = window.afterTalkDemo.getAfterTalkWindowRects();
+        const r0 = rects[0];
+        const hitInside = r0 ? window.afterTalkDemo.afterTalkHitTest(r0.x + 40, r0.y + 40) : false;
+        const hitEmpty = window.afterTalkDemo.afterTalkHitTest(1100, 400);
+        const status = window.afterTalkDemo.getAfterTalkStatus();
+        return { rects, hitInside, hitEmpty, discoveredServers: status?.discoveredServers || [] };
+      })()
+    `);
+    console.log('==> Overlay & self-filter check:', JSON.stringify(overlayCheck));
+    if (!overlayCheck.hitInside) throw new Error('Expected afterTalkHitTest inside Chooser to be true');
+    if (overlayCheck.hitEmpty) throw new Error('Expected afterTalkHitTest on empty desktop to be false');
+    if (overlayCheck.discoveredServers.some((s) => s.object === 'AfterTalk')) {
+      throw new Error('AfterTalk must NOT list its own server in its own AppleShare Chooser list');
+    }
+
     await cdp.eval(`window.afterTalkDemo.setTheme('light')`);
     await waitFrames(cdp, 12);
     await cdp.screenshot(path.join(shotsDir, '01-desktop-initial-light.png'));
@@ -465,31 +483,249 @@ async function main() {
       })()
     `);
     await sleep(2500);
+    async function macKey(code, modifiers = []) {
+      await cdp.eval(`
+        (async () => {
+          const m = window.afterTalkDemo.getMachine('system-7.5.5');
+          const mods = ${JSON.stringify(modifiers)};
+          for (const mod of mods) {
+            m.sendKey(mod, true);
+            await new Promise(r => setTimeout(r, 40));
+          }
+          m.sendKey(${JSON.stringify(code)}, true);
+          await new Promise(r => setTimeout(r, 60));
+          m.sendKey(${JSON.stringify(code)}, false);
+          await new Promise(r => setTimeout(r, 40));
+          for (const mod of mods.slice().reverse()) {
+            m.sendKey(mod, false);
+            await new Promise(r => setTimeout(r, 40));
+          }
+        })()
+      `);
+    }
+    async function macType(text) {
+      const charMap = {
+        ' ': ['Space', false],
+        '0': ['Digit0', false], '1': ['Digit1', false], '2': ['Digit2', false],
+        '3': ['Digit3', false], '4': ['Digit4', false], '5': ['Digit5', false],
+        '6': ['Digit6', false], '7': ['Digit7', false], '8': ['Digit8', false],
+        '9': ['Digit9', false],
+      };
+      for (const ch of text) {
+        if (ch >= 'a' && ch <= 'z') {
+          await macKey(`Key${ch.toUpperCase()}`);
+        } else if (ch >= 'A' && ch <= 'Z') {
+          await macKey(`Key${ch}`, ['ShiftLeft']);
+        } else if (charMap[ch]) {
+          await macKey(charMap[ch][0], charMap[ch][1] ? ['ShiftLeft'] : []);
+        }
+        await sleep(30);
+      }
+    }
+
     // Close Chooser window (click its close box at x=98, y=73) so we see AfterTalk Shared mounted on Desktop!
     await macClick(98, 73, 1);
     await sleep(1200);
-    // Double-click "AfterTalk Shared" network volume on System 7.5.5's desktop (x=576, y=355)
-    // to enumerate & display live files served over EtherTalk Phase 2 AFP 2.2 from AfterTalkGUI.wasm!
-    console.log('==> Double-clicking mounted "AfterTalk Shared" volume on System 7.5.5 desktop...');
-    await macClick(576, 355, 2);
-    await sleep(2500);
-    await cdp.eval(`window.afterTalkDemo.triggerNBPRefresh()`);
-    await sleep(1500);
     await cdp.screenshot(path.join(shotsDir, '09-sys755-mounted-desktop.png'));
     console.log('==> Captured 09-sys755-mounted-desktop.png');
+
+    // Step B: Turn on Personal File Sharing in System 7.5.5 ("Quadra 650")!
+    // Open Control Panels from Apple Menu (item y=124), select "Sharing Setup", and open it (Cmd+O).
+    console.log('==> Opening Control Panels -> Sharing Setup inside System 7.5.5...');
+    await macDrag(18, 10, 48, 124, 350);
+    await sleep(1800);
+    await macType('sha');
+    await sleep(350);
+    await macKey('KeyO', ['MetaLeft']);
+    await sleep(2200);
+    await cdp.screenshot(path.join(shotsDir, '09b-sharing-setup.png'));
+    console.log('==> Captured 09b-sharing-setup.png');
+
+    // Fill Owner Name ("Eric"), Tab, Owner Password ("classic" -> avoids empty-password alert!),
+    // Tab, Macintosh Name ("Quadra 650")
+    await macType('Eric');
+    await sleep(150);
+    await macKey('Tab');
+    await sleep(150);
+    await macType('classic');
+    await sleep(150);
+    await macKey('Tab');
+    await sleep(150);
+    await macType('Quadra 650');
+    await sleep(300);
+
+    // Click "Start" under File Sharing (guest x=210, y=206)!
+    console.log('==> Clicking Start under File Sharing in System 7.5.5 Sharing Setup...');
+    await macClick(210, 206, 1);
+    await sleep(8000);
+    await cdp.screenshot(path.join(shotsDir, '09c-sharing-started.png'));
+    console.log('==> Captured 09c-sharing-started.png');
+
+    // Close Sharing Setup (Cmd+W), then close Control Panels (Cmd+W) so System 7.5.5 desktop is clean
+    await macKey('KeyW', ['MetaLeft']);
+    await sleep(600);
+    await macKey('KeyW', ['MetaLeft']);
+    await sleep(600);
+
+    // Trigger AfterTalk NBP refresh and wait until Quadra 650 appears in AfterTalk's Chooser!
+    await cdp.eval(`window.afterTalkDemo.triggerNBPRefresh()`);
+    const qWaitStart = Date.now();
+    let sawQuadraAFP = false;
+    while (Date.now() - qWaitStart < 15000) {
+      const st = await cdp.eval(`window.afterTalkDemo.getAfterTalkStatus()`);
+      if (st?.discoveredServers?.some((s) => s.object === 'Quadra 650' && s.type === 'AFPServer')) {
+        sawQuadraAFP = true;
+        break;
+      }
+      await sleep(500);
+    }
+    if (!sawQuadraAFP) {
+      throw new Error('AfterTalk Chooser did not discover Quadra 650 AFPServer!');
+    }
+    console.log('==> Confirmed Quadra 650:AFPServer@* live in AfterTalk Chooser!');
+
+    // Step C: Double-click "Quadra 650" directly in AfterTalk's floating Chooser window
+    // (real browser mouse events proving transparent overlay hit-test + z-order raise!).
+    console.log('==> Double-clicking Quadra 650 in AfterTalk floating Chooser window...');
+    await cdp.doubleClick(260, 178);
+    await waitFrames(cdp, 25);
+    await sleep(600);
+    await cdp.screenshot(path.join(shotsDir, '10a-aftertalk-login-modal.png'));
+    console.log('==> Captured 10a-aftertalk-login-modal.png');
+
+    // Type Registered User credentials ("Eric" / "classic") into AfterTalk's Connect to Server modal
+    // and press Enter to authenticate over live ASP/AFP 2.1 to System 7.5.5 (Quadra 650)!
+    async function browserType(text) {
+      for (const ch of text) {
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', text: ch, unmodifiedText: ch, key: ch });
+        await sleep(25);
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch });
+        await sleep(25);
+      }
+    }
+    async function browserKey(key, code, vk) {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk });
+      await sleep(40);
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk });
+      await sleep(60);
+    }
+
+    console.log('==> Logging into Quadra 650 as Eric over live ASP/AFP 2.1...');
+    await browserType('Eric');
+    await browserKey('Tab', 'Tab', 9);
+    await browserType('classic');
+    await waitFrames(cdp, 8);
+    await browserKey('Enter', 'Enter', 13);
+    await sleep(2500);
+    await waitFrames(cdp, 20);
+    await cdp.screenshot(path.join(shotsDir, '10b-aftertalk-volume-picker.png'));
+    console.log('==> Captured 10b-aftertalk-volume-picker.png');
+
+    // Press Enter on AfterTalk's Volume Selector modal to mount Quadra 650's "Macintosh HD"
+    // in an independent floating AfterTalk File Browser window right on the browser desktop!
+    await browserKey('Enter', 'Enter', 13);
+    const mountWaitStart = Date.now();
+    let mountedQuadraVol = false;
+    while (Date.now() - mountWaitStart < 15000) {
+      const st = await cdp.eval(`window.afterTalkDemo.getAfterTalkStatus()`);
+      if (st?.browserSessions?.length > 0) {
+        mountedQuadraVol = true;
+        break;
+      }
+      await sleep(400);
+    }
+    await waitFrames(cdp, 30);
+    if (!mountedQuadraVol) {
+      throw new Error('AfterTalk did not open floating File Browser window for Quadra 650 volume!');
+    }
+    console.log('==> Confirmed floating AfterTalk File Browser mounted Quadra 650 Macintosh HD!');
+
+    // Verify z-order toggling: clicking System 7.5.5 brings it above AfterTalk; clicking AfterTalk brings it back!
+    async function browserClick(x, y) {
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 0 });
+      await sleep(40);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+      await sleep(40);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+      await sleep(120);
+    }
+    async function browserDrag(x1, y1, x2, y2, steps = 10) {
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1, buttons: 0 });
+      await sleep(50);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', buttons: 1, clickCount: 1 });
+      await sleep(50);
+      for (let i = 1; i <= steps; i++) {
+        const x = Math.round(x1 + ((x2 - x1) * i) / steps);
+        const y = Math.round(y1 + ((y2 - y1) * i) / steps);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 1 });
+        await sleep(20);
+      }
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', buttons: 0, clickCount: 1 });
+      await sleep(150);
+    }
+
+    // Drag the newly opened floating "Macintosh HD" File Browser window (currently focused on top
+    // at its Classic Mac spatial Finder rect) cleanly below Chooser on the browser desktop, and
+    // widen it slightly so all live System 7.5.5 files are clearly visible beside Chooser & System 7.5.5!
+    const preDragRects = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    const fbRect = preDragRects.find((r) => r.w < 600) || preDragRects[0];
+    if (fbRect) {
+      // Stage starts at page y=26; window titlebar is ~10px below top of rect
+      const fromX = fbRect.x + Math.round(fbRect.w / 2);
+      const fromY = 26 + fbRect.y + 10;
+      const toX = 18 + Math.round(fbRect.w / 2);
+      const toY = 26 + 504 + 10;
+      console.log(`==> Dragging floating Macintosh HD window from (${fromX},${fromY}) to (${toX},${toY})...`);
+      await browserDrag(fromX, fromY, toX, toY, 12);
+      await waitFrames(cdp, 12);
+
+      // Resize Macintosh HD bottom-right corner wider & taller (to ~660x340) so icons breathe cleanly
+      const postDragRects = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+      const movedFb = postDragRects.find((r) => r.y >= 450) || postDragRects[0];
+      if (movedFb) {
+        const cornerX = movedFb.x + movedFb.w - 6;
+        const cornerY = 26 + movedFb.y + movedFb.h - 6;
+        await browserDrag(cornerX, cornerY, 18 + 656, 26 + 504 + 340, 10);
+        await waitFrames(cdp, 12);
+      }
+    }
+
+    await browserClick(1020, 54);
+    const zSys = await cdp.eval(`({
+      sysZ: Number(document.getElementById('window-system-7.5.5')?.style.zIndex || 0),
+      atZ: Number(document.getElementById('aftertalk-canvas')?.style.zIndex || 0),
+    })`);
+    console.log('==> After clicking System 7.5.5 titlebar, z-indexes:', JSON.stringify(zSys));
+    if (zSys.sysZ <= zSys.atZ) throw new Error(`Expected System 7.5.5 zIndex (${zSys.sysZ}) > AfterTalk (${zSys.atZ})`);
+
+    // Click exposed AfterTalk floating File Browser titlebar (page x=200, y=540) -> brings AfterTalk in front!
+    await browserClick(200, 540);
+    const zAt = await cdp.eval(`({
+      sysZ: Number(document.getElementById('window-system-7.5.5')?.style.zIndex || 0),
+      atZ: Number(document.getElementById('aftertalk-canvas')?.style.zIndex || 0),
+    })`);
+    console.log('==> After clicking AfterTalk window, z-indexes:', JSON.stringify(zAt));
+    if (zAt.atZ <= zAt.sysZ) throw new Error(`Expected AfterTalk zIndex (${zAt.atZ}) > System 7.5.5 (${zAt.sysZ})`);
+
+    // Capture FINAL bidirectional Light & Dark Platinum hero screenshots!
+    await cdp.eval(`window.afterTalkDemo.setTheme('light')`);
+    await waitFrames(cdp, 15);
+    await cdp.screenshot(path.join(shotsDir, '11-bidirectional-light.png'));
+    console.log('==> Captured 11-bidirectional-light.png');
+
+    await cdp.eval(`window.afterTalkDemo.setTheme('dark')`);
+    await waitFrames(cdp, 15);
+    await cdp.screenshot(path.join(shotsDir, '12-bidirectional-dark.png'));
+    console.log('==> Captured 12-bidirectional-dark.png');
 
     const afterChooser = await cdp.eval(`({
       sw: window.afterTalkDemo.getSwitchSnapshot(),
       aftertalk: window.afterTalkDemo.getAfterTalkStatus(),
+      rects: window.afterTalkDemo.getAfterTalkWindowRects(),
     })`);
-    console.log('==> After System 7.5.5 Chooser & AFP mount, L2 Switch Stats:', JSON.stringify(afterChooser.sw.stats));
-    console.log('==> AfterTalk Status after System 7.5.5 AppleTalk active:', JSON.stringify(afterChooser.aftertalk, null, 2));
-
-    // Also switch AfterTalk Chooser to Dark Platinum for final Dark hero shot with live mounted volume!
-    await cdp.eval(`window.afterTalkDemo.setTheme('dark')`);
-    await waitFrames(cdp, 12);
-    await cdp.screenshot(path.join(shotsDir, '10-both-mounted-dark.png'));
-    console.log('==> Captured 10-both-mounted-dark.png');
+    console.log('==> Final Bidirectional L2 Switch Stats:', JSON.stringify(afterChooser.sw.stats));
+    console.log('==> Final Bidirectional AfterTalk Status:', JSON.stringify(afterChooser.aftertalk, null, 2));
+    console.log('==> Final Floating AfterTalk Window Rects:', JSON.stringify(afterChooser.rects));
 
     // Cleanly stop System 7.5.5
     await cdp.eval(`window.afterTalkDemo.stopMachine('system-7.5.5')`);
@@ -518,10 +754,19 @@ async function main() {
     if (finalState.sw.stats.nbpFrames === 0) failures.push('Observed 0 NBP frames on L2 switch');
     if (afterChooser.sw.stats.unicastFrames === 0) failures.push('Observed 0 unicast frames after Chooser/AFP exchange');
     if (afterChooser.sw.stats.atpFrames === 0) failures.push('Observed 0 ATP/ASP/AFP frames after mounting AfterTalk Shared');
-    const sawClassicMacNBP = (afterChooser.aftertalk?.allNBPEntries || []).some(
-      (e) => e.network !== afterChooser.aftertalk?.discoveredServers?.[0]?.network || e.node !== afterChooser.aftertalk?.discoveredServers?.[0]?.node,
+    const sawClassicMacNBP = (afterChooser.aftertalk?.discoveredServers || []).some(
+      (s) => s.object === 'Quadra 650' && s.type === 'AFPServer',
     );
-    if (!sawClassicMacNBP) failures.push('AfterTalk did not discover live System 7.5.5 NBP entity on virtual LAN');
+    if (!sawClassicMacNBP) failures.push('AfterTalk did not discover live Quadra 650 AFPServer on virtual LAN');
+    if ((afterChooser.aftertalk?.discoveredServers || []).some((s) => s.object === 'AfterTalk')) {
+      failures.push('AfterTalk listed its own AFPServer in its Chooser list');
+    }
+    if ((afterChooser.aftertalk?.browserSessions || []).length === 0) {
+      failures.push('AfterTalk did not keep Quadra 650 File Browser window open');
+    }
+    if ((afterChooser.rects || []).length < 2) {
+      failures.push(`Expected >= 2 independent floating AfterTalk windows (Chooser + File Browser), got ${(afterChooser.rects || []).length}`);
+    }
 
     if (failures.length > 0) {
       throw new Error('Demo verification FAILED:\n - ' + failures.join('\n - '));
