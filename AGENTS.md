@@ -133,9 +133,10 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 
 ### Documentation & Screenshots — Keep In Sync
 **IMPORTANT**: AfterTalk maintains a clean separation between its human-facing front door (`README.md`) and its dense technical, CLI, packaging, and protocol reference (`docs/REFERENCE.md`). Every PR that adds or modifies user-facing features, CLI commands/flags, MCP tools, transports, protocols, services, GUI screens/dialogs, platforms, or library targets:
-1. **Keep `README.md` concise and human-readable (~120–200 lines max, leading with file sharing)**:
+1. **Keep `README.md` concise and human-readable (~150–200 lines max, leading with file sharing)**:
+   - **Every PR that adds a new top-level capability, protocol, transport, service, or GUI tool MUST update BOTH `README.md` (including the `## All features & reference guides` table, keeping `README.md` concise) AND `docs/REFERENCE.md`.**
    - **NEVER** dump walls of CLI flags, protocol tables, or low-level specs back into `README.md`.
-   - Only update `README.md` when top-level capabilities, installation steps, featured workflows, or showcase links/screenshots change.
+   - Also update `README.md` whenever installation steps, featured workflows, or showcase links/screenshots change.
 2. **Keep `docs/REFERENCE.md` complete and accurate**:
    - Put exhaustive CLI, REPL, protocol, packaging, and project structure details in `docs/REFERENCE.md`.
    - **MUST** verify every CLI command and flag documented in `README.md` and `docs/REFERENCE.md` matches the actual `ArgumentParser` definitions in `Sources/AfterTalkCLI/`.
