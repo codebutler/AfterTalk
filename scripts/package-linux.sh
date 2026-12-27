@@ -334,7 +334,14 @@ fi
 
 AFT_BIN="${BIN_DIR}/aft"
 GUI_BIN="${BIN_DIR}/AfterTalkGUI"
-GUI_RES="${BIN_DIR}/AfterTalk_AfterTalkGUI.resources"
+# Swift 6.2 (native build system) emits `*.resources`; Swift 6.4+ (`swiftbuild`) emits `*.bundle`.
+if [[ -d "${BIN_DIR}/AfterTalk_AfterTalkGUI.resources" ]]; then
+  GUI_RES="${BIN_DIR}/AfterTalk_AfterTalkGUI.resources"
+elif [[ -d "${BIN_DIR}/AfterTalk_AfterTalkGUI.bundle" ]]; then
+  GUI_RES="${BIN_DIR}/AfterTalk_AfterTalkGUI.bundle"
+else
+  GUI_RES="${BIN_DIR}/AfterTalk_AfterTalkGUI.resources"
+fi
 
 if [[ ! -f "$AFT_BIN" ]]; then
   echo "Error: Expected binary not found: $AFT_BIN" >&2
