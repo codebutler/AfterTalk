@@ -1724,8 +1724,6 @@ AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.
 3. Restart or reload your assistant. The first time it connects, select it in AfterTalk’s **Clients** list and click **Approve**.
 4. Click **Activity…** to audit every tool call, or select a client and click **Revoke** to withdraw access.
 
-> **Path note for GUI apps:** GUI assistants such as Claude Desktop, Cursor, and VS Code do not always inherit your shell `PATH`. If `aft` is not found, use the full path: `/Applications/AfterTalk.app/Contents/MacOS/aft` on macOS or `/usr/bin/aft` on Linux.
-
 To require the desktop app’s approval and access policies (failing instead of falling back to standalone mode when the app is closed), add `"--require-gui"` to the `args` array (for example `["mcp", "--require-gui"]`).
 
 ![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/mcp.png)
@@ -1737,6 +1735,8 @@ To require the desktop app’s approval and access policies (failing instead of 
 ![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP URL](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/mcp-agent-instructions.png)
 
 *Agent Setup Instructions in AfterTalk*
+
+> **macOS path note:** If `aft` is not on your `PATH` (or for GUI apps like Claude Desktop, Cursor, and VS Code that don’t inherit your shell `PATH`), replace `aft` with `/Applications/AfterTalk.app/Contents/MacOS/aft` — or click **Agent Instructions…** in **Settings → MCP** to copy snippets pre-filled with your exact path.
 
 ## Setup by AI assistant
 
@@ -1759,7 +1759,7 @@ Add to your Claude Desktop config file (if it already lists servers, add just th
 {
   "mcpServers": {
     "aftertalk": {
-      "command": "/Applications/AfterTalk.app/Contents/MacOS/aft",
+      "command": "aft",
       "args": ["mcp"]
     }
   }
@@ -1788,7 +1788,7 @@ Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` inside a single project), res
 {
   "mcpServers": {
     "aftertalk": {
-      "command": "/Applications/AfterTalk.app/Contents/MacOS/aft",
+      "command": "aft",
       "args": ["mcp"]
     }
   }
@@ -1804,7 +1804,7 @@ Add to `.vscode/mcp.json` in your workspace (or run **MCP: Open User Configurati
   "servers": {
     "aftertalk": {
       "type": "stdio",
-      "command": "/Applications/AfterTalk.app/Contents/MacOS/aft",
+      "command": "aft",
       "args": ["mcp"]
     }
   }
@@ -1819,7 +1819,7 @@ Most stdio MCP clients accept the standard `mcpServers` JSON or launch command d
 {
   "mcpServers": {
     "aftertalk": {
-      "command": "/Applications/AfterTalk.app/Contents/MacOS/aft",
+      "command": "aft",
       "args": ["mcp"]
     }
   }
