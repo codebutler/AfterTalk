@@ -148,7 +148,9 @@ struct MacIPCommand: AsyncParsableCommand {
                 print("Press Ctrl+C to stop.")
                 fflush(nil)
 
-                await waitForShutdownSignal()
+                await CLIServerTelemetry.withHeartbeat {
+                    await waitForShutdownSignal()
+                }
                 print("\nShutting down MacIP Gateway...")
                 fflush(nil)
                 await gateway.stop()

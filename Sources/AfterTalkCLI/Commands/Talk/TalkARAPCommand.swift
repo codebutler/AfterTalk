@@ -322,8 +322,10 @@ struct DialInCLIOptions: ParsableArguments {
             }
         }
 
-        for await _ in stopStream {
-            break
+        await CLIServerTelemetry.withHeartbeat {
+            for await _ in stopStream {
+                break
+            }
         }
 
         monitorTask.cancel()

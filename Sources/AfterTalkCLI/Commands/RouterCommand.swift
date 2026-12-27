@@ -129,9 +129,11 @@ struct RouterCommand: AsyncParsableCommand {
                 }
             }
 
-            // Wait for SIGINT / SIGTERM
-            for await _ in stopStream {
-                break
+            // Wait for SIGINT / SIGTERM while emitting a 24-hour anonymous heartbeat
+            await CLIServerTelemetry.withHeartbeat {
+                for await _ in stopStream {
+                    break
+                }
             }
 
             monitorTask.cancel()

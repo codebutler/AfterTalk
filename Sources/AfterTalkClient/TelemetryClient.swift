@@ -154,7 +154,8 @@ public enum TelemetryError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
-/// Outcome returned by ``TelemetryClient/sendAppOpenedIfAllowed(environment:isDebugBuild:)``.
+/// Outcome returned by ``TelemetryClient/sendAppOpenedIfAllowed(surface:environment:isDebugBuild:)``
+/// and ``TelemetryClient/sendHeartbeatIfAllowed(surface:environment:isDebugBuild:)``.
 public enum TelemetrySendResult: Sendable, Equatable {
     /// Telemetry was suppressed by user opt-out, environment variables, or debug build policy.
     case skipped(reason: String)
@@ -238,6 +239,18 @@ public enum TelemetryParameterValue: Sendable, Codable, Equatable, Hashable {
     }
 }
 
+/// Coarse runtime surface identifying whether telemetry originates from the
+/// AfterTalk desktop app or a long-running headless `aft` server/daemon.
+///
+/// Intentionally limited to two static categories with zero PII (no subcommand
+/// arguments, hostnames, paths, AppleTalk zones, or usernames).
+public enum TelemetrySurface: String, Sendable, Codable, Equatable, Hashable {
+    /// AfterTalk desktop GUI application (`macOS` / `Linux`).
+    case gui = "gui"
+    /// Long-running headless `aft` CLI server or daemon process.
+    case cliServer = "cli-server"
+}
+
 /// A single flat TelemetryDeck Ingest API v3 event.
 ///
 /// Wire layout (TelemetryDeck Ingest API v3, `POST /v3/{namespace}/`):
@@ -248,6 +261,14 @@ public enum TelemetryParameterValue: Sendable, Codable, Equatable, Hashable {
 public struct TelemetryEvent: Sendable, Equatable {
     /// Standard TelemetryDeck session-start event type used by built-in dashboards.
     public static let sessionStartedType = "TelemetryDeck.Session.started"
+
+    /// Dot-separated periodic heartbeat event type emitted every 24 hours by
+    /// long-running AfterTalk desktop sessions and headless `aft` servers.
+    ///
+    /// Keeps launch counts on `TelemetryDeck.Session.started` accurate while ensuring
+    /// long-running installations remain represented in daily/monthly active counts
+    /// via `clientUser` per TelemetryDeck Ingest API v3 conventions.
+    public static let heartbeatType = "app.heartbeat"
 
     /// Application ID (uppercased by TelemetryDeck on ingest).
     public let appID: String
@@ -376,6 +397,9 @@ public struct TelemetryDeviceContext: Sendable, Equatable {
     /// Whether the running binary was compiled in `DEBUG` configuration.
     public let isDebug: Bool
 
+    /// Coarse runtime surface (`"gui"` vs `"cli-server"`).
+    public let surface: TelemetrySurface
+
     /// Creates an explicit device context (useful for deterministic unit testing).
     public init(
         operatingSystem: String,
@@ -386,7 +410,8 @@ public struct TelemetryDeviceContext: Sendable, Equatable {
         architecture: String,
         appVersion: String,
         buildNumber: String? = nil,
-        isDebug: Bool = false
+        isDebug: Bool = false,
+        surface: TelemetrySurface = .gui
     ) {
         self.operatingSystem = operatingSystem
         self.platform = platform
@@ -397,12 +422,14 @@ public struct TelemetryDeviceContext: Sendable, Equatable {
         self.appVersion = appVersion
         self.buildNumber = buildNumber
         self.isDebug = isDebug
+        self.surface = surface
     }
 
     /// Collects coarse metadata for the current host and application bundle.
     public static func current(
         appVersionOverride: String? = nil,
-        buildNumberOverride: String? = nil
+        buildNumberOverride: String? = nil,
+        surface: TelemetrySurface = .gui
     ) -> TelemetryDeviceContext {
         #if DEBUG
         let isDebugBuild = true
@@ -432,7 +459,8 @@ public struct TelemetryDeviceContext: Sendable, Equatable {
             architecture: arch,
             appVersion: appVersion,
             buildNumber: buildNumber,
-            isDebug: isDebugBuild
+            isDebug: isDebugBuild,
+            surface: surface
         )
         #elseif os(Linux)
         let osReleaseText = (try? String(contentsOfFile: "/etc/os-release", encoding: .utf8)) ?? ""
@@ -446,7 +474,8 @@ public struct TelemetryDeviceContext: Sendable, Equatable {
             architecture: arch,
             appVersion: appVersion,
             buildNumber: buildNumber,
-            isDebug: isDebugBuild
+            isDebug: isDebugBuild,
+            surface: surface
         )
         #elseif os(Windows)
         let v = ProcessInfo.processInfo.operatingSystemVersion
@@ -460,7 +489,8 @@ public struct TelemetryDeviceContext: Sendable, Equatable {
             architecture: arch,
             appVersion: appVersion,
             buildNumber: buildNumber,
-            isDebug: isDebugBuild
+            isDebug: isDebugBuild,
+            surface: surface
         )
         #else
         return TelemetryDeviceContext(
@@ -472,13 +502,14 @@ public struct TelemetryDeviceContext: Sendable, Equatable {
             architecture: arch,
             appVersion: appVersion,
             buildNumber: buildNumber,
-            isDebug: isDebugBuild
+            isDebug: isDebugBuild,
+            surface: surface
         )
         #endif
     }
 
     /// Exports TelemetryDeck standard parameter dictionary (`TelemetryDeck.Device.*`,
-    /// `TelemetryDeck.AppInfo.*`, `TelemetryDeck.RunContext.isDebug`).
+    /// `TelemetryDeck.AppInfo.*`, `TelemetryDeck.RunContext.isDebug`, and `surface`).
     public func telemetryParameters() -> [String: TelemetryParameterValue] {
         var params: [String: TelemetryParameterValue] = [
             "TelemetryDeck.AppInfo.version": .string(appVersion),
@@ -489,6 +520,7 @@ public struct TelemetryDeviceContext: Sendable, Equatable {
             "TelemetryDeck.Device.systemMajorMinorVersion": .string(systemMajorMinorVersion),
             "TelemetryDeck.Device.architecture": .string(architecture),
             "TelemetryDeck.RunContext.isDebug": .bool(isDebug),
+            "surface": .string(surface.rawValue),
         ]
         if let buildNumber, !buildNumber.isEmpty {
             params["TelemetryDeck.AppInfo.buildNumber"] = .string(buildNumber)
@@ -695,7 +727,9 @@ public struct InMemoryTelemetryPreferencesStore: TelemetryPreferencesStore, Send
 /// - User opt-out preference (`isEnabled == false`)
 /// - Standard `DO_NOT_TRACK=1` (`https://consoledonottrack.com/`)
 /// - `AFTERTALK_NO_TELEMETRY=1`
-/// - CI / automated screenshot / Wayland demo runs (`CI`, `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_WAYLAND_DEMO`)
+/// - CI / automated screenshot / Wayland demo / idle purity runs
+///   (`CI`, `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_SCREENSHOT_MODE`,
+///    `AFTERTALK_WAYLAND_DEMO`, `AFTERTALK_IDLE_PURITY_CHECK`)
 /// - Debug build suppression unless `AFTERTALK_TELEMETRY_TEST_MODE=1` is explicitly set
 public enum TelemetryEnvironmentPolicy {
     /// Result of evaluating whether telemetry is permitted to send.
@@ -725,8 +759,14 @@ public enum TelemetryEnvironmentPolicy {
         if let captureDir = environment["AFTERTALK_CAPTURE_DIR"], !captureDir.isEmpty {
             return .skip(reason: "disabled during screenshot capture")
         }
+        if isTruthyFlag(environment["AFTERTALK_SCREENSHOT_MODE"]) {
+            return .skip(reason: "disabled in AFTERTALK_SCREENSHOT_MODE")
+        }
         if isTruthyFlag(environment["AFTERTALK_WAYLAND_DEMO"]) {
             return .skip(reason: "disabled during Wayland demo run")
+        }
+        if isTruthyFlag(environment["AFTERTALK_IDLE_PURITY_CHECK"]) {
+            return .skip(reason: "disabled during idle purity check")
         }
 
         let explicitTestMode = isTruthyFlag(environment["AFTERTALK_TELEMETRY_TEST_MODE"])
@@ -1010,24 +1050,37 @@ private final class NIOTelemetryHTTPHandler: ChannelInboundHandler, @unchecked S
 
 // MARK: - Telemetry Client Actor
 
-/// Actor coordinating anonymous launch telemetry for AfterTalk via TelemetryDeck Ingest API v3.
+/// Actor coordinating anonymous launch and 24-hour heartbeat telemetry for AfterTalk
+/// via TelemetryDeck Ingest API v3.
 ///
 /// Privacy guarantees:
-/// - Sends a single `TelemetryDeck.Session.started` event on GUI launch.
+/// - Sends a single `TelemetryDeck.Session.started` event on launch and one
+///   `app.heartbeat` event every 24 hours while running (in the desktop app and
+///   long-running headless `aft` servers/daemons).
 /// - Uses a randomly generated per-install `UUID` stored only in AfterTalk's own preferences,
 ///   hashed locally with SHA-256 before transmission (and salted/hashed again server-side by
 ///   TelemetryDeck, which discards IP addresses before storage).
-/// - Sends only coarse OS/version/arch and app version fields—no hardware model, locale,
-///   timezone, hostnames, zones, or user data.
+/// - Sends only coarse OS/version/arch, app version, and runtime `surface` (`"gui"` vs
+///   `"cli-server"`)—no hardware model, locale, timezone, hostnames, zones, or user data.
+/// - Re-evaluates ``TelemetryEnvironmentPolicy`` fresh on every launch and heartbeat tick.
 /// - Opt-out via Settings (`isTelemetryEnabled = false`), `DO_NOT_TRACK=1`, or
 ///   `AFTERTALK_NO_TELEMETRY=1`; disabling resets the stored install UUID.
 public actor TelemetryClient {
+    /// Default interval between periodic heartbeat pings (24 hours = 86,400 seconds).
+    public static let defaultHeartbeatInterval: Duration = .seconds(86_400)
+
     private let config: TelemetryConfig
     private var store: any TelemetryPreferencesStore
     private let transport: (any TelemetryHTTPTransport)?
     private let contextProvider: @Sendable () -> TelemetryDeviceContext
     private let dateProvider: @Sendable () -> Date
     private let sessionIDProvider: @Sendable () -> String
+    private let defaultSurface: TelemetrySurface?
+    #if !os(WASI)
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private var heartbeatTask: Task<Void, Never>?
+    private var heartbeatGeneration: UInt64 = 0
+    #endif
     private let logger = Logger(label: "com.codebutler.aftertalk.telemetry")
 
     /// Creates a TelemetryDeck client with optional dependency injection for testing.
@@ -1037,7 +1090,9 @@ public actor TelemetryClient {
         transport: (any TelemetryHTTPTransport)? = nil,
         contextProvider: @escaping @Sendable () -> TelemetryDeviceContext = { .current() },
         dateProvider: @escaping @Sendable () -> Date = { Date() },
-        sessionIDProvider: @escaping @Sendable () -> String = { UUID().uuidString }
+        sessionIDProvider: @escaping @Sendable () -> String = { UUID().uuidString },
+        surface: TelemetrySurface? = nil,
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil
     ) {
         self.config = config
         self.store = store
@@ -1055,6 +1110,21 @@ public actor TelemetryClient {
         self.contextProvider = contextProvider
         self.dateProvider = dateProvider
         self.sessionIDProvider = sessionIDProvider
+        self.defaultSurface = surface
+        #if !os(WASI)
+        // Use pure cooperative `Task.sleep(for:)` by default—never blocking POSIX/thread sleeps.
+        self.sleep = sleep ?? { duration in
+            try await Task.sleep(for: duration)
+        }
+        #else
+        _ = sleep
+        #endif
+    }
+
+    deinit {
+        #if !os(WASI)
+        heartbeatTask?.cancel()
+        #endif
     }
 
     /// Computes the lowercase hexadecimal SHA-256 digest of `rawIdentifier + salt`.
@@ -1087,20 +1157,38 @@ public actor TelemetryClient {
         }
     }
 
+    /// Returns `true` when the periodic heartbeat task is currently scheduled.
+    public var isHeartbeatRunning: Bool {
+        #if !os(WASI)
+        return heartbeatTask != nil
+        #else
+        return false
+        #endif
+    }
+
     /// Builds the `TelemetryDeck.Session.started` event using the persisted random install UUID
     /// and current coarse device/app context without transmitting it.
-    public func makeAppOpenedEvent(isTestMode: Bool) -> TelemetryEvent {
-        let rawInstallID = store.getOrCreateInstallIdentifier()
-        let hashedUser = Self.hashUserIdentifier(rawInstallID, salt: config.salt)
-        let context = contextProvider()
-        return TelemetryEvent(
-            appID: config.appID,
-            clientUser: hashedUser,
+    public func makeAppOpenedEvent(
+        isTestMode: Bool,
+        surface: TelemetrySurface? = nil
+    ) -> TelemetryEvent {
+        makeEvent(
             type: TelemetryEvent.sessionStartedType,
-            sessionID: sessionIDProvider(),
-            receivedAt: dateProvider(),
             isTestMode: isTestMode,
-            parameters: context.telemetryParameters()
+            surface: surface
+        )
+    }
+
+    /// Builds an `app.heartbeat` event using the persisted random install UUID
+    /// and current coarse device/app context without transmitting it.
+    public func makeHeartbeatEvent(
+        isTestMode: Bool,
+        surface: TelemetrySurface? = nil
+    ) -> TelemetryEvent {
+        makeEvent(
+            type: TelemetryEvent.heartbeatType,
+            isTestMode: isTestMode,
+            surface: surface
         )
     }
 
@@ -1110,8 +1198,192 @@ public actor TelemetryClient {
     /// Never throws; all network and encoding failures are swallowed and logged at `.debug`.
     @discardableResult
     public func sendAppOpenedIfAllowed(
+        surface: TelemetrySurface? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         isDebugBuild: Bool = TelemetryEnvironmentPolicy.defaultIsDebugBuild
+    ) async -> TelemetrySendResult {
+        await sendEventIfAllowed(
+            eventType: TelemetryEvent.sessionStartedType,
+            logLabel: "launch",
+            surface: surface,
+            environment: environment,
+            isDebugBuild: isDebugBuild
+        )
+    }
+
+    /// Evaluates opt-out/environment policy fresh and, if permitted, posts a single anonymous
+    /// `app.heartbeat` event to TelemetryDeck Ingest API v3.
+    ///
+    /// Never throws; all network and encoding failures are swallowed and logged at `.debug`.
+    @discardableResult
+    public func sendHeartbeatIfAllowed(
+        surface: TelemetrySurface? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        isDebugBuild: Bool = TelemetryEnvironmentPolicy.defaultIsDebugBuild
+    ) async -> TelemetrySendResult {
+        await sendEventIfAllowed(
+            eventType: TelemetryEvent.heartbeatType,
+            logLabel: "heartbeat",
+            surface: surface,
+            environment: environment,
+            isDebugBuild: isDebugBuild
+        )
+    }
+
+    /// Starts the periodic background heartbeat loop (default: every 24 hours).
+    ///
+    /// Strictly idempotent: calling `startHeartbeat` while a heartbeat task is already
+    /// scheduled is a no-op and never creates duplicate timers. Every tick sleeps via
+    /// cooperative `Task.sleep(for:)` (or the injected test sleep closure) and re-evaluates
+    /// ``TelemetryEnvironmentPolicy`` fresh before transmitting.
+    ///
+    /// On WASI builds this is a safe no-op.
+    public func startHeartbeat(
+        interval: Duration = TelemetryClient.defaultHeartbeatInterval,
+        surface: TelemetrySurface? = nil,
+        environmentProvider: @escaping @Sendable () -> [String: String] = { ProcessInfo.processInfo.environment },
+        isDebugBuild: Bool = TelemetryEnvironmentPolicy.defaultIsDebugBuild,
+        onTick: (@Sendable (TelemetrySendResult) async -> Void)? = nil
+    ) {
+        #if !os(WASI)
+        // Idempotent guard: never spawn duplicate timers, and reject non-positive intervals.
+        guard heartbeatTask == nil, interval > .zero else { return }
+
+        heartbeatGeneration &+= 1
+        let generation = heartbeatGeneration
+        let sleepFn = self.sleep
+
+        // Hold only `[weak self]` across the sleep so dropping the client cancels the task via `deinit`.
+        heartbeatTask = Task(priority: .utility) { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await sleepFn(interval)
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled else { break }
+                guard let client = self else { break }
+                guard await client.isCurrentHeartbeat(generation: generation) else { break }
+
+                let result = await client.sendHeartbeatIfAllowed(
+                    surface: surface,
+                    environment: environmentProvider(),
+                    isDebugBuild: isDebugBuild
+                )
+                if let onTick {
+                    await onTick(result)
+                }
+            }
+            if let client = self {
+                await client.clearHeartbeatIfCurrent(generation: generation)
+            }
+        }
+        #else
+        _ = (interval, surface, environmentProvider, isDebugBuild, onTick)
+        #endif
+    }
+
+    /// Stops and cancels any active background heartbeat task cleanly.
+    public func stopHeartbeat() {
+        #if !os(WASI)
+        heartbeatGeneration &+= 1
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        #endif
+    }
+
+    /// Runs a long-lived async operation alongside an anonymous launch ping and a
+    /// periodic 24-hour heartbeat, stopping both cleanly when the operation returns or throws.
+    ///
+    /// The initial launch ping is dispatched non-blockingly in the background so offline
+    /// networks or slow DNS never delay server startup or shutdown signal handling.
+    public nonisolated func withHeartbeat<T>(
+        interval: Duration = TelemetryClient.defaultHeartbeatInterval,
+        surface: TelemetrySurface? = nil,
+        sendInitialLaunch: Bool = true,
+        environmentProvider: @escaping @Sendable () -> [String: String] = { ProcessInfo.processInfo.environment },
+        isDebugBuild: Bool = TelemetryEnvironmentPolicy.defaultIsDebugBuild,
+        onTick: (@Sendable (TelemetrySendResult) async -> Void)? = nil,
+        operation: () async throws -> T
+    ) async rethrows -> T {
+        #if !os(WASI)
+        await startHeartbeat(
+            interval: interval,
+            surface: surface,
+            environmentProvider: environmentProvider,
+            isDebugBuild: isDebugBuild,
+            onTick: onTick
+        )
+        let launchTask: Task<Void, Never>? = sendInitialLaunch
+            ? Task(priority: .utility) {
+                _ = await self.sendAppOpenedIfAllowed(
+                    surface: surface,
+                    environment: environmentProvider(),
+                    isDebugBuild: isDebugBuild
+                )
+            }
+            : nil
+
+        do {
+            let result = try await operation()
+            launchTask?.cancel()
+            await stopHeartbeat()
+            return result
+        } catch {
+            launchTask?.cancel()
+            await stopHeartbeat()
+            throw error
+        }
+        #else
+        _ = (interval, surface, sendInitialLaunch, environmentProvider, isDebugBuild, onTick)
+        return try await operation()
+        #endif
+    }
+
+    // MARK: - Internal Helpers
+
+    #if !os(WASI)
+    private func isCurrentHeartbeat(generation: UInt64) -> Bool {
+        heartbeatGeneration == generation && heartbeatTask != nil
+    }
+
+    private func clearHeartbeatIfCurrent(generation: UInt64) {
+        if heartbeatGeneration == generation {
+            heartbeatTask = nil
+        }
+    }
+    #endif
+
+    private func makeEvent(
+        type: String,
+        isTestMode: Bool,
+        surface: TelemetrySurface?
+    ) -> TelemetryEvent {
+        let rawInstallID = store.getOrCreateInstallIdentifier()
+        let hashedUser = Self.hashUserIdentifier(rawInstallID, salt: config.salt)
+        let context = contextProvider()
+        var parameters = context.telemetryParameters()
+        // Explicit per-call or client-default surface overrides the context's default surface.
+        if let effectiveSurface = surface ?? defaultSurface {
+            parameters["surface"] = .string(effectiveSurface.rawValue)
+        }
+        return TelemetryEvent(
+            appID: config.appID,
+            clientUser: hashedUser,
+            type: type,
+            sessionID: sessionIDProvider(),
+            receivedAt: dateProvider(),
+            isTestMode: isTestMode,
+            parameters: parameters
+        )
+    }
+
+    private func sendEventIfAllowed(
+        eventType: String,
+        logLabel: String,
+        surface: TelemetrySurface?,
+        environment: [String: String],
+        isDebugBuild: Bool
     ) async -> TelemetrySendResult {
         switch TelemetryEnvironmentPolicy.evaluate(
             isEnabled: store.isTelemetryEnabled,
@@ -1119,7 +1391,7 @@ public actor TelemetryClient {
             isDebugBuild: isDebugBuild
         ) {
         case .skip(let reason):
-            logger.debug("Skipping launch telemetry: \(reason)")
+            logger.debug("Skipping \(logLabel) telemetry: \(reason)")
             return .skipped(reason: reason)
         case .send(let policyTestMode):
             guard let transport else {
@@ -1130,16 +1402,20 @@ public actor TelemetryClient {
             do {
                 endpointURL = try config.validatedEndpointURL()
             } catch {
-                logger.debug("Skipping launch telemetry due to invalid config: \(error.localizedDescription)")
+                logger.debug("Skipping \(logLabel) telemetry due to invalid config: \(error.localizedDescription)")
                 return .failed(error.localizedDescription)
             }
 
-            let event = makeAppOpenedEvent(isTestMode: config.isTestMode || policyTestMode)
+            let event = makeEvent(
+                type: eventType,
+                isTestMode: config.isTestMode || policyTestMode,
+                surface: surface
+            )
             let body: Data
             do {
                 body = try TelemetryEvent.encodeBatchJSON([event])
             } catch {
-                logger.debug("Failed to encode launch telemetry: \(error.localizedDescription)")
+                logger.debug("Failed to encode \(logLabel) telemetry: \(error.localizedDescription)")
                 return .failed(error.localizedDescription)
             }
 
@@ -1150,14 +1426,14 @@ public actor TelemetryClient {
                     timeoutSeconds: config.timeoutSeconds
                 )
                 if (200...299).contains(statusCode) {
-                    logger.debug("Sent launch telemetry to TelemetryDeck (HTTP \(statusCode))")
+                    logger.debug("Sent \(logLabel) telemetry to TelemetryDeck (HTTP \(statusCode))")
                     return .sent(statusCode: statusCode)
                 } else {
                     logger.debug("TelemetryDeck ingest returned HTTP \(statusCode)")
                     return .failed("HTTP \(statusCode)")
                 }
             } catch {
-                logger.debug("Launch telemetry delivery failed: \(error.localizedDescription)")
+                logger.debug("\(logLabel.capitalized) telemetry delivery failed: \(error.localizedDescription)")
                 return .failed(error.localizedDescription)
             }
         }

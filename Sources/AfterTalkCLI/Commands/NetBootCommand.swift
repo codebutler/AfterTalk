@@ -259,7 +259,9 @@ struct NetBootCommand: AsyncParsableCommand {
             print("Hold 'N' at startup on a New World PowerPC Mac to NetBoot. Press Ctrl+C to stop.")
             fflush(nil)
 
-            await waitForNetBootShutdownSignal()
+            await CLIServerTelemetry.withHeartbeat {
+                await waitForNetBootShutdownSignal()
+            }
             print("\nShutting down NetBoot Server...")
             fflush(nil)
             await coordinator.stop()

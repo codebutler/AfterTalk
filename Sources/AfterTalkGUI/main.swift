@@ -422,6 +422,7 @@ MainActor.assumeIsolated {
         onWillTerminate: {
             appState.persistMainWindowExpandedSize()
             statusBar.stop()
+            appState.stopTelemetryHeartbeat()
             appState.updateService.stop()
             appState.mcpService.stop(persistStop: false)
             appState.disconnectAll()
@@ -1101,6 +1102,7 @@ MainActor.assumeIsolated {
         onWillTerminate: {
             appState.persistMainWindowExpandedSize()
             statusBar.stop()
+            appState.stopTelemetryHeartbeat()
             appState.updateService.stop()
             appState.mcpService.stop(persistStop: false)
             appState.disconnectAll()

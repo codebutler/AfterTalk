@@ -584,16 +584,18 @@ struct PrintCommand: AsyncParsableCommand {
                 let activeIO = papIO
                 let activeLPR = lprServer
 
-                // Wait until cancelled (SIGINT/SIGTERM)
-                await withTaskCancellationHandler {
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(1))
-                    }
-                } onCancel: {
-                    Task {
-                        await activeLPR?.stop()
-                        await activePAP?.stop()
-                        await activeIO?.close()
+                // Wait until cancelled (SIGINT/SIGTERM) while emitting a 24-hour anonymous heartbeat
+                await CLIServerTelemetry.withHeartbeat {
+                    await withTaskCancellationHandler {
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .seconds(1))
+                        }
+                    } onCancel: {
+                        Task {
+                            await activeLPR?.stop()
+                            await activePAP?.stop()
+                            await activeIO?.close()
+                        }
                     }
                 }
 
