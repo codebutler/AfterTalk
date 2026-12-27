@@ -1,4 +1,3 @@
-#if !os(WASI)
 // GUIMCPBackend+Services.swift
 // AfterTalkGUI
 //
@@ -563,4 +562,3 @@ extension GUIMCPBackend {
         return try await standalone.stopService(serviceID: serviceID, graceSeconds: graceSeconds, message: message)
     }
 }
-#endif

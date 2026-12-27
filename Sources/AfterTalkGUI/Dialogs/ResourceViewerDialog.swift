@@ -21,11 +21,8 @@ struct ResourceViewerDialog: Screen {
     @UIBuilder var body: Void {
         if session.showResourceViewer {
             let _ = { session.resourceSoundPlayer.updatePlaybackState() }()
-            #if os(WASI)
-            let viewerPos: ImVec2? = ImVec2(320, 180)
-            #else
-            let viewerPos: ImVec2? = nil
-            #endif
+            let vpWidth = ImGui.GetMainViewport()?.pointee.Size.x ?? 1440
+            let viewerPos = PlatformBridge.initialWindowPosition(for: .resourceViewer, viewportWidth: vpWidth)
             Window("Resources — \(session.resourceViewerFileName)###rsrcviewer_\(session.id)",
                    open: session.$showResourceViewer,
                    size: ImVec2(740, 480),
@@ -284,13 +281,11 @@ struct ResourceViewerDialog: Screen {
         Button("Export WAV...", size: ImVec2(114, 0)) {
             let baseName = (res.name?.isEmpty == false) ? res.name! : "snd_\(res.id)"
             let defaultName = baseName.lowercased().hasSuffix(".wav") ? baseName : "\(baseName).wav"
-            #if os(WASI)
-            WASIAssetRegistry.downloadFile(name: defaultName, data: sound.wavData())
-            #else
-            if let url = PlatformBridge.chooseSaveURL(title: "Export Sound as WAV", defaultName: defaultName) {
-                try? sound.wavData().write(to: url, options: .atomic)
-            }
-            #endif
+            PlatformBridge.exportFile(
+                title: "Export Sound as WAV",
+                defaultName: defaultName,
+                data: sound.wavData()
+            )
         }
 
         if player.isPlaying {

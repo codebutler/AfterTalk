@@ -21,11 +21,8 @@ struct TextViewerDialog: Screen {
     @UIBuilder var body: Void {
         if session.showTextViewer {
             let title = session.textViewerFileName.isEmpty ? "Viewer" : session.textViewerFileName
-            #if os(WASI)
-            let viewerPos: ImVec2? = ImVec2(140, 120)
-            #else
-            let viewerPos: ImVec2? = nil
-            #endif
+            let vpWidth = ImGui.GetMainViewport()?.pointee.Size.x ?? 1440
+            let viewerPos = PlatformBridge.initialWindowPosition(for: .textViewer, viewportWidth: vpWidth)
             Window("\(title)###textviewer_\(session.id)",
                    open: session.$showTextViewer,
                    size: ImVec2(580, 440),

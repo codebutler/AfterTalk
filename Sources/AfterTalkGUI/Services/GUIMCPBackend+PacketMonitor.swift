@@ -1,4 +1,3 @@
-#if !os(WASI)
 // GUIMCPBackend+PacketMonitor.swift
 // AfterTalkGUI
 //
@@ -137,4 +136,3 @@ extension GUIMCPBackend {
         return await standalone.packetsResourceSnapshot()
     }
 }
-#endif

@@ -1,4 +1,3 @@
-#if !os(WASI)
 // ScreenshotCapture+ArchivesViewers.swift
 // AfterTalkGUI
 //
@@ -574,4 +573,3 @@ extension ScreenshotCapture {
     }
 
 }
-#endif

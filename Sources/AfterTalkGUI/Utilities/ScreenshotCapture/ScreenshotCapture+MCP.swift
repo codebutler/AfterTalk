@@ -1,4 +1,3 @@
-#if !os(WASI)
 // ScreenshotCapture+MCP.swift
 // AfterTalkGUI
 //
@@ -93,4 +92,3 @@ extension ScreenshotCapture {
         Application.quit()
     }
 }
-#endif

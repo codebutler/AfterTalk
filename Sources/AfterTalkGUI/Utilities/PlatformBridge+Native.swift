@@ -1,0 +1,751 @@
+// PlatformBridge+Native.swift
+// AfterTalkGUI
+//
+// Native macOS (AppKit/CoreGraphics/Darwin) and Linux (SDL3/libpng/xdg-open/Glibc)
+// implementations of `PlatformBridge`.
+
+#if !os(WASI)
+
+import Foundation
+import AFPProtocol
+import AFPServer
+import AFPSession
+import AfterTalkClient
+import AppleTalkCore
+import CImGui
+import Shared
+import SwiftImGui
+import Utilities
+#if os(macOS)
+import AppKit
+import Darwin
+import ServiceManagement
+import UserNotifications
+#elseif os(Linux)
+import Glibc
+#endif
+
+extension PlatformBridge {
+    // MARK: - Capabilities
+
+    nonisolated static var isBrowserHosted: Bool { false }
+    nonisolated static var supportsLocalNetworkDiscovery: Bool { true }
+    nonisolated static var supportsMCP: Bool { true }
+    nonisolated static var skipsSetupWizardByDefault: Bool { false }
+    nonisolated static var supportsDesktopServices: Bool { true }
+
+    // MARK: - Window Placement & Resources
+
+    static func initialWindowPosition(for role: DesktopWindowRole, viewportWidth: Float) -> ImVec2? {
+        _ = (role, viewportWidth)
+        return nil
+    }
+
+    static func initialBrowserWindowSize(viewportWidth: Float) -> ImVec2 {
+        _ = viewportWidth
+        return ImVec2(580, 360)
+    }
+
+    static func loadBundledFont(named name: String, ext: String, pixelSize: Float) -> UnsafeMutablePointer<ImFont>? {
+        guard let url = AppResources.bundle.url(forResource: name, withExtension: ext, subdirectory: "Fonts") else {
+            return nil
+        }
+        return CImGui_LoadFontFromFile(url.path, pixelSize)
+    }
+
+    static func loadSystemMonospaceFont(pixelSize: Float) -> UnsafeMutablePointer<ImFont>? {
+        let monoCandidates = [
+            "/System/Library/Fonts/Monaco.ttf",
+            "/System/Library/Fonts/Menlo.ttc",
+            "/System/Library/Fonts/SFNSMono.ttf",
+            "/System/Library/Fonts/Courier.ttc",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        ]
+        for path in monoCandidates where FileManager.default.fileExists(atPath: path) {
+            if let loaded = CImGui_LoadFontFromFile(path, pixelSize) {
+                if path == "/System/Library/Fonts/Monaco.ttf"
+                    && FileManager.default.fileExists(atPath: "/System/Library/Fonts/Menlo.ttc") {
+                    _ = CImGui_MergeFontFromFile("/System/Library/Fonts/Menlo.ttc", pixelSize)
+                }
+                return loaded
+            }
+        }
+        return nil
+    }
+
+    static func loadOptionalFont(fromPaths candidates: [String], pixelSize: Float) -> UnsafeMutablePointer<ImFont>? {
+        for path in candidates where FileManager.default.fileExists(atPath: path) {
+            if let loaded = CImGui_LoadFontFromFile(path, pixelSize) {
+                return loaded
+            }
+        }
+        return nil
+    }
+
+    static func loadBundledIconRGBA(named name: String) -> (rgba: [UInt8], width: Int, height: Int)? {
+        guard let url = AppResources.bundle.url(forResource: name, withExtension: "png", subdirectory: "Icons"),
+              let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return decodePNG(data)
+    }
+
+    // MARK: - Networking & Transport Factories
+
+    static func activeEthernetInterfaces() -> [String] {
+        PlatformFactory.activeEthernetInterfaces()
+    }
+
+    static func defaultEthernetInterface() -> String? {
+        PlatformFactory.defaultEthernetInterface()
+    }
+
+    static func primaryLocalIPv4Address() -> String {
+        DSINetworkAddressHelper.localIPv4Addresses().first ?? ""
+    }
+
+    static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
+        let mode: RuntimeMode
+        #if os(macOS)
+        mode = useXPC ? .xpc : .standalone
+        #else
+        _ = useXPC
+        mode = .standalone
+        #endif
+        if let transport = try? AppleTalkDatagramOpener.resolveTransport(interface: interface),
+           let built = try? AppleTalkDatagramOpener.make(transport: transport, mode: mode, replySocket: replySocket) {
+            return built.io
+        }
+        return LocalAppleTalkService()
+    }
+
+    static func makeAFPTransport(
+        for selection: ServerSelection,
+        localNode: UInt8,
+        useXPC: Bool
+    ) -> any AFPTransport {
+        switch selection.transport {
+        case .etherTalk(let interface, let address):
+            return AppleTalkTransport(
+                interface: interface,
+                serverSLS: address,
+                localNode: localNode,
+                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
+                    #if os(macOS)
+                    if useXPC { return XPCDDPDatagramIO() }
+                    #endif
+                    return LocalAppleTalkService()
+                }
+            )
+        case .ltoUDP(let group, let port, let address):
+            return AppleTalkTransport(
+                interface: LToUDPConstants.interfaceString(group: group, port: port),
+                serverSLS: address,
+                localNode: localNode,
+                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
+                    LToUDPService(group: group, port: port)
+                }
+            )
+        case .tashTalk(let device, let address):
+            return AppleTalkTransport(
+                interface: TashTalkConstants.interfaceString(device: device),
+                serverSLS: address,
+                localNode: localNode,
+                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
+                    TashTalkService(devicePath: device)
+                }
+            )
+        case .aurp(let peerHost, let peerPort, let localPort, let address):
+            return AppleTalkTransport(
+                interface: AURPConstants.interfaceString(
+                    peerHost: peerHost,
+                    peerPort: peerPort,
+                    localPort: localPort
+                ),
+                serverSLS: address,
+                localNode: localNode,
+                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
+                    AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                }
+            )
+        case .tcp(let host, let port):
+            #if os(macOS)
+            return useXPC
+                ? DSITransport(frameTransport: XPCDSIFrameTransport(host: host, port: port))
+                : DSITransport(host: host, port: port)
+            #else
+            return DSITransport(host: host, port: port)
+            #endif
+        }
+    }
+
+    static func drainShutdownCleanup(_ work: @escaping @Sendable () async -> Void) {
+        let group = DispatchGroup()
+        group.enter()
+        Task.detached(priority: .userInitiated) {
+            await work()
+            group.leave()
+        }
+        _ = group.wait(timeout: .now() + 1.5)
+    }
+
+    nonisolated static func writeExportFile(data: Data, to url: URL) throws {
+        try data.writeAtomicallyIfSupported(to: url)
+    }
+
+    static func makeSoundPlaybackBackend() -> any MacSoundPlaybackBackend {
+        NativeMacSoundPlaybackBackend()
+    }
+
+    // MARK: - Login Item
+
+    /// Query whether AfterTalk is registered to launch automatically at login.
+    static func loginItemState() -> LoginItemState {
+        #if os(macOS)
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            return .unavailable("Available when running AfterTalk.app (bundled app).")
+        }
+        switch SMAppService.mainApp.status {
+        case .enabled:
+            return .enabled
+        case .requiresApproval:
+            return .requiresApproval
+        case .notRegistered, .notFound:
+            return .disabled
+        @unknown default:
+            return .disabled
+        }
+        #elseif os(Linux)
+        let desktopFile = linuxAutostartFileURL()
+        return FileManager.default.fileExists(atPath: desktopFile.path) ? .enabled : .disabled
+        #else
+        return .unavailable("Not supported on this platform.")
+        #endif
+    }
+
+    /// Register or unregister AfterTalk as a login item (macOS SMAppService / Linux XDG autostart).
+    static func setLaunchAtLogin(_ enabled: Bool) throws -> LoginItemState {
+        #if os(macOS)
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            return .unavailable("Move or build AfterTalk.app to enable Launch at Login.")
+        }
+        if enabled {
+            try SMAppService.mainApp.register()
+        } else {
+            try SMAppService.mainApp.unregister()
+        }
+        return loginItemState()
+        #elseif os(Linux)
+        let fileURL = linuxAutostartFileURL()
+        if enabled {
+            let dirURL = fileURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let execPath = ProcessInfo.processInfo.arguments.first ?? "AfterTalkGUI"
+            let desktopContent = """
+            [Desktop Entry]
+            Type=Application
+            Name=AfterTalk
+            Comment=Classic Mac AppleTalk & AFP Suite
+            Exec=\(execPath)
+            Icon=aftertalk
+            Terminal=false
+            X-GNOME-Autostart-enabled=true
+            """
+            try desktopContent.write(to: fileURL, atomically: true, encoding: .utf8)
+            return .enabled
+        } else {
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                try FileManager.default.removeItem(at: fileURL)
+            }
+            return .disabled
+        }
+        #else
+        return .unavailable("Not supported on this platform.")
+        #endif
+    }
+
+    #if os(Linux)
+    private static func linuxAutostartFileURL() -> URL {
+        let configHome: URL = {
+            if let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"], !xdg.isEmpty {
+                return URL(fileURLWithPath: xdg, isDirectory: true)
+            }
+            return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config", isDirectory: true)
+        }()
+        return configHome
+            .appendingPathComponent("autostart", isDirectory: true)
+            .appendingPathComponent("aftertalk.desktop")
+    }
+    #endif
+
+    // MARK: - Clipboard, Notifications & URLs
+
+    /// Copy plain text to the system clipboard.
+    static func copyToClipboard(_ text: String) {
+        #if os(macOS)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        #else
+        text.withCString { ptr in
+            CImGui_SetClipboardText(ptr)
+        }
+        #endif
+    }
+
+    /// Post a native desktop notification (macOS / Linux notify-send) when a P2P request or approval arrives.
+    static func postNotification(title: String, body: String) {
+        #if os(macOS)
+        let escapedTitle = title.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let escapedBody = body.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "display notification \"\(escapedBody)\" with title \"\(escapedTitle)\""
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", script]
+        try? process.run()
+        #else
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["notify-send", "--app-name=AfterTalk", title, body]
+        try? process.run()
+        #endif
+    }
+
+    /// Open a file URL or web URL using the host desktop handler.
+    static func openURL(_ url: URL) {
+        #if os(macOS)
+        NSWorkspace.shared.open(url)
+        #else
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: LinuxDesktopOpenCommand.executablePath)
+        process.arguments = LinuxDesktopOpenCommand.arguments(for: url)
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+        #endif
+    }
+
+    /// Reveal a file in macOS Finder (or open its containing folder in the Linux file manager).
+    static func revealInFileManager(_ url: URL) {
+        #if os(macOS)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        #else
+        openURL(url.deletingLastPathComponent())
+        #endif
+    }
+
+    // MARK: - File Panels
+
+    static func chooseOpenURLs(
+        title: String,
+        prompt: String? = nil,
+        canChooseFiles: Bool = true,
+        canChooseDirectories: Bool = false,
+        allowsMultipleSelection: Bool = false
+    ) -> [URL] {
+        #if os(macOS)
+        let panel = NSOpenPanel()
+        panel.title = title
+        if let prompt { panel.prompt = prompt }
+        panel.canChooseFiles = canChooseFiles
+        panel.canChooseDirectories = canChooseDirectories
+        panel.allowsMultipleSelection = allowsMultipleSelection
+        return panel.runModal() == .OK ? panel.urls : []
+        #else
+        return runZenityFileDialog(
+            title: title,
+            isSave: false,
+            directoryOnly: canChooseDirectories && !canChooseFiles,
+            multiple: allowsMultipleSelection,
+            defaultName: nil
+        )
+        #endif
+    }
+
+    static func chooseSaveURL(title: String, defaultName: String) -> URL? {
+        #if os(macOS)
+        let panel = NSSavePanel()
+        panel.title = title
+        panel.nameFieldStringValue = defaultName
+        return panel.runModal() == .OK ? panel.url : nil
+        #else
+        return runZenityFileDialog(
+            title: title,
+            isSave: true,
+            directoryOnly: false,
+            multiple: false,
+            defaultName: defaultName
+        ).first
+        #endif
+    }
+
+    // MARK: - Image Codecs & Extended Attributes
+
+    nonisolated static func decodePNG(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
+        #if os(macOS)
+        guard let image = NSImage(data: data),
+              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return nil
+        }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(
+            data: &rgba,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else { return nil }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return (rgba, width, height)
+        #else
+        var w: Int32 = 0
+        var h: Int32 = 0
+        guard let rawPtr = data.withUnsafeBytes({ buf -> UnsafeMutablePointer<UInt8>? in
+            guard let base = buf.baseAddress else { return nil }
+            return CImGui_DecodePNG(base, buf.count, &w, &h)
+        }) else {
+            return nil
+        }
+        defer { CImGui_FreeBuffer(rawPtr) }
+        let width = Int(w), height = Int(h)
+        guard width > 0, height > 0 else { return nil }
+        let count = width * height * 4
+        let rgba = Array(UnsafeBufferPointer(start: rawPtr, count: count))
+        return (rgba, width, height)
+        #endif
+    }
+
+    nonisolated static func decodeImage(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
+        #if os(macOS)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return nil
+        }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return (rgba, width, height)
+        #else
+        return decodePNG(data)
+        #endif
+    }
+
+    @discardableResult
+    nonisolated static func writePNG(rgba: [UInt8], width: Int, height: Int, to url: URL) -> Bool {
+        guard width > 0, height > 0, rgba.count >= width * height * 4 else { return false }
+        #if os(macOS)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        let data = Data(rgba.prefix(width * height * 4))
+        guard let provider = CGDataProvider(data: data as CFData),
+              let cgImage = CGImage(
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: width * 4,
+                  space: colorSpace,
+                  bitmapInfo: bitmapInfo,
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: false,
+                  intent: .defaultIntent
+              ),
+              let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
+            return false
+        }
+        CGImageDestinationAddImage(destination, cgImage, nil)
+        return CGImageDestinationFinalize(destination)
+        #else
+        return url.path.withCString { pathPtr in
+            rgba.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return false }
+                return CImGui_WritePNG(pathPtr, base, Int32(width), Int32(height), false)
+            }
+        }
+        #endif
+    }
+
+    nonisolated static func readXattr(_ path: String, name: String) -> Data? {
+        #if os(macOS)
+        let sz = getxattr(path, name, nil, 0, 0, 0)
+        guard sz > 0 else { return nil }
+        var buf = Data(count: sz)
+        let n = buf.withUnsafeMutableBytes { ptr in
+            getxattr(path, name, ptr.baseAddress, ptr.count, 0, 0)
+        }
+        guard n > 0 else { return nil }
+        return n < sz ? buf.prefix(n) : buf
+        #else
+        return nil
+        #endif
+    }
+
+    nonisolated static func writeXattr(_ path: String, name: String, data: Data) {
+        #if os(macOS)
+        data.withUnsafeBytes { ptr in
+            _ = setxattr(path, name, ptr.baseAddress, ptr.count, 0, 0)
+        }
+        #endif
+    }
+
+    nonisolated static func exitProcess(_ code: Int32) -> Never {
+        #if os(macOS)
+        Darwin._exit(code)
+        #else
+        Glibc._exit(code)
+        #endif
+    }
+
+    // MARK: - Foreground State & Background Notifications
+
+    static var isAppActive: Bool {
+        #if os(macOS)
+        if HeadlessCaptureConfig.isHeadlessCaptureMode() {
+            return true
+        }
+        return NSApp?.isActive ?? NativeWindowManager.shared.isAppActive
+        #else
+        return NativeWindowManager.shared.isAppActive
+        #endif
+    }
+
+    static func postBackgroundNotification(title: String, body: String) {
+        guard !HeadlessCaptureConfig.isCaptureOrCheckActive(), !isAppActive else { return }
+        #if os(macOS)
+        NSApp?.requestUserAttention(.informationalRequest)
+
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: "aftertalk.servermsg.\(UUID().uuidString)",
+                content: content,
+                trigger: nil
+            )
+            try? await center.add(request)
+        }
+        #else
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["notify-send", "--app-name=AfterTalk", title, body]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+        #endif
+    }
+
+    // MARK: - System Appearance (Light / Dark Mode)
+
+    static func applyNativeAppearance(_ mode: AppearanceMode) {
+        #if os(macOS)
+        switch mode {
+        case .system:
+            NSApp.appearance = nil
+        case .light:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+        #endif
+    }
+
+    static func systemPrefersDarkMode() -> Bool {
+        #if os(macOS)
+        if NSApp.appearance == nil {
+            return NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+        return UserDefaults.standard.string(forKey: "AppleInterfaceStyle")?
+            .caseInsensitiveCompare("Dark") == .orderedSame
+        #else
+        if let gtkTheme = ProcessInfo.processInfo.environment["GTK_THEME"],
+           gtkTheme.lowercased().contains("dark") {
+            return true
+        }
+        let scheme = runQuickOutput("/usr/bin/env", arguments: ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"])
+        if scheme.lowercased().contains("prefer-dark") {
+            return true
+        }
+        let theme = runQuickOutput("/usr/bin/env", arguments: ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"])
+        if theme.lowercased().contains("dark") {
+            return true
+        }
+        return false
+        #endif
+    }
+
+    static func systemAccentRGB() -> (UInt8, UInt8, UInt8) {
+        #if os(macOS)
+        var rgb: (UInt8, UInt8, UInt8) = (0x00, 0x7A, 0xFF)
+        let resolve = {
+            if let srgb = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
+                let r = UInt8(max(0, min(255, Int((srgb.redComponent * 255.0).rounded()))))
+                let g = UInt8(max(0, min(255, Int((srgb.greenComponent * 255.0).rounded()))))
+                let b = UInt8(max(0, min(255, Int((srgb.blueComponent * 255.0).rounded()))))
+                rgb = (r, g, b)
+            }
+        }
+        if let aqua = NSAppearance(named: .aqua) {
+            aqua.performAsCurrentDrawingAppearance(resolve)
+        } else {
+            resolve()
+        }
+        return rgb
+        #else
+        let raw = runQuickOutput("/usr/bin/env", arguments: ["gsettings", "get", "org.gnome.desktop.interface", "accent-color"])
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "'\"")))
+            .lowercased()
+        switch raw {
+        case "teal":   return (0x21, 0x90, 0xA4)
+        case "green":  return (0x3A, 0x94, 0x4A)
+        case "yellow": return (0xC8, 0x88, 0x00)
+        case "orange": return (0xED, 0x5B, 0x00)
+        case "red":    return (0xE6, 0x2D, 0x42)
+        case "pink":   return (0xD5, 0x61, 0x99)
+        case "purple": return (0x91, 0x41, 0xAC)
+        case "slate":  return (0x6F, 0x83, 0x96)
+        default:       return (0x35, 0x84, 0xE4)
+        }
+        #endif
+    }
+
+    static func observeSystemAppearanceChanges(_ onChange: @escaping @MainActor () -> Void) -> AnyObject? {
+        #if os(macOS)
+        final class AppearanceObserverToken: NSObject {
+            var kvo: NSKeyValueObservation?
+            var distributedThemeObserver: (any NSObjectProtocol)?
+            var distributedColorObserver: (any NSObjectProtocol)?
+            var systemColorsObserver: (any NSObjectProtocol)?
+            deinit {
+                kvo?.invalidate()
+                if let distributedThemeObserver {
+                    DistributedNotificationCenter.default().removeObserver(distributedThemeObserver)
+                }
+                if let distributedColorObserver {
+                    DistributedNotificationCenter.default().removeObserver(distributedColorObserver)
+                }
+                if let systemColorsObserver {
+                    NotificationCenter.default.removeObserver(systemColorsObserver)
+                }
+            }
+        }
+        let token = AppearanceObserverToken()
+        token.kvo = NSApp.observe(\.effectiveAppearance, options: [.new]) { _, _ in
+            Task { @MainActor in
+                onChange()
+            }
+        }
+        token.distributedThemeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                onChange()
+            }
+        }
+        token.distributedColorObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleColorPreferencesChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                onChange()
+            }
+        }
+        token.systemColorsObserver = NotificationCenter.default.addObserver(
+            forName: NSColor.systemColorsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                onChange()
+            }
+        }
+        return token
+        #else
+        return nil
+        #endif
+    }
+
+    #if !os(macOS)
+    private static func runQuickOutput(_ executable: String, arguments: [String]) -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return "" }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            return String(data: data, encoding: .utf8) ?? ""
+        } catch {
+            return ""
+        }
+    }
+
+    private static func runZenityFileDialog(
+        title: String,
+        isSave: Bool,
+        directoryOnly: Bool,
+        multiple: Bool,
+        defaultName: String?
+    ) -> [URL] {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        var args = ["zenity", "--file-selection", "--title=\(title)"]
+        if isSave { args.append("--save"); args.append("--confirm-overwrite") }
+        if directoryOnly { args.append("--directory") }
+        if multiple { args.append("--multiple"); args.append("--separator=\n") }
+        if let defaultName { args.append("--filename=\(defaultName)") }
+        process.arguments = args
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return [] }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            guard let output = String(data: data, encoding: .utf8) else { return [] }
+            return output
+                .split(separator: "\n")
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .map { URL(fileURLWithPath: $0) }
+        } catch {
+            return []
+        }
+    }
+    #endif
+}
+
+#endif

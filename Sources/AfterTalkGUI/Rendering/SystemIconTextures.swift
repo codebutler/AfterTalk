@@ -329,15 +329,7 @@ final class SystemIconTextures {
 
     /// Load a PNG from the Icons resource bundle as RGBA pixel data
     private func loadIconRGBA(_ name: String) -> (rgba: [UInt8], width: Int, height: Int)? {
-        #if os(WASI)
-        return WASIAssetRegistry.iconsRGBA[name]
-        #else
-        guard let url = AppResources.bundle.url(forResource: name, withExtension: "png", subdirectory: "Icons"),
-              let data = try? Data(contentsOf: url) else {
-            return nil
-        }
-        return PlatformBridge.decodePNG(data)
-        #endif
+        PlatformBridge.loadBundledIconRGBA(named: name)
     }
 
     // MARK: - Icon Transforms (per ICON_TRANSFORM_SPEC.md)

@@ -36,7 +36,6 @@ struct NetBootActivityRow: Sendable, Equatable, Identifiable {
     let timestamp: Date
 }
 
-#if !os(WASI)
 @MainActor
 final class NetBootSharingService {
     private static let defaultsKey = "AfterTalkGUI.NetBootConfig.v1"
@@ -581,81 +580,3 @@ final class NetBootSharingService {
         statusMessage = "NetBoot Server is off."
     }
 }
-#else
-@MainActor
-final class NetBootSharingService {
-    @State var imagesDirectory: String = ""
-    @State var serverIPText: String = "127.0.0.1"
-    @State var serverName: String = "AfterTalk NetBoot"
-    @State var tftpPortText: String = "69"
-    @State var bsdpPortText: String = "67"
-    @State var afpPortText: String = "548"
-    @State var startAFPServer: Bool = true
-    @State var autoStart: Bool = false
-
-    @State var enableNetBoot1: Bool = false
-    @State var netBoot1RangeText: String = ""
-    @State var netBoot1MaskText: String = "255.255.255.0"
-    @State var netBoot1ReservationsText: String = ""
-
-    var clientsDirectory: String = ""
-    var bindHost: String = "0.0.0.0"
-    var sharedVolumeName: String = "NetBootSP0"
-    var shadowVolumeName: String = "NetBootClients"
-    var afpUsername: String = "netboot"
-    var afpPassword: String = "netboot"
-    var defaultShadowSizeBytes: UInt64 = 128 * 1024 * 1024
-    var netBoot1RouterText: String = ""
-    var netBoot1DNSText: String = ""
-    var netBoot1LeaseSeconds: UInt32 = 86400
-
-    @State var isRunning: Bool = false
-    @State var isStarting: Bool = false
-    @State var statusMessage: String = "NetBoot Server is off."
-    @State var errorMessage: String = ""
-
-    @State var boundTFTPPort: UInt16? = nil
-    @State var boundBSDPPort: UInt16? = nil
-    @State var boundAFPPort: UInt16? = nil
-    @State var afpRunning: Bool = false
-    @State var afpConnectedClients: Int = 0
-
-    @State var bsdpListCount: UInt64 = 0
-    @State var bsdpSelectCount: UInt64 = 0
-    @State var netBoot1Count: UInt64 = 0
-    @State var tftpTransfersCompleted: UInt64 = 0
-    @State var tftpBytesSent: UInt64 = 0
-
-    @State var discoveredImages: [NetBootImageSet] = []
-    @State var recentActivity: [NetBootActivityRow] = []
-    @State var activityFilterIndex: Int32 = 0
-
-    init() {}
-
-    var resolvedImagesDirectoryURL: URL { URL(fileURLWithPath: imagesDirectory, isDirectory: true) }
-    var resolvedClientsDirectoryURL: URL { URL(fileURLWithPath: clientsDirectory, isDirectory: true) }
-    var parsedServerIP: NetBootIPv4? { NetBootIPv4(string: serverIPText) }
-    var parsedTFTPPort: UInt16? { UInt16(tftpPortText) }
-    var parsedBSDPPort: UInt16? { UInt16(bsdpPortText) }
-    var parsedAFPPort: UInt16? { UInt16(afpPortText) }
-    var parsedNetBoot1Range: NetBoot1IPRange? { nil }
-    var parsedNetBoot1Reservations: (map: [NetBootMACAddress: NetBootIPv4], invalidToken: String?) { ([:], nil) }
-    var hasPrivilegedPort: Bool { false }
-    var canStart: Bool { false }
-
-    func persistConfig() {}
-    func rescanImages() {}
-    func reloadImages() async -> [NetBootImageSet] { [] }
-    func start(allowEphemeralPort: Bool = false) {
-        errorMessage = "NetBoot Server requires the native desktop app."
-    }
-    func stop(persistStop: Bool = true) {
-        isRunning = false
-        isStarting = false
-        statusMessage = "NetBoot Server is off."
-    }
-    func clearActivityLog() { recentActivity = [] }
-    func seedDemo(withNetBoot1: Bool = false) {}
-    func clearDemo() { recentActivity = [] }
-}
-#endif

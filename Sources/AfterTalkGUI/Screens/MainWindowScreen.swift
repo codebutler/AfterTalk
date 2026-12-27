@@ -45,11 +45,8 @@ struct MainWindowScreen: Screen {
             max(404, state.mainWindowExpandedSize.y)
         )
 
-        #if os(WASI)
-        let initialPosition: ImVec2? = ImVec2(28, 44)
-        #else
-        let initialPosition: ImVec2? = nil
-        #endif
+        let vpWidth = ImGui.GetMainViewport()?.pointee.Size.x ?? 1440
+        let initialPosition = PlatformBridge.initialWindowPosition(for: .mainChooser, viewportWidth: vpWidth)
 
         Window(
             "AfterTalk\(AfterTalkWindowID.main)",

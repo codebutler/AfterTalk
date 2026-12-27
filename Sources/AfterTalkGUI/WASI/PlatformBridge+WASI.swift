@@ -1,0 +1,224 @@
+// PlatformBridge+WASI.swift
+// AfterTalkGUI
+//
+// WebAssembly / browser host implementation of `PlatformBridge`.
+
+#if os(WASI)
+
+import Foundation
+import AFPProtocol
+import AppleTalkCore
+import CImGui
+import SwiftImGui
+
+extension PlatformBridge {
+    // MARK: - Capabilities
+
+    nonisolated static var isBrowserHosted: Bool { true }
+    nonisolated static var supportsLocalNetworkDiscovery: Bool { false }
+    nonisolated static var supportsMCP: Bool { false }
+    nonisolated static var skipsSetupWizardByDefault: Bool { true }
+    nonisolated static var supportsDesktopServices: Bool { false }
+
+    // MARK: - Single-Canvas Desktop Window Placement & Bundled Browser Assets
+
+    static func initialWindowPosition(for role: DesktopWindowRole, viewportWidth: Float) -> ImVec2? {
+        switch role {
+        case .mainChooser:
+            return ImVec2(28, 44)
+        case .fileBrowser(let openIndex):
+            let cascade = Float(max(0, openIndex)) * 28
+            if viewportWidth >= 1260 {
+                let x = min(viewportWidth - 620, 700 + cascade)
+                return ImVec2(x, 44 + cascade)
+            }
+            return ImVec2(96 + cascade, 84 + cascade)
+        case .textViewer:
+            return ImVec2(140, 120)
+        case .resourceViewer:
+            return ImVec2(320, 180)
+        }
+    }
+
+    static func initialBrowserWindowSize(viewportWidth: Float) -> ImVec2 {
+        viewportWidth >= 1260 ? ImVec2(680, 456) : ImVec2(580, 380)
+    }
+
+    static func loadBundledFont(named name: String, ext: String, pixelSize: Float) -> UnsafeMutablePointer<ImFont>? {
+        guard let data = WASIAssetRegistry.assets["Fonts/\(name).\(ext)"] else { return nil }
+        return data.withUnsafeBytes { buf in
+            guard let base = buf.baseAddress else { return nil }
+            return CImGui_LoadFontFromMemory(base, Int32(buf.count), pixelSize)
+        }
+    }
+
+    static func loadSystemMonospaceFont(pixelSize: Float) -> UnsafeMutablePointer<ImFont>? {
+        if let mono = loadBundledFont(named: "Monaco", ext: "ttf", pixelSize: pixelSize) {
+            return mono
+        }
+        CImGui_LoadDefaultVectorFont(pixelSize)
+        if let atlas = CImGui_GetCurrentFontAtlas(), CImGui_GetFontCount() > 0 {
+            return atlas.pointee.Fonts[CImGui_GetFontCount() - 1]
+        }
+        return nil
+    }
+
+    static func loadOptionalFont(fromPaths candidates: [String], pixelSize: Float) -> UnsafeMutablePointer<ImFont>? {
+        _ = (candidates, pixelSize)
+        return nil
+    }
+
+    static func loadBundledIconRGBA(named name: String) -> (rgba: [UInt8], width: Int, height: Int)? {
+        WASIAssetRegistry.iconsRGBA[name]
+    }
+
+    // MARK: - Virtual AppleTalk & AFP Transport Factories
+
+    static func activeEthernetInterfaces() -> [String] {
+        ["wasm0"]
+    }
+
+    static func defaultEthernetInterface() -> String? {
+        "wasm0"
+    }
+
+    static func primaryLocalIPv4Address() -> String {
+        "127.0.0.1"
+    }
+
+    static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
+        _ = (interface, replySocket, useXPC)
+        return LocalAppleTalkService()
+    }
+
+    static func makeAFPTransport(
+        for selection: ServerSelection,
+        localNode: UInt8,
+        useXPC: Bool
+    ) -> any AFPTransport {
+        _ = (localNode, useXPC)
+        if let virtualTransport = WASIVirtualEnvironment.shared.makeTransport(for: selection) {
+            return virtualTransport
+        }
+        return AppleTalkTransport(
+            interface: "wasm0",
+            serverSLS: AppleTalkAddress(network: 65280, node: 42, socket: 250),
+            localNode: 0,
+            ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
+                LocalAppleTalkService()
+            }
+        )
+    }
+
+    static func drainShutdownCleanup(_ work: @escaping @Sendable () async -> Void) {
+        Task { await work() }
+    }
+
+    nonisolated static func writeExportFile(data: Data, to url: URL) throws {
+        WASIAssetRegistry.downloadFile(name: url.lastPathComponent, data: data)
+    }
+
+    static func makeSoundPlaybackBackend() -> any MacSoundPlaybackBackend {
+        WASIMacSoundPlaybackBackend()
+    }
+
+    // MARK: - Browser Host Bridges
+
+    static func loginItemState() -> LoginItemState {
+        .unavailable("Not supported in the browser.")
+    }
+
+    static func setLaunchAtLogin(_ enabled: Bool) throws -> LoginItemState {
+        _ = enabled
+        return .unavailable("Not supported in the browser.")
+    }
+
+    static func copyToClipboard(_ text: String) {
+        text.withCString { ptr in
+            CImGui_SetClipboardText(ptr)
+        }
+    }
+
+    static func postNotification(title: String, body: String) {
+        _ = (title, body)
+    }
+
+    static func openURL(_ url: URL) {
+        WASIAssetRegistry.openURL(url.absoluteString)
+    }
+
+    static func revealInFileManager(_ url: URL) {
+        _ = url
+    }
+
+    static func chooseOpenURLs(
+        title: String,
+        prompt: String? = nil,
+        canChooseFiles: Bool = true,
+        canChooseDirectories: Bool = false,
+        allowsMultipleSelection: Bool = false
+    ) -> [URL] {
+        _ = (title, prompt, canChooseFiles, canChooseDirectories, allowsMultipleSelection)
+        return []
+    }
+
+    static func chooseSaveURL(title: String, defaultName: String) -> URL? {
+        _ = (title, defaultName)
+        return nil
+    }
+
+    nonisolated static func decodePNG(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
+        _ = data
+        return nil
+    }
+
+    nonisolated static func decodeImage(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
+        decodePNG(data)
+    }
+
+    @discardableResult
+    nonisolated static func writePNG(rgba: [UInt8], width: Int, height: Int, to url: URL) -> Bool {
+        _ = (rgba, width, height, url)
+        return false
+    }
+
+    nonisolated static func readXattr(_ path: String, name: String) -> Data? {
+        _ = (path, name)
+        return nil
+    }
+
+    nonisolated static func writeXattr(_ path: String, name: String, data: Data) {
+        _ = (path, name, data)
+    }
+
+    nonisolated static func exitProcess(_ code: Int32) -> Never {
+        fatalError("exitProcess(\(code))")
+    }
+
+    static var isAppActive: Bool {
+        WASIAssetRegistry.isBrowserFocused
+    }
+
+    static func postBackgroundNotification(title: String, body: String) {
+        _ = (title, body)
+    }
+
+    static func applyNativeAppearance(_ mode: AppearanceMode) {
+        _ = mode
+    }
+
+    static func systemPrefersDarkMode() -> Bool {
+        WASIAssetRegistry.systemPrefersDark
+    }
+
+    static func systemAccentRGB() -> (UInt8, UInt8, UInt8) {
+        (0x99, 0x99, 0xCC) // Classic Mac OS 9 Lavender accent
+    }
+
+    static func observeSystemAppearanceChanges(_ onChange: @escaping @MainActor () -> Void) -> AnyObject? {
+        _ = onChange
+        return nil
+    }
+}
+
+#endif

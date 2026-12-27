@@ -9,6 +9,7 @@
 // encoded JSON.
 
 public import Foundation
+import Utilities
 
 /// A saved server connection with credentials
 public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
@@ -281,11 +282,7 @@ public final class SavedServerStore {
         guard let data = try? encoder.encode(servers) else { return }
         // Owner-only permissions: the file no longer holds secrets, but it does
         // list every server and account name the user connects to.
-        #if os(WASI)
-        try? data.write(to: fileURL)
-        #else
-        try? data.write(to: fileURL, options: .atomic)
-        #endif
+        try? data.writeAtomicallyIfSupported(to: fileURL)
         try? FileManager.default.setAttributes(
             [.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
     }

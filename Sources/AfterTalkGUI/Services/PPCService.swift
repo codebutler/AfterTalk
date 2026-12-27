@@ -500,13 +500,7 @@ final class PPCService {
             do {
                 let listed: [PortInfoRec]
                 if mode == .eppcTCP {
-                    #if os(WASI)
-                    throw PPCError.protocolError("eppc:// over TCP requires the native desktop app.")
-                    #else
-                    let client = try await EPPCClient.connect(host: eppcHostVal, port: eppcPortVal)
-                    defer { Task { await client.close() } }
-                    listed = try await client.listPorts()
-                    #endif
+                    listed = try await PlatformBridge.listEPPCPorts(host: eppcHostVal, port: eppcPortVal)
                 } else {
                     guard let targetHost else { throw PPCError.protocolError("No host selected") }
                     let replySocket: UInt8 = 0x94
@@ -615,22 +609,12 @@ final class PPCService {
             do {
                 let dicts: [AETEDictionary]
                 if mode == .eppcTCP {
-                    #if os(WASI)
-                    throw PPCError.protocolError("eppc:// over TCP requires the native desktop app.")
-                    #else
-                    let client = try await EPPCClient.connect(host: eppcHostVal, port: eppcPortVal)
-                    defer { Task { await client.close() } }
-                    try await client.startSession(targetPort: targetPort, auth: auth)
-                    guard let reply = try await client.sendAppleEvent(.getAETE(), expectReply: true) else {
-                        dicts = []
-                        self.dictionaries = dicts
-                        return
-                    }
-                    if let errn = reply.errorNumber, errn != 0 {
-                        throw PPCError.appleEventError(code: errn, message: reply.errorString)
-                    }
-                    dicts = try AETEDecoder.decodeFromReply(reply)
-                    #endif
+                    dicts = try await PlatformBridge.fetchEPPCAETEDictionaries(
+                        host: eppcHostVal,
+                        port: eppcPortVal,
+                        targetPort: targetPort,
+                        auth: auth
+                    )
                 } else {
                     guard let host else { throw PPCError.protocolError("No host selected") }
                     let replySocket: UInt8 = 0x95
@@ -692,15 +676,14 @@ final class PPCService {
                 let reply: PPCToolbox.AppleEvent?
                 let targetLabel: String
                 if mode == .eppcTCP {
-                    #if os(WASI)
-                    throw PPCError.protocolError("eppc:// over TCP requires the native desktop app.")
-                    #else
                     targetLabel = "\(targetPort.name) @ \(eppcHostVal)"
-                    let client = try await EPPCClient.connect(host: eppcHostVal, port: eppcPortVal)
-                    defer { Task { await client.close() } }
-                    try await client.startSession(targetPort: targetPort, auth: auth)
-                    reply = try await client.sendAppleEvent(event, expectReply: true)
-                    #endif
+                    reply = try await PlatformBridge.sendEPPCAppleEvent(
+                        host: eppcHostVal,
+                        port: eppcPortVal,
+                        targetPort: targetPort,
+                        auth: auth,
+                        event: event
+                    )
                 } else {
                     guard let host else { throw PPCError.protocolError("Select a Program Linking host first.") }
                     targetLabel = "\(targetPort.name) @ \(host.name)"
@@ -762,41 +745,10 @@ final class PPCService {
         useXPC: Bool,
         replySocket: UInt8
     ) async throws -> (any AppleTalkDatagramIO, AppleTalkAddress) {
-        #if os(WASI)
-        throw PPCError.protocolError("Program Linking over AppleTalk requires the native desktop app.")
-        #else
-        let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "(none)" else {
-            throw PPCError.protocolError("No active AppleTalk interface is configured in Settings.")
-        }
-        let transport = try AppleTalkDatagramOpener.resolveTransport(interface: trimmed)
-
-        let runtimeMode: RuntimeMode
-        #if os(macOS)
-        runtimeMode = useXPC ? .xpc : .standalone
-        #else
-        _ = useXPC
-        runtimeMode = .standalone
-        #endif
-        let opened = try await AppleTalkDatagramOpener.open(
-            transport: transport,
-            mode: runtimeMode,
-            replySocket: replySocket,
-            promiscuous: true
+        try await PlatformBridge.openPPCDatagramIO(
+            interface: interface,
+            useXPC: useXPC,
+            replySocket: replySocket
         )
-        let io = opened.io
-        let localAddr: AppleTalkAddress
-        if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-           let acquired = await selfAddr.acquiredLocalAddress() {
-            let effectiveSocket = acquired.socket != 0 ? acquired.socket : replySocket
-            localAddr = AppleTalkAddress(network: acquired.network, node: acquired.node, socket: effectiveSocket)
-        } else {
-            let net: UInt16 = 65280
-            let node = UInt8.random(in: 1...253)
-            try await io.setLocalAddress(network: net, node: node)
-            localAddr = AppleTalkAddress(network: net, node: node, socket: replySocket)
-        }
-        return (io, localAddr)
-        #endif
     }
 }

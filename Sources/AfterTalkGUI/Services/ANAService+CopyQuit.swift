@@ -131,23 +131,10 @@ extension ANAService {
                     self.copyItemsInProgress = false
                 }
                 do {
-                    #if os(WASI)
-                    throw ANAClientError.sessionClosed
-                    #else
-                    // Load local file / forks / MacBinary off the cooperative thread pool.
-                    let item: ANACopyItem = try await withCheckedThrowingContinuation { cont in
-                        DispatchQueue.global(qos: .userInitiated).async {
-                            do {
-                                let loaded = try ANACopyItemLoader.load(
-                                    fromLocalPath: trimmedPath,
-                                    unwrapArchives: unwrapArchives
-                                )
-                                cont.resume(returning: loaded)
-                            } catch {
-                                cont.resume(throwing: error)
-                            }
-                        }
-                    }
+                    let item = try await PlatformBridge.loadLocalANACopyItem(
+                        fromLocalPath: trimmedPath,
+                        unwrapArchives: unwrapArchives
+                    )
 
                     let result = try await session.copyItem(
                         item,
@@ -174,7 +161,6 @@ extension ANAService {
                     for win in self.remoteWindows where win.machineID == machine.id {
                         win.statusText = win.isControlMode ? "Controlling" : "Observing"
                     }
-                    #endif
                 } catch {
                     self.errorMessage = PlatinumForm.friendlyError(error)
                 }

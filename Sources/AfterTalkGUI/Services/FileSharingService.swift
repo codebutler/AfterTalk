@@ -47,7 +47,7 @@ struct SharedVolumeConfig: Identifiable, Codable, Equatable {
 /// Thread-safe live metadata table backing `P2PManager.makeAFPAccessResolver` so live
 /// shared-folder adds, removes, renames, read-only toggles, and P2P audience edits take
 /// effect immediately for connected P2P peers without restarting `AFPServerCore`.
-private final class LiveVolumeMetaRegistry: @unchecked Sendable {
+final class LiveVolumeMetaRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
 
@@ -145,12 +145,12 @@ final class FileSharingService {
     var slpActive: Bool = false
     var startedAt: Date?
 
-    private var serverCore: AFPServerCore?
-    private var serverTask: Task<Void, Never>?
+    var serverCore: AFPServerCore?
+    var serverTask: Task<Void, Never>?
     /// Maps each `SharedVolumeConfig.id` to its live AFP `VolumeID` while `serverCore` is running.
-    private var liveVolumeIDs: [UUID: UInt16] = [:]
+    var liveVolumeIDs: [UUID: UInt16] = [:]
     /// Thread-safe live metadata table queried by `P2PManager.makeAFPAccessResolver`.
-    private let liveVolumeMeta = LiveVolumeMetaRegistry()
+    let liveVolumeMeta = LiveVolumeMetaRegistry()
     var onServerStateChanged: ((AFPServerCore?) -> Void)?
     var p2pManagerProvider: (() -> P2PManager?)?
 
@@ -290,23 +290,13 @@ final class FileSharingService {
             defaultAudience: vol.p2pAudience,
             isReadOnly: effectiveReadOnly
         )
-        #if os(WASI)
-        return vid
-        #else
-        let fsVol = LocalFilesystemVolume(
-            name: vol.name,
-            volumeID: vid,
-            rootPath: URL(fileURLWithPath: vol.path),
-            readOnly: effectiveReadOnly
+        return await attachLocalFilesystemVolume(
+            core: core,
+            vol: vol,
+            vid: vid,
+            effectiveReadOnly: effectiveReadOnly,
+            guestAllowed: guestAllowed
         )
-        let access = AFPVolumeAccess(
-            guestAllowed: guestAllowed,
-            guestReadOnly: effectiveReadOnly,
-            p2pAudience: vol.p2pAudience
-        )
-        await core.addVolume(fsVol, access: access)
-        return vid
-        #endif
     }
 
     /// Remove the currently selected shared folder. Refuses to remove the last folder while
@@ -533,158 +523,17 @@ final class FileSharingService {
             ? AFPServerConfig.Defaults.serverName
             : serverName.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        var serverVolumes: [any AFPServerVolume] = []
-        var volumeAccess: [UInt16: AFPVolumeAccess] = [:]
-        var volMetaByID: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
-        var assignedIDs: [UUID: UInt16] = [:]
-        var nextVolID: UInt16 = 1
-        #if os(WASI)
-        errorMessage = "Hosting local filesystem AppleShare volumes requires the native desktop app."
-        return
-        #else
-        for vol in volumes {
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: vol.path, isDirectory: &isDir), isDir.boolValue else {
-                errorMessage = "Folder does not exist: \(vol.path)"
-                return
-            }
-            let effectiveRO = effectiveReadOnly(for: vol)
-            serverVolumes.append(LocalFilesystemVolume(
-                name: vol.name,
-                volumeID: nextVolID,
-                rootPath: URL(fileURLWithPath: vol.path),
-                readOnly: effectiveRO
-            ))
-            volumeAccess[nextVolID] = AFPVolumeAccess(
-                guestAllowed: allowGuest,
-                guestReadOnly: effectiveRO,
-                p2pAudience: vol.p2pAudience
-            )
-            volMetaByID[nextVolID] = (vol.name, vol.p2pAudience, effectiveRO)
-            assignedIDs[vol.id] = nextVolID
-            nextVolID += 1
-        }
-        liveVolumeIDs = assignedIDs
-        liveVolumeMeta.reset(volMetaByID)
-
-        if !allowEphemeralPort {
-            autoStart = true
-        }
-        persistConfig()
-
-        var config = AFPServerConfig.build(
-            serverName: name,
-            interface: interfaceName,
-            localNode: node,
-            network: net,
-            enableAppleTalk: useAppleTalk,
-            enableTCP: enableTCP,
-            tcpHost: tcpHost,
-            tcpPort: parsedTCPPort,
-            enableBonjour: enableBonjour,
-            enableSLP: enableSLP,
-            slpPort: slpPort,
-            machineType: machineType,
-            allowGuest: allowGuest,
+        startNativeFileSharing(
+            interfaceName: interfaceName,
+            useAppleTalk: useAppleTalk,
+            useXPC: useXPC,
+            parsedTCPPort: parsedTCPPort,
             users: users,
-            allowChangePassword: allowChangePassword,
-            minimumPasswordLength: minimumPasswordLength,
-            disallowSamePassword: disallowSamePassword,
-            loginMessage: loginMessage,
-            volumeAccess: volumeAccess
+            net: net,
+            node: node,
+            name: name,
+            allowEphemeralPort: allowEphemeralPort
         )
-        if let mgr = p2pManagerProvider?() {
-            let metaRegistry = liveVolumeMeta
-            config.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in metaRegistry.lookup(volumeID: vid) }
-            config.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
-        }
-
-        isStarting = true
-        let ifaceLabel = useAppleTalk ? NetworkInterfaceDisplay.shortLabel(for: interfaceName) : "TCP/IP"
-        statusMessage = "Starting \"\(name)\" on \(ifaceLabel)..."
-
-        #if os(macOS)
-        let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = (useAppleTalk && useXPC)
-            ? { @Sendable () throws -> any AppleTalkDatagramIO in XPCDDPDatagramIO() }
-            : nil
-        #else
-        let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = nil
-        #endif
-
-        let tcpEnabled = enableTCP
-        serverTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let core = try await AFPServerCore(config: config, volumes: serverVolumes, ioFactory: ioFactory)
-                await core.setSessionObserver { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        guard let self, let activeCore = self.serverCore else { return }
-                        let sessions = await activeCore.sessions()
-                        self.connectedSessions = sessions
-                        self.connectedClients = sessions.count
-                    }
-                }
-                self.serverCore = core
-                self.onServerStateChanged?(core)
-                self.startedAt = Date()
-                self.boundInterface = interfaceName
-                self.boundAddress = useAppleTalk ? "\(net).\(node).250" : "—"
-                self.connectedSessions = []
-                self.connectedClients = 0
-
-                let statusWatcher = Task { @MainActor [weak self] in
-                    await core.waitUntilListening()
-                    guard let self, self.serverCore != nil else { return }
-                    self.isStarting = false
-                    self.isRunning = true
-                    self.slpActive = await core.isSLPActive
-                    if tcpEnabled {
-                        let actualPort = await core.boundTCPPort ?? parsedTCPPort
-                        self.boundTCPPort = actualPort
-                        let hostIP = DSINetworkAddressHelper.localIPv4Addresses().first ?? "127.0.0.1"
-                        self.boundTCPAddress = actualPort == 548 ? hostIP : "\(hostIP):\(actualPort)"
-                    } else {
-                        self.boundTCPPort = 0
-                        self.boundTCPAddress = ""
-                    }
-                    if tcpEnabled && useAppleTalk {
-                        self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel) & TCP/IP (\(self.boundTCPAddress))"
-                    } else if tcpEnabled {
-                        self.statusMessage = "Sharing \"\(name)\" on TCP/IP (\(self.boundTCPAddress))"
-                    } else {
-                        self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel)"
-                    }
-                }
-
-                try await core.start()
-                statusWatcher.cancel()
-            } catch is CancellationError {
-                // Normal stop
-            } catch {
-                self.errorMessage = PlatinumForm.friendlyError(error)
-            }
-
-            self.serverCore = nil
-            self.liveVolumeIDs.removeAll()
-            self.liveVolumeMeta.reset([:])
-            self.onServerStateChanged?(nil)
-            self.isStarting = false
-            self.isRunning = false
-            self.startedAt = nil
-            self.boundInterface = ""
-            self.boundAddress = ""
-            self.boundTCPAddress = ""
-            self.boundTCPPort = 0
-            self.slpActive = false
-            self.connectedSessions = []
-            self.connectedClients = 0
-            if self.errorMessage.isEmpty {
-                self.statusMessage = "AppleShare is off."
-            } else {
-                self.statusMessage = "AppleShare stopped."
-            }
-        }
-        #endif
     }
 
     func sendMessageToClients() {

@@ -1,4 +1,3 @@
-#if !os(WASI)
 // ScreenshotCapture+KeyboardNav.swift
 // AfterTalkGUI
 //
@@ -145,4 +144,3 @@ extension ScreenshotCapture {
         Application.quit()
     }
 }
-#endif

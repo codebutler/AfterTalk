@@ -31,17 +31,17 @@ final class NBPBrowseService {
     /// Callback fired whenever published results or statuses update.
     var onUpdate: (() -> Void)?
 
-    private var workerTasks: [Task<Void, Never>] = []
-    private var generation: UInt64 = 0
-    private var zoneSelectionVersion: UInt64 = 0
+    var workerTasks: [Task<Void, Never>] = []
+    var generation: UInt64 = 0
+    var zoneSelectionVersion: UInt64 = 0
 
     /// Per-interface live entity table keyed by `entity.id`.
-    private var entriesByInterface: [String: [String: DiscoveredServer]] = [:]
-    private var statusByInterface: [String: InterfaceBrowseStatus] = [:]
-    private var routerByInterface: [String: AppleTalkRouterInfo] = [:]
-    private var routerLastHeardByInterface: [String: Date] = [:]
-    private var zonesByInterface: [String: [String]] = [:]
-    private var myZoneByInterface: [String: String] = [:]
+    var entriesByInterface: [String: [String: DiscoveredServer]] = [:]
+    var statusByInterface: [String: InterfaceBrowseStatus] = [:]
+    var routerByInterface: [String: AppleTalkRouterInfo] = [:]
+    var routerLastHeardByInterface: [String: Date] = [:]
+    var zonesByInterface: [String: [String]] = [:]
+    var myZoneByInterface: [String: String] = [:]
 
     /// The learned local AppleTalk router (`A-ROUTER`) on a given interface, if any.
     func routerInfo(for interface: String) -> AppleTalkRouterInfo? {
@@ -167,300 +167,9 @@ final class NBPBrowseService {
 
     // MARK: - Per-Interface Worker
 
-    private func runInterfaceWorker(
-        interface: String,
-        accessMode: NetworkAccessMode,
-        helperWorking: Bool,
-        generation gen: UInt64
-    ) async {
-        #if os(WASI)
-        _ = (interface, accessMode, helperWorking, gen)
-        #else
-        let isVirtual = interface.hasPrefix("vmenet") || interface.lowercased().hasPrefix("udp://")
-        let transport: NetworkTransport
-        do {
-            transport = try AppleTalkDatagramOpener.resolveTransport(interface: interface)
-        } catch {
-            setStatus(interface: interface, state: .failed(error.localizedDescription), generation: gen)
-            return
-        }
+    // `runInterfaceWorker` lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
 
-        let mode: RuntimeMode
-        if case .etherTalk = transport {
-            // Determine EtherTalk transport mode: Direct vs Helper XPC
-            switch accessMode {
-            case .direct:
-                mode = .standalone
-            case .helper:
-                if !helperWorking {
-                    setStatus(interface: interface, state: .needsHelper, generation: gen)
-                    return
-                }
-                mode = .xpc
-            case .automatic:
-                #if os(macOS)
-                if isVirtual {
-                    mode = .standalone
-                } else if helperWorking {
-                    mode = .xpc
-                } else {
-                    // Physical en* requires BPF privilege on macOS; avoid surfacing raw EACCES
-                    setStatus(interface: interface, state: .needsHelper, generation: gen)
-                    return
-                }
-                #else
-                mode = .standalone
-                #endif
-            }
-        } else {
-            // LToUDP / TashTalk / AURP never require AfterTalk Helper
-            mode = .standalone
-        }
-
-        let io: any AppleTalkDatagramIO
-        do {
-            io = try AppleTalkDatagramOpener.make(
-                transport: transport,
-                mode: mode,
-                replySocket: 0x20
-            ).io
-        } catch {
-            setStatus(interface: interface, state: .failed(error.localizedDescription), generation: gen)
-            return
-        }
-        var isOpen = false
-        do {
-            try await io.open(interface: interface, promiscuous: true)
-            isOpen = true
-
-            // Phase 2 startup: acquire provisional address, probe for A-ROUTER (ZIP GetNetInfo / RTMP),
-            // re-acquire inside THIS-NET-RANGE if routed, and fetch the zone list.
-            let (localAddress, zoneDiscovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: interface,
-                io: io,
-                replySocket: 0x20,
-                fetchZoneList: true,
-                probeTimeout: .milliseconds(350),
-                queryTimeout: .milliseconds(900)
-            )
-            guard generation == gen else {
-                await io.close()
-                return
-            }
-            if let router = zoneDiscovery.router {
-                registerDiscoveredRouter(
-                    router,
-                    myZone: zoneDiscovery.myZone,
-                    zones: zoneDiscovery.zones,
-                    for: interface,
-                    generation: gen
-                )
-            }
-
-            setStatus(interface: interface, state: .browsing, generation: gen)
-
-            let replyAddr = AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
-
-            // Progressive backoff: 1s, 2s, 4s, then steady 10s
-            let backoffSchedule: [TimeInterval] = [1.0, 2.0, 4.0, 10.0]
-            var sendCount = 0
-            var lastLookup = Date.distantPast
-            var lastPublish = Date.distantPast
-            var lastZoneVersion = zoneSelectionVersion
-            var dirty = false
-
-            while !Task.isCancelled && generation == gen {
-                // Immediately re-query when the user selects a different zone in the Chooser
-                if zoneSelectionVersion != lastZoneVersion {
-                    lastZoneVersion = zoneSelectionVersion
-                    sendCount = 0
-                    lastLookup = Date.distantPast
-                }
-
-                let interval = backoffSchedule[min(sendCount, backoffSchedule.count - 1)]
-                if Date().timeIntervalSince(lastLookup) >= interval {
-                    let targetZone = selectedZone
-                    if let router = routerByInterface[interface] {
-                        let ifaceZones = zonesByInterface[interface] ?? []
-                        let zoneMatchesInterface = targetZone == "*"
-                            || ifaceZones.isEmpty
-                            || ifaceZones.contains(where: { $0.caseInsensitiveCompare(targetZone) == .orderedSame })
-                        if zoneMatchesInterface {
-                            let effectiveZone = router.effectiveNBPZone(for: targetZone)
-                            let brRq = NBPBuilder.broadcastRequestPacket(
-                                object: "=",
-                                type: "=",
-                                zone: effectiveZone,
-                                id: UInt8.random(in: 1...255),
-                                address: replyAddr
-                            )
-                            let routerNIS = AppleTalkAddress(
-                                network: router.address.network,
-                                node: router.address.node,
-                                socket: NBPConstants.nisSocket
-                            )
-                            try await io.sendDDP(
-                                destination: routerNIS,
-                                sourceSocket: 0x20,
-                                protocolType: DDPConstants.protocolNBP,
-                                payload: brRq
-                            )
-                        }
-                    } else if targetZone == "*" || availableZones.isEmpty {
-                        // Zoneless local link: broadcast NBP LkUp to all local nodes
-                        let nbpRequest = NBPBuilder.lookupPacket(
-                            object: "=",
-                            type: "=",
-                            zone: "*",
-                            id: UInt8.random(in: 1...255),
-                            address: replyAddr
-                        )
-                        try await io.sendDDP(
-                            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
-                            sourceSocket: 0x20,
-                            protocolType: DDPConstants.protocolNBP,
-                            payload: nbpRequest
-                        )
-                        try await io.sendDDP(
-                            destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
-                            sourceSocket: 0x20,
-                            protocolType: DDPConstants.protocolNBP,
-                            payload: nbpRequest
-                        )
-                    }
-                    lastLookup = Date()
-                    sendCount += 1
-                }
-
-                if let datagram = try await io.readDDP() {
-                    if datagram.protocolType == DDPConstants.protocolNBP {
-                        let tuples = NBPParser.parseLookupReply(datagram.payload)
-                        if !tuples.isEmpty {
-                            let now = Date()
-                            let activeZone = selectedZone
-                            for tuple in tuples {
-                                // Per Inside AppleTalk Ch. 7: non-extended responders may echo "*"
-                                // even when queried for a named zone.
-                                let resolvedZone = (tuple.zone == "*" && activeZone != "*") ? activeZone : tuple.zone
-                                let entity = DiscoveredServer(
-                                    object: tuple.object,
-                                    type: tuple.type,
-                                    zone: resolvedZone,
-                                    network: tuple.network,
-                                    node: tuple.node,
-                                    socket: tuple.socket,
-                                    interface: interface,
-                                    lastSeen: now,
-                                    isUnavailable: false
-                                )
-                                entriesByInterface[interface, default: [:]][entity.id] = entity
-                                dirty = true
-                            }
-                        }
-                    } else if datagram.protocolType == RTMPConstants.dataProtocolType,
-                              let rtmp = RTMPParser.parseData(datagram.payload) {
-                        if let existing = routerByInterface[interface] {
-                            // Inside AppleTalk Ch. 5 p. 5-20: verify cable range matches THIS-NET-RANGE
-                            // and refresh the 50s router aging timer.
-                            if rtmp.networkRange == existing.networkRange {
-                                routerLastHeardByInterface[interface] = Date()
-                                if existing.address != rtmp.routerAddress {
-                                    let rotated = AppleTalkRouterInfo(
-                                        address: rtmp.routerAddress,
-                                        networkRange: existing.networkRange,
-                                        isExtended: existing.isExtended,
-                                        defaultZone: existing.defaultZone,
-                                        multicastAddress: existing.multicastAddress,
-                                        onlyOneZone: existing.onlyOneZone,
-                                        useBroadcast: existing.useBroadcast
-                                    )
-                                    routerByInterface[interface] = rotated
-                                    if let routerConfigurable = io as? any AppleTalkRouterConfigurable {
-                                        await routerConfigurable.setRouter(rotated)
-                                    }
-                                }
-                            }
-                        } else {
-                            // Passively detected a router from its periodic 10s RTMP Data broadcast
-                            let detected = AppleTalkRouterInfo(
-                                address: rtmp.routerAddress,
-                                networkRange: rtmp.networkRange,
-                                isExtended: rtmp.isExtended
-                            )
-                            if let routerConfigurable = io as? any AppleTalkRouterConfigurable {
-                                await routerConfigurable.setRouter(detected)
-                            }
-                            let fetched = await AppleTalkZoneDiscovery.fetchZones(
-                                from: detected,
-                                io: io,
-                                replySocket: 0x20,
-                                timeout: .milliseconds(900)
-                            )
-                            if let finalRouter = fetched.router {
-                                if let routerConfigurable = io as? any AppleTalkRouterConfigurable {
-                                    await routerConfigurable.setRouter(finalRouter)
-                                }
-                                registerDiscoveredRouter(
-                                    finalRouter,
-                                    myZone: fetched.myZone,
-                                    zones: fetched.zones,
-                                    for: interface,
-                                    generation: gen
-                                )
-                                sendCount = 0
-                                lastLookup = Date.distantPast
-                            }
-                        }
-                    }
-                } else {
-                    try await Task.sleep(for: .milliseconds(15))
-                }
-
-                let now = Date()
-                // Inside AppleTalk Ch. 5 p. 5-20 & Ch. 8 p. 8-10: age out A-ROUTER & zones after 50s without RTMP.
-                if let lastHeard = routerLastHeardByInterface[interface],
-                   now.timeIntervalSince(lastHeard) >= RTMPConstants.agingTimeout {
-                    routerByInterface.removeValue(forKey: interface)
-                    routerLastHeardByInterface.removeValue(forKey: interface)
-                    zonesByInterface.removeValue(forKey: interface)
-                    myZoneByInterface.removeValue(forKey: interface)
-                    if let routerConfigurable = io as? any AppleTalkRouterConfigurable {
-                        await routerConfigurable.setRouter(nil)
-                    }
-                    recomputeZones()
-                    sendCount = 0
-                    lastLookup = Date.distantPast
-                }
-                if now.timeIntervalSince(lastPublish) >= 0.5 {
-                    let expired = pruneStaleEntries(for: interface, now: now)
-                    if dirty || expired {
-                        recomputePublished()
-                        dirty = false
-                    }
-                    lastPublish = now
-                }
-            }
-        } catch is CancellationError {
-            // Normal stop
-        } catch {
-            if generation == gen {
-                let msg = error.localizedDescription
-                let lowered = msg.lowercased()
-                if lowered.contains("permission") || lowered.contains("eperm") || lowered.contains("eacces") || lowered.contains("operation not permitted") {
-                    setStatus(interface: interface, state: .needsHelper, generation: gen)
-                } else {
-                    setStatus(interface: interface, state: .failed(msg), generation: gen)
-                }
-            }
-        }
-
-        if isOpen {
-            await io.close()
-        }
-        #endif
-    }
-
-    private func registerDiscoveredRouter(
+    func registerDiscoveredRouter(
         _ router: AppleTalkRouterInfo,
         myZone: String?,
         zones: [String],
@@ -477,7 +186,7 @@ final class NBPBrowseService {
         recomputeZones()
     }
 
-    private func recomputeZones() {
+    func recomputeZones() {
         var seen = Set<String>()
         var union: [String] = []
         for list in zonesByInterface.values {
@@ -505,7 +214,7 @@ final class NBPBrowseService {
         onUpdate?()
     }
 
-    private func setStatus(interface: String, state: InterfaceBrowseState, generation gen: UInt64) {
+    func setStatus(interface: String, state: InterfaceBrowseState, generation gen: UInt64) {
         guard generation == gen else { return }
         var st = statusByInterface[interface] ?? InterfaceBrowseStatus(interface: interface, state: state)
         st.state = state
@@ -513,7 +222,7 @@ final class NBPBrowseService {
         recomputePublished()
     }
 
-    private func pruneStaleEntries(for interface: String, now: Date) -> Bool {
+    func pruneStaleEntries(for interface: String, now: Date) -> Bool {
         guard var map = entriesByInterface[interface] else { return false }
         var removed = false
         for (key, entry) in map where now.timeIntervalSince(entry.lastSeen) >= 35.0 {
@@ -528,7 +237,7 @@ final class NBPBrowseService {
 
     // MARK: - Aggregation & Deduplication
 
-    private func recomputePublished() {
+    func recomputePublished() {
         let allRaw = entriesByInterface.values.flatMap(\.values)
 
         // 1. Raw tuples sorted alphabetically (for AppleTalk Tools)

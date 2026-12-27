@@ -12,7 +12,6 @@
 //   `StandaloneMCPBackend` (zero protocol duplication) while exposing live
 //   `AfterTalkGUI` state, actions, screenshots, packet monitor, P2P, and services.
 
-#if !os(WASI)
 import Foundation
 import MCP
 import AfterTalkClient
@@ -390,40 +389,3 @@ final class MCPBridgeService {
         }
     }
 }
-#else
-import Foundation
-import SwiftImGui
-
-/// Browser/WASI stub for MCPBridgeService (local Unix socket / stdio MCP server is desktop-only).
-@MainActor
-final class MCPBridgeService {
-    @State var isEnabled: Bool = false
-    @State var enableLocalHTTP: Bool = false
-    @State var httpPort: String = "8748"
-    @State var readOnly: Bool = false
-
-    @State var isListening: Bool = false
-    @State var isHTTPListening: Bool = false
-    @State var boundHTTPPort: Int = 0
-    @State var socketPath: String = ""
-    @State var statusMessage: String = "MCP Server is only available in the desktop app."
-    @State var errorMessage: String = ""
-    @State var pendingApprovals: [String] = []
-    @State var approvedClients: [String] = []
-    @State var socketPathCopied: Bool = false
-    var isDemoSeeded = false
-
-    init() {}
-    func loadPersistedConfig() {}
-    func persistConfig() {}
-    func startIfEnabled(appState: AppState) {}
-    func start(appState: AppState, persistStart: Bool = true) {
-        statusMessage = "MCP Server requires the native desktop app (macOS/Linux)."
-    }
-    func stop(persistStop: Bool = true) {}
-    func restartIfRunning() {}
-    func refreshApprovalSnapshot() async {}
-    func clearActivity() {}
-    func copySocketPath() {}
-}
-#endif

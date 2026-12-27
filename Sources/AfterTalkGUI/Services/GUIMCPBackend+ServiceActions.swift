@@ -1,4 +1,3 @@
-#if !os(WASI)
 // GUIMCPBackend+ServiceActions.swift
 // AfterTalkGUI
 //
@@ -578,4 +577,3 @@ extension GUIMCPBackend {
         ])
     }
 }
-#endif

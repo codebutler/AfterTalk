@@ -142,20 +142,6 @@ extension AppState {
 
     /// Construct the appropriate `AFPTransport` for `selection` honoring XPC helper settings.
     private func makeAFPTransport(for selection: ServerSelection) -> any AFPTransport {
-        #if os(WASI)
-        if let virtualTransport = WASIVirtualEnvironment.shared.makeTransport(for: selection) {
-            return virtualTransport
-        }
-        return AppleTalkTransport(
-            interface: "wasm0",
-            serverSLS: AppleTalkAddress(network: 65280, node: 42, socket: 250),
-            localNode: 0,
-            ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                LocalAppleTalkService()
-            }
-        )
-        #else
-        let localNode = parsedGlobalLocalNode
         let useXPC: Bool = {
             switch selection.transport {
             case .etherTalk(let iface, _): return shouldUseHelper(forInterface: iface)
@@ -163,60 +149,11 @@ extension AppState {
             case .tcp: return shouldUseHelper(forInterface: nil)
             }
         }()
-        switch selection.transport {
-        case .etherTalk(let interface, let address):
-            return AppleTalkTransport(
-                interface: interface,
-                serverSLS: address,
-                localNode: localNode,
-                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                    #if os(macOS)
-                    if useXPC { return XPCDDPDatagramIO() }
-                    #endif
-                    return LocalAppleTalkService()
-                }
-            )
-        case .ltoUDP(let group, let port, let address):
-            return AppleTalkTransport(
-                interface: LToUDPConstants.interfaceString(group: group, port: port),
-                serverSLS: address,
-                localNode: localNode,
-                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                    LToUDPService(group: group, port: port)
-                }
-            )
-        case .tashTalk(let device, let address):
-            return AppleTalkTransport(
-                interface: TashTalkConstants.interfaceString(device: device),
-                serverSLS: address,
-                localNode: localNode,
-                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                    TashTalkService(devicePath: device)
-                }
-            )
-        case .aurp(let peerHost, let peerPort, let localPort, let address):
-            return AppleTalkTransport(
-                interface: AURPConstants.interfaceString(
-                    peerHost: peerHost,
-                    peerPort: peerPort,
-                    localPort: localPort
-                ),
-                serverSLS: address,
-                localNode: localNode,
-                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                    AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-                }
-            )
-        case .tcp(let host, let port):
-            #if os(macOS)
-            return useXPC
-                ? DSITransport(frameTransport: XPCDSIFrameTransport(host: host, port: port))
-                : DSITransport(host: host, port: port)
-            #else
-            return DSITransport(host: host, port: port)
-            #endif
-        }
-        #endif
+        return PlatformBridge.makeAFPTransport(
+            for: selection,
+            localNode: parsedGlobalLocalNode,
+            useXPC: useXPC
+        )
     }
 
     /// Lightweight `FPGetSrvrInfo` (`GetStatus`) probe when `LoginScreen` opens so the classic
@@ -844,29 +781,16 @@ extension AppState {
 
         guard !uniqueVolumes.isEmpty || !clientsToClose.isEmpty else { return }
 
-        #if os(WASI)
-        Task {
-            for (client, volumeID) in uniqueVolumes {
+        let volumesSnapshot = uniqueVolumes
+        let clientsSnapshot = clientsToClose
+        PlatformBridge.drainShutdownCleanup {
+            for (client, volumeID) in volumesSnapshot {
                 try? await client.closeVolume(volumeID)
             }
-            for client in clientsToClose {
+            for client in clientsSnapshot {
                 await client.disconnect()
             }
         }
-        #else
-        let group = DispatchGroup()
-        group.enter()
-        Task.detached(priority: .userInitiated) {
-            for (client, volumeID) in uniqueVolumes {
-                try? await client.closeVolume(volumeID)
-            }
-            for client in clientsToClose {
-                await client.disconnect()
-            }
-            group.leave()
-        }
-        _ = group.wait(timeout: .now() + 1.5)
-        #endif
     }
 
 }

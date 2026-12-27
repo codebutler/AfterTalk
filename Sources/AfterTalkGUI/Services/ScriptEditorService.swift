@@ -645,40 +645,10 @@ final class ScriptEditorService {
         useXPC: Bool,
         replySocket: UInt8
     ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
-        #if os(WASI)
-        throw AppleScriptError.transportError(message: "Remote AppleTalk script targets require the native desktop app; local Pure-Swift evaluation works directly in the browser.")
-        #else
-        let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "(none)" else {
-            throw AppleScriptError.transportError(message: "No active AppleTalk interface is configured in Settings -> Network.")
-        }
-        let transport = try AppleTalkDatagramOpener.resolveTransport(interface: trimmed)
-        let runtimeMode: RuntimeMode
-        #if os(macOS)
-        runtimeMode = useXPC ? .xpc : .standalone
-        #else
-        _ = useXPC
-        runtimeMode = .standalone
-        #endif
-        let opened = try await AppleTalkDatagramOpener.open(
-            transport: transport,
-            mode: runtimeMode,
-            replySocket: replySocket,
-            promiscuous: true
+        try await PlatformBridge.openRemoteAppleScriptDatagramIO(
+            interface: interface,
+            useXPC: useXPC,
+            replySocket: replySocket
         )
-        let io = opened.io
-        let localAddr: AppleTalkAddress
-        if let selfAddr = io as? any AppleTalkSelfAddressingIO,
-           let acquired = await selfAddr.acquiredLocalAddress() {
-            let effectiveSocket = acquired.socket != 0 ? acquired.socket : replySocket
-            localAddr = AppleTalkAddress(network: acquired.network, node: acquired.node, socket: effectiveSocket)
-        } else {
-            let net: UInt16 = 65280
-            let node = UInt8.random(in: 1...253)
-            try await io.setLocalAddress(network: net, node: node)
-            localAddr = AppleTalkAddress(network: net, node: node, socket: replySocket)
-        }
-        return (io, localAddr)
-        #endif
     }
 }

@@ -9,6 +9,7 @@
 // - Provides `seedDemo()` for automated Retina visual QA screenshots
 
 import Foundation
+import Utilities
 import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
@@ -745,11 +746,7 @@ final class P2PService {
                 setTransientFeedback("Restored identity \(restored.fingerprint).")
             } else if let id = identity {
                 let data = try id.exportEncryptedBackup(passphrase: pass)
-                #if os(WASI)
-                try data.write(to: url)
-                #else
-                try data.write(to: url, options: .atomic)
-                #endif
+                try data.writeAtomicallyIfSupported(to: url)
                 setTransientFeedback("Exported encrypted identity backup to \(url.lastPathComponent).")
             }
             showBackupPassphraseModal = false

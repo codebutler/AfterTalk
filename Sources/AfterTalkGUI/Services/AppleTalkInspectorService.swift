@@ -550,25 +550,7 @@ final class AppleTalkInspectorService {
         replySocket: UInt8,
         useXPC: Bool
     ) -> (any AppleTalkDatagramIO)? {
-        #if os(WASI)
-        return nil
-        #else
-        guard let transport = try? AppleTalkDatagramOpener.resolveTransport(interface: iface) else {
-            return nil
-        }
-        let mode: RuntimeMode
-        #if os(macOS)
-        mode = useXPC ? .xpc : .standalone
-        #else
-        _ = useXPC
-        mode = .standalone
-        #endif
-        return try? AppleTalkDatagramOpener.make(
-            transport: transport,
-            mode: mode,
-            replySocket: replySocket
-        ).io
-        #endif
+        PlatformBridge.makeOptionalAppleTalkDatagramIO(interface: iface, replySocket: replySocket, useXPC: useXPC)
     }
 
     // MARK: - Demo Seeding (Automated Screenshot QA)

@@ -1,4 +1,3 @@
-#if !os(WASI)
 // GUIMCPBackend+GUIBridge.swift
 // AfterTalkGUI
 //
@@ -65,4 +64,3 @@ extension GUIMCPBackend {
         )
     }
 }
-#endif

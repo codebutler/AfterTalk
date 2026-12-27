@@ -5,19 +5,15 @@
 // `gui_dispatch` action routing on AppState.
 
 import Foundation
-#if !os(WASI)
 import MCP
-import AfterTalkMCP
-#endif
 import AfterTalkClient
+import AfterTalkMCP
 import SwiftImGui
 import AFPProtocol
 import AppleTalkP2P
 import ClassicMacArchives
 
-#if !os(WASI)
 private typealias Value = MCP.Value
-#endif
 
 extension AppState {
     // MARK: - MCP Window Openers
@@ -59,7 +55,6 @@ extension AppState {
         }
     }
 
-    #if !os(WASI)
     // MARK: - Generic MCP State Tree (`aftertalk://gui/state/{+path}`)
 
     func buildMCPStateTree() -> MCP.Value {
@@ -445,5 +440,4 @@ extension AppState {
             throw AfterTalkMCPError.invalidArgument("Unknown gui_dispatch action '\(action)'.")
         }
     }
-    #endif
 }

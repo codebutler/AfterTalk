@@ -73,26 +73,7 @@ enum AppleTalkToolTransportSpec {
     }
 
     func makeDatagramIO(socket: UInt8, preferredNode: UInt8? = nil) -> any AppleTalkDatagramIO {
-        #if os(WASI)
-        return LocalAppleTalkService()
-        #else
-        let mode: RuntimeMode
-        if case .etherTalk(_, let useXPC) = self, useXPC {
-            #if os(macOS)
-            mode = .xpc
-            #else
-            mode = .standalone
-            #endif
-        } else {
-            mode = .standalone
-        }
-        return (try? AppleTalkDatagramOpener.make(
-            transport: networkTransport,
-            mode: mode,
-            replySocket: socket,
-            preferredNode: preferredNode
-        ).io) ?? LocalAppleTalkService()
-        #endif
+        PlatformBridge.makeAppleTalkToolDatagramIO(spec: self, socket: socket, preferredNode: preferredNode)
     }
 }
 

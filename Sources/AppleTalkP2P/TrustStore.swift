@@ -7,6 +7,7 @@
 public import Foundation
 public import AFPServer
 public import AppleTalkRouter
+import Utilities
 
 // MARK: - Visibility & Privacy Policies
 
@@ -721,11 +722,7 @@ public final class TrustStore: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(state) {
-            #if os(WASI)
-            try? data.write(to: url)
-            #else
-            try? data.write(to: url, options: .atomic)
-            #endif
+            try? data.writeAtomicallyIfSupported(to: url)
         }
     }
 }

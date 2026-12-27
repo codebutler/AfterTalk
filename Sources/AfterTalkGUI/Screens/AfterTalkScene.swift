@@ -1,0 +1,225 @@
+// AfterTalkScene.swift
+// AfterTalkGUI
+//
+// Root cross-platform Platinum scene shared across macOS, Linux, and WebAssembly.
+
+import Foundation
+import SwiftImGui
+import CImGui
+import AFPProtocol
+import AppleTalkCore
+import ClassicMacArchives
+
+// MARK: - Main Scene
+
+@MainActor
+struct AfterTalkScene: Scene {
+    let state: AppState
+
+    func render() {
+        // Load system icon textures on first frame (Metal device is ready by now)
+        SystemIconTextures.shared.loadAll()
+
+        state._focusedGetInfo = nil
+
+        // Render Platinum Widget Gallery if launched with --widget-gallery
+        if state.showWidgetGallery {
+            WidgetGalleryScreen(appState: state).render()
+        }
+
+        // Render First-Time Setup Assistant if open
+        if state.showSetupWizard {
+            SetupWizardScreen(appState: state).render()
+        }
+
+        // Render Classic Mac OS 9 Platinum About AfterTalk dialog if open
+        if state.showAbout {
+            AboutDialog(appState: state).render()
+        }
+
+        #if !AFTERTALK_MAC_APP_STORE
+        // Render Classic Mac OS 9 Platinum Software Update dialog if open
+        if state.showUpdateDialog {
+            UpdateDialog(appState: state).render()
+        }
+        #endif
+
+        // Render Unified Main "AfterTalk" Window (Toolbar Strip + Zoom-collapsible Chooser)
+        if state.showMainWindow {
+            MainWindowScreen(state: state).render()
+            if !state.showMainWindow {
+                state.stopDiscovery()
+            }
+        }
+        if state.showCustomizeToolbar {
+            CustomizeToolbarDialog(appState: state).render()
+        }
+
+        // Render unified Settings window
+        if state.showSettings {
+            SettingsScreen(appState: state).render()
+        }
+
+        // Render live operational & monitoring windows
+        if state.showMountedVolumes {
+            MountedVolumesScreen(appState: state).render()
+        }
+        if state.showAppleShareActivity {
+            AppleShareActivityScreen(appState: state).render()
+        }
+        if state.showPrinters {
+            PrintingActivityScreen(appState: state).render()
+        }
+        if state.showAppleTalkTools {
+            AppleTalkToolsScreen(appState: state).render()
+            if !state.showAppleTalkTools {
+                state.pingService.stop()
+                state.networkInspector.stopAll()
+                state.packetMonitor.stop()
+            }
+        }
+        if state.showRouterActivity {
+            RouterActivityScreen(appState: state).render()
+        }
+        if state.showProgramLinking {
+            ProgramLinkingScreen(appState: state).render()
+            if !state.showProgramLinking {
+                state.ppcService.stop()
+            }
+        }
+        if state.showScriptEditor {
+            ScriptEditorScreen(appState: state).render()
+            if !state.showScriptEditor {
+                state.scriptEditorService.stop()
+            }
+        }
+        if state.showP2PActivity {
+            P2PActivityScreen(appState: state).render()
+        }
+        #if os(macOS)
+        if state.showHelperMonitor {
+            HelperMonitorScreen(appState: state).render()
+            if !state.showHelperMonitor {
+                state.helperMonitor.disconnect()
+            }
+        }
+        #endif
+        if state.showRetroProxyLog {
+            ProxyActivityScreen(appState: state).render()
+        }
+        if state.showNetBootActivity {
+            NetBootActivityScreen(appState: state).render()
+        }
+        if state.showARAPActivity {
+            ARAPActivityScreen(appState: state).render()
+        }
+        if state.showMCPActivity {
+            MCPActivityScreen(appState: state).render()
+        }
+        if state.showMCPAgentInstructions {
+            MCPAgentInstructionsScreen(appState: state).render()
+        }
+        for remoteWin in state.anaService.remoteWindows {
+            if remoteWin.isOpen {
+                ANARemoteScreenView(window: remoteWin, appState: state).render()
+            }
+        }
+        let closedRemote = state.anaService.remoteWindows.filter { !$0.isOpen }
+        if !closedRemote.isEmpty {
+            state.anaService.remoteWindows.removeAll { !$0.isOpen }
+            state.anaService.handleClosedRemoteWindows(closedRemote)
+        }
+        if state.anaService.audioController.isOpen {
+            ANAAudioDialog(appState: state).render()
+            if !state.anaService.audioController.isOpen {
+                state.anaService.audioController.stop()
+            }
+        }
+        for chatWin in state.anaService.chatWindows {
+            if chatWin.isOpen {
+                ANATextChatView(window: chatWin, appState: state).render()
+            }
+        }
+        let closedChat = state.anaService.chatWindows.filter { !$0.isOpen }
+        if !closedChat.isEmpty {
+            state.anaService.chatWindows.removeAll { !$0.isOpen }
+            state.anaService.handleClosedChatWindows(closedChat)
+        }
+        for tbWin in state.timbuktuService.remoteWindows {
+            if tbWin.isOpen {
+                TimbuktuRemoteScreenView(window: tbWin, appState: state).render()
+            }
+        }
+        let closedTB = state.timbuktuService.remoteWindows.filter { !$0.isOpen }
+        if !closedTB.isEmpty {
+            state.timbuktuService.remoteWindows.removeAll { !$0.isOpen }
+            state.timbuktuService.handleClosedRemoteWindows(closedTB)
+        }
+
+        // Render Login dialog if connecting to a new server
+        if let server = state.loginServer {
+            LoginScreen(state: state, server: server).render()
+            if state.showChangePasswordModal {
+                ChangePasswordDialog(state: state, server: server).render()
+            }
+        }
+
+        // Render Volume Select window if choosing volumes on an authenticated server
+        if let volState = state.volumeSelectState {
+            if volState.isOpen {
+                VolumeSelectScreen(state: state, volumeState: volState).render()
+            }
+            if !volState.isOpen {
+                state.dismissVolumeSelect()
+            }
+        }
+
+        // Render all open Finder browser windows (across multiple volumes & servers)
+        for session in state.browserSessions {
+            if session.isOpen {
+                FileBrowserScreen(session: session, appState: state).render()
+            }
+        }
+        let closedSessions = state.browserSessions.filter { !$0.isOpen }
+        if !closedSessions.isEmpty {
+            state.browserSessions.removeAll { !$0.isOpen }
+            state.handleClosedSessions(closedSessions)
+        }
+
+        // Render all open read-only HFS Disk Image browser windows
+        for diskSession in state.diskImageSessions {
+            if diskSession.isOpen {
+                DiskImageBrowserScreen(session: diskSession, appState: state).render()
+            }
+        }
+        let closedDiskImages = state.diskImageSessions.filter { !$0.isOpen }
+        if !closedDiskImages.isEmpty {
+            state.diskImageSessions.removeAll { !$0.isOpen }
+            state.handleClosedDiskImages(closedDiskImages)
+        }
+
+        // Render all open Get Info windows
+        for entry in state.getInfoWindows {
+            if entry.isOpen {
+                GetInfoDialog(entry: entry, appState: state).render()
+            }
+        }
+        state.getInfoWindows.removeAll { !$0.isOpen }
+
+        // Render all open Connection & Volume Info windows
+        for entry in state.connectionInfoWindows {
+            if entry.isOpen {
+                ConnectionInfoDialog(entry: entry, appState: state).render()
+            }
+        }
+        state.connectionInfoWindows.removeAll { !$0.isOpen }
+
+        // Global dialogs (shown on top of any screen)
+        ServerAddressDialog(state: state).render()
+        if state.loginServer == nil {
+            ConnectingDialog(state: state).render()
+        }
+        ErrorAlertDialog(state: state).render()
+    }
+}
+

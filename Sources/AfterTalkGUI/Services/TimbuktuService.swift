@@ -178,44 +178,15 @@ final class TimbuktuService {
         let targetZone = zone.isEmpty ? "*" : zone
 
         discoveryTask = Task { [weak self] in
-            #if !os(WASI)
-            var found: [TimbuktuEndpoint] = []
-            for iface in targetInterfaces {
-                guard !Task.isCancelled else { break }
-                do {
-                    let device = try await PlatformFactory.createRawEthernetDeviceAsync(
-                        interface: iface,
-                        promiscuous: true,
-                        enableSNAPFilter: true
-                    )
-                    let mac = try PlatformFactory.macAddress(for: iface)
-                    let node = AppleTalkNode(device: device, mac: mac)
-                    defer {
-                        node.close()
-                        device.close()
-                    }
-                    _ = try await node.start()
-                    let discovered = try await TimbuktuClient.discoverHosts(
-                        on: node,
-                        zone: targetZone,
-                        interface: iface,
-                        timeout: .seconds(2)
-                    )
-                    found.append(contentsOf: discovered)
-                } catch {
-                    // Continue scanning remaining interfaces
-                }
-            }
+            let found = await PlatformBridge.discoverTimbuktuAppleTalkHosts(
+                interfaces: targetInterfaces,
+                zone: targetZone
+            )
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.mergeDiscoveredAppleTalk(found)
                 self.isDiscovering = false
             }
-            #else
-            await MainActor.run { [weak self] in
-                self?.isDiscovering = false
-            }
-            #endif
         }
     }
 
@@ -521,34 +492,6 @@ final class TimbuktuService {
     private static func makeProvider(
         for endpoint: TimbuktuEndpoint
     ) async throws -> (any TimbuktuTransportProvider, @Sendable () async -> Void) {
-        #if os(WASI)
-        throw NSError(domain: "TimbuktuService", code: -1, userInfo: [NSLocalizedDescriptionKey: "Timbuktu remote screen requires the native desktop app."])
-        #else
-        switch endpoint.address {
-        case .ip(let host, let port):
-            return (TimbuktuTCPIPTransportProvider(host: host, udpPort: port), {})
-        case .appleTalk(let addr):
-            let iface = endpoint.interface.isEmpty ? PlatformFactory.defaultEthernetInterface() ?? "en0" : endpoint.interface
-            let device = try await PlatformFactory.createRawEthernetDeviceAsync(
-                interface: iface,
-                promiscuous: true,
-                enableSNAPFilter: true
-            )
-            let mac = try PlatformFactory.macAddress(for: iface)
-            let node = AppleTalkNode(device: device, mac: mac)
-            do {
-                _ = try await node.start()
-                let provider = TimbuktuAppleTalkTransportProvider(node: node, hostAddress: addr)
-                return (provider, {
-                    node.close()
-                    device.close()
-                })
-            } catch {
-                node.close()
-                device.close()
-                throw error
-            }
-        }
-        #endif
+        try await PlatformBridge.makeTimbuktuTransportProvider(for: endpoint)
     }
 }

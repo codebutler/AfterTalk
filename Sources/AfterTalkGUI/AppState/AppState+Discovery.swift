@@ -28,19 +28,12 @@ extension AppState {
 
     func refreshInterfaces() {
         refreshSerialDevices()
-        #if os(WASI)
-        let found = ["wasm0"]
-        availableInterfaces = found
-        interfaceItems = NetworkInterfaceDisplay.items(for: found)
-        selectedInterfaceName = "wasm0"
-        addressDraftInterface = "wasm0"
-        #else
-        let found = PlatformFactory.activeEthernetInterfaces()
+        let found = PlatformBridge.activeEthernetInterfaces()
         availableInterfaces = found
         interfaceItems = NetworkInterfaceDisplay.items(for: found)
 
         if selectedInterfaceName.isEmpty || !found.contains(selectedInterfaceName) {
-            if let def = PlatformFactory.defaultEthernetInterface(), found.contains(def) {
+            if let def = PlatformBridge.defaultEthernetInterface(), found.contains(def) {
                 selectedInterfaceName = def
             } else {
                 selectedInterfaceName = found.first ?? ""
@@ -49,7 +42,6 @@ extension AppState {
         if addressDraftInterface.isEmpty || !found.contains(addressDraftInterface) {
             addressDraftInterface = selectedInterfaceName
         }
-        #endif
 
         // Sync default BSD interface name onto services only when unset or no longer available
         if fileSharingService.selectedInterface.isEmpty || !found.contains(fileSharingService.selectedInterface) {

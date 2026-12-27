@@ -1,4 +1,3 @@
-#if !os(WASI)
 // ScreenshotCapture+PPC.swift
 // AfterTalkGUI
 //
@@ -197,4 +196,3 @@ extension ScreenshotCapture {
         PlatformBridge.exitProcess(0)
     }
 }
-#endif

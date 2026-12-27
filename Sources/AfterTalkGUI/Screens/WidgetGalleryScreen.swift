@@ -461,16 +461,10 @@ struct WidgetGalleryScreen: Screen {
         state.captured = true
         Application.pendingFramebufferCapturePath = path
         if appState.widgetGalleryShouldExit {
-            #if os(WASI)
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(250))
                 Application.quit()
             }
-            #else
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                Application.quit()
-            }
-            #endif
         }
     }
 }
