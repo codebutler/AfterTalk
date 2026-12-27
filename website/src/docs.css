@@ -56,7 +56,13 @@
   display: none;
 }
 header.header {
+  background: var(--header-glass);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
   border-bottom: 1px solid var(--line);
+}
+.sidebar-pane {
+  background-color: var(--paper);
 }
 .sidebar-content a[aria-current='page'] {
   background: var(--panel);
