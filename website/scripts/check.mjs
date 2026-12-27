@@ -3,8 +3,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fromHtml } from 'hast-util-from-html';
 import { visit } from 'unist-util-visit';
+import { DEFAULT_BASE, getSiteBase } from './site-base.mjs';
 
-const base = new URL('https://codebutler.github.io/AfterTalk/');
+const base = new URL(getSiteBase(), 'https://codebutler.github.io');
 const files = readdirSync('dist', { recursive: true });
 const pages = new Map();
 const errors = [];
@@ -75,7 +76,21 @@ const index = readFileSync('dist/llms.txt', 'utf8');
 const full = readFileSync('dist/llms-full.txt', 'utf8');
 assert(full.startsWith(index));
 assert(!full.includes('AfterTalk' + 'GUI'));
-assert(!full.includes('](/AfterTalk/'));
+assert(!full.includes('](' + DEFAULT_BASE));
+assert(!full.includes('](' + base.pathname));
+if (base.pathname !== DEFAULT_BASE) {
+  const defaultOriginUrl = new URL(DEFAULT_BASE, base.origin).href;
+  for (const line of full.split('\n')) {
+    let idx = line.indexOf(defaultOriginUrl);
+    while (idx !== -1) {
+      assert(
+        line.slice(idx).startsWith(base.href),
+        `Expected preview URL under ${base.href}, found: ${line.slice(idx, idx + 80)}`,
+      );
+      idx = line.indexOf(defaultOriginUrl, idx + 1);
+    }
+  }
+}
 for (const page of pages.keys()) {
   if (!page.startsWith('docs/') || page === 'docs/web/index.html') continue;
   const url = new URL('.', new URL(page, base)).href;
@@ -83,5 +98,5 @@ for (const page of pages.keys()) {
   assert(full.includes('\n' + url + '\n'), url);
 }
 console.log(
-  `Checked ${pages.size} HTML pages and ${count} local references. No broken links or images.`,
+  `Checked ${pages.size} HTML pages and ${count} local references (base: ${base.pathname}). No broken links or images.`,
 );
