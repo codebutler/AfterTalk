@@ -408,7 +408,7 @@ struct AFP11ServerTests {
         )
         #expect(chgPwd.errorCode == AFPServerResultCode.callNotSupported.rawValue)
 
-        let getUserInfo = await send(Data([0x25, 0x01, 0x00, 0x03]), to: handler, session: session)
+        let getUserInfo = await send(Data([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]), to: handler, session: session)
         #expect(getUserInfo.errorCode == AFPServerResultCode.callNotSupported.rawValue)
 
         // AFP 2.1 commands: FPGetSrvrMsg (0x26), FPCreateID (0x27), FPDeleteID (0x28),
@@ -425,7 +425,7 @@ struct AFP11ServerTests {
         let session20 = StubSession()
         let handler20 = AFPSessionHandler(session: session20, id: 2, config: config, volumes: [volume], shared: AFPServerSharedState())
         #expect(await send(buildLogin(version: "AFPVersion 2.0", uam: "Cleartxt Passwrd", user: "alice", password: "secret"), to: handler20, session: session20).errorCode == 0)
-        #expect(await send(Data([0x25, 0x01, 0x00, 0x03]), to: handler20, session: session20).errorCode == 0)
+        #expect(await send(Data([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]), to: handler20, session: session20).errorCode == 0)
         #expect(await send(Data([0x26, 0x00, 0x00, 0x00, 0x00, 0x01]), to: handler20, session: session20).errorCode == AFPServerResultCode.callNotSupported.rawValue)
     }
 
@@ -904,7 +904,7 @@ struct AFP11ServerTests {
 
         // Verify AFP 2.0-only FPGetUserInfo fails with -5024 on the AFP 1.1 client
         do {
-            _ = try await legacyClient.command([0x25, 0x01, 0x00, 0x03])
+            _ = try await legacyClient.command([0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03])
             Issue.record("Expected kFPCallNotSupported (-5024) for FPGetUserInfo on AFP 1.1")
         } catch let err as AFPError {
             #expect(err.resultCode == AFPResultCode.callNotSupported.rawValue)

@@ -342,6 +342,9 @@ public actor DSIServer: AFPServerTransport {
         let now = ContinuousClock.now
         let snapshot = Array(sessions.values)
         for session in snapshot {
+            if await session.isSleeping(now: now) {
+                continue
+            }
             let idle = await session.idleDuration(now: now)
             if idle >= timing.maintenanceTimeout {
                 logger.info("DSI session \(session.sessionID) timed out after \(idle)")
@@ -589,6 +592,8 @@ actor DSIServerSessionImpl: AFPServerSession {
     private var drainReply: Int32 = AFPServerResultCode.serverGoingDown.rawValue
 
     private var lastActivity: ContinuousClock.Instant = .now
+    /// Deadline until which this session is exempt from DSI tickle/idle timeout after `FPZzzzz` (`0x7A`).
+    private var sleepDeadline: ContinuousClock.Instant?
     private var serverRequestID: UInt16 = 1
 
     init(
@@ -621,6 +626,28 @@ actor DSIServerSessionImpl: AFPServerSession {
         lastActivity = .now
     }
 
+    /// Enter or exit AFP 3.2 `FPZzzzz` (`0x7A`) sleep mode. While `now < sleepDeadline`,
+    /// `DSIServer.maintainSessions()` will not disconnect this session for tickle inactivity.
+    public func setSleepMode(duration: Duration?) async {
+        lastActivity = .now
+        if let duration {
+            sleepDeadline = ContinuousClock.now + duration
+        } else {
+            sleepDeadline = nil
+        }
+    }
+
+    func isSleeping(now: ContinuousClock.Instant) -> Bool {
+        guard let deadline = sleepDeadline else { return false }
+        if now < deadline {
+            return true
+        }
+        // Sleep window expired; resume normal idle tracking starting from deadline.
+        sleepDeadline = nil
+        lastActivity = deadline
+        return false
+    }
+
     func idleDuration(now: ContinuousClock.Instant) -> Duration {
         now - lastActivity
     }
@@ -632,6 +659,8 @@ actor DSIServerSessionImpl: AFPServerSession {
         writeData: Data?
     ) {
         lastActivity = .now
+        // Any subsequent AFP command wakes the session out of FPZzzzz sleep mode.
+        sleepDeadline = nil
         guard !isClosed else { return }
 
         guard let afpCode = afpPayload.first else {

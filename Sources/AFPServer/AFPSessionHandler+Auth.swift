@@ -18,9 +18,9 @@ extension AFPSessionHandler {
     /// Failed logins one session may make before its logins are refused.
     static let maxLoginFailuresPerSession = 5
 
-    /// The only calls an unauthenticated session may make (FPGetSrvrInfo
-    /// travels as ASP/DSI GetStatus and never reaches a session).
-    static let preLoginCommands: Set<UInt8> = [0x12, 0x13, 0x3F]
+    /// The only calls an unauthenticated session may make (`FPGetSrvrInfo` 0x0F
+    /// normally travels via ASP/DSI GetStatus, but clients may also invoke it in-session).
+    static let preLoginCommands: Set<UInt8> = [0x0F, 0x12, 0x13, 0x3F]
 
     // MARK: - Login & Logout
 
@@ -486,7 +486,7 @@ extension AFPSessionHandler {
             for i in bytes.indices { bytes[i] = rng.next() }
             let minted = Data(bytes)
             sessionToken = minted
-            shared.registerSessionToken(minted, sessionID: id)
+            shared.registerSessionToken(minted, sessionID: id, username: username ?? "", isGuest: isGuest)
             token = minted
         }
 
@@ -499,8 +499,10 @@ extension AFPSessionHandler {
     /// Handle `FPDisconnectOldSession` (`0x41` / `65`; *Apple Filing Protocol Reference*, AFP 3.0+).
     ///
     /// Wire request: `cmd(1) | pad(1) | Type(2) | TokenLength(4) | Token(TokenLength)`.
-    /// Consumes the referenced session token if tracked and returns `kFPNoErr` so reconnecting
-    /// Mac OS X clients complete cleanly.
+    /// Enforces same-user authorization before disconnecting the prior session (rejecting
+    /// cross-user or guest-to-registered disconnect attempts with `kFPMiscErr -5014`,
+    /// verified against Netatalk `afp_spectest` `FPDisconnectOldSession:test370`) and
+    /// immediately drains/closes the matched old session so its open forks and locks are released.
     func handleDisconnectOldSession(_ payload: Data) async -> AFPServerResponse {
         guard isAFP3 else { return r(.callNotSupported) }
         var reader = AFPRequestReader(payload, at: 2)
@@ -513,16 +515,83 @@ extension AFPSessionHandler {
         } catch {
             return r(.paramErr)
         }
-        shared.consumeSessionToken(Data(token))
+        let tokenData = Data(token)
+        if let record = shared.sessionTokenRecord(for: tokenData) {
+            let sameUser: Bool
+            if record.isGuest || isGuest {
+                sameUser = record.isGuest && isGuest
+            } else {
+                sameUser = MacRomanFastRelString.equal(record.username, username ?? "")
+            }
+            guard sameUser else {
+                return r(.miscErr)
+            }
+            _ = shared.consumeSessionToken(tokenData)
+            if record.sessionID != id {
+                await shared.disconnectSession(id: record.sessionID)
+            }
+        }
         return .success()
     }
 
     /// Handle `FPZzzzz` (`0x7A` / `122`; *Apple Filing Protocol Reference*, AFP 3.2+).
-    /// Sent by Mac OS X 10.4+ when entering or waking from sleep; returns `kFPNoErr` + 4-byte sleep quantum (`0`).
+    ///
+    /// Wire request: `cmd(1) | pad(1) | Flags(4)` (bit 0 = normal sleep, bit 1 = extended sleep).
+    /// Wire reply (`kFPNoErr`): 4-byte big-endian `SleepTime` (in hours) during which the server
+    /// suspends DSI tickle/idle timeout for this session until the client sends its next command.
     func handleZzzzz(_ payload: Data) async -> AFPServerResponse {
         guard isAFP3 else { return r(.callNotSupported) }
         guard payload.count >= 6 else { return r(.paramErr) }
-        return .success(Data(UInt32(0).bigEndianBytes))
+        let flags = payload.readUInt32(at: 2)
+        // Extended sleep (bit 1 = 0x0002) requests a longer window (24h); normal sleep grants 1h.
+        let sleepHours: UInt32 = (flags & 0x0000_0002) != 0 ? 24 : 1
+        await session.setSleepMode(duration: .seconds(Int64(sleepHours) * 3600))
+        return .success(Data(sleepHours.bigEndianBytes))
+    }
+
+    /// Handle in-session `FPGetSrvrInfo` (`0x0F` / `15`; *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-95;
+    /// *Apple Filing Protocol Reference*).
+    ///
+    /// Returns the exact server status block advertised by `ASPGetStatus` / `DSIGetStatus` for
+    /// this session's transport (TCP/DSI vs AppleTalk/ASP) and origin (local LAN vs P2P).
+    func handleGetServerInfo() async -> AFPServerResponse {
+        let isTCP = session.workstationAddress == nil && session.supportsAFP3
+        if let cached = shared.serverInfo(forTCP: isTCP, isP2P: resolvedSessionOrigin.isVerifiedP2PPeer) {
+            return .success(cached)
+        }
+        // Fallback for standalone AFPSessionHandler instances constructed in unit tests without AFPServerCore.
+        var fallback = Data()
+        let nameBytes = MacRomanCodec.encodeWithReplacement(config.serverName).prefix(31)
+        let namePascal = Data([UInt8(nameBytes.count)]) + nameBytes
+        let machineBytes = MacRomanCodec.encodeWithReplacement(config.machineType).prefix(31)
+        let machinePascal = Data([UInt8(machineBytes.count)]) + machineBytes
+        let versions = config.supportedVersions
+        var versionsData = Data([UInt8(versions.count)])
+        for v in versions {
+            let b = MacRomanCodec.encodeWithReplacement(v).prefix(31)
+            versionsData.append(UInt8(b.count))
+            versionsData.append(b)
+        }
+        let uams = config.advertisedUAMs(for: resolvedSessionOrigin)
+        var uamsData = Data([UInt8(uams.count)])
+        for u in uams {
+            let b = MacRomanCodec.encodeWithReplacement(u).prefix(31)
+            uamsData.append(UInt8(b.count))
+            uamsData.append(b)
+        }
+        let machineOff = UInt16(10 + namePascal.count)
+        let verOff = machineOff + UInt16(machinePascal.count)
+        let uamOff = verOff + UInt16(versionsData.count)
+        fallback.append(contentsOf: machineOff.bigEndianBytes)
+        fallback.append(contentsOf: verOff.bigEndianBytes)
+        fallback.append(contentsOf: uamOff.bigEndianBytes)
+        fallback.append(contentsOf: UInt16(0).bigEndianBytes)
+        fallback.append(contentsOf: config.serverFlags.bigEndianBytes)
+        fallback.append(namePascal)
+        fallback.append(machinePascal)
+        fallback.append(versionsData)
+        fallback.append(uamsData)
+        return .success(fallback)
     }
 
     // MARK: - Password Change
@@ -867,26 +936,49 @@ extension AFPSessionHandler {
 
     // MARK: - User Info, Server Params & Server Messages
 
-    /// `FPGetUserInfo` (`0x25` / `37`, added in AFP 2.0; *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-100).
+    /// `FPGetUserInfo` (`0x25` / `37`, added in AFP 2.0; *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-100–13-101;
+    /// *Apple Filing Protocol Reference* `FPGetUserInfo`).
+    ///
+    /// Wire request is a **fixed 8-byte block**:
+    /// - Byte 0: `0x25` (`FPGetUserInfo`)
+    /// - Byte 1: `Flags` (bit 0 `0x01` = `ThisUser`; must be set, else returns `kFPParamErr -5019`)
+    /// - Bytes 2..5: `UserID` (`UInt32` BE — always present on the wire; ignored when `ThisUser` is set)
+    /// - Bytes 6..7: `Bitmap` (`UInt16` BE: bit 0 `0x0001` = `UserID`, bit 1 `0x0002` = `PrimaryGroupID`)
+    ///
+    /// Wire reply (`kFPNoErr`): echoed 2-byte `Bitmap` followed by requested 4-byte fields in bit order.
     /// Returns `kFPCallNotSupported (-5024)` on AFP 1.1 sessions.
     func handleGetUserInfo(_ payload: Data) async -> AFPServerResponse {
         guard isAFP20OrLater else { return r(.callNotSupported) }
         var reader = AFPRequestReader(payload, at: 1)
+        let flags: UInt8
         let bitmap: UInt16
         do {
-            let flags = try reader.u8()
-            if flags & 0x01 == 0 {
-                let other = try reader.u32()
-                guard other == userID else { return r(.itemNotFound) }
-            }
+            flags = try reader.u8()
+            _ = try reader.u32() // UserID (always present on wire; ignored when ThisUser bit is set)
             bitmap = try reader.u16()
         } catch {
             return r(.paramErr)
         }
-        guard bitmap & ~0x0003 == 0 else { return r(.bitmapErr) }
+        // Inside AppleTalk p. 13-100: ThisUser bit (bit 0) must be set; otherwise kFPParamErr (-5019).
+        // Apple Filing Protocol Reference (AFP 3.2): adds bit 2 (0x0004) for 16-byte User UUID
+        // (requested automatically on mount by macOS 10.4+ afpfs and GNOME gvfsd-afp on AFP3.2).
+        guard (flags & 0x01) != 0 else { return r(.paramErr) }
+        let validBitmap: UInt16 = protocolVersion >= .afp32 ? 0x0007 : 0x0003
+        guard (bitmap & ~validBitmap) == 0 else { return r(.bitmapErr) }
+        let effectiveUID: UInt32 = isGuest ? 0 : userID
         var response = Data(bitmap.bigEndianBytes)
-        if bitmap & 0x0001 != 0 { response.append(contentsOf: (isGuest ? UInt32(0xFFFF_FFFF) : userID).bigEndianBytes) }
-        if bitmap & 0x0002 != 0 { response.append(contentsOf: UInt32(0xFFFF_FFFF).bigEndianBytes) }
+        // Return UID/GID consistent with buildFileDirEntry (OwnerID = isGuest ? 0 : userID, GroupID = 0)
+        // and FPMapID so GNOME gvfsd-afp, macOS afpfs, and Netatalk afp_spectest agree on ownership.
+        if bitmap & 0x0001 != 0 { response.append(contentsOf: effectiveUID.bigEndianBytes) }
+        if bitmap & 0x0002 != 0 { response.append(contentsOf: UInt32(0).bigEndianBytes) }
+        if bitmap & 0x0004 != 0 {
+            // Standard Apple Open Directory compatibility UUID prefix FFFFEEEE-DDDD-CCCC-BBBB-AAAA + 32-bit UID.
+            response.append(contentsOf: [
+                0xFF, 0xFF, 0xEE, 0xEE, 0xDD, 0xDD, 0xCC, 0xCC,
+                0xBB, 0xBB, 0xAA, 0xAA,
+            ])
+            response.append(contentsOf: effectiveUID.bigEndianBytes)
+        }
         return .success(response)
     }
 

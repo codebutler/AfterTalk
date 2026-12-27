@@ -135,6 +135,10 @@ public protocol AFPServerSession: Sendable {
     /// Maximum single-reply payload size (in bytes) supported by this session's transport
     /// (`kATPMaxTransactionPayload` = 4,624 bytes for ASP/ATP; `131_072` bytes for DSI/TCP).
     var maxReplyQuantum: Int { get }
+
+    /// Notify the underlying transport that this session entered or exited AFP 3.2 `FPZzzzz` (`0x7A`)
+    /// sleep mode so idle maintenance timeouts do not drop sleeping clients before `duration` elapses.
+    func setSleepMode(duration: Duration?) async
 }
 
 extension AFPServerSession {
@@ -150,6 +154,7 @@ extension AFPServerSession {
     public func closeReason() async -> AFPServerSessionEndReason { .clientClosed }
     public var supportsAFP3: Bool { true }
     public var maxReplyQuantum: Int { kATPMaxTransactionPayload }
+    public func setSleepMode(duration: Duration?) async {}
 }
 
 /// Protocol for AFP server transports (ASP/EtherTalk or DSI/TCP)

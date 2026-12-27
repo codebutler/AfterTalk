@@ -208,9 +208,11 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.accessDenied.rawValue)
         }
 
-        // Validate bitmap and parse 32-bit or 64-bit fork length:
-        // - Classic (32-bit): 0x0200 (DataForkLen), 0x0400 (RsrcForkLen), or 0x0600 (legacy clients)
-        // - AFP 3.0+ (64-bit): 0x0800 (ExtDataForkLen) for data fork, 0x4000 (ExtRsrcForkLen) for resource fork
+        // Validate bitmap and parse 32-bit or 64-bit fork length (*Inside AppleTalk* p. 13-141;
+        // *Apple Filing Protocol Reference* `FPSetForkParms`):
+        // - Classic (32-bit): ONLY 0x0200 (DataForkLen) on data fork, ONLY 0x0400 (RsrcForkLen) on resource fork.
+        //   32-bit ForkLen is a signed Int32 (>= 0); values >= 2^31 return kFPParamErr (-5019).
+        // - AFP 3.0+ (64-bit): ONLY 0x0800 (ExtDataForkLen) on data fork, ONLY 0x4000 (ExtRsrcForkLen) on resource fork.
         let forkLength: Int64
         if bitmap == 0x0800 || bitmap == 0x4000 {
             guard isAFP3 else {
@@ -227,16 +229,40 @@ extension AFPSessionHandler {
             forkLength = extLength
         } else {
             let expectedBit: UInt16 = fork.isResourceFork ? 0x0400 : 0x0200
-            if bitmap != expectedBit && bitmap != 0x0200 && bitmap != 0x0400 && bitmap != 0x0600 {
+            guard bitmap == expectedBit else {
                 logger.error("SetForkParms: invalid bitmap 0x\(bitmap.hex(4)) for \(fork.isResourceFork ? "resource" : "data") fork")
                 return .error(AFPServerResultCode.bitmapErr.rawValue)
             }
-            forkLength = Int64(payload.readUInt32(at: 6))
+            let signedLen = payload.readInt32(at: 6)
+            guard signedLen >= 0 else {
+                return .error(AFPServerResultCode.paramErr.rawValue)
+            }
+            forkLength = Int64(signedLen)
         }
 
         logger.debug("SetForkParms: ref=\(forkRef) bitmap=0x\(bitmap.hex(4)) length=\(forkLength)")
 
         do {
+            // Inside AppleTalk p. 13-141: if another open fork holds a byte-range lock overlapping
+            // the truncated/affected range (or any range past the new EOF), return kFPLockErr (-5013).
+            let currentLength = try await fork.handle.getLength()
+            if forkLength < currentLength {
+                let forkKey = AFPByteRangeLockTable.ForkKey(
+                    volumeID: fork.volume.volumeID,
+                    directoryID: fork.directoryID,
+                    foldedPath: MacRomanFastRelString.foldKey(fork.path),
+                    isResourceFork: fork.isResourceFork
+                )
+                if shared.byteRangeLocks.hasConflictingLock(
+                    forkKey: forkKey,
+                    sessionID: id,
+                    forkRef: forkRef,
+                    start: forkLength,
+                    length: currentLength - forkLength
+                ) {
+                    return r(.lockErr)
+                }
+            }
             try await fork.handle.setLength(forkLength)
             logger.debug("SetForkParms: successfully set fork length to \(forkLength)")
             return .success()
@@ -330,14 +356,19 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        // FPWrite wire layout (Inside AppleTalk, 2nd Ed., Ch. 13, pp. 13-138–13-139):
+        // FPWrite wire layout (Inside AppleTalk, 2nd Ed., Ch. 13, pp. 13-147–13-148):
         //   offset 0: command (33), offset 1: StartEndFlag (bit 7 = end-relative),
-        //   offset 2..3: OForkRefNum (UInt16 BE), offset 4..7: Offset (Int32 BE).
+        //   offset 2..3: OForkRefNum (UInt16 BE), offset 4..7: Offset (Int32 BE),
+        //   offset 8..11: ReqCount (Int32 BE).
         let flag = payload.byte(at: 1) ?? 0
         let forkRef = payload.readUInt16(at: 2)
         let offset = Int64(payload.readInt32(at: 4))
+        let reqCount = payload.readInt32(at: 8)
+        guard reqCount >= 0 else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
 
-        logger.debug("Write: ref=\(forkRef) offset=\(offset) dataLen=\(writeData?.count ?? 0)")
+        logger.debug("Write: ref=\(forkRef) offset=\(offset) reqCount=\(reqCount) dataLen=\(writeData?.count ?? 0)")
 
         guard let (fork, entry) = await openForkEntry(forkRef) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -355,17 +386,33 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.accessDenied.rawValue)
         }
 
-        guard let data = writeData, !data.isEmpty else {
-            // No data provided
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
         do {
-            let actualOffset = (flag & 0x80) != 0
-                ? try await fork.handle.getLength()  // End-relative
-                : offset
+            let actualOffset: Int64
+            if (flag & 0x80) != 0 {
+                let eof = try await fork.handle.getLength()
+                let (sum, overflow) = eof.addingReportingOverflow(offset)
+                guard !overflow, sum >= 0 else {
+                    return .error(AFPServerResultCode.paramErr.rawValue)
+                }
+                actualOffset = sum
+            } else {
+                guard offset >= 0 else {
+                    return .error(AFPServerResultCode.paramErr.rawValue)
+                }
+                actualOffset = offset
+            }
 
-            let written = try await fork.handle.write(offset: actualOffset, data: data)
+            // Inside AppleTalk p. 13-148: a 0-byte write (ReqCount == 0) is legal and returns
+            // LastWritten == actualOffset without altering EOF (verified by Netatalk FPGetForkParms:test305).
+            if reqCount == 0 {
+                return .success(Data(Int32(clamping: actualOffset).bigEndianBytes))
+            }
+
+            guard let data = writeData, !data.isEmpty else {
+                return .error(AFPServerResultCode.paramErr.rawValue)
+            }
+            let writeSlice = data.count > Int(reqCount) ? Data(data.prefix(Int(reqCount))) : data
+            let written = try await fork.handle.write(offset: actualOffset, data: writeSlice)
 
             // Response: last written offset (4 bytes)
             var response = Data()

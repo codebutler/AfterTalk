@@ -101,7 +101,11 @@ extension AFPSessionHandler {
         }
 
         let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        openVolumes.remove(volumeID)
+        // Inside AppleTalk Ch. 13 p. 13-62: closing a volume not currently open in this session
+        // returns kFPParamErr (-5019).
+        guard openVolumes.remove(volumeID) != nil else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
         desktopRefs = desktopRefs.filter { $0.value != volumeID }
 
         logger.debug("CloseVol: \(volumeID)")

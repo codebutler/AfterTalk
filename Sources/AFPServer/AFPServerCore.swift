@@ -226,6 +226,31 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
             }
         }
     }
+
+    /// Return `true` if another `(sessionID, forkRef)` holds any byte-range lock on `forkKey`
+    /// overlapping `[start, start + length - 1]` (used by `FPSetForkParms` truncation checks,
+    /// *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-141 & Netatalk `FPSetForkParms:test62`).
+    func hasConflictingLock(
+        forkKey: ForkKey,
+        sessionID: UInt32,
+        forkRef: UInt16,
+        start: Int64,
+        length: Int64
+    ) -> Bool {
+        guard length > 0 else { return false }
+        return lock.withLock {
+            let (rawEnd, overflow) = start.addingReportingOverflow(length - 1)
+            let endInclusive = overflow ? Int64.max : rawEnd
+            guard let existing = entriesByFork[forkKey] else { return false }
+            for entry in existing {
+                if entry.sessionID == sessionID && entry.forkRef == forkRef { continue }
+                if start <= entry.endInclusive && entry.start <= endInclusive {
+                    return true
+                }
+            }
+            return false
+        }
+    }
 }
 
 /// Public snapshot of a currently shared volume on ``AFPServerCore``.
@@ -269,6 +294,14 @@ final class AFPServerSharedState: @unchecked Sendable {
         }
     }
 
+    /// Tracked ownership metadata for an AFP 3.1+ session token (`FPGetSessionToken` `0x40` /
+    /// `FPDisconnectOldSession` `0x41`), enforcing same-user authorization before disconnecting.
+    struct SessionTokenRecord: Sendable {
+        let sessionID: UInt32
+        let username: String
+        let isGuest: Bool
+    }
+
     private let lock = ServerLock()
     private var message = ""
     private var loginGreeting = ""
@@ -278,8 +311,16 @@ final class AFPServerSharedState: @unchecked Sendable {
     private var nextVolumeIDCursor: UInt16 = 1
     private var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
     /// AFP 3.1+ session tokens (`FPGetSessionToken` `0x40` / `FPDisconnectOldSession` `0x41`):
-    /// maps opaque 16-byte server token -> session ID so reconnect/disconnect requests can recognize active tokens.
-    private var sessionTokens: [Data: UInt32] = [:]
+    /// maps opaque 16-byte server token -> owning session + user identity.
+    private var sessionTokens: [Data: SessionTokenRecord] = [:]
+    /// Cached per-transport `FPGetSrvrInfo` payloads populated by ``AFPServerCore/start()``
+    /// so in-session `FPGetSrvrInfo` (`0x0F`) commands return byte-identical replies to `GetStatus`.
+    private var aspServerInfo: Data?
+    private var aspP2PServerInfo: Data?
+    private var dsiServerInfo: Data?
+    /// Callback wired by ``AFPServerCore`` so `FPDisconnectOldSession` (`0x41`) can terminate
+    /// the prior session immediately after verifying same-user ownership.
+    private var disconnectSessionHandler: (@Sendable (UInt32) async -> Void)?
     let byteRangeLocks = AFPByteRangeLockTable()
     let loginThrottle = AFPLoginThrottle()
 
@@ -416,24 +457,57 @@ final class AFPServerSharedState: @unchecked Sendable {
     }
 
     /// Record an AFP 3.1+ session token issued by `FPGetSessionToken` (`0x40`).
-    func registerSessionToken(_ token: Data, sessionID: UInt32) {
+    func registerSessionToken(_ token: Data, sessionID: UInt32, username: String, isGuest: Bool) {
         lock.withLock {
             if sessionTokens.count >= 4096 { sessionTokens.removeAll() }
-            sessionTokens[token] = sessionID
+            sessionTokens[token] = SessionTokenRecord(sessionID: sessionID, username: username, isGuest: isGuest)
         }
     }
 
-    /// Remove and return the session ID associated with an AFP 3.1+ session token (`FPDisconnectOldSession` `0x41`).
+    /// Look up the owning record for an AFP 3.1+ session token without consuming it.
+    func sessionTokenRecord(for token: Data) -> SessionTokenRecord? {
+        lock.withLock { sessionTokens[token] }
+    }
+
+    /// Remove and return the owning record associated with an AFP 3.1+ session token (`FPDisconnectOldSession` `0x41`).
     @discardableResult
-    func consumeSessionToken(_ token: Data) -> UInt32? {
+    func consumeSessionToken(_ token: Data) -> SessionTokenRecord? {
         lock.withLock { sessionTokens.removeValue(forKey: token) }
     }
 
     /// Purge any AFP 3.1+ session tokens belonging to a closing session.
     func removeSessionTokens(for sessionID: UInt32) {
         lock.withLock {
-            sessionTokens = sessionTokens.filter { $0.value != sessionID }
+            sessionTokens = sessionTokens.filter { $0.value.sessionID != sessionID }
         }
+    }
+
+    /// Store pre-built `FPGetSrvrInfo` payloads for in-session `0x0F` queries.
+    func setServerInfo(asp: Data, aspP2P: Data, dsi: Data) {
+        lock.withLock {
+            aspServerInfo = asp
+            aspP2PServerInfo = aspP2P
+            dsiServerInfo = dsi
+        }
+    }
+
+    /// Retrieve the cached `FPGetSrvrInfo` payload matching a session's transport and P2P origin.
+    func serverInfo(forTCP: Bool, isP2P: Bool) -> Data? {
+        lock.withLock {
+            if forTCP { return dsiServerInfo }
+            return isP2P ? (aspP2PServerInfo ?? aspServerInfo) : aspServerInfo
+        }
+    }
+
+    /// Wire the server callback used by `FPDisconnectOldSession` (`0x41`) to drain and close an old session.
+    func setDisconnectSessionHandler(_ handler: (@Sendable (UInt32) async -> Void)?) {
+        lock.withLock { disconnectSessionHandler = handler }
+    }
+
+    /// Disconnect a prior session by its server session ID (invoked by `FPDisconnectOldSession`).
+    func disconnectSession(id sessionID: UInt32) async {
+        let handler = lock.withLock { disconnectSessionHandler }
+        await handler?(sessionID)
     }
 
     var serverMessage: String {
@@ -1034,6 +1108,10 @@ public actor AFPServerCore {
             origin: .p2pTrusted(peerID: "", displayName: "")
         )
         let dsiInfo = buildServerInfo(forTCP: true, tcpPort: resolvedTCPPort, origin: .localLAN)
+        shared.setServerInfo(asp: aspInfo, aspP2P: aspP2PInfo, dsi: dsiInfo)
+        shared.setDisconnectSessionHandler { [weak self] oldSessionID in
+            await self?.disconnectSession(id: oldSessionID, grace: .zero, replyTimeout: .seconds(2))
+        }
 
         if let aspTransport {
             await aspTransport.setServerInfo(aspInfo)
