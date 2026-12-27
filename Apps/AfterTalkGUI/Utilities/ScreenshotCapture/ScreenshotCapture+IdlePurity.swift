@@ -39,8 +39,7 @@ extension ScreenshotCapture {
     /// failing with a non-zero exit code if idle rendering triggers any `UserDefaults`
     /// mutation or spurious MCP service restart.
     static func runIdlePurityCheck(appState: AppState) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
 
         // Seed realistic active/editable states so checkboxes, combos, and inputs are
         // exercised across their live branches (including MCP active + HTTP enabled,

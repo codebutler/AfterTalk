@@ -82,17 +82,17 @@ extension ScreenshotCapture {
         session.selectedNodeIDs = [15]
 
         appState.browserSessions = [session]
-        appState.showChooser = true
-        appState.showToolbar = true
+        appState.setMainWindowCompact(false, persist: false)
+        appState.showMainWindow = true
         if let simpleText = demoItems.first(where: { $0.nodeID == 15 }) {
             appState.openGetInfo(item: simpleText, session: session)
         }
 
         if ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO_POPUP"] == "1" {
             await waitFrames(800)
-            SetWindowFocus.now(AfterTalkWindowID.toolbar)
+            SetWindowFocus.now(AfterTalkWindowID.main)
             await waitFrames(300)
-            appState.demoOpenToolbarPopupID = "##bevel_menu_tb_chooser"
+            appState.demoOpenToolbarPopupID = "##bevel_menu_tb_finder"
         }
     }
 
@@ -103,7 +103,7 @@ extension ScreenshotCapture {
         appState.bonjourBrowser.clearResults()
         appState.slpBrowser.clearResults()
         appState.discoveryError = ""
-        appState.showToolbar = false
+        appState.setMainWindowCompact(false, persist: false)
 
         // 1. Classic Mac OS 9 Chooser (AppleShare with On Network + Saved Servers sections)
         appState.appleTalkBrowsingMode = 1
@@ -150,7 +150,7 @@ extension ScreenshotCapture {
             appState.selectedChooserIndex = -1
         }
         appState.syncChooserSelectionIDFromIndex()
-        appState.showChooser = true
+        appState.showMainWindow = true
         await waitFrames(350)
         await snap("01-chooser.png", in: outputDir)
 
@@ -264,7 +264,7 @@ extension ScreenshotCapture {
         session.expandedChildren[11] = docChildren
         session.rebuildListRows()
 
-        appState.showChooser = false
+        appState.showMainWindow = false
         appState.browserSessions = [session]
 
         // 2. Finder Icon View (white canvas, Finder Label pills, selected icon, CDEF 21 status bar)
@@ -390,7 +390,7 @@ extension ScreenshotCapture {
 
             // 11. Server Address standalone dialog (TCP/IP, LToUDP, and AURP modes)
             appState.browserSessions = []
-            appState.showChooser = false
+            appState.showMainWindow = false
             appState.addressDraftTransport = ServerAddressTransport.tcp.rawValue
             appState.addressDraftHost = "192.168.1.42"
             appState.addressDraftPort = "548"
@@ -745,18 +745,18 @@ extension ScreenshotCapture {
             appState.helperMonitor.activeConnections = []
             appState.showHelperMonitor = false
 
-            // 19. Floating AfterTalk Platinum Toolbar Palette
-            appState.showChooser = false
-            appState.showToolbar = true
-            SetWindowFocus.now(AfterTalkWindowID.toolbar)
+            // 19. Zoom-Collapsed AfterTalk Compact Toolbar Mode
+            appState.setMainWindowCompact(true, persist: false)
+            appState.showMainWindow = true
+            SetWindowFocus.now(AfterTalkWindowID.main)
             await waitFrames(300)
             await snap("19-toolbar.png", in: outputDir, focusedOnly: true)
 
-            // 19b. Toolbar with open Chooser Platinum MDEF 0 dropdown menu
-            appState.demoOpenToolbarPopupID = "##bevel_menu_tb_chooser"
+            // 19b. Compact Toolbar with open Finder Platinum MDEF 0 dropdown menu
+            appState.demoOpenToolbarPopupID = "##bevel_menu_tb_finder"
             await waitFrames(350)
             await snap("19b-toolbar-menu.png", in: outputDir, focusedOnly: false)
-            appState.showToolbar = false
+            appState.showMainWindow = false
         }
 
         // Restore Lavender scheme before exiting
@@ -770,8 +770,7 @@ extension ScreenshotCapture {
     static func runChangePasswordCaptureSequence(appState: AppState, outputDir: URL) async {
         await waitFrames(400)
         appState.selectScheme(10) // Lavender Platinum
-        appState.showToolbar = false
-        appState.showChooser = false
+        appState.showMainWindow = false
 
         let demoServer = ServerSelection(
             name: "PowerMac G4",

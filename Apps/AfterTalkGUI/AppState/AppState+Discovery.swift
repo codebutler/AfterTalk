@@ -128,7 +128,7 @@ extension AppState {
         guard enableLToUDP != enabled else { return }
         enableLToUDP = enabled
         persistAppleTalkPreferences()
-        if appleTalkBrowsingMode == 1 && showChooser {
+        if appleTalkBrowsingMode == 1 && isChooserBodyVisible {
             restartDiscovery()
         }
     }
@@ -140,7 +140,7 @@ extension AppState {
             refreshSerialDevices()
         }
         persistAppleTalkPreferences()
-        if appleTalkBrowsingMode == 1 && showChooser {
+        if appleTalkBrowsingMode == 1 && isChooserBodyVisible {
             restartDiscovery()
         }
     }
@@ -150,7 +150,7 @@ extension AppState {
         guard tashTalkDevicePath != trimmed else { return }
         tashTalkDevicePath = trimmed
         persistAppleTalkPreferences()
-        if enableTashTalk && appleTalkBrowsingMode == 1 && showChooser {
+        if enableTashTalk && appleTalkBrowsingMode == 1 && isChooserBodyVisible {
             restartDiscovery()
         }
     }
@@ -205,7 +205,7 @@ extension AppState {
         persistAppleTalkPreferences()
         selectedChooserRowID = nil
         selectedChooserIndex = -1
-        if appleTalkBrowsingMode == 1 && showChooser {
+        if appleTalkBrowsingMode == 1 && isChooserBodyVisible {
             restartDiscovery()
         }
     }
@@ -255,7 +255,7 @@ extension AppState {
             reconcileChooserSelection()
             reconcilePrinterSelection()
         }
-        if showChooser && selectedChooserService == .remoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
+        if isChooserBodyVisible && selectedChooserService == .remoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
             refreshRemoteControlHosts()
         }
     }
@@ -280,7 +280,7 @@ extension AppState {
         guard networkAccessMode != mode else { return }
         networkAccessMode = mode
         persistAppleTalkPreferences()
-        if appleTalkBrowsingMode == 1 && showChooser {
+        if appleTalkBrowsingMode == 1 && isChooserBodyVisible {
             restartDiscovery()
         }
     }
@@ -288,7 +288,7 @@ extension AppState {
     func restartDiscovery() {
         stopAppleTalkDiscovery()
         startDiscovery()
-        if showChooser && selectedChooserService == .remoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
+        if isChooserBodyVisible && selectedChooserService == .remoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
             refreshRemoteControlHosts()
         }
     }

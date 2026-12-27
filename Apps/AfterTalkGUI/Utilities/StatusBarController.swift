@@ -77,7 +77,7 @@ final class StatusBarController {
         )
 
         let snapshot = StatusBarMenuSnapshot(
-            showToolbar: appState.showToolbar,
+            isCompactMode: appState.isMainWindowCompact,
             savedServers: savedServers.map {
                 StatusBarMenuItemRef(id: $0.key, title: PlatinumForm.formatSavedServer($0))
             },
@@ -107,13 +107,9 @@ final class StatusBarController {
                     case .openServerAddress:
                         Application.activate()
                         appState.openServerAddressModal()
-                    case .toggleToolbar:
-                        if appState.showToolbar {
-                            appState.showToolbar = false
-                        } else {
-                            Application.activate()
-                            appState.openToolbarWindow()
-                        }
+                    case .toggleCompactMode:
+                        Application.activate()
+                        appState.toggleMainWindowCompactMode()
                     case .connectSavedServer(let index):
                         if index < savedServers.count {
                             Application.activate()

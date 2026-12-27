@@ -66,7 +66,7 @@ private let linuxPlatinumHitTestCallback: SDL_HitTest = { _, areaPtr, userData i
             return SDL_HITTEST_DRAGGABLE
         case .growBox:
             return SDL_HITTEST_RESIZE_BOTTOMRIGHT
-        case .closeBox, .collapseBox, .normal:
+        case .closeBox, .zoomBox, .collapseBox, .normal:
             return SDL_HITTEST_NORMAL
         }
     }

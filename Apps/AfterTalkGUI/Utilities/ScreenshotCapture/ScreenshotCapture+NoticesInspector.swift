@@ -28,8 +28,7 @@ extension ScreenshotCapture {
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.discoveryError = ""
-        appState.showToolbar = false
-        appState.showChooser = false
+        appState.showMainWindow = false
 
         let baseDate = Date(timeIntervalSince1970: 1_728_246_480)
         let demoItems: [AFPFileInfo] = [
@@ -114,8 +113,7 @@ extension ScreenshotCapture {
 
 
     static func runInspectorCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         await waitFrames(250)
 
@@ -157,8 +155,7 @@ extension ScreenshotCapture {
 
 
     static func runPacketMonitorCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         await waitFrames(250)
 
@@ -177,8 +174,7 @@ extension ScreenshotCapture {
     }
 
     static func runP2PCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10) // Lavender Platinum
         await waitFrames(250)
 
@@ -191,16 +187,17 @@ extension ScreenshotCapture {
         appState.fileSharingService.selectedVolumeIndex = 0
         appState.p2pService.seedDemo()
 
-        // 1. Floating Toolbar with 5th Peers button + live red pending badge ("2")
-        appState.showToolbar = true
-        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+        // 1. Compact Main Toolbar with Peers button + live red pending badge ("2")
+        appState.setMainWindowCompact(true, persist: false)
+        appState.showMainWindow = true
+        SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(400)
         await snap("01-toolbar-peers-badge.png", in: outputDir, focusedOnly: true)
         appState.demoOpenToolbarPopupID = "##bevel_menu_tb_peers"
         await waitFrames(350)
         await snap("01b-toolbar-peers-menu.png", in: outputDir, focusedOnly: false)
         NativeWindowManager.shared.dismissAllPopups()
-        appState.showToolbar = false
+        appState.showMainWindow = false
 
         // 2. Settings → P2P — Trusted tab + Trusted Peer detail modal
         appState.p2pService.selectedPeersTab = 0
@@ -417,8 +414,7 @@ extension ScreenshotCapture {
     }
 
     static func runPingCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         await waitFrames(250)
 

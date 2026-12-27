@@ -40,10 +40,9 @@ extension ScreenshotCapture {
             ),
         ])
         appState.discoveryError = ""
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.showSettings = false
         appState.showSetupWizard = false
-        appState.showChooser = false
 
         // Seed realistic Chooser & Settings demo state
         appState.appleTalkBrowsingMode = 1
@@ -75,23 +74,24 @@ extension ScreenshotCapture {
             await waitFrames(150)
         }
 
-        // --- 1. Chooser (Light Lavender) — Tab onto Server Address... button ---
+        // --- 1. Unified Main Window (Light Lavender) — Tab onto Server Address... button ---
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.selectAppearanceMode(.light)
-        appState.showChooser = true
-        SetWindowFocus.now(AfterTalkWindowID.chooser)
+        appState.setMainWindowCompact(false, persist: false)
+        appState.showMainWindow = true
+        SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(350)
-        // Tab: AppleShare tile -> Printers tile -> Remote Control tile -> Server list -> Server Address...
-        await sendTabs(5)
+        // Tab through toolbar strip + Chooser tiles + Server list -> Server Address...
+        await sendTabs(10)
         await snap("01-chooser-focus-light.png", in: outputDir, focusedOnly: true)
 
-        // --- 2. Chooser (Dark Lavender) — Tab onto OK default button ---
+        // --- 2. Unified Main Window (Dark Lavender) — Tab onto OK default button ---
         appState.selectAppearanceMode(.dark)
-        SetWindowFocus.now(AfterTalkWindowID.chooser)
+        SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(250)
         await sendTabs(1)
         await snap("02-chooser-focus-dark.png", in: outputDir, focusedOnly: true)
-        appState.showChooser = false
+        appState.showMainWindow = false
 
         // --- 3. Settings (Light Lavender) — Tab onto controls in Application / Network ---
         appState.selectScheme(10)

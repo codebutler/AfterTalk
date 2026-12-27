@@ -18,8 +18,7 @@ extension ScreenshotCapture {
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.discoveryError = ""
-        appState.showToolbar = false
-        appState.showChooser = false
+        appState.showMainWindow = false
 
         let ppc = appState.ppcService
         ppc.transportMode = PPCTransportMode.appleTalk.rawValue
