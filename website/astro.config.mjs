@@ -18,6 +18,16 @@ export default defineConfig({
     starlight({
       title: 'AfterTalk',
       favicon: '/mac.svg',
+      head: [
+        {
+          tag: 'script',
+          attrs: {
+            src: 'https://cdn.telemetrydeck.com/websdk/telemetrydeck.min.js',
+            'data-app-id': '857FBB68-712A-45A8-8E16-832D1D81ADC8',
+            defer: true,
+          },
+        },
+      ],
       customCss: ['./src/docs.css'],
       components: {
         Head: './src/components/Head.astro',
