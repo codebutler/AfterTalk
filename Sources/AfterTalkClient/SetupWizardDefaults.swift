@@ -116,7 +116,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         lprPort: String = "1515",
         printOutputDirectory: String = "",
         enableHTTPProxy: Bool = true,
-        proxyPort: String = "8080",
+        proxyPort: String = "1984",
         proxyTransformModeIndex: Int32 = 0,
         proxyUpgradeHTTPS: Bool = true,
         proxyTranscodeImages: Bool = true,
@@ -318,7 +318,7 @@ public enum SetupWizardDefaults {
             lprPort: "1515",
             printOutputDirectory: printDir,
             enableHTTPProxy: true,
-            proxyPort: "8080",
+            proxyPort: "1984",
             proxyTransformModeIndex: 0,
             proxyUpgradeHTTPS: true,
             proxyTranscodeImages: true,
@@ -373,7 +373,7 @@ public enum SetupWizardDefaults {
         let host = (hostIP ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedHost = host.isEmpty ? "<this-computer-ip>" : host
         let cleanPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedPort = cleanPort.isEmpty ? "8080" : cleanPort
+        let resolvedPort = cleanPort.isEmpty ? "1984" : cleanPort
         return "\(resolvedHost):\(resolvedPort)"
     }
 }

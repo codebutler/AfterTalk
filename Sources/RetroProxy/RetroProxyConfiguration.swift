@@ -61,8 +61,8 @@ public enum RetroTransformMode: String, CaseIterable, Codable, Sendable, Equatab
 public enum RetroProxyDefaults {
     /// Default bind host (`"0.0.0.0"`) so Classic Macs on the LAN or VM network can connect.
     public static let bindHost = "0.0.0.0"
-    /// Default forward HTTP proxy port (`8080`).
-    public static let httpPort: UInt16 = 8080
+    /// Default forward HTTP proxy port (`1984` — Macintosh launch year, unprivileged, avoids local dev-server collisions).
+    public static let httpPort: UInt16 = 1984
     /// Default HTML/CSS transformation mode (`.passthrough`).
     public static let transformMode: RetroTransformMode = .passthrough
     /// Default HTTP -> HTTPS upstream upgrade flag (`true`).
@@ -223,7 +223,7 @@ public struct RetroHTTPProxyConfiguration: Codable, Sendable, Equatable {
     /// Local interface address to bind the TCP listener (e.g. `"0.0.0.0"` for LAN /
     /// MacIPGateway clients or `"127.0.0.1"` for local emulator loopback).
     public var bindHost: String
-    /// Local listening TCP port (default `8080`; `0` requests an OS-assigned ephemeral
+    /// Local listening TCP port (default `1984`; `0` requests an OS-assigned ephemeral
     /// port for automated loopback testing).
     public var port: UInt16
     /// HTML/CSS/image transformation profile applied to proxied upstream responses.
@@ -260,7 +260,7 @@ public struct RetroHTTPProxyConfiguration: Codable, Sendable, Equatable {
     /// Creates a new ``RetroHTTPProxyConfiguration`` with vintage-browser defaults.
     public init(
         bindHost: String = "0.0.0.0",
-        port: UInt16 = 8080,
+        port: UInt16 = RetroProxyDefaults.httpPort,
         transformMode: RetroTransformMode = .passthrough,
         upgradeHTTPToHTTPS: Bool = true,
         waybackDate: String = "19991231",

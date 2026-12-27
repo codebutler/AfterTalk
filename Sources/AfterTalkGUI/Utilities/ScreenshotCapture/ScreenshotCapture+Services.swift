@@ -467,6 +467,8 @@ extension ScreenshotCapture {
         let savedIface = appState.macIPGatewayService.selectedInterface
         let savedSubnet = appState.macIPGatewayService.subnetCIDR
         let savedDNS = appState.macIPGatewayService.dnsServer
+        let savedProxyPort = appState.retroProxyService.httpPort
+        appState.retroProxyService.httpPort = "\(RetroProxyDefaults.httpPort)"
 
         appState.macIPGatewayService.seedDemo(interface: LToUDPConstants.interfaceString())
         appState.selectedSettingsTab = 4
@@ -487,6 +489,7 @@ extension ScreenshotCapture {
         appState.macIPGatewayService.selectedInterface = savedIface
         appState.macIPGatewayService.subnetCIDR = savedSubnet
         appState.macIPGatewayService.dnsServer = savedDNS
+        appState.retroProxyService.httpPort = savedProxyPort
         appState.showSettings = false
         await waitFrames(150)
         Application.quit()

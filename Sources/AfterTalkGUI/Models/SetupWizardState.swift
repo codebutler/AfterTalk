@@ -488,7 +488,7 @@ final class SetupWizardState {
 
         // 4. Retro Web Proxy & TLS Bridge
         let proxy = appState.retroProxyService
-        proxy.httpPort = draft.proxyPort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "8080" : draft.proxyPort
+        proxy.httpPort = draft.proxyPort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "1984" : draft.proxyPort
         proxy.transformModeIndex = draft.proxyTransformModeIndex
         proxy.upgradeHTTPToHTTPS = draft.proxyUpgradeHTTPS
         proxy.transcodeModernImages = draft.proxyTranscodeImages

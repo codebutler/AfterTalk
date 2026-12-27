@@ -74,7 +74,7 @@ struct SharedConfigAndParityTests {
             maxImageWidth: 512
         )
         #expect(cfg.bindHost == "0.0.0.0")
-        #expect(cfg.port == 8080)
+        #expect(cfg.port == 1984)
         #expect(cfg.transformMode == .retro)
         #expect(cfg.maxImageWidth == 512)
         #expect(RetroTransformMode.parse("readability") == .retro)

@@ -788,5 +788,138 @@ struct PPPProtocolAndSessionTests {
         try? await echoChannel.close().get()
         try? await echoGroup.shutdownGracefully()
     }
+
+    @Test("PPPNATBridge maps virtual gatewayIP HTTP TCP requests to host 127.0.0.1 and replies with gatewayIP source")
+    func testPPPNATBridgeGatewayIPLoopbackHTTP() async throws {
+        final class LocalHTTPResponderHandler: ChannelInboundHandler, @unchecked Sendable {
+            typealias InboundIn = ByteBuffer
+            typealias OutboundOut = ByteBuffer
+
+            private var requestBytes = Data()
+            private var sent = false
+
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                var buf = unwrapInboundIn(data)
+                if let bytes = buf.readBytes(length: buf.readableBytes) {
+                    requestBytes.append(contentsOf: bytes)
+                }
+                guard !sent, requestBytes.range(of: Data("\r\n\r\n".utf8)) != nil else { return }
+                sent = true
+                let body = "PPP Gateway Retro Proxy OK"
+                let resp = "HTTP/1.0 200 OK\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                var out = context.channel.allocator.buffer(capacity: resp.utf8.count)
+                out.writeString(resp)
+                let channel = context.channel
+                context.writeAndFlush(wrapOutboundOut(out)).whenComplete { _ in
+                    channel.close(promise: nil)
+                }
+            }
+        }
+
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let httpServer = try await ServerBootstrap(group: group)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { ch in
+                ch.pipeline.addHandler(LocalHTTPResponderHandler())
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+        let httpPort = UInt16(httpServer.localAddress!.port!)
+
+        let natBridge = PPPNATBridge(
+            subnet: IPv4Subnet(cidr: "192.168.223.0/24")!,
+            primaryDNS: IPv4Address(1, 1, 1, 1),
+            secondaryDNS: IPv4Address(8, 8, 8, 8),
+            enableICMPProxy: false
+        )
+        await natBridge.start()
+
+        let (outStream, outCont) = AsyncStream<Data>.makeStream()
+        var outIter = outStream.makeAsyncIterator()
+
+        let assignment = try #require(
+            await natBridge.allocateIPv4(sessionID: "ppp-gw-http", requestedIP: nil) { packet in
+                outCont.yield(packet)
+            }
+        )
+        let clientIP = assignment.clientIP
+        let gatewayIP = assignment.gatewayIP
+        #expect(gatewayIP == IPv4Address(192, 168, 223, 1))
+
+        defer {
+            outCont.finish()
+            Task {
+                await natBridge.releaseIPv4(sessionID: "ppp-gw-http")
+                await natBridge.stop()
+                try? await httpServer.close().get()
+                try? await group.shutdownGracefully()
+            }
+        }
+
+        let clientPort: UInt16 = 44_321
+        var clientSeq: UInt32 = 5_000
+
+        func sendClientTCP(flags: TCPFlags, ack: UInt32, options: Data = Data(), payload: Data = Data()) async {
+            let tcp = TCPPacket(
+                sourcePort: clientPort,
+                destinationPort: httpPort,
+                sequenceNumber: clientSeq,
+                acknowledgmentNumber: ack,
+                flags: flags,
+                windowSize: 16_384,
+                options: options,
+                payload: payload
+            )
+            let ip = IPv4Packet(
+                identification: UInt16.random(in: 1...60_000),
+                ttl: 64,
+                protocolNumber: IPProtocol.tcp.rawValue,
+                source: clientIP,
+                destination: gatewayIP,
+                payload: tcp.serialize(sourceIP: clientIP, destinationIP: gatewayIP)
+            )
+            await natBridge.forwardInboundIPv4(ip.serialize(), fromSessionID: "ppp-gw-http")
+        }
+
+        // SYN -> gatewayIP:<httpPort>
+        await sendClientTCP(flags: [.syn], ack: 0, options: TCPPacket.mssOptionData(1460))
+        clientSeq &+= 1
+
+        let synAckData = try #require(await outIter.next())
+        let synAckIP = try #require(IPv4Packet.parse(synAckData, validateChecksum: true))
+        #expect(synAckIP.source == gatewayIP)
+        #expect(synAckIP.destination == clientIP)
+        let synAckTCP = try #require(TCPPacket.parse(synAckIP.payload, sourceIP: gatewayIP, destinationIP: clientIP, validateChecksum: true))
+        #expect(synAckTCP.flags.contains(.syn))
+        #expect(synAckTCP.flags.contains(.ack))
+        #expect(synAckTCP.acknowledgmentNumber == clientSeq)
+
+        var serverSeq = synAckTCP.sequenceNumber &+ 1
+        let httpReq = Data("GET http://classic.mac/ HTTP/1.0\r\nHost: classic.mac\r\n\r\n".utf8)
+        await sendClientTCP(flags: [.ack, .psh], ack: serverSeq, payload: httpReq)
+        clientSeq &+= UInt32(httpReq.count)
+
+        var responseData = Data()
+        for _ in 0..<10 {
+            guard let pktData = await outIter.next() else { break }
+            let ip = try #require(IPv4Packet.parse(pktData, validateChecksum: true))
+            #expect(ip.source == gatewayIP)
+            #expect(ip.destination == clientIP)
+            let seg = try #require(TCPPacket.parse(ip.payload, sourceIP: gatewayIP, destinationIP: clientIP, validateChecksum: true))
+            if !seg.payload.isEmpty && seg.sequenceNumber == serverSeq {
+                responseData.append(seg.payload)
+                serverSeq &+= UInt32(seg.payload.count)
+                await sendClientTCP(flags: [.ack], ack: serverSeq)
+            }
+            if seg.flags.contains(.fin) {
+                serverSeq &+= 1
+                await sendClientTCP(flags: [.fin, .ack], ack: serverSeq)
+                break
+            }
+        }
+        let responseText = String(decoding: responseData, as: UTF8.self)
+        #expect(responseText.contains("HTTP/1.0 200 OK"))
+        #expect(responseText.contains("PPP Gateway Retro Proxy OK"))
+    }
     #endif
 }

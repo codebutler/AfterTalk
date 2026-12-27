@@ -34,7 +34,7 @@ struct ProxyCommand: AsyncParsableCommand {
         var host: String = RetroProxyDefaults.bindHost
 
         @Option(name: [.short, .long],
-                help: "Local TCP port for HTTP proxy (default: 8080)")
+                help: "Local TCP port for HTTP proxy (default: 1984)")
         var port: UInt16 = RetroProxyDefaults.httpPort
 
         @Option(name: .long,

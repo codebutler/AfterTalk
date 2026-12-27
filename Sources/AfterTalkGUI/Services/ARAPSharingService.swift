@@ -195,6 +195,23 @@ final class ARAPSharingService {
         return IPv4Subnet(cidr: trimmed)
     }
 
+    /// Effective PPP gateway IPv4 address for UI display (live gateway while running,
+    /// otherwise explicit override or subnet default gateway).
+    var pppGatewayIPDisplay: String {
+        if isRunning, let liveGW = snapshot.pppGatewayIP {
+            return liveGW.description
+        }
+        if let override = pppGatewayIP?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty,
+           let ip = IPv4Address(override) {
+            return ip.description
+        }
+        if let sub = parsedPPPSubnet {
+            return sub.defaultGateway.description
+        }
+        return PPPIPAddressPool.defaultSubnet.defaultGateway.description
+    }
+
     var parsedPPPPrimaryDNS: IPv4Address? {
         let trimmed = pppPrimaryDNS.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let ip = IPv4Address(trimmed), !ip.isZero else { return nil }

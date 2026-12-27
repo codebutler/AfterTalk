@@ -7,6 +7,7 @@
 import Foundation
 import SwiftImGui
 import AppleTalkCore
+import RetroProxy
 
 extension ScreenshotCapture {
     static func runARAPCaptureSequence(appState: AppState, outputDir: URL) async {
@@ -15,6 +16,8 @@ extension ScreenshotCapture {
         await waitFrames(250)
 
         let savedSerialDevices = appState.availableSerialDevices
+        let savedProxyPort = appState.retroProxyService.httpPort
+        appState.retroProxyService.httpPort = "\(RetroProxyDefaults.httpPort)"
         appState.availableSerialDevices = [
             SerialPortDevice(path: "/dev/cu.usbserial-FT232R", name: "cu.usbserial-FT232R", kind: .usbSerial),
             SerialPortDevice(path: "/dev/cu.usbmodem14201", name: "cu.usbmodem14201", kind: .usbModem),
@@ -51,6 +54,7 @@ extension ScreenshotCapture {
         await snap("arap-settings-custom-path.png", in: outputDir, focusedOnly: true)
 
         appState.arapService.clearDemo()
+        appState.retroProxyService.httpPort = savedProxyPort
         appState.availableSerialDevices = savedSerialDevices
         appState.showSettings = false
         await waitFrames(150)
