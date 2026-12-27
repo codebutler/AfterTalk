@@ -102,12 +102,15 @@ if [[ "$USE_DOCKER" == "1" ]]; then
   fi
 
   HERO_APT_PKGS=""
+  DOCKER_EXTRA_ARGS=()
   if [[ "$HERO_MODE" == "1" ]]; then
-    HERO_APT_PKGS="swaybg waybar nautilus yaru-theme-gtk yaru-theme-icon ubuntu-wallpapers fonts-ubuntu adwaita-icon-theme gsettings-desktop-schemas dconf-cli dconf-gsettings-backend dbus shared-mime-info librsvg2-common xdg-user-dirs"
+    HERO_APT_PKGS="swaybg waybar nautilus fuse3 yaru-theme-gtk yaru-theme-icon ubuntu-wallpapers fonts-ubuntu adwaita-icon-theme gsettings-desktop-schemas dconf-cli dconf-gsettings-backend dbus shared-mime-info librsvg2-common xdg-user-dirs"
+    DOCKER_EXTRA_ARGS=(--cap-add SYS_ADMIN --device /dev/fuse)
   fi
 
   echo "==> Running headless Wayland (Sway) verification in Docker (swift:6.4.4-noble)..."
   docker run --rm \
+    "${DOCKER_EXTRA_ARGS[@]}" \
     -v "$ROOT_DIR":/src \
     -v "$OUT_DIR":/out \
     -v aftertalk-wayland-build:/src/.build \
@@ -338,12 +341,22 @@ SWAY_PID=""
 WAYBAR_PID=""
 APP_PID=""
 NAUTILUS_PID=""
+FUSE_PID=""
+FUSE_MOUNT_DIR=""
 DBUS_PID=""
 
 cleanup() {
   if [[ -n "$NAUTILUS_PID" ]] && kill -0 "$NAUTILUS_PID" 2>/dev/null; then
     kill "$NAUTILUS_PID" 2>/dev/null || true
     wait "$NAUTILUS_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$FUSE_MOUNT_DIR" ]]; then
+    fusermount3 -u "$FUSE_MOUNT_DIR" 2>/dev/null || umount "$FUSE_MOUNT_DIR" 2>/dev/null || true
+    rmdir "$FUSE_MOUNT_DIR" 2>/dev/null || true
+  fi
+  if [[ -n "$FUSE_PID" ]] && kill -0 "$FUSE_PID" 2>/dev/null; then
+    kill "$FUSE_PID" 2>/dev/null || true
+    wait "$FUSE_PID" 2>/dev/null || true
   fi
   if [[ -n "$APP_PID" ]] && kill -0 "$APP_PID" 2>/dev/null; then
     kill "$APP_PID" 2>/dev/null || true
@@ -402,35 +415,35 @@ export WAYLAND_DISPLAY="$(basename "$WAYLAND_SOCK")"
 export SWAYSOCK="$SWAY_SOCK"
 echo "==> Sway ready (WAYLAND_DISPLAY=$WAYLAND_DISPLAY)"
 
-echo "==> Launching AfterTalkGUI natively on Wayland..."
+  echo "==> Launching AfterTalkGUI natively on Wayland..."
 if [[ "$HERO_MODE" == "1" ]]; then
   command -v nautilus >/dev/null 2>&1 || { echo "Error: nautilus not found for --hero mode" >&2; exit 1; }
   CLEAN_HOME="$WORK_DIR/home"
-  MAC_HD_DIR="$CLEAN_HOME/Macintosh HD"
+  STAGE_HD_DIR="$WORK_DIR/stage/Macintosh HD"
   mkdir -p \
     "$CLEAN_HOME/.config/gtk-4.0" \
     "$CLEAN_HOME/.config/gtk-3.0" \
-    "$MAC_HD_DIR/System Folder" \
-    "$MAC_HD_DIR/Applications (Mac OS 9)" \
-    "$MAC_HD_DIR/Documents" \
-    "$MAC_HD_DIR/Utilities"
+    "$STAGE_HD_DIR/System Folder" \
+    "$STAGE_HD_DIR/Applications (Mac OS 9)" \
+    "$STAGE_HD_DIR/Documents" \
+    "$STAGE_HD_DIR/Utilities"
 
   # Populate identical Classic Mac items with valid MIME magic bytes so GNOME Files
-  # renders genuine native Adwaita folder, document, application, and video icons.
-  python3 - "$MAC_HD_DIR" <<'PY'
+  # renders genuine native Yaru folder, document, application, and video icons.
+  python3 - "$STAGE_HD_DIR" <<'PY'
 import os, struct, sys
 
 root = sys.argv[1]
-# Plain text document -> Adwaita text document icon
+# Plain text document -> Yaru text document icon
 with open(os.path.join(root, "QuickTime READ ME"), "w", encoding="utf-8") as f:
     f.write("QuickTime 4.1.2 for Mac OS 9\n\nWelcome to QuickTime.\n")
 
-# Minimal valid QuickTime movie header (ftypqt  ) -> Adwaita video icon
+# Minimal valid QuickTime movie header (ftypqt  ) -> Yaru video icon
 ftyp = struct.pack(">I4s4sI4s", 20, b"ftyp", b"qt  ", 0x20050300, b"qt  ")
 with open(os.path.join(root, "Sample Movie"), "wb") as f:
     f.write(ftyp + struct.pack(">I4s", 8, b"moov"))
 
-# Minimal valid ELF executable header -> Adwaita application/executable icon
+# Minimal valid ELF executable header -> Yaru application/executable icon
 elf_hdr = (
     b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 8 +
     struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0)
@@ -441,6 +454,93 @@ for app_name in ("SimpleText", "Disk Copy"):
         f.write(elf_hdr)
     os.chmod(p, 0o755)
 PY
+
+  # Mount Macintosh HD via real kernel FUSE 3 (fuse.aftertalk) under /media/<user>/Macintosh HD
+  # so GIO (GUnixVolumeMonitor) & Ubuntu Files (Nautilus) automatically display Macintosh HD
+  # as a mounted volume in the sidebar (with drive icon & eject button) and root the path bar
+  # directly at [drive icon] Macintosh HD with zero clipped "Home /".
+  MAC_HD_DIR="$STAGE_HD_DIR"
+  if [[ -c /dev/fuse ]] && pkg-config --exists fuse3 && command -v clang >/dev/null 2>&1; then
+    FUSE_HELPER="$WORK_DIR/fuse_stage"
+    cat > "$WORK_DIR/fuse_stage.c" <<'FUSEC'
+#define FUSE_USE_VERSION 31
+#include <fuse3/fuse.h>
+#include <string.h>
+#include <errno.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <stdio.h>
+
+static const char *src_root = NULL;
+static void fullpath(char *buf, size_t n, const char *path) {
+    snprintf(buf, n, "%s%s", src_root, path);
+}
+static int fs_getattr(const char *path, struct stat *st, struct fuse_file_info *fi) {
+    (void)fi;
+    char p[1024]; fullpath(p, sizeof(p), path);
+    return lstat(p, st) == -1 ? -errno : 0;
+}
+static int fs_readdir(const char *path, void *buf, fuse_fill_dir_t filler, off_t off, struct fuse_file_info *fi, enum fuse_readdir_flags fl) {
+    (void)off; (void)fi; (void)fl;
+    char p[1024]; fullpath(p, sizeof(p), path);
+    DIR *dp = opendir(p);
+    if (!dp) return -errno;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        struct stat st; memset(&st, 0, sizeof(st));
+        st.st_ino = de->d_ino; st.st_mode = de->d_type << 12;
+        if (filler(buf, de->d_name, &st, 0, 0)) break;
+    }
+    closedir(dp);
+    return 0;
+}
+static int fs_open(const char *path, struct fuse_file_info *fi) {
+    char p[1024]; fullpath(p, sizeof(p), path);
+    int fd = open(p, O_RDONLY);
+    if (fd == -1) return -errno;
+    close(fd);
+    return 0;
+}
+static int fs_read(const char *path, char *buf, size_t size, off_t offset, struct fuse_file_info *fi) {
+    (void)fi;
+    char p[1024]; fullpath(p, sizeof(p), path);
+    int fd = open(p, O_RDONLY);
+    if (fd == -1) return -errno;
+    ssize_t res = pread(fd, buf, size, offset);
+    int err = errno;
+    close(fd);
+    return res == -1 ? -err : (int)res;
+}
+static const struct fuse_operations ops = {
+    .getattr = fs_getattr, .readdir = fs_readdir, .open = fs_open, .read = fs_read,
+};
+int main(int argc, char *argv[]) {
+    if (argc < 3) return 1;
+    src_root = argv[1];
+    char *fargv[16]; int fargc = 0;
+    fargv[fargc++] = argv[0];
+    for (int i = 2; i < argc && fargc < 15; i++) fargv[fargc++] = argv[i];
+    return fuse_main(fargc, fargv, &ops, NULL);
+}
+FUSEC
+    if clang "$WORK_DIR/fuse_stage.c" $(pkg-config --cflags --libs fuse3) -o "$FUSE_HELPER" 2>/dev/null; then
+      MEDIA_MOUNT="/media/$(id -un)/Macintosh HD"
+      mkdir -p "$MEDIA_MOUNT"
+      "$FUSE_HELPER" "$STAGE_HD_DIR" -f -o ro,subtype=aftertalk,fsname=PowerMacG4 "$MEDIA_MOUNT" >"$WORK_DIR/fuse.log" 2>&1 &
+      FUSE_PID=$!
+      for _ in $(seq 1 30); do
+        if grep -q "Macintosh\\\\040HD" /proc/self/mountinfo 2>/dev/null; then
+          FUSE_MOUNT_DIR="$MEDIA_MOUNT"
+          MAC_HD_DIR="$MEDIA_MOUNT"
+          echo "==> Mounted Macintosh HD via FUSE 3 (fuse.aftertalk) at $MEDIA_MOUNT"
+          break
+        fi
+        sleep 0.1
+      done
+    fi
+  fi
 
   # Configure authentic Ubuntu 24.04 Libadwaita Light or Dark appearance for Nautilus.
   # Important: NEVER set GTK_THEME for Libadwaita Nautilus 46 — legacy GTK4 stylesheets
@@ -476,6 +576,7 @@ if idx != -1:
     end = data.find(b"</interface>", idx) + 12
     xml = data[start:end].decode("utf-8")
     xml = xml.replace('<property name="height-request">380</property>', '<property name="height-request">300</property>', 1)
+    xml = xml.replace('<property name="max-sidebar-width">240</property>', '<property name="min-sidebar-width">177</property>\n            <property name="max-sidebar-width">240</property>', 1)
     xml = xml.replace('<condition>max-width: 682sp</condition>', '<condition>max-width: 500sp</condition>', 1)
     open(sys.argv[1], "w", encoding="utf-8").write(xml)
 PY
@@ -523,6 +624,7 @@ PY
   LIBGL_ALWAYS_SOFTWARE=1 \
   AFTERTALK_NO_TELEMETRY=1 \
   AFTERTALK_WAYLAND_HERO=1 \
+  AFTERTALK_FORCE_ACTIVE=1 \
   AFTERTALK_APPEARANCE="$APPEARANCE" \
     "$GUI_BIN" >"$APP_LOG" 2>&1 &
   APP_PID=$!
