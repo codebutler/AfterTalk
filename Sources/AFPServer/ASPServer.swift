@@ -210,6 +210,9 @@ public actor ASPServer: AFPServerTransport {
 
     // Server info for GetStatus
     private var serverInfoPayload: Data = Data()
+    /// Optional per-requester `FPGetSrvrInfo` provider (e.g. so verified P2P peers
+    /// receive `"No User Authent"` even when local LAN `allowGuest == false`).
+    private var serverInfoProvider: (@Sendable (AppleTalkAddress) -> Data)?
 
     // NBP registration
     private var registeredNames: [(object: String, type: String, zone: String)] = []
@@ -302,6 +305,16 @@ public actor ASPServer: AFPServerTransport {
     /// Set the server info payload (built by AFPServer)
     public func setServerInfo(_ payload: Data) {
         self.serverInfoPayload = payload
+    }
+
+    /// Set an optional per-requester `FPGetSrvrInfo` provider evaluated on each `ASPGetStatus`
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 11 p. 11-26, Ch. 13 pp. 13-95–13-97).
+    ///
+    /// Used by ``AFPServerCore`` to advertise `"No User Authent"` to verified P2P peer
+    /// networks even when local LAN `allowGuest == false`, while continuing to serve the
+    /// restricted local LAN status block to non-P2P requesters.
+    public func setServerInfoProvider(_ provider: (@Sendable (AppleTalkAddress) -> Data)?) {
+        self.serverInfoProvider = provider
     }
 
     /// Register a name for NBP advertisement
@@ -603,12 +616,19 @@ public actor ASPServer: AFPServerTransport {
     private func handleGetStatusRequest(header: ATPHeader, from datagram: AppleTalkDatagram) async {
         logger.debug("GetStatus request from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
+        let requester = AppleTalkAddress(
+            network: datagram.sourceNet,
+            node: datagram.sourceNode,
+            socket: datagram.sourceSocket
+        )
+        let payload = serverInfoProvider?(requester) ?? serverInfoPayload
+
         // Split across ATP response packets (<= 578B each) and honor the caller's ATP bitmap
         // so partial retransmissions only resend requested sequence numbers.
         let allPackets = Self.responsePackets(
             transactionID: header.transactionID,
             errorCode: 0,
-            payload: serverInfoPayload
+            payload: payload
         )
         let wanted = header.bitmapOrSeq
         let packets = wanted == 0

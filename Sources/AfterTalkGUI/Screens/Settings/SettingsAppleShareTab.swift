@@ -187,17 +187,45 @@ extension SettingsScreen {
                             let isSel = (sharing.selectedVolumeIndex == Int32(i))
                             let textCol = UI.platinumRowTextColor(selected: isSel)
                             let overrideCount = appState.p2pService.snapshot.trustedPeers.filter { $0.shareOverrides[v.name] != nil }.count
-                            let shortAudience: String = {
+                            let isGlobalRO = sharing.readOnly
+                            let isFolderRO = v.isReadOnly
+                            let audienceDisplay: (label: String, tooltip: String?) = {
                                 switch v.p2pAudience {
-                                case .localLANOnly: return "LAN Only"
-                                case .trustedReadOnly: return "Read-Only"
-                                case .trustedReadWrite: return "Read & Write"
-                                case .publicReadOnly: return "Public"
+                                case .localLANOnly:
+                                    if isGlobalRO {
+                                        return ("LAN Only (RO)", "Global Read-only access is enabled for all shared folders.")
+                                    } else if isFolderRO {
+                                        return ("LAN Only (RO)", "This shared folder is set to read-only.")
+                                    }
+                                    return ("LAN Only", nil)
+                                case .trustedReadOnly:
+                                    return (
+                                        "Read-Only",
+                                        isGlobalRO ? "Global Read-only access is enabled for all shared folders." : nil
+                                    )
+                                case .trustedReadWrite:
+                                    if isGlobalRO {
+                                        return (
+                                            "Read-Only (global)",
+                                            "Peer Access is set to Read & Write, but global Read-only access clamps all shared folders to read-only."
+                                        )
+                                    } else if isFolderRO {
+                                        return (
+                                            "Read-Only (folder)",
+                                            "Peer Access is set to Read & Write, but this folder is set to read-only."
+                                        )
+                                    }
+                                    return ("Read & Write", nil)
+                                case .publicReadOnly:
+                                    return (
+                                        "Public",
+                                        isGlobalRO ? "Global Read-only access is enabled for all shared folders." : nil
+                                    )
                                 }
                             }()
                             let p2pSummary = overrideCount > 0
-                                ? "\(shortAudience) · +\(overrideCount)"
-                                : shortAudience
+                                ? "\(audienceDisplay.label) · +\(overrideCount)"
+                                : audienceDisplay.label
 
                             TableNextRow()
                             if isSel {
@@ -222,6 +250,7 @@ extension SettingsScreen {
                             }
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                             .onDoubleClicked {
+                                guard !sharing.isStarting else { return }
                                 sharing.selectedVolumeIndex = Int32(i)
                                 appState.p2pService.showFolderEditModal = true
                             }
@@ -231,8 +260,14 @@ extension SettingsScreen {
                                 .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                             TableNextColumn()
-                            Text(p2pSummary)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            if let tip = audienceDisplay.tooltip {
+                                Text(p2pSummary)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                    .tooltip(tip)
+                            } else {
+                                Text(p2pSummary)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            }
                         }
                     }
                 }
@@ -243,7 +278,8 @@ extension SettingsScreen {
 
             Spacing()
 
-            BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
+            let canRemoveSelected = hasSelectedVolume && (!sharing.isRunning || sharing.volumes.count > 1)
+            BeginDisabled(sharing.isStarting) { [self] in
                 Button("Add...", size: ImVec2(76, 0)) { [self] in
                     let urls = PlatformBridge.chooseOpenURLs(
                         title: "Share Folder",
@@ -257,16 +293,23 @@ extension SettingsScreen {
                     }
                 }
                 SameLine(spacing: 8)
-                BeginDisabled(!hasSelectedVolume) { [self] in
-                    Button("Remove", size: ImVec2(76, 0)) { [self] in
-                        sharing.removeSelectedVolume()
+                BeginDisabled(!canRemoveSelected) { [self] in
+                    if sharing.isRunning && hasSelectedVolume && sharing.volumes.count <= 1 {
+                        Button("Remove", size: ImVec2(76, 0)) { [self] in
+                            sharing.removeSelectedVolume()
+                        }
+                        .tooltip("AppleShare requires at least one shared folder while running.", allowWhenDisabled: true)
+                    } else {
+                        Button("Remove", size: ImVec2(76, 0)) { [self] in
+                            sharing.removeSelectedVolume()
+                        }
                     }
                 }
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(!hasSelectedVolume) { [self] in
-                Button("Edit...", size: ImVec2(76, 0)) { [self] in
-                    appState.p2pService.showFolderEditModal = true
+                SameLine(spacing: 8)
+                BeginDisabled(!hasSelectedVolume) { [self] in
+                    Button("Edit...", size: ImVec2(76, 0)) { [self] in
+                        appState.p2pService.showFolderEditModal = true
+                    }
                 }
             }
 
@@ -350,8 +393,14 @@ extension SettingsScreen {
                     get: { sharing.volumes[idx].name },
                     set: { val in
                         guard val != sharing.volumes[idx].name else { return }
-                        sharing.volumes[idx].name = val
-                        sharing.persistConfig()
+                        sharing.updateVolume(at: idx, name: val)
+                    }
+                )
+                let folderROBinding = Binding<Bool>(
+                    get: { sharing.volumes[idx].isReadOnly },
+                    set: { val in
+                        guard val != sharing.volumes[idx].isReadOnly else { return }
+                        sharing.updateVolume(at: idx, isReadOnly: val)
                     }
                 )
                 let audienceBinding = Binding<Int32>(
@@ -360,12 +409,11 @@ extension SettingsScreen {
                         let all = AFPP2PAudience.allCases
                         guard newVal >= 0 && Int(newVal) < all.count,
                               all[Int(newVal)] != sharing.volumes[idx].p2pAudience else { return }
-                        sharing.volumes[idx].p2pAudience = all[Int(newVal)]
-                        sharing.persistConfig()
+                        sharing.updateVolume(at: idx, p2pAudience: all[Int(newVal)])
                     }
                 )
 
-                BeginDisabled(sharing.isRunning || sharing.isStarting) {
+                BeginDisabled(sharing.isStarting) {
                     Text("Volume Name:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: lblX)
                     SetNextItemWidth(fldW)
@@ -376,14 +424,38 @@ extension SettingsScreen {
                 SameLine(offsetFromStartX: lblX)
                 Text(vol.path).alignTextToFramePadding()
 
-                Text("Peer Access:").alignTextToFramePadding()
+                Text("Access:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: lblX)
-                Combo(
-                    "##fs_modal_p2p_audience",
-                    currentItem: audienceBinding,
-                    items: AFPP2PAudience.allCases.map(\.displayLabel)
-                )
-                .itemWidth(fldW)
+                if sharing.readOnly {
+                    BeginDisabled(true) {
+                        Checkbox("Read-only (global Read-only access is on)", value: .constant(true))
+                    }
+                } else {
+                    BeginDisabled(sharing.isStarting) {
+                        Checkbox("Read-only", value: folderROBinding)
+                    }
+                }
+
+                BeginDisabled(sharing.isStarting) {
+                    Text("Peer Access:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: lblX)
+                    if (sharing.readOnly || vol.isReadOnly) && vol.p2pAudience == .trustedReadWrite {
+                        Combo(
+                            "##fs_modal_p2p_audience",
+                            currentItem: audienceBinding,
+                            items: AFPP2PAudience.allCases.map(\.displayLabel)
+                        )
+                        .itemWidth(fldW)
+                        .tooltip("Effective peer access is clamped to Read-Only while read-only access is enabled.")
+                    } else {
+                        Combo(
+                            "##fs_modal_p2p_audience",
+                            currentItem: audienceBinding,
+                            items: AFPP2PAudience.allCases.map(\.displayLabel)
+                        )
+                        .itemWidth(fldW)
+                    }
+                }
 
                 Spacing()
                 let peers = p2p.snapshot.trustedPeers
@@ -433,6 +505,10 @@ extension SettingsScreen {
                 DialogButtonBar(
                     trailing: [
                         DialogButton("Done", minWidth: 84, isDefault: true) {
+                            if sharing.volumes[idx].name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                let fallback = URL(fileURLWithPath: sharing.volumes[idx].path).lastPathComponent
+                                sharing.updateVolume(at: idx, name: fallback.isEmpty ? "Shared" : fallback)
+                            }
                             p2p.showFolderEditModal = false
                             CloseCurrentPopup.now()
                         },

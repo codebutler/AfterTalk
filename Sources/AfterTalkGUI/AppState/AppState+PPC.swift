@@ -19,6 +19,57 @@ extension AppState {
         SetWindowFocus.now(AfterTalkWindowID.programLinking)
     }
 
+    /// Open (or bring to front) the Classic Mac OS 9 Platinum Script Editor window.
+    func openScriptEditorWindow() {
+        if availableInterfaces.isEmpty {
+            refreshInterfaces()
+        }
+        // Sync any live fetched 'aete' dictionaries from Program Linking into the highlighter.
+        if !ppcService.dictionaries.isEmpty {
+            scriptEditorService.activeDictionaries = ppcService.dictionaries
+        }
+        showScriptEditor = true
+        SetWindowFocus.now(AfterTalkWindowID.scriptEditor)
+    }
+
+    /// Open the Script Editor pre-targeted to the currently selected Program Linking host & app.
+    func openScriptEditorFromProgramLinking() {
+        if !ppcService.dictionaries.isEmpty {
+            scriptEditorService.activeDictionaries = ppcService.dictionaries
+        }
+        let choices = scriptEditorService.targetChoices(from: ppcService)
+        if ppcService.activeTransportMode == .eppcTCP {
+            let trimmed = ppcService.eppcHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            let portVal = UInt16(ppcService.eppcPort) ?? PPCConstants.defaultEPPCPort
+            if let idx = choices.firstIndex(where: {
+                if case .eppcHost(let h, let p) = $0.kind { return h == trimmed && p == portVal }
+                return false
+            }) {
+                scriptEditorService.selectedTargetIndex = Int32(idx)
+            }
+        } else if let selected = ppcService.selectedHost,
+                  let idx = choices.firstIndex(where: {
+                      if case .appleTalkHost(let h) = $0.kind { return h.id == selected.id }
+                      return false
+                  }) {
+            scriptEditorService.selectedTargetIndex = Int32(idx)
+        }
+        showScriptEditor = true
+        SetWindowFocus.now(AfterTalkWindowID.scriptEditor)
+    }
+
+    /// Open Program Linking switched directly to the live Scripting Dictionary (`GetAETE`) tab
+    /// from the Script Editor's `Open Dictionary...` toolbar button.
+    func openDictionaryFromScriptEditor() {
+        ppcService.selectedTabIndex = 1
+        openProgramLinkingWindow()
+        if ppcService.dictionaries.isEmpty && ppcService.selectedPort != nil && !ppcService.isDemoMode {
+            ppcService.fetchDictionary { [weak self] iface in
+                self?.shouldUseHelper(forInterface: iface) ?? false
+            }
+        }
+    }
+
     /// Open the Program Linking window pre-selected on a specific Chooser Remote Control host
     /// and immediately trigger `IPCListPorts` to populate its running linkable applications.
     func openProgramLinkingWindow(for endpoint: RemoteControlProgramLinkingEndpoint) {

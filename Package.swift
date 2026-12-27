@@ -168,6 +168,17 @@ var packageTargets: [Target] = [
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ]
     ),
+
+    // Pure-Swift, WASI-safe AppleScript interpreter, syntax highlighter & live 'aete' resolver
+    .target(
+        name: "AppleScriptEngine",
+        dependencies: [
+            "PPCToolbox",
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+        ]
+    ),
     // Classic Mac NetBoot Server (TFTP + BSDP ProxyDHCP + optional NetBoot 1.0 BOOTP backed by AFPServer)
     .target(
         name: "NetBootServer",
@@ -282,6 +293,7 @@ var packageTargets: [Target] = [
             "MacIPGateway",
             "PAPProtocol",
             "PPCToolbox",
+            "AppleScriptEngine",
             "TimeServer",
             "ARAPServer",
             "NetBootServer",
@@ -345,6 +357,7 @@ var packageTargets: [Target] = [
             "MacIPGateway",
             "PAPProtocol",
             "PPCToolbox",
+            "AppleScriptEngine",
             "TimeServer",
             "ARAPServer",
             "NetBootServer",
@@ -427,6 +440,12 @@ var packageTargets: [Target] = [
             "PPCToolbox", "AppleTalkCore", "AFPProtocol", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ]
+    ),
+    .testTarget(
+        name: "AppleScriptEngineTests",
+        dependencies: [
+            "AppleScriptEngine", "PPCToolbox", "AppleTalkCore", "Utilities",
         ]
     ),
     .testTarget(
@@ -515,6 +534,7 @@ var packageTargets: [Target] = [
             "NetBootServer",
             "PAPProtocol",
             "PPCToolbox",
+            "AppleScriptEngine",
             "RetroProxy",
             "TimeServer",
             "Utilities",
@@ -620,6 +640,7 @@ let strictMemorySafetyTargets: Set<String> = [
     "AppleNetworkAssistant",
     "TimbuktuProtocol",
     "PPCToolbox",
+    "AppleScriptEngine",
     "NetBootServer",
     "MacIPGateway",
     "ARAPServer",
@@ -721,6 +742,11 @@ let package = Package(
         .library(
             name: "PPCToolbox",
             targets: ["PPCToolbox"]
+        ),
+        // Pure-Swift AppleScript interpreter & syntax highlighter
+        .library(
+            name: "AppleScriptEngine",
+            targets: ["AppleScriptEngine"]
         ),
         // MacIP Gateway (IP over AppleTalk + zero-root userspace NAT)
         .library(

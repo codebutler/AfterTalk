@@ -1032,3 +1032,52 @@ void PlatinumRenderSelectableText(
     if (platinum_invert || platinum_inactive_sel)
         ImGui::PopStyleColor();
 }
+
+extern "C" bool CImGui_GetLastInputTextMultilineOverlayInfo(
+    const char* label,
+    CImGui_MultilineOverlayInfo* outInfo)
+{
+    if (!outInfo || !GImGui)
+        return false;
+    outInfo->valid = false;
+    outInfo->drawList = nullptr;
+
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* parent = g.CurrentWindow;
+    if (!parent || !label)
+        return false;
+
+    const ImGuiID id = parent->GetID(label);
+    ImGuiWindow* child = nullptr;
+    for (int i = parent->DC.ChildWindows.Size - 1; i >= 0; i--)
+    {
+        ImGuiWindow* candidate = parent->DC.ChildWindows[i];
+        if (candidate && candidate->ChildId == id)
+        {
+            child = candidate;
+            break;
+        }
+    }
+    if (!child || !child->DrawList)
+        return false;
+
+    ImGuiInputTextState* state = ImGui::GetInputTextState(id);
+    const float scrollX = (state && g.ActiveId == id) ? state->Scroll.x : 0.0f;
+    const float scrollY = child->Scroll.y;
+
+    outInfo->drawList = child->DrawList;
+    outInfo->originX = child->Pos.x + g.Style.FramePadding.x - scrollX;
+    outInfo->originY = child->Pos.y + g.Style.FramePadding.y - scrollY;
+    outInfo->clipMinX = child->InnerClipRect.Min.x;
+    outInfo->clipMinY = child->InnerClipRect.Min.y;
+    outInfo->clipMaxX = child->InnerClipRect.Max.x;
+    outInfo->clipMaxY = child->InnerClipRect.Max.y;
+    outInfo->lineHeight = g.FontSize;
+    outInfo->scrollX = scrollX;
+    outInfo->scrollY = scrollY;
+    outInfo->cursorByteOffset = (state && g.ActiveId == id) ? state->GetCursorPos() : -1;
+    outInfo->selectionStart = (state && g.ActiveId == id) ? state->GetSelectionStart() : -1;
+    outInfo->selectionEnd = (state && g.ActiveId == id) ? state->GetSelectionEnd() : -1;
+    outInfo->valid = true;
+    return true;
+}

@@ -23,7 +23,6 @@ public actor AFPSessionHandler {
     let id: UInt32
     let config: AFPServerConfig
     private var serverName: String { config.serverName }
-    let volumes: [any AFPServerVolume]
     let shared: AFPServerSharedState
     let connectedSince = Date()
 
@@ -49,11 +48,15 @@ public actor AFPSessionHandler {
     var isGuest = false
     var username: String?
     var negotiatedVersion: String = "AFPVersion 2.1"
-    var openVolumes: [UInt16: any AFPServerVolume] = [:]
+    /// AFP `VolumeID`s currently opened by this session (`FPOpenVol`).
+    /// Always resolved against `shared.volume(id:)` so live volume removals and metadata
+    /// updates take effect immediately without stale snapshots.
+    var openVolumes: Set<UInt16> = []
     var openForks: [UInt16: OpenFork] = [:]
     var nextForkRef: UInt16 = 1
 
     struct OpenFork {
+        let volumeID: UInt16
         let volume: any AFPServerVolume
         let handle: any ForkHandle
         let isResourceFork: Bool
@@ -104,19 +107,31 @@ public actor AFPSessionHandler {
     /// AFP access mode bit 1: the fork is opened for writing.
     static let writeAccess: UInt16 = 0x0002
 
-    init(session: any AFPServerSession, id: UInt32, config: AFPServerConfig, volumes: [any AFPServerVolume], shared: AFPServerSharedState) {
+    init(session: any AFPServerSession, id: UInt32, config: AFPServerConfig, shared: AFPServerSharedState) {
         self.session = session
         self.id = id
         self.config = config
-        self.volumes = volumes
         self.shared = shared
+    }
+
+    /// Convenience initializer for unit tests that supply a static volume array alongside `shared`.
+    init(session: any AFPServerSession, id: UInt32, config: AFPServerConfig, volumes: [any AFPServerVolume], shared: AFPServerSharedState) {
+        if !volumes.isEmpty && shared.allVolumes().isEmpty {
+            for volume in volumes {
+                _ = shared.addVolume(volume, access: config.access(for: volume.volumeID))
+            }
+        }
+        self.init(session: session, id: id, config: config, shared: shared)
     }
 
     /// A session handler outside a running server (tests, a single session).
     public init(session: any AFPServerSession, serverName: String, volumes: [any AFPServerVolume]) {
+        let cfg = AFPServerConfig(serverName: serverName, interface: "", localNode: 0)
         self.init(
-            session: session, id: 0, config: AFPServerConfig(serverName: serverName, interface: "", localNode: 0),
-            volumes: volumes, shared: AFPServerSharedState()
+            session: session,
+            id: 0,
+            config: cfg,
+            shared: AFPServerSharedState(users: cfg.users, volumes: volumes, volumeAccess: cfg.volumeAccess)
         )
     }
 
@@ -133,6 +148,9 @@ public actor AFPSessionHandler {
     /// What the host sees of this session.
     func snapshot() -> AFPServerSessionInfo {
         let origin = resolvedSessionOrigin
+        let activeOpenVolNames = openVolumes
+            .sorted()
+            .compactMap { shared.volume(id: $0)?.name }
         return AFPServerSessionInfo(
             id: id, aspSessionID: session.sessionID, client: session.workstationAddress,
             clientDescription: origin.peerDisplayName ?? session.clientDescription,
@@ -141,9 +159,59 @@ public actor AFPSessionHandler {
             userName: isLoggedIn ? (username ?? origin.peerDisplayName ?? "") : "",
             isLoggedIn: isLoggedIn, isGuest: isLoggedIn && isGuest,
             openForks: openForks.count,
-            openVolumes: openVolumes.sorted { $0.key < $1.key }.map(\.value.name),
+            openVolumes: activeOpenVolNames,
             connectedSince: connectedSince
         )
+    }
+
+    /// Cleanly invalidate a volume removed live from the server: removes it from `openVolumes`,
+    /// purges its `desktopRefs`, releases all byte-range locks held by forks on that volume, and
+    /// closes every open fork referencing `volumeID` (`reason: .cleanup`).
+    ///
+    /// Subsequent client commands referencing the stale `VolumeID`, `DTRefNum`, or `OForkRefNum`
+    /// return `kFPParamErr (-5019)` per *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-47, 13-55–13-145,
+    /// while all other mounted volumes on this session remain untouched.
+    func invalidateVolume(_ volumeID: UInt16) async {
+        openVolumes.remove(volumeID)
+        desktopRefs = desktopRefs.filter { $0.value != volumeID }
+        let staleForkRefs = openForks
+            .filter { $0.value.volumeID == volumeID }
+            .sorted { $0.key < $1.key }
+        var toClose: [OpenFork] = []
+        for (ref, fork) in staleForkRefs {
+            openForks.removeValue(forKey: ref)
+            shared.byteRangeLocks.release(sessionID: id, forkRef: ref)
+            toClose.append(fork)
+        }
+        for fork in toClose {
+            try? await fork.handle.close(reason: .cleanup)
+        }
+    }
+
+    /// Resolve an open `VolumeID` against both this session's `openVolumes` set and the live
+    /// shared volume registry. Returns `nil` if never opened, already closed, or live-removed.
+    func openVolumeEntry(_ volumeID: UInt16) -> AFPServerSharedState.LiveVolumeEntry? {
+        guard openVolumes.contains(volumeID) else { return nil }
+        guard let entry = shared.volume(id: volumeID) else {
+            openVolumes.remove(volumeID)
+            desktopRefs = desktopRefs.filter { $0.value != volumeID }
+            return nil
+        }
+        return entry
+    }
+
+    /// Resolve an open fork reference (`OForkRefNum`) and verify its parent volume is still live.
+    /// If the volume was live-removed before `invalidateVolume` ran on this actor, removes and
+    /// closes the stale fork immediately and returns `nil` (caller returns `kFPParamErr -5019`).
+    func openForkEntry(_ forkRef: UInt16) async -> (OpenFork, AFPServerSharedState.LiveVolumeEntry)? {
+        guard let fork = openForks[forkRef] else { return nil }
+        guard let entry = shared.volume(id: fork.volumeID) else {
+            openForks.removeValue(forKey: forkRef)
+            shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef)
+            try? await fork.handle.close(reason: .cleanup)
+            return nil
+        }
+        return (fork, entry)
     }
 
     // MARK: - Session Lifecycle
@@ -489,13 +557,14 @@ public actor AFPSessionHandler {
     /// walking each element and each ascent by directory ID. Ascending past
     /// the volume root is refused. Volumes only ever see one validated
     /// name, never a composed path.
-    func resolve(_ volume: any AFPServerVolume, _ directoryID: UInt32, _ pathname: AFPPathname) async throws -> (directoryID: UInt32, name: String) {
+    func resolve(_ entry: AFPServerSharedState.LiveVolumeEntry, _ directoryID: UInt32, _ pathname: AFPPathname) async throws -> (directoryID: UInt32, name: String) {
+        let volume = entry.volume
         var directory = directoryID
         var steps = pathname.steps[...]
         // Directory ID 1 is the root's parent: its one child is the volume
         // (matched with authentic ASIP 6.2.0 MacRoman FastRelString, s1[0x2904c]).
         if directory == 1 {
-            guard case .name(let first)? = steps.first, MacRomanFastRelString.equal(first, volume.name) else {
+            guard case .name(let first)? = steps.first, MacRomanFastRelString.equal(first, entry.name) else {
                 throw AFPVolumeError(.paramErr, "bad pathname")
             }
             directory = 2
@@ -522,20 +591,20 @@ public actor AFPSessionHandler {
     }
 
     /// The object (directory ID, pathname) names, as its own parameters.
-    func lookUp(_ volume: any AFPServerVolume, _ directoryID: UInt32, _ pathname: AFPPathname) async throws -> ServerFileInfo {
-        let (directory, name) = try await resolve(volume, directoryID, pathname)
-        return try await volume.getFileDirParams(directoryID: directory, path: name)
+    func lookUp(_ entry: AFPServerSharedState.LiveVolumeEntry, _ directoryID: UInt32, _ pathname: AFPPathname) async throws -> ServerFileInfo {
+        let (directory, name) = try await resolve(entry, directoryID, pathname)
+        return try await entry.volume.getFileDirParams(directoryID: directory, path: name)
     }
 
     /// Volume ID, directory ID and pathname at offset 2, resolved on an
-    /// open volume: the volume, the holding directory and the single name.
-    func target(_ payload: Data) async throws -> (any AFPServerVolume, UInt32, String, AFPRequestReader) {
+    /// open volume: the live volume entry, the holding directory and the single name.
+    func target(_ payload: Data) async throws -> (AFPServerSharedState.LiveVolumeEntry, UInt32, String, AFPRequestReader) {
         var reader = AFPRequestReader(payload, at: 2)
         let volumeID = try reader.u16()
         let directoryID = try reader.u32()
         let pathname = try reader.pathname()
-        guard let volume = openVolumes[volumeID] else { throw AFPVolumeError(.paramErr) }
-        let (directory, name) = try await resolve(volume, directoryID, pathname)
-        return (volume, directory, name, reader)
+        guard let entry = openVolumeEntry(volumeID) else { throw AFPVolumeError(.paramErr) }
+        let (directory, name) = try await resolve(entry, directoryID, pathname)
+        return (entry, directory, name, reader)
     }
 }

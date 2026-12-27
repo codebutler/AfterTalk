@@ -155,6 +155,7 @@ targets:
           - "-lMacIPGateway"
           - "-lPAPProtocol"
           - "-lPPCToolbox"
+          - "-lAppleScriptEngine"
           - "-lTimeServer"
           - "-lARAPServer"
           - "-lNetBootServer"
@@ -182,6 +183,7 @@ targets:
       - target: MacIPGateway
       - target: PAPProtocol
       - target: PPCToolbox
+      - target: AppleScriptEngine
       - target: TimeServer
       - target: ARAPServer
       - target: NetBootServer
@@ -358,6 +360,7 @@ targets:
       - target: NetBootServer
       - target: PAPProtocol
       - target: PPCToolbox
+      - target: AppleScriptEngine
       - target: RetroProxy
       - target: Shared
       - target: TimeServer
@@ -626,6 +629,27 @@ targets:
       - package: swift-nio
         product: NIOPosix
 
+  AppleScriptEngine:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/AppleScriptEngine
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: AppleScriptEngine
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
+    dependencies:
+      - target: PPCToolbox
+      - target: AppleTalkCore
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+
   TimeServer:
     type: library.static
     platform: macOS
@@ -871,6 +895,7 @@ schemes:
         MacIPGateway: all
         PAPProtocol: all
         PPCToolbox: all
+        AppleScriptEngine: all
         TimeServer: all
         ARAPServer: all
         NetBootServer: all

@@ -550,5 +550,80 @@ struct SharedConfigAndParityTests {
 
         _ = try await backend.stopService(serviceID: "dialin_ppp", graceSeconds: nil, message: nil)
     }
+
+    @Test("MCP afp_server service_action supports live list_volumes, add_volume, update_volume, and remove_volume")
+    func mcpAFPServerLiveVolumeActions() async throws {
+        let dir1 = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-live-vol1-\(UUID().uuidString)")
+        let dir2 = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-live-vol2-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: dir1)
+            try? FileManager.default.removeItem(at: dir2)
+        }
+
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        defer { Task { await backend.shutdown() } }
+        _ = try await backend.startService(
+            kind: "afp_server",
+            config: [
+                "enable_appletalk": .bool(false),
+                "enable_tcp": .bool(true),
+                "tcp_host": .string("127.0.0.1"),
+                "tcp_port": .int(0),
+                "enable_bonjour": .bool(false),
+                "enable_slp": .bool(false),
+                "volumes": .array([
+                    .object(["name": .string("First"), "local_path": .string(dir1.path)]),
+                ]),
+            ],
+            serviceID: "afp_live_vol"
+        )
+        defer {
+            Task { _ = try? await backend.stopService(serviceID: "afp_live_vol", graceSeconds: nil, message: nil) }
+        }
+
+        let initial = try await backend.serviceAction(serviceID: "afp_live_vol", action: "list_volumes", params: nil)
+        #expect(initial.objectValue?["count"]?.intValue == 1)
+
+        let added = try await backend.serviceAction(
+            serviceID: "afp_live_vol",
+            action: "add_volume",
+            params: [
+                "name": .string("Second"),
+                "local_path": .string(dir2.path),
+                "read_only": .bool(false),
+                "p2p_audience": .string("trusted_rw"),
+            ]
+        )
+        #expect(added.objectValue?["ok"]?.boolValue == true)
+        let secondID = try #require(added.objectValue?["volume_id"]?.intValue)
+
+        let updated = try await backend.serviceAction(
+            serviceID: "afp_live_vol",
+            action: "update_volume",
+            params: [
+                "volume_id": .int(secondID),
+                "new_name": .string("SecondRenamed"),
+                "read_only": .bool(true),
+            ]
+        )
+        #expect(updated.objectValue?["ok"]?.boolValue == true)
+
+        let listed = try await backend.serviceAction(serviceID: "afp_live_vol", action: "list_volumes", params: nil)
+        let vols = listed.objectValue?["volumes"]?.arrayValue ?? []
+        #expect(vols.count == 2)
+        #expect(vols.contains { $0.objectValue?["name"]?.stringValue == "SecondRenamed" && $0.objectValue?["is_read_only"]?.boolValue == true })
+
+        let removed = try await backend.serviceAction(
+            serviceID: "afp_live_vol",
+            action: "remove_volume",
+            params: ["volume_id": .int(secondID)]
+        )
+        #expect(removed.objectValue?["ok"]?.boolValue == true)
+
+        let afterRemove = try await backend.serviceAction(serviceID: "afp_live_vol", action: "list_volumes", params: nil)
+        #expect(afterRemove.objectValue?["count"]?.intValue == 1)
+    }
 }
 #endif

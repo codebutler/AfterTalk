@@ -18,12 +18,20 @@ struct SharedVolumeConfig: Identifiable, Codable, Equatable {
     var name: String
     var path: String
     var p2pAudience: AFPP2PAudience
+    var isReadOnly: Bool
 
-    init(id: UUID = UUID(), name: String, path: String, p2pAudience: AFPP2PAudience = .localLANOnly) {
+    init(
+        id: UUID = UUID(),
+        name: String,
+        path: String,
+        p2pAudience: AFPP2PAudience = .localLANOnly,
+        isReadOnly: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.path = path
         self.p2pAudience = p2pAudience
+        self.isReadOnly = isReadOnly
     }
 
     init(from decoder: any Decoder) throws {
@@ -32,6 +40,39 @@ struct SharedVolumeConfig: Identifiable, Codable, Equatable {
         name = try c.decode(String.self, forKey: .name)
         path = try c.decode(String.self, forKey: .path)
         p2pAudience = try c.decodeIfPresent(AFPP2PAudience.self, forKey: .p2pAudience) ?? .localLANOnly
+        isReadOnly = try c.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? false
+    }
+}
+
+/// Thread-safe live metadata table backing `P2PManager.makeAFPAccessResolver` so live
+/// shared-folder adds, removes, renames, read-only toggles, and P2P audience edits take
+/// effect immediately for connected P2P peers without restarting `AFPServerCore`.
+private final class LiveVolumeMetaRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
+
+    func reset(_ map: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)]) {
+        lock.lock()
+        entries = map
+        lock.unlock()
+    }
+
+    func set(volumeID: UInt16, name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool) {
+        lock.lock()
+        entries[volumeID] = (name, defaultAudience, isReadOnly)
+        lock.unlock()
+    }
+
+    func remove(volumeID: UInt16) {
+        lock.lock()
+        entries.removeValue(forKey: volumeID)
+        lock.unlock()
+    }
+
+    func lookup(volumeID: UInt16) -> (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[volumeID]
     }
 }
 
@@ -106,6 +147,10 @@ final class FileSharingService {
 
     private var serverCore: AFPServerCore?
     private var serverTask: Task<Void, Never>?
+    /// Maps each `SharedVolumeConfig.id` to its live AFP `VolumeID` while `serverCore` is running.
+    private var liveVolumeIDs: [UUID: UInt16] = [:]
+    /// Thread-safe live metadata table queried by `P2PManager.makeAFPAccessResolver`.
+    private let liveVolumeMeta = LiveVolumeMetaRegistry()
     var onServerStateChanged: ((AFPServerCore?) -> Void)?
     var p2pManagerProvider: (() -> P2PManager?)?
 
@@ -159,22 +204,271 @@ final class FileSharingService {
         selectedVolumeIndex = volumes.isEmpty ? -1 : 0
     }
 
+    /// Effective read-only status for `volume`, combining global `readOnly` and per-folder `isReadOnly`.
+    func effectiveReadOnly(for volume: SharedVolumeConfig) -> Bool {
+        readOnly || volume.isReadOnly
+    }
+
+    /// Add a shared folder from the UI. When AppleShare is already running, registers the
+    /// volume live on `AFPServerCore` without restarting the server.
     func addVolume(url: URL) {
         let name = url.lastPathComponent.isEmpty ? "Shared" : url.lastPathComponent
         guard !volumes.contains(where: { $0.path == url.path }) else { return }
-        volumes.append(SharedVolumeConfig(name: name, path: url.path))
+        if isRunning {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+                errorMessage = "Folder does not exist: \(url.path)"
+                return
+            }
+            errorMessage = ""
+        }
+        let vol = SharedVolumeConfig(name: name, path: url.path)
+        volumes.append(vol)
         selectedVolumeIndex = Int32(volumes.count - 1)
         persistConfig()
+        if isRunning, let core = serverCore {
+            let effectiveRO = effectiveReadOnly(for: vol)
+            let guestAllowed = allowGuest
+            Task { @MainActor [weak self] in
+                guard let self, self.serverCore != nil else { return }
+                await self.registerLiveVolume(vol, on: core, effectiveReadOnly: effectiveRO, guestAllowed: guestAllowed)
+            }
+        }
     }
 
+    /// Add a shared folder asynchronously (used by MCP live `add_volume` action), registering
+    /// it immediately on the running `AFPServerCore` when active.
+    @discardableResult
+    func addVolumeLive(
+        name: String,
+        path: String,
+        isReadOnly: Bool = false,
+        p2pAudience: AFPP2PAudience = .localLANOnly
+    ) async -> (volume: SharedVolumeConfig, volumeID: UInt16?)? {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+            errorMessage = "Folder does not exist: \(path)"
+            return nil
+        }
+        guard !volumes.contains(where: { $0.path == path }) else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmed.isEmpty ? (URL(fileURLWithPath: path).lastPathComponent) : trimmed
+        let vol = SharedVolumeConfig(
+            name: resolvedName.isEmpty ? "Shared" : resolvedName,
+            path: path,
+            p2pAudience: p2pAudience,
+            isReadOnly: isReadOnly
+        )
+        errorMessage = ""
+        volumes.append(vol)
+        selectedVolumeIndex = Int32(volumes.count - 1)
+        persistConfig()
+        if isRunning, let core = serverCore {
+            let vid = await registerLiveVolume(
+                vol,
+                on: core,
+                effectiveReadOnly: effectiveReadOnly(for: vol),
+                guestAllowed: allowGuest
+            )
+            return (vol, vid)
+        }
+        return (vol, nil)
+    }
+
+    @discardableResult
+    private func registerLiveVolume(
+        _ vol: SharedVolumeConfig,
+        on core: AFPServerCore,
+        effectiveReadOnly: Bool,
+        guestAllowed: Bool
+    ) async -> UInt16 {
+        let vid = await core.allocateVolumeID()
+        liveVolumeIDs[vol.id] = vid
+        liveVolumeMeta.set(
+            volumeID: vid,
+            name: vol.name,
+            defaultAudience: vol.p2pAudience,
+            isReadOnly: effectiveReadOnly
+        )
+        let fsVol = LocalFilesystemVolume(
+            name: vol.name,
+            volumeID: vid,
+            rootPath: URL(fileURLWithPath: vol.path),
+            readOnly: effectiveReadOnly
+        )
+        let access = AFPVolumeAccess(
+            guestAllowed: guestAllowed,
+            guestReadOnly: effectiveReadOnly,
+            p2pAudience: vol.p2pAudience
+        )
+        await core.addVolume(fsVol, access: access)
+        return vid
+    }
+
+    /// Remove the currently selected shared folder. Refuses to remove the last folder while
+    /// AppleShare is running; otherwise unshares it live on `AFPServerCore` without restarting.
     func removeSelectedVolume() {
         let idx = Int(selectedVolumeIndex)
         guard idx >= 0, idx < volumes.count else { return }
-        volumes.remove(at: idx)
+        if (isRunning || isStarting) && volumes.count <= 1 {
+            return
+        }
+        let removed = volumes.remove(at: idx)
         if selectedVolumeIndex >= Int32(volumes.count) {
             selectedVolumeIndex = Int32(volumes.count) - 1
         }
         persistConfig()
+        if let vid = liveVolumeIDs.removeValue(forKey: removed.id) {
+            liveVolumeMeta.remove(volumeID: vid)
+            if let core = serverCore {
+                Task { @MainActor in
+                    await core.removeVolume(volumeID: vid)
+                }
+            }
+        }
+    }
+
+    /// Remove a shared folder by live `volumeID` or `name` (used by MCP `remove_volume`).
+    @discardableResult
+    func removeVolumeLive(volumeID: UInt16? = nil, name: String? = nil) async -> Bool {
+        if (isRunning || isStarting) && volumes.count <= 1 {
+            return false
+        }
+        let matchIndex: Int? = {
+            if let vid = volumeID, let uuid = liveVolumeIDs.first(where: { $0.value == vid })?.key {
+                return volumes.firstIndex(where: { $0.id == uuid })
+            }
+            if let name {
+                return volumes.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
+            }
+            return nil
+        }()
+        guard let idx = matchIndex else { return false }
+        let removed = volumes.remove(at: idx)
+        if selectedVolumeIndex >= Int32(volumes.count) {
+            selectedVolumeIndex = Int32(volumes.count) - 1
+        }
+        persistConfig()
+        if let vid = liveVolumeIDs.removeValue(forKey: removed.id) {
+            liveVolumeMeta.remove(volumeID: vid)
+            if let core = serverCore {
+                await core.removeVolume(volumeID: vid)
+            }
+        }
+        return true
+    }
+
+    /// Update a shared folder's name, per-folder read-only flag, and/or P2P audience.
+    /// Persists config and forwards the live update directly to the running `AFPServerCore`.
+    func updateVolume(
+        at index: Int,
+        name: String? = nil,
+        isReadOnly: Bool? = nil,
+        p2pAudience: AFPP2PAudience? = nil
+    ) {
+        guard index >= 0, index < volumes.count else { return }
+        if let name { volumes[index].name = name }
+        if let isReadOnly { volumes[index].isReadOnly = isReadOnly }
+        if let p2pAudience { volumes[index].p2pAudience = p2pAudience }
+        let updated = volumes[index]
+        persistConfig()
+
+        guard isRunning, let core = serverCore, let vid = liveVolumeIDs[updated.id] else { return }
+        let trimmedName = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveName = trimmedName.isEmpty ? nil : trimmedName
+        let effectiveRO = effectiveReadOnly(for: updated)
+        if let metaName = effectiveName ?? liveVolumeMeta.lookup(volumeID: vid)?.name {
+            liveVolumeMeta.set(
+                volumeID: vid,
+                name: metaName,
+                defaultAudience: updated.p2pAudience,
+                isReadOnly: effectiveRO
+            )
+        }
+        let access = AFPVolumeAccess(
+            guestAllowed: allowGuest,
+            guestReadOnly: effectiveRO,
+            p2pAudience: updated.p2pAudience
+        )
+        Task { @MainActor in
+            await core.updateVolume(
+                volumeID: vid,
+                name: effectiveName,
+                isReadOnly: effectiveRO,
+                access: access
+            )
+        }
+    }
+
+    /// Update a shared folder asynchronously by live `volumeID` or `name` (used by MCP `update_volume`).
+    @discardableResult
+    func updateVolumeLive(
+        volumeID: UInt16? = nil,
+        name: String? = nil,
+        newName: String? = nil,
+        isReadOnly: Bool? = nil,
+        p2pAudience: AFPP2PAudience? = nil
+    ) async -> Bool {
+        let matchIndex: Int? = {
+            if let vid = volumeID, let uuid = liveVolumeIDs.first(where: { $0.value == vid })?.key {
+                return volumes.firstIndex(where: { $0.id == uuid })
+            }
+            if let name {
+                return volumes.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
+            }
+            return nil
+        }()
+        guard let idx = matchIndex else { return false }
+        if let newName {
+            let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { volumes[idx].name = trimmed }
+        }
+        if let isReadOnly { volumes[idx].isReadOnly = isReadOnly }
+        if let p2pAudience { volumes[idx].p2pAudience = p2pAudience }
+        let updated = volumes[idx]
+        persistConfig()
+
+        guard isRunning, let core = serverCore, let vid = liveVolumeIDs[updated.id] else {
+            return true
+        }
+        let effectiveRO = effectiveReadOnly(for: updated)
+        liveVolumeMeta.set(
+            volumeID: vid,
+            name: updated.name,
+            defaultAudience: updated.p2pAudience,
+            isReadOnly: effectiveRO
+        )
+        let access = AFPVolumeAccess(
+            guestAllowed: allowGuest,
+            guestReadOnly: effectiveRO,
+            p2pAudience: updated.p2pAudience
+        )
+        return await core.updateVolume(
+            volumeID: vid,
+            name: updated.name,
+            isReadOnly: effectiveRO,
+            access: access
+        )
+    }
+
+    /// Return live volume snapshots from `AFPServerCore` when running, or configured volumes when stopped.
+    func activeVolumeSnapshots() async -> [AFPServerVolumeSnapshot] {
+        if let core = serverCore {
+            return await core.activeVolumes()
+        }
+        return volumes.enumerated().map { idx, vol in
+            let effectiveRO = effectiveReadOnly(for: vol)
+            return AFPServerVolumeSnapshot(
+                volumeID: UInt16(idx + 1),
+                name: vol.name,
+                isReadOnly: effectiveRO,
+                access: AFPVolumeAccess(
+                    guestAllowed: allowGuest,
+                    guestReadOnly: effectiveRO,
+                    p2pAudience: vol.p2pAudience
+                )
+            )
+        }
     }
 
     func start(
@@ -236,6 +530,9 @@ final class FileSharingService {
             : serverName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var serverVolumes: [any AFPServerVolume] = []
+        var volumeAccess: [UInt16: AFPVolumeAccess] = [:]
+        var volMetaByID: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
+        var assignedIDs: [UUID: UInt16] = [:]
         var nextVolID: UInt16 = 1
         for vol in volumes {
             var isDir: ObjCBool = false
@@ -243,31 +540,30 @@ final class FileSharingService {
                 errorMessage = "Folder does not exist: \(vol.path)"
                 return
             }
+            let effectiveRO = effectiveReadOnly(for: vol)
             serverVolumes.append(LocalFilesystemVolume(
                 name: vol.name,
                 volumeID: nextVolID,
                 rootPath: URL(fileURLWithPath: vol.path),
-                readOnly: readOnly
+                readOnly: effectiveRO
             ))
+            volumeAccess[nextVolID] = AFPVolumeAccess(
+                guestAllowed: allowGuest,
+                guestReadOnly: effectiveRO,
+                p2pAudience: vol.p2pAudience
+            )
+            volMetaByID[nextVolID] = (vol.name, vol.p2pAudience, effectiveRO)
+            assignedIDs[vol.id] = nextVolID
             nextVolID += 1
         }
+        liveVolumeIDs = assignedIDs
+        liveVolumeMeta.reset(volMetaByID)
 
         if !allowEphemeralPort {
             autoStart = true
         }
         persistConfig()
 
-        var volumeAccess: [UInt16: AFPVolumeAccess] = [:]
-        var volMetaByID: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
-        for (idx, vol) in volumes.enumerated() {
-            let vid = UInt16(idx + 1)
-            volumeAccess[vid] = AFPVolumeAccess(
-                guestAllowed: allowGuest,
-                guestReadOnly: readOnly,
-                p2pAudience: vol.p2pAudience
-            )
-            volMetaByID[vid] = (vol.name, vol.p2pAudience, readOnly)
-        }
         var config = AFPServerConfig.build(
             serverName: name,
             interface: interfaceName,
@@ -290,8 +586,9 @@ final class FileSharingService {
             volumeAccess: volumeAccess
         )
         if let mgr = p2pManagerProvider?() {
-            let meta = volMetaByID
-            config.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in meta[vid] }
+            let metaRegistry = liveVolumeMeta
+            config.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in metaRegistry.lookup(volumeID: vid) }
+            config.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
         }
 
         isStarting = true
@@ -360,6 +657,8 @@ final class FileSharingService {
             }
 
             self.serverCore = nil
+            self.liveVolumeIDs.removeAll()
+            self.liveVolumeMeta.reset([:])
             self.onServerStateChanged?(nil)
             self.isStarting = false
             self.isRunning = false

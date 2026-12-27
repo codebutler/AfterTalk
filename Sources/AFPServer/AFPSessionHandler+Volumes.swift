@@ -17,24 +17,25 @@ import Utilities
 extension AFPSessionHandler {
     // MARK: - Volume Access Helpers
 
-    /// Effective per-session access level for `volume` (honors P2P peer ACLs, local user ACLs, and guest rules).
-    func effectiveAccess(for volume: any AFPServerVolume) -> AFPShareAccessLevel {
+    /// Effective per-session access level for `entry` (honors live volume read-only status,
+    /// P2P peer ACLs, local user ACLs, and guest rules).
+    func effectiveAccess(for entry: AFPServerSharedState.LiveVolumeEntry) -> AFPShareAccessLevel {
         let origin = resolvedSessionOrigin
-        if let dynamic = config.dynamicAccessResolver?(volume.volumeID, origin, username, isGuest) {
-            return (dynamic == .readWrite && volume.isReadOnly) ? .readOnly : dynamic
+        if let dynamic = config.dynamicAccessResolver?(entry.volumeID, origin, username, isGuest) {
+            return (dynamic == .readWrite && entry.isReadOnly) ? .readOnly : dynamic
         }
-        return config.access(for: volume.volumeID).effectiveAccess(
+        return entry.access.effectiveAccess(
             origin: origin,
             username: username,
             isGuest: isGuest,
-            volumeReadOnly: volume.isReadOnly
+            volumeReadOnly: entry.isReadOnly
         )
     }
 
-    /// Whether this session may change `volume`: not on a read-only volume,
+    /// Whether this session may change `entry`: not on a read-only volume,
     /// nor where per-peer/per-user/guest access marks the volume read-only.
-    func isReadOnly(_ volume: any AFPServerVolume) -> Bool {
-        volume.isReadOnly || effectiveAccess(for: volume) != .readWrite
+    func isReadOnly(_ entry: AFPServerSharedState.LiveVolumeEntry) -> Bool {
+        entry.isReadOnly || effectiveAccess(for: entry) != .readWrite
     }
 
     // MARK: - Volume Commands
@@ -58,12 +59,14 @@ extension AFPSessionHandler {
 
             logger.debug("OpenVol: '\(volumeName)' bitmap=0x\(bitmap.hex(4))")
 
-            // Find volume using authentic ASIP 6.2.0 MacRoman FastRelString (s1[0x2904c])
-            guard let volume = volumes.first(where: { MacRomanFastRelString.equal($0.name, volumeName) }) else {
+            // Find volume in the live shared registry using authentic ASIP 6.2.0 MacRoman
+            // FastRelString (s1[0x2904c]). Preserves kFPObjectNotFound (-5018) for unknown or
+            // live-removed volume names (matching AfterTalkEmbed / EmbedClientOpsTests expectations).
+            guard let entry = shared.volume(named: volumeName) else {
                 return .error(AFPServerResultCode.objectNotFound.rawValue)
             }
-            let access = config.access(for: volume.volumeID)
-            if effectiveAccess(for: volume) == .hidden {
+            let access = entry.access
+            if effectiveAccess(for: entry) == .hidden {
                 return .error(AFPServerResultCode.accessDenied.rawValue)
             }
             if isGuest && !access.guestAllowed {
@@ -80,12 +83,12 @@ extension AFPSessionHandler {
             // Build the reply first: a volume whose parameters cannot be
             // read is not opened.
             let response = await buildVolumeParamsResponse(
-                volume: volume,
+                entry: entry,
                 bitmap: bitmap,
                 allowed: [.accessDenied],
                 isOpenVol: true
             )
-            if response.errorCode == 0 { openVolumes[volume.volumeID] = volume }
+            if response.errorCode == 0 { openVolumes.insert(entry.volumeID) }
             return response
         } catch {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -98,7 +101,7 @@ extension AFPSessionHandler {
         }
 
         let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        openVolumes.removeValue(forKey: volumeID)
+        openVolumes.remove(volumeID)
         desktopRefs = desktopRefs.filter { $0.value != volumeID }
 
         logger.debug("CloseVol: \(volumeID)")
@@ -117,11 +120,11 @@ extension AFPSessionHandler {
         let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
         let bitmap = UInt16(payload[4]) << 8 | UInt16(payload[5])
 
-        guard let volume = openVolumes[volumeID] else {
+        guard let entry = openVolumeEntry(volumeID) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap, allowed: [], isOpenVol: false)
+        return await buildVolumeParamsResponse(entry: entry, bitmap: bitmap, allowed: [], isOpenVol: false)
     }
 
     /// FPSetVolParms: only the backup date may be set. Volumes keep no
@@ -131,9 +134,9 @@ extension AFPSessionHandler {
         guard let volumeID = try? reader.u16(), let bitmap = try? reader.u16(), (try? reader.u32()) != nil else {
             return r(.paramErr)
         }
-        guard let volume = openVolumes[volumeID] else { return r(.paramErr) }
+        guard let entry = openVolumeEntry(volumeID) else { return r(.paramErr) }
         guard bitmap == 0x0010 else { return r(.bitmapErr) }
-        return isReadOnly(volume) ? r(.volLocked) : .success()
+        return isReadOnly(entry) ? r(.volLocked) : .success()
     }
 
     /// FPFlush (Inside AppleTalk 13-77): flush any buffered writes or metadata
@@ -147,12 +150,12 @@ extension AFPSessionHandler {
 
         logger.debug("Flush: volID=\(volumeID)")
 
-        guard let volume = openVolumes[volumeID] else {
+        guard let entry = openVolumeEntry(volumeID) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
         do {
-            try await volume.flush()
+            try await entry.volume.flush()
             return .success()
         } catch {
             logger.error("Flush failed: \(error)")
@@ -183,7 +186,7 @@ extension AFPSessionHandler {
     /// zero sizes): with the backend's AFP result code when listed in `allowed` (`FPOpenVol`:
     /// `AccessDenied`, p. 13-121), otherwise `MiscErr` (p. 13-46).
     private func buildVolumeParamsResponse(
-        volume: any AFPServerVolume,
+        entry: AFPServerSharedState.LiveVolumeEntry,
         bitmap: UInt16,
         allowed: Set<AFPServerResultCode>,
         isOpenVol: Bool
@@ -211,7 +214,7 @@ extension AFPSessionHandler {
         // Get volume info
         let info: VolumeInfo
         do {
-            info = try await volume.getVolumeInfo()
+            info = try await entry.volume.getVolumeInfo()
         } catch {
             logger.error("OpenVol/GetVolParms: volume info failed: \(error)")
             if let code = (error as? AFPVolumeError).flatMap({ AFPServerResultCode(rawValue: $0.resultCode) }), allowed.contains(code) {
@@ -221,10 +224,10 @@ extension AFPSessionHandler {
         }
 
         // Pack parameters in strict bitmap order (bits 0..11; Inside AppleTalk p. 13-47, ASIP 6.2.0 @ 10078050)
-        let access = config.access(for: volume.volumeID)
+        let access = entry.access
         if bitmap & 0x0001 != 0 {  // Bit 0: Attributes (2B) — bit 0 ReadOnly, bit 1 HasVolumePassword
             var attributes = info.attributes & ~0x0003
-            if isReadOnly(volume) || info.attributes & 0x0001 != 0 { attributes |= 0x0001 }
+            if isReadOnly(entry) { attributes |= 0x0001 }
             if access.password != nil { attributes |= 0x0002 }
             response.append(contentsOf: attributes.bigEndianBytes)
         }
@@ -241,7 +244,7 @@ extension AFPSessionHandler {
             response.append(contentsOf: UInt32(0x80000000).bigEndianBytes)
         }
         if bitmap & 0x0020 != 0 {  // Bit 5: Volume ID (2B)
-            response.append(contentsOf: volume.volumeID.bigEndianBytes)
+            response.append(contentsOf: entry.volumeID.bigEndianBytes)
         }
         let sizes = Self.volumeSizes(free: info.freeBytes, total: info.totalBytes)
         if bitmap & 0x0040 != 0 {  // Bit 6: Bytes free (4B, clamped to Int32.max for Classic Mac safety)
@@ -278,7 +281,7 @@ extension AFPSessionHandler {
             let nameOffset = UInt16(response.count - 2)
             response[offsetPos] = UInt8((nameOffset >> 8) & 0xFF)
             response[offsetPos + 1] = UInt8(nameOffset & 0xFF)
-            let nameBytes = MacRomanCodec.encode(volume.name) ?? Data()
+            let nameBytes = MacRomanCodec.encode(entry.name) ?? Data()
             response.append(UInt8(min(nameBytes.count, 27)))
             response.append(nameBytes.prefix(27))
         }
@@ -329,13 +332,13 @@ extension AFPSessionHandler {
 
         logger.debug("Enumerate: vol=\(volumeID) dir=\(directoryID) start=\(startIndex) count=\(reqCount) fileBitmap=0x\(fileBitmap.hex(4)) dirBitmap=0x\(dirBitmap.hex(4))")
 
-        guard let volume = openVolumes[volumeID] else {
+        guard let entry = openVolumeEntry(volumeID) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
         do {
-            let (directory, name) = try await resolve(volume, directoryID, pathname)
-            let items = try await volume.enumerate(directoryID: directory, path: name)
+            let (directory, name) = try await resolve(entry, directoryID, pathname)
+            let items = try await entry.volume.enumerate(directoryID: directory, path: name)
 
             // Apply startIndex and count
             let startIdx = max(1, Int(startIndex)) - 1  // AFP uses 1-based indexing
@@ -413,12 +416,12 @@ extension AFPSessionHandler {
 
         logger.debug("GetFileDirParams: vol=\(volumeID) dir=\(directoryID) fileBitmap=0x\(fileBitmap.hex(4)) dirBitmap=0x\(dirBitmap.hex(4))")
 
-        guard let volume = openVolumes[volumeID] else {
+        guard let entry = openVolumeEntry(volumeID) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
         do {
-            let item = try await lookUp(volume, directoryID, pathname)
+            let item = try await lookUp(entry, directoryID, pathname)
 
             var response = Data()
             let actualFileBitmap = item.isDirectory ? UInt16(0) : fileBitmap
@@ -460,12 +463,12 @@ extension AFPSessionHandler {
             let pathname = try reader.pathname()
             reader.alignEven()
             let parameters = Data(try reader.take(reader.remaining))
-            guard let volume = openVolumes[volumeID] else { return .error(AFPServerResultCode.paramErr.rawValue) }
-            guard !isReadOnly(volume) else { return .error(AFPServerResultCode.volLocked.rawValue) }
-            let (directory, name) = try await resolve(volume, directoryID, pathname)
+            guard let entry = openVolumeEntry(volumeID) else { return .error(AFPServerResultCode.paramErr.rawValue) }
+            guard !isReadOnly(entry) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            let (directory, name) = try await resolve(entry, directoryID, pathname)
             logger.debug("SetFileDirParms: volID=\(volumeID) dirID=\(directory) bitmap=0x\(bitmap.hex(4))")
             let params = try SettableFileDirParams(bitmap: bitmap, parameters: parameters)
-            try await volume.setFileDirParams(directoryID: directory, path: name, params: params)
+            try await entry.volume.setFileDirParams(directoryID: directory, path: name, params: params)
             return .success()
         } catch {
             logger.warning("SetFileDirParms failed: \(error)")

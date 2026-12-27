@@ -1,0 +1,1373 @@
+// AppleScriptParser.swift
+// AppleScriptEngine
+//
+// Recursive-descent parser for Classic Mac OS English-dialect AppleScript.
+//
+// Authoritative references:
+// - *AppleScript Language Guide: English Dialect* (Apple Computer, 1993/1999),
+//   Ch. 4–8 (Expressions, Object Specifiers, Control Statements, Handlers).
+// - *Inside Macintosh: Interapplication Communication* (1993), Ch. 6 (Object Specifiers).
+
+/// Recursive-descent parser translating ``AppleScriptToken`` streams into an ``AppleScriptProgram`` AST.
+public struct AppleScriptParser: Sendable {
+    private let tokens: [AppleScriptToken]
+    private var cursor: Int = 0
+
+    /// Parse `source` directly into an ``AppleScriptProgram``.
+    public static func parse(_ source: String) throws -> AppleScriptProgram {
+        let tokens = try AppleScriptLexer.tokenize(source)
+        var parser = AppleScriptParser(tokens: tokens)
+        return try parser.parseProgram()
+    }
+
+    /// Check syntax of `source`, returning either the parsed program or a structured ``AppleScriptError``
+    /// with line and column coordinates (used by the Script Editor's **Check Syntax** button).
+    public static func checkSyntax(_ source: String) -> Result<AppleScriptProgram, AppleScriptError> {
+        do {
+            return .success(try parse(source))
+        } catch let error as AppleScriptError {
+            return .failure(error)
+        } catch {
+            return .failure(.runtimeError(message: String(describing: error)))
+        }
+    }
+
+    private init(tokens: [AppleScriptToken]) {
+        self.tokens = tokens
+    }
+
+    // MARK: - Token Cursor Helpers
+
+    private var current: AppleScriptToken {
+        cursor < tokens.count ? tokens[cursor] : tokens[tokens.count - 1]
+    }
+
+    private func peek(offset: Int = 1) -> AppleScriptToken {
+        let idx = cursor + offset
+        return idx < tokens.count ? tokens[idx] : tokens[tokens.count - 1]
+    }
+
+    @discardableResult
+    private mutating func advance() -> AppleScriptToken {
+        let tok = current
+        if cursor < tokens.count - 1 {
+            cursor += 1
+        }
+        return tok
+    }
+
+    private func isAtEnd() -> Bool {
+        current.kind == .eof
+    }
+
+    private func isStatementTerminator() -> Bool {
+        current.kind == .newline || current.kind == .eof
+    }
+
+    private mutating func skipNewlines() {
+        while current.kind == .newline {
+            advance()
+        }
+    }
+
+    private func checkWord(_ word: String, offset: Int = 0) -> Bool {
+        peek(offset: offset).lowercasedWord == word
+    }
+
+    @discardableResult
+    private mutating func matchWord(_ word: String) -> Bool {
+        if checkWord(word) {
+            advance()
+            return true
+        }
+        return false
+    }
+
+    private mutating func matchWords(_ words: [String]) -> Bool {
+        for (i, w) in words.enumerated() {
+            if !checkWord(w, offset: i) { return false }
+        }
+        for _ in words { advance() }
+        return true
+    }
+
+    private mutating func expectWord(_ word: String, context: String) throws {
+        guard matchWord(word) else {
+            throw AppleScriptError.parseError(
+                message: "Expected '\(word)' \(context)",
+                location: current.location
+            )
+        }
+    }
+
+    private mutating func expectStatementEnd() throws {
+        if current.kind == .newline {
+            skipNewlines()
+        } else if current.kind != .eof {
+            throw AppleScriptError.parseError(
+                message: "Unexpected token after statement",
+                location: current.location
+            )
+        }
+    }
+
+    // MARK: - Program & Block Parsing
+
+    private mutating func parseProgram() throws -> AppleScriptProgram {
+        skipNewlines()
+        var statements: [AppleScriptStatement] = []
+        while !isAtEnd() {
+            statements.append(try parseStatement())
+            skipNewlines()
+        }
+        return AppleScriptProgram(statements: statements)
+    }
+
+    /// Parse statements until one of the terminating block keywords (`end`, `else`, `on error`).
+    private mutating func parseBlock(stopWords: Set<String>) throws -> [AppleScriptStatement] {
+        skipNewlines()
+        var statements: [AppleScriptStatement] = []
+        while !isAtEnd() {
+            if let w = current.lowercasedWord, stopWords.contains(w) {
+                break
+            }
+            statements.append(try parseStatement())
+            skipNewlines()
+        }
+        return statements
+    }
+
+    // MARK: - Statements
+
+    private mutating func parseStatement() throws -> AppleScriptStatement {
+        let loc = current.location
+
+        if checkWord("tell") {
+            return try parseTellStatement()
+        }
+        if checkWord("set") {
+            return try parseSetStatement()
+        }
+        if checkWord("copy") {
+            return try parseCopyStatement()
+        }
+        if checkWord("if") {
+            return try parseIfStatement()
+        }
+        if checkWord("repeat") {
+            return try parseRepeatStatement()
+        }
+        if checkWord("exit") && checkWord("repeat", offset: 1) {
+            advance(); advance()
+            try expectStatementEnd()
+            return .exitRepeat(location: loc)
+        }
+        if checkWord("try") {
+            return try parseTryStatement()
+        }
+        if checkWord("on") {
+            return try parseHandlerDecl()
+        }
+        if checkWord("return") {
+            advance()
+            if isStatementTerminator() {
+                skipNewlines()
+                return .returnStatement(value: nil, location: loc)
+            }
+            let val = try parseExpression()
+            try expectStatementEnd()
+            return .returnStatement(value: val, location: loc)
+        }
+        if checkWord("delay") {
+            advance()
+            let secs = try parseExpression()
+            try expectStatementEnd()
+            return .delay(seconds: secs, location: loc)
+        }
+        if checkWord("log") {
+            advance()
+            let val = try parseExpression()
+            try expectStatementEnd()
+            return .log(value: val, location: loc)
+        }
+        if checkWord("error") {
+            return try parseErrorStatement()
+        }
+
+        // Ignore optional `global` / `local` declarations gracefully
+        if checkWord("global") || checkWord("local") {
+            advance()
+            while !isStatementTerminator() { advance() }
+            skipNewlines()
+            return .expression(.null, location: loc)
+        }
+
+        // Expression or command invocation statement
+        let expr = try parseStatementExpression()
+        try expectStatementEnd()
+        return .expression(expr, location: loc)
+    }
+
+    // MARK: - `tell` Statement
+
+    private mutating func parseTellStatement() throws -> AppleScriptStatement {
+        let loc = current.location
+        advance() // 'tell'
+
+        let target: TellTargetExpr
+        if matchWord("application") || matchWord("app") {
+            let appExpr = try parsePrimary()
+            var machineExpr: AppleScriptExpr?
+            var zoneExpr: AppleScriptExpr?
+
+            // Parse optional `of machine "<host>" [of zone "<zone>"]`
+            if (checkWord("of") || checkWord("on")) && checkWord("machine", offset: 1) {
+                advance(); advance()
+                machineExpr = try parsePrimary()
+                if (checkWord("of") || checkWord("in")) && checkWord("zone", offset: 1) {
+                    advance(); advance()
+                    zoneExpr = try parsePrimary()
+                }
+            }
+            target = .application(name: appExpr, machine: machineExpr, zone: zoneExpr)
+        } else {
+            let objExpr = try parseExpression(stopAtTo: true)
+            target = .object(objExpr)
+        }
+
+        // Single-line form: `tell application "Finder" to empty trash`
+        if matchWord("to") {
+            let singleStmt = try parseStatement()
+            return .tell(target: target, body: [singleStmt], location: loc)
+        }
+
+        // Multi-line form: `tell ... \n ... \n end tell`
+        try expectStatementEnd()
+        let body = try parseBlock(stopWords: ["end"])
+        try expectWord("end", context: "to close 'tell' block")
+        _ = matchWord("tell")
+        try expectStatementEnd()
+        return .tell(target: target, body: body, location: loc)
+    }
+
+    // MARK: - `set` / `copy` Statements
+
+    private mutating func parseSetStatement() throws -> AppleScriptStatement {
+        let loc = current.location
+        advance() // 'set'
+
+        // Parse LValue up to `to`
+        let lvalue = try parseLValue(stopAtTo: true)
+        try expectWord("to", context: "in 'set' statement")
+        let value = try parseStatementExpression()
+        try expectStatementEnd()
+        return .set(target: lvalue, value: value, location: loc)
+    }
+
+    private mutating func parseCopyStatement() throws -> AppleScriptStatement {
+        let loc = current.location
+        advance() // 'copy'
+        let value = try parseExpression(stopAtTo: true)
+        try expectWord("to", context: "in 'copy' statement")
+        let lvalue = try parseLValue(stopAtTo: false)
+        try expectStatementEnd()
+        return .copy(value: value, target: lvalue, location: loc)
+    }
+
+    private mutating func parseLValue(stopAtTo: Bool) throws -> AppleScriptLValue {
+        // Check `item <index> of <listVar>`
+        if checkWord("item") {
+            let saved = cursor
+            advance() // item
+            let idxExpr = try parseAdditive()
+            if matchWord("of"), case .word(let varName) = current.kind,
+               (stopAtTo ? checkWord("to", offset: 1) : (peek(offset: 1).kind == .newline || peek(offset: 1).kind == .eof)) {
+                advance()
+                return .listElement(listVar: varName, index: idxExpr)
+            }
+            cursor = saved
+        }
+
+        let expr = try parseExpression(stopAtTo: stopAtTo)
+        switch expr {
+        case .identifier(let name, _):
+            return .variable(name)
+        case .objectRef(let ref, _):
+            return .objectReference(ref)
+        default:
+            throw AppleScriptError.parseError(
+                message: "Invalid assignment target in 'set'/'copy'",
+                location: current.location
+            )
+        }
+    }
+
+    // MARK: - `if` Statement
+
+    private mutating func parseIfStatement() throws -> AppleScriptStatement {
+        let loc = current.location
+        advance() // 'if'
+        let condition = try parseExpression()
+        try expectWord("then", context: "after 'if' condition")
+
+        // Single-line form: `if x > 0 then return x`
+        if !isStatementTerminator() {
+            let singleStmt = try parseStatement()
+            return .ifStatement(
+                branches: [IfBranch(condition: condition, body: [singleStmt])],
+                elseBody: nil,
+                location: loc
+            )
+        }
+
+        // Multi-line form
+        skipNewlines()
+        var branches: [IfBranch] = []
+        let firstBody = try parseBlock(stopWords: ["else", "end"])
+        branches.append(IfBranch(condition: condition, body: firstBody))
+
+        var elseBody: [AppleScriptStatement]?
+        while matchWord("else") {
+            if matchWord("if") {
+                let elifCond = try parseExpression()
+                try expectWord("then", context: "after 'else if' condition")
+                try expectStatementEnd()
+                let elifBody = try parseBlock(stopWords: ["else", "end"])
+                branches.append(IfBranch(condition: elifCond, body: elifBody))
+            } else {
+                try expectStatementEnd()
+                elseBody = try parseBlock(stopWords: ["end"])
+                break
+            }
+        }
+
+        try expectWord("end", context: "to close 'if' block")
+        _ = matchWord("if")
+        try expectStatementEnd()
+        return .ifStatement(branches: branches, elseBody: elseBody, location: loc)
+    }
+
+    // MARK: - `repeat` Statement
+
+    private mutating func parseRepeatStatement() throws -> AppleScriptStatement {
+        let loc = current.location
+        advance() // 'repeat'
+
+        let kind: RepeatKind
+        if isStatementTerminator() {
+            kind = .forever
+        } else if matchWord("while") {
+            kind = .whileCondition(try parseExpression())
+        } else if matchWord("until") {
+            kind = .untilCondition(try parseExpression())
+        } else if matchWord("with") {
+            guard case .word(let varName) = current.kind else {
+                throw AppleScriptError.parseError(
+                    message: "Expected loop variable name after 'repeat with'",
+                    location: current.location
+                )
+            }
+            advance()
+            if matchWord("from") {
+                let fromExpr = try parseExpression(stopAtTo: true)
+                try expectWord("to", context: "in 'repeat with ... from ... to'")
+                let toExpr = try parseExpression()
+                var byExpr: AppleScriptExpr?
+                if matchWord("by") {
+                    byExpr = try parseExpression()
+                }
+                kind = .withRange(variable: varName, from: fromExpr, to: toExpr, by: byExpr)
+            } else if matchWord("in") {
+                let listExpr = try parseExpression()
+                kind = .withIn(variable: varName, list: listExpr)
+            } else {
+                throw AppleScriptError.parseError(
+                    message: "Expected 'from' or 'in' after 'repeat with \(varName)'",
+                    location: current.location
+                )
+            }
+        } else {
+            let countExpr = try parseExpression()
+            try expectWord("times", context: "after 'repeat <count>'")
+            kind = .times(countExpr)
+        }
+
+        try expectStatementEnd()
+        let body = try parseBlock(stopWords: ["end"])
+        try expectWord("end", context: "to close 'repeat' block")
+        _ = matchWord("repeat")
+        try expectStatementEnd()
+        return .repeatLoop(kind: kind, body: body, location: loc)
+    }
+
+    // MARK: - `try` / `on error` & `error` Statements
+
+    private mutating func parseTryStatement() throws -> AppleScriptStatement {
+        let loc = current.location
+        advance() // 'try'
+        try expectStatementEnd()
+
+        let body = try parseBlock(stopWords: ["on", "end"])
+
+        var errMsgVar: String?
+        var errNumVar: String?
+        var handlerBody: [AppleScriptStatement]?
+
+        if checkWord("on") && checkWord("error", offset: 1) {
+            advance(); advance() // 'on error'
+            if !isStatementTerminator() && !checkWord("number") {
+                if case .word(let msgName) = current.kind {
+                    errMsgVar = msgName
+                    advance()
+                }
+            }
+            if matchWord("number") {
+                if case .word(let numName) = current.kind {
+                    errNumVar = numName
+                    advance()
+                }
+            }
+            try expectStatementEnd()
+            handlerBody = try parseBlock(stopWords: ["end"])
+        }
+
+        try expectWord("end", context: "to close 'try' block")
+        _ = matchWord("try")
+        try expectStatementEnd()
+        return .tryStatement(
+            body: body,
+            errorMessageVar: errMsgVar,
+            errorNumberVar: errNumVar,
+            handlerBody: handlerBody,
+            location: loc
+        )
+    }
+
+    private mutating func parseErrorStatement() throws -> AppleScriptStatement {
+        let loc = current.location
+        advance() // 'error'
+        var msgExpr: AppleScriptExpr?
+        var numExpr: AppleScriptExpr?
+
+        if !isStatementTerminator() && !checkWord("number") {
+            msgExpr = try parseExpression()
+        }
+        if matchWord("number") {
+            numExpr = try parseExpression()
+        }
+        try expectStatementEnd()
+        return .errorStatement(message: msgExpr, number: numExpr, location: loc)
+    }
+
+    // MARK: - Handler Declarations (`on foo(a, b) ... end foo`)
+
+    private mutating func parseHandlerDecl() throws -> AppleScriptStatement {
+        let loc = current.location
+        advance() // 'on'
+        guard case .word(let name) = current.kind else {
+            throw AppleScriptError.parseError(
+                message: "Expected handler name after 'on'",
+                location: current.location
+            )
+        }
+        advance()
+
+        var params: [String] = []
+        if current.kind == .lparen {
+            advance()
+            if current.kind != .rparen {
+                while true {
+                    guard case .word(let paramName) = current.kind else {
+                        throw AppleScriptError.parseError(
+                            message: "Expected parameter name in handler '\(name)'",
+                            location: current.location
+                        )
+                    }
+                    params.append(paramName)
+                    advance()
+                    if current.kind == .comma {
+                        advance()
+                        continue
+                    }
+                    break
+                }
+            }
+            guard current.kind == .rparen else {
+                throw AppleScriptError.parseError(
+                    message: "Expected ')' after parameters of handler '\(name)'",
+                    location: current.location
+                )
+            }
+            advance()
+        }
+
+        try expectStatementEnd()
+        let body = try parseBlock(stopWords: ["end"])
+        try expectWord("end", context: "to close handler '\(name)'")
+        if case .word = current.kind {
+            advance() // optional handler name after 'end'
+        }
+        try expectStatementEnd()
+        return .handlerDecl(name: name, parameters: params, body: body, location: loc)
+    }
+
+    // MARK: - Expressions & Verb Commands
+
+    /// Parse either an AppleScript command invocation (e.g. `shut down`, `empty trash`,
+    /// `open file "ReadMe"`, `quit saving no`, `activate`) or a regular expression.
+    private mutating func parseStatementExpression() throws -> AppleScriptExpr {
+        let loc = current.location
+
+        // Explicit `get <expr>`
+        if matchWord("get") {
+            let inner = try parseExpression()
+            return .getExpr(inner, location: loc)
+        }
+
+        // Check multi-word well-known commands first (`shut down`, `empty trash`, `display dialog`)
+        if matchWords(["shut", "down"]) {
+            return .command(verb: "shut down", directObject: nil, parameters: [], location: loc)
+        }
+        if matchWords(["empty", "trash"]) {
+            return .command(verb: "empty", directObject: .objectRef(.property(name: "trash", of: .root), location: loc), parameters: [], location: loc)
+        }
+        if matchWords(["display", "dialog"]) {
+            let msg = try parseExpression()
+            let params = try parseCommandParameters()
+            return .command(verb: "display dialog", directObject: msg, parameters: params, location: loc)
+        }
+
+        // Built-in / standard single-word verbs that take optional direct objects + labeled parameters
+        if let verbWord = current.lowercasedWord, Self.knownCommandVerbs.contains(verbWord),
+           peek().kind != .lparen,
+           !checkWord("of", offset: 1),
+           peek().kind != .equal,
+           peek().kind != .plus,
+           peek().kind != .minus,
+           peek().kind != .ampersand {
+            advance()
+            return try parseCommandArguments(verb: verbWord, location: loc)
+        }
+
+        return try parseExpression()
+    }
+
+    /// Standard verbs recognized directly in statement position without requiring parentheses.
+    private static let knownCommandVerbs: Set<String> = [
+        "activate", "launch", "run", "open", "close", "quit", "restart", "sleep",
+        "empty", "select", "delete", "duplicate", "move", "save", "print",
+        "make", "reveal", "eject", "update", "clean", "sort", "beep",
+    ]
+
+    /// Known parameter prepositions accepted on AppleScript verb commands.
+    private static let commandPrepositions: Set<String> = [
+        "saving", "to", "at", "in", "with", "without", "using", "from", "by", "as",
+        "replacing", "buttons", "default", "giving", "each", "for", "of",
+    ]
+
+    private mutating func parseCommandArguments(
+        verb: String,
+        location: AppleScriptSourceLocation
+    ) throws -> AppleScriptExpr {
+        var directObj: AppleScriptExpr?
+        if !isStatementTerminator() && !isCommandPrepositionStart() {
+            directObj = try parseExpression(stopAtPrepositions: true)
+        }
+        let params = try parseCommandParameters()
+        return .command(verb: verb, directObject: directObj, parameters: params, location: location)
+    }
+
+    private func isCommandPrepositionStart() -> Bool {
+        guard let w = current.lowercasedWord else { return false }
+        if w == "saving" || w == "at" || w == "to" || w == "with" || w == "without" || w == "using" || w == "replacing" || w == "buttons" || w == "giving" {
+            return true
+        }
+        return false
+    }
+
+    private mutating func parseCommandParameters() throws -> [CommandParameter] {
+        var params: [CommandParameter] = []
+        while !isStatementTerminator() {
+            // Two-word parameter labels like `with properties`, `default button`, `giving up after`
+            if matchWords(["with", "properties"]) {
+                let val = try parseExpression(stopAtPrepositions: true)
+                params.append(CommandParameter(label: "with properties", value: val))
+                continue
+            }
+            if matchWords(["default", "button"]) {
+                let val = try parseExpression(stopAtPrepositions: true)
+                params.append(CommandParameter(label: "default button", value: val))
+                continue
+            }
+            if matchWords(["giving", "up", "after"]) {
+                let val = try parseExpression(stopAtPrepositions: true)
+                params.append(CommandParameter(label: "giving up after", value: val))
+                continue
+            }
+            if let label = current.lowercasedWord, Self.commandPrepositions.contains(label) {
+                advance()
+                let val = try parseExpression(stopAtPrepositions: true)
+                params.append(CommandParameter(label: label, value: val))
+                continue
+            }
+            break
+        }
+        return params
+    }
+
+    // MARK: - Expression Precedence Climbing
+
+    private mutating func parseExpression(
+        stopAtTo: Bool = false,
+        stopAtPrepositions: Bool = false
+    ) throws -> AppleScriptExpr {
+        try parseLogicalOr(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+    }
+
+    private mutating func parseLogicalOr(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
+        var left = try parseLogicalAnd(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        while checkWord("or") {
+            let loc = current.location
+            advance()
+            let right = try parseLogicalAnd(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            left = .binary(op: .logicalOr, left: left, right: right, location: loc)
+        }
+        return left
+    }
+
+    private mutating func parseLogicalAnd(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
+        var left = try parseComparison(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        while checkWord("and") {
+            let loc = current.location
+            advance()
+            let right = try parseComparison(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            left = .binary(op: .logicalAnd, left: left, right: right, location: loc)
+        }
+        return left
+    }
+
+    private mutating func parseComparison(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
+        var left = try parseConcatenation(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+
+        while let op = matchComparisonOperator() {
+            let loc = current.location
+            let right = try parseConcatenation(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            left = .binary(op: op, left: left, right: right, location: loc)
+        }
+        return left
+    }
+
+    private mutating func matchComparisonOperator() -> AppleScriptBinaryOp? {
+        switch current.kind {
+        case .equal:
+            advance(); return .equal
+        case .notEqual:
+            advance(); return .notEqual
+        case .less:
+            advance(); return .less
+        case .lessEqual:
+            advance(); return .lessEqual
+        case .greater:
+            advance(); return .greater
+        case .greaterEqual:
+            advance(); return .greaterEqual
+        default:
+            break
+        }
+
+        // English-dialect comparison operators (*AppleScript Language Guide*, Ch. 4)
+        if matchWords(["is", "not", "equal", "to"]) || matchWords(["is", "not"]) || matchWords(["does", "not", "equal"]) {
+            return .notEqual
+        }
+        if matchWords(["is", "equal", "to"]) || matchWords(["equals"]) || matchWords(["equal", "to"]) {
+            return .equal
+        }
+        if matchWords(["is", "greater", "than", "or", "equal", "to"]) || matchWords(["greater", "than", "or", "equal", "to"]) {
+            return .greaterEqual
+        }
+        if matchWords(["is", "less", "than", "or", "equal", "to"]) || matchWords(["less", "than", "or", "equal", "to"]) {
+            return .lessEqual
+        }
+        if matchWords(["is", "greater", "than"]) || matchWords(["greater", "than"]) || matchWords(["comes", "after"]) {
+            return .greater
+        }
+        if matchWords(["is", "less", "than"]) || matchWords(["less", "than"]) || matchWords(["comes", "before"]) {
+            return .less
+        }
+        if matchWords(["does", "not", "contain"]) {
+            return .doesNotContain
+        }
+        if matchWord("contains") || matchWord("contain") {
+            return .contains
+        }
+        if matchWords(["starts", "with"]) || matchWords(["begins", "with"]) {
+            return .startsWith
+        }
+        if matchWords(["ends", "with"]) {
+            return .endsWith
+        }
+        if matchWords(["is", "in"]) {
+            return .isIn
+        }
+        if matchWord("is") {
+            return .equal
+        }
+        return nil
+    }
+
+    private mutating func parseConcatenation(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
+        var left = try parseAdditive(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        while current.kind == .ampersand {
+            let loc = current.location
+            advance()
+            let right = try parseAdditive(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            left = .binary(op: .concatenate, left: left, right: right, location: loc)
+        }
+        return left
+    }
+
+    private mutating func parseAdditive(stopAtTo: Bool = false, stopAtPrepositions: Bool = false) throws -> AppleScriptExpr {
+        var left = try parseMultiplicative(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        while true {
+            let loc = current.location
+            if current.kind == .plus {
+                advance()
+                let right = try parseMultiplicative(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                left = .binary(op: .add, left: left, right: right, location: loc)
+            } else if current.kind == .minus {
+                advance()
+                let right = try parseMultiplicative(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                left = .binary(op: .subtract, left: left, right: right, location: loc)
+            } else {
+                break
+            }
+        }
+        return left
+    }
+
+    private mutating func parseMultiplicative(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
+        var left = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        while true {
+            let loc = current.location
+            if current.kind == .star {
+                advance()
+                let right = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                left = .binary(op: .multiply, left: left, right: right, location: loc)
+            } else if current.kind == .slash {
+                advance()
+                let right = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                left = .binary(op: .divide, left: left, right: right, location: loc)
+            } else if matchWord("div") {
+                let right = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                left = .binary(op: .intDivide, left: left, right: right, location: loc)
+            } else if matchWord("mod") {
+                let right = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                left = .binary(op: .modulo, left: left, right: right, location: loc)
+            } else {
+                break
+            }
+        }
+        return left
+    }
+
+    private mutating func parsePower(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
+        let base = try parseUnary(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        if current.kind == .caret {
+            let loc = current.location
+            advance()
+            // Right-associative exponentiation
+            let exponent = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            return .binary(op: .power, left: base, right: exponent, location: loc)
+        }
+        return base
+    }
+
+    private mutating func parseUnary(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
+        let loc = current.location
+        if current.kind == .minus {
+            advance()
+            let operand = try parseUnary(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            return .unary(op: .negate, operand: operand, location: loc)
+        }
+        if matchWord("not") {
+            let operand = try parseUnary(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            return .unary(op: .logicalNot, operand: operand, location: loc)
+        }
+        var expr = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        if !stopAtPrepositions, matchWord("as") {
+            if case .word(let typeWord) = current.kind {
+                advance()
+                expr = .coerce(expr: expr, typeName: typeWord.lowercased(), location: loc)
+            }
+        }
+        return expr
+    }
+
+    private mutating func parseCoercion(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
+        let loc = current.location
+
+        // `get <expr>` inside expressions
+        if matchWord("get") {
+            let inner = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            return .getExpr(inner, location: loc)
+        }
+
+        // `exists <expr>`
+        if matchWord("exists") {
+            let inner = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            return .existsExpr(inner, location: loc)
+        }
+
+        // `count [of] <expr>` or `count <class> [of <container>]`
+        if matchWord("count") {
+            if matchWord("of") {
+                let target = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                return .countExpr(elementClass: nil, target: target, location: loc)
+            }
+            // Check `count disks` / `count files of folder "X"`
+            if let cls = current.lowercasedWord, Self.knownElementClasses.contains(cls) {
+                advance()
+                if matchWord("of") || matchWord("in") {
+                    let container = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                    return .countExpr(elementClass: cls, target: container, location: loc)
+                }
+                return .countExpr(elementClass: cls, target: .objectRef(.root, location: loc), location: loc)
+            }
+            let target = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            return .countExpr(elementClass: nil, target: target, location: loc)
+        }
+
+        // `length of <expr>`
+        if checkWord("length") && checkWord("of", offset: 1) {
+            advance(); advance()
+            let target = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            return .countExpr(elementClass: nil, target: target, location: loc)
+        }
+
+        return try parseObjectSpecifierChain(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+    }
+
+    // MARK: - Object Specifiers (`'obj '` & `whose`)
+
+    /// Parse an AppleScript object specifier chain, possessive `'s`, or primary expression.
+    ///
+    /// Supports both `of`-chains (`name of file "ReadMe" of folder "Documents" of startup disk`,
+    /// `name of every disk`, `first window whose visible is true`) and possessive `'s`
+    /// (`startup disk's name`, `myList's length`).
+    private mutating func parseObjectSpecifierChain(
+        stopAtTo: Bool,
+        stopAtPrepositions: Bool
+    ) throws -> AppleScriptExpr {
+        let loc = current.location
+
+        // Optional leading article `the`
+        let hadLeadingThe = matchWord("the")
+
+        // Try parsing an object-specifier head (ordinal/class/multi-word property)
+        var baseExpr: AppleScriptExpr
+        if let headNode = try tryParseObjectSpecifierHead() {
+            var node = headNode
+            // Attach optional `whose` / `where` predicate directly on element specifiers
+            if node.isElementCollection && (checkWord("whose") || checkWord("where")) {
+                advance()
+                let pred = try parseWhosePredicate()
+                node = .filtered(base: node, predicate: pred)
+            }
+
+            // Parse `of <container>` chain (right-associative: `A of B of C` -> `A(of: B(of: C))`)
+            if matchWord("of") || (!stopAtPrepositions && checkWord("in") && !stopAtTo && isLikelyContainerStart(offset: 1)) {
+                if current.lowercasedWord == "in" { advance() }
+                let containerExpr = try parseObjectSpecifierChain(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                let containerNode = exprToContainerNode(containerExpr)
+                node = attachContainer(containerNode, to: node)
+                // Optional trailing `whose` clause after `of <container>` (e.g. `files of startup disk whose name contains "Read"`)
+                if node.isElementCollection && (checkWord("whose") || checkWord("where")) {
+                    advance()
+                    let pred = try parseWhosePredicate()
+                    node = .filtered(base: node, predicate: pred)
+                }
+            }
+            baseExpr = .objectRef(node, location: loc)
+        } else {
+            if hadLeadingThe, let word = current.lowercasedWord {
+                // `the name of ...` or `the startup disk`
+                advance()
+                if matchWord("of") {
+                    let containerExpr = try parseObjectSpecifierChain(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                    let node = ObjectRefNode.property(name: word, of: exprToContainerNode(containerExpr))
+                    baseExpr = .objectRef(node, location: loc)
+                } else {
+                    baseExpr = .objectRef(.property(name: word, of: .root), location: loc)
+                }
+            } else {
+                baseExpr = try parsePrimary()
+                // Support `<word> of <container>` for arbitrary dictionary property names (e.g. `version of application`, `label index of file 1`)
+                if case .identifier(let propName, _) = baseExpr, matchWord("of") {
+                    let containerExpr = try parseObjectSpecifierChain(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                    let node = ObjectRefNode.property(name: propName, of: exprToContainerNode(containerExpr))
+                    baseExpr = .objectRef(node, location: loc)
+                }
+            }
+        }
+
+        // Handle postfix possessive `'s <property>` chains (e.g. `disk 1's name`, `myList's length`)
+        while current.kind == .possessive {
+            advance()
+            let propName = try parsePropertyNamePhrase()
+            let containerNode = exprToContainerNode(baseExpr)
+            baseExpr = .objectRef(.property(name: propName, of: containerNode), location: loc)
+        }
+
+        // Trailing `whose` on an element objectRef (never steal `whose` onto a property like `startup disk`)
+        if case .objectRef(let refNode, let refLoc) = baseExpr,
+           refNode.isElementCollection,
+           (checkWord("whose") || checkWord("where")) {
+            advance()
+            let pred = try parseWhosePredicate()
+            baseExpr = .objectRef(.filtered(base: refNode, predicate: pred), location: refLoc)
+        }
+
+        return baseExpr
+    }
+
+    private func isLikelyContainerStart(offset: Int) -> Bool {
+        let tok = peek(offset: offset)
+        guard let w = tok.lowercasedWord else { return false }
+        return Self.knownElementClasses.contains(w)
+            || Self.knownOrdinals[w] != nil
+            || w == "the" || w == "startup" || w == "desktop" || w == "trash"
+    }
+
+    /// Try to parse an object specifier head such as:
+    /// - `every disk`, `first window`, `last file`, `middle item`, `some folder`, `all disks`
+    /// - `file "ReadMe"`, `folder named "Documents"`, `disk 1`, `window id 42`, `items 1 thru 3`
+    /// - Multi-word Finder properties: `startup disk`, `free space`, `creator type`, `file type`, `local volume`
+    private mutating func tryParseObjectSpecifierHead() throws -> ObjectRefNode? {
+        // 1. Multi-word well-known properties (`startup disk`, `free space`, `creator type`, etc.)
+        for phrase in Self.multiWordProperties {
+            if matchWords(phrase) {
+                return .property(name: phrase.joined(separator: " "), of: .root)
+            }
+        }
+
+        // 2. Ordinal + class (`first disk`, `last window`, `middle file`, `some item`, `every disk`, `all folders`, `front window`)
+        if let word = current.lowercasedWord, let ordinal = Self.knownOrdinals[word] {
+            if case .word(let nextClass) = peek().kind, !Self.nonClassFollowingOrdinal.contains(nextClass.lowercased()) {
+                advance() // ordinal
+                advance() // class name
+                return .elementOrdinal(className: nextClass.lowercased(), ordinal: ordinal, of: .root)
+            }
+        }
+
+        // 3. Class + selector: `disk 1`, `file "ReadMe"`, `file named "ReadMe"`, `window id 5`, `items 1 thru 3`, `disks` (plural)
+        if let cls = current.lowercasedWord, Self.knownElementClasses.contains(cls) {
+            let saved = cursor
+            advance()
+
+            // `file named "ReadMe"`
+            if matchWord("named") {
+                let nameExpr = try parsePrimary()
+                return .elementName(className: cls, name: nameExpr, of: .root)
+            }
+            // `window id 42`
+            if matchWord("id") {
+                let idExpr = try parsePrimary()
+                return .elementID(className: cls, id: idExpr, of: .root)
+            }
+            // `file "ReadMe"`
+            if case .string = current.kind {
+                let nameExpr = try parsePrimary()
+                return .elementName(className: cls, name: nameExpr, of: .root)
+            }
+            // `items 1 thru 3` or `disk 1` or `item i` or `item (i + 1)`
+            if case .integer = current.kind {
+                let startExpr = try parsePrimary()
+                if matchWord("thru") || matchWord("through") {
+                    let endExpr = try parsePrimary()
+                    return .elementRange(className: cls, from: startExpr, to: endExpr, of: .root)
+                }
+                return .elementIndex(className: cls, index: startExpr, of: .root)
+            }
+            if current.kind == .minus, case .integer = peek().kind {
+                advance()
+                if case .integer(let n) = current.kind {
+                    advance()
+                    return .elementIndex(className: cls, index: .integer(-n), of: .root)
+                }
+            }
+            if current.kind == .lparen {
+                let idxExpr = try parsePrimary()
+                if matchWord("thru") || matchWord("through") {
+                    let endExpr = try parsePrimary()
+                    return .elementRange(className: cls, from: idxExpr, to: endExpr, of: .root)
+                }
+                return .elementIndex(className: cls, index: idxExpr, of: .root)
+            }
+            // `item idx of myList` or `file fileName of folder "Docs"`
+            if case .word(let selWord) = current.kind,
+               !Self.clauseStopWords.contains(selWord.lowercased()) {
+                let selExpr = try parsePrimary()
+                if matchWord("thru") || matchWord("through") {
+                    let endExpr = try parsePrimary()
+                    return .elementRange(className: cls, from: selExpr, to: endExpr, of: .root)
+                }
+                // If selector is an identifier (e.g. `item i of myList` or `file targetName of desktop`),
+                // evaluator checks whether it evaluates to integer (index) or string (name)!
+                return .elementIndex(className: cls, index: selExpr, of: .root)
+            }
+            // Plural class (`disks`, `files of startup disk`, `windows`) -> `.elementOrdinal(..., .every)`
+            if Self.pluralElementClasses.contains(cls) {
+                return .elementOrdinal(className: cls, ordinal: .every, of: .root)
+            }
+            cursor = saved
+        }
+
+        // 4. Bare well-known single-word Finder/application properties when followed by `of` or standalone (`trash`, `desktop`)
+        if let word = current.lowercasedWord, (word == "trash" || word == "desktop") {
+            advance()
+            return .property(name: word, of: .root)
+        }
+
+        return nil
+    }
+
+    private mutating func parsePropertyNamePhrase() throws -> String {
+        for phrase in Self.multiWordProperties {
+            if matchWords(phrase) {
+                return phrase.joined(separator: " ")
+            }
+        }
+        guard case .word(let name) = current.kind else {
+            throw AppleScriptError.parseError(
+                message: "Expected property name after possessive `'s`",
+                location: current.location
+            )
+        }
+        advance()
+        return name.lowercased()
+    }
+
+    private func exprToContainerNode(_ expr: AppleScriptExpr) -> ObjectRefNode {
+        if case .objectRef(let node, _) = expr {
+            return node
+        }
+        if case .identifier(let name, _) = expr, name.lowercased() == "it" || name.lowercased() == "application" {
+            return .root
+        }
+        return .containerExpr(expr)
+    }
+
+    /// Recursively replaces the innermost `.root` container of `node` with `container`.
+    private func attachContainer(_ container: ObjectRefNode, to node: ObjectRefNode) -> ObjectRefNode {
+        switch node {
+        case .root:
+            return container
+        case .containerExpr:
+            return node
+        case .property(let name, let inner):
+            return .property(name: name, of: attachContainer(container, to: inner))
+        case .elementIndex(let cls, let idx, let inner):
+            return .elementIndex(className: cls, index: idx, of: attachContainer(container, to: inner))
+        case .elementOrdinal(let cls, let ord, let inner):
+            return .elementOrdinal(className: cls, ordinal: ord, of: attachContainer(container, to: inner))
+        case .elementName(let cls, let name, let inner):
+            return .elementName(className: cls, name: name, of: attachContainer(container, to: inner))
+        case .elementID(let cls, let id, let inner):
+            return .elementID(className: cls, id: id, of: attachContainer(container, to: inner))
+        case .elementRange(let cls, let from, let to, let inner):
+            return .elementRange(className: cls, from: from, to: to, of: attachContainer(container, to: inner))
+        case .filtered(let base, let pred):
+            return .filtered(base: attachContainer(container, to: base), predicate: pred)
+        }
+    }
+
+    // MARK: - `whose` Predicate Parser
+
+    private mutating func parseWhosePredicate() throws -> WhosePredicate {
+        try parseWhoseOr()
+    }
+
+    private mutating func parseWhoseOr() throws -> WhosePredicate {
+        var left = try parseWhoseAnd()
+        while matchWord("or") {
+            let right = try parseWhoseAnd()
+            left = .logicalOr(left, right)
+        }
+        return left
+    }
+
+    private mutating func parseWhoseAnd() throws -> WhosePredicate {
+        var left = try parseWhoseUnary()
+        while matchWord("and") {
+            let right = try parseWhoseUnary()
+            left = .logicalAnd(left, right)
+        }
+        return left
+    }
+
+    private mutating func parseWhoseUnary() throws -> WhosePredicate {
+        if matchWord("not") {
+            return .logicalNot(try parseWhoseUnary())
+        }
+        if current.kind == .lparen {
+            advance()
+            let inner = try parseWhosePredicate()
+            guard current.kind == .rparen else {
+                throw AppleScriptError.parseError(
+                    message: "Expected ')' to close parenthesized 'whose' predicate",
+                    location: current.location
+                )
+            }
+            advance()
+            return inner
+        }
+        let left = try parseAdditive()
+        guard let op = matchComparisonOperator() else {
+            throw AppleScriptError.parseError(
+                message: "Expected comparison operator inside 'whose' clause",
+                location: current.location
+            )
+        }
+        let right = try parseAdditive()
+        if op == .notEqual {
+            return .logicalNot(.comparison(left: left, op: .equal, right: right))
+        }
+        if op == .doesNotContain {
+            return .logicalNot(.comparison(left: left, op: .contains, right: right))
+        }
+        return .comparison(left: left, op: op, right: right)
+    }
+
+    // MARK: - Primary Expressions
+
+    private mutating func parsePrimary() throws -> AppleScriptExpr {
+        let loc = current.location
+
+        switch current.kind {
+        case .integer(let v):
+            advance()
+            return .integer(v)
+        case .real(let v):
+            advance()
+            return .real(v)
+        case .string(let s):
+            advance()
+            return .string(s)
+        case .rawChevron(let inner):
+            advance()
+            return .rawChevron(inner, location: loc)
+        case .lparen:
+            advance()
+            let inner = try parseExpression()
+            guard current.kind == .rparen else {
+                throw AppleScriptError.parseError(
+                    message: "Expected ')' to close grouped expression",
+                    location: current.location
+                )
+            }
+            advance()
+            return inner
+        case .lbrace:
+            return try parseListOrRecord()
+        case .word(let w):
+            let lower = w.lowercased()
+            if lower == "true" {
+                advance(); return .boolean(true)
+            }
+            if lower == "false" {
+                advance(); return .boolean(false)
+            }
+            if lower == "null" {
+                advance(); return .null
+            }
+            if lower == "missing" && checkWord("value", offset: 1) {
+                advance(); advance()
+                return .missingValue
+            }
+            // Optional `my handlerName(...)` self-call
+            if lower == "my", case .word(let targetName) = peek().kind, peek(offset: 2).kind == .lparen {
+                advance()
+                return try parseHandlerCall(name: targetName, location: loc)
+            }
+            // Handler call `foo(...)`
+            if peek().kind == .lparen {
+                return try parseHandlerCall(name: w, location: loc)
+            }
+            // Multi-word property used as expression (e.g. `startup disk`, `local volume`)
+            for phrase in Self.multiWordProperties {
+                if matchWords(phrase) {
+                    return .objectRef(.property(name: phrase.joined(separator: " "), of: .root), location: loc)
+                }
+            }
+            advance()
+            return .identifier(w, location: loc)
+        default:
+            throw AppleScriptError.parseError(
+                message: "Expected expression",
+                location: loc
+            )
+        }
+    }
+
+    private mutating func parseHandlerCall(name: String, location: AppleScriptSourceLocation) throws -> AppleScriptExpr {
+        advance() // name
+        advance() // (
+        var args: [AppleScriptExpr] = []
+        if current.kind != .rparen {
+            while true {
+                args.append(try parseExpression())
+                if current.kind == .comma {
+                    advance()
+                    continue
+                }
+                break
+            }
+        }
+        guard current.kind == .rparen else {
+            throw AppleScriptError.parseError(
+                message: "Expected ')' after arguments to '\(name)'",
+                location: current.location
+            )
+        }
+        advance()
+        return .handlerCall(name: name, arguments: args, location: location)
+    }
+
+    private mutating func parseListOrRecord() throws -> AppleScriptExpr {
+        advance() // {
+        if current.kind == .rbrace {
+            advance()
+            return .list([])
+        }
+
+        // Peek for record syntax `{key: value, ...}`
+        let isRecord: Bool = {
+            if case .word = current.kind, peek().kind == .colon { return true }
+            if case .string = current.kind, peek().kind == .colon { return true }
+            return false
+        }()
+
+        if isRecord {
+            var pairs: [(key: String, value: AppleScriptExpr)] = []
+            while true {
+                let keyName: String
+                switch current.kind {
+                case .word(let w): keyName = w; advance()
+                case .string(let s): keyName = s; advance()
+                default:
+                    throw AppleScriptError.parseError(
+                        message: "Expected record key name before ':'",
+                        location: current.location
+                    )
+                }
+                guard current.kind == .colon else {
+                    throw AppleScriptError.parseError(
+                        message: "Expected ':' after record key '\(keyName)'",
+                        location: current.location
+                    )
+                }
+                advance()
+                let value = try parseExpression()
+                pairs.append((key: keyName, value: value))
+                if current.kind == .comma {
+                    advance()
+                    continue
+                }
+                break
+            }
+            guard current.kind == .rbrace else {
+                throw AppleScriptError.parseError(
+                    message: "Expected '}' to close record literal",
+                    location: current.location
+                )
+            }
+            advance()
+            return .record(pairs)
+        }
+
+        var elements: [AppleScriptExpr] = []
+        while true {
+            elements.append(try parseExpression())
+            if current.kind == .comma {
+                advance()
+                continue
+            }
+            break
+        }
+        guard current.kind == .rbrace else {
+            throw AppleScriptError.parseError(
+                message: "Expected '}' to close list literal",
+                location: current.location
+            )
+        }
+        advance()
+        return .list(elements)
+    }
+
+    // MARK: - Static Grammar Tables
+
+    private static let knownOrdinals: [String: AppleScriptOrdinalForm] = [
+        "first": .first,
+        "front": .first,
+        "second": .second,
+        "third": .third,
+        "fourth": .fourth,
+        "fifth": .fifth,
+        "sixth": .sixth,
+        "seventh": .seventh,
+        "eighth": .eighth,
+        "ninth": .ninth,
+        "tenth": .tenth,
+        "last": .last,
+        "back": .last,
+        "middle": .middle,
+        "some": .some,
+        "every": .every,
+        "all": .every,
+    ]
+
+    private static let nonClassFollowingOrdinal: Set<String> = [
+        "of", "in", "to", "is", "and", "or", "then", "else", "end",
+    ]
+
+    private static let knownElementClasses: Set<String> = [
+        "disk", "disks",
+        "folder", "folders",
+        "file", "files",
+        "item", "items",
+        "window", "windows",
+        "document", "documents",
+        "process", "processes",
+        "container", "containers",
+        "alias", "aliases",
+        "character", "characters",
+        "word", "words",
+        "paragraph", "paragraphs",
+        "line", "lines",
+    ]
+
+    private static let pluralElementClasses: Set<String> = [
+        "disks", "folders", "files", "items", "windows", "documents",
+        "processes", "containers", "aliases", "characters", "words", "paragraphs", "lines",
+    ]
+
+    private static let multiWordProperties: [[String]] = [
+        ["startup", "disk"],
+        ["free", "space"],
+        ["creator", "type"],
+        ["file", "type"],
+        ["local", "volume"],
+        ["creation", "date"],
+        ["modification", "date"],
+        ["entire", "contents"],
+        ["system", "folder"],
+        ["label", "index"],
+    ]
+
+    private static let clauseStopWords: Set<String> = [
+        "of", "in", "to", "whose", "where", "then", "else", "end",
+        "and", "or", "is", "equals", "equal", "contains", "contain",
+        "starts", "begins", "ends", "comes", "as", "by", "from", "times",
+        "saving", "at", "with", "without", "using", "replacing",
+    ]
+}

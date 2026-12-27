@@ -268,6 +268,70 @@ inline void CImGui_DrawListAddText(
     dl->AddText(font, fontSize, ImVec2(x, y), col, text, nullptr, 0.0f, nullptr);
 }
 
+// Draw a bounded UTF-8 byte slice [text, text + byteLength) onto an ImDrawList.
+inline void CImGui_DrawListAddTextRange(
+    ImDrawList* dl,
+    ImFont* font,
+    float fontSize,
+    float x, float y,
+    ImU32 col,
+    const char* text,
+    int byteLength
+) {
+    if (byteLength <= 0) return;
+    dl->AddText(font, fontSize, ImVec2(x, y), col, text, text + byteLength, 0.0f, nullptr);
+}
+
+// Measure the pixel width of a bounded UTF-8 byte slice [text, text + byteLength).
+inline float CImGui_CalcTextWidthRange(const char* text, int byteLength) {
+    if (byteLength <= 0) return 0.0f;
+    return ImGui::CalcTextSize(text, text + byteLength, false, -1.0f).x;
+}
+
+// Push/pop a clip rectangle and draw filled rect/line with scalar coordinates (Swift 6.3 C++ interop safe).
+inline void CImGui_DrawListPushClipRect(ImDrawList* dl, float minX, float minY, float maxX, float maxY, bool intersect) {
+    dl->PushClipRect(ImVec2(minX, minY), ImVec2(maxX, maxY), intersect);
+}
+
+inline void CImGui_DrawListPopClipRect(ImDrawList* dl) {
+    dl->PopClipRect();
+}
+
+inline void CImGui_DrawListAddRectFilled(ImDrawList* dl, float minX, float minY, float maxX, float maxY, ImU32 col) {
+    dl->AddRectFilled(ImVec2(minX, minY), ImVec2(maxX, maxY), col);
+}
+
+inline void CImGui_DrawListAddLine(ImDrawList* dl, float x0, float y0, float x1, float y1, ImU32 col, float thickness) {
+    dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), col, thickness);
+}
+
+// Layout and draw-list overlay info for the most recently rendered InputTextMultiline,
+// enabling pixel-exact syntax-highlighted text overlays without modifying Dear ImGui internals.
+typedef struct CImGui_MultilineOverlayInfo {
+    ImDrawList* drawList;
+    float originX;
+    float originY;
+    float clipMinX;
+    float clipMinY;
+    float clipMaxX;
+    float clipMaxY;
+    float lineHeight;
+    float scrollX;
+    float scrollY;
+    int cursorByteOffset;
+    int selectionStart;
+    int selectionEnd;
+    bool valid;
+} CImGui_MultilineOverlayInfo;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+bool CImGui_GetLastInputTextMultilineOverlayInfo(const char* label, CImGui_MultilineOverlayInfo* outInfo);
+#ifdef __cplusplus
+}
+#endif
+
 // Register callbacks for OS file drag-and-drop and native chrome event interception on macOS.
 #ifdef __APPLE__
 #ifdef __cplusplus

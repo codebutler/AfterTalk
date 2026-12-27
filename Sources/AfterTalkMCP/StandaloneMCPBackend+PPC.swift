@@ -11,6 +11,7 @@ public import MCP
 import AFPSession
 import AppleTalkCore
 import AfterTalkClient
+import AppleScriptEngine
 import PPCToolbox
 import Shared
 
@@ -351,6 +352,144 @@ extension StandaloneMCPBackend {
             "reply_id": .string(reply.eventID.description),
             "parameters": .object(params),
         ])
+    }
+
+    // MARK: - AppleScript Interpreter (`applescript_run`)
+
+    public func applescriptRun(
+        script: String,
+        defaultTarget: String?,
+        zone: String?,
+        checkOnly: Bool,
+        timeoutSeconds: Double,
+        transport: TransportSpec?,
+        credentials: CredentialRef?
+    ) async throws -> Value {
+        if checkOnly {
+            switch AppleScriptParser.checkSyntax(script) {
+            case .success(let program):
+                return .object([
+                    "ok": .bool(true),
+                    "check_only": .bool(true),
+                    "statement_count": .int(program.statements.count),
+                    "result": .string(""),
+                    "logs": .array([]),
+                    "event_log": .array([]),
+                ])
+            case .failure(let err):
+                return Self.encodeAppleScriptError(err, checkOnly: true, eventLog: [])
+            }
+        }
+
+        let auth = Self.resolvePPCAuth(credentials)
+        let effectiveZone = (zone?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? zone!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "*"
+
+        let effectiveDefaultHost: String? = {
+            if let defaultTarget, !defaultTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let (eppcHost, eppcPort) = Self.parseEPPCTarget(defaultTarget, transport: transport) {
+                    return "eppc://\(eppcHost):\(eppcPort)"
+                }
+                return defaultTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if transport?.type?.lowercased() == "tcp", let host = transport?.host, !host.isEmpty {
+                let port = transport?.port ?? PPCConstants.defaultEPPCPort
+                return "eppc://\(host):\(port)"
+            }
+            return nil
+        }()
+
+        let transportSpec = transport
+        let replyTimeout = Duration.seconds(max(1.0, timeoutSeconds))
+        let ppcTransport = PPCAppleScriptTransport(
+            defaultTarget: PPCAppleScriptDefaultTarget(
+                host: effectiveDefaultHost,
+                zone: effectiveZone,
+                auth: auth,
+                replyTimeout: replyTimeout
+            ),
+            openAppleTalkIO: { replySocket in
+                let tx = try await self.resolveAppleTalkTransport(transportSpec)
+                let opened = try await self.openDatagramIO(transport: tx, replySocket: replySocket)
+                let (localAddr, _) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: opened.interface,
+                    io: opened.io,
+                    replySocket: replySocket,
+                    fetchZoneList: false,
+                    probeTimeout: .milliseconds(350)
+                )
+                return (io: opened.io, localAddress: localAddr)
+            }
+        )
+
+        do {
+            let execResult = try await AppleScriptInterpreter.run(script, transport: ppcTransport)
+            return .object([
+                "ok": .bool(true),
+                "check_only": .bool(false),
+                "result": .string(execResult.formattedResult),
+                "result_value": Self.encodeAppleScriptValue(execResult.value),
+                "logs": .array(execResult.logs.map { .string($0) }),
+                "event_log": .array(execResult.eventLog.map(Self.encodeAppleScriptLogEntry)),
+            ])
+        } catch let asErr as AppleScriptError {
+            return Self.encodeAppleScriptError(asErr, checkOnly: false, eventLog: [])
+        }
+    }
+
+    private static func encodeAppleScriptError(
+        _ error: AppleScriptError,
+        checkOnly: Bool,
+        eventLog: [AppleScriptEventLogEntry]
+    ) -> Value {
+        var errObj: [String: Value] = [
+            "message": .string(error.localizedDescription),
+            "number": .int(Int(error.errorNumber)),
+        ]
+        if let loc = error.location {
+            errObj["line"] = .int(loc.line)
+            errObj["column"] = .int(loc.column)
+        }
+        return .object([
+            "ok": .bool(false),
+            "check_only": .bool(checkOnly),
+            "result": .string(""),
+            "logs": .array([]),
+            "event_log": .array(eventLog.map(encodeAppleScriptLogEntry)),
+            "error": .object(errObj),
+        ])
+    }
+
+    private static func encodeAppleScriptLogEntry(_ entry: AppleScriptEventLogEntry) -> Value {
+        .object([
+            "timestamp": .string(entry.timestamp),
+            "kind": .string(entry.kind.rawValue),
+            "target": entry.target.map { .string($0) } ?? .null,
+            "summary": .string(entry.summary),
+            "detail": .string(entry.detail),
+        ])
+    }
+
+    private static func encodeAppleScriptValue(_ value: AppleScriptValue) -> Value {
+        switch value {
+        case .null, .missingValue: return .null
+        case .boolean(let b): return .bool(b)
+        case .integer(let i): return .int(Int(clamping: i))
+        case .real(let d): return .double(d)
+        case .string(let s): return .string(s)
+        case .list(let items): return .array(items.map(encodeAppleScriptValue))
+        case .record(let fields):
+            var dict: [String: Value] = [:]
+            for (k, v) in fields {
+                dict[k] = encodeAppleScriptValue(v)
+            }
+            return .object(dict)
+        case .objectSpecifier(let spec): return .string(spec.appleScriptDescription)
+        case .typeCode(let c), .enumerated(let c): return .string(c.description)
+        case .alias(let d): return .string("alias(\(d.count) bytes)")
+        case .raw(let t, let d): return .string("\(t.quotedDescription)(\(d.count) bytes)")
+        }
     }
 }
 #endif

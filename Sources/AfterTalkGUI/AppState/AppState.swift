@@ -80,6 +80,7 @@ final class AppState {
     @State var showAppleTalkTools: Bool = false
     @State var showRouterActivity: Bool = false
     @State var showProgramLinking: Bool = false
+    @State var showScriptEditor: Bool = false
     @State var showHelperMonitor: Bool = false
     @State var showP2PActivity: Bool = false
     @State var showRetroProxyLog: Bool = false
@@ -130,6 +131,7 @@ final class AppState {
     let packetMonitor = AppleTalkPacketMonitorService()
     let routerService = AppleTalkRouterService()
     let ppcService = PPCService()
+    let scriptEditorService = ScriptEditorService()
     let p2pService = P2PService()
     let mcpService = MCPBridgeService()
     let anaService = ANAService()

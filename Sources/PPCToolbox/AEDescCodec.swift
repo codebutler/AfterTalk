@@ -419,6 +419,28 @@ public enum AEDescCodec {
         return try decodeAppleEventPayload(data, depth: 0)
     }
 
+    /// Encode a coerced `AERecord` payload (such as `'cmpd'` comparison descriptors, `'logi'`
+    /// logical descriptors, or `'rang'` range descriptors per *Inside Macintosh: IAC*, Ch. 6
+    /// and Mac OS 9.2.2 `PACK 8` `FUN_00002bd6`).
+    ///
+    /// Like `'obj '`, coerced `AERecord` descriptors omit the 16-byte top-level `'reco'` prefix
+    /// and start directly with the 8-byte `[itemCount:BE32][0:BE32]` header followed by
+    /// word-aligned keyed entries.
+    public static func encodeCoercedRecordFields(_ fields: [AERecordField]) throws -> Data {
+        try encodeRecordPayload(
+            fields,
+            containerType: AEConstants.typeAERecord,
+            includeTopLevelHeader: false,
+            depth: 1
+        )
+    }
+
+    /// Decode a coerced `AERecord` payload (`'cmpd'`, `'logi'`, `'rang'`, etc.) encoded with the
+    /// 8-byte `[itemCount:BE32][0:BE32]` header (`PACK 8` `FUN_00002bd6`).
+    public static func decodeCoercedRecordFields(_ data: Data) throws -> [AERecordField] {
+        try decodeRecordPayload(data, isTopLevel: false, allowTopLevelHeader: false, depth: 1)
+    }
+
     // MARK: - Payload Encoding
 
     private static func encodePayload(_ desc: AEDesc, isTopLevel: Bool, depth: Int) throws -> Data {
