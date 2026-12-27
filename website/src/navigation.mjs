@@ -12,7 +12,6 @@ export const sidebar = [
     label: 'Features',
     items: [
       'docs/file-sharing',
-      'docs/viewers',
       'docs/printing',
       'docs/remote',
       'docs/linking',
