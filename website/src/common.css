@@ -64,6 +64,36 @@
 [data-theme='light'] img[src*='/gui/dark/'] {
   display: none !important;
 }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --paper: #17181d;
+    --ink: #f9f7ef;
+    --text: #dedee3;
+    --quiet: #b2b2bf;
+    --line: #3f4047;
+    --panel: #23252e;
+    --blue: #98b9ff;
+    --blue-ink: #11182b;
+    --plat: #36363c;
+    --plat-down: #1f1f25;
+    --plat-hi: #58585f;
+    --plat-lo: #1d1d22;
+    --plat-ink: #f4f4fa;
+    --frame: #08080a;
+    --well: #1d1d22;
+    --stripe-hi: #4e4e58;
+    --stripe-lo: #1d1d22;
+  }
+  :root:not([data-theme='light']) img[src*='/gui/light/'] {
+    display: none !important;
+  }
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) img[src*='/gui/dark/'] {
+    display: none !important;
+  }
+}
 
 /*
  * Mac OS 8/9 Platinum push button: flat fill, 1px black frame with small rounded corners,

@@ -23,6 +23,8 @@ export default defineConfig({
         Head: './src/components/Head.astro',
         Header: './src/components/DocsHeader.astro',
         MobileMenuFooter: './src/components/MenuLinks.astro',
+        ThemeProvider: './src/components/ThemeProvider.astro',
+        ThemeSelect: './src/components/ThemeSelect.astro',
       },
       expressiveCode: {
         // Every example gets a window title bar. docs.css draws it as a Platinum window.

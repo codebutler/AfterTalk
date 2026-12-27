@@ -1,5 +1,5 @@
 ---
-import ThemeProvider from '@astrojs/starlight/components/ThemeProvider.astro';
+import ThemeProvider from '../components/ThemeProvider.astro';
 import Install from '../components/Install.astro';
 import PlatinumImage from '../components/PlatinumImage.astro';
 import Nav from '../components/Nav.astro';
@@ -51,7 +51,7 @@ const features = [
   },
   {
     slug: 'peers',
-    title: 'Easy peering',
+    title: 'Internet Peering',
     Icon: Users,
     image: { gui: '09-peers' },
     alt: 'Trusted peers in AfterTalk with their connection status and shared services',
@@ -204,7 +204,7 @@ const guides = [
       <Install />
     </main>
     <footer class="wrap">
-      <a href={base + 'docs/start/'}>Guides</a>
+      <a href={base + 'docs/start/'}>Documentation</a>
       <a href={base + 'test-matrix/'}>Compatibility tests</a>
       <a href="https://github.com/codebutler/AfterTalk/issues">Report an issue</a>
       <a href={base + 'llms.txt'}>Guide index as text</a>

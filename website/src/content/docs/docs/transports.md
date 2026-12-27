@@ -71,7 +71,7 @@ aft talk discover --ltoudp --all
 aft talk discover --aurp router.example.com --all
 ```
 
-To connect directly with another AfterTalk user without manual port forwarding or static IPs, use [Easy peering](/AfterTalk/docs/peers/) instead.
+To connect directly with another AfterTalk user without manual port forwarding or static IPs, use [Internet Peering](/AfterTalk/docs/peers/) instead.
 
 ## TCP/IP
 
@@ -91,7 +91,7 @@ You have four ways around this:
    - **Printing:** Use **LPR** printing (port `515`) in [Printing](/AfterTalk/docs/printing/).
    - **Remote control & scripting:** Connect by IP to Apple Network Assistant / ARD (port `3283`), Timbuktu Pro (port `407`), or Program Linking over `eppc://` (port `3031`).
    - **Web & mail:** [Retro Proxy](/AfterTalk/docs/retro-proxy/) (port `1984`) and [TLS Bridge](/AfterTalk/docs/tls-bridge/) run over regular TCP/IP.
-2. **Bridge Ethernet to Wi-Fi with a wired machine:** Plug a Raspberry Pi (or any wired Mac or PC) running AfterTalk into Ethernet next to the vintage Mac, then link it to your Wi-Fi laptop with [Easy peering](/AfterTalk/docs/peers/) or [AURP](/AfterTalk/docs/routing/). Your Wi-Fi laptop gets full AppleTalk Chooser access without raw EtherTalk crossing Wi-Fi.
+2. **Bridge Ethernet to Wi-Fi with a wired machine:** Plug a Raspberry Pi (or any wired Mac or PC) running AfterTalk into Ethernet next to the vintage Mac, then link it to your Wi-Fi laptop with [Internet Peering](/AfterTalk/docs/peers/) or [AURP](/AfterTalk/docs/routing/). Your Wi-Fi laptop gets full AppleTalk Chooser access without raw EtherTalk crossing Wi-Fi.
 3. **BlueSCSI Wi-Fi:** Connect over **AURP** (UDP port `387`, using AfterTalk’s passive LAN AURP mode) or connect directly over TCP/IP.
 4. **Use a direct Ethernet cable or USB-C Ethernet adapter:** Plug the vintage Mac straight into your modern computer — or connect both to a cheap unmanaged Ethernet switch. No router is needed.
 
