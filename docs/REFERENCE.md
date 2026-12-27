@@ -34,8 +34,10 @@ Complete technical, CLI, packaging, protocol, and repository reference for conne
   - [AFP Server (`aft afp serve`)](#afp-server-aft-afp-serve)
   - [Classic Mac NetBoot Server (`aft netboot`)](#classic-mac-netboot-server-aft-netboot)
   - [Classic Mac Archives, Disk Images & Resources (`aft mac`)](#classic-mac-archives-disk-images--resources-aft-mac)
+  - [Software Updates (`aft update`)](#software-updates-aft-update)
   - [Mounting AFP Volumes on Linux (FUSE 3)](#mounting-afp-volumes-on-linux-fuse-3)
   - [Interactive REPL Commands](#interactive-repl-commands)
+- [Channel-Aware Auto-Updates & Release Automation](#channel-aware-auto-updates--release-automation)
 - [Supported Features](#supported-features)
 - [FSKit Extension (macOS 26+)](#fskit-extension-macos-26)
 - [Project Structure](#project-structure)
@@ -710,6 +712,23 @@ aft mac resources SimpleText.bin --type vers --id 1
 aft mac icon SimpleText.bin --size 32 --output icon.png
 ```
 
+### Software Updates (`aft update`)
+
+Check whether a newer AfterTalk release is available against `latest.json` and print channel-appropriate upgrade instructions:
+
+```bash
+# Check for updates using the auto-detected install channel
+aft update
+
+# Machine-readable JSON report (also exposed via the `app_update_check` MCP tool)
+aft update --json
+
+# Test against a specific channel or local manifest file
+aft update --channel debian-apt --manifest-url file:///tmp/latest.json --current-version 1.2.0
+```
+
+Set `AFTERTALK_NO_UPDATE_CHECK=1` to disable all update checks (both CLI and desktop app), or `AFTERTALK_INSTALL_CHANNEL=<channel>` (`macos-dmg`, `mac-app-store`, `debian-apt`, `arch-aur`, `linux-appimage`, `source-build`) to override channel detection.
+
 ### Mounting AFP Volumes on Linux (FUSE 3)
 
 Mount an AFP volume directly into the Linux VFS (requires `fuse3` / `fusermount3` and `/dev/fuse`, no root required for TCP/IP, LToUDP, or AURP). `AFPFuse` automatically detects transport/session loss, runs a single-flight reconnect with bounded exponential backoff, reopens the AFP volume, clears stale open forks, and transparently reopens forks on subsequent reads:
@@ -751,6 +770,58 @@ When connected to an AFP server, the following commands are available:
 | `resdump <file> [type]` | Display resource fork |
 | `dtdb` | Inspect Desktop Database entries |
 | `passwd` | Change AFP user password (`FPChangePassword`) |
+
+## Channel-Aware Auto-Updates & Release Automation
+
+AfterTalk adapts its update behavior to the distribution channel from which it was installed (`InstallChannel` in `Sources/AfterTalkClient/Update/`):
+
+| Channel (`AFTERTALK_INSTALL_CHANNEL`) | Detection | Update Mechanism |
+|---|---|---|
+| `macos-dmg` | Packaged `AfterTalk.app` without `_MASReceipt` (notarized DMG or Homebrew Cask) | **Sparkle 2** (`SPUStandardUpdaterController`) reading EdDSA-signed `appcast.xml`, with automatic fallback to `latest.json` when EdDSA keys are not configured |
+| `mac-app-store` | Compile-time `-D AFTERTALK_MAC_APP_STORE` (Xcode `AfterTalkMAS` scheme or `AFTERTALK_MAC_APP_STORE=1 swift build`) or `Contents/_MASReceipt/receipt` | Managed exclusively by the Mac App Store — **zero Sparkle linkage**, **Check for Updates…** menu item omitted, and Settings update controls omitted |
+| `debian-apt` | `/var/lib/dpkg/info/aftertalk*.list` or baked `share/aftertalk/build-info.json` | Platinum Software Update dialog & `aft update` guiding `sudo apt update && sudo apt upgrade` (plus `.deb` fallback) |
+| `arch-aur` | `/var/lib/pacman/local/aftertalk*` or baked `share/aftertalk/build-info.json` | Platinum Software Update dialog & `aft update` guiding `yay -Syu` / `paru -Syu` |
+| `linux-appimage` | `$APPIMAGE` environment variable or baked `build-info.json` | AppImageUpdate `.zsync` delta (`appimageupdatetool`) or direct `.AppImage` download |
+| `source-build` | Local `swift build`, extracted tarball, or unmanaged binary | GitHub Releases page & `git pull && swift build -c release` |
+
+### Sparkle 2 EdDSA Setup (macOS DMG)
+
+1. Generate an Ed25519 key pair once using Sparkle's `generate_keys` tool (bundled in `.build/artifacts/sparkle/Sparkle/bin/generate_keys` after `swift package resolve`).
+2. Add two GitHub Actions repository secrets:
+   - `SPARKLE_PUBLIC_ED_KEY` — base64 public key stamped into `Info.plist` (`SUPublicEDKey`) by `scripts/package-macos.sh --sparkle-public-key` / `project.yml`.
+   - `SPARKLE_PRIVATE_ED_KEY` — base64 private key passed on stdin to `sign_update --ed-key-file -` in `.github/workflows/release.yml` to sign `AfterTalk-<version>-macOS.dmg` and emit `appcast.xml`.
+3. When `SPARKLE_PRIVATE_ED_KEY` is not yet configured, tagged releases still succeed and publish `latest.json` without breaking CI; once configured, `appcast.xml` is automatically published alongside every release at `https://github.com/codebutler/AfterTalk/releases/latest/download/appcast.xml`.
+4. To build a Mac App Store–clean binary with zero Sparkle linkage:
+   - Xcode: `xcodegen generate && xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalkMAS -configuration Release build`
+   - SwiftPM: `AFTERTALK_MAC_APP_STORE=1 swift build -c release`
+
+### Homebrew Cask (`auto_updates true`)
+
+Because the notarized macOS DMG embeds Sparkle 2, a Homebrew Cask for AfterTalk should declare `auto_updates true` so `brew upgrade` does not fight Sparkle's in-app updates:
+
+```ruby
+cask "aftertalk" do
+  version "1.3.0"
+  sha256 "..."
+  url "https://github.com/codebutler/AfterTalk/releases/download/v#{version}/AfterTalk-#{version}-macOS.dmg"
+  name "AfterTalk"
+  desc "Classic Mac OS AppleTalk, AFP, and PAP toolkit"
+  homepage "https://github.com/codebutler/AfterTalk"
+  auto_updates true
+  depends_on macos: ">= :tahoe"
+  app "AfterTalk.app"
+  binary "#{appdir}/AfterTalk.app/Contents/MacOS/aft"
+end
+```
+
+### Static APT Repository (Debian / Ubuntu / Raspberry Pi)
+
+`.github/workflows/release.yml` includes a GPG-gated `apt-repo` job on stable tagged releases. Provision `APT_GPG_PRIVATE_KEY` (and optional `APT_GPG_PASSPHRASE`) in repository secrets to automatically build a signed static APT repository (`dists/stable/InRelease`, `Release.gpg`, `Packages.gz`, `aftertalk-archive-keyring.gpg`) as the `release-apt-repo` artifact for static hosting / GitHub Pages. When the secret is unset, the job skips cleanly.
+
+### AppImage `.zsync` & AUR Workflow
+
+- **AppImage `.zsync`:** `scripts/package-linux.sh` embeds `gh-releases-zsync|codebutler|AfterTalk|latest|AfterTalk-*-linux-<arch>.AppImage.zsync` into AppImages and runs `zsyncmake` when available; `.github/workflows/release.yml` installs `zsync` and uploads `*.AppImage.zsync` alongside release assets so `appimageupdatetool` downloads only changed blocks.
+- **Arch AUR (`aftertalk-bin` / `aftertalk`):** Update `pkgver` and `sha256sums_*` in `packaging/arch/PKGBUILD-bin` from `SHA256SUMS.txt` on each tagged release and push to the AUR git remote; installed packages include `/usr/share/aftertalk/build-info.json` (`"channel": "arch-aur"`).
 
 ## Supported Features
 

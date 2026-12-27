@@ -371,6 +371,13 @@ struct MainToolbarStrip: Screen {
             appState.openSettingsWindow()
         }
         Separator()
+        #if !AFTERTALK_MAC_APP_STORE
+        if appState.updateService.showsUpdateUI {
+            MenuItem("Check for Updates...") {
+                appState.checkForUpdates()
+            }
+        }
+        #endif
         MenuItem("About AfterTalk...") {
             appState.openAboutDialog()
         }

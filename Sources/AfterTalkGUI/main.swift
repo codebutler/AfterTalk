@@ -41,6 +41,13 @@ struct AfterTalkScene: Scene {
             AboutDialog(appState: state).render()
         }
 
+        #if !AFTERTALK_MAC_APP_STORE
+        // Render Classic Mac OS 9 Platinum Software Update dialog if open
+        if state.showUpdateDialog {
+            UpdateDialog(appState: state).render()
+        }
+        #endif
+
         // Render Unified Main "AfterTalk" Window (Toolbar Strip + Zoom-collapsible Chooser)
         if state.showMainWindow {
             MainWindowScreen(state: state).render()
@@ -373,6 +380,7 @@ MainActor.assumeIsolated {
                 }
                 if !appState.showWidgetGallery && !isWaylandDemo {
                     appState.sendLaunchTelemetryIfNeeded()
+                    appState.checkForUpdatesOnLaunchIfNeeded()
                     if let resumeStep = appState.consumePendingApplicationsResume() {
                         appState.openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
                     } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {
@@ -390,12 +398,21 @@ MainActor.assumeIsolated {
         onAbout: {
             appState.openAboutDialog()
         },
+        onCheckForUpdates: {
+            #if AFTERTALK_MAC_APP_STORE
+            return nil
+            #else
+            guard appState.updateService.showsUpdateUI else { return nil }
+            return { appState.checkForUpdates() }
+            #endif
+        }(),
         onSettings: {
             appState.openSettingsWindow()
         },
         onWillTerminate: {
             appState.persistMainWindowExpandedSize()
             statusBar.stop()
+            appState.updateService.stop()
             appState.mcpService.stop(persistStop: false)
             appState.disconnectAll()
         }
@@ -1040,6 +1057,7 @@ MainActor.assumeIsolated {
                 }
                 if !appState.showWidgetGallery && !isWaylandDemo {
                     appState.sendLaunchTelemetryIfNeeded()
+                    appState.checkForUpdatesOnLaunchIfNeeded()
                     if let resumeStep = appState.consumePendingApplicationsResume() {
                         appState.openSetupWizard(hideMainWindows: true, initialStep: resumeStep)
                     } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {
@@ -1057,6 +1075,7 @@ MainActor.assumeIsolated {
         onWillTerminate: {
             appState.persistMainWindowExpandedSize()
             statusBar.stop()
+            appState.updateService.stop()
             appState.mcpService.stop(persistStop: false)
             appState.disconnectAll()
         }

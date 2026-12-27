@@ -62,6 +62,7 @@ struct AfterTalkMCPTests {
         #expect(toolNames.contains("talk_probe"))
         #expect(toolNames.contains("talk_packets"))
         #expect(toolNames.contains("talk_decode_packet"))
+        #expect(toolNames.contains("app_update_check"))
         #expect(toolNames.contains("afp_connect"))
         #expect(toolNames.contains("afp_ls"))
         #expect(toolNames.contains("afp_read_file"))

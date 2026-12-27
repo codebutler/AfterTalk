@@ -111,6 +111,15 @@ extension SettingsScreen {
                 appState.setTelemetryEnabled(newValue)
             }
         )
+        #if !AFTERTALK_MAC_APP_STORE
+        let automaticUpdatesBinding = Binding<Bool>(
+            get: { appState.updateService.automaticChecksEnabled },
+            set: { newValue in
+                guard newValue != appState.updateService.automaticChecksEnabled else { return }
+                appState.updateService.setAutomaticChecksEnabled(newValue)
+            }
+        )
+        #endif
 
         PlatinumGroupBox("Startup", width: innerWidth) { [self] in
             BeginDisabled(!loginAvailable) {
@@ -152,6 +161,23 @@ extension SettingsScreen {
             Checkbox("Send anonymous telemetry", value: telemetryBinding)
             Caption("Sends anonymous usage telemetry (such as app launches, version, OS, and CPU architecture) to TelemetryDeck. No personal data or IP addresses are stored.", wrapped: true)
         }
+
+        #if !AFTERTALK_MAC_APP_STORE
+        if appState.updateService.showsUpdateUI {
+            Spacing()
+
+            PlatinumGroupBox("Software Update", width: innerWidth) { [self] in
+                let boxInnerW = max(240, innerWidth - 22)
+                let checkNowW: Float = 112
+                Checkbox("Check for updates automatically", value: automaticUpdatesBinding)
+                SameLine(offsetFromStartX: boxInnerW - checkNowW)
+                Button("Check Now...", size: ImVec2(checkNowW, 0)) { [self] in
+                    appState.checkForUpdates()
+                }
+                Caption(appState.updateService.channelCaption, wrapped: true)
+            }
+        }
+        #endif
 
         Spacing()
 

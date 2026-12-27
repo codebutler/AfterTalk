@@ -18,6 +18,7 @@
 #   --notary-key-id <id>      App Store Connect API Key ID (or APPLE_NOTARY_KEY_ID)
 #   --notary-issuer-id <id>   App Store Connect Issuer ID (or APPLE_NOTARY_ISSUER_ID)
 #   --notary-profile <name>   Alternative notarytool keychain profile (or APPLE_NOTARY_PROFILE)
+#   --sparkle-public-key <k>  Base64 Sparkle 2 EdDSA public key stamped into SUPublicEDKey (or SPARKLE_PUBLIC_ED_KEY)
 #   --unsigned                Build and create an unsigned .dmg (local dev / CI dry-run without certs)
 #   --skip-notarize           Sign with Developer ID but skip Apple notarization & stapling
 #   --dry-run                 Validate configuration and render entitlements without building or signing
@@ -46,6 +47,7 @@ NOTARY_KEY_PATH="${APPLE_NOTARY_KEY_PATH:-}"
 NOTARY_KEY_ID="${APPLE_NOTARY_KEY_ID:-}"
 NOTARY_ISSUER_ID="${APPLE_NOTARY_ISSUER_ID:-}"
 NOTARY_PROFILE="${APPLE_NOTARY_PROFILE:-}"
+SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
 UNSIGNED=0
 SKIP_NOTARIZE=0
 DRY_RUN=0
@@ -98,6 +100,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --notary-profile)
       NOTARY_PROFILE="$2"
+      shift 2
+      ;;
+    --sparkle-public-key)
+      SPARKLE_PUBLIC_ED_KEY="$2"
       shift 2
       ;;
     --unsigned)
@@ -273,6 +279,7 @@ xcodebuild \
   DEVELOPMENT_TEAM="${TEAM_ID}" \
   MARKETING_VERSION="${BUNDLE_SHORT_VERSION}" \
   CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+  SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY}" \
   CODE_SIGN_IDENTITY="" \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGNING_ALLOWED=NO \
@@ -359,8 +366,15 @@ codesign_bin() {
 if [[ "$UNSIGNED" == "0" ]]; then
   echo "==> Signing AfterTalk.app inside-out with Developer ID (${SIGN_IDENTITY})..."
 
-  # 5a. Any embedded dylibs or frameworks first
+  # 5a. Any embedded frameworks/dylibs first, signing Sparkle 2's nested XPCServices,
+  #     Autoupdate binary, and Updater.app strictly inside-out before Sparkle.framework.
   if [[ -d "${STAGE_APP}/Contents/Frameworks" ]]; then
+    while IFS= read -r -d '' nested; do
+      codesign_bin "$nested"
+    done < <(find "${STAGE_APP}/Contents/Frameworks" -type d \( -name '*.xpc' -o -name '*.app' \) -print0)
+    while IFS= read -r -d '' helper_bin; do
+      codesign_bin "$helper_bin"
+    done < <(find "${STAGE_APP}/Contents/Frameworks" -type f -name 'Autoupdate' -print0)
     while IFS= read -r -d '' fw; do
       codesign_bin "$fw"
     done < <(find "${STAGE_APP}/Contents/Frameworks" -maxdepth 2 \( -name '*.dylib' -o -name '*.framework' \) -print0)

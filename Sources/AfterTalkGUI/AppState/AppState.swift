@@ -58,6 +58,7 @@ final class AppState {
     var demoOpenToolbarPopupID: String?
     @State var showSetupWizard: Bool = false
     @State var showAbout: Bool = false
+    @State var showUpdateDialog: Bool = false
     var hasCompletedSetupWizard: Bool = false
     /// Bypasses the active-services quit alert when restarting after moving into `/Applications`.
     var skipQuitConfirmationForRelaunch: Bool = false
@@ -138,6 +139,7 @@ final class AppState {
     let anaService = ANAService()
     let timbuktuService = TimbuktuService()
     let telemetryClient = TelemetryClient()
+    let updateService = UpdateService()
     private var hasSentLaunchTelemetry: Bool = false
     let nbpBrowser = NBPBrowseService()
     let bonjourBrowser = BonjourAFPBrowser()
@@ -450,6 +452,25 @@ final class AppState {
         Task.detached(priority: .background) {
             _ = await client.sendAppOpenedIfAllowed()
         }
+    }
+
+    /// Triggers an interactive update check (Sparkle 2 on signed macOS DMG builds,
+    /// or the Platinum Software Update dialog backed by `latest.json` elsewhere).
+    func checkForUpdates() {
+        #if !AFTERTALK_MAC_APP_STORE
+        updateService.checkForUpdatesInteractive { [weak self] in
+            self?.openUpdateDialog()
+        }
+        #endif
+    }
+
+    /// Runs a quiet, 24h-rate-limited background update check on launch for non-Sparkle channels.
+    func checkForUpdatesOnLaunchIfNeeded() {
+        #if !AFTERTALK_MAC_APP_STORE
+        updateService.checkOnLaunchIfNeeded { [weak self] in
+            self?.openUpdateDialog()
+        }
+        #endif
     }
 
     // MARK: - First-Time Setup Assistant & Persistent Background Services

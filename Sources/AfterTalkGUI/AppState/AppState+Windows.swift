@@ -207,6 +207,9 @@ extension AppState {
         case .about:
             showAbout = false
             _focusedWindow = nil
+        case .updateDialog:
+            showUpdateDialog = false
+            _focusedWindow = nil
         case nil:
             if let entry = _focusedGetInfo {
                 entry.isOpen = false
@@ -223,7 +226,7 @@ extension AppState {
     }
 
     var hasAnyUtilityWindowOpen: Bool {
-        showWidgetGallery || showSetupWizard || showAbout || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters
+        showWidgetGallery || showSetupWizard || showAbout || showUpdateDialog || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
             || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity
@@ -300,6 +303,15 @@ extension AppState {
     func openAboutDialog() {
         showAbout = true
         SetWindowFocus.now(AfterTalkWindowID.about)
+    }
+
+    /// Show (or bring to front) the Classic Mac OS 9 Platinum "Software Update" window.
+    func openUpdateDialog() {
+        #if !AFTERTALK_MAC_APP_STORE
+        guard updateService.showsUpdateUI else { return }
+        showUpdateDialog = true
+        SetWindowFocus.now(AfterTalkWindowID.updateDialog)
+        #endif
     }
 
     func openSettingsWindow(tab: Int32? = nil) {

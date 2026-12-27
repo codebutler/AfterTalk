@@ -2,6 +2,7 @@
 // The swift-tools-version declares the minimum version of Swift required to build this package.
 
 import PackageDescription
+import Foundation
 
 /// Every platform but WASI. swift-nio (NIOPosix needs Dispatch and sockets)
 /// is not built for wasm; the files that use it are `#if !os(WASI)`.
@@ -548,7 +549,6 @@ var packageTargets: [Target] = [
 #if os(macOS)
 let enableGUI = true
 #elseif os(Linux)
-import Foundation
 let sdl3PkgConfigPaths = [
     "/usr/local/lib/pkgconfig/sdl3.pc",
     "/usr/lib/pkgconfig/sdl3.pc",
@@ -561,38 +561,58 @@ let enableGUI = ProcessInfo.processInfo.environment["AFTERTALK_ENABLE_LINUX_GUI"
 let enableGUI = false
 #endif
 
+/// Mac App Store build flavor (`AFTERTALK_MAC_APP_STORE=1 swift build`): defines the
+/// `AFTERTALK_MAC_APP_STORE` compilation condition on every target and never adds Sparkle,
+/// so no Sparkle symbols, menu items, or Settings toggles can be linked into a MAS binary.
+let isMacAppStoreBuild = ProcessInfo.processInfo.environment["AFTERTALK_MAC_APP_STORE"] == "1"
+
+/// Sparkle 2 (`SPUStandardUpdaterController`) powers in-app updates for the notarized macOS DMG
+/// only. Guarded at manifest-evaluation time so Linux SwiftPM builds never fetch or link the
+/// Sparkle XCFramework and Mac App Store builds never link it either.
+#if os(macOS)
+let enableSparkle = !isMacAppStoreBuild
+#else
+let enableSparkle = false
+#endif
+
 if enableGUI {
     packageDependencies.append(.package(path: "Packages/SwiftImGui"))
+    var guiDependencies: [Target.Dependency] = [
+        "AFPProtocol",
+        "AFPServer",
+        "AFPSession",
+        "AFPFuse",
+        "AfterTalkClient",
+        "AfterTalkMCP",
+        "AppleTalkCore",
+        "AppleTalkRouter",
+        "AppleTalkP2P",
+        "AppleNetworkAssistant",
+        "ClassicMacArchives",
+        "MacIPGateway",
+        "PAPProtocol",
+        "PPCToolbox",
+        "TimeServer",
+        "ARAPServer",
+        "NetBootServer",
+        "RetroProxy",
+        "Utilities",
+        "Shared",
+        .product(name: "SwiftImGui", package: "SwiftImGui"),
+        .product(name: "Logging", package: "swift-log"),
+    ]
+    if enableSparkle {
+        packageDependencies.append(.package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"))
+        guiDependencies.append(.product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])))
+    }
     packageTargets.append(
         // GUI client (macOS Metal / Linux SDL3 + OpenGL3)
         .executableTarget(
             name: "AfterTalkGUI",
-            dependencies: [
-                "AFPProtocol",
-                "AFPServer",
-                "AFPSession",
-                "AFPFuse",
-                "AfterTalkClient",
-                "AfterTalkMCP",
-                "AppleTalkCore",
-                "AppleTalkRouter",
-                "AppleTalkP2P",
-                "AppleNetworkAssistant",
-                "ClassicMacArchives",
-                "MacIPGateway",
-                "PAPProtocol",
-                "PPCToolbox",
-                "TimeServer",
-                "ARAPServer",
-                "NetBootServer",
-                "RetroProxy",
-                "Utilities",
-                "Shared",
-                .product(name: "SwiftImGui", package: "SwiftImGui"),
-                .product(name: "Logging", package: "swift-log"),
-            ],
+            dependencies: guiDependencies,
             exclude: [
                 "Info.plist",
+                "Info-MAS.plist",
                 "AfterTalk.entitlements",
                 "AfterTalk.debug.entitlements",
                 "Resources/Assets.xcassets",
@@ -673,6 +693,9 @@ for target in packageTargets {
     }
     if nonisolatedNonsendingTargets.contains(target.name) {
         settings.append(.enableUpcomingFeature("NonisolatedNonsendingByDefault"))
+    }
+    if isMacAppStoreBuild {
+        settings.append(.define("AFTERTALK_MAC_APP_STORE"))
     }
     target.swiftSettings = (target.swiftSettings ?? []) + settings
 }

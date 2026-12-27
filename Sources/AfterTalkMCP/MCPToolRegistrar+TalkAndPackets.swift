@@ -204,6 +204,24 @@ extension MCPToolRegistrar {
             )
             return MCPValueCodec.result(val)
         }
+
+        await ctx.add(Tool(
+            name: "app_update_check",
+            description: "Check for a newer AfterTalk release against latest.json and return current vs. latest version, detected install channel, release notes, and channel-appropriate upgrade instructions. Respects AFTERTALK_NO_UPDATE_CHECK=1 and Mac App Store exclusion.",
+            inputSchema: objSchema(
+                properties: [
+                    "channel": ["type": "string", "description": "Optional install channel override (macos-dmg, mac-app-store, debian-apt, arch-aur, linux-appimage, source-build)."],
+                    "manifest_url": ["type": "string", "description": "Optional latest.json manifest URL override (https://, http://, or file:/// for testing)."],
+                ]
+            ),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            let val = try await backend.appUpdateCheck(
+                channel: args["channel"]?.stringValue,
+                manifestURL: args["manifest_url"]?.stringValue
+            )
+            return MCPValueCodec.result(val)
+        }
     }
 }
 #endif

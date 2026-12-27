@@ -1,0 +1,148 @@
+// UpgradeInstructions.swift
+// AfterTalkClient
+//
+// Channel-appropriate "how do I upgrade?" guidance shared verbatim by the
+// Platinum Update dialog, `aft update`, and the `app_update_check` MCP tool, so
+// all three frontends always give identical advice.
+
+import Foundation
+
+/// Upgrade guidance for one ``InstallChannel``.
+public struct UpgradeInstructions: Codable, Sendable, Equatable {
+    /// Channel the guidance applies to.
+    public var channel: InstallChannel
+    /// One-line headline (`Update with APT`).
+    public var headline: String
+    /// Short explanatory sentence.
+    public var detail: String
+    /// Copy-pasteable shell commands, primary first (may be empty, e.g. Sparkle / App Store).
+    public var commands: [String]
+    /// Direct download for this channel/architecture, when one exists.
+    public var downloadURL: String?
+    /// GitHub Release page.
+    public var releaseURL: String?
+    /// `true` when the native in-app path is Sparkle 2 (``InstallChannel/macOSDMG``).
+    public var usesSparkle: Bool
+
+    public init(
+        channel: InstallChannel,
+        headline: String,
+        detail: String,
+        commands: [String] = [],
+        downloadURL: String? = nil,
+        releaseURL: String? = nil,
+        usesSparkle: Bool = false
+    ) {
+        self.channel = channel
+        self.headline = headline
+        self.detail = detail
+        self.commands = commands
+        self.downloadURL = downloadURL
+        self.releaseURL = releaseURL
+        self.usesSparkle = usesSparkle
+    }
+
+    /// The command shown (and copied) in the Update dialog.
+    public var primaryCommand: String? { commands.first }
+
+    /// GitHub Releases landing page used when no manifest is available.
+    public static let releasesPageURL = "https://github.com/codebutler/AfterTalk/releases"
+
+    /// Builds guidance for `detection` using the (optional) fetched `manifest`.
+    ///
+    /// - Parameters:
+    ///   - detection: Detected install channel (and package name, when known).
+    ///   - manifest: Parsed `latest.json`; supplies download/release URLs when present.
+    ///   - architecture: Host CPU architecture for asset selection.
+    ///   - appImagePath: `$APPIMAGE` for AppImage installs (enables an AppImageUpdate command).
+    public static func make(
+        detection: InstallChannelDetection,
+        manifest: UpdateManifest?,
+        architecture: HostArchitecture = .current,
+        appImagePath: String? = nil
+    ) -> UpgradeInstructions {
+        let channel = detection.channel
+        let download = manifest?.download(for: channel, architecture: architecture, packageName: detection.packageName)
+        let releaseURL = manifest?.releaseURL ?? releasesPageURL
+
+        switch channel {
+        case .macOSDMG:
+            return UpgradeInstructions(
+                channel: channel,
+                headline: "Update with Sparkle",
+                detail: "Choose AfterTalk → Check for Updates… to download, verify, and install the update automatically, or download the notarized disk image.",
+                commands: [],
+                downloadURL: download?.url,
+                releaseURL: releaseURL,
+                usesSparkle: true
+            )
+
+        case .macAppStore:
+            return UpgradeInstructions(
+                channel: channel,
+                headline: "Update from the Mac App Store",
+                detail: "Updates for this copy of AfterTalk are delivered by the Mac App Store.",
+                commands: [],
+                downloadURL: nil,
+                releaseURL: nil
+            )
+
+        case .debianAPT:
+            var commands = ["sudo apt update && sudo apt upgrade"]
+            if let download {
+                // Manual fallback when the static APT repository is not configured.
+                commands.append("sudo apt install ./\(download.fileName)")
+            }
+            return UpgradeInstructions(
+                channel: channel,
+                headline: "Update with APT",
+                detail: "Run the command below in Terminal. If you installed the .deb by hand, download the new package and install it with apt.",
+                commands: commands,
+                downloadURL: download?.url,
+                releaseURL: releaseURL
+            )
+
+        case .archAUR:
+            let package = detection.packageName ?? "aftertalk-bin"
+            return UpgradeInstructions(
+                channel: channel,
+                headline: "Update from the AUR",
+                detail: "Upgrade \(package) with your AUR helper (yay or paru).",
+                commands: ["yay -Syu", "paru -Syu"],
+                downloadURL: download?.url,
+                releaseURL: releaseURL
+            )
+
+        case .linuxAppImage:
+            var commands: [String] = []
+            if let appImagePath, !appImagePath.isEmpty {
+                // AppImageUpdate reads the embedded gh-releases-zsync update information and
+                // downloads only the changed blocks described by the published .zsync file.
+                commands.append("appimageupdatetool \(shellQuoted(appImagePath))")
+            }
+            return UpgradeInstructions(
+                channel: channel,
+                headline: "Update the AppImage",
+                detail: "Use AppImageUpdate for a fast delta (.zsync) update, or download the new AppImage and replace the old one.",
+                commands: commands,
+                downloadURL: download?.url,
+                releaseURL: releaseURL
+            )
+
+        case .sourceBuild:
+            return UpgradeInstructions(
+                channel: channel,
+                headline: "Update your source build",
+                detail: "Pull the latest source and rebuild, or download a packaged release from GitHub.",
+                commands: ["git pull && swift build -c release"],
+                downloadURL: nil,
+                releaseURL: releaseURL
+            )
+        }
+    }
+
+    /// POSIX `sh` single-quote escaping (`'` → `'\''`), safe for paths with spaces or quotes.
+    static func shellQuoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}

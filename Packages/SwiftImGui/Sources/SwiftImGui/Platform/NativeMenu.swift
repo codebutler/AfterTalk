@@ -218,6 +218,7 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
         appName: String? = nil,
         menus: [NativeMenuElement],
         onAbout: (() -> Void)? = nil,
+        onCheckForUpdates: (() -> Void)? = nil,
         onSettings: (() -> Void)? = nil
     ) {
         let bar = NSMenu()
@@ -241,6 +242,16 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
             appMenu.addItem(NSMenuItem(title: "About \(resolvedAppName)",
                                        action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
                                        keyEquivalent: ""))
+        }
+        var checkForUpdatesTrampoline: MenuActionTarget?
+        if let onCheckForUpdates {
+            let trampoline = MenuActionTarget(onCheckForUpdates)
+            checkForUpdatesTrampoline = trampoline
+            let updateItem = NSMenuItem(title: "Check for Updates…",
+                                        action: #selector(MenuActionTarget.invoke),
+                                        keyEquivalent: "")
+            updateItem.target = trampoline
+            appMenu.addItem(updateItem)
         }
         appMenu.addItem(.separator())
         var settingsTrampoline: MenuActionTarget?
@@ -279,6 +290,9 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
 
         if let aboutTrampoline {
             retainTrampoline(aboutTrampoline)
+        }
+        if let checkForUpdatesTrampoline {
+            retainTrampoline(checkForUpdatesTrampoline)
         }
         if let settingsTrampoline {
             retainTrampoline(settingsTrampoline)
