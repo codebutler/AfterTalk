@@ -65,6 +65,8 @@ public actor ANASession {
 
     /// Strictly increasing per-session `0x20` input event sequence counter (starts at 2 per `Remote Desktop`).
     internal var inputSequence: UInt32 = 2
+    /// Active real-time Text Chat session (`0x0035` / `0x0036`), if open.
+    internal var activeChatSession: ANAChatSession?
     /// Deduplication transaction ID for `0x42` Open Application / Item.
     private var openItemTxID: UInt32 = 1
     /// Active Copy Items (`0x28`/`0x0F`/`0x2A`/`0x02`/`0x2B`) session counter and ACK queue.
@@ -99,6 +101,9 @@ public actor ANASession {
 
     /// Whether an opcode `0x23` screen-sharing observe/control stream is currently active.
     public var isObserving: Bool { activeScreenSessionID != 0 }
+
+    /// Whether an opcode `0x0035`/`0x0036` real-time Text Chat session is currently active.
+    public var isChatting: Bool { activeChatSession != nil }
 
     /// The negotiated control mode (`.observe` vs `.control`) for the active screen stream.
     public var screenControlMode: ANAScreenControlMode { activeScreenControlMode }
@@ -291,6 +296,17 @@ public actor ANASession {
     /// Gracefully send `0x7D02` logout (one-way, 0 B payload) and close the transport.
     public func disconnect() async {
         guard !isClosed else { return }
+        if let chat = activeChatSession {
+            activeChatSession = nil
+            // Dismiss `Text Chat With Administrator` cleanly before logging out.
+            try? await transport.send(
+                ANADatagram(
+                    handlerID: ANAOpcodes.textChatAdmin,
+                    payload: ANAWireCodec.encodeTextChat(.close)
+                )
+            )
+            await chat.handleSessionDisconnected()
+        }
         if activeScreenSessionID != 0 {
             let stopPayload = ANAWireCodec.encodeScreenControl(.stop(sessionID: activeScreenSessionID))
             try? await transport.send(ANADatagram(handlerID: ANAOpcodes.screenControl, payload: stopPayload))
@@ -298,6 +314,19 @@ public actor ANASession {
         try? await transport.send(ANADatagram(handlerID: ANAOpcodes.authLogout, payload: Data()))
         handleTransportClosed(error: ANAClientError.sessionClosed)
         await transport.close()
+    }
+
+    /// Send a one-way authenticated datagram without awaiting a reply (used by Text Chat `sub=3`/`sub=4`).
+    internal func sendOneWayDatagram(_ datagram: ANADatagram) async throws {
+        guard !isClosed else { throw ANAClientError.sessionClosed }
+        try await transport.send(datagram)
+    }
+
+    /// Unregister `activeChatSession` when the chat ends.
+    internal func clearActiveChatSession(ifMatches chat: ANAChatSession) {
+        if activeChatSession === chat {
+            activeChatSession = nil
+        }
     }
 
     // MARK: - Demultiplexing, Retransmission & Lifecycle
@@ -437,7 +466,6 @@ public actor ANASession {
             handleIncomingScreenData(datagram.payload)
             return
         }
-
         // 5. File Transfer ACK/NACK (`0x02`) & Copy Items Progress (`0x2B`).
         if datagram.handlerID == ANAOpcodes.fileTransferAck {
             handleIncomingFileTransferAck(datagram.payload)
@@ -445,6 +473,17 @@ public actor ANASession {
         }
         if datagram.handlerID == ANAOpcodes.fileCopyProgress {
             handleIncomingFileCopyProgress(datagram.payload)
+            return
+        }
+
+        // 6. Real-time Text Chat packets from workstation (`0x0036`; `FUN_0000ec88`).
+        if datagram.handlerID == ANAOpcodes.textChatClient {
+            guard let chat = activeChatSession else { return }
+            guard let packet = try? ANAWireCodec.decodeTextChat(datagram.payload) else {
+                Self.logger.warning("Failed to decode 0x36 text chat packet (len=\(datagram.payload.count))")
+                return
+            }
+            chat.enqueueIncomingPacket(packet)
             return
         }
     }
@@ -473,5 +512,10 @@ public actor ANASession {
         fileTransferAckQueue.removeAll()
         fileCopyProgressContinuation?.finish()
         fileCopyProgressContinuation = nil
+
+        if let chat = activeChatSession {
+            activeChatSession = nil
+            Task { await chat.handleSessionDisconnected() }
+        }
     }
 }

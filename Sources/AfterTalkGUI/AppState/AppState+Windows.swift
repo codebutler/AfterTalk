@@ -195,6 +195,9 @@ extension AppState {
         case .anaRemoteScreen(let win):
             anaService.disconnectRemoteWindow(win)
             _focusedWindow = nil
+        case .anaTextChat(let win):
+            anaService.closeChatWindow(win)
+            _focusedWindow = nil
         case .timbuktuRemoteScreen(let win):
             timbuktuService.disconnectRemoteWindow(win)
             _focusedWindow = nil
@@ -222,6 +225,7 @@ extension AppState {
             || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity
             || anaService.remoteWindows.contains(where: \.isOpen)
+            || anaService.chatWindows.contains(where: \.isOpen)
             || timbuktuService.remoteWindows.contains(where: \.isOpen)
     }
 

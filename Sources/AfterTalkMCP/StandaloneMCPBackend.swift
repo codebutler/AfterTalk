@@ -83,6 +83,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         let target: String
         let transportType: String
         var lastUsed: Date
+        var activeChat: ANAChatSession? = nil
     }
 
     var anaSessions: [String: ManagedANASession] = [:]

@@ -611,6 +611,33 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         )
     }
 
+    func anaChat(
+        action: String,
+        target: String?,
+        anaSessionID: String?,
+        message: String?,
+        adminName: String?,
+        sinceSequence: UInt64?,
+        waitSeconds: Double?,
+        disconnectSession: Bool,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value {
+        try await standalone.anaChat(
+            action: action,
+            target: target,
+            anaSessionID: anaSessionID,
+            message: message,
+            adminName: adminName,
+            sinceSequence: sinceSequence,
+            waitSeconds: waitSeconds,
+            disconnectSession: disconnectSession,
+            transport: transport,
+            credentials: credentials,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
     func timbuktuDiscover(transport: TransportSpec?, zone: String?, timeoutSeconds: Double) async throws -> Value {
         try await standalone.timbuktuDiscover(transport: transport, zone: zone, timeoutSeconds: timeoutSeconds)
     }

@@ -299,7 +299,7 @@ In AfterTalk, configure Peer Sharing and manage **Trusted** peers, verify full 6
 
 ### Model Context Protocol Server (`aft mcp`)
 
-Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, network time queries (`time_query`), AFP file sharing & password changes (`afp_change_password`, plus live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), Apple Network Assistant (ANA/ARD) remote administration, screen capture, mouse/keyboard control, dual-fork Copy Items, and Quit Applications (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `ana_copy_items`, `ana_quit_apps`), Timbuktu Pro remote observation, control, and FlashNotes (`timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`), OS mounts, and live AfterTalk desktop app inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
+Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, network time queries (`time_query`), AFP file sharing & password changes (`afp_change_password`, plus live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), Apple Network Assistant (ANA/ARD) remote administration, screen capture, mouse/keyboard control, real-time two-way Text Chat, dual-fork Copy Items, and Quit Applications (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `ana_chat`, `ana_copy_items`, `ana_quit_apps`), Timbuktu Pro remote observation, control, and FlashNotes (`timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`), OS mounts, and live AfterTalk desktop app inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
 
 ```bash
 # Auto-attaches to the running AfterTalk desktop app over an owner-only Unix socket (mcp.sock),
@@ -375,8 +375,11 @@ aft ana status --transport udp 192.168.10.21
 AFTERTALK_PASSWORD="xyzzy" aft ana info --interface vmenet0 "Lab PowerMac G3"
 aft ana info --transport udp --user admin --password-stdin 192.168.10.21
 
-# Send administrator text message dialog (0x1E) & Screen Curtain lock/unlock (0x1F)
+# Send administrator text message dialog (0x1E), real-time two-way Text Chat (0x35/0x36), & Screen Curtain lock/unlock (0x1F)
 aft ana message --interface vmenet0 --password-stdin "Lab PowerMac G3" "Save your work before 3:00 PM."
+aft ana chat --interface vmenet0 --admin-name "AfterTalk" "Lab PowerMac G3"
+aft ana chat --interface vmenet0 --message "Ready for lab demo?" --wait-reply 15 --show-typing "Lab PowerMac G3"
+aft ana chat --transport udp --user admin --password-stdin 192.168.10.21
 aft ana lock --interface vmenet0 --password-stdin --message "Eyes on the front of the room." "Lab PowerMac G3"
 aft ana unlock --interface vmenet0 --password-stdin "Lab PowerMac G3"
 
@@ -407,7 +410,7 @@ aft ana wake --interface vmenet0 --password-stdin "Lab PowerMac G3"
 aft ana wol 00:0A:95:10:21:01
 ```
 
-In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, push dual-fork files/folders (**Copy Items…** with optional **Copy and Open**), quit running applications (**Quit Applications…**), send messages, lock screens, or run remote admin/power actions.
+In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows, launch real-time two-way **Text Chat…** windows (from Chooser or the live Remote Screen toolbar), send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, push dual-fork files/folders (**Copy Items…** with optional **Copy and Open**), quit running applications (**Quit Applications…**), send messages, lock screens, or run remote admin/power actions.
 
 ### Timbuktu Pro Remote Control (`aft timbuktu`)
 
