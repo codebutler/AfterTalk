@@ -508,6 +508,22 @@ struct CrashReportingTests {
         #expect(extStore.isCrashReportingEnabled == false)
     }
 
+    @Test("Default built-in Sentry DSN parses cleanly for codebutler/aftertalk while staying disabled in DEBUG builds")
+    func defaultSentryDSNIsValidAndRespectsDebugGate() throws {
+        let dsn = try SentryDSN(parsing: CrashReportingConfig.defaultDSN)
+        #expect(dsn.scheme == "https")
+        #expect(dsn.host == "o4512674681847808.ingest.us.sentry.io")
+        #expect(dsn.projectID == "4512674687942656")
+
+        // Even with the real default DSN baked in, DEBUG builds must stay a strict no-op.
+        #expect(isDisabled(CrashReportingPolicy.evaluate(
+            config: CrashReportingConfig(),
+            isEnabled: true,
+            environment: [:],
+            isDebugBuild: true
+        )))
+    }
+
     @Test("CrashReportingService is a strict no-op when unconfigured or opted out")
     func serviceNoOpWhenUnconfigured() {
         let service = CrashReportingService()

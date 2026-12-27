@@ -129,6 +129,7 @@ targetTemplates:
             subpath: Contents/Library/LaunchDaemons
     info:
       properties:
+        AfterTalkSentryDSN: "https://78b7c0d90bf5663cfcf834a30eca868a@o4512674681847808.ingest.us.sentry.io/4512674687942656"
         NSBonjourServices:
           - _afpovertcp._tcp
         NSLocalNetworkUsageDescription: "AfterTalk needs network access to discover and connect to AFP file servers on your local network."
@@ -253,9 +254,9 @@ targets:
     info:
       path: Sources/AfterTalkGUI/Info.plist
       properties:
-        # Sparkle 2 appcast (EdDSA-signed by .github/workflows/release.yml); the stable
-        # `releases/latest/download/` alias always points at the newest non-prerelease.
-        SUFeedURL: https://github.com/codebutler/AfterTalk/releases/latest/download/appcast.xml
+        # Sparkle 2 appcast (EdDSA-signed by .github/workflows/release.yml) hosted on AfterTalk's
+        # self-hosted Cloudflare R2 package repository.
+        SUFeedURL: https://pub-7fe45f89f67849e283331acad709f557.r2.dev/appcast.xml
         # Base64 Ed25519 public key from Sparkle's `generate_keys`, injected at build time
         # (`SPARKLE_PUBLIC_ED_KEY=... xcodebuild` / `package-macos.sh --sparkle-public-key`).
         # When empty, AfterTalk keeps Sparkle idle and falls back to its latest.json checker.
