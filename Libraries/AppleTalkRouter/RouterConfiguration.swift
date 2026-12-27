@@ -47,9 +47,9 @@ public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
 /// Wire-level forwarding and zone-export policy for a router port.
 ///
 /// Used to isolate P2P Trusted Peers and Public Guests cleanly at the router layer.
-/// Peer-to-peer (`.p2p`) ports are unconditionally isolated from all other exterior ports
-/// (`.p2p <-> .p2p` and `.p2p <-> .aurp`) inside `AppleTalkRouter` — there is no hub or
-/// peer-to-peer transit mode.
+/// All exterior ports (`.p2p` and `.aurp`) are unconditionally isolated from exterior-to-exterior
+/// transit (`.p2p <-> .p2p`, `.p2p <-> .aurp`, and `.aurp <-> .aurp`) inside `AppleTalkRouter` —
+/// bridging local LAN ports <-> each exterior peer only.
 public struct PortForwardingPolicy: Equatable, Codable, Sendable {
     /// When false, prevents forwarding and route export between this exterior port and local
     /// physical LAN ports (EtherTalk, LToUDP, TashTalk, ARAP).
