@@ -368,9 +368,6 @@ struct MainToolbarStrip: Screen {
         MenuItem("Customize Toolbar...") {
             appState.openCustomizeToolbarDialog()
         }
-        MenuItem("Setup Assistant...") {
-            appState.openSetupWizard()
-        }
         MenuItem("Settings...") {
             appState.openSettingsWindow()
         }
