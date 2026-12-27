@@ -4,6 +4,9 @@
 // 2. Live Classic Mac OS emulators (Basilisk II WASM Workers)
 // 3. Shared pure-JS IEEE 802.1D L2 learning Ethernet switch carrying live
 //    EtherTalk Phase 2 (AARP, DDP, NBP, ATP, ASP, AFP) frames between all nodes.
+// 4. Classic Platinum bottom taskbar with open window buttons, live clock, and
+//    persistent AfterTalk system tray icon wired directly into SwiftImGui `SystemTray`
+//    (`StatusBarController`).
 
 import { L2EthernetSwitch } from './l2-switch.mjs';
 import { startAfterTalkHost } from './aftertalk-host.mjs';
@@ -58,7 +61,6 @@ class DesktopWindowManager {
     this.windows.set(id, { el, onClose });
     const titlebar = el.querySelector('.mac-titlebar');
     const closeBtn = el.querySelector('.mac-close-box');
-    const resizeHandle = el.querySelector('.mac-resize-handle');
 
     el.addEventListener('pointerdown', () => this.focus(id));
 
@@ -103,39 +105,6 @@ class DesktopWindowManager {
       titlebar.addEventListener('pointerup', endDrag);
       titlebar.addEventListener('pointercancel', endDrag);
     }
-
-    if (resizeHandle) {
-      let resizing = false;
-      let startX = 0;
-      let startY = 0;
-      let origW = 0;
-      let origH = 0;
-
-      resizeHandle.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0) return;
-        this.focus(id);
-        resizing = true;
-        startX = e.clientX;
-        startY = e.clientY;
-        origW = el.offsetWidth;
-        origH = el.offsetHeight;
-        resizeHandle.setPointerCapture?.(e.pointerId);
-        e.preventDefault();
-        e.stopPropagation();
-      });
-
-      resizeHandle.addEventListener('pointermove', (e) => {
-        if (!resizing) return;
-        const w = Math.max(460, origW + (e.clientX - startX));
-        const h = Math.max(360, origH + (e.clientY - startY));
-        el.style.width = `${w}px`;
-        el.style.height = `${h}px`;
-      });
-
-      const endResize = () => { resizing = false; };
-      resizeHandle.addEventListener('pointerup', endResize);
-      resizeHandle.addEventListener('pointercancel', endResize);
-    }
   }
 
   unregister(id) {
@@ -164,9 +133,10 @@ class DesktopWindowManager {
 async function bootDesktop() {
   const stageEl = document.getElementById('desktop-stage');
   const iconsEl = document.getElementById('desktop-icons');
-  const lanStatusEl = document.getElementById('lan-status');
-  const themeBtn = document.getElementById('theme-toggle-btn');
-  const refreshLanBtn = document.getElementById('refresh-lan-btn');
+  const taskbarWindowsEl = document.getElementById('taskbar-windows');
+  const trayBtn = document.getElementById('tray-aftertalk-btn');
+  const trayMenuEl = document.getElementById('tray-menu');
+  const trayClockEl = document.getElementById('tray-clock');
   const bootOverlay = document.getElementById('boot-overlay');
   const bootStatus = document.getElementById('boot-status');
   const setBootStatus = (msg) => { if (bootStatus) bootStatus.textContent = msg; };
@@ -191,22 +161,221 @@ async function bootDesktop() {
   // Running Classic Mac instances: machineId -> { spec, winEl, canvas, host, detachSwitch, state }
   const machines = new Map();
 
-  // Theme management synced across desktop shell + AfterTalkGUI.wasm
-  let currentTheme = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  // Automatic Light/Dark mode driven strictly by browser/OS `prefers-color-scheme`.
+  const darkMediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+  let currentTheme = darkMediaQuery?.matches ? 'dark' : 'light';
   let aftertalkHost = null;
 
-  function applyTheme(mode) {
-    currentTheme = mode === 'dark' ? 'dark' : 'light';
+  function applySystemTheme(isDark) {
+    currentTheme = isDark ? 'dark' : 'light';
     document.documentElement.dataset.theme = currentTheme;
-    if (themeBtn) {
-      themeBtn.textContent = currentTheme === 'dark' ? 'Light Platinum' : 'Dark Platinum';
-    }
-    aftertalkHost?.setAppearanceMode(currentTheme);
+    aftertalkHost?.setSystemDarkMode(isDark);
   }
-  applyTheme(currentTheme);
+  applySystemTheme(currentTheme === 'dark');
 
-  themeBtn?.addEventListener('click', () => {
-    applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
+  darkMediaQuery?.addEventListener?.('change', (e) => {
+    applySystemTheme(Boolean(e.matches));
+  });
+
+  // Live taskbar clock (system local time)
+  function updateClock() {
+    if (!trayClockEl) return;
+    trayClockEl.textContent = new Date().toLocaleTimeString([], {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
+  updateClock();
+  setInterval(updateClock, 1000);
+
+  // Taskbar open window buttons (AfterTalk + any running Classic Mac emulator windows)
+  function renderTaskbarWindows() {
+    if (!taskbarWindowsEl) return;
+    taskbarWindowsEl.innerHTML = '';
+
+    const addBtn = ({ id, title, iconUrl, onClick }) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'taskbar-win-btn';
+      if (wm.activeId === id) btn.classList.add('is-active');
+      btn.dataset.taskbarId = id;
+      btn.innerHTML = `
+        <img src="${iconUrl}" alt="" width="16" height="16" />
+        <span class="taskbar-win-label">${title}</span>
+      `;
+      btn.addEventListener('click', () => {
+        closeTrayMenu();
+        onClick();
+      });
+      taskbarWindowsEl.appendChild(btn);
+    };
+
+    addBtn({
+      id: 'aftertalk',
+      title: 'AfterTalk',
+      iconUrl: './assets/Icons/aftertalk_32.png',
+      onClick: () => {
+        if ((aftertalkHost?.getWindowRects()?.length || 0) === 0) {
+          aftertalkHost?.openChooser();
+        }
+        wm.focus('aftertalk');
+      },
+    });
+
+    for (const [machineId, rec] of machines.entries()) {
+      const winId = `machine-${machineId}`;
+      addBtn({
+        id: winId,
+        title: rec.spec.name,
+        iconUrl: rec.spec.icon,
+        onClick: () => wm.focus(winId),
+      });
+    }
+  }
+
+  // Upward Classic Platinum System Tray popup menu powered directly by SwiftImGui `SystemTray`
+  let isTrayMenuOpen = false;
+
+  function closeTrayMenu() {
+    if (!isTrayMenuOpen) return;
+    isTrayMenuOpen = false;
+    trayMenuEl?.classList.add('hidden');
+    trayBtn?.classList.remove('is-open');
+    trayBtn?.setAttribute('aria-expanded', 'false');
+  }
+
+  function renderTrayMenuList(container, items) {
+    let addedAny = false;
+    let lastWasSeparator = false;
+
+    for (const item of items) {
+      if (item.kind === 'separator' || item.isSeparator) {
+        if (!addedAny || lastWasSeparator) continue;
+        const sep = document.createElement('div');
+        sep.className = 'tray-menu-sep';
+        sep.setAttribute('role', 'separator');
+        container.appendChild(sep);
+        lastWasSeparator = true;
+        continue;
+      }
+
+      if (item.kind === 'sectionHeader') {
+        if (addedAny && !lastWasSeparator) {
+          const sep = document.createElement('div');
+          sep.className = 'tray-menu-sep';
+          sep.setAttribute('role', 'separator');
+          container.appendChild(sep);
+        }
+        const hdr = document.createElement('div');
+        hdr.className = 'tray-menu-header';
+        hdr.textContent = item.title || '';
+        container.appendChild(hdr);
+        addedAny = true;
+        lastWasSeparator = false;
+        continue;
+      }
+
+      if (item.kind === 'submenu') {
+        const host = document.createElement('div');
+        host.className = 'tray-submenu-host';
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'tray-menu-item';
+        row.setAttribute('role', 'menuitem');
+        if (!item.isEnabled) {
+          row.classList.add('is-disabled');
+          row.disabled = true;
+        }
+        row.innerHTML = `
+          <span class="tray-menu-check"></span>
+          <span class="tray-menu-label"></span>
+          <span class="tray-menu-arrow">▸</span>
+        `;
+        row.querySelector('.tray-menu-label').textContent = item.title || '';
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          host.classList.toggle('is-open');
+        });
+        host.appendChild(row);
+
+        const subPanel = document.createElement('div');
+        subPanel.className = 'tray-submenu-panel';
+        subPanel.setAttribute('role', 'menu');
+        renderTrayMenuList(subPanel, item.submenu || []);
+        host.appendChild(subPanel);
+        container.appendChild(host);
+        addedAny = true;
+        lastWasSeparator = false;
+        continue;
+      }
+
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'tray-menu-item';
+      row.setAttribute('role', 'menuitem');
+      if (item.id) row.dataset.trayItemId = String(item.id);
+      if (item.title) row.dataset.trayTitle = item.title;
+      if (!item.isEnabled) {
+        row.classList.add('is-disabled');
+        row.disabled = true;
+      }
+      const checkSpan = document.createElement('span');
+      checkSpan.className = 'tray-menu-check';
+      checkSpan.textContent = item.isChecked === true ? '✓' : '';
+
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'tray-menu-label';
+      labelSpan.textContent = item.title || '';
+
+      row.appendChild(checkSpan);
+      row.appendChild(labelSpan);
+
+      if (item.isEnabled && item.id > 0) {
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          closeTrayMenu();
+          aftertalkHost?.invokeTrayItem(item.id);
+          if (item.title !== 'Quit AfterTalk') {
+            wm.focus('aftertalk');
+          }
+        });
+      }
+      container.appendChild(row);
+      addedAny = true;
+      lastWasSeparator = false;
+    }
+  }
+
+  function openTrayMenu() {
+    if (!trayMenuEl || !aftertalkHost) return;
+    const snapshot = aftertalkHost.getTrayMenu();
+    if (snapshot?.tooltip && trayBtn) {
+      trayBtn.title = snapshot.tooltip;
+    }
+    trayMenuEl.innerHTML = '';
+    renderTrayMenuList(trayMenuEl, snapshot?.items || []);
+    trayMenuEl.classList.remove('hidden');
+    trayBtn?.classList.add('is-open');
+    trayBtn?.setAttribute('aria-expanded', 'true');
+    isTrayMenuOpen = true;
+  }
+
+  trayBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (isTrayMenuOpen) closeTrayMenu();
+    else openTrayMenu();
+  });
+
+  window.addEventListener('pointerdown', (e) => {
+    if (!isTrayMenuOpen) return;
+    if (e.target.closest('#tray-menu, #tray-aftertalk-btn')) return;
+    closeTrayMenu();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isTrayMenuOpen) {
+      closeTrayMenu();
+    }
   });
 
   // 1. Mount AfterTalk as a full-viewport transparent WebGL2 overlay so every AfterTalk
@@ -218,6 +387,7 @@ async function bootDesktop() {
 
   wm.onFocusChange = (activeId) => {
     aftertalkHost?.setFocused(activeId === 'aftertalk');
+    renderTaskbarWindows();
   };
 
   aftertalkHost = await startAfterTalkHost({
@@ -230,10 +400,14 @@ async function bootDesktop() {
     onEthTx: (frame) => ethSwitch.send('aftertalk', frame),
     onStatus: setBootStatus,
     isFocused: () => wm.activeId === 'aftertalk',
-    onFocusRequest: () => wm.focus('aftertalk'),
+    onFocusRequest: () => {
+      closeTrayMenu();
+      wm.focus('aftertalk');
+    },
   });
-  aftertalkHost.setAppearanceMode(currentTheme);
+  aftertalkHost.setSystemDarkMode(currentTheme === 'dark');
   ethSwitch.attach('aftertalk', (frame) => aftertalkHost.receiveEthernet(frame));
+  renderTaskbarWindows();
 
   // File drag & drop straight onto AfterTalk window
   const dropHint = document.getElementById('drop-overlay');
@@ -260,10 +434,6 @@ async function bootDesktop() {
       const buf = new Uint8Array(await file.arrayBuffer());
       aftertalkHost.dropFile(file.name, buf);
     }
-  });
-
-  refreshLanBtn?.addEventListener('click', () => {
-    aftertalkHost?.triggerNBPRefresh();
   });
 
   // 2. Classic Mac Emulator Window Launcher
@@ -352,11 +522,13 @@ async function bootDesktop() {
       wm.unregister(winId);
       winEl.remove();
       updateIconStates();
+      renderTaskbarWindows();
     };
 
     wm.register(winId, winEl, { onClose: stopThisMachine });
     wm.focus(winId);
     updateIconStates();
+    renderTaskbarWindows();
 
     try {
       const progressCb = (label, loaded, total) => {
@@ -456,17 +628,20 @@ async function bootDesktop() {
     `;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      closeTrayMenu();
       for (const el of iconsEl.querySelectorAll('.desktop-icon')) {
         el.classList.toggle('selected', el === btn);
       }
     });
     btn.addEventListener('dblclick', (e) => {
       e.stopPropagation();
+      closeTrayMenu();
       onOpen();
     });
     btn.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
+        closeTrayMenu();
         onOpen();
       }
     });
@@ -510,22 +685,10 @@ async function bootDesktop() {
     });
   }
 
-  // 4. Live Virtual AppleTalk LAN status readout in the desktop bar
-  setInterval(() => {
-    if (!lanStatusEl) return;
-    const sw = ethSwitch.snapshot();
-    const st = aftertalkHost?.getStatus();
-    const addr = st?.nodeAddress ? `Node ${st.nodeAddress}` : 'Probing AARP…';
-    const peers = sw.ports.length;
-    lanStatusEl.textContent =
-      `EtherTalk LAN: ${addr} • ${peers} ${peers === 1 ? 'port' : 'ports'} • ` +
-      `${sw.stats.totalFrames} frames (AARP ${sw.stats.aarpFrames}, NBP ${sw.stats.nbpFrames}, ATP ${sw.stats.atpFrames})`;
-  }, 500);
-
   // Hide boot splash once AfterTalk is live
   bootOverlay?.classList.add('hidden');
 
-  // 5. Public automation & developer API
+  // 4. Public automation & developer API
   window.afterTalkDemo = {
     isReady: true,
     crossOriginIsolated: Boolean(window.crossOriginIsolated),
@@ -541,15 +704,21 @@ async function bootDesktop() {
       wm.unregister(`machine-${machineId}`);
       rec.winEl.remove();
       updateIconStates();
+      renderTaskbarWindows();
     },
     focusWindow(id) {
       wm.focus(id);
     },
-    setTheme(mode) {
-      applyTheme(mode);
-    },
     getTheme() {
       return currentTheme;
+    },
+    openTrayMenu,
+    closeTrayMenu,
+    getTrayMenu() {
+      return aftertalkHost?.getTrayMenu() || { tooltip: 'AfterTalk', items: [] };
+    },
+    invokeTrayItem(id) {
+      return aftertalkHost?.invokeTrayItem(id) || false;
     },
     getAfterTalkStats() {
       return aftertalkHost?.getStats() || null;

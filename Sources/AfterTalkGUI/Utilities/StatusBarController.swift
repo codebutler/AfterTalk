@@ -44,14 +44,15 @@ final class StatusBarController {
         }
         return decodeBundledIcon("aftertalk_32", isTemplate: false)
         #else
-        return decodeBundledIcon("aftertalk_32", isTemplate: false)
+        if let icon = decodeBundledIcon("aftertalk_32", isTemplate: false) {
+            return icon
+        }
+        return decodeBundledIcon("menubar_36", isTemplate: true)
         #endif
     }
 
     private static func decodeBundledIcon(_ name: String, isTemplate: Bool) -> TrayIcon? {
-        guard let url = AppResources.bundle.url(forResource: name, withExtension: "png", subdirectory: "Icons"),
-              let data = try? Data(contentsOf: url),
-              let decoded = PlatformBridge.decodePNG(data) else {
+        guard let decoded = PlatformBridge.loadBundledIconRGBA(named: name) else {
             return nil
         }
         return TrayIcon(

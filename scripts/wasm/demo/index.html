@@ -16,7 +16,7 @@
       --win-hi: #ffffff;
       --win-lo: #888888;
       --win-text: #000000;
-      --win-muted: #444444;
+      --win-muted: #555555;
       --stripe-a: #ffffff;
       --stripe-b: #999999;
       --inactive-title: #cccccc;
@@ -24,6 +24,11 @@
       --icon-label-fg: #000000;
       --accent-bg: #333366;
       --accent-fg: #ffffff;
+      --taskbar-active-bg: #c4c4cc;
+      --tray-well-bg: #d0d0d0;
+      --tray-well-shadow: #999999;
+      --tray-icon-fg: #19191e;
+      --menu-bg: #dddddd;
     }
     html[data-theme="dark"] {
       --desk-bg: #20202e;
@@ -36,7 +41,7 @@
       --win-hi: #484858;
       --win-lo: #181820;
       --win-text: #ececf2;
-      --win-muted: #b0b0c0;
+      --win-muted: #9e9eb2;
       --stripe-a: #3f3f4c;
       --stripe-b: #202028;
       --inactive-title: #26262f;
@@ -44,6 +49,11 @@
       --icon-label-fg: #ececf2;
       --accent-bg: #6666aa;
       --accent-fg: #ffffff;
+      --taskbar-active-bg: #1e1e26;
+      --tray-well-bg: #22222a;
+      --tray-well-shadow: #14141a;
+      --tray-icon-fg: #f9f7ef;
+      --menu-bg: #2b2b34;
     }
 
     * { box-sizing: border-box; }
@@ -61,75 +71,13 @@
       -webkit-user-select: none;
     }
 
-    /* Classic Mac OS 9 Platinum Top Bar */
-    #top-bar {
+    /* Full-Viewport Desktop Stage starting at y = 0, bounded cleanly above bottom taskbar */
+    #desktop-stage {
       position: fixed;
       top: 0;
       left: 0;
       right: 0;
-      height: 26px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 10px;
-      background: var(--bar-bg);
-      border-bottom: 1px solid var(--bar-border);
-      box-shadow: inset 0 1px 0 var(--bar-hi), inset 0 -1px 0 var(--bar-lo);
-      z-index: 1000;
-    }
-    .top-bar-left {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-    }
-    .brand-title {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-weight: 700;
-      font-size: 12px;
-      white-space: nowrap;
-    }
-    .brand-title img {
-      display: block;
-      image-rendering: pixelated;
-    }
-    #lan-status {
-      font-size: 11px;
-      color: var(--win-muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .top-bar-right {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-shrink: 0;
-    }
-    .plat-btn {
-      font: inherit;
-      font-size: 11px;
-      line-height: 1;
-      padding: 3px 8px;
-      background: var(--win-bg);
-      color: var(--win-text);
-      border: 1px solid var(--win-border);
-      box-shadow: inset 1px 1px 0 var(--win-hi), inset -1px -1px 0 var(--win-lo);
-      cursor: pointer;
-    }
-    .plat-btn:active {
-      box-shadow: inset 1px 1px 0 var(--win-lo), inset -1px -1px 0 var(--win-hi);
-    }
-
-    /* Desktop Canvas */
-    #desktop-stage {
-      position: fixed;
-      top: 26px;
-      left: 0;
-      right: 0;
-      bottom: 0;
+      bottom: 36px;
       overflow: hidden;
     }
 
@@ -169,9 +117,6 @@
       height: 32px;
       image-rendering: pixelated;
     }
-    .desktop-icon.running .desktop-icon-art img {
-      filter: drop-shadow(0 0 0 #000000);
-    }
     .desktop-icon-label {
       font-size: 11px;
       font-weight: 600;
@@ -188,7 +133,7 @@
       color: var(--accent-fg);
     }
 
-    /* Authentic Mac OS 9 Platinum Floating Windows */
+    /* Authentic Mac OS 9 Platinum Floating Windows (Classic Mac Emulators) */
     .mac-window {
       position: absolute;
       display: flex;
@@ -307,20 +252,6 @@
       border-top: 1px solid var(--win-border);
       box-shadow: inset 0 1px 0 var(--win-hi);
     }
-    .mac-resize-handle {
-      position: absolute;
-      right: 1px;
-      bottom: 1px;
-      width: 14px;
-      height: 14px;
-      cursor: nwse-resize;
-      background:
-        linear-gradient(135deg,
-          transparent 45%, var(--win-lo) 45%, var(--win-lo) 52%,
-          transparent 52%, transparent 68%, var(--win-lo) 68%, var(--win-lo) 75%,
-          transparent 75%);
-      z-index: 4;
-    }
 
     /* Classic Mac Boot Overlay inside Emulator Window */
     .machine-boot-cover {
@@ -358,6 +289,217 @@
       color: #333333;
     }
 
+    /* Classic Platinum Bottom Taskbar & System Tray */
+    #taskbar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 0 6px;
+      background: var(--bar-bg);
+      border-top: 1px solid var(--bar-border);
+      box-shadow: inset 0 1px 0 var(--bar-hi), inset 0 -1px 0 var(--bar-lo);
+      z-index: 1200;
+    }
+    #taskbar-windows {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+    }
+    .taskbar-win-btn {
+      height: 26px;
+      min-width: 132px;
+      max-width: 210px;
+      padding: 0 8px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--win-text);
+      background: var(--win-bg);
+      border: 1px solid var(--win-border);
+      box-shadow: inset 1px 1px 0 var(--win-hi), inset -1px -1px 0 var(--win-lo);
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .taskbar-win-btn:active,
+    .taskbar-win-btn.is-active {
+      background: var(--taskbar-active-bg);
+      box-shadow: inset 1px 1px 0 var(--win-lo), inset -1px -1px 0 var(--win-hi);
+      font-weight: 700;
+    }
+    .taskbar-win-btn img {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      image-rendering: pixelated;
+    }
+    .taskbar-win-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #system-tray {
+      height: 26px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding: 0 4px;
+      background: var(--tray-well-bg);
+      border: 1px solid var(--win-lo);
+      box-shadow: inset 1px 1px 0 var(--tray-well-shadow), 1px 1px 0 var(--win-hi);
+    }
+    #tray-aftertalk-btn {
+      width: 24px;
+      height: 22px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--tray-icon-fg);
+      cursor: pointer;
+    }
+    #tray-aftertalk-btn:hover,
+    #tray-aftertalk-btn.is-open {
+      background: var(--accent-bg);
+      color: var(--accent-fg);
+      border-color: var(--win-border);
+    }
+    #tray-aftertalk-btn svg {
+      display: block;
+      width: 18px;
+      height: 18px;
+    }
+    .tray-divider {
+      width: 1px;
+      height: 16px;
+      margin: 0 3px;
+      background: var(--win-lo);
+      box-shadow: 1px 0 0 var(--win-hi);
+    }
+    #tray-clock {
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--win-text);
+      padding: 0 5px;
+      white-space: nowrap;
+    }
+
+    /* Authentic Classic Mac OS 9 Platinum Upward System Tray Popup Menu */
+    #tray-menu {
+      position: fixed;
+      right: 6px;
+      bottom: 38px;
+      min-width: 228px;
+      max-height: calc(100vh - 50px);
+      overflow-y: auto;
+      padding: 3px 0;
+      background: var(--menu-bg);
+      color: var(--win-text);
+      border: 1px solid var(--win-border);
+      box-shadow:
+        inset 1px 1px 0 var(--win-hi),
+        inset -1px -1px 0 var(--win-lo),
+        2px 2px 0 rgba(0, 0, 0, 0.35);
+      z-index: 1300;
+    }
+    #tray-menu.hidden {
+      display: none;
+    }
+    .tray-menu-sep {
+      height: 2px;
+      margin: 3px 2px;
+      border-top: 1px solid var(--win-lo);
+      border-bottom: 1px solid var(--win-hi);
+    }
+    .tray-menu-header {
+      padding: 3px 12px 2px 22px;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--win-muted);
+      cursor: default;
+    }
+    .tray-menu-item {
+      position: relative;
+      width: 100%;
+      min-height: 21px;
+      padding: 2px 14px 2px 6px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      border: 0;
+      background: transparent;
+      color: var(--win-text);
+      font: inherit;
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .tray-menu-item:not(.is-disabled):hover,
+    .tray-menu-item:not(.is-disabled):focus-visible {
+      background: var(--accent-bg);
+      color: var(--accent-fg);
+      outline: none;
+    }
+    .tray-menu-item.is-disabled {
+      color: var(--win-muted);
+      cursor: default;
+    }
+    .tray-menu-check {
+      width: 14px;
+      flex-shrink: 0;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .tray-menu-label {
+      flex: 1;
+      white-space: nowrap;
+    }
+    .tray-menu-arrow {
+      margin-left: 10px;
+      font-size: 10px;
+    }
+    .tray-submenu-host {
+      position: relative;
+    }
+    .tray-submenu-panel {
+      display: none;
+      position: absolute;
+      right: 100%;
+      bottom: -3px;
+      min-width: 184px;
+      padding: 3px 0;
+      background: var(--menu-bg);
+      color: var(--win-text);
+      border: 1px solid var(--win-border);
+      box-shadow:
+        inset 1px 1px 0 var(--win-hi),
+        inset -1px -1px 0 var(--win-lo),
+        2px 2px 0 rgba(0, 0, 0, 0.35);
+      z-index: 1310;
+    }
+    .tray-submenu-host:hover > .tray-submenu-panel,
+    .tray-submenu-host.is-open > .tray-submenu-panel {
+      display: block;
+    }
+
     /* Global Boot Overlay */
     #boot-overlay {
       position: fixed;
@@ -393,7 +535,7 @@
 
     #drop-overlay {
       position: fixed;
-      inset: 36px 14px 14px 14px;
+      inset: 14px 14px 48px 14px;
       display: none;
       align-items: center;
       justify-content: center;
@@ -411,24 +553,58 @@
   </style>
 </head>
 <body>
-  <header id="top-bar">
-    <div class="top-bar-left">
-      <span class="brand-title">
-        <img src="./assets/Icons/aftertalk_32.png" alt="" width="16" height="16" />
-        AfterTalk Virtual AppleTalk LAN
-      </span>
-      <span id="lan-status">EtherTalk LAN: starting…</span>
-    </div>
-    <div class="top-bar-right">
-      <button id="refresh-lan-btn" class="plat-btn" type="button" title="Send NBP Lookup broadcast on virtual LAN">Rescan AppleTalk</button>
-      <button id="theme-toggle-btn" class="plat-btn" type="button">Dark Platinum</button>
-    </div>
-  </header>
-
   <main id="desktop-stage">
     <canvas id="aftertalk-canvas" tabindex="0"></canvas>
     <aside id="desktop-icons" aria-label="Classic Mac Desktop Icons"></aside>
   </main>
+
+  <footer id="taskbar" aria-label="Desktop Taskbar">
+    <div id="taskbar-windows" role="toolbar" aria-label="Open Windows"></div>
+    <div id="system-tray" aria-label="System Tray">
+      <button id="tray-aftertalk-btn" type="button" title="AfterTalk" aria-label="AfterTalk Menu" aria-haspopup="menu" aria-expanded="false">
+        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 36 36" aria-hidden="true">
+          <path fill="currentColor" d="M 3.283 9.283 Q 3.000 9.000 3.400 9.000 L 26.300 9.000 Q 26.500 9.000 26.359 8.859 L 23.354 5.854 Q 23.000 5.500 23.354 5.146 L 25.146 3.354 Q 25.500 3.000 25.854 3.354 L 33.576 11.076 Q 34.000 11.500 33.576 11.924 L 25.854 19.646 Q 25.500 20.000 25.146 19.646 L 23.354 17.854 Q 23.000 17.500 23.354 17.146 L 26.359 14.141 Q 26.500 14.000 26.300 14.000 L 8.400 14.000 Q 8.000 14.000 7.717 13.717 Z"/>
+          <g fill="currentColor" shape-rendering="crispEdges">
+            <rect x="10" y="16" width="1" height="1"/>
+            <rect x="9" y="17" width="3" height="1"/>
+            <rect x="8" y="18" width="2" height="1"/>
+            <rect x="11" y="18" width="2" height="1"/>
+            <rect x="7" y="19" width="2" height="1"/>
+            <rect x="10" y="19" width="2" height="1"/>
+            <rect x="6" y="20" width="2" height="1"/>
+            <rect x="9" y="20" width="2" height="1"/>
+            <rect x="5" y="21" width="2" height="1"/>
+            <rect x="9" y="21" width="1" height="1"/>
+            <rect x="4" y="22" width="2" height="1"/>
+            <rect x="9" y="22" width="24" height="1"/>
+            <rect x="3" y="23" width="2" height="1"/>
+            <rect x="10" y="23" width="19" height="1"/>
+            <rect x="30" y="23" width="2" height="1"/>
+            <rect x="2" y="24" width="2" height="1"/>
+            <rect x="29" y="24" width="2" height="1"/>
+            <rect x="3" y="25" width="2" height="1"/>
+            <rect x="10" y="25" width="20" height="1"/>
+            <rect x="4" y="26" width="2" height="1"/>
+            <rect x="9" y="26" width="20" height="1"/>
+            <rect x="5" y="27" width="2" height="1"/>
+            <rect x="9" y="27" width="1" height="1"/>
+            <rect x="6" y="28" width="2" height="1"/>
+            <rect x="9" y="28" width="2" height="1"/>
+            <rect x="7" y="29" width="2" height="1"/>
+            <rect x="10" y="29" width="2" height="1"/>
+            <rect x="8" y="30" width="2" height="1"/>
+            <rect x="11" y="30" width="2" height="1"/>
+            <rect x="9" y="31" width="3" height="1"/>
+            <rect x="10" y="32" width="1" height="1"/>
+          </g>
+        </svg>
+      </button>
+      <span class="tray-divider" aria-hidden="true"></span>
+      <span id="tray-clock">--:--</span>
+    </div>
+  </footer>
+
+  <div id="tray-menu" class="hidden" role="menu" aria-label="AfterTalk Menu"></div>
 
   <div id="boot-overlay">
     <div class="splash-box">

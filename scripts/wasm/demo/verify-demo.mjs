@@ -243,6 +243,12 @@ async function main() {
       deviceScaleFactor: 2,
       mobile: false,
     });
+    async function setColorScheme(scheme) {
+      await cdp.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-color-scheme', value: scheme }],
+      });
+    }
+    await setColorScheme('light');
 
     await cdp.send('Page.navigate', { url });
 
@@ -279,7 +285,7 @@ async function main() {
     console.log('==> AfterTalk booted:', JSON.stringify(atStatus.status));
     if (!atStatus.coi) throw new Error('Expected crossOriginIsolated === true');
 
-    // Verify transparent overlay hit-testing & self-filter before booting System 7.5.5
+    // Verify desktop layout (no top bar, bottom taskbar + system tray, transparent overlay hit-test, self-filter)
     const overlayCheck = await cdp.eval(`
       (function() {
         const rects = window.afterTalkDemo.getAfterTalkWindowRects();
@@ -287,17 +293,37 @@ async function main() {
         const hitInside = r0 ? window.afterTalkDemo.afterTalkHitTest(r0.x + 40, r0.y + 40) : false;
         const hitEmpty = window.afterTalkDemo.afterTalkHitTest(1100, 400);
         const status = window.afterTalkDemo.getAfterTalkStatus();
-        return { rects, hitInside, hitEmpty, discoveredServers: status?.discoveredServers || [] };
+        const stageRect = document.getElementById('desktop-stage')?.getBoundingClientRect();
+        const taskbarRect = document.getElementById('taskbar')?.getBoundingClientRect();
+        return {
+          hasTopBar: Boolean(document.getElementById('top-bar')),
+          hasThemeToggle: Boolean(document.getElementById('theme-toggle-btn')),
+          hasTaskbar: Boolean(taskbarRect && taskbarRect.height >= 34),
+          hasTrayBtn: Boolean(document.getElementById('tray-aftertalk-btn')),
+          clockText: document.getElementById('tray-clock')?.textContent?.trim() || '',
+          stageTop: stageRect ? Math.round(stageRect.top) : -1,
+          theme: window.afterTalkDemo.getTheme(),
+          rects,
+          hitInside,
+          hitEmpty,
+          discoveredServers: status?.discoveredServers || [],
+        };
       })()
     `);
-    console.log('==> Overlay & self-filter check:', JSON.stringify(overlayCheck));
+    console.log('==> Overlay, taskbar & self-filter check:', JSON.stringify(overlayCheck));
+    if (overlayCheck.hasTopBar) throw new Error('Expected #top-bar to be removed');
+    if (overlayCheck.hasThemeToggle) throw new Error('Expected manual #theme-toggle-btn to be removed');
+    if (!overlayCheck.hasTaskbar) throw new Error('Expected bottom #taskbar to be present');
+    if (!overlayCheck.hasTrayBtn) throw new Error('Expected #tray-aftertalk-btn in system tray');
+    if (overlayCheck.stageTop !== 0) throw new Error(`Expected #desktop-stage top === 0, got ${overlayCheck.stageTop}`);
+    if (!overlayCheck.clockText || overlayCheck.clockText === '--:--') throw new Error('Expected live taskbar clock');
     if (!overlayCheck.hitInside) throw new Error('Expected afterTalkHitTest inside Chooser to be true');
     if (overlayCheck.hitEmpty) throw new Error('Expected afterTalkHitTest on empty desktop to be false');
     if (overlayCheck.discoveredServers.some((s) => s.object === 'AfterTalk')) {
       throw new Error('AfterTalk must NOT list its own server in its own AppleShare Chooser list');
     }
 
-    await cdp.eval(`window.afterTalkDemo.setTheme('light')`);
+    await setColorScheme('light');
     await waitFrames(cdp, 12);
     await cdp.screenshot(path.join(shotsDir, '01-desktop-initial-light.png'));
     console.log('==> Captured 01-desktop-initial-light.png');
@@ -380,20 +406,29 @@ async function main() {
     console.log('==> Final AfterTalk Status:', JSON.stringify(finalState.aftertalk, null, 2));
     console.log('==> Final System 7.5.5 Stats:', JSON.stringify(finalState.machine?.stats));
 
-    // Focus AfterTalk briefly and capture Light & Dark side-by-side desktop screenshots!
-    await cdp.eval(`window.afterTalkDemo.setTheme('light')`);
+    // Focus AfterTalk briefly and capture Light & Dark side-by-side desktop screenshots
+    // driven automatically by prefers-color-scheme!
+    await setColorScheme('light');
     await waitFrames(cdp, 12);
     await cdp.screenshot(path.join(shotsDir, '03-both-running-light.png'));
     console.log('==> Captured 03-both-running-light.png');
 
-    await cdp.eval(`window.afterTalkDemo.setTheme('dark')`);
+    await setColorScheme('dark');
     await waitFrames(cdp, 12);
+    const darkSyncCheck = await cdp.eval(`({
+      theme: window.afterTalkDemo.getTheme(),
+      isDarkMode: window.afterTalkDemo.getAfterTalkStats()?.isDarkMode,
+    })`);
+    console.log('==> Auto prefers-color-scheme dark check:', JSON.stringify(darkSyncCheck));
+    if (darkSyncCheck.theme !== 'dark' || darkSyncCheck.isDarkMode !== true) {
+      throw new Error(`Expected automatic dark theme sync, got ${JSON.stringify(darkSyncCheck)}`);
+    }
     await cdp.screenshot(path.join(shotsDir, '04-both-running-dark.png'));
     console.log('==> Captured 04-both-running-dark.png');
 
     // Interactive Classic Mac Apple Menu -> Chooser -> AppleShare live EtherTalk NBP + AFP test!
-    await cdp.eval(`window.afterTalkDemo.setTheme('light')`);
-    await waitFrames(cdp, 6);
+    await setColorScheme('light');
+    await waitFrames(cdp, 8);
 
     // Helper: click/drag inside the System 7.5.5 guest canvas (640x480 logical Mac coords)
     async function macDrag(x1, y1, x2, y2, holdMs = 350) {
@@ -586,8 +621,9 @@ async function main() {
 
     // Step C: Double-click "Quadra 650" directly in AfterTalk's floating Chooser window
     // (real browser mouse events proving transparent overlay hit-test + z-order raise!).
+    // Desktop stage starts at page y = 0 (no top bar).
     console.log('==> Double-clicking Quadra 650 in AfterTalk floating Chooser window...');
-    await cdp.doubleClick(260, 178);
+    await cdp.doubleClick(260, 152);
     await waitFrames(cdp, 25);
     await sleep(600);
     await cdp.screenshot(path.join(shotsDir, '10a-aftertalk-login-modal.png'));
@@ -664,33 +700,33 @@ async function main() {
       await sleep(150);
     }
 
-    // Drag the newly opened floating "Macintosh HD" File Browser window (currently focused on top
-    // at its Classic Mac spatial Finder rect) cleanly below Chooser on the browser desktop, and
-    // widen it slightly so all live System 7.5.5 files are clearly visible beside Chooser & System 7.5.5!
+    // Drag the newly opened floating "Macintosh HD" File Browser window cleanly below Chooser
+    // on the browser desktop (stage starts at y = 0, bottom taskbar at y = 864), and widen it
+    // slightly so all live System 7.5.5 files are clearly visible beside Chooser & System 7.5.5!
     const preDragRects = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
     const fbRect = preDragRects.find((r) => r.w < 600) || preDragRects[0];
     if (fbRect) {
-      // Stage starts at page y=26; window titlebar is ~10px below top of rect
       const fromX = fbRect.x + Math.round(fbRect.w / 2);
-      const fromY = 26 + fbRect.y + 10;
+      const fromY = fbRect.y + 10;
       const toX = 18 + Math.round(fbRect.w / 2);
-      const toY = 26 + 504 + 10;
+      const toY = 496 + 10;
       console.log(`==> Dragging floating Macintosh HD window from (${fromX},${fromY}) to (${toX},${toY})...`);
       await browserDrag(fromX, fromY, toX, toY, 12);
       await waitFrames(cdp, 12);
 
-      // Resize Macintosh HD bottom-right corner wider & taller (to ~660x340) so icons breathe cleanly
+      // Resize Macintosh HD bottom-right corner wider & taller (to ~656x350) cleanly above taskbar
       const postDragRects = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
       const movedFb = postDragRects.find((r) => r.y >= 450) || postDragRects[0];
       if (movedFb) {
         const cornerX = movedFb.x + movedFb.w - 6;
-        const cornerY = 26 + movedFb.y + movedFb.h - 6;
-        await browserDrag(cornerX, cornerY, 18 + 656, 26 + 504 + 340, 10);
+        const cornerY = movedFb.y + movedFb.h - 6;
+        await browserDrag(cornerX, cornerY, 18 + 656, 496 + 348, 10);
         await waitFrames(cdp, 12);
       }
     }
 
-    await browserClick(1020, 54);
+    // Click System 7.5.5 titlebar (page y=28) -> brings System 7.5.5 in front of AfterTalk!
+    await browserClick(1020, 28);
     const zSys = await cdp.eval(`({
       sysZ: Number(document.getElementById('window-system-7.5.5')?.style.zIndex || 0),
       atZ: Number(document.getElementById('aftertalk-canvas')?.style.zIndex || 0),
@@ -698,8 +734,8 @@ async function main() {
     console.log('==> After clicking System 7.5.5 titlebar, z-indexes:', JSON.stringify(zSys));
     if (zSys.sysZ <= zSys.atZ) throw new Error(`Expected System 7.5.5 zIndex (${zSys.sysZ}) > AfterTalk (${zSys.atZ})`);
 
-    // Click exposed AfterTalk floating File Browser titlebar (page x=200, y=540) -> brings AfterTalk in front!
-    await browserClick(200, 540);
+    // Click exposed AfterTalk floating File Browser titlebar (page x=200, y=514) -> brings AfterTalk in front!
+    await browserClick(200, 514);
     const zAt = await cdp.eval(`({
       sysZ: Number(document.getElementById('window-system-7.5.5')?.style.zIndex || 0),
       atZ: Number(document.getElementById('aftertalk-canvas')?.style.zIndex || 0),
@@ -707,16 +743,88 @@ async function main() {
     console.log('==> After clicking AfterTalk window, z-indexes:', JSON.stringify(zAt));
     if (zAt.atZ <= zAt.sysZ) throw new Error(`Expected AfterTalk zIndex (${zAt.atZ}) > System 7.5.5 (${zAt.sysZ})`);
 
-    // Capture FINAL bidirectional Light & Dark Platinum hero screenshots!
-    await cdp.eval(`window.afterTalkDemo.setTheme('light')`);
+    // Capture FINAL bidirectional Light & Dark Platinum hero screenshots via OS color-scheme emulation!
+    await setColorScheme('light');
     await waitFrames(cdp, 15);
     await cdp.screenshot(path.join(shotsDir, '11-bidirectional-light.png'));
     console.log('==> Captured 11-bidirectional-light.png');
 
-    await cdp.eval(`window.afterTalkDemo.setTheme('dark')`);
+    await setColorScheme('dark');
     await waitFrames(cdp, 15);
     await cdp.screenshot(path.join(shotsDir, '12-bidirectional-dark.png'));
     console.log('==> Captured 12-bidirectional-dark.png');
+
+    // Step D: Click the persistent AfterTalk system tray icon in the bottom taskbar to verify
+    // the live WASI `SwiftImGui.SystemTray` (`StatusBarController`) popup menu + item invocation!
+    const trayBtnPos = await cdp.eval(`
+      (function() {
+        const el = document.getElementById('tray-aftertalk-btn');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()
+    `);
+    if (!trayBtnPos) throw new Error('#tray-aftertalk-btn not found');
+
+    await setColorScheme('light');
+    await waitFrames(cdp, 12);
+    console.log(`==> Clicking persistent AfterTalk tray icon at (${trayBtnPos.x}, ${trayBtnPos.y})...`);
+    await browserClick(trayBtnPos.x, trayBtnPos.y);
+    await sleep(150);
+
+    const trayMenuInfo = await cdp.eval(`
+      (function() {
+        const menu = document.getElementById('tray-menu');
+        const visible = Boolean(menu && !menu.classList.contains('hidden'));
+        const items = Array.from(menu?.querySelectorAll('.tray-menu-item, .tray-menu-header') || []).map((el) => ({
+          role: el.classList.contains('tray-menu-header') ? 'header' : 'item',
+          title: el.textContent.trim(),
+          id: Number(el.dataset.trayItemId || 0),
+          disabled: Boolean(el.disabled),
+        }));
+        const settingsEl = menu?.querySelector('[data-tray-title="Settings..."]');
+        const settingsRect = settingsEl ? settingsEl.getBoundingClientRect() : null;
+        return {
+          visible,
+          items,
+          settingsCenter: settingsRect ? {
+            x: Math.round(settingsRect.left + settingsRect.width / 2),
+            y: Math.round(settingsRect.top + settingsRect.height / 2),
+          } : null,
+        };
+      })()
+    `);
+    console.log('==> Live WASI StatusBarController tray menu:', JSON.stringify(trayMenuInfo));
+    if (!trayMenuInfo.visible) throw new Error('Expected #tray-menu to open when clicking #tray-aftertalk-btn');
+    const trayTitles = trayMenuInfo.items.map((i) => i.title);
+    for (const required of ['Chooser...', 'Network Inspector...', 'Settings...', 'Quit AfterTalk']) {
+      if (!trayTitles.some((t) => t.includes(required))) {
+        throw new Error(`Expected live StatusBarController tray menu item "${required}", got: ${JSON.stringify(trayTitles)}`);
+      }
+    }
+    await cdp.screenshot(path.join(shotsDir, '13-tray-menu-light.png'));
+    console.log('==> Captured 13-tray-menu-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 10);
+    await cdp.screenshot(path.join(shotsDir, '14-tray-menu-dark.png'));
+    console.log('==> Captured 14-tray-menu-dark.png');
+
+    // Invoke real Swift `StatusBarController` item ("Settings...") by clicking it in the upward popup menu!
+    await setColorScheme('light');
+    await waitFrames(cdp, 6);
+    const rectsBeforeSettings = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    if (!trayMenuInfo.settingsCenter) throw new Error('Settings... item not found in tray menu');
+    console.log(`==> Clicking "Settings..." in live StatusBarController tray menu at (${trayMenuInfo.settingsCenter.x}, ${trayMenuInfo.settingsCenter.y})...`);
+    await browserClick(trayMenuInfo.settingsCenter.x, trayMenuInfo.settingsCenter.y);
+    await waitFrames(cdp, 20);
+    const rectsAfterSettings = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    console.log('==> Window rects before/after clicking Settings... in tray menu:', rectsBeforeSettings.length, '->', rectsAfterSettings.length);
+    if (rectsAfterSettings.length <= rectsBeforeSettings.length) {
+      throw new Error(`Expected clicking "Settings..." in tray menu to open a new floating window (${rectsBeforeSettings.length} -> ${rectsAfterSettings.length})`);
+    }
+    await cdp.screenshot(path.join(shotsDir, '15-tray-settings-opened.png'));
+    console.log('==> Captured 15-tray-settings-opened.png');
 
     const afterChooser = await cdp.eval(`({
       sw: window.afterTalkDemo.getSwitchSnapshot(),

@@ -369,9 +369,10 @@ export async function startAfterTalkHost({
 
     // Only forward hover coordinates to ImGui when pointer is over the canvas itself
     // (or uncovered stage space hitting an AfterTalk window), never when covered by
-    // a higher z-index Classic Mac emulator window.
-    const coveredByMachine = target && typeof target.closest === 'function' && Boolean(target.closest('.machine-window, #top-bar'));
-    if (hit && !coveredByMachine) {
+    // a higher z-index Classic Mac emulator window, bottom taskbar, or open tray menu.
+    const coveredByChrome = target && typeof target.closest === 'function'
+      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu'));
+    if (hit && !coveredByChrome) {
       exports.wasi_gui_mouse_pos(x, y);
     } else {
       exports.wasi_gui_mouse_pos(-10000, -10000);
@@ -486,6 +487,10 @@ export async function startAfterTalkHost({
         exports.aftertalk_eth_rx(ptr, len);
       });
     },
+    setSystemDarkMode(isDark) {
+      exports.wasi_gui_set_dark_mode?.(isDark ? 1 : 0);
+      exports.wasi_gui_set_appearance_mode?.(0);
+    },
     setAppearanceMode(mode) {
       const code = mode === 'light' ? 1 : mode === 'dark' ? 2 : 0;
       exports.wasi_gui_set_appearance_mode(code);
@@ -498,6 +503,26 @@ export async function startAfterTalkHost({
     },
     openChooser() {
       exports.aftertalk_open_chooser?.();
+    },
+    getTrayMenu() {
+      if (typeof exports.wasi_tray_get_menu_json !== 'function') {
+        return { tooltip: 'AfterTalk', items: [] };
+      }
+      const cap = 65536;
+      const ptr = exports.wasi_gui_alloc(cap);
+      try {
+        const n = exports.wasi_tray_get_menu_json(ptr, cap);
+        if (n <= 0) return { tooltip: 'AfterTalk', items: [] };
+        return JSON.parse(readUTF8(ptr, n));
+      } catch {
+        return { tooltip: 'AfterTalk', items: [] };
+      } finally {
+        exports.wasi_gui_free(ptr);
+      }
+    },
+    invokeTrayItem(id) {
+      if (typeof exports.wasi_tray_invoke_item !== 'function') return false;
+      return exports.wasi_tray_invoke_item(Number(id) || 0) !== 0;
     },
     hitTest(x, y) {
       return typeof exports.aftertalk_hit_test === 'function'

@@ -549,11 +549,166 @@ public final class SystemTray {
     }
 }
 
+#elseif os(WASI)
+
+/// Browser/WebAssembly `SystemTray` backend bridged into the browser taskbar's
+/// persistent AfterTalk system tray icon via `wasi_tray_get_menu_json` and
+/// `wasi_tray_invoke_item`.
+@MainActor
+public final class SystemTray {
+    private static var activeTrays: [ObjectIdentifier: WeakTrayRef] = [:]
+    private static var lastSnapshotActions: [Int32: @MainActor () -> Void] = [:]
+
+    private struct WeakTrayRef {
+        weak var tray: SystemTray?
+    }
+
+    public private(set) var icon: TrayIcon
+    public private(set) var tooltip: String
+    private let menuBuilder: @MainActor () -> [TrayMenuItem]
+    private var isDestroyed = false
+
+    public init(
+        icon: TrayIcon,
+        tooltip: String = "",
+        menuBuilder: @escaping @MainActor () -> [TrayMenuItem]
+    ) {
+        self.icon = icon
+        self.tooltip = tooltip
+        self.menuBuilder = menuBuilder
+        Self.activeTrays[ObjectIdentifier(self)] = WeakTrayRef(tray: self)
+    }
+
+    public func setIcon(_ icon: TrayIcon) {
+        guard !isDestroyed else { return }
+        self.icon = icon
+    }
+
+    public func setTooltip(_ tooltip: String) {
+        guard !isDestroyed else { return }
+        self.tooltip = tooltip
+    }
+
+    public func refreshMenuIfNeeded() {}
+
+    public func destroy() {
+        guard !isDestroyed else { return }
+        isDestroyed = true
+        Self.activeTrays.removeValue(forKey: ObjectIdentifier(self))
+    }
+
+    public static func tickAll() {}
+
+    public static func destroyAll() {
+        let trays = activeTrays.values.compactMap(\.tray)
+        for tray in trays {
+            tray.destroy()
+        }
+        activeTrays.removeAll()
+        lastSnapshotActions.removeAll()
+    }
+
+    /// Evaluates the active `SystemTray`'s `menuBuilder()` on `@MainActor`, binds every
+    /// enabled action item's closure to a sequential integer ID (`1...N`), and serializes
+    /// the live menu tree as JSON for the browser taskbar popup menu.
+    public static func snapshotActiveMenuJSON() -> String {
+        activeTrays = activeTrays.filter { $0.value.tray != nil }
+        guard let tray = activeTrays.values.compactMap(\.tray).first else {
+            lastSnapshotActions.removeAll()
+            return "{\"tooltip\":\"AfterTalk\",\"items\":[]}"
+        }
+        var nextID: Int32 = 1
+        var actions: [Int32: @MainActor () -> Void] = [:]
+        let items = tray.menuBuilder()
+        let encoded = encodeItems(items, nextID: &nextID, actions: &actions)
+        lastSnapshotActions = actions
+        return "{\"tooltip\":\(jsonString(tray.tooltip)),\"items\":[\(encoded.joined(separator: ","))]}"
+    }
+
+    /// Invokes a previously snapshotted clickable menu item by its integer `id` on `@MainActor`.
+    @discardableResult
+    public static func invokeAction(id: Int32) -> Bool {
+        guard let action = lastSnapshotActions[id] else { return false }
+        action()
+        return true
+    }
+
+    private static func encodeItems(
+        _ items: [TrayMenuItem],
+        nextID: inout Int32,
+        actions: inout [Int32: @MainActor () -> Void]
+    ) -> [String] {
+        var out: [String] = []
+        out.reserveCapacity(items.count)
+        for item in items {
+            switch item {
+            case .separator:
+                out.append("{\"kind\":\"separator\",\"isSeparator\":true}")
+            case .sectionHeader(let title):
+                out.append(
+                    "{\"kind\":\"sectionHeader\",\"title\":\(jsonString(title))," +
+                    "\"isSeparator\":false,\"isEnabled\":false}"
+                )
+            case .action(let title, let isChecked, let isEnabled, let action):
+                let id: Int32
+                if isEnabled {
+                    id = nextID
+                    nextID &+= 1
+                    actions[id] = action
+                } else {
+                    id = 0
+                }
+                let checkedJSON: String
+                switch isChecked {
+                case nil: checkedJSON = "null"
+                case false?: checkedJSON = "false"
+                case true?: checkedJSON = "true"
+                }
+                out.append(
+                    "{\"kind\":\"action\",\"id\":\(id),\"title\":\(jsonString(title))," +
+                    "\"isSeparator\":false,\"isEnabled\":\(isEnabled ? "true" : "false")," +
+                    "\"isChecked\":\(checkedJSON)}"
+                )
+            case .submenu(let title, let isEnabled, let children):
+                let childJSON = encodeItems(children, nextID: &nextID, actions: &actions)
+                out.append(
+                    "{\"kind\":\"submenu\",\"title\":\(jsonString(title))," +
+                    "\"isSeparator\":false,\"isEnabled\":\(isEnabled ? "true" : "false")," +
+                    "\"submenu\":[\(childJSON.joined(separator: ","))]}"
+                )
+            }
+        }
+        return out
+    }
+
+    private static func jsonString(_ value: String) -> String {
+        var out = "\""
+        for scalar in value.unicodeScalars {
+            switch scalar.value {
+            case 0x22: out += "\\\""
+            case 0x5C: out += "\\\\"
+            case 0x08: out += "\\b"
+            case 0x0C: out += "\\f"
+            case 0x0A: out += "\\n"
+            case 0x0D: out += "\\r"
+            case 0x09: out += "\\t"
+            case 0x00..<0x20:
+                let hex = String(scalar.value, radix: 16)
+                out += "\\u" + String(repeating: "0", count: max(0, 4 - hex.count)) + hex
+            default:
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        out += "\""
+        return out
+    }
+}
+
 #else
 
 @MainActor
 public final class SystemTray {
-    public init(icon: TrayIcon? = nil, tooltip: String = "", menuProvider: @escaping @MainActor () -> [TrayMenuItem]) {}
+    public init(icon: TrayIcon? = nil, tooltip: String = "", menuBuilder: @escaping @MainActor () -> [TrayMenuItem]) {}
     public func setIcon(_ icon: TrayIcon) {}
     public func setTooltip(_ tooltip: String) {}
     public func refreshMenuIfNeeded() {}

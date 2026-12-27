@@ -183,8 +183,8 @@ private struct BrowserDesktopScene: Scene {
 
     func render() {
         // Render authentic Classic Mac OS 9 Platinum top menu bar in standalone browser mode;
-        // in desktop virtual LAN overlay mode the browser desktop shell owns the top chrome
-        // so every AfterTalk window floats directly on the desktop with zero outer chrome.
+        // in desktop virtual LAN overlay mode the browser desktop taskbar & system tray own
+        // the shell chrome so every AfterTalk window floats directly on the desktop.
         if !WASIVirtualEnvironment.isVirtualLANMode {
             renderPlatinumMenuBar()
         }
@@ -449,6 +449,7 @@ private struct BrowserDesktopScene: Scene {
 nonisolated(unsafe) private var g_runtimeReady = false
 nonisolated(unsafe) private var g_appState: AppState?
 nonisolated(unsafe) private var g_application: Application?
+nonisolated(unsafe) private var g_statusBar: StatusBarController?
 
 private func utf8String(_ ptr: UnsafeRawPointer?, _ len: Int32) -> String {
     guard let ptr, len > 0 else { return "" }
@@ -525,7 +526,9 @@ func wasi_gui_init(
         appState.showSetupWizard = false
         appState.showMainWindow = true
         appState.isMainWindowCompact = false
-        if let savedMode = WASIAssetRegistry.readStorage("aftertalk.appearance"),
+        if WASIVirtualEnvironment.isVirtualLANMode {
+            appState.appearanceMode = AppearanceMode.system.rawValue
+        } else if let savedMode = WASIAssetRegistry.readStorage("aftertalk.appearance"),
            let rawInt = Int32(savedMode),
            let mode = AppearanceMode(rawValue: rawInt) {
             appState.appearanceMode = mode.rawValue
@@ -551,11 +554,47 @@ func wasi_gui_init(
                 AppFonts.load(dpiScale: scale)
                 appState.applyCurrentScheme()
                 appState.applyCurrentAppearance()
+            },
+            onWillTerminate: {
+                // In the browser, "Quit AfterTalk" cleanly hides AfterTalk's floating
+                // windows rather than aborting the WASM runtime so the tray icon stays live.
+                appState.showMainWindow = false
+                appState.showSettings = false
+                appState.showCustomizeToolbar = false
+                appState.showSetupWizard = false
+                appState.showAbout = false
+                appState.showWidgetGallery = false
+                appState.showMountedVolumes = false
+                appState.showAppleTalkTools = false
+                appState.showProgramLinking = false
+                appState.showScriptEditor = false
+                appState.showHelperMonitor = false
+                appState.showP2PActivity = false
+                appState.showAppleShareActivity = false
+                appState.showPrinters = false
+                appState.showRouterActivity = false
+                appState.showRetroProxyLog = false
+                appState.showNetBootActivity = false
+                appState.showARAPActivity = false
+                appState.showMCPActivity = false
+                appState.showServerAddressModal = false
+                for session in appState.browserSessions {
+                    session.isOpen = false
+                }
+                for disk in appState.diskImageSessions {
+                    disk.isOpen = false
+                }
             }
         )
 
         // Boot the live in-process Classic Mac AppleTalk + AFP 2.2 virtual network and open Macintosh HD!
         WASIVirtualEnvironment.shared.boot(appState: appState)
+
+        // Start the cross-platform `StatusBarController` backed by WASI `SystemTray`
+        // so the browser taskbar tray icon renders the exact live AfterTalk menu.
+        let statusBar = StatusBarController(appState: appState)
+        statusBar.start()
+        g_statusBar = statusBar
     }
 
     _ = WASIReactorExecutor.shared.poll(budget: 4_000)
@@ -802,6 +841,40 @@ func aftertalk_window_rects_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: I
         outPtr.copyMemory(from: base, byteCount: bytes.count)
     }
     return Int32(bytes.count)
+}
+
+// MARK: - WASI SystemTray Bridge (`StatusBarController` <-> Browser Taskbar Tray)
+
+/// Evaluates the active `SystemTray` (`StatusBarController`) menu builder on `@MainActor`,
+/// records clickable item closures under sequential integer IDs, and writes the JSON menu
+/// snapshot (`{ tooltip, items }`) into `outPtr`. Returns bytes written, or `-1` on error.
+@_expose(wasm, "wasi_tray_get_menu_json")
+@_cdecl("wasi_tray_get_menu_json")
+func wasi_tray_get_menu_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: Int32) -> Int32 {
+    guard g_runtimeReady, let outPtr, outCap > 0 else { return -1 }
+    let json = MainActor.assumeIsolated {
+        SystemTray.snapshotActiveMenuJSON()
+    }
+    let bytes = Array(json.utf8)
+    guard bytes.count <= Int(outCap) else { return -1 }
+    bytes.withUnsafeBytes { src in
+        guard let base = src.baseAddress else { return }
+        outPtr.copyMemory(from: base, byteCount: bytes.count)
+    }
+    return Int32(bytes.count)
+}
+
+/// Invokes a clickable menu item from the most recent `wasi_tray_get_menu_json` snapshot
+/// on `@MainActor` and pumps the Swift cooperative reactor. Returns `1` if invoked, `0` otherwise.
+@_expose(wasm, "wasi_tray_invoke_item")
+@_cdecl("wasi_tray_invoke_item")
+func wasi_tray_invoke_item(_ id: Int32) -> Int32 {
+    guard g_runtimeReady else { return 0 }
+    let invoked = MainActor.assumeIsolated {
+        SystemTray.invokeAction(id: id)
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    return invoked ? 1 : 0
 }
 
 #endif

@@ -675,7 +675,6 @@ if enableGUI {
         guiExcludes.append(contentsOf: [
             "main.swift",
             "Rendering/AppResources.swift",
-            "Utilities/StatusBarController.swift",
             "Utilities/ScreenshotCapture",
             "AppState/AppState+MCP.swift",
             "Screens/MCPActivityScreen.swift",

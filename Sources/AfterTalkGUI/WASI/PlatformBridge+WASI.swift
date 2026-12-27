@@ -57,7 +57,7 @@ extension PlatformBridge {
 
     static func initialBrowserWindowSize(viewportWidth: Float) -> ImVec2 {
         if WASIVirtualEnvironment.isVirtualLANMode {
-            return ImVec2(660, 360)
+            return ImVec2(660, 350)
         }
         return viewportWidth >= 1260 ? ImVec2(680, 456) : ImVec2(580, 380)
     }
