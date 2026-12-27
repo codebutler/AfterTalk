@@ -1,0 +1,94 @@
+@import './common.css';
+
+:root,
+:root[data-theme='light'] {
+  --sl-font: Inter, sans-serif;
+  --sl-color-bg: var(--paper);
+  --sl-color-bg-nav: var(--paper);
+  --sl-color-bg-sidebar: var(--paper);
+  --sl-color-hairline-shade: var(--line);
+  --sl-color-hairline-light: var(--line);
+  --sl-color-text: var(--text);
+  --sl-color-white: var(--ink);
+  --sl-color-text-accent: var(--blue);
+  --sl-color-text-invert: var(--blue-ink);
+  --sl-color-accent-high: var(--blue);
+  --sl-color-accent: var(--blue);
+  --sl-sidebar-width: 17.6rem;
+  --sl-content-width: 46rem;
+  --sl-nav-height: 4.4rem;
+  --sl-line-height: 1.65;
+}
+header.header {
+  border-bottom: 1px solid var(--line);
+}
+.sidebar-content a[aria-current='page'] {
+  background: var(--panel);
+  color: var(--blue);
+  font-weight: 650;
+}
+.sidebar-content .large {
+  font-size: 0.93rem;
+}
+.sidebar-content li a {
+  padding-block: 0.36rem;
+}
+.sidebar-content {
+  font-size: 0.94rem;
+}
+h1 {
+  font:
+    clamp(2.9rem, 5vw, 4.8rem)/1 Garamond,
+    serif;
+  letter-spacing: -0.04em;
+  transform: scaleX(0.85);
+  transform-origin: left;
+}
+.content-panel:has(h1) {
+  padding-bottom: 0;
+}
+.content-panel + .content-panel {
+  border: none;
+  padding-top: 1.25rem;
+}
+.sl-markdown-content h2 {
+  font-size: 1.55rem;
+  letter-spacing: -0.04em;
+}
+.sl-markdown-content h3 {
+  font-size: 1.15rem;
+  letter-spacing: -0.025em;
+}
+.sl-markdown-content > p:first-child {
+  font-size: 1.15rem;
+  line-height: 1.55;
+  letter-spacing: -0.018em;
+}
+.sl-markdown-content p:has(> img) {
+  padding: clamp(12px, 3vw, 30px);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.sl-markdown-content p img {
+  margin: 0 auto;
+  max-height: 430px;
+  object-fit: contain;
+  box-shadow: 0 3px 10px #08092124;
+  cursor: zoom-in;
+}
+.sl-markdown-content p:has(> img) + p:has(> em:only-child) {
+  margin-top: 0.55rem;
+  font-size: 0.85rem;
+  text-align: center;
+  color: var(--quiet);
+}
+.sl-markdown-content p > em:only-child {
+  font-style: normal;
+}
+@media (max-width: 799px) {
+  :root,
+  :root[data-theme='light'] {
+    --sl-nav-height: 3.8rem;
+  }
+}

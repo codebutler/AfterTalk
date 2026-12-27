@@ -1,0 +1,142 @@
+---
+const platforms = [
+  [
+    'Mac',
+    'On macOS 14 or later, open the download and drag AfterTalk to Applications. On macOS 26 or later, you can also open your vintage Mac’s shared disks right in Finder.',
+    'start',
+    'Installation guide',
+  ],
+  [
+    'Linux',
+    'Choose the desktop app to browse your vintage Mac’s files in classic Mac windows. For a Raspberry Pi without a monitor, pick the smaller command-line download.',
+    'start',
+    'Choose a download',
+  ],
+  [
+    'Terminal',
+    'Prefer typing commands? The Mac app includes a tool for finding Macs and copying files from Terminal. On Linux, you can install just that tool.',
+    'cli',
+    'Try your first transfer',
+  ],
+  [
+    'AI help',
+    'Ask an AI assistant which Macs are online or where you saved a file. Start with read-only access so you can try it without changing anything.',
+    'mcp',
+    'Connect an assistant',
+  ],
+];
+---
+
+<section class="install wrap" id="install">
+  <h2>Install AfterTalk</h2>
+  <div>
+    <div role="tablist" aria-label="Ways to use AfterTalk">
+      {platforms.map(([name], i) => (
+        <button
+          role="tab"
+          id={`tab-${i}`}
+          aria-selected={i === 0 ? 'true' : 'false'}
+          tabindex={i === 0 ? 0 : -1}
+          aria-controls={`panel-${i}`}
+        >
+          {name}
+        </button>
+      ))}
+    </div>
+    {platforms.map(([, copy, slug, label], i) => (
+      <div
+        role="tabpanel"
+        tabindex="0"
+        id={`panel-${i}`}
+        aria-labelledby={`tab-${i}`}
+        hidden={i !== 0}
+      >
+        <p>{copy}</p>
+        <a href={`${import.meta.env.BASE_URL}docs/${slug}/`}>{label} →</a>
+      </div>
+    ))}
+  </div>
+</section>
+<script>
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('.install [role=tab]')];
+  function select(tab: HTMLButtonElement) {
+    for (const item of tabs) {
+      item.tabIndex = item === tab ? 0 : -1;
+      item.setAttribute('aria-selected', String(item === tab));
+      document.getElementById(item.getAttribute('aria-controls')!)!.hidden = item !== tab;
+    }
+    tab.focus();
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => select(tab));
+    tab.addEventListener('keydown', (event) => {
+      const keys: Record<string, number> = {
+        ArrowLeft: i - 1,
+        ArrowRight: i + 1,
+        Home: 0,
+        End: tabs.length - 1,
+      };
+      if (!Object.hasOwn(keys, event.key)) return;
+      event.preventDefault();
+      select(tabs[(keys[event.key] + tabs.length) % tabs.length]);
+    });
+  });
+</script>
+<style>
+  .install {
+    display: grid;
+    grid-template-columns: 40% 1fr;
+    padding-block: 58px;
+    align-items: center;
+    border-top: 1px solid var(--line);
+  }
+  [role='tablist'] {
+    display: flex;
+    gap: 2px;
+  }
+  button,
+  [role='tabpanel'] {
+    color: var(--ink);
+    background: var(--panel);
+    border: 1px solid var(--quiet);
+    box-shadow:
+      inset 1px 1px var(--paper),
+      inset -1px -1px var(--line);
+  }
+  button {
+    padding: 10px 16px;
+    font:
+      600 14px Inter,
+      sans-serif;
+    border-radius: 5px 5px 0 0;
+    cursor: pointer;
+    border-bottom: 0;
+  }
+  button[aria-selected='true'] {
+    background: var(--paper);
+    box-shadow: inset 0 3px var(--blue);
+    position: relative;
+    top: 1px;
+  }
+  [role='tabpanel'] {
+    background: var(--paper);
+    padding: 22px;
+  }
+  p {
+    max-width: none;
+    font-size: 16px;
+    margin-top: 0;
+  }
+  @media (max-width: 790px) {
+    .install {
+      grid-template-columns: 1fr;
+      gap: 24px;
+      padding-block: 38px;
+    }
+    button {
+      font-size: 13px;
+      padding: 11px 9px;
+      flex: auto;
+    }
+  }
+</style>

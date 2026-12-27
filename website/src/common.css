@@ -1,0 +1,45 @@
+@font-face {
+  font-family: Garamond;
+  src: url('@fontsource/eb-garamond/files/eb-garamond-latin-500-normal.woff2') format('woff2');
+  font-display: swap;
+}
+@font-face {
+  font-family: Inter;
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  color-scheme: light;
+  --paper: #faf9f4;
+  --ink: #19191e;
+  --text: #393940;
+  --quiet: #62636c;
+  --line: #d5d4cc;
+  --panel: #efeee7;
+  --blue: #234fca;
+  --blue-ink: white;
+  --rainbow: linear-gradient(
+    #6bab4e 0 16.667%,
+    #ffc341 16.667% 33.333%,
+    #fb853a 33.333% 50%,
+    #e34849 50% 66.667%,
+    #a35aa7 66.667% 83.333%,
+    #448ce2 83.333%
+  );
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --paper: #17181d;
+  --ink: #f9f7ef;
+  --text: #dedee3;
+  --quiet: #b2b2bf;
+  --line: #3f4047;
+  --panel: #23252e;
+  --blue: #98b9ff;
+  --blue-ink: #11182b;
+}
+[data-theme='dark'] img[src*='/gui/light/'],
+[data-theme='light'] img[src*='/gui/dark/'] {
+  display: none !important;
+}
