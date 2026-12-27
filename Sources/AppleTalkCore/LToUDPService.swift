@@ -394,6 +394,8 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 /// `AppleTalkRouterConfigurable` so `AFPClient`, `AFPServerCore`, `NBPBrowseService`,
 /// and `AppleTalkZoneDiscovery` work out of the box with no root/BPF/Helper privileges.
 public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTalkRouterConfigurable {
+    /// LocalTalk over UDP emulates a non-extended Phase 1/2 LocalTalk link (*Inside AppleTalk*, Ch. 4 p. 4-7).
+    public nonisolated var isNonExtendedLocalTalk: Bool { true }
     public private(set) var group: String
     public private(set) var port: UInt16
     public let senderID: UInt32

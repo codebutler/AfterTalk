@@ -364,6 +364,37 @@ struct TimeLordServerTests {
         #expect(discovered.node == serverAddr.node)
         #expect(discovered.socket == serverAddr.socket)
 
+        // 1b. Non-extended LocalTalk (LToUDP) NBP LkUp must ignore the zone field (Inside AppleTalk
+        //     Ch. 4 p. 4-7 & Ch. 7 p. 7-11), matching System 6.0.8 tardis sending Chooser's STR -4096
+        //     placeholder "Reserved for use by the Chooser." on unrouted LocalTalk links.
+        let sys6LkUp = NBPBuilder.lookupPacket(
+            object: "TestTimeLord",
+            type: TimeLordConstants.nbpType,
+            zone: "Reserved for use by the Chooser.",
+            id: 0xEF,
+            address: clientAddr
+        )
+        try await clientIO.sendDDP(
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: 2), // NIS socket 2 (Ch. 7 p. 7-15)
+            sourceSocket: clientAddr.socket,
+            protocolType: DDPConstants.protocolNBP,
+            payload: sys6LkUp
+        )
+        var matchedSys6Object: String?
+        let sys6Deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < sys6Deadline {
+            if let dgram = try await clientIO.readDDP(),
+               dgram.protocolType == DDPConstants.protocolNBP,
+               dgram.destinationSocket == clientAddr.socket,
+               dgram.payload.count >= 2,
+               dgram.payload[dgram.payload.startIndex + 1] == 0xEF,
+               let first = NBPParser.parseLookupReply(dgram.payload).first {
+                matchedSys6Object = first.object
+                break
+            }
+        }
+        #expect(matchedSys6Object == "TestTimeLord")
+
         // 2. ALO TL_GETTIME request via TimeLordClient
         let aloResult = try await TimeLordClient.query(
             io: clientIO,

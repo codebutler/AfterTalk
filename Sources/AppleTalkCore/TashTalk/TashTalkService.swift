@@ -32,6 +32,8 @@ private let tashTalkLogger = Logger(label: "com.codebutler.aftertalk.tashtalk")
 
 /// Native TashTalk USB LocalTalk serial transport.
 public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTalkRouterConfigurable {
+    /// TashTalk drives a physical non-extended LocalTalk link (*Inside AppleTalk*, Ch. 4 p. 4-7).
+    public nonisolated var isNonExtendedLocalTalk: Bool { true }
     private let defaultDevicePath: String
     private let serialConfig: SerialPortConfiguration
     private let isServerNode: Bool

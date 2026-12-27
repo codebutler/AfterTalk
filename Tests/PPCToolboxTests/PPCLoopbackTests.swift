@@ -14,6 +14,10 @@ import Foundation
 import Testing
 import AppleTalkCore
 @testable import PPCToolbox
+#if !os(WASI)
+import NIOCore
+import NIOPosix
+#endif
 
 private typealias AEDesc = PPCToolbox.AEDesc
 private typealias AppleEvent = PPCToolbox.AppleEvent
@@ -432,6 +436,81 @@ struct PPCLoopbackTests {
         await responder.stop()
         } catch {
             await responder.stop()
+            throw error
+        }
+    }
+
+    @Test("Mac OS X 10.4.6 Tiger AEServer regression: accept pre-SAPT COBS-ZPE frames without 20-byte zero trailer")
+    func eppcAcceptsMacOSXAEServerZeroTrailerListPorts() async throws {
+        // Real Mac OS X 10.4.6 Tiger AE.framework AEServer keeps fUseHMAC == 0 until after 'SAPT',
+        // so IPCListPorts returns 6 * 74 = 444 B PortInfoRec[] and 6 B 'LRSP' with NO 20-byte trailer.
+        let tigerPorts: [PortInfoRec] = [
+            PortInfoRec(authRequired: true, port: PPCPortRec(name: "Terminal", kind: .string("?uid=501&pid=375"))),
+            PortInfoRec(authRequired: true, port: PPCPortRec(name: "Finder", kind: .string("?uid=501&pid=155"))),
+            PortInfoRec(authRequired: true, port: PPCPortRec(name: "SystemUIServer", kind: .string("?uid=501&pid=152"))),
+            PortInfoRec(authRequired: true, port: PPCPortRec(name: "Dock", kind: .string("?uid=501&pid=151"))),
+            PortInfoRec(authRequired: true, port: PPCPortRec(name: "loginwindow", kind: .string("?uid=501&pid=71"))),
+            PortInfoRec(authRequired: true, port: PPCPortRec(name: "ARDAgent", kind: .string("?uid=0&pid=206"))),
+        ]
+
+        final class MockTigerAEServerHandler: ChannelInboundHandler, @unchecked Sendable {
+            typealias InboundIn = ByteBuffer
+            typealias OutboundOut = ByteBuffer
+
+            let ports: [PortInfoRec]
+            var buf = Data()
+            var didHandshake = false
+
+            init(ports: [PortInfoRec]) { self.ports = ports }
+
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                var bb = unwrapInboundIn(data)
+                if let bytes = bb.readBytes(length: bb.readableBytes) {
+                    buf.append(contentsOf: bytes)
+                }
+                if !didHandshake, buf.count >= EPPCHandshake.wireSize {
+                    didHandshake = true
+                    buf.removeFirst(EPPCHandshake.wireSize)
+                    var out = context.channel.allocator.buffer(capacity: 12)
+                    out.writeBytes(EPPCHandshake.macOS9.encode())
+                    context.writeAndFlush(wrapOutboundOut(out), promise: nil)
+                }
+                if didHandshake, let zeroIdx = buf.firstIndex(of: 0x00) {
+                    buf.removeSubrange(buf.startIndex...zeroIdx)
+                    // Emit PortInfoRec[] (444 B, NO 20-byte zero trailer) + 'LRSP' (6 B, NO 20-byte trailer)
+                    let portBytes = PPCControlMessage.encodePortInfoList(ports)
+                    let lrspBytes = PPCControlMessage.listPortsResponse(actualCount: UInt16(ports.count)).encode()
+                    let frame1 = COBSZPE.encodeFrame(portBytes)
+                    let frame2 = COBSZPE.encodeFrame(lrspBytes)
+                    var out = context.channel.allocator.buffer(capacity: frame1.count + frame2.count)
+                    out.writeBytes(frame1)
+                    out.writeBytes(frame2)
+                    context.writeAndFlush(wrapOutboundOut(out), promise: nil)
+                }
+            }
+        }
+
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let serverChannel = try await ServerBootstrap(group: group)
+            .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { channel in
+                channel.pipeline.addHandler(MockTigerAEServerHandler(ports: tigerPorts))
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+
+        do {
+            let port = UInt16(try #require(serverChannel.localAddress?.port))
+            let client = try await EPPCClient.connect(host: "127.0.0.1", port: port)
+            let listed = try await client.listPorts()
+            await client.close()
+            try #require(listed.count == 6)
+            #expect(listed.map(\.port.name) == ["Terminal", "Finder", "SystemUIServer", "Dock", "loginwindow", "ARDAgent"])
+            try? await serverChannel.close().get()
+            try? await group.shutdownGracefully()
+        } catch {
+            try? await serverChannel.close().get()
+            try? await group.shutdownGracefully()
             throw error
         }
     }

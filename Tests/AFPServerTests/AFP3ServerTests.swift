@@ -679,9 +679,20 @@ struct AFP3ServerTests {
 
         // Parse FPGetFileDirParms reply:
         // [0..1] fileBitmap, [2..3] dirBitmap, [4] fileDirFlag(0), [5] pad(0),
-        // params start at byte 6: NodeID(4) + ExtDataForkLen(8) + UTF8NameOffset(2) + ExtRsrcForkLen(8) + UnixPrivs(16)
+        // params start at byte 6:
+        //   NodeID(4) + ExtDataForkLen(8) + UTF8NameSlot(6 = 2B offset + 4B zero pad)
+        //   + ExtRsrcForkLen(8) + UnixPrivs(16) = 42 fixed parameter bytes.
         #expect(parmsResp.payload[4] == 0x00)
-        let utf8NameRelOffset = Int(readBE16(parmsResp.payload, at: 6 + 4 + 8))
+        let utf8SlotOffset = 6 + 4 + 8
+        let utf8NameRelOffset = Int(readBE16(parmsResp.payload, at: utf8SlotOffset))
+        // Verify 4 zero pad bytes follow UTF8NameOffset (bit 13 occupies a 6-byte slot in AFP 3.x)
+        #expect(readBE32(parmsResp.payload, at: utf8SlotOffset + 2) == 0)
+        #expect(utf8NameRelOffset == 4 + 8 + 6 + 8 + 16)
+        // Verify ExtRsrcForkLen (8B) and UnixPrivs (16B) sit immediately after the 6-byte UTF8Name slot
+        let extRsrcLen = readBE64(parmsResp.payload, at: utf8SlotOffset + 6)
+        #expect(extRsrcLen == 0)
+        let unixMode = readBE32(parmsResp.payload, at: utf8SlotOffset + 6 + 8 + 8)
+        #expect(unixMode == 0o100644)
         let utf8Start = 6 + utf8NameRelOffset
         let hint = readBE32(parmsResp.payload, at: utf8Start)
         #expect(hint == 0x0800_0103)
@@ -1026,7 +1037,8 @@ struct AFP3ServerTests {
         // Query bit 0x2000 on "notes.txt" from ALL THREE sessions:
         // - AFP 1.1 -> kFPBitmapErr (-5004) (bit 13 did not exist in AFP 1.1)
         // - AFP 2.1 -> 6-byte ProDOSInfo (reply length = 4 + 2 + 6 = 12 bytes)
-        // - AFP 3.2 -> UTF8Name offset + 4B hint + 2B len + "notes.txt" (reply length = 4 + 2 + 2 + 4 + 2 + 9 = 23 bytes)
+        // - AFP 3.2 -> 6-byte UTF8Name slot (2B offset + 4B zero pad) + 4B hint + 2B len + "notes.txt"
+        //              (reply length = 4 + 2 + 6 + 4 + 2 + 9 = 27 bytes)
         var getLongName: [UInt8] = [0x22, 0x00]
         getLongName.append(contentsOf: be16(1))
         getLongName.append(contentsOf: be32(2))
@@ -1044,7 +1056,9 @@ struct AFP3ServerTests {
 
         let r32 = await send(Data(getLongName), to: h32, session: s32)
         #expect(r32.errorCode == 0)
-        #expect(r32.payload.count == 23) // 2B offset + 4B hint + 2B len + 9B "notes.txt"
+        #expect(r32.payload.count == 27) // 6B slot (2B offset + 4B zero pad) + 4B hint + 2B len + 9B "notes.txt"
+        #expect(readBE16(r32.payload, at: 6) == 6)
+        #expect(readBE32(r32.payload, at: 8) == 0)
         let uStart = 6 + Int(readBE16(r32.payload, at: 6))
         #expect(readBE32(r32.payload, at: uStart) == 0x0800_0103)
         let uLen = Int(readBE16(r32.payload, at: uStart + 4))
@@ -1290,6 +1304,104 @@ struct AFP3ServerTests {
         let zzzExtResp = await send(Data(zzzExtended), to: hAlice2, session: sAlice2)
         #expect(zzzExtResp.errorCode == 0)
         #expect(readBE32(zzzExtResp.payload, at: 0) == 24)
+    }
+
+    @Test("AFP 3.2 UTF8Name 6-byte slot preserves ExtRsrcForkLen & UnixPrivs alignment (Mac OS X 10.4.6 Tiger 0xE93F/0xA33F)")
+    func utf8NameSixByteSlotPreservesExtRsrcForkLenAndUnixPrivs() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let volume = LocalFilesystemVolume(name: "TigerShare", volumeID: 1, rootPath: dir)
+        let config = AFPServerConfig(
+            serverName: "TigerTest",
+            enableAppleTalk: false,
+            enableTCP: true,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: false,
+            users: [AFPServerUser(username: "alice", password: "pw")]
+        )
+        let shared = AFPServerSharedState(users: config.users, volumes: [volume])
+        let session = StubSession()
+        let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: shared)
+        #expect(try await performDHX2LoginExt(version: "AFP3.2", user: "alice", password: "pw", handler: handler, session: session).errorCode == 0)
+        #expect(await send(buildOpenVol(bitmap: 0x0020, name: "TigerShare"), to: handler, session: session).errorCode == 0)
+
+        // Create a dual-fork file (31-byte data fork + 440-byte resource fork) and a subdirectory
+        var createFile: [UInt8] = [0x07, 0x00]
+        createFile.append(contentsOf: be16(1))
+        createFile.append(contentsOf: be32(2))
+        createFile.append(contentsOf: utf8Path("TigerDual.txt"))
+        #expect(await send(Data(createFile), to: handler, session: session).errorCode == 0)
+
+        let dataPayload = Data(repeating: 0x41, count: 31)
+        let rsrcPayload = Data(repeating: 0x52, count: 440)
+        for (isRsrc, payload) in [(false, dataPayload), (true, rsrcPayload)] {
+            var openFork: [UInt8] = [0x1A, isRsrc ? 0x80 : 0x00]
+            openFork.append(contentsOf: be16(1))
+            openFork.append(contentsOf: be32(2))
+            openFork.append(contentsOf: be16(0x0000))
+            openFork.append(contentsOf: be16(0x0003))
+            openFork.append(contentsOf: utf8Path("TigerDual.txt"))
+            let openResp = await send(Data(openFork), to: handler, session: session)
+            #expect(openResp.errorCode == 0)
+            let ref = readBE16(openResp.payload, at: 2)
+
+            var writeExt: [UInt8] = [0x3D, 0x00]
+            writeExt.append(contentsOf: be16(ref))
+            writeExt.append(contentsOf: be64(0))
+            writeExt.append(contentsOf: be64(UInt64(payload.count)))
+            let writeResp = await send(Data(writeExt), writeData: payload, to: handler, session: session)
+            #expect(writeResp.errorCode == 0)
+
+            var closeFork: [UInt8] = [0x04, 0x00]
+            closeFork.append(contentsOf: be16(ref))
+            #expect(await send(Data(closeFork), to: handler, session: session).errorCode == 0)
+        }
+
+        // Exact Mac OS X 10.4.6 Tiger afpfs.kext bitmaps: fileBitmap = 0xE93F, dirBitmap = 0xA33F
+        // Verify FPGetFileDirParms on file:
+        //   header(6) + Attr(2) + Parent(4) + CDate(4) + MDate(4) + BDate(4) + FinderInfo(32)
+        //   + NodeID(4) + ExtDataForkLen(8) + UTF8NameSlot(6 = 2B offset + 4B zero pad)
+        //   + ExtRsrcForkLen(8) + UnixPrivs(16) = 6 + 92 = 98 fixed bytes before UTF8Name payload
+        var getFile: [UInt8] = [0x22, 0x00]
+        getFile.append(contentsOf: be16(1))
+        getFile.append(contentsOf: be32(2))
+        getFile.append(contentsOf: be16(0xE93F))
+        getFile.append(contentsOf: be16(0xA33F))
+        getFile.append(contentsOf: utf8Path("TigerDual.txt"))
+        let fileResp = await send(Data(getFile), to: handler, session: session)
+        #expect(fileResp.errorCode == 0)
+        #expect(readBE64(fileResp.payload, at: 6 + 54) == 31)          // ExtDataForkLen
+        #expect(readBE16(fileResp.payload, at: 6 + 62) == 92)          // UTF8Name offset
+        #expect(readBE32(fileResp.payload, at: 6 + 64) == 0)           // 4-byte zero pad
+        #expect(readBE64(fileResp.payload, at: 6 + 68) == 440)         // ExtRsrcForkLen (uncorrupted!)
+        #expect(readBE32(fileResp.payload, at: 6 + 76) == 2)           // UnixPrivs UID
+        #expect(readBE32(fileResp.payload, at: 6 + 80) == 0)           // UnixPrivs GID
+        #expect(readBE32(fileResp.payload, at: 6 + 84) == 0o100644)    // UnixPrivs POSIX mode
+        #expect(readBE32(fileResp.payload, at: 6 + 88) == 0x8707_0707) // UnixPrivs UA_Permissions
+
+        // Verify FPOpenFork + FPGetForkParms also emit the 6-byte UTF8Name slot before subsequent fields
+        var openRsrc: [UInt8] = [0x1A, 0x80]
+        openRsrc.append(contentsOf: be16(1))
+        openRsrc.append(contentsOf: be32(2))
+        openRsrc.append(contentsOf: be16(0x6000)) // UTF8Name (0x2000) + ExtRsrcForkLen (0x4000)
+        openRsrc.append(contentsOf: be16(0x0001))
+        openRsrc.append(contentsOf: utf8Path("TigerDual.txt"))
+        let openRsrcResp = await send(Data(openRsrc), to: handler, session: session)
+        #expect(openRsrcResp.errorCode == 0)
+        let rsrcRef = readBE16(openRsrcResp.payload, at: 2)
+        #expect(readBE16(openRsrcResp.payload, at: 4) == 14)   // 6B UTF8Name slot + 8B ExtRsrcForkLen
+        #expect(readBE32(openRsrcResp.payload, at: 6) == 0)    // 4-byte zero pad
+        #expect(readBE64(openRsrcResp.payload, at: 10) == 440) // ExtRsrcForkLen
+
+        var getFork: [UInt8] = [0x0E, 0x00]
+        getFork.append(contentsOf: be16(rsrcRef))
+        getFork.append(contentsOf: be16(0x6000))
+        let getForkResp = await send(Data(getFork), to: handler, session: session)
+        #expect(getForkResp.errorCode == 0)
+        #expect(readBE16(getForkResp.payload, at: 2) == 14)
+        #expect(readBE32(getForkResp.payload, at: 4) == 0)
+        #expect(readBE64(getForkResp.payload, at: 8) == 440)
     }
 }
 

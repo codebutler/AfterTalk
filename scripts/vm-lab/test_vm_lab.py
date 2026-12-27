@@ -43,6 +43,7 @@ from vm_profiles import (  # noqa: E402
     build_emulator_argv,
     build_gsport_config,
     build_qemu_argv,
+    build_snow_workspace,
     init_vm_dir,
     parse_vm_list,
     provisioning_recipe,
@@ -962,7 +963,7 @@ class Phase3TargetsAndEmulatorsTests(unittest.TestCase):
             self.assertEqual(len(plan["hubs"]), 1)
             by_id = {p["id"]: p for p in plan["plans"]}
 
-            # 1. sys608 (Snow / LToUDP + APFS CoW disk clone)
+            # 1. sys608 (Snow v1.6.0 / LToUDP + APFS CoW disk clone + throwaway .snoww workspace)
             p608 = by_id["sys608"]
             self.assertEqual(p608["emulator"], "snow")
             self.assertEqual(p608["transport"], "ltoudp")
@@ -970,8 +971,15 @@ class Phase3TargetsAndEmulatorsTests(unittest.TestCase):
             self.assertEqual(p608["ltoudpEndpoint"], "ltoudp://239.192.76.84:1954")
             self.assertEqual(p608["overlayArgv"][:2], ["cp", "-c"])
             self.assertNotIn(p608["baseDisk"], " ".join(p608["launchArgv"]))
-            self.assertIn(p608["overlayDisk"], p608["launchArgv"])
-            self.assertIn("--ltoudp", p608["launchArgv"])
+            self.assertTrue(p608["configFile"].endswith("sys608.snoww"))
+            self.assertIn("--serial-bridge-b", p608["launchArgv"])
+            self.assertIn("localtalk", p608["launchArgv"])
+            self.assertIn(p608["configFile"], p608["launchArgv"])
+
+            snow_ws = json.loads(build_snow_workspace(Path(p608["rom"]), Path(p608["overlayDisk"])))
+            self.assertEqual(snow_ws["rom_path"], p608["rom"])
+            self.assertEqual(snow_ws["scsi_targets"][0], {"Disk": p608["overlayDisk"]})
+            self.assertEqual(snow_ws["serial_bridges"], [None, "LocalTalk"])
 
             # Mini vMac argv variant also supported cleanly
             vmac_argv = build_emulator_argv(

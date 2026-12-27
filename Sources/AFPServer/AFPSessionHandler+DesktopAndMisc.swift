@@ -373,10 +373,16 @@ extension AFPSessionHandler {
         if isAFP3 && bitmap & 0x1000 != 0 {
             params.append(contentsOf: UInt16(0).bigEndianBytes) // LaunchLimit
         }
+        // Bit 13 (0x2000):
+        // - AFP 3.0+: 6-byte UTF8Name slot — 2-byte big-endian offset + 4 bytes of zero padding
+        //   (Apple Filing Protocol Reference, kFPUTF8NameBit / UTF8NameOffset, matching the 6-byte
+        //   width of legacy AFP 2.x ProDOSInfo; cross-verified against live Mac OS X 10.4.6 Tiger
+        //   AppleFileServer on FPOpenFork and FPGetForkParms).
+        // - AFP 2.0–2.3: 6-byte ProDOS Info (Inside AppleTalk, 2nd Ed., Ch. 13, Figure 13-4).
         if bitmap & 0x2000 != 0 {
             if isAFP3 {
                 utf8NameAt = params.count
-                params.append(contentsOf: [0, 0])
+                params.append(contentsOf: [0, 0, 0, 0, 0, 0])
             } else {
                 params.append(Self.proDOSInfo6(for: item))
             }
