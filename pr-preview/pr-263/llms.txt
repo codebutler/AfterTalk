@@ -13,7 +13,7 @@
 
 - [File sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, mount vintage Mac disks in Finder or Linux FUSE, preview classic Mac files and resource forks, and browse StuffIt/MacBinary/BinHex archives and HFS disk images.
 - [Printing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/printing/): Print in both directions between vintage Macs and modern printers, or save printouts as PDF files.
-- [Remote control](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/remote/): View and control a vintage Mac’s screen, or show a window from your computer on it.
+- [Remote control](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/remote/): View and control a vintage Mac’s screen, project your screen onto it, chat, send audio, push files, and run remote admin actions over Apple Network Assistant, ARD 1.x, or Timbuktu Pro.
 - [Program Linking](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
 - [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/retro-proxy/): Browse modern HTTPS websites in Netscape, Internet Explorer, or Classilla and connect classic email, IRC, and Usenet apps to TLS 1.3 and STARTTLS servers.
 - [Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/peers/): Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
@@ -28,7 +28,7 @@
 - [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/): Complete reference for the aft CLI — AppleTalk diagnostics, AFP client and server, printing, remote control, Program Linking, Retro Proxy, MacIP, routing, Internet Peering, Time, NetBoot, Classic Mac archives, and MCP.
 - [MCP & AI assistants](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mcp/): Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
 - [WebAssembly](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/embed/): Run AfterTalk’s AppleTalk and file sharing engine in a web browser, for web apps and in-browser Classic Mac emulators.
-- [Architecture](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/architecture/): Trace a disk listing from the command line to the file server and find the Swift libraries behind it.
+- [Contributing](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/contributing/): How AfterTalk is structured, how to build and test locally with SwiftPM and XcodeGen, and how to submit a pull request.
 
 ## Reference
 
