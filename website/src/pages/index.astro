@@ -1,5 +1,5 @@
 ---
-import ThemeProvider from '@astrojs/starlight/components/ThemeProvider.astro';
+import ThemeProvider from '../components/ThemeProvider.astro';
 import PlatinumImage from '../components/PlatinumImage.astro';
 import Nav from '../components/Nav.astro';
 import Zoom from '../components/Zoom.astro';
@@ -68,6 +68,11 @@ const guides = [
     <meta property="og:title" content="AfterTalk" />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={new URL(base + 'gui/light/aftertalk-action.png', Astro.site)} />
+    <script
+      src="https://cdn.telemetrydeck.com/websdk/telemetrydeck.min.js"
+      data-app-id="857FBB68-712A-45A8-8E16-832D1D81ADC8"
+      defer
+    ></script>
     <ThemeProvider />
   </head>
   <body>
@@ -208,7 +213,7 @@ const guides = [
       </section>
     </main>
     <footer class="wrap">
-      <a href={base + 'docs/start/'}>Guides</a>
+      <a href={base + 'docs/start/'}>Documentation</a>
       <a href={base + 'test-matrix/'}>Compatibility tests</a>
       <a href="https://github.com/codebutler/AfterTalk/issues">Report an issue</a>
       <a href={base + 'llms.txt'}>Documentation for LLMs</a>

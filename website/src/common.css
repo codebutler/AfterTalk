@@ -90,6 +90,49 @@
 [data-theme='light'] img[src*='/gui/dark/'] {
   display: none !important;
 }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --paper: #17181d;
+    --ink: #f9f7ef;
+    --text: #dedee3;
+    --quiet: #b2b2bf;
+    --line: #3f4047;
+    --panel: #23252e;
+    --blue: #98b9ff;
+    --blue-ink: #11182b;
+    --plat: #3e3e46;
+    --plat-down: #1f1f25;
+    --plat-hi: #62626d;
+    --plat-hi2: #4e4e57;
+    --plat-lo: #222228;
+    --plat-lo2: #303038;
+    --plat-down-hi: #42424c;
+    --plat-down-hi2: #303038;
+    --plat-down-lo: #121216;
+    --plat-down-lo2: #18181d;
+    --plat-ring-fill: #44444e;
+    --plat-ring-hi: #52525e;
+    --plat-ring-mid: #303038;
+    --plat-ring-lo: #1c1c21;
+    --plat-bevel: #3a3a42;
+    --plat-bevel-down: #1f1f25;
+    --plat-ink: #ececf2;
+    --plat-down-ink: #ffffff;
+    --frame: #08080a;
+    --well: #1d1d22;
+    --stripe-hi: #4e4e58;
+    --stripe-lo: #1d1d22;
+  }
+  :root:not([data-theme='light']) img[src*='/gui/light/'] {
+    display: none !important;
+  }
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) img[src*='/gui/dark/'] {
+    display: none !important;
+  }
+}
 
 /*
  * Mac OS 8/9 Platinum CDEF 23 push button (platinum_cdef.cpp):
