@@ -86,8 +86,7 @@ struct P2PCommand: AsyncParsableCommand {
             let perms = PeerPermissions(
                 allowAppleShare: appleShare,
                 allowPrinting: printing,
-                allowRouterBridge: bridge,
-                allowPeerToPeerTransit: false
+                allowRouterBridge: bridge
             )
             let token = store.createOneTimeInvite(permissions: perms, expiresIn: expiresHours * 3600)
             let uri = identity.inviteURI(token: token.token, displayName: name ?? P2PNodeConfig.defaultLocalHostName)
@@ -315,7 +314,7 @@ struct P2PCommand: AsyncParsableCommand {
     struct Permissions: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "permissions",
-            abstract: "Update per-peer permissions (AppleShare, Printing, Bridge, Hub transit) for a Trusted Peer"
+            abstract: "Update per-peer permissions (AppleShare, Printing, Bridge) for a Trusted Peer"
         )
 
         @OptionGroup var globalOptions: GlobalOptions
@@ -332,9 +331,6 @@ struct P2PCommand: AsyncParsableCommand {
         @Flag(inversion: .prefixedNo, help: "Allow or disallow bridging local AppleTalk Macs")
         var bridge: Bool?
 
-        @Flag(inversion: .prefixedNo, help: "Allow or disallow peer-to-peer transit (Hub mode)")
-        var hub: Bool?
-
         func run() async throws {
             globalOptions.configureLogging()
             let store = TrustStore()
@@ -348,10 +344,9 @@ struct P2PCommand: AsyncParsableCommand {
                 if let v = appleShare { perms.allowAppleShare = v }
                 if let v = printing { perms.allowPrinting = v }
                 if let v = bridge { perms.allowRouterBridge = v }
-                if let v = hub { perms.allowPeerToPeerTransit = v }
             }
             if let updated = store.trustedPeer(for: peer.peerID) {
-                print("Updated permissions for \(updated.displayName) (\(updated.fingerprint)): AppleShare=\(updated.permissions.allowAppleShare) Printing=\(updated.permissions.allowPrinting) Bridge=\(updated.permissions.allowRouterBridge) Hub=\(updated.permissions.allowPeerToPeerTransit)")
+                print("Updated permissions for \(updated.displayName) (\(updated.fingerprint)): AppleShare=\(updated.permissions.allowAppleShare) Printing=\(updated.permissions.allowPrinting) Bridge=\(updated.permissions.allowRouterBridge)")
             }
         }
     }
@@ -456,7 +451,6 @@ struct P2PCommand: AsyncParsableCommand {
                 if p.permissions.allowAppleShare { flags.append("AppleShare") }
                 if p.permissions.allowPrinting { flags.append("Printing") }
                 if p.permissions.allowRouterBridge { flags.append("Bridge") }
-                if p.permissions.allowPeerToPeerTransit { flags.append("Hub") }
                 print("  • \(p.displayName) [\(p.fingerprint)]  Zone: \(p.zoneName.isEmpty ? "—" : p.zoneName)  [\(flags.joined(separator: ", "))]")
             }
             print("")

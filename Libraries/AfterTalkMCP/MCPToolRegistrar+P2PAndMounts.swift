@@ -56,7 +56,7 @@ extension MCPToolRegistrar {
                     "peer_id": ["type": "string", "description": "Full aft1... peer code, aftertalk://peer/... URI, or short fingerprint prefix (e.g. A7F2-91C4)."],
                     "greeting": ["type": "string"],
                     "expires_hours": ["type": "number", "description": "Invite token lifetime in hours (default 168 = 7 days)."],
-                    "permissions": ["type": "object", "description": "{apple_share, printing, bridge_local_macs, hub_mode}."],
+                    "permissions": ["type": "object", "description": "{apple_share, printing, bridge_local_macs}."],
                     "share_overrides": ["type": "object", "description": "Map of shareName -> 'default'|'hidden'|'read_only'|'read_write'."],
                 ],
                 required: ["action"]
