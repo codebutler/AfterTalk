@@ -12,8 +12,8 @@ websites from vintage browsers — all in pure Swift.
 [License](LICENSE)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/finder-dark.png">
-  <img src="docs/screenshots/finder-light.png" width="620" alt="Macintosh HD open in AfterTalk’s Platinum Finder icon view">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-action-dark.png">
+  <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk Platinum Finder, Chooser with AppleTalk Zones, Floating Toolbar, and Get Info running on macOS alongside Mac OS 8.1 (Quadra 800) in UTM">
 </picture>
 
 ## File sharing
@@ -59,11 +59,6 @@ and send Remote Apple Events.
 [Apple Network Assistant (`aft ana`)](Documentation/REFERENCE.md#apple-network-assistant-aft-ana) ·
 [Program Linking (`aft ppc`)](Documentation/REFERENCE.md#program-linking--remote-apple-events-aft-ppc)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/chooser-dark.png">
-  <img src="docs/screenshots/chooser-light.png" width="620" alt="AfterTalk Chooser showing AppleShare, Printers, Remote Control, and three servers in the Engineering zone">
-</picture>
-
 ## Retro web proxy
 
 Browse modern HTTPS websites from vintage Mac browsers such as Internet Explorer 4/5 and
@@ -101,7 +96,7 @@ Prebuilt, checksummed releases are published on [GitHub Releases](https://github
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-linux-dark.png">
-  <img src="docs/screenshots/aftertalk-linux.png" width="620" alt="AfterTalkGUI running natively on Linux Wayland (Sway, SDL3 and OpenGL 3.3) with Platinum Finder, Chooser, and Get Info">
+  <img src="docs/screenshots/aftertalk-linux.png" alt="AfterTalkGUI running natively on Linux Wayland (Sway, SDL3 and OpenGL 3.3) with Platinum Finder, Chooser, Floating Toolbar, and Get Info">
 </picture>
 
 ### Build from source
