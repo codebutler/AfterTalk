@@ -1,6 +1,6 @@
 ---
-title: Connecting vintage Macs
-description: Connect vintage Macs to AfterTalk over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, or TCP/IP.
+title: Connections
+description: Connect vintage Macs over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, or TCP/IP.
 ---
 
 AfterTalk supports every common way vintage Macs connect to a local network — physical Ethernet, USB LocalTalk adapters, emulators, and TCP/IP. You can enable more than one transport at a time under **Settings → Network**.

@@ -26,39 +26,43 @@ If only **Program Linking…** is available for a Mac, you can [send AppleScript
 
 ## Remote actions (`Actions…`)
 
-Select a Mac in **Chooser → Remote Control** (or right-click it) and open **Actions…** to run remote administration tools. Available actions depend on the protocol running on the Mac:
+Select a Mac in **Chooser → Remote Control** (or right-click it) and open **Actions…** to run remote administration tools.
 
-### Apple Network Assistant & ARD 1.x
+### Share Screen (ANA & ARD 1.x)
 
-- **Share Screen…** — Project a **Display**, **Window**, **Active Remote Screen**, or **Image File…** (PNG/PPM) from your modern computer onto the vintage Mac’s display. Choose color depth (**Auto (Recommended)**, **Thousands (16-bit Tiles)**, or **256 Colors (8-bit Classic CLUT)**), frame rate (**2–15 fps**), and **Scale to fit Classic Mac display**, then click **Share** (**Stop Sharing** when finished).
+Project a **Display**, **Window**, **Active Remote Screen**, or **Image File…** (PNG/PPM) from your modern computer onto the vintage Mac’s display. Choose color depth (**Auto (Recommended)**, **Thousands (16-bit Tiles)**, or **256 Colors (8-bit Classic CLUT)**), frame rate (**2–15 fps**), and **Scale to fit Classic Mac display**, then click **Share** (**Stop Sharing** when finished).
 
 ![Share Screen dialog in AfterTalk configured to project a modern display to a vintage Mac over Apple Network Assistant](/AfterTalk/gui/light/remote-share-screen.png)
 ![Share Screen dialog in AfterTalk configured to project a modern display to a vintage Mac over Apple Network Assistant](/AfterTalk/gui/dark/remote-share-screen.png)
 
 *Projecting your display onto a vintage Mac with Share Screen*
 
-- **Text Chat…** — Open a live two-way **Text Chat** window (messages appear immediately in the Mac’s *Text Chat With Administrator* window). Press Return or click **Send**, and **End Chat** when done.
+### Text Chat (ANA & ARD 1.x)
+
+Open a live two-way **Text Chat** window — messages appear immediately in the Mac’s *Text Chat With Administrator* window. Press Return or click **Send**, and **End Chat** when done.
 
 ![Text Chat window in AfterTalk exchanging live messages with a classic Mac](/AfterTalk/gui/light/remote-text-chat.png)
 ![Text Chat window in AfterTalk exchanging live messages with a classic Mac](/AfterTalk/gui/dark/remote-text-chat.png)
 
 *Live two-way Text Chat with a vintage Mac*
 
-- **Announce / Talk…** — Open **Audio Announce & Talk** for one-way broadcasts (**Announce (One-Way)**) or two-way intercom (**Talk (Two-Way)**). Select a codec (**MACE 3:1**, **8-bit PCM**, or **MACE 6:1**), pick an audio source (**Attention Chime**, **WAV File**, or **Live Microphone**), monitor **Send (TX)** and **Receive (RX)** level meters, and click **Start Announce** / **Start Talk**.
-- **Copy Items…** — Push local files or folders directly to the Mac while preserving dual forks and FinderInfo (with optional **Unwrap MacBinary (.bin) and BinHex (.hqx) archives**). Choose a target under **Place items in** (`Desktop Folder`, `Top Folder of the Disk`, `System Folder`, `Extensions Folder`, `Control Panels Folder`, `Preferences Folder`, `Apple Menu Items Folder`, `Documents Folder`, `Fonts Folder`, `Startup Items Folder`, `Shutdown Items Folder`, `Same Relative Location`, or `Specify full path…`), set conflict handling (**Cancel copy** or **Replace existing item**), and click **Copy** or **Copy and Open**.
+### Copy Items (ANA & ARD 1.x)
+
+Push local files or folders directly to the Mac while preserving dual forks and FinderInfo (with optional **Unwrap MacBinary (.bin) and BinHex (.hqx) archives**). Choose a target under **Place items in** (`Desktop Folder`, `Top Folder of the Disk`, `System Folder`, `Extensions Folder`, `Control Panels Folder`, `Preferences Folder`, `Apple Menu Items Folder`, `Documents Folder`, `Fonts Folder`, `Startup Items Folder`, `Shutdown Items Folder`, `Same Relative Location`, or `Specify full path…`), set conflict handling (**Cancel copy** or **Replace existing item**), and click **Copy** or **Copy and Open**.
 
 ![Copy Items dialog in AfterTalk pushing a MacBinary file to a vintage Mac’s Desktop Folder while preserving forks](/AfterTalk/gui/light/remote-copy-items.png)
 ![Copy Items dialog in AfterTalk pushing a MacBinary file to a vintage Mac’s Desktop Folder while preserving forks](/AfterTalk/gui/dark/remote-copy-items.png)
 
 *Pushing files directly to a vintage Mac with Copy Items*
-- **Quit Applications…** — Send a Quit Apple Event to every running application on Classic Mac OS (Finder stays open), or log out the console user on Mac OS X ARD.
-- **Info…** & **Message…** — Inspect remote hardware, network, running apps, and mounted volumes (**Computer Info**), or pop up an administrator alert dialog (**Send Message**).
-- **Lock Screen…** / **Unlock Screen** — Engage or release the Screen Curtain with an optional custom message.
-- **Workstation management:** **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…**, and **Shut Down Computer…**.
 
-### Timbuktu Pro 3–5
+### Audio, workstation controls & Timbuktu
 
-- **Send FlashNote…** — Send an instant FlashNote message to a Timbuktu host (from **Chooser → Actions…**, right-click, or **FlashNote…** in the live Timbuktu remote screen strip).
+- **Announce / Talk… (ANA & ARD 1.x)** — Open **Audio Announce & Talk** for one-way broadcasts (**Announce (One-Way)**) or two-way intercom (**Talk (Two-Way)**). Select a codec (**MACE 3:1**, **8-bit PCM**, or **MACE 6:1**), pick an audio source (**Attention Chime**, **WAV File**, or **Live Microphone**), monitor **Send (TX)** and **Receive (RX)** level meters, and click **Start Announce** / **Start Talk**.
+- **Quit Applications… (ANA & ARD 1.x)** — Send a Quit Apple Event to every running application on Classic Mac OS (Finder stays open), or log out the console user on Mac OS X ARD.
+- **Info… & Message… (ANA & ARD 1.x)** — Inspect remote hardware, network, running apps, and mounted volumes (**Computer Info**), or pop up an administrator alert dialog (**Send Message**).
+- **Lock Screen… / Unlock Screen (ANA & ARD 1.x)** — Engage or release the Screen Curtain with an optional custom message.
+- **Workstation management (ANA & ARD 1.x):** **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…**, and **Shut Down Computer…**.
+- **Send FlashNote… (Timbuktu Pro 3–5)** — Send an instant FlashNote message to a Timbuktu host (from **Chooser → Actions…**, right-click, or **FlashNote…** in the live Timbuktu remote screen strip).
 
 *(Hosts that also advertise `PPCToolBox` include **Program Linking…** in the same menu.)*
 

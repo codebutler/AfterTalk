@@ -6,6 +6,7 @@ export const sidebar = [
       'docs/install',
       'docs/transports',
       'docs/compatibility',
+      'docs/troubleshooting',
     ],
   },
   {
@@ -21,13 +22,12 @@ export const sidebar = [
       'docs/dial-in',
       'docs/time',
       'docs/netboot',
+      'docs/network-tools',
     ],
   },
   {
-    label: 'Tools & developers',
+    label: 'Developers',
     items: [
-      'docs/network-tools',
-      'docs/troubleshooting',
       'docs/cli',
       'docs/mcp',
       'docs/embed',
