@@ -297,6 +297,48 @@ extension MCPToolRegistrar {
             ))
         }
 
+        await ctx.add(Tool(
+            name: "ana_chat",
+            description: "Run an authentic Apple Network Assistant 4.0 / ARD 1.0-1.2 real-time two-way Text Chat session (opcodes 0x0035/0x0036) with the 'Text Chat With Administrator' window on Mac OS 8.1-9.2.2 or Mac OS X. Supports actions: 'start' (open chat, optionally sending an initial message), 'send' (send a message line, optionally waiting for a reply), 'read' (read committed transcript messages and live peer_typing text), and 'close' (send 0x0035 sub=2 to dismiss the client chat window cleanly).",
+            inputSchema: objSchema(
+                properties: [
+                    "action": [
+                        "type": "string",
+                        "enum": ["start", "send", "read", "close"],
+                        "description": "Chat action: 'start', 'send', 'read', or 'close'.",
+                    ],
+                    "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address (net.node[.sock]), or NBP 'MLS 2.0' workstation name (omit when reusing ana_session_id)."],
+                    "ana_session_id": ["type": "string", "description": "Persistent ANA session ID returned by ana_chat/ana_screenshot/ana_input."],
+                    "message": ["type": "string", "description": "Message text to send (required for 'send', optional initial message for 'start'). Encoded in MacRoman on the wire."],
+                    "admin_name": ["type": "string", "description": "Administrator computer name displayed on the Classic Mac ('Responses from \"<admin_name>\":', default 'AfterTalk')."],
+                    "since_sequence": ["type": "integer", "description": "Optional message sequence cursor; returns only messages with sequence > since_sequence."],
+                    "wait_seconds": ["type": "number", "description": "Optional seconds to wait for a remote reply or typing update before returning (default 0)."],
+                    "disconnect_session": ["type": "boolean", "description": "When action='close', also disconnect the underlying ANA session (default false)."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "timeout_seconds": ["type": "number", "description": "RPC timeout in seconds (default 4.0)."],
+                ],
+                required: ["action"]
+            ),
+            annotations: [.openWorld]
+        ), isMutating: { args in
+            let action = args["action"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            return action != "read"
+        }) { args, _ in
+            MCPValueCodec.result(try await backend.anaChat(
+                action: try reqString(args, "action"),
+                target: args["target"]?.stringValue,
+                anaSessionID: args["ana_session_id"]?.stringValue,
+                message: args["message"]?.stringValue,
+                adminName: args["admin_name"]?.stringValue,
+                sinceSequence: args["since_sequence"]?.intValue.flatMap { $0 >= 0 ? UInt64($0) : nil },
+                waitSeconds: args["wait_seconds"]?.doubleValue ?? args["wait_seconds"]?.intValue.map(Double.init),
+                disconnectSession: args["disconnect_session"]?.boolValue ?? false,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? args["timeout_seconds"]?.intValue.map(Double.init) ?? 4.0
+            ))
+        }
         // MARK: Timbuktu Pro (`timbuktu_*`)
 
         await ctx.add(Tool(

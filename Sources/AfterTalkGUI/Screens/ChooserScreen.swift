@@ -818,6 +818,9 @@ struct ChooserBodyView: Screen {
         MenuItem("Announce / Talk...") { [self] in
             ana.audioController.open(for: machine)
         }
+        MenuItem("Text Chat...") { [self] in
+            ana.openTextChat(for: machine, useHelper: useHelper(for: machine))
+        }
         MenuItem(machine.isScreenLocked ? "Unlock Screen" : "Lock Screen...") { [self] in
             if machine.isScreenLocked {
                 ana.setScreenLocked(for: machine, locked: false, message: "", useHelper: useHelper(for: machine))

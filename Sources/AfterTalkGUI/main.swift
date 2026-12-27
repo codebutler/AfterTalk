@@ -124,6 +124,16 @@ struct AfterTalkScene: Scene {
                 state.anaService.audioController.stop()
             }
         }
+        for chatWin in state.anaService.chatWindows {
+            if chatWin.isOpen {
+                ANATextChatView(window: chatWin, appState: state).render()
+            }
+        }
+        let closedChat = state.anaService.chatWindows.filter { !$0.isOpen }
+        if !closedChat.isEmpty {
+            state.anaService.chatWindows.removeAll { !$0.isOpen }
+            state.anaService.handleClosedChatWindows(closedChat)
+        }
         for tbWin in state.timbuktuService.remoteWindows {
             if tbWin.isOpen {
                 TimbuktuRemoteScreenView(window: tbWin, appState: state).render()
@@ -904,6 +914,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(remoteWin.windowID)
+                    }
+                }
+                for chatWin in appState.anaService.chatWindows where chatWin.isOpen {
+                    NativeMenuItem(chatWin.windowTitle, isChecked: {
+                        if case .anaTextChat(let w) = appState._focusedWindow { return w === chatWin }
+                        return false
+                    }) {
+                        SetWindowFocus.now(chatWin.windowID)
                     }
                 }
                 for tbWin in appState.timbuktuService.remoteWindows where tbWin.isOpen {

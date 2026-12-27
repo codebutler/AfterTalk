@@ -428,6 +428,19 @@ public protocol AfterTalkMCPBackend: Sendable {
         credentials: CredentialRef?,
         timeoutSeconds: Double
     ) async throws -> Value
+    func anaChat(
+        action: String,
+        target: String?,
+        anaSessionID: String?,
+        message: String?,
+        adminName: String?,
+        sinceSequence: UInt64?,
+        waitSeconds: Double?,
+        disconnectSession: Bool,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
 
     // MARK: Timbuktu Pro Remote Screen, Control & FlashNotes
     func timbuktuDiscover(

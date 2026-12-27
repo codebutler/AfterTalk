@@ -457,6 +457,16 @@ struct SharedConfigAndParityTests {
         )
         #expect(lockRes.isError == true)
 
+        let chatStartRes = try await client.callTool(
+            name: "ana_chat",
+            arguments: [
+                "target": .string("127.0.0.1:\(port)"),
+                "action": .string("start"),
+                "transport": .object(["type": .string("udp")]),
+            ]
+        )
+        #expect(chatStartRes.isError == true)
+
         eventTask.cancel()
         await client.disconnect()
         await server.stop()

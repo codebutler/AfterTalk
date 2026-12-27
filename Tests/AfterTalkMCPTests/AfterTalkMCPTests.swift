@@ -81,6 +81,7 @@ struct AfterTalkMCPTests {
         #expect(toolNames.contains("ana_command"))
         #expect(toolNames.contains("ana_screenshot"))
         #expect(toolNames.contains("ana_input"))
+        #expect(toolNames.contains("ana_chat"))
         #expect(!toolNames.contains("gui_get_state"))
 
         // Resources & URI templates
@@ -1187,6 +1188,104 @@ struct AfterTalkMCPTests {
         #expect(Self.firstText(discSessRes.content).contains("\"disconnected\" : true"))
     }
 
+    @Test("ana_chat starts, exchanges live two-way Text Chat (0x0035/0x0036), reads peer typing & messages, and closes cleanly")
+    func testANATextChatToolEndToEnd() async throws {
+        let agent = ANAMockClientAgent(
+            configuration: ANAMockClientAgent.Configuration(
+                computerName: "MCP Chat Mac 9",
+                username: "admin",
+                password: "xyzzy",
+                authProfile: .classicANA4,
+                privileges: .allAdmin
+            )
+        )
+        let port = try await agent.startUDP(port: 0)
+        defer { Task { await agent.stop() } }
+
+        await agent.setChatAutoResponder { incoming in
+            "Mac OS 9 received: \(incoming)"
+        }
+
+        let config = MCPConfiguration(mode: .standalone, enabledProfiles: Set(MCPProfile.allCases), readOnly: false)
+        let backend = StandaloneMCPBackend(configuration: config)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "ANAChatTestClient", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+            Task {
+                await client.disconnect()
+                await server.stop()
+                await backend.shutdown()
+            }
+        }
+
+        // 1. Start chat with initial message and wait for auto-reply
+        let startRes = try await client.callTool(name: "ana_chat", arguments: [
+            "action": .string("start"),
+            "target": .string("127.0.0.1:\(port)"),
+            "admin_name": .string("AfterTalk MCP"),
+            "message": .string("Hello Mac OS 9!"),
+            "wait_seconds": .double(1.0),
+            "transport": .object(["type": .string("udp")]),
+            "credentials": .object(["username": .string("admin")]),
+        ])
+        #expect(startRes.isError != true)
+        let startText = Self.firstText(startRes.content)
+        #expect(startText.contains("\"ana_session_id\" : \"ana_1\""))
+        #expect(startText.contains("\"state\" : \"active\""))
+        #expect(startText.contains("Mac OS 9 received: Hello Mac OS 9!"))
+
+        // 2. Simulate live typing on workstation and verify action='read' reports peer_typing
+        await agent.simulatePeerChatTyping("Typing a follow-up...")
+        var readTypingText = ""
+        let typingDeadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < typingDeadline {
+            let readTypingRes = try await client.callTool(name: "ana_chat", arguments: [
+                "action": .string("read"),
+                "ana_session_id": .string("ana_1"),
+            ])
+            #expect(readTypingRes.isError != true)
+            readTypingText = Self.firstText(readTypingRes.content)
+            if readTypingText.contains("\"peer_typing\" : \"Typing a follow-up...\"") {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(readTypingText.contains("\"peer_typing\" : \"Typing a follow-up...\""))
+
+        // 3. Commit live line on workstation and send another admin line
+        await agent.simulatePeerChatNextLine()
+        let sendRes = try await client.callTool(name: "ana_chat", arguments: [
+            "action": .string("send"),
+            "ana_session_id": .string("ana_1"),
+            "message": .string("Second line via MCP"),
+            "wait_seconds": .double(1.0),
+        ])
+        #expect(sendRes.isError != true)
+        let sendText = Self.firstText(sendRes.content)
+        #expect(sendText.contains("Typing a follow-up..."))
+        #expect(sendText.contains("Mac OS 9 received: Second line via MCP"))
+
+        // 4. Close chat cleanly (`0x0035 sub=2`) and disconnect session
+        let closeRes = try await client.callTool(name: "ana_chat", arguments: [
+            "action": .string("close"),
+            "ana_session_id": .string("ana_1"),
+            "disconnect_session": .bool(true),
+        ])
+        #expect(closeRes.isError != true)
+        let closeText = Self.firstText(closeRes.content)
+        #expect(closeText.contains("\"state\" : \"closed\""))
+        #expect(closeText.contains("\"close_reason\" : \"localClosed\""))
+
+        let log = await agent.snapshotLog()
+        #expect(log.chatOpenCount == 1)
+        #expect(log.chatCloseCount == 1)
+        #expect(log.chatAdminName == "AfterTalk MCP")
+    }
+
     // MARK: - 15. Transfer Progress Notifications & aftertalk://transfers Resource
 
     @Test("afp_transfer streams notifications/progress and populates aftertalk://transfers")
@@ -1411,6 +1510,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func anaScreenshot(target: String?, anaSessionID: String?, controlMode: Bool, keepSession: Bool, refresh: Bool, useTileProtocol: Bool?, timeoutSeconds: Double, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
     func anaInput(target: String?, anaSessionID: String?, action: String, x: Int?, y: Int?, toX: Int?, toY: Int?, steps: Int?, key: String?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, keepSession: Bool, maxWidth: Int?, maxHeight: Int?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
     func anaAnnounceAudio(target: String?, anaSessionID: String?, filePath: String?, chime: Bool, toneHz: Double?, durationSeconds: Double?, codec: String?, sampleRateHz: Double?, gain: Double?, paceRealTime: Bool, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object(["ok": .bool(true)]) }
+    func anaChat(action: String, target: String?, anaSessionID: String?, message: String?, adminName: String?, sinceSequence: UInt64?, waitSeconds: Double?, disconnectSession: Bool, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func timbuktuDiscover(transport: TransportSpec?, zone: String?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func timbuktuInfo(target: String, service: String?, transport: TransportSpec?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func timbuktuScreenshot(target: String, transport: TransportSpec?, credentials: CredentialRef?, settleMilliseconds: Int?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }

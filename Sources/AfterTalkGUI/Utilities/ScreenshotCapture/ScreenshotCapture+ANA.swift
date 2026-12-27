@@ -195,6 +195,22 @@ extension ScreenshotCapture {
             appState.selectAppearanceMode(prevAppearance)
         }
 
+        // 6c. Dedicated Platinum Text Chat window (Light & Dark Platinum)
+        if let first = ana.machines.first {
+            let prevAppearance = appState.currentAppearanceMode
+            ana.remoteWindows.removeAll()
+            appState.selectAppearanceMode(.light)
+            ana.openDemoTextChat(for: first)
+            await waitFrames(400)
+            await snap("ana-text-chat-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            await waitFrames(350)
+            await snap("ana-text-chat-dark.png", in: outputDir, focusedOnly: true)
+            appState.selectAppearanceMode(prevAppearance)
+        }
+
+        ana.chatWindows.removeAll()
         ana.remoteWindows.removeAll()
         ana.stopAll()
 

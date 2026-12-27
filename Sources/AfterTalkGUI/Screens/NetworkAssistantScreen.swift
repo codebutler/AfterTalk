@@ -496,7 +496,7 @@ struct ANARemoteScreenView: Screen {
             RadioButtonInt("Control", value: modeBinding, buttonValue: 1)
 
             SameLine(spacing: 10)
-            Button(window.isScreenLocked ? "Unlock" : "Lock...", size: ImVec2(82, 0)) { [self] in
+            Button(window.isScreenLocked ? "Unlock" : "Lock...", size: ImVec2(64, 0)) { [self] in
                 guard let m = machine else { return }
                 if window.isScreenLocked {
                     ana.setScreenLocked(for: m, locked: false, message: "", useHelper: useHelper(for: m))
@@ -506,29 +506,35 @@ struct ANARemoteScreenView: Screen {
                 }
             }
             SameLine(spacing: 4)
-            Button("Message...", size: ImVec2(78, 0)) { [self] in
+            Button("Message...", size: ImVec2(76, 0)) { [self] in
                 window.messageTitleDraft = "Message from Administrator"
                 window.messageBodyDraft = ""
                 window.showSendMessageModal = true
             }
             SameLine(spacing: 4)
-            Button("Audio...", size: ImVec2(62, 0)) { [self] in
+            Button("Audio...", size: ImVec2(58, 0)) { [self] in
                 if let m = machine {
                     ana.audioController.open(for: m)
                 }
             }
             SameLine(spacing: 4)
-            Button("Info...", size: ImVec2(52, 0)) { [self] in
+            Button("Text Chat...", size: ImVec2(80, 0)) { [self] in
+                if let m = machine {
+                    ana.openTextChat(for: m, useHelper: useHelper(for: m))
+                }
+            }
+            SameLine(spacing: 4)
+            Button("Info...", size: ImVec2(50, 0)) { [self] in
                 if let m = machine {
                     ana.requestInventory(for: m, useHelper: useHelper(for: m), targetWindow: window)
                 }
             }
             SameLine(spacing: 4)
-            Button("Refresh", size: ImVec2(62, 0)) { [self] in
+            Button("Refresh", size: ImVec2(60, 0)) { [self] in
                 ana.requestFullFrameRefresh(for: window)
             }
             SameLine(spacing: 4)
-            Button("Disconnect", size: ImVec2(78, 0)) { [self] in
+            Button("Disconnect", size: ImVec2(76, 0)) { [self] in
                 ana.disconnectRemoteWindow(window)
             }
 

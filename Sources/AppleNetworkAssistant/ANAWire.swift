@@ -98,6 +98,26 @@ public enum ANAConstants {
     /// Maximum administrator password slots on Classic ANA/ARD clients (`5`; `PROC_600.bin`).
     public static let maxClassicPasswordSlots: Int = 5
 
+    /// Fixed payload size of opcode `0x0035 sub=1` Text Chat Open (`0x102` = `258` bytes;
+    /// `Remote Desktop` `FUN_000639e0 @ 0x000639e0`, `ARD Agent` `FUN_0000ec88 @ 0x0000ec88`).
+    public static let textChatOpenPacketSize: Int = 258
+
+    /// Fixed payload size of opcode `0x0035`/`0x0036` Text Chat control packets (`sub=2` close,
+    /// `sub=4` keepalive = `2` bytes; `FUN_000639e0`, `FUN_0000ec88`).
+    public static let textChatControlPacketSize: Int = 2
+
+    /// Maximum MacRoman byte length of a single opcode `0x0035`/`0x0036 sub=3` Pascal `Str255`
+    /// Text Chat line (`255` bytes; `FUN_000639e0`, `FUN_0000ec88`).
+    public static let textChatMaxLineLength: Int = 255
+
+    /// Authentic Text Chat keepalive send interval (`300` ticks at `60` Hz = `5` seconds;
+    /// `Remote Desktop` `FUN_000639e0` & `ARD Agent` `FUN_0000ec88`: `iVar + 300U < TickCount()`).
+    public static let textChatKeepaliveInterval: Duration = .seconds(5)
+
+    /// Authentic Text Chat peer inactivity timeout (`0x708` = `1800` ticks at `60` Hz = `30` seconds;
+    /// `Remote Desktop` `FUN_000639e0` & `ARD Agent` `FUN_0000ec88`: `lastTick + 0x708U < TickCount()`).
+    public static let textChatPeerTimeout: Duration = .seconds(30)
+
     /// 4-byte ASCII `"Mike"` (`0x4D 0x69 0x6B 0x65`) trailer appended to `0x7D00` Classic
     /// ANA 4.0 / Classic ARD 1.0–1.2 login packets (`68` bytes total when `0x7D01` replied `100`;
     /// `Remote Desktop` `FUN_0000b08c`, `PROC_600.bin` `FUN_10001888`).
