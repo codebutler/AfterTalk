@@ -121,6 +121,9 @@ struct ANAActionModals: Screen {
 
             Text("Address:").alignTextToFramePadding()
             SameLine(offsetFromStartX: 76)
+            if UI.isWindowAppearing {
+                SetKeyboardFocusHere()
+            }
             SetNextItemWidth(modalW - 76)
             InputTextWithHint(
                 "##ana_ip_host",
@@ -190,6 +193,9 @@ struct ANAActionModals: Screen {
 
             Text("Password:").alignTextToFramePadding()
             SameLine(offsetFromStartX: 88)
+            if UI.isWindowAppearing {
+                SetKeyboardFocusHere()
+            }
             SetNextItemWidth(modalW - 88)
             InputText(
                 "##ana_pwd_input",
@@ -439,12 +445,30 @@ struct ANARemoteScreenView: Screen {
         // Outer width = framed canvas (644) + Platinum window chrome & padding (29)
         let outerW: Float = displayW + 4 + 29
 
+        let hasRemoteModal = window.showSendMessageModal || window.showLockCurtainModal || window.showInventoryModal
+        let capturingRemoteKeys = window.isControlMode && !window.isScreenLocked && !hasRemoteModal
+        // Disable ImGui keyboard nav only while actively forwarding keystrokes to the remote Classic Mac
+        // so Tab, Space, Return, Escape, Cmd+., and Arrow keys are never stolen from the remote session.
+        let effectiveFlags = capturingRemoteKeys
+            ? (windowFlags | ImGuiWindowFlags(ImGuiWindowFlags_NoNavInputs.rawValue))
+            : windowFlags
+
         Window("\(window.windowTitle)\(window.windowID)",
                open: window.$isOpen,
                size: ImVec2(outerW, 0),
                sizeCondition: .always,
-               flags: windowFlags) { [self] in
+               flags: effectiveFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .anaRemoteScreen(window) }
+
+            // Keyboard-accessible toggle out of Control Mode back to Observe Mode (Cmd+Shift+O)
+            KeyboardShortcut(ImGuiKey(ImGuiKey_O.rawValue), modifiers: [.command, .shift]) { [self] in
+                if window.isControlMode {
+                    window.isControlMode = false
+                    if !window.isScreenLocked {
+                        window.statusText = "Observing"
+                    }
+                }
+            }
 
             let machine = ana.machines.first(where: { $0.id == window.machineID })
 
@@ -497,7 +521,7 @@ struct ANARemoteScreenView: Screen {
 
             // Crisp Beveled Remote Display Viewport
             let screenOrigin = UI.cursorScreenPos
-            TapArea("##ana_remote_canvas_\(window.id.uuidString)", size: ImVec2(displayW + 4, displayH + 4)) { [self] in
+            TapArea("##ana_remote_canvas_\(window.id.uuidString)", size: ImVec2(displayW + 4, displayH + 4), navFocusable: false) { [self] in
                 Canvas(width: displayW + 4, height: displayH + 4) { dl, rect in
                     dl.pointee.AddRectFilled(
                         ImVec2(rect.minX, rect.minY),

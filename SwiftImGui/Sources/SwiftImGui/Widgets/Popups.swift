@@ -51,6 +51,8 @@ public struct PopupModal: UIComponent {
     private var nextPos: (pos: ImVec2, cond: ImGuiCond, pivot: ImVec2)?
     private var nextSizeConstraints: (min: ImVec2, max: ImVec2)?
     private var nextContentSize: ImVec2?
+    private var dismissOnEscape: Bool
+    private var onDismiss: (() -> Void)?
     private let content: () -> Void
 
     public init(
@@ -65,11 +67,15 @@ public struct PopupModal: UIComponent {
         maxSize: ImVec2? = nil,
         contentSize: ImVec2? = nil,
         flags: Int32 = 0,
+        dismissOnEscape: Bool = true,
+        onDismiss: (() -> Void)? = nil,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.name = name
         self.open = open
         self.flags = flags
+        self.dismissOnEscape = dismissOnEscape
+        self.onDismiss = onDismiss
         if let size { self.nextSize = (size, sizeCondition.rawValue) }
         if let position { self.nextPos = (position, positionCondition.rawValue, pivot) }
         if let minSize, let maxSize { self.nextSizeConstraints = (minSize, maxSize) }
@@ -78,6 +84,27 @@ public struct PopupModal: UIComponent {
     }
 
     public func render() {
+        let wrappedContent: () -> Void = { [dismissOnEscape, onDismiss, open, content] in
+            if dismissOnEscape
+                && ImGui.IsWindowFocused(ImGuiFocusedFlags(ImGuiFocusedFlags_RootAndChildWindows.rawValue))
+                && CImGui_IsCancelKeyPressed() {
+                let nestedPopupOpen: Bool = {
+                    if NativeWindowManager.shared.isEnabled {
+                        return NativeWindowManager.shared.hasOpenMenuOrComboPopup
+                    }
+                    return false
+                }()
+                if !nestedPopupOpen {
+                    onDismiss?()
+                    open?.setIfChanged(false)
+                    MainActor.assumeIsolated {
+                        CloseCurrentPopup.now()
+                    }
+                }
+            }
+            content()
+        }
+
         if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
             if NativeWindowManager.shared.isModalOpen(name: name) {
                 NativeWindowManager.shared.enqueueModal(
@@ -87,7 +114,7 @@ public struct PopupModal: UIComponent {
                     sizeCond: nextSize?.cond ?? Int32(ImGuiCond_Always.rawValue),
                     constraints: nextSizeConstraints,
                     flags: flags,
-                    content: content
+                    content: wrappedContent
                 )
             }
             return
@@ -115,7 +142,7 @@ public struct PopupModal: UIComponent {
             isOpen = ImGui.BeginPopupModal(name, nil, flags)
         }
         if isOpen {
-            content()
+            wrappedContent()
             ImGui.EndPopup()
         }
     }
@@ -177,17 +204,34 @@ public struct PopupContextItem: UIComponent {
     }
 
     public func render() {
+        let itemID = ImGui.GetItemID()
+        let io = ImGui.GetIO()
+        let keyboardMenuKey = CImGui_IsNavFocusOnItem(itemID) && !io.pointee.WantTextInput && (
+            ImGui.IsKeyPressed(ImGuiKey_Menu, false) ||
+            (io.pointee.KeyShift && ImGui.IsKeyPressed(ImGuiKey_F10, false))
+        )
         if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
-            let popupKey = strId ?? "##ctx_item_\(ImGui.GetItemID())"
+            let popupKey = strId ?? "##ctx_item_\(itemID)"
             if ImGui.IsItemHovered(0) && ImGui.IsMouseReleased(mouseButton) {
                 NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
+            } else if keyboardMenuKey {
+                let rMin = ImGui.GetItemRectMin()
+                let rMax = ImGui.GetItemRectMax()
+                NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImVec2(rMin.x + 8, rMax.y))
             }
             if NativeWindowManager.shared.isPopupOpen(id: popupKey) {
                 NativeWindowManager.shared.enqueueMenuPopup(id: popupKey, content: content)
             }
             return
         }
+        if keyboardMenuKey {
+            ImGui.OpenPopup(strId ?? "##ctx_item_kbd_\(itemID)", 0)
+        }
         if ImGui.BeginPopupContextItem(strId, mouseButton) {
+            content()
+            ImGui.EndPopup()
+        }
+        if strId == nil, ImGui.BeginPopup("##ctx_item_kbd_\(itemID)", 0) {
             content()
             ImGui.EndPopup()
         }

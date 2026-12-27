@@ -63,10 +63,10 @@ struct AppleTalkToolsScreen: Screen {
             )
             let activeIface = ifaceBinding.value
 
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
                 handleEnterShortcut(ifaceName: activeIface)
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
                 handleEnterShortcut(ifaceName: activeIface)
             }
 

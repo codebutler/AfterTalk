@@ -849,13 +849,19 @@ extern "C" bool CImGui_RenderComboButton(
 
     bool hovered = false, held = false;
     bool pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
+    if (!pressed && !popupOpen && !(g.CurrentItemFlags & ImGuiItemFlags_Disabled)
+        && g.NavId == id && g.NavCursorVisible
+        && (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false) || ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)))
+    {
+        pressed = true;
+    }
 
     if (outMin) *outMin = bb.Min;
     if (outMax) *outMax = bb.Max;
 
     const float value_x2 = ImMax(bb.Min.x, bb.Max.x - arrow_size);
-    ImGui::RenderNavCursor(bb, id);
     PlatinumRenderComboButton(window, bb, value_x2, label, label_size, previewValue, flags, popupOpen);
+    ImGui::RenderNavCursor(bb, id);
     return pressed;
 }
 

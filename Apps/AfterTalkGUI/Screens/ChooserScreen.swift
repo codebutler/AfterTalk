@@ -82,10 +82,10 @@ struct ChooserScreen: Screen {
             let rows = state.chooserRows
             let service = state.selectedChooserService
 
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
                 handlePrimaryEnterAction(service: service, rows: rows)
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
                 handlePrimaryEnterAction(service: service, rows: rows)
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
@@ -93,7 +93,7 @@ struct ChooserScreen: Screen {
                 state.stopDiscovery()
                 state.showChooser = false
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue), suppressWhenControlFocused: true) { [self] in
                 switch service {
                 case .appleShare:
                     moveSelection(in: rows, delta: -1)
@@ -103,7 +103,7 @@ struct ChooserScreen: Screen {
                     moveRemoteControlSelection(delta: -1)
                 }
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue), suppressWhenControlFocused: true) { [self] in
                 switch service {
                 case .appleShare:
                     moveSelection(in: rows, delta: 1)
@@ -113,6 +113,13 @@ struct ChooserScreen: Screen {
                     moveRemoteControlSelection(delta: 1)
                 }
             }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Home.rawValue), suppressWhenControlFocused: true) { [self] in
+                moveSelectionToEdge(service: service, rows: rows, toStart: true)
+            }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_End.rawValue), suppressWhenControlFocused: true) { [self] in
+                moveSelectionToEdge(service: service, rows: rows, toStart: false)
+            }
+            handleChooserTypeAheadIfFocused(service: service, rows: rows)
 
             // Responsive Platinum two-column split layout pinned above footer + WDEF grow box
             ContentRegion { [self] avail in
@@ -251,6 +258,7 @@ struct ChooserScreen: Screen {
             SelectableList(count: zones.count, selection: zoneSelection) { i in
                 Text(zones[i])
             }
+            .typeAheadLabels { i in zones[i] }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
     }
@@ -407,6 +415,9 @@ struct ChooserScreen: Screen {
                 .sectionHeaderFont(AppFonts.genevaList)
                 .rowDisabled { i in
                     !rows[i].isSelectable
+                }
+                .typeAheadLabels { i in
+                    chooserRowSearchLabel(rows[i])
                 }
                 .onDoubleClick { [self] i in
                     guard i >= 0, i < rows.count, rows[i].isSelectable else { return }
@@ -598,6 +609,7 @@ struct ChooserScreen: Screen {
                     }
                     Text(label)
                 }
+                .typeAheadLabels { i in printers[i].displayName }
                 .onDoubleClick { [self] i in
                     guard i >= 0, i < printers.count else { return }
                     state.selectPrinter(at: Int32(i))
@@ -1078,6 +1090,87 @@ struct ChooserScreen: Screen {
             state.selectedChooserIndex = Int32(delta > 0 ? selectableIndices.first! : selectableIndices.last!)
         }
         state.syncChooserSelectionIDFromIndex()
+    }
+
+    private func moveSelectionToEdge(service: ChooserServiceKind, rows: [ChooserServerRow], toStart: Bool) {
+        switch service {
+        case .appleShare:
+            let selectableIndices = rows.indices.filter { rows[$0].isSelectable }
+            guard let target = toStart ? selectableIndices.first : selectableIndices.last else { return }
+            state.selectedChooserIndex = Int32(target)
+            state.syncChooserSelectionIDFromIndex()
+        case .printers:
+            let count = state.discoveredPrinters.count
+            guard count > 0 else { return }
+            state.selectPrinter(at: Int32(toStart ? 0 : count - 1))
+        case .remoteControl:
+            let hosts = state.remoteControlHosts
+            guard let target = toStart ? hosts.first : hosts.last else { return }
+            state.selectRemoteControlHost(target)
+        }
+    }
+
+    private func chooserRowSearchLabel(_ row: ChooserServerRow) -> String? {
+        switch row {
+        case .discovered(let srv): return srv.displayName
+        case .bonjour(let srv): return srv.displayName
+        case .slp(let srv): return srv.displayName
+        case .saved(let saved): return PlatinumForm.formatSavedServer(saved)
+        case .sectionHeader: return nil
+        }
+    }
+
+    @UIBuilder private func handleChooserTypeAheadIfFocused(service: ChooserServiceKind, rows: [ChooserServerRow]) -> Void {
+        // When a SelectableList row already has visible keyboard focus, SelectableList handles
+        // its own type-ahead (including AppleTalk Zones). Otherwise, route window-level typing
+        // directly to the active Chooser list (AppleShare, Printers, or Remote Control).
+        if UI.isWindowFocused() && !UI.isWantTextInput && !UI.hasVisibleNavFocus && !isAnyANAModalOpen {
+            let typed = UI.typedCharacters
+            if !typed.isEmpty {
+                let _ = {
+                    switch service {
+                    case .appleShare:
+                        let labels = rows.map { chooserRowSearchLabel($0) ?? "" }
+                        if let match = KeyboardNavState.shared.matchListTypeAhead(
+                            listID: 0xC005_0001,
+                            typed: typed,
+                            labels: labels,
+                            isSelectable: { rows[$0].isSelectable },
+                            currentIndex: Int(state.selectedChooserIndex)
+                        ) {
+                            state.selectedChooserIndex = Int32(match)
+                            state.syncChooserSelectionIDFromIndex()
+                        }
+                    case .printers:
+                        let labels = state.discoveredPrinters.map(\.displayName)
+                        if let match = KeyboardNavState.shared.matchListTypeAhead(
+                            listID: 0xC005_0002,
+                            typed: typed,
+                            labels: labels,
+                            isSelectable: { _ in true },
+                            currentIndex: Int(state.selectedPrinterIndex)
+                        ) {
+                            state.selectPrinter(at: Int32(match))
+                        }
+                    case .remoteControl:
+                        let hosts = state.remoteControlHosts
+                        let labels = hosts.map(\.name)
+                        let curIdx = state.selectedRemoteControlHost.flatMap { sel in
+                            hosts.firstIndex(where: { $0.id == sel.id })
+                        } ?? -1
+                        if let match = KeyboardNavState.shared.matchListTypeAhead(
+                            listID: 0xC005_0003,
+                            typed: typed,
+                            labels: labels,
+                            isSelectable: { _ in true },
+                            currentIndex: curIdx
+                        ) {
+                            state.selectRemoteControlHost(hosts[match])
+                        }
+                    }
+                }()
+            }
+        }
     }
 
     private func canConnectServer(rows: [ChooserServerRow]) -> Bool {

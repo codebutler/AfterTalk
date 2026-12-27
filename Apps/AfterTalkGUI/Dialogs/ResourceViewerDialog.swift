@@ -77,6 +77,7 @@ struct ResourceViewerDialog: Screen {
                         let entry = session.resourceViewerTypes[i]
                         Text("\(entry.type)  (\(entry.count))")
                     }
+                    .typeAheadLabels { i in session.resourceViewerTypes[i].type }
                 }
                 let _ = {
                     if session.resourceViewerSelectedTypeIndex != prevType {
@@ -100,6 +101,10 @@ struct ResourceViewerDialog: Screen {
                         let r = resources[i]
                         let namePart = (r.name?.isEmpty == false) ? " \"\(r.name!)\"" : ""
                         Text("\(r.id)\(namePart)")
+                    }
+                    .typeAheadLabels { i in
+                        let r = resources[i]
+                        return (r.name?.isEmpty == false) ? r.name : "\(r.id)"
                     }
                 }
                 let _ = {

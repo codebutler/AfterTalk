@@ -169,6 +169,7 @@ struct ProgramLinkingScreen: Screen {
                         Text("\(host.name) (\(host.addressString))")
                             .tooltip("\(host.name)\nZone: \(host.zone)\nAddress: \(host.addressString)\nInterface: \(NetworkInterfaceDisplay.label(for: host.interface))")
                     }
+                    .typeAheadLabels { i in ppc.hosts[i].name }
                 }
             }
         }
@@ -217,6 +218,7 @@ struct ProgramLinkingScreen: Screen {
                         let suffix = info.authRequired ? "  (Auth)" : ""
                         Text("\(info.port.name)\(suffix)")
                     }
+                    .typeAheadLabels { i in ppc.ports[i].port.name }
                 }
             }
         }

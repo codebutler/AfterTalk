@@ -19,6 +19,7 @@ import CImGui
 public struct TapArea: UIComponent {
     private let id: String
     private let size: ImVec2
+    private var _navFocusable: Bool = true
     private let content: (() -> Void)?
     private var _onTap: (() -> Void)?
     private var _onDoubleTap: (() -> Void)?
@@ -29,23 +30,34 @@ public struct TapArea: UIComponent {
     public init(
         _ id: String,
         size: ImVec2,
+        navFocusable: Bool = true,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.id = id
         self.size = size
+        self._navFocusable = navFocusable
         self.content = content
     }
 
     public init(
         _ id: String,
-        size: ImVec2
+        size: ImVec2,
+        navFocusable: Bool = true
     ) {
         self.id = id
         self.size = size
+        self._navFocusable = navFocusable
         self.content = nil
     }
 
     // MARK: - Modifiers
+
+    /// Controls whether this TapArea participates in keyboard Tab/arrow navigation.
+    public func navFocusable(_ enabled: Bool) -> TapArea {
+        var copy = self
+        copy._navFocusable = enabled
+        return copy
+    }
 
     /// Called on left-click (single tap).
     public func onTap(_ action: @escaping () -> Void) -> TapArea {
@@ -87,12 +99,16 @@ public struct TapArea: UIComponent {
     public func render() {
         // Save cursor so we can render content at the same position.
         let cursorPos = ImGui.GetCursorPos()
+        let screenOrigin = ImGui.GetCursorScreenPos()
 
         // ImGui asserts InvisibleButton size must be non-zero.
         let safeSize = ImVec2(max(size.x, 1), max(size.y, 1))
 
-        // InvisibleButton handles hit testing, occlusion, and focus.
-        let clicked = ImGui.InvisibleButton(id, safeSize, 0)
+        // InvisibleButton handles hit testing, occlusion, and keyboard focus (when navFocusable).
+        let btnFlags = _navFocusable ? ImGuiButtonFlags(ImGuiButtonFlags_EnableNav.rawValue) : 0
+        let clicked = ImGui.InvisibleButton(id, safeSize, btnFlags)
+        let itemID = ImGui.GetItemID()
+        let navFocused = _navFocusable && CImGui_IsNavFocusOnItem(itemID)
 
         let hovered = ImGui.IsItemHovered(0)
         let rightClicked = hovered
@@ -126,6 +142,11 @@ public struct TapArea: UIComponent {
             ImGui.EndGroup()
             ImGui.SetCursorPos(afterPos)
             ImGui.Dummy(ImVec2(0, 0))
+        }
+
+        // Draw crisp 2px Platinum focus ring over the cell when keyboard-focused.
+        if navFocused && PlatinumIsWindowActive(), let dl = ImGui.GetWindowDrawList() {
+            PlatinumDrawFocusRing(dl, screenOrigin, ImVec2(screenOrigin.x + safeSize.x, screenOrigin.y + safeSize.y), true)
         }
     }
 }
