@@ -90,7 +90,7 @@ Most Wi-Fi routers and access points drop raw EtherTalk frames, so AppleTalk dis
 
 ### Can browse in AfterTalk, but OS mount fails
 
-If the volume opens in AfterTalk’s built-in file browser, the AFP connection is healthy — check [Mount in Finder or on Linux](/AfterTalk/docs/file-sharing/#mount-in-finder-or-on-linux) to verify the macOS FSKit extension approval or Linux `fuse3` setup.
+If the volume opens in AfterTalk’s built-in file browser, the AFP connection is healthy — check [Mounting shared disks](/AfterTalk/docs/file-sharing/#mounting-shared-disks) to verify the macOS FSKit extension approval or Linux `fuse3` setup.
 
 ### Missed a server message or shutdown notice
 

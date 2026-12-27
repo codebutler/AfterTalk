@@ -18,6 +18,17 @@ Any vintage Mac with built-in Ethernet, a NuBus/PDS Ethernet card, or a SCSI-to-
 sudo setcap cap_net_raw,cap_net_admin=eip /path/to/aft
 ```
 
+![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](/AfterTalk/gui/light/network-interfaces.png)
+![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](/AfterTalk/gui/dark/network-interfaces.png)
+
+*Network interface selection in Settings → Network → Interfaces*
+
+On the vintage Mac, open **Apple menu → Control Panels → AppleTalk** and verify **Connect via** is set to **Ethernet**.
+
+![Mac OS 9.2.2 AppleTalk control panel configured to connect via Ethernet](/AfterTalk/classic/appletalk-ethernet.png)
+
+*Mac OS 9.2.2 AppleTalk control panel set to Ethernet*
+
 In Terminal, pass your Ethernet interface with `--interface`:
 
 ```bash
@@ -65,6 +76,11 @@ aft talk discover --ltoudp --all
 **AURP** (AppleTalk Update-Based Routing Protocol, UDP port `387`) tunnels AppleTalk networks over IP. Use it to connect with an [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), `jrouter`, or a **GlobalTalk** peer.
 
 - In the desktop app, open **Settings → Router → AURP Tunnels**, add your remote peer’s hostname or IP address, and start the router. See [AppleTalk Router](/AfterTalk/docs/routing/) for zone and network-number setup.
+
+![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](/AfterTalk/gui/light/router-aurp.png)
+![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](/AfterTalk/gui/dark/router-aurp.png)
+
+*AURP tunnel configuration in Settings → Router → AURP Tunnels*
 - From Terminal, pass `--aurp` to any `aft talk`, `aft afp`, or `aft print` command:
 
 ```bash
@@ -79,6 +95,15 @@ Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshga
 
 - In AfterTalk’s **Chooser**, click **Server Address…**, choose **TCP/IP**, and enter the Mac’s IP address or hostname.
 - To let vintage Macs connect to AfterTalk’s shared folders over TCP/IP, select **Enable TCP/IP** under **Settings → AppleShare** (and optionally **Advertise via SLP** for Mac OS 8.5–9 Network Browser or **Advertise via Bonjour** for Mac OS X).
+
+![Server Address dialog in AfterTalk configured to connect to a vintage Mac over TCP/IP on port 548](/AfterTalk/gui/light/server-address-tcp.png)
+![Server Address dialog in AfterTalk configured to connect to a vintage Mac over TCP/IP on port 548](/AfterTalk/gui/dark/server-address-tcp.png)
+
+*Connecting directly over TCP/IP from Chooser → Server Address…*
+
+![Mac OS 9.2.2 TCP/IP control panel connected via Ethernet using DHCP](/AfterTalk/classic/tcpip-ethernet.png)
+
+*Mac OS 9.2.2 TCP/IP control panel configured for Ethernet*
 
 ## Using Wi-Fi
 

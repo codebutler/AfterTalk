@@ -61,7 +61,7 @@ export const vintageColumns: VintageColumn[] = [
 export const hostColumns: HostColumn[] = [
   { key: 'desktop', label: 'Desktop App', href: 'docs/install/', icon: 'aftertalk_32.png', description: 'AfterTalk desktop app' },
   { key: 'cli', label: 'CLI', href: 'docs/cli/', icon: 'tools_32.png', description: 'aft command-line tool' },
-  { key: 'mounts', label: 'Mounts', href: 'docs/file-sharing/#mount-in-finder-or-on-linux', icon: 'volume_32.png', description: 'Native OS disk mounting' },
+  { key: 'mounts', label: 'Mounts', href: 'docs/file-sharing/#mounting-shared-disks', icon: 'volume_32.png', description: 'Native OS disk mounting' },
   { key: 'autoUpdate', label: 'Auto-Update', href: 'docs/install/', icon: 'application_32.png', description: 'Built-in and package repository updates' },
 ];
 
