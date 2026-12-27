@@ -1,5 +1,5 @@
 ---
-title: Remote control and screen sharing
+title: Remote control
 description: View and control a vintage Mac’s screen, or show a window from your computer on it.
 ---
 

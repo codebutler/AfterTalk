@@ -1,5 +1,5 @@
 ---
-title: Command-line reference (aft)
+title: CLI reference
 description: Complete reference for the aft CLI — AppleTalk diagnostics, AFP client and server, printing, remote control, Program Linking, Retro Proxy, MacIP, routing, Internet Peering, Time, NetBoot, Classic Mac archives, and MCP.
 ---
 

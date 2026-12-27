@@ -1,5 +1,5 @@
 ---
-title: Connect an assistant with MCP
+title: MCP & AI assistants
 description: Let an assistant discover Macs, review its activity and control access from AfterTalk.
 ---
 

@@ -1,5 +1,5 @@
 ---
-title: Startup disks with NetBoot
+title: NetBoot
 description: Start a compatible PowerPC Mac from a system image on your network.
 ---
 

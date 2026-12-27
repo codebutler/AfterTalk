@@ -1,5 +1,5 @@
 ---
-title: Program Linking and AppleScript
+title: Program Linking
 description: Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
 ---
 

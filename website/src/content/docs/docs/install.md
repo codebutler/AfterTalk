@@ -1,5 +1,5 @@
 ---
-title: Installation & platforms
+title: Installation
 description: Install AfterTalk on macOS, Debian, Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, or build it from source.
 ---
 

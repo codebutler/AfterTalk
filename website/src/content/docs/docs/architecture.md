@@ -1,5 +1,5 @@
 ---
-title: How AfterTalk is built
+title: Architecture
 description: Trace a disk listing from the command line to the file server and find the Swift libraries behind it.
 ---
 

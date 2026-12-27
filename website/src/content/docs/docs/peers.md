@@ -1,5 +1,5 @@
 ---
-title: Internet peering
+title: Internet Peering
 description: Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
 ---
 
