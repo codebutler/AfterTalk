@@ -44,14 +44,6 @@
   --well: #ffffff;
   --stripe-hi: #ffffff;
   --stripe-lo: #999999;
-  --rainbow: linear-gradient(
-    #6bab4e 0 16.667%,
-    #ffc341 16.667% 33.333%,
-    #fb853a 33.333% 50%,
-    #e34849 50% 66.667%,
-    #a35aa7 66.667% 83.333%,
-    #448ce2 83.333%
-  );
 }
 :root[data-theme='dark'] {
   color-scheme: dark;

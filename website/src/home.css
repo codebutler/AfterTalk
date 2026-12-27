@@ -161,16 +161,6 @@ figcaption {
   position: relative;
   z-index: 1;
 }
-/* The rainbow band rises from below the hero, passes behind the screenshot and leaves at the top right. */
-.colors {
-  position: absolute;
-  width: 250%;
-  height: 29%;
-  top: 36%;
-  left: -75%;
-  background: var(--rainbow);
-  transform: skewY(-32deg);
-}
 .shot {
   position: relative;
   width: 100%;
@@ -390,11 +380,6 @@ footer a {
   }
   .stack {
     max-width: 560px;
-  }
-  .colors {
-    left: -50%;
-    width: 200%;
-    transform: skewY(-23deg);
   }
   .copy {
     z-index: auto;
