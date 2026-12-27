@@ -1,14 +1,22 @@
 // HostScreenCapture.swift
 // AppleNetworkAssistant
 //
-// Cross-platform PNG decoder (pure-Swift, WASI-safe, strict-memory-safe RFC 2083 + RFC 1950/1951
-// Inflate) and host display capture source (macOS `screencapture` & Linux Wayland `grim` / X11
-// `import`) for Apple Network Assistant Share Screen.
+// Cross-platform host screen & window capture models, pure-Swift WASI-safe decoders
+// (Netpbm binary PPM `P6` and RFC 2083 + RFC 1950/1951 PNG), strict-memory-safe BGRA->RGBA
+// pixel conversion with arbitrary stride support, Linux Wayland/X11 source-enumeration
+// parsers (`swaymsg`, `hyprctl`, `wlr-randr`, `xrandr`, `wmctrl`), and real-time streaming
+// capture handle (`ANAHostCaptureStream`) for Apple Network Assistant Share Screen.
+//
+// Platform capture backends live in sibling files:
+// - `HostScreenCapture+macOS.swift` (`#if os(macOS)`): Native `ScreenCaptureKit` (`SCStream`
+//   with GPU hardware downscaling, `CVPixelBuffer` BGRA -> RGBA in memory, and `SCScreenshotManager`).
+// - `HostScreenCapture+Linux.swift` (`#if os(Linux)`): Wayland `grim -t ppm -` raw P6 PPM
+//   stdout pipe + `swaymsg`/`hyprctl`/`wlr-randr`, and X11 persistent `ffmpeg -f x11grab`
+//   raw RGBA pipe / `import ppm:-` + `xrandr`/`wmctrl`.
 //
 // Concurrency safety (`AGENTS.md`):
-// - Subprocess capture (`Process.waitUntilExit()`) NEVER executes on Swift's cooperative thread
-//   pool; it runs strictly on a dedicated serial `DispatchQueue` bridged via
-//   `withCheckedThrowingContinuation`.
+// - Blocking subprocess/pipe I/O and `CVPixelBuffer` callbacks NEVER run on Swift's
+//   cooperative thread pool; all platform backends execute on dedicated serial `DispatchQueue`s.
 
 #if os(WASI)
 public import FoundationEssentials
@@ -16,18 +24,24 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
-#if os(macOS)
-import CoreGraphics
-#endif
-
 // MARK: - Capture & Image Decode Errors
 
-/// Errors raised when decoding PNG/image files or capturing a host display for ANA Share Screen.
+/// Errors raised when enumerating capture sources, decoding PNG/PPM images, or capturing a
+/// host display/window for Apple Network Assistant Share Screen.
 public enum ANAHostCaptureError: Error, Sendable, Equatable, CustomStringConvertible {
+    /// Host capture is unsupported on this platform or no supported capture tool is installed.
     case unsupportedPlatform(String)
+    /// Screen Recording / capture permission was denied by the operating system.
     case permissionDenied(String)
+    /// Native capture stream or one-shot capture failed.
     case captureFailed(String)
+    /// Input PNG byte buffer failed RFC 2083 / RFC 1950 / RFC 1951 validation or decoding.
     case invalidPNG(String)
+    /// Input PPM byte buffer failed Netpbm `P6` validation or decoding.
+    case invalidPPM(String)
+    /// Requested display or window target could not be matched to any active host source.
+    case sourceNotFound(String)
+    /// Failed to read an image file from local storage.
     case fileReadFailed(String)
 
     public var description: String {
@@ -36,31 +50,1093 @@ public enum ANAHostCaptureError: Error, Sendable, Equatable, CustomStringConvert
         case .permissionDenied(let msg): return "Screen capture permission required: \(msg)"
         case .captureFailed(let msg): return "Screen capture failed: \(msg)"
         case .invalidPNG(let msg): return "Invalid PNG image: \(msg)"
+        case .invalidPPM(let msg): return "Invalid PPM image: \(msg)"
+        case .sourceNotFound(let msg): return "Capture source not found: \(msg)"
         case .fileReadFailed(let msg): return "Could not read image file: \(msg)"
         }
     }
 }
 
-// MARK: - Host Display Descriptor
+// MARK: - Host Display & Window Descriptors
 
 /// Metadata describing an available host display for ANA Share Screen.
+///
+/// Returned by `ANAHostScreenCapture.listCaptureSources()` on macOS (`ScreenCaptureKit` /
+/// `CoreGraphics`) and Linux (`swaymsg`, `hyprctl`, `wlr-randr`, `xrandr`).
 public struct ANAHostDisplay: Sendable, Equatable, Identifiable, Codable {
-    /// 1-based display index (`1` = main display, matching macOS `screencapture -D`).
+    /// 1-based display index (`1` = primary display).
     public let index: Int
-    /// Human-readable label shown in CLI/GUI/MCP pickers (e.g., `"Main Display (1440×900)"`).
+    /// Human-readable label shown in CLI/GUI/MCP pickers (e.g., `"Main Display (2560×1440)"`).
     public let name: String
-    /// Native display width in pixels (`0` if unknown on headless Linux).
+    /// Native display width in pixels (`0` if unknown on headless environments).
     public let width: Int
-    /// Native display height in pixels (`0` if unknown on headless Linux).
+    /// Native display height in pixels (`0` if unknown on headless environments).
     public let height: Int
+    /// Platform-native identifier (macOS `CGDirectDisplayID` decimal string, Wayland/X11 output name like `"HDMI-A-1"`).
+    public let nativeID: String
+    /// Desktop coordinate origin X in logical/compositor pixels.
+    public let x: Int
+    /// Desktop coordinate origin Y in logical/compositor pixels.
+    public let y: Int
+    /// Whether this is the primary host display.
+    public let isPrimary: Bool
 
     public var id: Int { index }
 
-    public init(index: Int, name: String, width: Int, height: Int) {
+    /// Create a host display descriptor.
+    public init(
+        index: Int,
+        name: String,
+        width: Int,
+        height: Int,
+        nativeID: String = "",
+        x: Int = 0,
+        y: Int = 0,
+        isPrimary: Bool? = nil
+    ) {
         self.index = index
         self.name = name
         self.width = width
         self.height = height
+        self.nativeID = nativeID
+        self.x = x
+        self.y = y
+        self.isPrimary = isPrimary ?? (index == 1)
+    }
+}
+
+/// Metadata describing an individual shareable host window for ANA Share Screen.
+///
+/// Enumerated from `SCShareableContent.windows` on macOS, `swaymsg -t get_tree` /
+/// `hyprctl clients -j` on Wayland, or `wmctrl -lGx` on X11.
+public struct ANAHostWindow: Sendable, Equatable, Identifiable, Codable {
+    /// Platform-native string identifier (macOS `CGWindowID` decimal, Sway node ID, Hyprland hex address, X11 hex ID).
+    public let id: String
+    /// Numeric window identifier when the platform uses integer IDs (e.g. macOS `CGWindowID`), or `0`.
+    public let windowID: UInt32
+    /// Window title text (e.g. `"AfterTalk — README.md"`).
+    public let title: String
+    /// Owning application name or WM class (e.g. `"Safari"`, `"Terminal"`, `"firefox"`).
+    public let appName: String
+    /// Window origin X in desktop coordinates.
+    public let x: Int
+    /// Window origin Y in desktop coordinates.
+    public let y: Int
+    /// Window width in pixels.
+    public let width: Int
+    /// Window height in pixels.
+    public let height: Int
+    /// Optional 1-based display index containing this window's center.
+    public let displayIndex: Int?
+
+    /// Concise `App — Title` display label suitable for GUI dropdowns and CLI listings.
+    public var displayName: String {
+        let trimmedApp = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedApp.isEmpty && !trimmedTitle.isEmpty {
+            if trimmedTitle.caseInsensitiveCompare(trimmedApp) == .orderedSame {
+                return trimmedTitle
+            }
+            return "\(trimmedApp) — \(trimmedTitle)"
+        }
+        return !trimmedTitle.isEmpty ? trimmedTitle : (trimmedApp.isEmpty ? "Window \(id)" : trimmedApp)
+    }
+
+    /// Full picker label including pixel geometry when known.
+    public var pickerLabel: String {
+        if width > 0 && height > 0 {
+            return "\(displayName) (\(width)×\(height))"
+        }
+        return displayName
+    }
+
+    /// Create a host window descriptor.
+    public init(
+        id: String,
+        windowID: UInt32 = 0,
+        title: String,
+        appName: String,
+        x: Int = 0,
+        y: Int = 0,
+        width: Int = 0,
+        height: Int = 0,
+        displayIndex: Int? = nil
+    ) {
+        self.id = id
+        self.windowID = windowID
+        self.title = title
+        self.appName = appName
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.displayIndex = displayIndex
+    }
+}
+
+/// Snapshot of all shareable host displays and windows discovered on the current machine.
+public struct ANAHostCaptureSources: Sendable, Equatable, Codable {
+    /// Available host displays (primary first, 1-based indexed).
+    public let displays: [ANAHostDisplay]
+    /// Available visible on-screen application windows.
+    public let windows: [ANAHostWindow]
+    /// Human-readable description of the active capture backend (e.g. `"ScreenCaptureKit"`, `"Wayland (grim/sway)"`).
+    public let backend: String
+    /// Whether the OS currently grants screen capture permission (`true` on Linux; `CGPreflightScreenCaptureAccess()` on macOS).
+    public let permissionGranted: Bool
+
+    public init(
+        displays: [ANAHostDisplay],
+        windows: [ANAHostWindow],
+        backend: String,
+        permissionGranted: Bool
+    ) {
+        self.displays = displays
+        self.windows = windows
+        self.backend = backend
+        self.permissionGranted = permissionGranted
+    }
+}
+
+/// Target selection specifying which host display or window to capture.
+public enum ANAHostCaptureTarget: Sendable, Equatable, Codable {
+    /// Capture a host display by 1-based index (`1` = primary display).
+    case display(index: Int)
+    /// Capture a host display matching a native output name (e.g. `"HDMI-A-1"`), display label, or 1-based index string.
+    case displayNamed(String)
+    /// Capture a specific window by platform ID (macOS `CGWindowID` decimal, X11 hex ID, Sway ID, Hyprland address).
+    case windowID(String)
+    /// Capture the first window whose `displayName`, `title`, or `appName` matches case-insensitively.
+    case windowTitle(String)
+}
+
+/// Configuration for a real-time `ANAHostCaptureStream` or one-shot `ANAHostScreenCapture.captureFrame(...)`.
+public struct ANAHostCaptureConfiguration: Sendable, Equatable {
+    /// Which display or window to capture.
+    public var target: ANAHostCaptureTarget
+    /// Optional maximum output width in pixels (enables GPU scaling on macOS `SCStream` and pipeline scaling on Linux).
+    public var maxWidth: Int?
+    /// Optional maximum output height in pixels (preserves aspect ratio alongside `maxWidth`).
+    public var maxHeight: Int?
+    /// Target capture frame rate in frames per second (`0.5...30.0`).
+    public var framesPerSecond: Double
+    /// Whether to include the host mouse cursor in captured frames (default `true`).
+    public var showsCursor: Bool
+    /// Number of in-flight frames queued by native capture pipelines (`1...8`, default `3`).
+    public var queueDepth: Int
+
+    public init(
+        target: ANAHostCaptureTarget = .display(index: 1),
+        maxWidth: Int? = nil,
+        maxHeight: Int? = nil,
+        framesPerSecond: Double = 5.0,
+        showsCursor: Bool = true,
+        queueDepth: Int = 3
+    ) {
+        self.target = target
+        self.maxWidth = maxWidth
+        self.maxHeight = maxHeight
+        self.framesPerSecond = max(0.5, min(30.0, framesPerSecond))
+        self.showsCursor = showsCursor
+        self.queueDepth = max(1, min(8, queueDepth))
+    }
+}
+
+/// Resolved target metadata returned before starting capture so callers know the source's
+/// native pixel geometry and human-readable label.
+public struct ANAResolvedCaptureTarget: Sendable, Equatable {
+    /// Normalized display descriptor if capturing a display.
+    public let display: ANAHostDisplay?
+    /// Normalized window descriptor if capturing a window.
+    public let window: ANAHostWindow?
+    /// Native source width in pixels (`0` if unknown prior to first frame).
+    public let width: Int
+    /// Native source height in pixels (`0` if unknown prior to first frame).
+    public let height: Int
+    /// Human-readable source label.
+    public let label: String
+
+    public init(
+        display: ANAHostDisplay? = nil,
+        window: ANAHostWindow? = nil,
+        width: Int,
+        height: Int,
+        label: String
+    ) {
+        self.display = display
+        self.window = window
+        self.width = width
+        self.height = height
+        self.label = label
+    }
+}
+
+// MARK: - Live Host Capture Stream Handle
+
+/// Live real-time host capture stream producing `ANARGBAImage` frames as an `AsyncSequence`.
+///
+/// Backed by:
+/// - **macOS**: Native `ScreenCaptureKit` (`SCStream`) with GPU-scaled `CVPixelBuffer` frames
+///   converted BGRA -> RGBA in memory on a dedicated `DispatchQueue`.
+/// - **Linux Wayland**: `grim -t ppm -` raw binary P6 PPM pipe decoded via `ANAPPMDecoder`.
+/// - **Linux X11**: Persistent `ffmpeg -f x11grab -f rawvideo -pix_fmt rgba pipe:1` stream
+///   (zero per-frame subprocess spawn) with `import ppm:-` fallback.
+/// - **Tests / Custom Sources**: Wrap any `AsyncThrowingStream<ANARGBAImage, any Error>`.
+///
+/// Calling `stop()` (or cancelling the consuming `Task`) tears down the underlying `SCStream`
+/// or child capture process promptly with zero resource leaks.
+public final class ANAHostCaptureStream: AsyncSequence, Sendable {
+    public typealias Element = ANARGBAImage
+
+    /// Underlying bounded frame stream (`.bufferingNewest(1)` for live backends so stale frames drop cleanly).
+    public let frames: AsyncThrowingStream<ANARGBAImage, any Error>
+    /// Source dimensions reported when the stream was initialized (`nil` if unknown until first frame).
+    public let initialSourceSize: (width: Int, height: Int)?
+    /// Human-readable backend name (e.g. `"ScreenCaptureKit"`, `"Wayland (grim PPM)"`, `"X11 (ffmpeg x11grab)"`).
+    public let backend: String
+
+    private let stopHandler: @Sendable () -> Void
+
+    /// Wrap an `AsyncThrowingStream` with an optional teardown callback.
+    public init(
+        frames: AsyncThrowingStream<ANARGBAImage, any Error>,
+        initialSourceSize: (width: Int, height: Int)? = nil,
+        backend: String = "custom",
+        onStop: @escaping @Sendable () -> Void = {}
+    ) {
+        self.frames = frames
+        self.initialSourceSize = initialSourceSize
+        self.backend = backend
+        self.stopHandler = onStop
+    }
+
+    /// Create an iterator over captured RGBA frames.
+    public func makeAsyncIterator() -> AsyncThrowingStream<ANARGBAImage, any Error>.Iterator {
+        frames.makeAsyncIterator()
+    }
+
+    /// Immediately stop the underlying native capture stream or subprocess and finish the stream.
+    public func stop() {
+        stopHandler()
+    }
+}
+
+// MARK: - Pure-Swift Strict-Memory-Safe Pixel Conversion & Geometry Helpers
+
+/// Pure-Swift, WASI-safe pixel format conversion and aspect-preserving capture geometry helpers.
+///
+/// Used by macOS `ScreenCaptureKit` (`kCVPixelFormatType_32BGRA` with potentially padded
+/// `CVPixelBufferGetBytesPerRow` stride) and Linux raw video pipes, and directly unit-testable
+/// on every platform.
+public enum ANAPixelConverter {
+    /// Compute GPU/pipeline capture output dimensions preserving source aspect ratio while
+    /// clamping within `(maxWidth, maxHeight)` without upscaling, and guaranteeing even width
+    /// for Classic Mac QuickDraw `rowBytes` alignment (*Inside Macintosh: Imaging with QuickDraw*, Ch. 4).
+    public static func computeCaptureSize(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        maxWidth: Int?,
+        maxHeight: Int?
+    ) -> (width: Int, height: Int) {
+        let srcW = max(2, sourceWidth)
+        let srcH = max(2, sourceHeight)
+        let limitW = maxWidth.map { max(2, min(ANAConstants.maxScreenDimension, $0)) }
+        let limitH = maxHeight.map { max(2, min(ANAConstants.maxScreenDimension, $0)) }
+
+        var scale = 1.0
+        if let limitW, srcW > limitW {
+            scale = min(scale, Double(limitW) / Double(srcW))
+        }
+        if let limitH, srcH > limitH {
+            scale = min(scale, Double(limitH) / Double(srcH))
+        }
+
+        let rawW = max(2, Int((Double(srcW) * scale).rounded()))
+        let rawH = max(2, Int((Double(srcH) * scale).rounded()))
+        let evenW = max(2, min(limitW ?? ANAConstants.maxScreenDimension, rawW & ~1))
+        let clampedH = max(2, min(limitH ?? ANAConstants.maxScreenDimension, rawH))
+        return (evenW, clampedH)
+    }
+
+    /// Convert a top-down 32-bit `BGRA` byte array (matching CoreVideo `kCVPixelFormatType_32BGRA`:
+    /// byte 0 = Blue, byte 1 = Green, byte 2 = Red, byte 3 = Alpha) with arbitrary row stride
+    /// `bytesPerRow >= width * 4` into a tightly-packed opaque `ANARGBAImage`.
+    ///
+    /// Pure Swift with zero `unsafe` pointers — safe on macOS, Linux, and WASI.
+    public static func convertBGRA(
+        bytes: [UInt8],
+        width: Int,
+        height: Int,
+        bytesPerRow: Int
+    ) throws -> ANARGBAImage {
+        let minRowBytes = width * 4
+        guard width > 0, height > 0,
+              width <= ANAConstants.maxScreenDimension,
+              height <= ANAConstants.maxScreenDimension else {
+            throw ANAHostCaptureError.captureFailed("Invalid BGRA dimensions \(width)x\(height)")
+        }
+        guard bytesPerRow >= minRowBytes else {
+            throw ANAHostCaptureError.captureFailed(
+                "BGRA bytesPerRow (\(bytesPerRow)) smaller than width*4 (\(minRowBytes))"
+            )
+        }
+        // Last row only strictly requires `minRowBytes`, while preceding rows advance by `bytesPerRow`.
+        let requiredBytes = (height - 1) * bytesPerRow + minRowBytes
+        guard bytes.count >= requiredBytes else {
+            throw ANAHostCaptureError.captureFailed(
+                "BGRA buffer too small (\(bytes.count) < \(requiredBytes) bytes)"
+            )
+        }
+
+        var rgba = [UInt8](repeating: 0xFF, count: width * height * 4)
+        for y in 0..<height {
+            let srcRow = y * bytesPerRow
+            let dstRow = y * minRowBytes
+            var x = 0
+            while x < minRowBytes {
+                rgba[dstRow + x]     = bytes[srcRow + x + 2] // R <- B[2]
+                rgba[dstRow + x + 1] = bytes[srcRow + x + 1] // G <- G[1]
+                rgba[dstRow + x + 2] = bytes[srcRow + x]     // B <- B[0]
+                rgba[dstRow + x + 3] = 0xFF                  // Opaque screen alpha
+                x += 4
+            }
+        }
+        return try ANARGBAImage(width: width, height: height, rgba: rgba)
+    }
+
+    #if !os(WASI)
+    /// Convert a top-down 32-bit `BGRA` raw memory buffer (e.g. locked `CVPixelBuffer` base address)
+    /// with arbitrary `bytesPerRow` padding directly into a tightly-packed `ANARGBAImage` with
+    /// zero intermediate whole-frame copy.
+    ///
+    /// Marked `@unsafe` and isolated for SE-0458 `.strictMemorySafety()` compatibility across
+    /// Swift 6.2 (Linux), Swift 6.3 (macOS CI), and Swift 6.4+ (local Xcode).
+    @unsafe
+    public static func convertBGRAPointer(
+        baseAddress: UnsafeRawPointer,
+        byteCount: Int,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int
+    ) throws -> ANARGBAImage {
+        let minRowBytes = width * 4
+        guard width > 0, height > 0,
+              width <= ANAConstants.maxScreenDimension,
+              height <= ANAConstants.maxScreenDimension else {
+            throw ANAHostCaptureError.captureFailed("Invalid BGRA dimensions \(width)x\(height)")
+        }
+        guard bytesPerRow >= minRowBytes else {
+            throw ANAHostCaptureError.captureFailed(
+                "BGRA bytesPerRow (\(bytesPerRow)) smaller than width*4 (\(minRowBytes))"
+            )
+        }
+        let requiredBytes = (height - 1) * bytesPerRow + minRowBytes
+        guard byteCount >= requiredBytes else {
+            throw ANAHostCaptureError.captureFailed(
+                "BGRA pixel buffer too small (\(byteCount) < \(requiredBytes) bytes)"
+            )
+        }
+
+        let src = unsafe UnsafeRawBufferPointer(start: baseAddress, count: requiredBytes)
+        var rgba = [UInt8](repeating: 0xFF, count: width * height * 4)
+        unsafe withMutableByteBufferCompat(&rgba) { dst in
+            for y in 0..<height {
+                let srcRow = y * bytesPerRow
+                let dstRow = y * minRowBytes
+                var x = 0
+                while x < minRowBytes {
+                    unsafe dst[dstRow + x]     = unsafe src[srcRow + x + 2] // R
+                    unsafe dst[dstRow + x + 1] = unsafe src[srcRow + x + 1] // G
+                    unsafe dst[dstRow + x + 2] = unsafe src[srcRow + x]     // B
+                    unsafe dst[dstRow + x + 3] = 0xFF                       // A
+                    x += 4
+                }
+            }
+        }
+        return try ANARGBAImage(width: width, height: height, rgba: rgba)
+    }
+
+    /// Cross-Swift-version (6.2/6.3 & 6.4+) strict-memory-safety wrapper for
+    /// `Array<UInt8>.withUnsafeMutableBytes`.
+    @unsafe
+    internal static func withMutableByteBufferCompat<R>(
+        _ buffer: inout [UInt8],
+        _ body: (UnsafeMutableRawBufferPointer) throws -> R
+    ) rethrows -> R {
+        #if compiler(>=6.4)
+        return try buffer.withUnsafeMutableBytes { raw in
+            try unsafe body(raw)
+        }
+        #else
+        return try unsafe buffer.withUnsafeMutableBytes { raw in
+            try unsafe body(raw)
+        }
+        #endif
+    }
+    #endif
+}
+
+// MARK: - Pure-Swift WASI-Safe Binary PPM (`P6`) Decoder (Netpbm `ppm(5)`)
+
+/// Pure-Swift, WASI-safe, strict-memory-safe Netpbm binary PPM (`P6`) decoder (`ppm(5)` spec).
+///
+/// Format specification (Netpbm `ppm(5)`):
+/// 1. Magic number: two ASCII bytes `"P6"` (`0x50 0x36`).
+/// 2. Whitespace (one or more of space, TAB, CR, LF, VT, FF) plus optional `# ... \n` comments.
+/// 3. ASCII decimal `width` (`> 0`), whitespace/comments, ASCII decimal `height` (`> 0`),
+///    whitespace/comments, ASCII decimal `maxval` (`1...65535`).
+/// 4. Exactly ONE single whitespace byte terminating the header (comments are NOT allowed
+///    after `maxval` before pixel raster data per `ppm(5)`).
+/// 5. Raster of `width * height` RGB triplets: 1 byte per component when `maxval < 256`,
+///    or 2 big-endian bytes per component when `256 <= maxval <= 65535`.
+///
+/// Used by Linux Wayland (`grim -t ppm -`) and X11 (`import -window ... ppm:-`) capture
+/// pipelines to avoid PNG compression + Inflate CPU overhead (~20× faster, zero disk I/O).
+public enum ANAPPMDecoder {
+    /// Decode a binary `P6` PPM `Data` buffer into an opaque straight-alpha `ANARGBAImage`.
+    public static func decode(_ data: Data) throws -> ANARGBAImage {
+        try decode([UInt8](data))
+    }
+
+    /// Decode a binary `P6` PPM `[UInt8]` buffer into an opaque straight-alpha `ANARGBAImage`.
+    public static func decode(_ bytes: [UInt8]) throws -> ANARGBAImage {
+        guard bytes.count >= 11 else {
+            throw ANAHostCaptureError.invalidPPM("PPM buffer too small (\(bytes.count) bytes)")
+        }
+        // Step 1: Verify "P6" magic number.
+        guard bytes[0] == 0x50 && bytes[1] == 0x36 else {
+            throw ANAHostCaptureError.invalidPPM("Missing P6 binary PPM signature")
+        }
+        // Must be followed by whitespace or comment '#' after magic.
+        guard isWhitespace(bytes[2]) || bytes[2] == 0x23 else {
+            throw ANAHostCaptureError.invalidPPM("Unexpected byte following P6 magic")
+        }
+
+        var pos = 2
+        let width = try readHeaderInt(bytes, pos: &pos, fieldName: "width")
+        let height = try readHeaderInt(bytes, pos: &pos, fieldName: "height")
+        let maxval = try readHeaderInt(bytes, pos: &pos, fieldName: "maxval")
+
+        guard width > 0, height > 0,
+              width <= ANAConstants.maxScreenDimension,
+              height <= ANAConstants.maxScreenDimension else {
+            throw ANAHostCaptureError.invalidPPM("Unsupported PPM dimensions \(width)x\(height)")
+        }
+        guard maxval >= 1 && maxval <= 65535 else {
+            throw ANAHostCaptureError.invalidPPM("Invalid PPM maxval \(maxval) (must be 1...65535)")
+        }
+
+        // Step 4: Per Netpbm `ppm(5)`, exactly ONE single whitespace byte separates `maxval`
+        // from binary pixel data (do NOT skip subsequent bytes, which may be pixel values `0x20`/`0x0A`!).
+        guard pos < bytes.count, isWhitespace(bytes[pos]) else {
+            throw ANAHostCaptureError.invalidPPM("Missing single whitespace separator after PPM maxval")
+        }
+        pos += 1
+
+        let pixelCount = width * height
+        let bytesPerSample = maxval < 256 ? 1 : 2
+        let expectedRasterBytes = pixelCount * 3 * bytesPerSample
+        guard bytes.count - pos >= expectedRasterBytes else {
+            throw ANAHostCaptureError.invalidPPM(
+                "Truncated PPM pixel raster: expected \(expectedRasterBytes) bytes, got \(bytes.count - pos)"
+            )
+        }
+
+        var rgba = [UInt8](repeating: 0xFF, count: pixelCount * 4)
+        if maxval == 255 {
+            // Fast path: 8-bit full-range RGB -> RGBA with zero arithmetic.
+            var src = pos
+            var dst = 0
+            let dstEnd = pixelCount * 4
+            while dst < dstEnd {
+                rgba[dst]     = bytes[src]
+                rgba[dst + 1] = bytes[src + 1]
+                rgba[dst + 2] = bytes[src + 2]
+                rgba[dst + 3] = 0xFF
+                src += 3
+                dst += 4
+            }
+        } else if bytesPerSample == 1 {
+            // 8-bit samples scaled from [0...maxval] -> [0...255].
+            var src = pos
+            var dst = 0
+            let dstEnd = pixelCount * 4
+            while dst < dstEnd {
+                rgba[dst]     = UInt8(min(255, (Int(bytes[src]) * 255) / maxval))
+                rgba[dst + 1] = UInt8(min(255, (Int(bytes[src + 1]) * 255) / maxval))
+                rgba[dst + 2] = UInt8(min(255, (Int(bytes[src + 2]) * 255) / maxval))
+                rgba[dst + 3] = 0xFF
+                src += 3
+                dst += 4
+            }
+        } else {
+            // 16-bit big-endian samples scaled from [0...maxval] -> [0...255].
+            var src = pos
+            var dst = 0
+            let dstEnd = pixelCount * 4
+            while dst < dstEnd {
+                let r16 = (Int(bytes[src]) << 8) | Int(bytes[src + 1])
+                let g16 = (Int(bytes[src + 2]) << 8) | Int(bytes[src + 3])
+                let b16 = (Int(bytes[src + 4]) << 8) | Int(bytes[src + 5])
+                rgba[dst]     = UInt8(min(255, (r16 * 255) / maxval))
+                rgba[dst + 1] = UInt8(min(255, (g16 * 255) / maxval))
+                rgba[dst + 2] = UInt8(min(255, (b16 * 255) / maxval))
+                rgba[dst + 3] = 0xFF
+                src += 6
+                dst += 4
+            }
+        }
+
+        do {
+            return try ANARGBAImage(width: width, height: height, rgba: rgba)
+        } catch {
+            throw ANAHostCaptureError.invalidPPM("\(error)")
+        }
+    }
+
+    @inline(__always)
+    private static func isWhitespace(_ b: UInt8) -> Bool {
+        // ASCII SP (0x20), HT (0x09), LF (0x0A), VT (0x0B), FF (0x0C), CR (0x0D)
+        b == 0x20 || (b >= 0x09 && b <= 0x0D)
+    }
+
+    /// Skip whitespace and `# ... \n` comments, then parse a positive ASCII decimal integer.
+    private static func readHeaderInt(_ bytes: [UInt8], pos: inout Int, fieldName: String) throws -> Int {
+        while pos < bytes.count {
+            let b = bytes[pos]
+            if isWhitespace(b) {
+                pos += 1
+            } else if b == 0x23 { // '#'
+                // Comment runs until LF (0x0A) or CR (0x0D) or EOF.
+                pos += 1
+                while pos < bytes.count && bytes[pos] != 0x0A && bytes[pos] != 0x0D {
+                    pos += 1
+                }
+            } else {
+                break
+            }
+        }
+        guard pos < bytes.count else {
+            throw ANAHostCaptureError.invalidPPM("Unexpected EOF reading PPM \(fieldName)")
+        }
+        var value = 0
+        var digits = 0
+        while pos < bytes.count {
+            let b = bytes[pos]
+            guard b >= 0x30 && b <= 0x39 else { break }
+            let digit = Int(b - 0x30)
+            // Prevent Int overflow on malicious headers.
+            if value > 1_000_000 {
+                throw ANAHostCaptureError.invalidPPM("PPM \(fieldName) exceeds maximum range")
+            }
+            value = value * 10 + digit
+            digits += 1
+            pos += 1
+        }
+        guard digits > 0 else {
+            throw ANAHostCaptureError.invalidPPM("Expected integer for PPM \(fieldName)")
+        }
+        return value
+    }
+}
+
+// MARK: - Pure-Swift Linux Wayland & X11 Source-Enumeration Parsers
+
+/// Pure-Swift, WASI-safe structured parsers for Linux Wayland and X11 display/window enumeration
+/// (`swaymsg -t get_outputs`, `swaymsg -t get_tree`, `hyprctl monitors -j`, `hyprctl clients -j`,
+/// `wlr-randr`, `xrandr --query`, and `wmctrl -lGx` / `wmctrl -lG`).
+///
+/// Kept platform-independent (outside `#if os(Linux)`) so every parser is exercised by cross-platform
+/// unit tests on macOS, Linux, and WASI without spawning external tools, using `JSONDecoder` and
+/// structured tokenization (no regex chains).
+public enum ANALinuxCaptureParser {
+
+    // MARK: Sway (`swaymsg -t get_outputs` / `swaymsg -t get_tree`)
+
+    private struct SwayRect: Decodable {
+        let x: Int
+        let y: Int
+        let width: Int
+        let height: Int
+    }
+
+    private struct SwayOutput: Decodable {
+        let name: String
+        let make: String?
+        let model: String?
+        let active: Bool?
+        let primary: Bool?
+        let rect: SwayRect?
+    }
+
+    private struct SwayWindowProps: Decodable {
+        let `class`: String?
+        let instance: String?
+        let title: String?
+    }
+
+    private struct SwayNode: Decodable {
+        let id: Int?
+        let name: String?
+        let type: String?
+        let visible: Bool?
+        let pid: Int?
+        let app_id: String?
+        let rect: SwayRect?
+        let window_properties: SwayWindowProps?
+        let nodes: [SwayNode]?
+        let floating_nodes: [SwayNode]?
+    }
+
+    /// Parse `swaymsg -t get_outputs` JSON into `ANAHostDisplay` records.
+    public static func parseSwayOutputs(_ jsonData: Data) -> [ANAHostDisplay] {
+        guard let outputs = try? JSONDecoder().decode([SwayOutput].self, from: jsonData) else {
+            return []
+        }
+        let activeOutputs = outputs.filter { $0.active ?? true }
+        guard !activeOutputs.isEmpty else { return [] }
+
+        // Sort primary output first, then left-to-right, top-to-bottom.
+        let sorted = activeOutputs.sorted { a, b in
+            let ap = a.primary ?? false
+            let bp = b.primary ?? false
+            if ap != bp { return ap }
+            let ax = a.rect?.x ?? 0
+            let bx = b.rect?.x ?? 0
+            if ax != bx { return ax < bx }
+            return (a.rect?.y ?? 0) < (b.rect?.y ?? 0)
+        }
+
+        return sorted.enumerated().map { offset, out in
+            let w = out.rect?.width ?? 0
+            let h = out.rect?.height ?? 0
+            let modelText = [out.make, out.model]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && $0 != "Unknown" }
+                .joined(separator: " ")
+            let baseName = modelText.isEmpty ? out.name : "\(out.name) — \(modelText)"
+            let label = (w > 0 && h > 0) ? "\(baseName) (\(w)×\(h))" : baseName
+            return ANAHostDisplay(
+                index: offset + 1,
+                name: label,
+                width: w,
+                height: h,
+                nativeID: out.name,
+                x: out.rect?.x ?? 0,
+                y: out.rect?.y ?? 0,
+                isPrimary: (out.primary ?? false) || offset == 0
+            )
+        }
+    }
+
+    /// Parse `swaymsg -t get_tree` JSON recursively into visible application `ANAHostWindow` records.
+    public static func parseSwayTreeWindows(
+        _ jsonData: Data,
+        displays: [ANAHostDisplay] = []
+    ) -> [ANAHostWindow] {
+        guard let root = try? JSONDecoder().decode(SwayNode.self, from: jsonData) else {
+            return []
+        }
+        var results: [ANAHostWindow] = []
+        collectSwayWindows(from: root, displays: displays, into: &results)
+        return results
+    }
+
+    private static func collectSwayWindows(
+        from node: SwayNode,
+        displays: [ANAHostDisplay],
+        into results: inout [ANAHostWindow]
+    ) {
+        let children = (node.nodes ?? []) + (node.floating_nodes ?? [])
+        let isLeafContainer = (node.type == "con" || node.type == "floating_con") && children.isEmpty
+        if isLeafContainer {
+            let rect = node.rect
+            let w = rect?.width ?? 0
+            let h = rect?.height ?? 0
+            let isVisible = node.visible ?? true
+            let rawApp = (node.app_id ?? node.window_properties?.class ?? node.window_properties?.instance ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawTitle = (node.name ?? node.window_properties?.title ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasIdentity = (node.pid ?? 0) > 0 || !rawApp.isEmpty || !rawTitle.isEmpty
+            if isVisible && hasIdentity && w >= 40 && h >= 40 {
+                let x = rect?.x ?? 0
+                let y = rect?.y ?? 0
+                let nodeID = node.id ?? (results.count + 1)
+                let winID = UInt32(clamping: max(0, nodeID))
+                results.append(ANAHostWindow(
+                    id: String(nodeID),
+                    windowID: winID,
+                    title: rawTitle,
+                    appName: rawApp,
+                    x: x,
+                    y: y,
+                    width: w,
+                    height: h,
+                    displayIndex: findContainingDisplayIndex(x: x, y: y, width: w, height: h, displays: displays)
+                ))
+            }
+        }
+        for child in children {
+            collectSwayWindows(from: child, displays: displays, into: &results)
+        }
+    }
+
+    // MARK: Hyprland (`hyprctl monitors -j` / `hyprctl clients -j`)
+
+    private struct HyprMonitor: Decodable {
+        let id: Int?
+        let name: String
+        let description: String?
+        let width: Int
+        let height: Int
+        let x: Int
+        let y: Int
+        let focused: Bool?
+        let disabled: Bool?
+    }
+
+    private struct HyprClient: Decodable {
+        let address: String
+        let mapped: Bool?
+        let hidden: Bool?
+        let at: [Int]?
+        let size: [Int]?
+        let `class`: String?
+        let initialClass: String?
+        let title: String?
+        let monitor: Int?
+    }
+
+    /// Parse `hyprctl monitors -j` JSON into `ANAHostDisplay` records.
+    public static func parseHyprlandMonitors(_ jsonData: Data) -> [ANAHostDisplay] {
+        guard let monitors = try? JSONDecoder().decode([HyprMonitor].self, from: jsonData) else {
+            return []
+        }
+        let active = monitors.filter { !($0.disabled ?? false) }
+        guard !active.isEmpty else { return [] }
+
+        let sorted = active.sorted { a, b in
+            let af = a.focused ?? false
+            let bf = b.focused ?? false
+            if af != bf { return af }
+            if a.x != b.x { return a.x < b.x }
+            return a.y < b.y
+        }
+
+        return sorted.enumerated().map { offset, mon in
+            let desc = mon.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let base = desc.isEmpty ? mon.name : "\(mon.name) — \(desc)"
+            let label = (mon.width > 0 && mon.height > 0) ? "\(base) (\(mon.width)×\(mon.height))" : base
+            return ANAHostDisplay(
+                index: offset + 1,
+                name: label,
+                width: mon.width,
+                height: mon.height,
+                nativeID: mon.name,
+                x: mon.x,
+                y: mon.y,
+                isPrimary: (mon.focused ?? false) || offset == 0
+            )
+        }
+    }
+
+    /// Parse `hyprctl clients -j` JSON into visible `ANAHostWindow` records.
+    public static func parseHyprlandClients(
+        _ jsonData: Data,
+        displays: [ANAHostDisplay] = []
+    ) -> [ANAHostWindow] {
+        guard let clients = try? JSONDecoder().decode([HyprClient].self, from: jsonData) else {
+            return []
+        }
+        var out: [ANAHostWindow] = []
+        for client in clients {
+            if client.mapped == false || client.hidden == true { continue }
+            guard let at = client.at, at.count >= 2,
+                  let size = client.size, size.count >= 2 else { continue }
+            let x = at[0], y = at[1], w = size[0], h = size[1]
+            guard w >= 40 && h >= 40 else { continue }
+            let app = (client.class ?? client.initialClass ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = (client.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !app.isEmpty || !title.isEmpty else { continue }
+            out.append(ANAHostWindow(
+                id: client.address,
+                windowID: 0,
+                title: title,
+                appName: app,
+                x: x,
+                y: y,
+                width: w,
+                height: h,
+                displayIndex: findContainingDisplayIndex(x: x, y: y, width: w, height: h, displays: displays)
+            ))
+        }
+        return out
+    }
+
+    // MARK: `wlr-randr` (Generic wlroots Wayland Compositors)
+
+    /// Parse `wlr-randr` plain-text output into `ANAHostDisplay` records.
+    public static func parseWlrRandr(_ text: String) -> [ANAHostDisplay] {
+        struct PendingOutput {
+            var name: String
+            var description: String = ""
+            var enabled: Bool = true
+            var width: Int = 0
+            var height: Int = 0
+            var x: Int = 0
+            var y: Int = 0
+        }
+
+        var entries: [PendingOutput] = []
+        var current: PendingOutput?
+
+        for rawLine in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            guard !line.isEmpty else { continue }
+            let isIndented = line.first == " " || line.first == "\t"
+            if !isIndented {
+                if let prev = current { entries.append(prev) }
+                // Format: `<output-name> "<description>"` or `<output-name>`
+                let parts = line.split(separator: " ", maxSplits: 1)
+                let outName = String(parts[0])
+                var desc = ""
+                if parts.count > 1 {
+                    desc = String(parts[1])
+                        .trimmingCharacters(in: .whitespaces)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                }
+                current = PendingOutput(name: outName, description: desc)
+            } else if var cur = current {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("Enabled:") {
+                    let val = trimmed.dropFirst("Enabled:".count).trimmingCharacters(in: .whitespaces).lowercased()
+                    cur.enabled = (val == "yes" || val == "true")
+                } else if trimmed.hasPrefix("Position:") {
+                    let val = trimmed.dropFirst("Position:".count).trimmingCharacters(in: .whitespaces)
+                    let coords = val.split(separator: ",")
+                    if coords.count == 2, let px = Int(coords[0].trimmingCharacters(in: .whitespaces)),
+                       let py = Int(coords[1].trimmingCharacters(in: .whitespaces)) {
+                        cur.x = px
+                        cur.y = py
+                    }
+                } else if trimmed.contains("current") {
+                    // Example: `1920x1080 px, 60.000000 Hz (preferred, current)`
+                    if let firstToken = trimmed.split(separator: " ").first,
+                       let (w, h) = parseDimensionsToken(String(firstToken)) {
+                        cur.width = w
+                        cur.height = h
+                    }
+                }
+                current = cur
+            }
+        }
+        if let last = current { entries.append(last) }
+
+        let active = entries.filter { $0.enabled }
+        return active.enumerated().map { offset, item in
+            let base = item.description.isEmpty ? item.name : "\(item.name) — \(item.description)"
+            let label = (item.width > 0 && item.height > 0) ? "\(base) (\(item.width)×\(item.height))" : base
+            return ANAHostDisplay(
+                index: offset + 1,
+                name: label,
+                width: item.width,
+                height: item.height,
+                nativeID: item.name,
+                x: item.x,
+                y: item.y,
+                isPrimary: offset == 0
+            )
+        }
+    }
+
+    // MARK: X11 (`xrandr --query` & `wmctrl -lGx` / `wmctrl -lG`)
+
+    /// Parse `xrandr --query` output into connected active `ANAHostDisplay` records.
+    public static func parseXrandr(_ text: String) -> [ANAHostDisplay] {
+        struct ParsedOutput {
+            let name: String
+            let width: Int
+            let height: Int
+            let x: Int
+            let y: Int
+            let isPrimary: Bool
+        }
+
+        var parsed: [ParsedOutput] = []
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let tokens = rawLine.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard tokens.count >= 3, tokens[1] == "connected" else { continue }
+            let name = tokens[0]
+            let isPrimary = tokens.contains("primary")
+            // Find the geometry token `<W>x<H>+<X>+<Y>` (e.g. `1920x1080+0+0`).
+            guard let geomToken = tokens.dropFirst(2).first(where: { parseXGeometryToken($0) != nil }),
+                  let geom = parseXGeometryToken(geomToken) else {
+                continue
+            }
+            parsed.append(ParsedOutput(
+                name: name,
+                width: geom.w,
+                height: geom.h,
+                x: geom.x,
+                y: geom.y,
+                isPrimary: isPrimary
+            ))
+        }
+
+        let sorted = parsed.sorted { a, b in
+            if a.isPrimary != b.isPrimary { return a.isPrimary }
+            if a.x != b.x { return a.x < b.x }
+            return a.y < b.y
+        }
+
+        return sorted.enumerated().map { offset, item in
+            let primarySuffix = item.isPrimary ? " (Primary)" : ""
+            let label = "\(item.name)\(primarySuffix) (\(item.width)×\(item.height))"
+            return ANAHostDisplay(
+                index: offset + 1,
+                name: label,
+                width: item.width,
+                height: item.height,
+                nativeID: item.name,
+                x: item.x,
+                y: item.y,
+                isPrimary: item.isPrimary || offset == 0
+            )
+        }
+    }
+
+    /// Parse `wmctrl -lGx` (includes WM_CLASS column) or `wmctrl -lG` output into `ANAHostWindow` records.
+    ///
+    /// Expected column layouts:
+    /// - `wmctrl -lGx`: `<hex_id> <desktop> <x> <y> <w> <h> <wm_class> <host> <title...>`
+    /// - `wmctrl -lG`:  `<hex_id> <desktop> <x> <y> <w> <h> <host> <title...>`
+    public static func parseWmctrl(
+        _ text: String,
+        includesWMClass: Bool = true,
+        displays: [ANAHostDisplay] = []
+    ) -> [ANAHostWindow] {
+        var windows: [ANAHostWindow] = []
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+
+            // Extract fixed leading whitespace-delimited tokens while preserving internal spaces in title.
+            let leadingCount = includesWMClass ? 8 : 7
+            guard let (cols, remainder) = splitLeadingColumns(line, count: leadingCount) else {
+                continue
+            }
+            let hexID = cols[0]
+            guard let desktop = Int(cols[1]), desktop >= 0 else {
+                // Skip sticky desktop/dock chrome (`desktop == -1`) such as panels/taskbars.
+                continue
+            }
+            guard let x = Int(cols[2]),
+                  let y = Int(cols[3]),
+                  let w = Int(cols[4]),
+                  let h = Int(cols[5]),
+                  w >= 40, h >= 40 else {
+                continue
+            }
+
+            let appName: String
+            if includesWMClass {
+                // `wm_class` is formatted as `instance.Class` (e.g. `Navigator.Firefox`).
+                let wmClass = cols[6]
+                if let dotIdx = wmClass.lastIndex(of: ".") {
+                    appName = String(wmClass[wmClass.index(after: dotIdx)...])
+                } else {
+                    appName = wmClass == "N/A" ? "" : wmClass
+                }
+            } else {
+                appName = ""
+            }
+            let title = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty || !appName.isEmpty else { continue }
+
+            let numericID: UInt32
+            if hexID.lowercased().hasPrefix("0x") {
+                numericID = UInt32(hexID.dropFirst(2), radix: 16) ?? 0
+            } else {
+                numericID = UInt32(hexID) ?? 0
+            }
+
+            windows.append(ANAHostWindow(
+                id: hexID,
+                windowID: numericID,
+                title: title,
+                appName: appName,
+                x: x,
+                y: y,
+                width: w,
+                height: h,
+                displayIndex: findContainingDisplayIndex(x: x, y: y, width: w, height: h, displays: displays)
+            ))
+        }
+        return windows
+    }
+
+    // MARK: Tokenization Helpers (Zero Regexes)
+
+    private static func parseDimensionsToken(_ token: String) -> (Int, Int)? {
+        let parts = token.split(separator: "x")
+        guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]), w > 0, h > 0 else {
+            return nil
+        }
+        return (w, h)
+    }
+
+    private static func parseXGeometryToken(_ token: String) -> (w: Int, h: Int, x: Int, y: Int)? {
+        // Parse `<W>x<H>+<X>+<Y>` (also tolerates negative offsets like `1920x1080+-1920+0` or `-1920`).
+        guard let xIdx = token.firstIndex(of: "x") else { return nil }
+        guard let w = Int(token[..<xIdx]), w > 0 else { return nil }
+        let afterX = token[token.index(after: xIdx)...]
+        guard let firstSign = afterX.firstIndex(where: { $0 == "+" || $0 == "-" }) else { return nil }
+        guard let h = Int(afterX[..<firstSign]), h > 0 else { return nil }
+
+        let rest = afterX[firstSign...]
+        guard let secondSign = rest.dropFirst().firstIndex(where: { $0 == "+" || $0 == "-" }) else { return nil }
+        guard let ox = Int(rest[..<secondSign]), let oy = Int(rest[secondSign...]) else { return nil }
+        return (w, h, ox, oy)
+    }
+
+    private static func splitLeadingColumns(_ line: String, count: Int) -> ([String], String)? {
+        var cols: [String] = []
+        cols.reserveCapacity(count)
+        var idx = line.startIndex
+        while cols.count < count {
+            while idx < line.endIndex && line[idx].isWhitespace {
+                idx = line.index(after: idx)
+            }
+            guard idx < line.endIndex else { return nil }
+            let start = idx
+            while idx < line.endIndex && !line[idx].isWhitespace {
+                idx = line.index(after: idx)
+            }
+            cols.append(String(line[start..<idx]))
+        }
+        while idx < line.endIndex && line[idx].isWhitespace {
+            idx = line.index(after: idx)
+        }
+        return (cols, String(line[idx...]))
+    }
+
+    internal static func findContainingDisplayIndex(
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        displays: [ANAHostDisplay]
+    ) -> Int? {
+        guard !displays.isEmpty else { return nil }
+        let cx = x + width / 2
+        let cy = y + height / 2
+        for d in displays where d.width > 0 && d.height > 0 {
+            if cx >= d.x && cx < d.x + d.width && cy >= d.y && cy < d.y + d.height {
+                return d.index
+            }
+        }
+        return displays.first?.index
     }
 }
 
@@ -692,28 +1768,26 @@ public enum ANAPNGDecoder {
     }
 }
 
-// MARK: - Cross-Platform Host Display & Image Capture Source
+// MARK: - Cross-Platform Host Display, Window & Image Capture Facade
 
-/// Cross-platform capture source for ANA Share Screen supporting:
-/// 1. Loading PNG image files headlessly on macOS, Linux, and WASI (`loadImageFile(at:)`).
-/// 2. Capturing live host displays on macOS (`/usr/sbin/screencapture`) and Linux (Wayland `grim`
-///    / X11 `import`) strictly off Swift's cooperative thread pool!
+/// Cross-platform host capture facade for ANA Share Screen supporting:
+/// 1. Headless PNG and PPM decoding on macOS, Linux, and WASI (`loadImageFile`, `decodePNG`, `decodePPM`).
+/// 2. Live display and window enumeration (`listCaptureSources()`).
+/// 3. Fast native real-time frame streaming (`startStream(configuration:)`) using `ScreenCaptureKit`
+///    on macOS and `grim` PPM / `ffmpeg` X11 rawvideo pipes on Linux.
+/// 4. Fast native one-shot frame capture (`captureFrame(...)` / `captureDisplay(displayIndex:)`).
 public enum ANAHostScreenCapture {
-    #if !os(WASI)
-    /// Dedicated non-cooperative queue so blocking subprocess capture never starves Swift concurrency.
-    private static let captureQueue = DispatchQueue(
-        label: "com.codebutler.aftertalk.ana.hostscreencapture",
-        qos: .userInitiated
-    )
-    #endif
-
-    /// Load and decode a PNG image file from disk into an `ANARGBAImage`.
+    /// Load and decode a PNG or binary `P6` PPM image file from disk into an `ANARGBAImage`.
     public static func loadImageFile(at path: String) throws -> ANARGBAImage {
         let data: Data
         do {
             data = try Data(contentsOf: URL(fileURLWithPath: path))
         } catch {
             throw ANAHostCaptureError.fileReadFailed("\(path): \(error.localizedDescription)")
+        }
+        // Auto-detect Netpbm P6 binary PPM vs PNG by 2-byte magic.
+        if data.count >= 2 && data[data.startIndex] == 0x50 && data[data.startIndex + 1] == 0x36 {
+            return try ANAPPMDecoder.decode(data)
         }
         return try ANAPNGDecoder.decode(data)
     }
@@ -723,127 +1797,217 @@ public enum ANAHostScreenCapture {
         try ANAPNGDecoder.decode(data)
     }
 
-    /// Enumerate available host displays for Share Screen source pickers.
+    /// Decode raw binary `P6` PPM bytes into an `ANARGBAImage`.
+    public static func decodePPM(_ data: Data) throws -> ANARGBAImage {
+        try ANAPPMDecoder.decode(data)
+    }
+
+    /// Synchronous lightweight display list for quick fallback rendering before async enumeration completes.
     public static func listDisplays() -> [ANAHostDisplay] {
         #if os(macOS)
-        let mainID = CGMainDisplayID()
-        let w = Int(CGDisplayPixelsWide(mainID))
-        let h = Int(CGDisplayPixelsHigh(mainID))
-        let label = (w > 0 && h > 0) ? "This Screen (\(w)×\(h))" : "This Screen"
-        return [ANAHostDisplay(index: 1, name: label, width: w, height: h)]
+        return listDisplaysSyncMacOS()
         #elseif os(Linux)
-        let env = ProcessInfo.processInfo.environment
-        if env["WAYLAND_DISPLAY"] != nil {
-            return [ANAHostDisplay(index: 1, name: "This Screen (Wayland)", width: 0, height: 0)]
-        }
-        if env["DISPLAY"] != nil {
-            return [ANAHostDisplay(index: 1, name: "This Screen (X11)", width: 0, height: 0)]
-        }
-        return [ANAHostDisplay(index: 1, name: "This Screen", width: 0, height: 0)]
+        return listDisplaysSyncLinux()
         #else
         return []
         #endif
     }
 
-    /// Capture a single RGBA frame from the host display (`displayIndex` is 1-based; `1` = main display).
-    ///
-    /// Runs subprocess capture strictly on `captureQueue` (never blocking Swift's cooperative pool).
-    public static func captureDisplay(displayIndex: Int = 1) async throws -> ANARGBAImage {
+    /// Prompt the OS for Screen Recording permission on macOS (`CGRequestScreenCaptureAccess()`).
+    /// Returns `true` immediately on Linux and `false` on WASI.
+    @discardableResult
+    public static func requestPermission() -> Bool {
         #if os(macOS)
-        if !CGPreflightScreenCaptureAccess() {
-            throw ANAHostCaptureError.permissionDenied(
-                "Grant Screen Recording access to AfterTalk (or your terminal) in System Settings > Privacy & Security > Screen Recording, or share a PNG image with --image."
-            )
-        }
-        let clampedDisplay = max(1, displayIndex)
-        let pngData: Data = try await withCheckedThrowingContinuation { cont in
-            captureQueue.async {
-                let tmpURL = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("aftertalk-ana-cap-\(UUID().uuidString).png")
-                defer { try? FileManager.default.removeItem(at: tmpURL) }
-
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                proc.arguments = ["-x", "-t", "png", "-D", "\(clampedDisplay)", tmpURL.path]
-                let errPipe = Pipe()
-                proc.standardError = errPipe
-                proc.standardOutput = Pipe()
-
-                do {
-                    try proc.run()
-                    proc.waitUntilExit()
-                    guard proc.terminationStatus == 0 else {
-                        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                        let errText = String(data: errData, encoding: .utf8)?
-                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        cont.resume(throwing: ANAHostCaptureError.captureFailed(
-                            "screencapture exited \(proc.terminationStatus)\(errText.isEmpty ? "" : ": \(errText)")"
-                        ))
-                        return
-                    }
-                    let data = try Data(contentsOf: tmpURL)
-                    guard !data.isEmpty else {
-                        cont.resume(throwing: ANAHostCaptureError.permissionDenied(
-                            "screencapture produced an empty image; verify Screen Recording permission."
-                        ))
-                        return
-                    }
-                    cont.resume(returning: data)
-                } catch {
-                    cont.resume(throwing: ANAHostCaptureError.captureFailed(error.localizedDescription))
-                }
-            }
-        }
-        return try ANAPNGDecoder.decode(pngData)
-
+        return requestPermissionMacOS()
         #elseif os(Linux)
-        let pngData: Data = try await withCheckedThrowingContinuation { cont in
-            captureQueue.async {
-                let env = ProcessInfo.processInfo.environment
-                let candidateCommands: [(path: String, args: [String])]
-                if env["WAYLAND_DISPLAY"] != nil {
-                    candidateCommands = [
-                        ("/usr/bin/grim", ["-t", "png", "-"]),
-                        ("/usr/local/bin/grim", ["-t", "png", "-"]),
-                    ]
-                } else {
-                    candidateCommands = [
-                        ("/usr/bin/import", ["-window", "root", "png:-"]),
-                        ("/usr/bin/grim", ["-t", "png", "-"]),
-                    ]
-                }
-
-                for cmd in candidateCommands where FileManager.default.isExecutableFile(atPath: cmd.path) {
-                    let proc = Process()
-                    proc.executableURL = URL(fileURLWithPath: cmd.path)
-                    proc.arguments = cmd.args
-                    let outPipe = Pipe()
-                    let errPipe = Pipe()
-                    proc.standardOutput = outPipe
-                    proc.standardError = errPipe
-                    do {
-                        try proc.run()
-                        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                        proc.waitUntilExit()
-                        if proc.terminationStatus == 0 && !outData.isEmpty {
-                            cont.resume(returning: outData)
-                            return
-                        }
-                    } catch {
-                        continue
-                    }
-                }
-                cont.resume(throwing: ANAHostCaptureError.unsupportedPlatform(
-                    "No Wayland (`grim`) or X11 (`import`) capture tool available; pass --image <png> for headless sharing."
-                ))
-            }
-        }
-        return try ANAPNGDecoder.decode(pngData)
-
+        return true
         #else
-        throw ANAHostCaptureError.unsupportedPlatform(
-            "Host display capture is unavailable on WASI; pass a decoded ANARGBAImage or PNG buffer."
+        return false
+        #endif
+    }
+
+    /// Enumerate all shareable host displays and visible on-screen windows asynchronously
+    /// without blocking Swift's cooperative thread pool.
+    public static func listCaptureSources() async throws -> ANAHostCaptureSources {
+        #if os(macOS)
+        return try await listCaptureSourcesMacOS()
+        #elseif os(Linux)
+        return try await listCaptureSourcesLinux()
+        #else
+        return ANAHostCaptureSources(
+            displays: [],
+            windows: [],
+            backend: "unsupported (WASI)",
+            permissionGranted: false
         )
         #endif
+    }
+
+    /// Resolve a requested `ANAHostCaptureTarget` against an enumerated `ANAHostCaptureSources` snapshot.
+    public static func resolveTarget(
+        _ target: ANAHostCaptureTarget,
+        in sources: ANAHostCaptureSources
+    ) throws -> ANAResolvedCaptureTarget {
+        switch target {
+        case .display(let index):
+            let clamped = max(1, index)
+            if let match = sources.displays.first(where: { $0.index == clamped }) {
+                return ANAResolvedCaptureTarget(
+                    display: match,
+                    width: match.width,
+                    height: match.height,
+                    label: match.name
+                )
+            }
+            if let first = sources.displays.first, clamped == 1 {
+                return ANAResolvedCaptureTarget(
+                    display: first,
+                    width: first.width,
+                    height: first.height,
+                    label: first.name
+                )
+            }
+            throw ANAHostCaptureError.sourceNotFound(
+                "Display \(clamped) not found (\(sources.displays.count) display(s) available)."
+            )
+
+        case .displayNamed(let query):
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let numeric = Int(trimmed) {
+                return try resolveTarget(.display(index: numeric), in: sources)
+            }
+            let lower = trimmed.lowercased()
+            if let exact = sources.displays.first(where: {
+                $0.nativeID.lowercased() == lower || $0.name.lowercased() == lower
+            }) {
+                return ANAResolvedCaptureTarget(
+                    display: exact,
+                    width: exact.width,
+                    height: exact.height,
+                    label: exact.name
+                )
+            }
+            if let partial = sources.displays.first(where: {
+                $0.nativeID.lowercased().contains(lower) || $0.name.lowercased().contains(lower)
+            }) {
+                return ANAResolvedCaptureTarget(
+                    display: partial,
+                    width: partial.width,
+                    height: partial.height,
+                    label: partial.name
+                )
+            }
+            throw ANAHostCaptureError.sourceNotFound("Display '\(trimmed)' not found.")
+
+        case .windowID(let rawID):
+            let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            if let exact = sources.windows.first(where: { $0.id.lowercased() == lower }) {
+                return ANAResolvedCaptureTarget(
+                    window: exact,
+                    width: exact.width,
+                    height: exact.height,
+                    label: exact.displayName
+                )
+            }
+            if let numeric = UInt32(trimmed), numeric > 0,
+               let byNum = sources.windows.first(where: { $0.windowID == numeric }) {
+                return ANAResolvedCaptureTarget(
+                    window: byNum,
+                    width: byNum.width,
+                    height: byNum.height,
+                    label: byNum.displayName
+                )
+            }
+            throw ANAHostCaptureError.sourceNotFound("Window ID '\(trimmed)' not found.")
+
+        case .windowTitle(let query):
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw ANAHostCaptureError.sourceNotFound("Window title query cannot be empty.")
+            }
+            let lower = trimmed.lowercased()
+            // Allow passing a numeric/hex ID via `--window` seamlessly.
+            if let byID = sources.windows.first(where: { $0.id.lowercased() == lower }) {
+                return ANAResolvedCaptureTarget(
+                    window: byID,
+                    width: byID.width,
+                    height: byID.height,
+                    label: byID.displayName
+                )
+            }
+            if let match = sources.windows.first(where: {
+                $0.displayName.lowercased().contains(lower)
+                    || $0.title.lowercased().contains(lower)
+                    || $0.appName.lowercased().contains(lower)
+            }) {
+                return ANAResolvedCaptureTarget(
+                    window: match,
+                    width: match.width,
+                    height: match.height,
+                    label: match.displayName
+                )
+            }
+            throw ANAHostCaptureError.sourceNotFound(
+                "No visible window matching '\(trimmed)'. Run --list-sources to see available windows."
+            )
+        }
+    }
+
+    /// Start a real-time native capture stream (`SCStream` on macOS, `grim` PPM / `ffmpeg` X11 on Linux)
+    /// yielding GPU/pipeline-scaled `ANARGBAImage` frames at `configuration.framesPerSecond`.
+    public static func startStream(
+        configuration: ANAHostCaptureConfiguration = ANAHostCaptureConfiguration()
+    ) async throws -> ANAHostCaptureStream {
+        #if os(macOS)
+        return try await startStreamMacOS(configuration: configuration)
+        #elseif os(Linux)
+        return try await startStreamLinux(configuration: configuration)
+        #else
+        throw ANAHostCaptureError.unsupportedPlatform(
+            "Host screen streaming is unavailable on WASI; pass a decoded ANARGBAImage or PNG/PPM buffer."
+        )
+        #endif
+    }
+
+    /// Capture a single RGBA frame from a host display or window (`SCScreenshotManager` on macOS,
+    /// `grim -t ppm` / `import ppm:-` / `ffmpeg` on Linux).
+    public static func captureFrame(
+        target: ANAHostCaptureTarget = .display(index: 1),
+        maxWidth: Int? = nil,
+        maxHeight: Int? = nil,
+        showsCursor: Bool = true
+    ) async throws -> ANARGBAImage {
+        #if os(macOS)
+        return try await captureFrameMacOS(
+            target: target,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight,
+            showsCursor: showsCursor
+        )
+        #elseif os(Linux)
+        return try await captureFrameLinux(
+            target: target,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight
+        )
+        #else
+        throw ANAHostCaptureError.unsupportedPlatform(
+            "Host display capture is unavailable on WASI; pass a decoded ANARGBAImage or PNG/PPM buffer."
+        )
+        #endif
+    }
+
+    /// Convenience single-frame capture for a 1-based host display index (`1` = primary display).
+    public static func captureDisplay(
+        displayIndex: Int = 1,
+        maxWidth: Int? = nil,
+        maxHeight: Int? = nil
+    ) async throws -> ANARGBAImage {
+        try await captureFrame(
+            target: .display(index: max(1, displayIndex)),
+            maxWidth: maxWidth,
+            maxHeight: maxHeight
+        )
     }
 }

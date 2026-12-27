@@ -391,9 +391,12 @@ aft ana input --transport udp --password-stdin 192.168.10.21 --action click --x 
 aft ana input --transport udp --password-stdin 192.168.10.21 --action key --key o --modifiers command
 aft ana input --transport udp --password-stdin 192.168.10.21 --action type --text "Hello Classic Mac"
 
-# Share host display or a PNG image onto a Classic Mac screen (0x23 sub=4 + 0x03 tile/CLUT stream + 0x05 ARQ)
+# Share a host display, specific window, or PNG/PPM image onto a Classic Mac screen (0x23 sub=4 + 0x03 tile/CLUT stream + 0x05 ARQ)
+# Uses native ScreenCaptureKit on macOS and Wayland grim PPM / X11 ffmpeg x11grab on Linux.
+aft ana share-screen --list-sources
+aft ana share-screen --transport udp --password-stdin --display 1 --fps 5 --duration 30 192.168.10.21
+aft ana share-screen --transport udp --password-stdin --window "Keynote" --fps 5 --duration 30 192.168.10.21
 aft ana share-screen --interface vmenet0 --password-stdin --image slide.png --duration 15 "Lab PowerMac G3"
-aft ana share-screen --transport udp --password-stdin --display 1 --fps 4 --duration 30 192.168.10.21
 aft ana share-screen --interface vmenet0 --password-stdin --image photo.png --encoding 8bit "Lab PowerMac G3"
 
 # Copy Items (0x28/0x0F/0x2A/0x02 dual-fork push without File Sharing) & Quit Applications (0x41)
@@ -424,7 +427,7 @@ aft ana announce --interface vmenet0 "Lab PowerMac G3" --mic --duration 15
 aft ana talk --transport udp 192.168.1.50 --codec pcm --duration 30
 ```
 
-In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows, broadcast a host display, PNG image, or another Classic Mac screen via **Share Screen…**, broadcast **Audio Announce** or two-way **Voice Talk** (**Announce / Talk…** from Chooser or **Actions…** in the Remote Screen toolbar), launch real-time two-way **Text Chat…** windows, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, push dual-fork files/folders (**Copy Items…** with optional **Copy and Open**), quit running applications (**Quit Applications…**), send messages, lock screens, or run remote admin/power actions.
+In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows, broadcast a host display, specific host window, PNG/PPM image, or another Classic Mac screen via **Share Screen…** (`ScreenCaptureKit` on macOS, Wayland `grim` PPM / X11 `ffmpeg x11grab` on Linux), broadcast **Audio Announce** or two-way **Voice Talk** (**Announce / Talk…** from Chooser or **Actions…** in the Remote Screen toolbar), launch real-time two-way **Text Chat…** windows, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, push dual-fork files/folders (**Copy Items…** with optional **Copy and Open**), quit running applications (**Quit Applications…**), send messages, lock screens, or run remote admin/power actions.
 
 ### Timbuktu Pro Remote Control (`aft timbuktu`)
 

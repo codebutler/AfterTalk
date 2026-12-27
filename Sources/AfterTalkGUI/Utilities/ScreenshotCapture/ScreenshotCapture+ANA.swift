@@ -158,17 +158,27 @@ extension ScreenshotCapture {
         NativeWindowManager.shared.dismissAllModals()
         await waitFrames(200)
 
-        // 5b. Classic Mac OS 9 Platinum Share Screen dialog over Chooser (Light + Dark Platinum)
+        // 5b. Classic Mac OS 9 Platinum Share Screen dialog over Chooser (Light + Dark Platinum, Display + Window modes)
         if let first = ana.machines.first {
             let prevAppearance = appState.currentAppearanceMode
             appState.selectAppearanceMode(.light)
             ana.openShareScreenDialog(for: first)
+            ana.shareScreen.sourceKindRaw = ANAShareScreenSourceKind.hostDisplay.rawValue
             await waitFrames(350)
             await snap("ana-share-screen-light.png", in: outputDir, focusedOnly: true)
 
+            ana.shareScreen.sourceKindRaw = ANAShareScreenSourceKind.hostWindow.rawValue
+            await waitFrames(250)
+            await snap("ana-share-screen-window-light.png", in: outputDir, focusedOnly: true)
+
             appState.selectAppearanceMode(.dark)
+            ana.shareScreen.sourceKindRaw = ANAShareScreenSourceKind.hostWindow.rawValue
             await waitFrames(350)
             await snap("ana-share-screen-dark.png", in: outputDir, focusedOnly: true)
+
+            ana.shareScreen.sourceKindRaw = ANAShareScreenSourceKind.hostDisplay.rawValue
+            await waitFrames(250)
+            await snap("ana-share-screen-display-dark.png", in: outputDir, focusedOnly: true)
 
             NativeWindowManager.shared.dismissAllModals()
             ana.shareScreen.showModal = false

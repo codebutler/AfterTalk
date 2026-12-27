@@ -1,9 +1,11 @@
 // ANAShareScreenMCPTests.swift
 // AfterTalkMCPTests
 //
-// End-to-end tests for the `ana_share_screen` MCP tool projecting a PNG image onto
-// an `ANAMockClientAgent` over UDP loopback through the official MCP Client <-> Server
-// JSON-RPC stack and verifying pixel delivery + clean teardown.
+// End-to-end tests for the `ana_share_screen` MCP tool:
+// 1. Source enumeration (`list_sources: true`) returning displays, windows, backend, and permission flag.
+// 2. Projecting a PNG image (`image_path` / `source: "image"`) over UDP loopback against `ANAMockClientAgent`.
+// 3. Projecting a binary P6 PPM image (`image_path`) over UDP loopback via `ANAPPMDecoder`.
+// 4. Validating `source: "window"` argument checks.
 
 #if !os(WASI)
 import Foundation
@@ -14,7 +16,7 @@ import AppleNetworkAssistant
 
 @Suite("MCP ANA Share Screen Tool Tests")
 struct ANAShareScreenMCPTests {
-    @Test("ana_share_screen is registered and projects a PNG image over UDP loopback via MCP")
+    @Test("ana_share_screen supports list_sources discovery and projects PNG & PPM images over UDP loopback via MCP")
     func testANAShareScreenMCPToolEndToEnd() async throws {
         let agent = ANAMockClientAgent(
             configuration: ANAMockClientAgent.Configuration(
@@ -42,6 +44,16 @@ struct ANAShareScreenMCPTests {
         try pngData.write(to: tmpPNG)
         defer { try? FileManager.default.removeItem(at: tmpPNG) }
 
+        // Create a real binary P6 PPM file on disk to test PPM auto-detection via `image_path`.
+        var ppmBytes = Array("P6\n64 48\n255\n".utf8)
+        for _ in 0..<(64 * 48) {
+            ppmBytes.append(contentsOf: [0xE8, 0x40, 0x20])
+        }
+        let tmpPPM = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-mcp-share-\(UUID().uuidString).ppm")
+        try Data(ppmBytes).write(to: tmpPPM)
+        defer { try? FileManager.default.removeItem(at: tmpPPM) }
+
         let config = MCPConfiguration(
             mode: .standalone,
             enabledProfiles: [.remote],
@@ -64,11 +76,30 @@ struct ANAShareScreenMCPTests {
         let toolNames = Set(toolsRes.tools.map(\.name))
         #expect(toolNames.contains("ana_share_screen"))
 
-        // 2. Call `ana_share_screen` through MCP JSON-RPC with `image_path`.
+        // 2. Call `ana_share_screen` with `list_sources: true` (no target required).
+        let listRes = try await client.callTool(
+            name: "ana_share_screen",
+            arguments: ["list_sources": .bool(true)]
+        )
+        #expect(listRes.isError != true)
+        if case .text(let listJSON, _, _) = listRes.content.first,
+           let listData = listJSON.data(using: .utf8),
+           let listDecoded = try JSONSerialization.jsonObject(with: listData) as? [String: Any] {
+            #expect(listDecoded["ok"] as? Bool == true)
+            #expect(listDecoded["backend"] is String)
+            #expect(listDecoded["permission_granted"] is Bool)
+            #expect(listDecoded["displays"] is [[String: Any]])
+            #expect(listDecoded["windows"] is [[String: Any]])
+        } else {
+            Issue.record("Expected JSON payload from ana_share_screen list_sources=true")
+        }
+
+        // 3. Call `ana_share_screen` through MCP JSON-RPC with `source: "image"` & `image_path` (PNG).
         let callResult = try await client.callTool(
             name: "ana_share_screen",
             arguments: [
                 "target": .string("127.0.0.1:\(port)"),
+                "source": .string("image"),
                 "image_path": .string(tmpPNG.path),
                 "mode": .string("tile"),
                 "fps": .double(2.0),
@@ -97,14 +128,43 @@ struct ANAShareScreenMCPTests {
         #expect((decoded["frames_sent"] as? Int ?? 0) >= 1)
         #expect((decoded["packets_sent"] as? Int ?? 0) >= 1)
 
-        let log = await agent.snapshotLog()
-        #expect(log.shareScreenStartCount == 1)
-        #expect(log.shareScreenStopCount == 1)
         let receivedFB = try #require(await agent.receivedSharedScreenFramebuffer())
         let expected = ANAMacSystemPalette.unpackRGB555(ANAMacSystemPalette.packRGB555(r: 0x20, g: 0x90, b: 0xE0))
         #expect(receivedFB.rgba[0] == expected.r)
         #expect(receivedFB.rgba[1] == expected.g)
         #expect(receivedFB.rgba[2] == expected.b)
+
+        // 4. Call `ana_share_screen` with binary P6 PPM image file.
+        let ppmResult = try await client.callTool(
+            name: "ana_share_screen",
+            arguments: [
+                "target": .string("127.0.0.1:\(port)"),
+                "image_path": .string(tmpPPM.path),
+                "mode": .string("tile"),
+                "duration_seconds": .double(0.15),
+                "transport": .object(["type": .string("udp")]),
+                "credentials": .object([
+                    "username": .string("admin"),
+                    "password": .string("secret"),
+                ]),
+                "timeout_seconds": .double(4.0),
+            ]
+        )
+        #expect(ppmResult.isError != true)
+
+        let log = await agent.snapshotLog()
+        #expect(log.shareScreenStartCount == 2)
+        #expect(log.shareScreenStopCount == 2)
+
+        // 5. Verify `source: "window"` without `window_id` / `window_title` returns a clean error.
+        let badWindow = try await client.callTool(
+            name: "ana_share_screen",
+            arguments: [
+                "target": .string("127.0.0.1:\(port)"),
+                "source": .string("window"),
+            ]
+        )
+        #expect(badWindow.isError == true)
     }
 }
 #endif

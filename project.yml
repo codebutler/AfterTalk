@@ -122,6 +122,7 @@ targets:
         NSBonjourServices:
           - _afpovertcp._tcp
         NSLocalNetworkUsageDescription: "AfterTalk needs network access to discover and connect to AFP file servers on your local network."
+        NSMicrophoneUsageDescription: "AfterTalk uses the microphone for Apple Network Assistant Audio Announce and Two-Way Voice Talk with Classic Macs."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk
@@ -134,6 +135,7 @@ targets:
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "AfterTalk needs network access to discover and connect to AFP file servers on your local network."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "AfterTalk uses the microphone for Apple Network Assistant Audio Announce and Two-Way Voice Talk with Classic Macs."
         COMBINE_HIDPI_IMAGES: YES
         CODE_SIGN_STYLE: Automatic
         # The GUI calls into ImGui's C++ API through Swift/C++ interop.
@@ -191,6 +193,9 @@ targets:
       - target: Utilities
       - target: Shared
       - sdk: FSKit.framework
+      - sdk: ScreenCaptureKit.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
       - target: AfterTalkFS
         embed: true
         codeSign: true

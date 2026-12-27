@@ -456,6 +456,78 @@ public actor ANAShareScreenSession {
         try await session.sendKeepalive()
     }
 
+    /// Consume live `ANARGBAImage` frames from an `ANAHostCaptureStream` (macOS `ScreenCaptureKit`,
+    /// Linux `grim` PPM / `ffmpeg` X11, or a synthetic test stream) and broadcast only changed
+    /// dirty tiles / scanline rects onto the Classic Mac workstation.
+    ///
+    /// Automatically enforces optional `duration`, transmits periodic `0x03 sub=8` + `0x2C`
+    /// keepalives while the shared screen is static, reacts promptly to client leave (`0x23 sub=7`),
+    /// and stops `captureStream` cleanly on completion, error, or cancellation.
+    public nonisolated func stream(
+        from captureStream: ANAHostCaptureStream,
+        duration: Duration? = nil,
+        onStatsUpdate: (@Sendable (ANAShareScreenStats) async -> Void)? = nil
+    ) async throws {
+        let deadlineTask: Task<Void, Never>? = duration.map { limit in
+            Task {
+                try? await Task.sleep(for: limit)
+                captureStream.stop()
+            }
+        }
+        let keepalivePoll = Duration.seconds(2)
+        let keepaliveCadence = Duration.seconds(5)
+        let watchdogTask = Task { [weak self] in
+            var lastKeepalive = ContinuousClock.now
+            while !Task.isCancelled {
+                try? await Task.sleep(for: keepalivePoll)
+                guard !Task.isCancelled else { break }
+                guard let self else {
+                    captureStream.stop()
+                    break
+                }
+                let stillActive = await self.active
+                if !stillActive {
+                    captureStream.stop()
+                    break
+                }
+                if ContinuousClock.now - lastKeepalive >= keepaliveCadence {
+                    try? await self.sendKeepalive()
+                    lastKeepalive = ContinuousClock.now
+                }
+            }
+        }
+        defer {
+            deadlineTask?.cancel()
+            watchdogTask.cancel()
+            captureStream.stop()
+        }
+
+        // Pace to `options.framesPerSecond` by sleeping any remaining frame gap rather than
+        // discarding frames, so the final resting frame after an animation is never lost while
+        // `.bufferingNewest(1)` on `captureStream` coalesces any excess frames cleanly.
+        let minGapMs = max(16, Int(((1000.0 / max(0.5, options.framesPerSecond)) * 0.85).rounded()))
+        let minFrameGap = Duration.milliseconds(minGapMs)
+        var isFirstFrame = true
+        var lastSentAt: ContinuousClock.Instant? = nil
+
+        for try await frame in captureStream {
+            guard !Task.isCancelled, await self.active else { break }
+            if !isFirstFrame, let last = lastSentAt {
+                let elapsed = ContinuousClock.now - last
+                if elapsed < minFrameGap {
+                    try? await Task.sleep(for: minFrameGap - elapsed)
+                    guard !Task.isCancelled, await self.active else { break }
+                }
+            }
+            _ = try await self.sendFrame(frame, forceKeyFrame: isFirstFrame)
+            isFirstFrame = false
+            lastSentAt = ContinuousClock.now
+            if let onStatsUpdate {
+                await onStatsUpdate(await self.stats)
+            }
+        }
+    }
+
     /// Stop Share Screen cleanly, sending `0x03 sub=0x10` (stream stop) and `0x23 sub=6`
     /// (`remoteStop`, `ARD Agent` `Handler_0x23 case 6`) followed by unregistering callbacks.
     public func stop() async {
