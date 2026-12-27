@@ -24,5 +24,7 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AfterTalk needs network access to discover and connect to AFP file servers on your local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AfterTalk uses the microphone for Apple Network Assistant Audio Announce and Two-Way Voice Talk with Classic Macs.</string>
 </dict>
 </plist>
