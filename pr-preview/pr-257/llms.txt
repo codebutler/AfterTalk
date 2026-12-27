@@ -1,6 +1,6 @@
 # AfterTalk
 
-> Connect vintage Macs with the modern world. File sharing, printing, web browsing, remote screen control, and more. Link AppleTalk networks with friends over the internet. Automate with AI agents and AppleScript.
+> Everything you need to connect vintage Macs with the modern world. File sharing, printing, web browsing, remote screen control, and more. Link AppleTalk networks with friends over the internet. Automate with AI agents and AppleScript.
 
 ## Getting started
 
@@ -22,7 +22,7 @@
 - [Retro Proxy](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/retro-proxy/): Browse current websites in Netscape, Internet Explorer or Classilla on a vintage Mac.
 - [Retro TLS Bridge](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/tls-bridge/): Connect plaintext classic Mac email, IRC, and Usenet clients to modern TLS 1.3 and STARTTLS servers.
 - [MacIP](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/macip/): Give a vintage Mac on an AppleTalk network, including LocalTalk, an internet connection.
-- [Easy peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/peers/): Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
+- [Internet peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/peers/): Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
 - [Dial-In](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/dial-in/): Connect a Mac through its serial port, a modem or an emulator’s virtual cable.
 - [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/routing/): Let Macs on different AppleTalk networks find one another in the Chooser.
 - [Time Server](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.

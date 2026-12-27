@@ -1,6 +1,6 @@
 # AfterTalk
 
-> Connect vintage Macs with the modern world. File sharing, printing, web browsing, remote screen control, and more. Link AppleTalk networks with friends over the internet. Automate with AI agents and AppleScript.
+> Everything you need to connect vintage Macs with the modern world. File sharing, printing, web browsing, remote screen control, and more. Link AppleTalk networks with friends over the internet. Automate with AI agents and AppleScript.
 
 ## Getting started
 
@@ -22,7 +22,7 @@
 - [Retro Proxy](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/retro-proxy/): Browse current websites in Netscape, Internet Explorer or Classilla on a vintage Mac.
 - [Retro TLS Bridge](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/tls-bridge/): Connect plaintext classic Mac email, IRC, and Usenet clients to modern TLS 1.3 and STARTTLS servers.
 - [MacIP](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/macip/): Give a vintage Mac on an AppleTalk network, including LocalTalk, an internet connection.
-- [Easy peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/peers/): Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
+- [Internet peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/peers/): Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
 - [Dial-In](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/dial-in/): Connect a Mac through its serial port, a modem or an emulator’s virtual cable.
 - [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/routing/): Let Macs on different AppleTalk networks find one another in the Chooser.
 - [Time Server](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
@@ -61,6 +61,11 @@ Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTal
 1. In **Setup Assistant**, click **Continue**. On macOS, install the **AfterTalk Helper** under **System Integration** so AfterTalk can use physical Ethernet for AppleTalk.
 2. Choose any services you want to start right away (file sharing, virtual printers, or Retro Proxy). If you only want to browse a vintage Mac’s disk first, leave them off.
 3. Click **Finish**. You can reopen the assistant anytime from **File → Setup Assistant…**.
+
+![AfterTalk Setup Assistant welcome window listing the guided setup steps](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/wizard-welcome.png)
+![AfterTalk Setup Assistant welcome window listing the guided setup steps](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/wizard-welcome.png)
+
+*AfterTalk Setup Assistant*
 
 ## 3. Connect your vintage Mac
 
@@ -336,6 +341,11 @@ Open a vintage Mac’s shared disk in AfterTalk to browse its folders and copy f
 4. Choose **Registered User** and enter the account name and password for that Mac. Use **Guest** only if the server allows it. Click **Connect**.
 5. Select a volume. Under **Open with**, choose **AfterTalk** and click **Open**.
 
+![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/chooser.png)
+![AfterTalk Chooser showing AppleShare servers discovered on the network and saved servers](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/chooser.png)
+
+*The Chooser in AfterTalk*
+
 ## Make a copy
 
 Double-click a folder to look inside. Right-click a file and choose **Get Info** to check its size and type before copying.
@@ -343,6 +353,16 @@ Double-click a folder to look inside. Right-click a file and choose **Get Info**
 - To bring a file here, right-click it, choose **Download…** and select a destination. For a folder, choose **Download Folder…**.
 - To send files to the Mac, open a writable folder, right-click the background and choose **Upload Files…**.
 - To carry a classic application on a drive that may discard its Mac-specific data, choose **Export as MacBinary (.bin)…**. [Decode the file](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/archives/) before using it again.
+
+![AfterTalk Finder window showing Macintosh HD in Icon View with classic Mac folders, Finder labels, and applications](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/finder-window.png)
+![AfterTalk Finder window showing Macintosh HD in Icon View with classic Mac folders, Finder labels, and applications](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/finder-window.png)
+
+*Browsing a vintage Mac’s shared disk in AfterTalk*
+
+![AfterTalk Get Info window for SimpleText showing data and resource fork sizes, Finder label, and Type and Creator codes](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/get-info.png)
+![AfterTalk Get Info window for SimpleText showing data and resource fork sizes, Finder label, and Type and Creator codes](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/get-info.png)
+
+*Inspecting a classic Mac application with Get Info*
 
 If you want other programs on your computer to work directly with the shared files, [mount the disk with Finder or FUSE](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/mounts/).
 
@@ -412,6 +432,11 @@ AfterTalk can open a copy of a Mac disk and extract just the files you need. You
 2. Open the folders on the image until you find the item you want.
 3. Right-click the item, choose **Extract to Disk…** and pick a destination.
 
+![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/disk-image.png)
+![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/disk-image.png)
+
+*Browsing a Disk Copy 4.2 HFS disk image in AfterTalk*
+
 ## Unpack a file on a shared disk
 
 Right-click one archive at a time. For a StuffIt file (`.sit`), choose **Extract StuffIt Archive…**. For MacBinary (`.bin`) or BinHex (`.hqx`), choose **Decode MacBinary/BinHex…**.
@@ -419,6 +444,11 @@ Right-click one archive at a time. For a StuffIt file (`.sit`), choose **Extract
 On a writable volume, AfterTalk unpacks the file on the server. On a read-only volume, it asks for a local folder instead.
 
 A classic Mac file can have a second part called a *resource fork*. It can contain icons, sounds or even application code. Right-click a file with a resource fork and choose **View Resources** to explore it.
+
+![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/resource-viewer.png)
+![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/resource-viewer.png)
+
+*Inspecting a classic Mac application’s resource fork*
 
 ## Work with local files in Terminal
 
@@ -525,6 +555,11 @@ AfterTalk shares a folder on your Mac or Linux computer as a disk that vintage M
 
 To connect by IP address as well, select **Enable TCP/IP**. Mac OS 8.5 through 9 can also find the server in Network Browser if you select **Advertise via SLP**.
 
+![AppleShare settings in AfterTalk sharing two folders over AppleTalk and TCP/IP with Bonjour and SLP enabled](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/appleshare.png)
+![AppleShare settings in AfterTalk sharing two folders over AppleTalk and TCP/IP with Bonjour and SLP enabled](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/appleshare.png)
+
+*AppleShare file sharing settings in AfterTalk*
+
 ## Open the disk on the vintage Mac
 
 1. Choose **Apple menu → Chooser**, make sure AppleTalk is **Active** and select **AppleShare**.
@@ -562,8 +597,19 @@ AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appe
 2. Enter a **Base Name** you’ll recognize, such as `AfterTalk`. Under **Share on**, choose the network connection the vintage Mac uses.
 3. Select the printers to offer. Choose **LaserWriter (PostScript)** for Macs with the LaserWriter 8 driver, and the ImageWriter, DeskWriter or StyleWriter models that match the Mac’s other printer drivers.
 4. Set **Destination** to **Save as PDF**. Click **Choose…** next to **Output Folder**, pick a folder and click **Start**.
+
+![Printing settings in AfterTalk with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/printing.png)
+![Printing settings in AfterTalk with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/printing.png)
+
+*Printing settings in AfterTalk*
+
 5. On the vintage Mac, open **Apple menu → Chooser**. Select the printer driver, then the AfterTalk printer, and close the Chooser.
 6. Open a document and choose **File → Print**. To follow the job, click **Activity…** in Printing settings.
+
+![Printing Activity window in AfterTalk showing active virtual printers and five recent PAP and LPR print jobs](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/printing-activity.png)
+![Printing Activity window in AfterTalk showing active virtual printers and five recent PAP and LPR print jobs](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/printing-activity.png)
+
+*Printing Activity showing recent print jobs*
 
 ![The Mac OS 9.2.2 Chooser with AfterTalk ImageWriter II available as a printer](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/classic/chooser-printer.png)
 
@@ -774,8 +820,8 @@ Retro TLS Bridge runs independently of [Retro Proxy](https://codebutler.github.i
 3. Pick a ready-made service from **Presets**, or enter a **Local** port, the upstream `host:port`, and the TLS mode, then click **Add**.
 4. Make sure the **On** checkbox is checked for each rule you want active, then click **Start**.
 
-![Retro Proxy and Retro TLS Bridge settings in AfterTalk with four forwarded ports](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/proxy.png)
-![Retro Proxy and Retro TLS Bridge settings in AfterTalk with four forwarded ports](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/proxy.png)
+![Retro TLS Bridge settings in AfterTalk forwarding five IRC, IMAP, POP3, SMTP STARTTLS, and Usenet ports](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/tls-bridge.png)
+![Retro TLS Bridge settings in AfterTalk forwarding five IRC, IMAP, POP3, SMTP STARTTLS, and Usenet ports](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/tls-bridge.png)
 
 *Retro TLS Bridge rules in Settings → Proxy*
 
@@ -806,6 +852,11 @@ In your classic Mac email, IRC, or news client, set the server address to the co
 - Over [Dial-In](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/dial-in/) PPP, enter `192.168.200.1`.
 
 Disable SSL/TLS inside the classic Mac application itself — AfterTalk handles encryption on the upstream side. Click **Activity…** in Proxy settings to inspect active sessions and transfer counts.
+
+![Proxy Activity window in AfterTalk filtered to TLS Bridge showing active IRC, IMAPS, SMTP STARTTLS, and NNTPS sessions](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/tls-bridge-activity.png)
+![Proxy Activity window in AfterTalk filtered to TLS Bridge showing active IRC, IMAPS, SMTP STARTTLS, and NNTPS sessions](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/tls-bridge-activity.png)
+
+*Proxy Activity filtered to Retro TLS Bridge sessions*
 
 Because the leg between your vintage Mac and AfterTalk is plaintext, run Retro TLS Bridge only on a private network you trust.
 
@@ -867,7 +918,7 @@ Replace `en0` with the Ethernet interface connected to the Mac. For an emulator 
 aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 ```
 
-# Easy peering
+# Internet peering
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/peers/
 
@@ -896,6 +947,11 @@ Connections are end-to-end encrypted and isolated per peer. Friends who connect 
 
 If a peer appears offline, click **Activity…** in Peers settings to check direct UDP connectivity and relay status.
 
+![Peers Activity window in AfterTalk showing connected direct and relayed peers, AppleTalk network aliases, and Open in Chooser](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/peers-activity.png)
+![Peers Activity window in AfterTalk showing connected direct and relayed peers, AppleTalk network aliases, and Open in Chooser](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/peers-activity.png)
+
+*Peers Activity showing direct and relayed connections*
+
 ## Manage peers from Terminal
 
 The first command prints your peer code and fingerprint. The second generates an invite link, and the third lists saved peers and pending requests.
@@ -920,11 +976,21 @@ AfterTalk answers calls from a vintage Mac’s modem or serial port. A Mac that 
 4. Enter a **Username** and **Password** for the Mac and clear **Allow Guest Dial-In Access**. For PPP, choose a **PPP Subnet** distinct from your local network. For AppleTalk, check the **Network** number and **Zone**.
 5. Click **Start**, then **Activity…** to watch for the call.
 
+![Dial-In settings in AfterTalk configured for Auto ARAP and PPP on a USB serial port and TCP port 2323](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/dial-in.png)
+![Dial-In settings in AfterTalk configured for Auto ARAP and PPP on a USB serial port and TCP port 2323](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/dial-in.png)
+
+*Dial-In settings in AfterTalk*
+
 ## Call from the Mac
 
 Connect with FreePPP or Open Transport PPP for internet access, or Apple Remote Access for AppleTalk. Use the account you set up in AfterTalk. Dial-In Activity shows the assigned address and the amount of data transferred.
 
 With the default PPP subnet, the Mac can reach AfterTalk at `192.168.200.1`. If [Retro Proxy](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/retro-proxy/) is running, use that address and port `1984` in the browser’s web proxy settings.
+
+![Dial-In Activity window in AfterTalk showing connected ARAP 2.0 and PPP clients and the live session log](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/dial-in-activity.png)
+![Dial-In Activity window in AfterTalk showing connected ARAP 2.0 and PPP clients and the live session log](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/dial-in-activity.png)
+
+*Dial-In Activity showing connected ARAP and PPP clients*
 
 ## Identify a serial adapter from Terminal
 
@@ -957,7 +1023,7 @@ AfterTalk can route AppleTalk between two networks, such as a LocalTalk network 
 
 Select **Non-Seed** to learn network numbers and zones from the existing router. **Soft-Seed** looks for a router first and uses the numbers and zones you entered if it finds none. Keep the number ranges on different networks separate.
 
-For a connection to a remote Apple Internet Router, open **AURP Tunnels**. To connect to another AfterTalk user over the internet, see [Easy peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/peers/).
+For a connection to a remote Apple Internet Router, open **AURP Tunnels**. To connect to another AfterTalk user over the internet, see [Internet peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/peers/).
 
 ## Start a router from Terminal
 
@@ -988,6 +1054,11 @@ AfterTalk can set a vintage Mac’s clock over the network. Mac OS 8.5 through 9
 
 You can enable both services if your Macs span several generations.
 
+![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running alongside recent client syncs](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/time.png)
+![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running alongside recent client syncs](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/time.png)
+
+*Time Server settings and recent syncs in AfterTalk*
+
 ## Check the server from Terminal
 
 Run this on the host to test its network time responder. To test from another computer, substitute the host’s local IP address.
@@ -1008,6 +1079,11 @@ AfterTalk can start compatible PowerPC Macs from a system image on your network 
 2. On the host, put a compatible `.nbi` bundle or a matching `Mac OS ROM` file and `.img` system disk image in your NetBoot images folder.
 3. Open **Settings → NetBoot**. Click **Choose…** beside **Images Folder** and select the folder. Click **Rescan** and check the **NetBoot Images** list for the expected system.
 4. Set **Server IP** to the host’s address on that Ethernet network. Check that AfterTalk can use UDP ports `67` and `69` and TCP port `548`. The host may require special permission to open these ports.
+
+![NetBoot settings in AfterTalk showing two discovered Mac OS 9 PowerPC NetBoot images with BSDP, TFTP, and AFP running](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/netboot.png)
+![NetBoot settings in AfterTalk showing two discovered Mac OS 9 PowerPC NetBoot images with BSDP, TFTP, and AFP running](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/netboot.png)
+
+*NetBoot settings in AfterTalk*
 
 ## Start the Mac
 
@@ -1156,10 +1232,20 @@ An assistant that supports the Model Context Protocol (MCP) can use AfterTalk to
 ## Connect through the desktop app
 
 1. Open **Settings → MCP**. Select **Read-Only Mode** and click **Start** if the server is off.
-2. Click **Copy MCP Config JSON**. Add the `aftertalk` entry to your client's `mcpServers` configuration. Keep any other entries you use.
+2. Click **Agent Instructions…** to open the guided setup window for Claude Code, Claude Desktop, Codex, Cursor, VS Code, or other MCP clients, and copy the command or JSON snippet for your assistant.
 3. To require the desktop app's approval and access settings, add `"--require-gui"` after `"mcp"` in the `args` array. Without that flag, the command can run independently if the app is unavailable.
 4. Reload the client. In AfterTalk's **Clients** list, select the pending request from your client and click **Approve**.
 5. Ask “Which file servers can you find on my network?” Click **Activity…** to see what the assistant called. To withdraw access, select the client and click **Revoke**.
+
+![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/mcp.png)
+![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/mcp.png)
+
+*MCP settings and client approval in AfterTalk*
+
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP URL](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/mcp-agent-instructions.png)
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP URL](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/mcp-agent-instructions.png)
+
+*Agent Setup Instructions in AfterTalk*
 
 ## Run without the desktop app
 
@@ -1191,6 +1277,11 @@ https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/embed/
 - **Browser-to-browser networks.** With the [sample web client](https://github.com/codebutler/AfterTalk/tree/main/scripts/wasm/web), two browsers, or a browser and AfterTalk, connect over WebRTC as [Trusted Peers](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/peers/). JavaScript handles discovery and the connection, and the module handles AppleTalk and file sharing.
 
 The web page supplies the network connection and the storage. The module doesn’t open network connections of its own.
+
+![Live browser page running AfterTalkEmbed.wasm in Google Chrome with two WebAssembly AppleTalk stations completing NBP discovery, AFP login, volume listing, and file reads](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/light/wasm-embed.png)
+![Live browser page running AfterTalkEmbed.wasm in Google Chrome with two WebAssembly AppleTalk stations completing NBP discovery, AFP login, volume listing, and file reads](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/gui/dark/wasm-embed.png)
+
+*Two `AfterTalkEmbed.wasm` stations exchanging AppleTalk and AFP frames in Google Chrome*
 
 ## Get the module
 
