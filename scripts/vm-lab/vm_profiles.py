@@ -65,7 +65,7 @@ PROFILES: Dict[str, VMProfile] = {
         display_geometry="800x600x24",
         macemu_subdir="macos755",
         disk_candidates=("MacOS7.5.5.img", "disk.qcow2", "disk.img"),
-        pram_candidates=("pram-32bit.img", "pram.img"),
+        pram_candidates=("pram-color.img", "pram-32bit.img", "pram.img"),
         rom_candidates=("quadra.rom", "q800.rom"),
         declrom_filename="declrom",
         zone_segment="zone-a",
@@ -88,7 +88,7 @@ PROFILES: Dict[str, VMProfile] = {
         display_geometry="800x600x24",
         macemu_subdir="macos761",
         disk_candidates=("MacOS7.6.1.hda", "disk.qcow2", "disk.img"),
-        pram_candidates=("pram-24bit.img", "pram.img"),
+        pram_candidates=("pram-color.img", "pram-24bit.img", "pram.img"),
         rom_candidates=("quadra.rom", "q800.rom"),
         declrom_filename="declrom",
         zone_segment="zone-a",
@@ -108,10 +108,14 @@ PROFILES: Dict[str, VMProfile] = {
         computer_name="AfterTalk-81",
         needs_rom=True,
         needs_pram=True,
-        display_geometry="800x600x24",
+        # QEMU q800 macfb maps 640x480/800x600 to Multiscan VGA (sRsrc 0xcb/0xeb),
+        # which Mac OS 8.1 Display Manager resets at startup to 640x480 1-bit B&W.
+        # 1152x870x8 selects Apple 21" Color Display (sRsrc 0xcf), matching
+        # pram-color.img (0x48..0x4d = 83 cf cf 00 09 00) and booting in full color.
+        display_geometry="1152x870x8",
         macemu_subdir="macos81",
         disk_candidates=("MacOS8.1.img", "disk.qcow2", "disk.img"),
-        pram_candidates=("pram-24bit.img", "pram.img"),
+        pram_candidates=("pram-color.img", "pram-24bit.img", "pram.img"),
         rom_candidates=("quadra.rom", "q800.rom"),
         declrom_filename="declrom",
         zone_segment="zone-b",
@@ -262,6 +266,35 @@ def _first_existing(search_dirs: List[Path], names: Tuple[str, ...]) -> Optional
     return None
 
 
+def _is_populated_pram(path: Path) -> bool:
+    """Return True if a PRAM file exists, is non-empty, and has at least one non-zero byte."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    return bool(data) and any(byte != 0 for byte in data)
+
+
+def _first_populated_pram(search_dirs: List[Path], names: Tuple[str, ...]) -> Optional[Path]:
+    """Return the first existing PRAM candidate with non-zero bytes, skipping all-zero files.
+
+    Falls back to the first existing PRAM file only if every existing candidate is all zeroes.
+    """
+    first_existing: Optional[Path] = None
+    for directory in search_dirs:
+        if not directory.is_dir():
+            continue
+        for name in names:
+            cand = directory / name
+            if not cand.is_file():
+                continue
+            if first_existing is None:
+                first_existing = cand
+            if _is_populated_pram(cand):
+                return cand
+    return first_existing
+
+
 def discover_vm_assets(
     profile: VMProfile,
     vm_dir: Path,
@@ -289,7 +322,7 @@ def discover_vm_assets(
 
     pram: Optional[Path] = None
     if profile.needs_pram:
-        pram = _first_existing(search_dirs, profile.pram_candidates) or (vm_subdir / profile.pram_candidates[0])
+        pram = _first_populated_pram(search_dirs, profile.pram_candidates) or (vm_subdir / profile.pram_candidates[0])
 
     declrom: Optional[Path] = None
     if profile.declrom_filename:
@@ -384,7 +417,26 @@ def init_vm_dir(
                     for key, val in custom.items():
                         if key == "source":
                             continue
-                        if key in ("disk", "rom", "pram", "declrom", "sharedDir"):
+                        if key == "pram":
+                            custom_path = Path(str(val)) if val else None
+                            discovered_path = Path(str(merged["pram"])) if merged.get("pram") else None
+                            if custom_path and custom_path.is_file():
+                                prof = PROFILES[vm_id]
+                                should_upgrade = False
+                                if discovered_path and _is_populated_pram(discovered_path):
+                                    if not _is_populated_pram(custom_path):
+                                        should_upgrade = True
+                                    elif (
+                                        custom_path.parent == discovered_path.parent
+                                        and custom_path.name in prof.pram_candidates
+                                        and discovered_path.name in prof.pram_candidates
+                                        and prof.pram_candidates.index(discovered_path.name)
+                                        < prof.pram_candidates.index(custom_path.name)
+                                    ):
+                                        should_upgrade = True
+                                if not should_upgrade:
+                                    merged[key] = val
+                        elif key in ("disk", "rom", "declrom", "sharedDir"):
                             if val and Path(str(val)).exists():
                                 merged[key] = val
                         else:
