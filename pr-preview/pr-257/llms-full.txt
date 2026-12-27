@@ -80,7 +80,7 @@ AfterTalk publishes prebuilt, checksummed downloads on [GitHub Releases](https:/
 
 ## macOS
 
-The prebuilt macOS app (`AfterTalk-<version>-macOS.dmg`) requires **macOS 26 or later** (Apple Silicon) and includes the desktop app, bundled `aft` CLI, background **AfterTalk Helper**, and native Finder FSKit mounting.
+The prebuilt macOS app (`AfterTalk-<version>-macOS.dmg`) requires **macOS 26 or later** (**Apple Silicon & Intel**, Universal) and includes the desktop app, bundled `aft` CLI, background **AfterTalk Helper**, and native Finder FSKit mounting.
 
 1. Download `AfterTalk-<version>-macOS.dmg` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases). The disk image is signed and notarized by Apple.
 2. Open the disk image, drag **AfterTalk** to your **Applications** folder, and open it from there.
@@ -90,7 +90,7 @@ The `aft` command-line tool is bundled inside the app at `/Applications/AfterTal
 
 If you are on **macOS 15**, you can build the `aft` CLI and SwiftPM desktop app from source (see [Build from source](https://codebutler.github.io/AfterTalk/pr-preview/pr-257/docs/install/#build-from-source) below; native Finder FSKit mounting requires macOS 26+).
 
-## Debian, Ubuntu and Raspberry Pi OS (`.deb`)
+## Debian, Ubuntu and Raspberry Pi OS (APT & `.deb`)
 
 Prebuilt Linux packages statically link the Swift runtime and target a Debian 12 Bookworm (`glibc 2.36`) baseline, so no Swift installation is required. They run on Debian 12+, Ubuntu 22.04/24.04+, and 64-bit Raspberry Pi OS Bookworm and Trixie (Pi 3, 4, 5, and Zero 2 W).
 
@@ -99,7 +99,35 @@ Choose the package that matches your system:
 - **Desktop app + CLI (`aftertalk`):** Full desktop app (Wayland and X11, OpenGL 3.3 Core with automatic OpenGL ES 3.0 fallback on Raspberry Pi 4 and 5) plus `aft` and FUSE 3 mounting.
 - **Headless CLI (`aftertalk-cli`):** Only the `aft` command-line tool, with zero GUI dependencies. Recommended for Raspberry Pi OS Lite and headless servers.
 
-Pick `amd64` for Intel or AMD PCs, or `arm64` for 64-bit ARM and Raspberry Pi:
+### Self-hosted APT repository (recommended)
+
+Add AfterTalk’s GPG-signed APT repository (`amd64` and `arm64`) to install and receive upgrades with `apt`:
+
+```bash
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt/aftertalk-archive-keyring.gpg \
+  | sudo tee /etc/apt/keyrings/aftertalk-archive-keyring.gpg >/dev/null
+
+sudo tee /etc/apt/sources.list.d/aftertalk.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/aftertalk-archive-keyring.gpg
+EOF
+
+sudo apt update
+
+# Desktop app + CLI
+sudo apt install aftertalk
+
+# Or headless CLI only (Raspberry Pi OS Lite / servers)
+sudo apt install aftertalk-cli
+```
+
+### Manual `.deb` download
+
+If you prefer to download a `.deb` directly from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases), pick `amd64` for Intel or AMD PCs, or `arm64` for 64-bit ARM and Raspberry Pi:
 
 ```bash
 # Desktop package (x86_64)
@@ -124,9 +152,36 @@ chmod +x AfterTalk-<version>-linux-x86_64.AppImage
 
 LocalTalk over UDP, AURP, TCP/IP, and Easy Peering work with zero privileges inside the AppImage. For native raw Ethernet (`AF_PACKET`), use the `.deb` or Arch package, or grant capabilities to an unpacked binary.
 
-## Arch Linux and Omarchy (`PKGBUILD`)
+## Arch Linux and Omarchy (Pacman)
 
-Ready-to-build packaging files live in [`packaging/arch/`](https://github.com/codebutler/AfterTalk/tree/main/packaging/arch) for both `x86_64` and `aarch64`:
+### Self-hosted Pacman repository (recommended)
+
+Install GPG-signed prebuilt packages for both `x86_64` and `aarch64` directly with `pacman` — no AUR helper required:
+
+```bash
+# 1. Import and trust the AfterTalk signing key
+curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/aftertalk-archive-keyring.gpg \
+  -o /tmp/aftertalk-archive-keyring.gpg
+KEY_FPR="$(gpg --show-keys --with-colons /tmp/aftertalk-archive-keyring.gpg | awk -F: '/^fpr/ { print $10; exit }')"
+sudo pacman-key --add /tmp/aftertalk-archive-keyring.gpg
+sudo pacman-key --lsign-key "$KEY_FPR"
+rm -f /tmp/aftertalk-archive-keyring.gpg
+
+# 2. Add the [aftertalk] repository to /etc/pacman.conf
+sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
+
+[aftertalk]
+SigLevel = Required DatabaseOptional
+Server = https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/arch/$arch
+EOF
+
+# 3. Install AfterTalk (and upgrade later with `sudo pacman -Syu`)
+sudo pacman -Syu aftertalk
+```
+
+### Local `PKGBUILD`
+
+Ready-to-build packaging files also live in [`packaging/arch/`](https://github.com/codebutler/AfterTalk/tree/main/packaging/arch) for both `x86_64` and `aarch64`:
 
 - **`PKGBUILD` (`aftertalk`):** Builds from source (requires Swift 6.2+, `sdl3`, `libgl`, `libpng`, and `fuse3`).
 - **`PKGBUILD-bin` (`aftertalk-bin`):** Packages the prebuilt release tarball (`AfterTalk-<version>-linux-<arch>.tar.gz`) without needing a Swift toolchain.
@@ -398,13 +453,13 @@ View live pass rates, per-OS results, and screenshots in the interactive [Compat
 
 ## Modern host platforms
 
-| Host platform                                    | Desktop App    | CLI (`aft`)    | Native Mounts  | Auto-Update     | Notes                                 |
-| ------------------------------------------------ | -------------- | -------------- | -------------- | --------------- | ------------------------------------- |
-| **macOS 26+** (Apple Silicon)                    | Yes            | Yes            | Finder (FSKit) | Yes (Sparkle 2) | Signed .dmg & EtherTalk Helper        |
-| **macOS 15+ (source)** (Swift 6.2+)              | Yes            | Yes            | —              | —               | Build from source, no Finder FSKit    |
-| **Linux (x86_64 & arm64)** (glibc 2.36+)         | Yes            | Yes            | FUSE 3         | Yes (APT / AUR) | Wayland & X11, .deb / Arch / AppImage |
-| **Raspberry Pi (64-bit)** (Pi 3, 4, 5, Zero 2 W) | Yes (Pi 4 / 5) | Yes            | FUSE 3         | Yes (APT)       | Headless CLI .deb, GLES 3.0 on Pi 4/5 |
-| **WebAssembly** (WASI reactor)                   | Browser module | Yes (Node 22+) | Host API       | —               | Pure-Swift AfterTalkEmbed.wasm        |
+| Host platform                                    | Desktop App    | CLI (`aft`)    | Native Mounts  | Auto-Update        | Notes                                    |
+| ------------------------------------------------ | -------------- | -------------- | -------------- | ------------------ | ---------------------------------------- |
+| **macOS 26+** (Apple Silicon & Intel)            | Yes            | Yes            | Finder (FSKit) | Yes (Sparkle 2)    | Universal signed .dmg & EtherTalk Helper |
+| **macOS 15+ (source)** (Swift 6.2+)              | Yes            | Yes            | —              | —                  | Build from source, no Finder FSKit       |
+| **Linux (x86_64 & arm64)** (glibc 2.36+)         | Yes            | Yes            | FUSE 3         | Yes (APT / Pacman) | Wayland & X11, .deb / Arch / AppImage    |
+| **Raspberry Pi (64-bit)** (Pi 3, 4, 5, Zero 2 W) | Yes (Pi 4 / 5) | Yes            | FUSE 3         | Yes (APT)          | Headless CLI .deb, GLES 3.0 on Pi 4/5    |
+| **WebAssembly** (WASI reactor)                   | Browser module | Yes (Node 22+) | Host API       | —                  | Pure-Swift AfterTalkEmbed.wasm           |
 
 ## Protocol highlights
 
