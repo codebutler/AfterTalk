@@ -14,8 +14,8 @@ Retro TLS Bridge runs independently of [Retro Proxy](/AfterTalk/docs/retro-proxy
 3. Pick a ready-made service from **Presets**, or enter a **Local** port, the upstream `host:port`, and the TLS mode, then click **Add**.
 4. Make sure the **On** checkbox is checked for each rule you want active, then click **Start**.
 
-![Retro Proxy and Retro TLS Bridge settings in AfterTalk with four forwarded ports](/AfterTalk/gui/light/proxy.png)
-![Retro Proxy and Retro TLS Bridge settings in AfterTalk with four forwarded ports](/AfterTalk/gui/dark/proxy.png)
+![Retro TLS Bridge settings in AfterTalk forwarding five IRC, IMAP, POP3, SMTP STARTTLS, and Usenet ports](/AfterTalk/gui/light/tls-bridge.png)
+![Retro TLS Bridge settings in AfterTalk forwarding five IRC, IMAP, POP3, SMTP STARTTLS, and Usenet ports](/AfterTalk/gui/dark/tls-bridge.png)
 
 *Retro TLS Bridge rules in Settings → Proxy*
 
@@ -46,6 +46,11 @@ In your classic Mac email, IRC, or news client, set the server address to the co
 - Over [Dial-In](/AfterTalk/docs/dial-in/) PPP, enter `192.168.200.1`.
 
 Disable SSL/TLS inside the classic Mac application itself — AfterTalk handles encryption on the upstream side. Click **Activity…** in Proxy settings to inspect active sessions and transfer counts.
+
+![Proxy Activity window in AfterTalk filtered to TLS Bridge showing active IRC, IMAPS, SMTP STARTTLS, and NNTPS sessions](/AfterTalk/gui/light/tls-bridge-activity.png)
+![Proxy Activity window in AfterTalk filtered to TLS Bridge showing active IRC, IMAPS, SMTP STARTTLS, and NNTPS sessions](/AfterTalk/gui/dark/tls-bridge-activity.png)
+
+*Proxy Activity filtered to Retro TLS Bridge sessions*
 
 Because the leg between your vintage Mac and AfterTalk is plaintext, run Retro TLS Bridge only on a private network you trust.
 

@@ -12,6 +12,11 @@ AfterTalk can start compatible PowerPC Macs from a system image on your network 
 3. Open **Settings → NetBoot**. Click **Choose…** beside **Images Folder** and select the folder. Click **Rescan** and check the **NetBoot Images** list for the expected system.
 4. Set **Server IP** to the host’s address on that Ethernet network. Check that AfterTalk can use UDP ports `67` and `69` and TCP port `548`. The host may require special permission to open these ports.
 
+![NetBoot settings in AfterTalk showing two discovered Mac OS 9 PowerPC NetBoot images with BSDP, TFTP, and AFP running](/AfterTalk/gui/light/netboot.png)
+![NetBoot settings in AfterTalk showing two discovered Mac OS 9 PowerPC NetBoot images with BSDP, TFTP, and AFP running](/AfterTalk/gui/dark/netboot.png)
+
+*NetBoot settings in AfterTalk*
+
 ## Start the Mac
 
 Click **Start** in NetBoot settings, then **Activity…**. Hold **N** as you power on the Mac. Watch NetBoot Activity for the Mac’s request, the transfer of its startup files and the connection to its system disk.

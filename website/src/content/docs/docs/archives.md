@@ -11,6 +11,11 @@ AfterTalk can open a copy of a Mac disk and extract just the files you need. You
 2. Open the folders on the image until you find the item you want.
 3. Right-click the item, choose **Extract to Disk…** and pick a destination.
 
+![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](/AfterTalk/gui/light/disk-image.png)
+![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](/AfterTalk/gui/dark/disk-image.png)
+
+*Browsing a Disk Copy 4.2 HFS disk image in AfterTalk*
+
 ## Unpack a file on a shared disk
 
 Right-click one archive at a time. For a StuffIt file (`.sit`), choose **Extract StuffIt Archive…**. For MacBinary (`.bin`) or BinHex (`.hqx`), choose **Decode MacBinary/BinHex…**.
@@ -18,6 +23,11 @@ Right-click one archive at a time. For a StuffIt file (`.sit`), choose **Extract
 On a writable volume, AfterTalk unpacks the file on the server. On a read-only volume, it asks for a local folder instead.
 
 A classic Mac file can have a second part called a *resource fork*. It can contain icons, sounds or even application code. Right-click a file with a resource fork and choose **View Resources** to explore it.
+
+![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](/AfterTalk/gui/light/resource-viewer.png)
+![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](/AfterTalk/gui/dark/resource-viewer.png)
+
+*Inspecting a classic Mac application’s resource fork*
 
 ## Work with local files in Terminal
 

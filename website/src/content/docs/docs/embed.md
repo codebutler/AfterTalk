@@ -13,6 +13,11 @@ description: Run AfterTalk’s AppleTalk and file sharing engine in a web browse
 
 The web page supplies the network connection and the storage. The module doesn’t open network connections of its own.
 
+![Live browser page running AfterTalkEmbed.wasm in Google Chrome with two WebAssembly AppleTalk stations completing NBP discovery, AFP login, volume listing, and file reads](/AfterTalk/gui/light/wasm-embed.png)
+![Live browser page running AfterTalkEmbed.wasm in Google Chrome with two WebAssembly AppleTalk stations completing NBP discovery, AFP login, volume listing, and file reads](/AfterTalk/gui/dark/wasm-embed.png)
+
+*Two `AfterTalkEmbed.wasm` stations exchanging AppleTalk and AFP frames in Google Chrome*
+
 ## Get the module
 
 Download `AfterTalkEmbed-<version>.wasm` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases). Serve it as `AfterTalkEmbed.wasm` alongside your page with the content type `application/wasm`.

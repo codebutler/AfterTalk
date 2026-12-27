@@ -19,6 +19,11 @@ Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTal
 2. Choose any services you want to start right away (file sharing, virtual printers, or Retro Proxy). If you only want to browse a vintage Mac’s disk first, leave them off.
 3. Click **Finish**. You can reopen the assistant anytime from **File → Setup Assistant…**.
 
+![AfterTalk Setup Assistant welcome window listing the guided setup steps](/AfterTalk/gui/light/wizard-welcome.png)
+![AfterTalk Setup Assistant welcome window listing the guided setup steps](/AfterTalk/gui/dark/wizard-welcome.png)
+
+*AfterTalk Setup Assistant*
+
 ## 3. Connect your vintage Mac
 
 Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for emulators), AURP, or TCP/IP — see [Connecting vintage Macs](/AfterTalk/docs/transports/) for wiring and setup details.
