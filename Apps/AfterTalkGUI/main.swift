@@ -36,9 +36,12 @@ struct AfterTalkScene: Scene {
             SetupWizardScreen(appState: state).render()
         }
 
-        // Render Floating AfterTalk Toolbar palette & Customize Toolbar dialog if open
-        if state.showToolbar {
-            ToolbarScreen(appState: state).render()
+        // Render Unified Main "AfterTalk" Window (Toolbar Strip + Zoom-collapsible Chooser)
+        if state.showMainWindow {
+            MainWindowScreen(state: state).render()
+            if !state.showMainWindow {
+                state.stopDiscovery()
+            }
         }
         if state.showCustomizeToolbar {
             CustomizeToolbarDialog(appState: state).render()
@@ -108,14 +111,6 @@ struct AfterTalkScene: Scene {
         if !closedRemote.isEmpty {
             state.anaService.remoteWindows.removeAll { !$0.isOpen }
             state.anaService.handleClosedRemoteWindows(closedRemote)
-        }
-
-        // Render Chooser window if open
-        if state.showChooser {
-            ChooserScreen(state: state).render()
-            if !state.showChooser {
-                state.stopDiscovery()
-            }
         }
 
         // Render Login dialog if connecting to a new server
@@ -201,8 +196,7 @@ private func parseWidgetGalleryArgs(into appState: AppState) {
     guard args.contains("--widget-gallery") else { return }
 
     appState.showWidgetGallery = true
-    appState.showChooser = false
-    appState.showToolbar = false
+    appState.showMainWindow = false
     if ProcessInfo.processInfo.environment["AFTERTALK_SCHEME"]?.isEmpty != false {
         appState.useSystemAccentScheme = false
         appState.currentSchemeIndex = 0
@@ -239,10 +233,10 @@ MainActor.assumeIsolated {
         }
     }
 
-    // Reopen Chooser when the Dock icon is clicked and no AfterTalk windows are visible
+    // Reopen AfterTalk main window when the Dock icon is clicked and no windows are visible
     Application.onReopen = { _ in
         if !appState.hasAnyVisibleWindow {
-            appState.openChooserWindow()
+            appState.openMainWindow()
         }
     }
 
@@ -347,7 +341,7 @@ MainActor.assumeIsolated {
                     } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {
                         appState.openSetupWizard(hideMainWindows: true)
                     } else {
-                        if appState.showChooser {
+                        if appState.isChooserBodyVisible {
                             appState.autoStartDiscoveryIfNeeded()
                         }
                         appState.startPersistedBackgroundServices()
@@ -360,6 +354,7 @@ MainActor.assumeIsolated {
             appState.openSettingsWindow()
         },
         onWillTerminate: {
+            appState.persistMainWindowExpandedSize()
             statusBar.stop()
             appState.mcpService.stop(persistStop: false)
             appState.disconnectAll()
@@ -642,6 +637,10 @@ MainActor.assumeIsolated {
                 session.resort()
             }
             NativeMenuSeparator()
+            NativeMenuItem("Compact Mode (Zoom)", shortcut: "0",
+                           isChecked: { appState.isMainWindowCompact }) {
+                appState.toggleMainWindowCompactMode()
+            }
             NativeMenuItem("Customize Toolbar...") {
                 appState.openCustomizeToolbarDialog()
             }
@@ -723,21 +722,16 @@ MainActor.assumeIsolated {
         }
         NativeMenu("Window") {
             NativeMenuItem("Minimize", shortcut: "m", action: #selector(NSWindow.performMiniaturize(_:)))
-            NativeMenuItem("Zoom", action: #selector(NSWindow.performZoom(_:)))
-            NativeMenuSeparator()
-            NativeMenuItem("Toolbar", isChecked: { appState.showToolbar }) {
-                if appState.showToolbar {
-                    appState.showToolbar = false
-                } else {
-                    appState.openToolbarWindow()
-                }
+            NativeMenuItem("Zoom") {
+                appState.toggleMainWindowCompactMode()
             }
+            NativeMenuSeparator()
             NativeMenuItem("Bring All to Front") {
                 Application.bringAllWindowsToFront()
             }
             NativeMenuDynamic {
                 let hasViewers = appState.browserSessions.contains { $0.showTextViewer || $0.showResourceViewer }
-                let anyOpen = appState.showChooser || appState.loginServer != nil || appState.volumeSelectState != nil
+                let anyOpen = appState.showMainWindow || appState.loginServer != nil || appState.volumeSelectState != nil
                     || appState.hasOpenBrowser || hasViewers || appState.hasAnyUtilityWindowOpen
                     || appState.getInfoWindows.contains(where: \.isOpen)
                 if anyOpen {
@@ -751,12 +745,12 @@ MainActor.assumeIsolated {
                         SetWindowFocus.now(AfterTalkWindowID.setupWizard)
                     }
                 }
-                if appState.showChooser {
-                    NativeMenuItem("Chooser", isChecked: {
-                        if case .chooser = appState._focusedWindow { return true }
+                if appState.showMainWindow {
+                    NativeMenuItem("AfterTalk", isChecked: {
+                        if case .mainWindow = appState._focusedWindow { return true }
                         return false
                     }) {
-                        SetWindowFocus.now(AfterTalkWindowID.chooser)
+                        SetWindowFocus.now(AfterTalkWindowID.main)
                     }
                 }
                 if appState.loginServer != nil {
@@ -976,7 +970,7 @@ MainActor.assumeIsolated {
                     } else if !appState.hasCompletedSetupWizard || appState.showSetupWizard {
                         appState.openSetupWizard(hideMainWindows: true)
                     } else {
-                        if appState.showChooser {
+                        if appState.isChooserBodyVisible {
                             appState.autoStartDiscoveryIfNeeded()
                         }
                         appState.startPersistedBackgroundServices()
@@ -986,6 +980,7 @@ MainActor.assumeIsolated {
             ScreenshotCapture.startIfRequested(appState: appState)
         },
         onWillTerminate: {
+            appState.persistMainWindowExpandedSize()
             statusBar.stop()
             appState.mcpService.stop(persistStop: false)
             appState.disconnectAll()

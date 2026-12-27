@@ -23,8 +23,7 @@ import Utilities
 
 extension ScreenshotCapture {
     static func runPrintersConsistencyCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
@@ -142,12 +141,13 @@ extension ScreenshotCapture {
         ]
         printing.selectedJobIndex = 0
 
-        // 1. Floating Toolbar showing the new Printers icon button
-        appState.showToolbar = true
-        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+        // 1. Compact Toolbar showing the Printers icon button
+        appState.setMainWindowCompact(true, persist: false)
+        appState.showMainWindow = true
+        SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(350)
         await snap("01-toolbar-printers.png", in: outputDir, focusedOnly: true)
-        appState.showToolbar = false
+        appState.showMainWindow = false
 
         // 2. Dedicated Printers window populated with sample print jobs
         appState.showPrinters = true
@@ -202,8 +202,7 @@ extension ScreenshotCapture {
     }
 
     static func runClassicPrintersCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
@@ -334,8 +333,7 @@ extension ScreenshotCapture {
     }
 
     static func runLPRPrintingCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         await waitFrames(250)
 
@@ -421,8 +419,7 @@ extension ScreenshotCapture {
     }
 
     static func runProxyCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         await waitFrames(250)
 
@@ -462,8 +459,7 @@ extension ScreenshotCapture {
         Application.quit()
     }
     static func runMacIPCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         await waitFrames(250)
 
@@ -497,8 +493,7 @@ extension ScreenshotCapture {
     }
 
     static func runTimeCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         await waitFrames(250)
 
@@ -538,8 +533,7 @@ extension ScreenshotCapture {
     }
 
     static func runRouterCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         await waitFrames(250)
 
@@ -584,8 +578,7 @@ extension ScreenshotCapture {
 
 
     static func runTashTalkCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         await waitFrames(250)
 
@@ -670,8 +663,7 @@ extension ScreenshotCapture {
     /// Captures macOS Finder Settings tab (regression check) and Linux FUSE Mounts Settings,
     /// AppleTalk Settings, Mounted Volumes, and Volume Select previews.
     static func runFuseSettingsCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 
@@ -802,8 +794,7 @@ extension ScreenshotCapture {
     /// Captures macOS Settings → Appearance (regression check) and Linux/Omarchy
     /// Settings → Appearance (both active matched accent and no-theme-detected state).
     static func runOmarchyAppearanceCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         await waitFrames(250)
 

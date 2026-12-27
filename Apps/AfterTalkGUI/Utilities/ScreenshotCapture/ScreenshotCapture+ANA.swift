@@ -15,7 +15,7 @@ import PPCToolbox
 
 extension ScreenshotCapture {
     static func runANACaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showToolbar = false
+        appState.setMainWindowCompact(false, persist: false)
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.slpBrowser.clearResults()
@@ -83,8 +83,8 @@ extension ScreenshotCapture {
             appState.selectedChooserIndex = Int32(firstSelectable)
         }
         appState.syncChooserSelectionIDFromIndex()
-        appState.showChooser = true
-        SetWindowFocus.now(AfterTalkWindowID.chooser)
+        appState.showMainWindow = true
+        SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(350)
         await snap("chooser-appleshare-single-zone.png", in: outputDir, focusedOnly: true)
 
@@ -146,7 +146,7 @@ extension ScreenshotCapture {
         await waitFrames(200)
 
         // 6. Dedicated Remote Screen Control window (640x480 Classic Mac OS 9 desktop)
-        appState.showChooser = false
+        appState.showMainWindow = false
         if let first = ana.machines.first {
             ana.openRemoteScreen(for: first, controlMode: true, useHelper: false)
         }

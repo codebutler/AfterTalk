@@ -10,8 +10,7 @@ import SwiftImGui
 
 extension ScreenshotCapture {
     static func runMCPCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         appState.selectAppearanceMode(.light)
         await waitFrames(250)

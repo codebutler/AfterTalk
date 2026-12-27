@@ -84,7 +84,7 @@ extension AppState {
     }
 
     var hasAnyVisibleWindow: Bool {
-        showToolbar || showChooser || hasOpenBrowser || loginServer != nil || volumeSelectState != nil
+        showMainWindow || hasOpenBrowser || loginServer != nil || volumeSelectState != nil
             || hasAnyUtilityWindowOpen || getInfoWindows.contains(where: \.isOpen)
             || connectionInfoWindows.contains(where: \.isOpen)
     }
@@ -92,8 +92,9 @@ extension AppState {
     /// Close whichever window is currently focused
     func closeCurrentWindow() {
         switch _focusedWindow {
-        case .toolbar:
-            showToolbar = false
+        case .mainWindow:
+            stopDiscovery()
+            showMainWindow = false
             _focusedWindow = nil
         case .customizeToolbar:
             showCustomizeToolbar = false
@@ -136,10 +137,6 @@ extension AppState {
         case .changePassword:
             cancelChangePassword()
             _focusedWindow = .login
-        case .chooser:
-            stopDiscovery()
-            showChooser = false
-            _focusedWindow = nil
         case .serverAddress:
             showServerAddressModal = false
             addressDraftError = ""
@@ -205,9 +202,9 @@ extension AppState {
                 dismissVolumeSelect()
             } else if loginServer != nil {
                 cancelLogin()
-            } else if showChooser {
+            } else if showMainWindow {
                 stopDiscovery()
-                showChooser = false
+                showMainWindow = false
             }
         }
     }
@@ -220,16 +217,25 @@ extension AppState {
             || anaService.remoteWindows.contains(where: \.isOpen)
     }
 
-    /// Show (or bring to front) the floating AfterTalk Toolbar palette.
-    func openToolbarWindow() {
-        showToolbar = true
-        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+    /// Show (or bring to front) the unified AfterTalk main window in its current expanded/compact mode.
+    func openMainWindow(compact: Bool? = nil, preferFinderDestination: Bool = false) {
+        preferFinderDestinationOnNextConnect = preferFinderDestination
+        showMainWindow = true
+        if let compact {
+            if isMainWindowCompact != compact {
+                setMainWindowCompact(compact)
+            } else if !compact {
+                ensureChooserDiscoveryActive()
+            }
+        } else if !isMainWindowCompact {
+            ensureChooserDiscoveryActive()
+        }
+        SetWindowCollapsed.now(AfterTalkWindowID.main, collapsed: false)
+        SetWindowFocus.now(AfterTalkWindowID.main)
     }
 
-    /// Show (or bring to front) the Chooser window without disturbing open Finder windows.
-    func openChooserWindow(preferFinderDestination: Bool = false) {
-        preferFinderDestinationOnNextConnect = preferFinderDestination
-        showChooser = true
+    /// Ensure Chooser discovery (Bonjour, SLP, AppleTalk NBP, Remote Control) is active.
+    func ensureChooserDiscoveryActive() {
         startBonjourDiscovery()
         if availableInterfaces.isEmpty {
             refreshInterfaces()
@@ -244,7 +250,11 @@ extension AppState {
             && !ppcService.isDemoMode {
             refreshRemoteControlHosts()
         }
-        SetWindowFocus.now(AfterTalkWindowID.chooser)
+    }
+
+    /// Show (or bring to front) the unified AfterTalk main window expanded to Chooser view.
+    func openChooserWindow(preferFinderDestination: Bool = false) {
+        openMainWindow(compact: false, preferFinderDestination: preferFinderDestination)
     }
 
     func selectSettingsPane(_ tab: Int32) {

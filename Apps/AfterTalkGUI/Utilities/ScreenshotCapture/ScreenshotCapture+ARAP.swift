@@ -10,8 +10,7 @@ import AppleTalkCore
 
 extension ScreenshotCapture {
     static func runARAPCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         await waitFrames(250)
 

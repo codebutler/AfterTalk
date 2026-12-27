@@ -1,17 +1,21 @@
 // ToolbarScreen.swift
 // AfterTalkGUI
 //
-// Floating Classic Mac OS 9 AppleShare IP–style icon toolbar palette.
+// Top Classic Mac OS 9 AppleShare IP–style Platinum icon toolbar strip embedded
+// inside the unified main "AfterTalk" window (visible in both Expanded and
+// Zoom-collapsed compact modes).
+//
 // 1:1 customizable architecture:
-// - Always visible, always full color:
-//   1. Chooser       — Chooser..., Server Address..., Saved Servers
-//   2. Finder/Mounts — Mounted Volumes..., Mount Current..., live mounts, Finder Settings...
-//   3. Utilities     — Network Inspector..., Packet Monitor..., Program Linking...,
-//                      Helper Monitor... (macOS), Customize Toolbar..., Setup Assistant..., Settings...
+// - Left-aligned, always full color:
+//   1. Finder/Mounts — Mounted Volumes..., Mount Current..., live mounts, Finder Settings...
 // - 1:1 Service Buttons (between Finder and Utilities):
 //   Full-color 32x32 icon when running/starting, Classic Mac OS 50% checkerboard
 //   (kTransformDisabled) when stopped; raised bevel at rest and sunken bevel ONLY
 //   while clicked or while its popup menu is open.
+// - Right-aligned, always full color:
+//   2. Utilities — Network Inspector..., Packet Monitor..., Program Linking...,
+//                  Helper Monitor... (macOS), Customize Toolbar..., Setup Assistant..., Settings...
+// - Right-clicking anywhere on the toolbar strip opens Customize Toolbar...
 
 import AfterTalkClient
 import SwiftImGui
@@ -19,67 +23,62 @@ import CImGui
 import AppleTalkP2P
 
 @MainActor
-struct ToolbarScreen: Screen {
+struct MainToolbarStrip: Screen {
     let appState: AppState
+    let isCompact: Bool
+    let visibleServices: [ToolbarServiceButton]
+    let serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState]
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoCollapse.rawValue |
+    static let buttonSize = ImVec2(48, 42)
+
+    private static let minCompactStripWidth: Float = 196
+
+    private let nonScrollingChildFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue |
-        ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        ImGuiWindowFlags_NoScrollWithMouse.rawValue
     )
+
+    /// Minimum Expanded window width so every visible toolbar button plus right-aligned
+    /// Utilities fits comfortably without wrapping or clipping.
+    static func minimumExpandedWidth(visibleServiceCount: Int) -> Float {
+        let totalButtons = 1 + visibleServiceCount + 1 // Finder + services + Utilities
+        let stripMin = Float(totalButtons) * buttonSize.x + 28
+        return max(580, stripMin + 28)
+    }
+
+    /// Exact-fit compact strip width (enforcing a clean minimum so the "AfterTalk"
+    /// titlebar and Close/Zoom/Collapse boxes never crowd when few services are pinned).
+    static func compactStripWidth(visibleServiceCount: Int) -> Float {
+        let totalButtons = 1 + visibleServiceCount + 1
+        return max(minCompactStripWidth, Float(totalButtons) * buttonSize.x)
+    }
 
     @UIBuilder var body: Void {
         let icons = SystemIconTextures.shared
-        let btnSize = ImVec2(48, 42)
-        let serviceStates = appState.allToolbarServiceStates
-        let visibleServices = ToolbarServiceButton.visibleServices(
-            pinned: appState.pinnedToolbarServices,
-            states: serviceStates
-        )
+        let btnSize = Self.buttonSize
+        let stripWidth: Float = isCompact
+            ? Self.compactStripWidth(visibleServiceCount: visibleServices.count)
+            : max(Self.compactStripWidth(visibleServiceCount: visibleServices.count), UI.contentRegionAvail.x)
 
-        Window("AfterTalk\(AfterTalkWindowID.toolbar)", open: appState.$showToolbar, isPalette: true, flags: windowFlags) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .toolbar }
+        Child(
+            "##main_toolbar_strip",
+            size: ImVec2(stripWidth, btnSize.y),
+            childFlags: 0,
+            windowFlags: nonScrollingChildFlags
+        ) { [self] in
             if let popupID = appState.demoOpenToolbarPopupID {
                 OpenPopup(popupID)
                 let _ = { appState.demoOpenToolbarPopupID = nil }()
             }
 
-            // Right-clicking anywhere on the toolbar palette opens Customize Toolbar...
+            // Right-clicking anywhere on the toolbar strip opens Customize Toolbar...
             PopupContextWindow("##toolbar_context_menu", allowOverItems: true) { [self] in
                 MenuItem("Customize Toolbar...") {
                     appState.openCustomizeToolbarDialog()
                 }
             }
 
-            // 1. Chooser / Saved Servers (always visible, always full color)
-            PlatinumBevelButton(
-                "tb_chooser",
-                icon: icons.chooser32,
-                size: btnSize,
-                tooltip: "Chooser & Saved Servers"
-            ) { [self] in
-                MenuItem("Chooser...") {
-                    appState.openChooserWindow()
-                }
-                MenuItem("Server Address...") {
-                    appState.openServerAddressModal()
-                }
-                if !appState.savedServerStore.servers.isEmpty {
-                    Separator()
-                    ForEachIndex(0..<min(8, appState.savedServerStore.servers.count)) { i in
-                        let saved = appState.savedServerStore.servers[i]
-                        MenuItem(PlatinumForm.formatSavedServer(saved)) {
-                            appState.connectSavedServer(saved)
-                        }
-                    }
-                }
-            }
-
-            SameLine(spacing: 0)
-
-            // 2. Finder / Mounts (always visible, always full color)
+            // 1. Finder / Mounts (always visible, always full color)
             let labels = appState.mountLabels
             let mounted = appState.fskitService.mountedVolumes
             let canMountActive = appState.fskitService.extensionStatus.isWorking && appState.activeBrowserSession != nil
@@ -110,7 +109,7 @@ struct ToolbarScreen: Screen {
                 }
             }
 
-            // 3. 1:1 Visible Service Buttons (pinned + auto-shown while active/errored/badged)
+            // 2. 1:1 Visible Service Buttons (pinned + auto-shown while active/errored/badged)
             ForEachIndex(visibleServices.indices) { i in
                 let service = visibleServices[i]
                 let state = serviceStates[service] ?? .stopped
@@ -118,9 +117,11 @@ struct ToolbarScreen: Screen {
                 renderServiceButton(service, state: state, icons: icons, btnSize: btnSize)
             }
 
-            SameLine(spacing: 0)
+            // 3. Utilities (right-aligned, always visible, always full color)
+            let leftGroupWidth = Float(1 + visibleServices.count) * btnSize.x
+            let utilitiesX = max(leftGroupWidth, (stripWidth - btnSize.x).rounded(.down))
+            SameLine(offsetFromStartX: utilitiesX)
 
-            // 4. Utilities (always visible on right, always full color)
             PlatinumBevelButton(
                 "tb_utilities",
                 icon: icons.appleTalk32,
@@ -153,7 +154,7 @@ struct ToolbarScreen: Screen {
                 }
             }
         }
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(4, 4))
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
     }
 
     // MARK: - 1:1 Service Button Renderer

@@ -12,8 +12,7 @@ extension ScreenshotCapture {
     static func runSetupWizardCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
-        appState.showToolbar = false
-        appState.showChooser = false
+        appState.showMainWindow = false
         appState.showSettings = false
 
         appState.availableInterfaces = ["en0", "vmenet0", "ltoudp://239.192.76.84:1954"]

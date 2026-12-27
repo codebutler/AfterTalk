@@ -673,6 +673,8 @@ private final class MockNativeWindowHost: NativeWindowHost {
     var destroyedKeys: [String] = []
     var resizedEvents: [(key: String, size: ImVec2)] = []
     var lastConstraintsByKey: [String: WindowSizeConstraints] = [:]
+    var lastHitTestMetricsByKey: [String: PlatinumHitTest.Metrics] = [:]
+    var handlesByKey: [String: NativeWindowHandle] = [:]
     var lastModalParentByKey: [String: String?] = [:]
     var popupParentsByKey: [String: String] = [:]
 
@@ -715,6 +717,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
             parentKey: parentKey
         )
         createdKeys.append(key)
+        handlesByKey[key] = handle
         lastConstraintsByKey[key] = constraints
         if isModal {
             lastModalParentByKey[key] = parentKey
@@ -792,6 +795,7 @@ private final class MockNativeWindowHost: NativeWindowHost {
         handle.title = title
         handle.hitTestMetrics = hitTestMetrics
         lastConstraintsByKey[handle.key] = constraints
+        lastHitTestMetricsByKey[handle.key] = hitTestMetrics
     }
 
     func resizeWindow(_ handle: NativeWindowHandle, size: ImVec2, keepTopAnchored: Bool) {
@@ -1708,5 +1712,223 @@ struct KeyboardNavigationTests {
             #expect(!mgr.hasOpenMenuOrComboPopup)
             #expect(host.focusedWindowKey == "###parent_win")
         }
+    }
+
+    @Test("PlatinumHitTest classifies WDEF 64 Zoom box alongside and without Collapse box")
+    func platinumHitTestZoomBoxClassification() {
+        // Active 500x320 window with Close, Zoom, and Collapse buttons (19pt titlebar -> 1x scale)
+        // tbMaxX = 498, collapseLeft = 480..493, gap = 3px (477..480), zoomLeft = 464..477
+        let withBoth = PlatinumHitTest.Metrics(
+            windowWidth: 500,
+            windowHeight: 320,
+            titleBarHeight: 19,
+            hasTitleBar: true,
+            hasCloseButton: true,
+            hasZoomButton: true,
+            hasCollapseButton: true,
+            isResizable: true,
+            isCollapsed: false,
+            isActive: true
+        )
+        #expect(PlatinumHitTest.classify(x: 470, y: 10, metrics: withBoth) == .zoomBox)
+        #expect(PlatinumHitTest.classify(x: 486, y: 10, metrics: withBoth) == .collapseBox)
+        #expect(PlatinumHitTest.classify(x: 10, y: 10, metrics: withBoth) == .closeBox)
+        #expect(PlatinumHitTest.classify(x: 440, y: 10, metrics: withBoth) == .titleBar)
+
+        // Inactive window hides titlebar widgets (authentic WDEF 64) -> returns .titleBar
+        var inactive = withBoth
+        inactive.isActive = false
+        #expect(PlatinumHitTest.classify(x: 470, y: 10, metrics: inactive) == .titleBar)
+
+        // Window without Zoom box -> same coordinates return .titleBar
+        var withoutZoom = withBoth
+        withoutZoom.hasZoomButton = false
+        #expect(PlatinumHitTest.classify(x: 470, y: 10, metrics: withoutZoom) == .titleBar)
+        #expect(PlatinumHitTest.classify(x: 486, y: 10, metrics: withoutZoom) == .collapseBox)
+
+        // Window with Zoom box but NoCollapse -> Zoom shifts cleanly into the rightmost slot (480..493)
+        var zoomOnly = withBoth
+        zoomOnly.hasCollapseButton = false
+        #expect(PlatinumHitTest.classify(x: 486, y: 10, metrics: zoomOnly) == .zoomBox)
+        #expect(PlatinumHitTest.classify(x: 468, y: 10, metrics: zoomOnly) == .titleBar)
+    }
+
+    @Test("Window onZoom renders WDEF 64 Zoom box and invokes callback in standard and native modes")
+    func windowZoomBoxCallbackStandardAndNative() {
+        let originalDark = PlatinumIsDarkMode()
+        defer { PlatinumSetDarkMode(originalDark) }
+
+        // 1. Standard single-context ImGui mode (Light + Dark Platinum)
+        withHeadlessImGuiContext {
+            var zoomClicks = 0
+            var open = true
+            let openBinding = Binding(get: { open }, set: { open = $0 })
+
+            // Window at (0, 0) sized 400x260:
+            // titleBarHeight ~19 (or 21), tbMaxX = 398, collapseLeft ~ 380, zoomLeft ~ 364, center ~ (370, 10)
+            @MainActor func renderZoomWindow() {
+                Window(
+                    "AfterTalk###zoom_std_test",
+                    open: openBinding,
+                    size: ImVec2(400, 260),
+                    sizeCondition: .always,
+                    position: ImVec2(20, 20),
+                    positionCondition: .always,
+                    onZoom: { zoomClicks += 1 }
+                ) {
+                    Text("Body")
+                }.render()
+            }
+
+            // Initial frame to establish window rect & layout
+            PlatinumSetDarkMode(false)
+            runHeadlessFrame(renderZoomWindow)
+            #expect(zoomClicks == 0)
+
+            // Compute exact Zoom box center from actual window origin, width, and titlebar height
+            var zoomCenter = ImVec2(390, 30)
+            runHeadlessFrame {
+                Window(
+                    "AfterTalk###zoom_std_test",
+                    open: openBinding,
+                    size: ImVec2(400, 260),
+                    sizeCondition: .always,
+                    position: ImVec2(20, 20),
+                    positionCondition: .always,
+                    onZoom: { zoomClicks += 1 }
+                ) {
+                    OnWindowGeometry { pos, sz in
+                        let tbH = CImGui_GetCurrentWindowTitleBarHeight()
+                        let scale = tbH / 19.0
+                        let btnSz = max(13.0, (13.0 * scale).rounded())
+                        let collapseLeft = (pos.x + sz.x - 2.0) - (18.0 * scale).rounded()
+                        let zoomLeft = collapseLeft - btnSz - (3.0 * scale).rounded()
+                        let vTop = (4.0 * scale).rounded()
+                        zoomCenter = ImVec2(zoomLeft + btnSz * 0.5, pos.y + vTop + btnSz * 0.5)
+                    }
+                    Text("Body")
+                }
+            }
+
+            // Mouse move -> press -> release on Zoom box in Light Platinum
+            let io = ImGui.GetIO()
+            io.pointee.AddMousePosEvent(zoomCenter.x, zoomCenter.y)
+            runHeadlessFrame(renderZoomWindow)
+            io.pointee.AddMouseButtonEvent(0, true)
+            runHeadlessFrame(renderZoomWindow)
+            io.pointee.AddMouseButtonEvent(0, false)
+            runHeadlessFrame(renderZoomWindow)
+            #expect(zoomClicks == 1)
+
+            // Repeat click in Dark Platinum mode to verify Dark CLUT path and idempotency
+            PlatinumSetDarkMode(true)
+            io.pointee.AddMouseButtonEvent(0, true)
+            runHeadlessFrame(renderZoomWindow)
+            io.pointee.AddMouseButtonEvent(0, false)
+            runHeadlessFrame(renderZoomWindow)
+            #expect(zoomClicks == 2)
+        }
+
+        // 2. Native multi-window mode: hitTestMetrics.hasZoomButton & Expanded <-> Compact transition
+        guard let sharedAtlas = CImGui_CreateSharedFontAtlas(),
+              let rootCtx = ImGuiBootstrap.configureContext(
+                dpiScale: 1.0,
+                showsMainWindow: false,
+                sharedFontAtlas: sharedAtlas,
+                nativeWindowMode: true
+              ) else {
+            Issue.record("Failed to create shared atlas or root ImGuiContext")
+            return
+        }
+        ImGui.GetIO().pointee.BackendFlags |= Int32(ImGuiBackendFlags_RendererHasTextures.rawValue)
+        CImGui_LoadDefaultVectorFont(13.0)
+
+        let host = MockNativeWindowHost()
+        let mgr = NativeWindowManager.shared
+        mgr.start(host: host, rootContext: rootCtx, sharedFontAtlas: sharedAtlas)
+        defer {
+            mgr.stop()
+            ImGui.DestroyContext(rootCtx)
+            CImGui_DestroySharedFontAtlas(sharedAtlas)
+        }
+
+        var isCompact = false
+        var restoreExpanded = false
+        let savedExpandedSize = ImVec2(640, 440)
+        var nativeZoomClicks = 0
+
+        @MainActor func stepNative() {
+            ImGuiBootstrap.prepareFrame()
+            mgr.beginFrame()
+            let flags = isCompact
+                ? ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_NoScrollbar.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue)
+                : ImGuiWindowFlags(ImGuiWindowFlags_NoScrollbar.rawValue)
+            Window(
+                "AfterTalk###zoom_native_test",
+                size: isCompact ? nil : savedExpandedSize,
+                sizeCondition: restoreExpanded ? .always : .firstUseEver,
+                flags: flags,
+                onZoom: {
+                    nativeZoomClicks += 1
+                    isCompact.toggle()
+                    if !isCompact { restoreExpanded = true }
+                }
+            ) {
+                Button("ToolbarBtn", size: ImVec2(220, 42)) {}
+                if !isCompact {
+                    Text("Expanded Chooser Body")
+                }
+            }.render()
+            if !isCompact && restoreExpanded {
+                restoreExpanded = false
+            }
+            WindowFocusTracker.shared.endFrame()
+            mgr.endFrame()
+        }
+
+        // Frame 1: Expanded mode, resizable == true, hasZoomButton == true
+        stepNative()
+        #expect(host.lastConstraintsByKey["###zoom_native_test"]?.resizable == true)
+        let metrics = host.lastHitTestMetricsByKey["###zoom_native_test"]
+        #expect(metrics?.hasZoomButton == true)
+
+        // Click the actual Zoom box inside the native window's own ImGuiContext
+        if let handle = host.handlesByKey["###zoom_native_test"], let metrics {
+            let scale = max(19.0, metrics.titleBarHeight) / 19.0
+            let btnSz = max(13.0, (13.0 * scale).rounded())
+            let collapseLeft = (metrics.windowWidth - 2.0) - (18.0 * scale).rounded()
+            let zoomLeft = collapseLeft - btnSz - (3.0 * scale).rounded()
+            let vTop = (4.0 * scale).rounded()
+            let zx = zoomLeft + btnSz * 0.5
+            let zy = vTop + btnSz * 0.5
+            #expect(PlatinumHitTest.classify(x: zx, y: zy, metrics: metrics) == .zoomBox)
+
+            ImGui.SetCurrentContext(handle.imguiContext)
+            ImGui.GetIO().pointee.AddMousePosEvent(zx, zy)
+            stepNative()
+            ImGui.SetCurrentContext(handle.imguiContext)
+            ImGui.GetIO().pointee.AddMouseButtonEvent(0, true)
+            stepNative()
+            ImGui.SetCurrentContext(handle.imguiContext)
+            ImGui.GetIO().pointee.AddMouseButtonEvent(0, false)
+            stepNative()
+            #expect(nativeZoomClicks == 1)
+            #expect(isCompact == true)
+        }
+
+        // Next frame renders in compact auto-resized mode -> shrinks cleanly & hides grow box
+        stepNative()
+        #expect(host.lastConstraintsByKey["###zoom_native_test"]?.resizable == false)
+        let compactSize = host.resizedEvents.last(where: { $0.key == "###zoom_native_test" })?.size
+        #expect((compactSize?.y ?? 999) < 120)
+
+        // Expand back -> restores exact 640x440 expanded size & resizable == true
+        isCompact = false
+        restoreExpanded = true
+        stepNative()
+        #expect(host.lastConstraintsByKey["###zoom_native_test"]?.resizable == true)
+        let restoredSize = host.resizedEvents.last(where: { $0.key == "###zoom_native_test" })?.size
+        #expect(restoredSize?.x == 640)
+        #expect(restoredSize?.y == 440)
     }
 }

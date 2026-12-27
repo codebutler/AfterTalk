@@ -242,8 +242,7 @@ extension ScreenshotCapture {
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
-        appState.showToolbar = false
-        appState.showChooser = false
+        appState.showMainWindow = false
 
         let client = AFPClient(transport: DemoNoOpAFPTransport())
         let session = BrowserSession(
@@ -475,8 +474,7 @@ extension ScreenshotCapture {
     static func runArchivesCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.selectScheme(10)
         appState.stopDiscovery()
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
 
         // 1. Read-Only HFS Disk Image Browser (List View with expanded folder + Type/Creator + Resource Fork icon)
         let dc42Data = buildDemoDiskCopy42Image()

@@ -121,6 +121,18 @@ extern "C"
 #endif
 void PlatinumSetNextButtonDefault(bool is_default);
 
+// Enable an authentic Mac OS 8/9 Platinum WDEF 64 Zoom Box on the next ImGui::Begin() titlebar.
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumSetNextWindowHasZoomButton(bool has_zoom);
+
+// Consumes and resets whether the current window's Platinum WDEF 64 Zoom Box was clicked.
+#ifdef __cplusplus
+extern "C"
+#endif
+bool PlatinumConsumeWindowZoomClicked(void);
+
 // Temporarily narrow the current ImGui window's WorkRect.Max.x (e.g. inside PlatinumTabView / PlatinumGroupBox)
 // so Separator() and full-width controls never bleed past the container's inner right edge.
 #ifdef __cplusplus

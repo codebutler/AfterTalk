@@ -31,21 +31,31 @@ final class AppState {
     private static let enableTashTalkDefaultsKey = "AfterTalkGUI.EnableTashTalk"
     private static let tashTalkDeviceDefaultsKey = "AfterTalkGUI.TashTalkDevice"
     private static let autoDecodeArchivesDefaultsKey = "AfterTalkGUI.AutoDecodeArchivesOnUpload"
-    private static let openChooserOnLaunchDefaultsKey = "AfterTalkGUI.OpenChooserOnLaunch"
-    private static let openToolbarOnLaunchDefaultsKey = "AfterTalkGUI.OpenToolbarOnLaunch"
+    private static let legacyOpenChooserOnLaunchDefaultsKey = "AfterTalkGUI.OpenChooserOnLaunch"
+    private static let legacyOpenToolbarOnLaunchDefaultsKey = "AfterTalkGUI.OpenToolbarOnLaunch"
+    private static let openMainWindowOnLaunchDefaultsKey = "AfterTalkGUI.OpenMainWindowOnLaunch.v1"
+    private static let mainWindowCompactModeDefaultsKey = "AfterTalkGUI.MainWindowCompactMode.v1"
+    private static let mainWindowExpandedWidthDefaultsKey = "AfterTalkGUI.MainWindowExpandedWidth.v1"
+    private static let mainWindowExpandedHeightDefaultsKey = "AfterTalkGUI.MainWindowExpandedHeight.v1"
     private static let hasCompletedSetupWizardDefaultsKey = "AfterTalkGUI.HasCompletedSetupWizard.v1"
     private static let resumeSetupStepDefaultsKey = "AfterTalkGUI.ResumeSetupWizardStep.v1"
     private static let resumePendingActionDefaultsKey = "AfterTalkGUI.ResumePendingAction.v1"
 
     // MARK: - Window Visibility State
 
-    @State var showToolbar: Bool = true
+    /// Unified main "AfterTalk" window visibility (houses top toolbar strip + collapsible Chooser body).
+    @State var showMainWindow: Bool = true
+    /// Whether the unified main "AfterTalk" window is Zoom-collapsed to toolbar-only mode (persisted).
+    @State var isMainWindowCompact: Bool = false
+    /// Saved expanded window dimensions restored whenever un-zooming from compact toolbar mode.
+    var mainWindowExpandedSize: ImVec2 = ImVec2(660, 476)
+    /// One-shot flag telling `MainWindowScreen` to apply `mainWindowExpandedSize` with `.always` on un-zoom.
+    var pendingMainWindowSizeRestore: Bool = false
     @State var showCustomizeToolbar: Bool = false
-    /// Persisted set of 1:1 service buttons pinned on the floating toolbar (and mirrored in the menu bar).
+    /// Persisted set of 1:1 service buttons pinned on the toolbar (and mirrored in the menu bar).
     @State var pinnedToolbarServices: Set<ToolbarServiceButton> = ToolbarServiceButton.defaultPinned
     /// Non-persisted hook used only by automated screenshot QA to open a toolbar popup menu.
     var demoOpenToolbarPopupID: String?
-    @State var showChooser: Bool = true
     @State var showSetupWizard: Bool = false
     var hasCompletedSetupWizard: Bool = false
     /// Bypasses the active-services quit alert when restarting after moving into `/Applications`.
@@ -58,8 +68,12 @@ final class AppState {
     @State var selectedApplicationSettingsTab: Int32 = 0 // 0 = General, 1 = Appearance
     @State var loginItemState: LoginItemState = .disabled
     @State var loginItemError: String = ""
-    @State var openChooserOnLaunch: Bool = true
-    @State var openToolbarOnLaunch: Bool = true
+    @State var openMainWindowOnLaunch: Bool = true
+
+    /// True when the unified main window is open and showing the expanded Chooser body.
+    var isChooserBodyVisible: Bool {
+        showMainWindow && !isMainWindowCompact
+    }
     @State var showAppleShareActivity: Bool = false
     @State var showPrinters: Bool = false
     @State var showMountedVolumes: Bool = false
@@ -307,13 +321,33 @@ final class AppState {
         if defaults.object(forKey: Self.autoDecodeArchivesDefaultsKey) != nil {
             autoDecodeArchivesOnUpload = defaults.bool(forKey: Self.autoDecodeArchivesDefaultsKey)
         }
-        if defaults.object(forKey: Self.openChooserOnLaunchDefaultsKey) != nil {
-            openChooserOnLaunch = defaults.bool(forKey: Self.openChooserOnLaunchDefaultsKey)
-            showChooser = openChooserOnLaunch
+        if defaults.object(forKey: Self.openMainWindowOnLaunchDefaultsKey) != nil {
+            openMainWindowOnLaunch = defaults.bool(forKey: Self.openMainWindowOnLaunchDefaultsKey)
+        } else if defaults.object(forKey: Self.legacyOpenChooserOnLaunchDefaultsKey) != nil
+                    || defaults.object(forKey: Self.legacyOpenToolbarOnLaunchDefaultsKey) != nil {
+            let legacyChooser = defaults.object(forKey: Self.legacyOpenChooserOnLaunchDefaultsKey) != nil
+                ? defaults.bool(forKey: Self.legacyOpenChooserOnLaunchDefaultsKey)
+                : true
+            let legacyToolbar = defaults.object(forKey: Self.legacyOpenToolbarOnLaunchDefaultsKey) != nil
+                ? defaults.bool(forKey: Self.legacyOpenToolbarOnLaunchDefaultsKey)
+                : true
+            openMainWindowOnLaunch = legacyChooser || legacyToolbar
         }
-        if defaults.object(forKey: Self.openToolbarOnLaunchDefaultsKey) != nil {
-            openToolbarOnLaunch = defaults.bool(forKey: Self.openToolbarOnLaunchDefaultsKey)
-            showToolbar = openToolbarOnLaunch
+        showMainWindow = openMainWindowOnLaunch
+
+        if defaults.object(forKey: Self.mainWindowCompactModeDefaultsKey) != nil {
+            isMainWindowCompact = defaults.bool(forKey: Self.mainWindowCompactModeDefaultsKey)
+        } else if defaults.object(forKey: Self.legacyOpenChooserOnLaunchDefaultsKey) != nil
+                    && defaults.object(forKey: Self.legacyOpenToolbarOnLaunchDefaultsKey) != nil {
+            let legacyChooser = defaults.bool(forKey: Self.legacyOpenChooserOnLaunchDefaultsKey)
+            let legacyToolbar = defaults.bool(forKey: Self.legacyOpenToolbarOnLaunchDefaultsKey)
+            isMainWindowCompact = legacyToolbar && !legacyChooser
+        }
+
+        let storedW = Float(defaults.double(forKey: Self.mainWindowExpandedWidthDefaultsKey))
+        let storedH = Float(defaults.double(forKey: Self.mainWindowExpandedHeightDefaultsKey))
+        if storedW >= 580 && storedH >= 380 {
+            mainWindowExpandedSize = ImVec2(storedW.rounded(), storedH.rounded())
         }
         pinnedToolbarServices = ToolbarServiceButton.loadPinned(from: defaults)
         loginItemState = PlatformBridge.loginItemState()
@@ -351,7 +385,7 @@ final class AppState {
                 let previous = self.availableInterfaces
                 NetworkInterfaceDisplay.invalidateCache()
                 self.refreshInterfaces()
-                if self.availableInterfaces != previous && self.appleTalkBrowsingMode == 1 && self.showChooser {
+                if self.availableInterfaces != previous && self.appleTalkBrowsingMode == 1 && self.isChooserBodyVisible {
                     self.restartDiscovery()
                 }
             }
@@ -414,12 +448,68 @@ final class AppState {
 
     // MARK: - First-Time Setup Assistant & Persistent Background Services
 
+    func setOpenMainWindowOnLaunch(_ enabled: Bool) {
+        guard openMainWindowOnLaunch != enabled else { return }
+        openMainWindowOnLaunch = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.openMainWindowOnLaunchDefaultsKey)
+    }
+
+    func persistMainWindowExpandedSize() {
+        guard mainWindowExpandedSize.x >= 580, mainWindowExpandedSize.y >= 380 else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(Double(mainWindowExpandedSize.x.rounded()), forKey: Self.mainWindowExpandedWidthDefaultsKey)
+        defaults.set(Double(mainWindowExpandedSize.y.rounded()), forKey: Self.mainWindowExpandedHeightDefaultsKey)
+    }
+
+    /// Records the live expanded window size during interactive resizing (without writing UserDefaults every frame).
+    func recordMainWindowExpandedSize(_ size: ImVec2) {
+        guard !isMainWindowCompact, size.x >= 560, size.y >= 340 else { return }
+        mainWindowExpandedSize = ImVec2(size.x.rounded(), size.y.rounded())
+    }
+
+    /// Switches the unified main "AfterTalk" window between Expanded (toolbar + Chooser) and
+    /// Zoom-Collapsed (compact toolbar-only) modes, preserving and restoring the expanded size.
+    func setMainWindowCompact(_ compact: Bool, persist: Bool = true) {
+        let changed = (isMainWindowCompact != compact)
+        if compact {
+            if !isMainWindowCompact {
+                persistMainWindowExpandedSize()
+            }
+            isMainWindowCompact = true
+            pendingMainWindowSizeRestore = false
+            NativeWindowManager.shared.dismissAllPopups()
+            stopDiscovery()
+        } else {
+            isMainWindowCompact = false
+            pendingMainWindowSizeRestore = true
+            NativeWindowManager.shared.dismissAllPopups()
+            if showMainWindow {
+                ensureChooserDiscoveryActive()
+            }
+        }
+        SetWindowCollapsed.now(AfterTalkWindowID.main, collapsed: false)
+        if persist && changed {
+            UserDefaults.standard.set(compact, forKey: Self.mainWindowCompactModeDefaultsKey)
+        }
+    }
+
+    /// Toggles between Expanded and Zoom-Collapsed (toolbar-only) mode for the main "AfterTalk" window.
+    func toggleMainWindowCompactMode() {
+        if !showMainWindow {
+            showMainWindow = true
+            setMainWindowCompact(!isMainWindowCompact)
+            SetWindowFocus.now(AfterTalkWindowID.main)
+            return
+        }
+        setMainWindowCompact(!isMainWindowCompact)
+        SetWindowFocus.now(AfterTalkWindowID.main)
+    }
+
     func openSetupWizard(hideMainWindows: Bool = false, initialStep: SetupWizardStep = .welcome) {
         setupWizard.prepare(from: self)
         setupWizard.currentStep = initialStep
         if hideMainWindows {
-            showToolbar = false
-            showChooser = false
+            showMainWindow = false
         }
         showSetupWizard = true
         SetWindowFocus.now(AfterTalkWindowID.setupWizard)
@@ -511,14 +601,7 @@ final class AppState {
         if case .setupWizard = _focusedWindow {
             _focusedWindow = nil
         }
-        if !showToolbar {
-            showToolbar = true
-        }
-        if !showChooser {
-            openChooserWindow()
-        } else {
-            autoStartDiscoveryIfNeeded()
-        }
+        openChooserWindow()
     }
 
     /// Start every background service whose persisted `autoStart` / `isEnabled` state is true.
