@@ -299,7 +299,7 @@ In AfterTalk, configure Peer Sharing and manage **Trusted** peers, verify full 6
 
 ### Model Context Protocol Server (`aft mcp`)
 
-Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, network time queries (`time_query`), AFP file sharing & password changes (`afp_change_password`, plus live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), Apple Network Assistant (ANA/ARD) remote administration, screen capture, and mouse/keyboard control (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`), Timbuktu Pro remote observation, control, and FlashNotes (`timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`), OS mounts, and live AfterTalk desktop app inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
+Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, network time queries (`time_query`), AFP file sharing & password changes (`afp_change_password`, plus live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), Apple Network Assistant (ANA/ARD) remote administration, screen capture, Share Screen broadcasting, and mouse/keyboard control (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `ana_share_screen`), Timbuktu Pro remote observation, control, and FlashNotes (`timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`), OS mounts, and live AfterTalk desktop app inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
 
 ```bash
 # Auto-attaches to the running AfterTalk desktop app over an owner-only Unix socket (mcp.sock),
@@ -388,6 +388,11 @@ aft ana input --transport udp --password-stdin 192.168.10.21 --action click --x 
 aft ana input --transport udp --password-stdin 192.168.10.21 --action key --key o --modifiers command
 aft ana input --transport udp --password-stdin 192.168.10.21 --action type --text "Hello Classic Mac"
 
+# Share host display or a PNG image onto a Classic Mac screen (0x23 sub=4 + 0x03 tile/CLUT stream + 0x05 ARQ)
+aft ana share-screen --interface vmenet0 --password-stdin --image slide.png --duration 15 "Lab PowerMac G3"
+aft ana share-screen --transport udp --password-stdin --display 1 --fps 4 --duration 30 192.168.10.21
+aft ana share-screen --interface vmenet0 --password-stdin --image photo.png --encoding 8bit "Lab PowerMac G3"
+
 # Open applications (0x42), Empty Trash (0x26), Log Out (0x41), Rename, Privileges, Ping (0x2D->0x2E), Power (0x3D) & WoL (0x1388)
 aft ana privileges --interface vmenet0 --password-stdin "Lab PowerMac G3"
 aft ana rename --interface vmenet0 --password-stdin "Lab PowerMac G3" "Lab G3 Station 1"
@@ -402,7 +407,7 @@ aft ana wake --interface vmenet0 --password-stdin "Lab PowerMac G3"
 aft ana wol 00:0A:95:10:21:01
 ```
 
-In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, send messages, lock screens, or run remote admin/power actions.
+In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows, broadcast a host display, PNG image, or another Classic Mac screen via **Share Screen…**, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, send messages, lock screens, or run remote admin/power actions.
 
 ### Timbuktu Pro Remote Control (`aft timbuktu`)
 

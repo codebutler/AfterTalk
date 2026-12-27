@@ -261,6 +261,45 @@ extension MCPToolRegistrar {
             return MCPValueCodec.result(payload, extraContent: extra)
         }
 
+        await ctx.add(Tool(
+            name: "ana_share_screen",
+            description: "Broadcast a PNG image (file path or base64) or host display onto a Classic Mac OS 8.1–9.2.2 or OS X workstation using authentic Apple Network Assistant 4.0 / ARD 1.x Share Screen (0x23 sub=4 + 0x03 tile/CLUT stream + 0x05 ARQ) for duration_seconds, then stop cleanly (0x23 sub=6).",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address, or NBP 'MLS 2.0' name (omit when reusing ana_session_id)."],
+                    "ana_session_id": ["type": "string", "description": "Optional persistent ANA session ID returned by ana_screenshot/ana_input."],
+                    "image_path": ["type": "string", "description": "Path to a PNG image file to project onto the Classic Mac (works headlessly everywhere)."],
+                    "image_base64": ["type": "string", "description": "Base64-encoded PNG image bytes to project onto the Classic Mac."],
+                    "display_index": ["type": "integer", "description": "1-based host display index to capture when neither image_path nor image_base64 is provided (default 1)."],
+                    "mode": ["type": "string", "enum": ["auto", "tile", "8bit", "16bit", "32bit"], "description": "Wire encoding mode (default 'auto')."],
+                    "fps": ["type": "number", "description": "Target frames per second for display capture (default 2.0 for display, 1.0 for image)."],
+                    "duration_seconds": ["type": "number", "description": "Broadcast duration in seconds before clean stop (default 3.0, max 60.0)."],
+                    "scale_to_fit": ["type": "boolean", "description": "Scale source image to fit the Classic Mac display bounds (default true)."],
+                    "keep_session": ["type": "boolean", "description": "Keep the underlying ANA session open and return ana_session_id (default false)."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "timeout_seconds": ["type": "number", "description": "RPC timeout in seconds (default 5.0)."],
+                ]
+            ),
+            annotations: [.destructive, .openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.anaShareScreen(
+                target: args["target"]?.stringValue,
+                anaSessionID: args["ana_session_id"]?.stringValue,
+                imagePath: args["image_path"]?.stringValue,
+                imageBase64: args["image_base64"]?.stringValue,
+                displayIndex: args["display_index"]?.intValue,
+                mode: args["mode"]?.stringValue,
+                fps: args["fps"]?.doubleValue,
+                durationSeconds: args["duration_seconds"]?.doubleValue ?? 3.0,
+                scaleToFit: args["scale_to_fit"]?.boolValue ?? true,
+                keepSession: args["keep_session"]?.boolValue ?? false,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 5.0
+            ))
+        }
+
         // MARK: Timbuktu Pro (`timbuktu_*`)
 
         await ctx.add(Tool(

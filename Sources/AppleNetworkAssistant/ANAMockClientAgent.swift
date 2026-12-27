@@ -38,6 +38,10 @@ public struct ANAMockAgentLog: Sendable, Equatable {
     public var successfulAuthCount: Int = 0
     public var arqRetransmitCount: Int = 0
     public var encryptedInputCount: Int = 0
+    public var shareScreenStartCount: Int = 0
+    public var shareScreenStopCount: Int = 0
+    public var shareScreenPacketsReceived: Int = 0
+    public var shareScreenTilesApplied: Int = 0
 
     public init() {}
 }
@@ -468,6 +472,14 @@ public actor ANAMockClientAgent {
         /// Sender-side tile cache mirror (`hash -> slot`) to emit real cache-hit records!
         var tileHashToSlot: [Int: UInt16] = [:]
         var nextCacheSlot: UInt16 = 0
+        /// Inbound Share Screen receiver state (`0x23 sub=4` -> `0x03` -> `0x05` ACK/NACK).
+        var receivingSharedScreen: Bool = false
+        var shareSessionID: UInt16 = 0
+        var shareClientIndex: UInt16 = 0
+        var shareFramebuffer: ANAFramebuffer?
+        var shareARQ: ANAScreenARQReceiver?
+        var shareClassicBatchSeq: UInt32 = 0
+        var shareClassicBatchMask: UInt32 = 0
     }
 
     private var config: Configuration
@@ -578,6 +590,23 @@ public actor ANAMockClientAgent {
     /// Current synthetic desktop state.
     public func currentDesktopState() -> ANASyntheticDesktop.State { desktopState }
 
+    /// Latest framebuffer received via inbound Share Screen (`0x23 sub=4` + `0x03`), if any.
+    public func receivedSharedScreenFramebuffer() -> ANAFramebuffer? {
+        for (_, session) in peers {
+            if let fb = session.shareFramebuffer {
+                return fb
+            }
+        }
+        return lastSharedScreenFramebuffer
+    }
+
+    /// Whether any peer is currently sharing its screen to this mock workstation.
+    public func isReceivingSharedScreen() -> Bool {
+        peers.values.contains { $0.receivingSharedScreen }
+    }
+
+    private var lastSharedScreenFramebuffer: ANAFramebuffer?
+
     // MARK: - Authentic NetCommander Opcode Dispatch
 
     private func send(_ dgram: ANADatagram, to peer: PeerKey) async {
@@ -629,7 +658,9 @@ public actor ANAMockClientAgent {
             let isAuthed = peers[peer]?.authenticated == true
             let activity: ANAMachineActivity = desktopState.isScreenLocked
                 ? .screenLocked
-                : ((peers[peer]?.observing == true) ? .observedOrControlled : .applicationActive)
+                : ((peers[peer]?.receivingSharedScreen == true)
+                    ? .receivingSharedScreen
+                    : ((peers[peer]?.observing == true) ? .observedOrControlled : .applicationActive))
             let status = ANAWorkstationStatus(
                 activity: activity,
                 frontmostApplication: desktopState.frontmostApplication,
@@ -928,6 +959,9 @@ public actor ANAMockClientAgent {
         case ANAOpcodes.screenControl:
             await handleScreenControl(dgram.payload, from: peer)
 
+        case ANAOpcodes.screenData:
+            await handleIncomingShareScreenData(dgram.payload, from: peer)
+
         case ANAOpcodes.inputEvent:
             await handleInputEvent(dgram.payload, from: peer)
 
@@ -944,9 +978,21 @@ public actor ANAMockClientAgent {
 
         switch ctrl.subcommandRaw {
         case ANAScreenShareSubcommand.queryDisplay.rawValue:
+            let stateSub: UInt16
+            let activeSid: UInt16
+            if peers[peer]?.receivingSharedScreen == true {
+                stateSub = ANAScreenShareSubcommand.startShareScreen.rawValue
+                activeSid = peers[peer]?.shareSessionID ?? 0
+            } else if peers[peer]?.observing == true {
+                stateSub = ANAScreenShareSubcommand.startObserveControl.rawValue
+                activeSid = peers[peer]?.screenSessionID ?? 0
+            } else {
+                stateSub = 0
+                activeSid = 0
+            }
             let reply = ANAScreenShareControl(
-                sessionID: peers[peer]?.screenSessionID ?? 0,
-                subcommandRaw: (peers[peer]?.observing == true) ? 1 : 0,
+                sessionID: activeSid,
+                subcommandRaw: stateSub,
                 isBusy: false,
                 bounds: ANAQuickDrawRect(x: 0, y: 0, width: config.screenWidth, height: config.screenHeight),
                 colorDepth: 16,
@@ -954,6 +1000,37 @@ public actor ANAMockClientAgent {
             )
             let body = ANAWireCodec.encodeScreenControl(reply)
             await send(ANAWireCodec.makeRPCReplyDatagram(echoedOpcode: ANAOpcodes.screenControl, body: body), to: peer)
+
+        case ANAScreenShareSubcommand.startShareScreen.rawValue:
+            guard config.privileges.contains(.observeControlLock) else {
+                await sendStatus(.noPrivileges, forOpcode: ANAOpcodes.screenControl, to: peer); return
+            }
+            let sid = ctrl.sessionID != 0 ? ctrl.sessionID : 0x0032
+            let w = max(32, ctrl.bounds.width > 0 ? ctrl.bounds.width : config.screenWidth)
+            let h = max(32, ctrl.bounds.height > 0 ? ctrl.bounds.height : config.screenHeight)
+            let fb = try? ANAFramebuffer(width: w, height: h)
+            peers[peer]?.receivingSharedScreen = true
+            peers[peer]?.shareSessionID = sid
+            peers[peer]?.shareClientIndex = ctrl.clientIndex
+            peers[peer]?.shareFramebuffer = fb
+            peers[peer]?.shareARQ = ANAScreenARQReceiver(sessionID: sid)
+            peers[peer]?.shareClassicBatchSeq = 0
+            peers[peer]?.shareClassicBatchMask = 0
+            lastSharedScreenFramebuffer = fb
+            log.shareScreenStartCount += 1
+            await sendStatus(.ok, forOpcode: ANAOpcodes.screenControl, to: peer)
+            // Send authentic 22-byte opcode `0x04` Ready (`status = 0x0010`) matching
+            // `ARD Agent` `FUN_00033ec0(0x10)` and Classic `Network Assistant Startup` v4.0.3.
+            let readyPkt = ANAARQPacket(
+                sessionID: sid,
+                clientIndex: ctrl.clientIndex,
+                sequence: 0,
+                status: .ack
+            )
+            await send(
+                ANADatagram(handlerID: ANAOpcodes.screenError, payload: ANAWireCodec.encodeARQPacket(readyPkt)),
+                to: peer
+            )
 
         case ANAScreenShareSubcommand.startObserveControl.rawValue:
             guard config.privileges.contains(.observeControlLock) else {
@@ -972,13 +1049,163 @@ public actor ANAMockClientAgent {
         case ANAScreenShareSubcommand.stopSession.rawValue,
              ANAScreenShareSubcommand.remoteStop.rawValue,
              ANAScreenShareSubcommand.observerLeave.rawValue:
+            if peers[peer]?.receivingSharedScreen == true {
+                peers[peer]?.receivingSharedScreen = false
+                if let fb = peers[peer]?.shareFramebuffer {
+                    lastSharedScreenFramebuffer = fb
+                }
+                log.shareScreenStopCount += 1
+            }
             peers[peer]?.observing = false
+            await sendStatus(.ok, forOpcode: ANAOpcodes.screenControl, to: peer)
 
         case ANAScreenShareSubcommand.requestDirtyRect.rawValue:
             await pushFrameIfObserving(to: peer)
 
         default:
             await sendStatus(.ok, forOpcode: ANAOpcodes.screenControl, to: peer)
+        }
+    }
+
+    /// Receive inbound `0x03` Share Screen data packets (`Handler_0x03 @ 0x00020b20`),
+    /// composite them into `shareFramebuffer`, and emit authentic `0x05` ARQ ACK/NACK replies.
+    private func handleIncomingShareScreenData(_ payload: Data, from peer: PeerKey) async {
+        guard var session = peers[peer],
+              session.receivingSharedScreen,
+              var fb = session.shareFramebuffer,
+              let pkt = try? ANAWireCodec.decodeScreenPacket(payload) else { return }
+
+        log.shareScreenPacketsReceived += 1
+
+        switch pkt {
+        case .tileStream(let sub, let sid, let seq, let cursor, let tileData, let splitCont, let splitTail):
+            guard sid == session.shareSessionID else { return }
+            if var arq = session.shareARQ {
+                let (ordered, arqReply) = arq.receiveTilePacket(
+                    sequence: seq,
+                    tileData: tileData,
+                    splitContinueBytes: splitCont,
+                    splitTailOffset: splitTail,
+                    cursor: cursor
+                )
+                session.shareARQ = arq
+                for item in ordered {
+                    let orderedPkt = ANAScreenPacket.tileStream(
+                        subType: sub,
+                        sessionID: sid,
+                        packetSeq: item.sequence,
+                        cursor: item.cursor,
+                        tileData: item.data,
+                        splitContinueBytes: item.splitContinueBytes,
+                        splitTailOffset: item.splitTailOffset
+                    )
+                    if let applied = try? fb.apply(orderedPkt) {
+                        log.shareScreenTilesApplied += applied
+                    }
+                }
+                session.shareFramebuffer = fb
+                lastSharedScreenFramebuffer = fb
+                peers[peer] = session
+                if let reply = arqReply {
+                    await send(
+                        ANADatagram(handlerID: ANAOpcodes.screenARQ, payload: ANAWireCodec.encodeARQPacket(reply)),
+                        to: peer
+                    )
+                }
+            }
+
+        case .arqProbe(let sid, _, let latestSeq):
+            guard sid == session.shareSessionID, var arq = session.shareARQ else { return }
+            let reply = arq.handleProbe(latestSeq: latestSeq)
+            session.shareARQ = arq
+            peers[peer] = session
+            await send(
+                ANADatagram(handlerID: ANAOpcodes.screenARQ, payload: ANAWireCodec.encodeARQPacket(reply)),
+                to: peer
+            )
+
+        case .legacyRect(_, let sid, _, _, let frameSeq, let pktIdx, let lastPktIdx, _, _, let endOfFrame, _, _, _):
+            guard sid == session.shareSessionID else { return }
+            if frameSeq != session.shareClassicBatchSeq {
+                session.shareClassicBatchSeq = frameSeq
+                session.shareClassicBatchMask = 0
+            }
+            if pktIdx < 32 {
+                session.shareClassicBatchMask |= (UInt32(1) << UInt32(pktIdx))
+            }
+            if let applied = try? fb.apply(pkt) {
+                log.shareScreenTilesApplied += applied
+            }
+            session.shareFramebuffer = fb
+            lastSharedScreenFramebuffer = fb
+            peers[peer] = session
+            if pktIdx == lastPktIdx || endOfFrame {
+                let count = min(32, Int(lastPktIdx) + 1)
+                let expectedMask: UInt32 = count >= 32 ? 0xFFFF_FFFF : ((UInt32(1) << UInt32(count)) - 1)
+                let missing = expectedMask & ~session.shareClassicBatchMask
+                let ack = ANAARQPacket(
+                    sessionID: sid,
+                    clientIndex: session.shareClientIndex,
+                    sequence: frameSeq,
+                    lastPacketIndex: lastPktIdx,
+                    status: missing == 0 ? .ack : .nack,
+                    missingBitmask: missing
+                )
+                await send(
+                    ANADatagram(handlerID: ANAOpcodes.screenARQ, payload: ANAWireCodec.encodeARQPacket(ack)),
+                    to: peer
+                )
+            }
+
+        case .clutUpdate(let sid, let frameSeq, let chunkIdx, let lastChunkIdx, _, _, _, _):
+            guard sid == session.shareSessionID else { return }
+            _ = try? fb.apply(pkt)
+            session.shareFramebuffer = fb
+            lastSharedScreenFramebuffer = fb
+            peers[peer] = session
+            if chunkIdx == lastChunkIdx {
+                let ack = ANAARQPacket(
+                    sessionID: sid,
+                    clientIndex: session.shareClientIndex,
+                    sequence: frameSeq,
+                    lastPacketIndex: lastChunkIdx,
+                    status: .ack
+                )
+                await send(
+                    ANADatagram(handlerID: ANAOpcodes.screenARQ, payload: ANAWireCodec.encodeARQPacket(ack)),
+                    to: peer
+                )
+            }
+
+        case .flush(let sid, let frameSeq, let lastPktIdx):
+            guard sid == session.shareSessionID else { return }
+            let ack = ANAARQPacket(
+                sessionID: sid,
+                clientIndex: session.shareClientIndex,
+                sequence: frameSeq,
+                lastPacketIndex: lastPktIdx,
+                status: .ack
+            )
+            await send(
+                ANADatagram(handlerID: ANAOpcodes.screenARQ, payload: ANAWireCodec.encodeARQPacket(ack)),
+                to: peer
+            )
+
+        case .stop:
+            if session.receivingSharedScreen {
+                session.receivingSharedScreen = false
+                if let fb = session.shareFramebuffer {
+                    lastSharedScreenFramebuffer = fb
+                }
+                log.shareScreenStopCount += 1
+            }
+            peers[peer] = session
+
+        case .keepalive, .monoCursor, .colorCursor:
+            _ = try? fb.apply(pkt)
+            session.shareFramebuffer = fb
+            lastSharedScreenFramebuffer = fb
+            peers[peer] = session
         }
     }
 

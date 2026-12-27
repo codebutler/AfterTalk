@@ -85,6 +85,7 @@ struct ANAActionModals: Screen {
         renderInventoryModal()
         renderLaunchAppModal()
         renderPowerConfirmModal()
+        ANAShareScreenModal(appState: appState)
     }
 
     @UIBuilder private func renderConnectIPModal() -> Void {
@@ -454,7 +455,7 @@ struct ANARemoteScreenView: Screen {
         // Outer width = framed canvas (644) + Platinum window chrome & padding (29)
         let outerW: Float = displayW + 4 + 29
 
-        let hasRemoteModal = window.showSendMessageModal || window.showLockCurtainModal || window.showInventoryModal
+        let hasRemoteModal = window.showSendMessageModal || window.showLockCurtainModal || window.showInventoryModal || ana.shareScreen.showModal
         let capturingRemoteKeys = window.isControlMode && !window.isScreenLocked && !hasRemoteModal
         // Disable ImGui keyboard nav only while actively forwarding keystrokes to the remote Classic Mac
         // so Tab, Space, Return, Escape, Cmd+., and Arrow keys are never stolen from the remote session.
@@ -495,8 +496,8 @@ struct ANARemoteScreenView: Screen {
             SameLine(spacing: 12)
             RadioButtonInt("Control", value: modeBinding, buttonValue: 1)
 
-            SameLine(spacing: 16)
-            Button(window.isScreenLocked ? "Unlock Screen" : "Lock Screen...", size: ImVec2(106, 0)) { [self] in
+            SameLine(spacing: 12)
+            Button(window.isScreenLocked ? "Unlock" : "Lock...", size: ImVec2(66, 0)) { [self] in
                 guard let m = machine else { return }
                 if window.isScreenLocked {
                     ana.setScreenLocked(for: m, locked: false, message: "", useHelper: useHelper(for: m))
@@ -506,23 +507,29 @@ struct ANARemoteScreenView: Screen {
                 }
             }
             SameLine(spacing: 6)
-            Button("Message...", size: ImVec2(84, 0)) { [self] in
+            Button("Share...", size: ImVec2(66, 0)) { [self] in
+                if let m = machine {
+                    ana.openShareScreenDialog(for: m)
+                }
+            }
+            SameLine(spacing: 6)
+            Button("Message...", size: ImVec2(78, 0)) { [self] in
                 window.messageTitleDraft = "Message from Administrator"
                 window.messageBodyDraft = ""
                 window.showSendMessageModal = true
             }
             SameLine(spacing: 6)
-            Button("Info...", size: ImVec2(58, 0)) { [self] in
+            Button("Info...", size: ImVec2(54, 0)) { [self] in
                 if let m = machine {
                     ana.requestInventory(for: m, useHelper: useHelper(for: m), targetWindow: window)
                 }
             }
             SameLine(spacing: 6)
-            Button("Refresh", size: ImVec2(66, 0)) { [self] in
+            Button("Refresh", size: ImVec2(62, 0)) { [self] in
                 ana.requestFullFrameRefresh(for: window)
             }
             SameLine(spacing: 6)
-            Button("Disconnect", size: ImVec2(82, 0)) { [self] in
+            Button("Disconnect", size: ImVec2(78, 0)) { [self] in
                 ana.disconnectRemoteWindow(window)
             }
 
@@ -598,10 +605,13 @@ struct ANARemoteScreenView: Screen {
                 Text(statsText)
             }
 
-            // Per-window Send Message, Lock Curtain, and Computer Info modals
+            // Per-window Send Message, Lock Curtain, Computer Info, and Share Screen modals
             renderWindowMessageModal(machine: machine)
             renderWindowLockModal(machine: machine)
             renderWindowInventoryModal()
+            if !appState.showMainWindow {
+                ANAShareScreenModal(appState: appState)
+            }
         }
     }
 
@@ -665,7 +675,7 @@ struct ANARemoteScreenView: Screen {
     private func handleRemoteKeyboardInput() {
         guard window.isControlMode, !window.isScreenLocked else { return }
         guard UI.isWindowFocused(), !UI.isWantTextInput else { return }
-        guard !window.showSendMessageModal, !window.showLockCurtainModal, !window.showInventoryModal else { return }
+        guard !window.showSendMessageModal, !window.showLockCurtainModal, !window.showInventoryModal, !ana.shareScreen.showModal else { return }
 
         let mods = currentModifiers()
 

@@ -807,6 +807,10 @@ struct ChooserBodyView: Screen {
     }
 
     @UIBuilder private func renderANAAdminMenuItems(for machine: ANALabMachine) -> Void {
+        MenuItem("Share Screen...") { [self] in
+            ana.openShareScreenDialog(for: machine)
+        }
+        Separator()
         MenuItem("Info...") { [self] in
             ana.requestInventory(for: machine, useHelper: useHelper(for: machine))
         }

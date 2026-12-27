@@ -55,6 +55,7 @@ struct ANACommand: AsyncParsableCommand {
             Ping.self,
             Observe.self,
             Input.self,
+            ShareScreen.self,
         ]
     )
 
@@ -198,7 +199,7 @@ struct ANACommand: AsyncParsableCommand {
 
     // MARK: - Connection Helper (DDP 0x27/0xAF & UDP 3283)
 
-    private static func withConnectedSession<T>(
+    static func withConnectedSession<T>(
         host: String,
         transport: TransportOptions,
         auth: AuthOptions,

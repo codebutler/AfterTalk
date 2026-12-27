@@ -157,6 +157,23 @@ extension ScreenshotCapture {
         ana.showInventoryModal = false
         await waitFrames(200)
 
+        // 5b. Classic Mac OS 9 Platinum Share Screen dialog over Chooser (Light + Dark Platinum)
+        if let first = ana.machines.first {
+            let prevAppearance = appState.currentAppearanceMode
+            appState.selectAppearanceMode(.light)
+            ana.openShareScreenDialog(for: first)
+            await waitFrames(350)
+            await snap("ana-share-screen-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            await waitFrames(350)
+            await snap("ana-share-screen-dark.png", in: outputDir, focusedOnly: true)
+
+            ana.shareScreen.showModal = false
+            appState.selectAppearanceMode(prevAppearance)
+            await waitFrames(200)
+        }
+
         // 6. Dedicated Remote Screen Control window displaying genuine Mac OS 9.2.2 ANA capture
         appState.showMainWindow = false
         if let first = ana.machines.first {

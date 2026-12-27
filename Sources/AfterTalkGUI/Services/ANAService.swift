@@ -200,6 +200,9 @@ final class ANAService {
     /// Active open Remote Screen windows.
     var remoteWindows: [ANARemoteScreenWindow] = []
 
+    /// Share Screen dialog & live broadcast state (`ANAService+ShareScreen.swift`).
+    let shareScreen = ANAShareScreenGUIState()
+
     // MARK: - Main Window Modal States
 
     @State var showPasswordModal: Bool = false
@@ -233,6 +236,7 @@ final class ANAService {
 
     enum PendingAuthAction {
         case observe(controlMode: Bool)
+        case shareScreen
         case fetchInventory
         case sendMessage(title: String, body: String)
         case setScreenLock(locked: Bool, message: String)
@@ -485,6 +489,7 @@ final class ANAService {
         }
         let ios = activeIOs.values
         activeIOs.removeAll()
+        stopShareScreen()
         for io in ios {
             Task { await io.close() }
         }
@@ -856,7 +861,7 @@ final class ANAService {
 
     // MARK: - Password Auth Prompt & Live Session Establishment
 
-    private func promptPassword(for machine: ANALabMachine, action: PendingAuthAction) {
+    internal func promptPassword(for machine: ANALabMachine, action: PendingAuthAction) {
         pendingAuthMachineID = machine.id
         pendingAuthAction = action
         usernameDraft = machine.sessionUsername
@@ -939,6 +944,8 @@ final class ANAService {
                 switch action {
                 case .observe(let controlMode):
                     self.startLiveRemoteScreen(for: machine, controlMode: controlMode)
+                case .shareScreen:
+                    self.beginLiveShareScreen(for: machine)
                 case .fetchInventory:
                     self.requestInventory(for: machine, useHelper: useHelper)
                 case .sendMessage(let title, let body):
