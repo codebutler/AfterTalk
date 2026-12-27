@@ -16,11 +16,12 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
-import AFPProtocol
-import AFPServer
+public import AFPProtocol
+public import AFPServer
 import AFPSession
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
+import Shared
 
 /// What the station needs from its embedder. None of these may call back
 /// into the station synchronously: an embedder queues frames and replies and

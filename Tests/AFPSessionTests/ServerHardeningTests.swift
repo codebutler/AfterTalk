@@ -36,7 +36,7 @@ actor RecordingVolume: AFPServerVolume {
     func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 { calls.append("mkdir \(name)"); return 9 }
     func delete(directoryID: UInt32, path: String) async throws { calls.append("delete \(path)") }
     func rename(directoryID: UInt32, oldPath: String, newName: String) async throws { calls.append("rename \(oldPath) \(newName)") }
-    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
+    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
         calls.append("open \(path)")
         throw AFPVolumeError.objectNotFound
     }
@@ -83,7 +83,7 @@ actor SlashVolume: AFPServerVolume {
     func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 { saw(name); return id(name) }
     func delete(directoryID: UInt32, path: String) async throws { saw(path) }
     func rename(directoryID: UInt32, oldPath: String, newName: String) async throws { saw(oldPath, newName) }
-    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
+    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
         saw(path)
         return EmptyFork()
     }
@@ -348,7 +348,7 @@ struct ServerHardeningTests {
     @Test("Volume access: guests refused, guests read-only, volume password")
     func volumeAccess() async {
         var cfg = config(guest: true)
-        let open = AFPServerVolume.self
+        let open = (any AFPServerVolume).self
         _ = open
         let locked = MemoryVolume(name: "Locked", volumeID: 1, files: ["f": Data("x".utf8)])
         let shared = MemoryVolume(name: "Shared", volumeID: 2, files: ["f": Data("x".utf8)])

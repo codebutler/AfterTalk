@@ -6,7 +6,7 @@
 // `notifications/message` alerts (e.g., AFP server shutdown banners).
 
 #if !os(WASI)
-import Foundation
+public import Foundation
 
 /// Typed event published by AfterTalk subsystems onto ``MCPEventBus``.
 public enum MCPEvent: Sendable, Equatable {

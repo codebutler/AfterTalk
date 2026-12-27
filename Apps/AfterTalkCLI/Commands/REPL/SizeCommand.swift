@@ -5,6 +5,9 @@
 
 import ArgumentParser
 import Shared
+import AFPProtocol
+import AFPSession
+import Utilities
 
 struct Size: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "size", abstract: "Show file/directory size")

@@ -18,11 +18,12 @@
 //   encapsulation overhead).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 import Dispatch
 import Logging
+import Utilities
 import NIOConcurrencyHelpers
 #endif
 
@@ -363,7 +364,7 @@ public enum UDPEthernetError: Error, LocalizedError, Sendable {
         case .addressResolutionFailed(let host):
             return "Failed to resolve UDP Ethernet IPv4 address '\(host)'."
         case .socketFailed(let operation, let code):
-            let msg = String(cString: strerror(code))
+            let msg = unsafe String(cString: strerror(code))
             return "UDP Ethernet \(operation) failed (errno \(code): \(msg))."
         case .notOpen:
             return "UDP Ethernet device is closed."
@@ -395,18 +396,17 @@ public enum UDPEthernetError: Error, LocalizedError, Sendable {
 ///   ``fileDescriptor`` directly and never calls ``waitForFrames(until:)``).
 public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
     private struct Waiter {
-        let continuation: UnsafeContinuation<Bool, any Error>
+        let continuation: CheckedContinuation<Bool, any Error>
         let timer: Task<Void, Never>?
     }
 
-    private static let sequenceLock = NIOLock()
-    nonisolated(unsafe) private static var nextInstanceSequence: UInt8 = 0
+    private static let nextInstanceSequence = NIOLockedValueBox<UInt8>(0)
 
     private static func allocateSequence() -> UInt8 {
-        sequenceLock.withLock {
-            let value = nextInstanceSequence
-            nextInstanceSequence &+= 1
-            return value
+        nextInstanceSequence.withLockedValue { value in
+            let current = value
+            value &+= 1
+            return current
         }
     }
 
@@ -424,8 +424,8 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
     private var fd: Int32 = -1
     private var closed = false
     private var waitQueue: DispatchQueue?
-    private var waitSource: DispatchSourceRead?
-    private var keepaliveTimer: DispatchSourceTimer?
+    private var waitSource: (any DispatchSourceRead)?
+    private var keepaliveTimer: (any DispatchSourceTimer)?
     private var isWaitSourceSuspended = false
     private var waiters: [UInt64: Waiter] = [:]
     private var cancelledBeforePark: Set<UInt64> = []
@@ -479,18 +479,16 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         do {
             // Allow rapid re-binding when tests or CLI invocations reuse a fixed local port.
             var reuse: Int32 = 1
-            _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
 
             // Best-effort larger socket buffers so AFP/ATP bursts never drop in kernel queues.
             var bufSize: Int32 = 262_144
-            _ = setsockopt(sockFD, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
-            _ = setsockopt(sockFD, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
 
             var bindAddr = localBindAddr
-            let bindResult = withUnsafePointer(to: &bindAddr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    bind(sockFD, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
+            let bindResult = unsafe withSockAddr(&bindAddr) { sa in
+                unsafe bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
             guard bindResult == 0 else {
                 throw UDPEthernetError.socketFailed(operation: "bind", errno: errno)
@@ -499,10 +497,8 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
             // Query actual assigned local port via getsockname (essential when localPort == 0).
             var boundAddr = sockaddr_in()
             var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let nameResult = withUnsafeMutablePointer(to: &boundAddr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    getsockname(sockFD, sockPtr, &boundLen)
-                }
+            let nameResult = unsafe withMutableSockAddr(&boundAddr) { sa in
+                unsafe getsockname(sockFD, sa, &boundLen)
             }
             guard nameResult == 0 else {
                 throw UDPEthernetError.socketFailed(operation: "getsockname", errno: errno)
@@ -534,7 +530,7 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
             sendControlDatagram(UDPEthernetSpec.registrationMagic, on: sockFD)
             startKeepaliveTimerLocked()
 
-            let macString = self.hardwareAddress.map { String(format: "%02X", $0) }.joined(separator: ":")
+            let macString = self.hardwareAddress.map { $0.hex(2) }.joined(separator: ":")
             udpEthLogger.debug("Opened UDP Ethernet device local=\(spec.localHost):\(assignedPort) remote=\(spec.remoteHost):\(spec.remotePort) mac=\(macString)")
         } catch {
             Self.closeDescriptor(sockFD)
@@ -559,9 +555,9 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         var buffer = [UInt8](repeating: 0, count: UDPEthernetSpec.maxReceiveBufferSize)
 
         for _ in 0..<maxFramesPerRead {
-            let bytesRead = buffer.withUnsafeMutableBytes { rawBuf -> Int in
+            let bytesRead = unsafe withMutableByteBuffer(&buffer) { rawBuf -> Int in
                 guard let base = rawBuf.baseAddress else { return -1 }
-                return recvfrom(currentFD, base, rawBuf.count, 0, nil, nil)
+                return unsafe recvfrom(currentFD, base, rawBuf.count, 0, nil, nil)
             }
             if bytesRead < 0 {
                 let err = errno
@@ -599,12 +595,10 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         guard currentFD >= 0 else { throw UDPEthernetError.notOpen }
 
         var target = remoteAddr
-        let sent = frame.withUnsafeBytes { rawBuf -> Int in
+        let sent = unsafe frame.withUnsafeBytes { rawBuf -> Int in
             guard let base = rawBuf.baseAddress else { return -1 }
-            return withUnsafePointer(to: &target) { addrPtr in
-                addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    sendto(currentFD, base, frame.count, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
+            return unsafe withSockAddr(&target) { sa in
+                unsafe sendto(currentFD, base, frame.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
         if sent < 0 {
@@ -629,7 +623,7 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
             return nextWaiterID
         }
         return try await withTaskCancellationHandler {
-            try await withUnsafeThrowingContinuation { (continuation: UnsafeContinuation<Bool, any Error>) in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, any Error>) in
                 let outcome: UDPFrameWaitOutcome = lock.withLock {
                     if closed || fd < 0 { return .closed }
                     if cancelledBeforePark.remove(id) != nil { return .cancelled }
@@ -664,7 +658,7 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
 
     /// Deregisters from the L2 hub, wakes any waiting readers, and releases the UDP socket.
     public func close() {
-        let (fdToClose, sourceToCancel, keepaliveToCancel, wasSuspended, pendingWaiters): (Int32, DispatchSourceRead?, DispatchSourceTimer?, Bool, [Waiter]) = lock.withLock {
+        let (fdToClose, sourceToCancel, keepaliveToCancel, wasSuspended, pendingWaiters): (Int32, (any DispatchSourceRead)?, (any DispatchSourceTimer)?, Bool, [Waiter]) = lock.withLock {
             guard !closed else { return (-1, nil, nil, false, []) }
             closed = true
             let currentFD = fd
@@ -782,19 +776,17 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
 
     private func sendControlDatagram(_ data: Data, on sockFD: Int32) {
         var target = remoteAddr
-        _ = data.withUnsafeBytes { rawBuf in
+        _ = unsafe data.withUnsafeBytes { rawBuf in
             guard let base = rawBuf.baseAddress else { return -1 }
-            return withUnsafePointer(to: &target) { addrPtr in
-                addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    sendto(sockFD, base, data.count, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
+            return unsafe withSockAddr(&target) { sa in
+                unsafe sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
     }
 
     private static func isDescriptorReadableNow(_ sockFD: Int32) -> Bool {
         var pfd = pollfd(fd: sockFD, events: Int16(POLLIN), revents: 0)
-        let ready = poll(&pfd, 1, 0)
+        let ready = unsafe poll(&pfd, 1, 0)
         return ready > 0 && (pfd.revents & Int16(POLLIN | POLLERR | POLLHUP)) != 0
     }
 
@@ -817,32 +809,32 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         addr.sin_port = port.bigEndian
 
         // Fast path: direct IPv4 dotted-quad literal.
-        if host.withCString({ inet_pton(AF_INET, $0, &addr.sin_addr) }) == 1 {
+        if (unsafe withCStringCompat(host) { unsafe inet_pton(AF_INET, $0, &addr.sin_addr) }) == 1 {
             return addr
         }
 
         // Fallback: POSIX getaddrinfo for hostnames such as "localhost".
-        var hints = addrinfo()
-        hints.ai_family = AF_INET
+        var hints = unsafe addrinfo()
+        unsafe hints.ai_family = AF_INET
         #if canImport(Darwin)
-        hints.ai_socktype = SOCK_DGRAM
+        unsafe hints.ai_socktype = SOCK_DGRAM
         #elseif canImport(Glibc)
-        hints.ai_socktype = Int32(SOCK_DGRAM.rawValue)
+        unsafe hints.ai_socktype = Int32(SOCK_DGRAM.rawValue)
         #endif
 
         var result: UnsafeMutablePointer<addrinfo>?
-        let status = host.withCString { cHost in
-            getaddrinfo(cHost, nil, &hints, &result)
+        let status = unsafe withCStringCompat(host) { cHost in
+            unsafe getaddrinfo(cHost, nil, &hints, &result)
         }
-        guard status == 0, let first = result else {
+        guard status == 0, let first = unsafe result else {
             throw UDPEthernetError.addressResolutionFailed(host)
         }
-        defer { freeaddrinfo(result) }
+        defer { unsafe freeaddrinfo(result) }
 
-        guard let aiAddr = first.pointee.ai_addr else {
+        guard let aiAddr = unsafe first.pointee.ai_addr else {
             throw UDPEthernetError.addressResolutionFailed(host)
         }
-        let resolved = aiAddr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+        let resolved = unsafe aiAddr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { unsafe $0.pointee }
         addr.sin_addr = resolved.sin_addr
         return addr
     }

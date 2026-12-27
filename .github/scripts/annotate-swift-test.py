@@ -143,6 +143,28 @@ SIGNAL_EXIT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# --- Runtime Sanitizer patterns (TSan / ASan / UBSan) ---
+# TSan:  WARNING: ThreadSanitizer: data race (pid=12345)
+# ASan:  ==12345==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x...
+# UBSan: ==12345==ERROR: UndefinedBehaviorSanitizer: stack-overflow on address 0x...
+SANITIZER_HEADER_RE = re.compile(
+    r"^\s*(?:==\d+==ERROR:\s+(AddressSanitizer|UndefinedBehaviorSanitizer)|WARNING:\s+(ThreadSanitizer)):\s+(.+)$"
+)
+
+# UBSan inline runtime error:
+#   /path/to/File.swift:42:9: runtime error: signed integer overflow: ...
+UBSAN_RUNTIME_RE = re.compile(
+    r"^\s*(?:file://)?(.+?\.(?:swift|c|cc|cpp|cxx|h|hpp|m|mm)):(\d+):(?:(\d+):)?\s+runtime error:\s+(.+)$"
+)
+
+# Sanitizer summary line with optional file:line:
+#   SUMMARY: ThreadSanitizer: data race /path/Foo.swift:42 in Bar.baz()
+#   SUMMARY: AddressSanitizer: heap-buffer-overflow /path/Foo.cpp:12:5 in fn
+#   SUMMARY: UndefinedBehaviorSanitizer: stack-overflow Foo.swift:195 in fn
+SANITIZER_SUMMARY_RE = re.compile(
+    r"^\s*SUMMARY:\s+(ThreadSanitizer|AddressSanitizer|UndefinedBehaviorSanitizer):\s+(.+?)(?:\s+([^\s:]+?\.(?:swift|c|cc|cpp|cxx|h|hpp|m|mm)):(\d+)(?::(\d+))?(?:\s+in\s+.+)?)?\s*$"
+)
+
 # --- Swift / C / C++ / Obj-C compiler errors & warnings ---
 COMPILER_DIAG_RE = re.compile(
     r"^\s*(?:file://)?(.+?\.(?:swift|c|cc|cpp|cxx|h|hpp|m|mm|S|s)):(\d+):(?:(\d+):)?\s+(?:fatal\s+)?(error|warning):\s+(.+)$"
@@ -742,6 +764,81 @@ class OutputParser:
                     title=f"Crash ({sig_label})",
                     message=stripped,
                     context=sig_label,
+                )
+            )
+            return
+
+        # 9b. Runtime Sanitizers (TSan / ASan / UBSan).
+        m_ubsan = UBSAN_RUNTIME_RE.match(line)
+        if m_ubsan:
+            raw_file, line_s, col_s, msg = m_ubsan.groups()
+            resolved = self._resolve(raw_file)
+            # Suppress non-fatal upstream checkout UBSan noise (e.g. third-party C libs under .build/checkouts).
+            if resolved is None:
+                return
+            self.diagnostics.append(
+                Diagnostic(
+                    level="error",
+                    kind="UBSan",
+                    title="UndefinedBehaviorSanitizer",
+                    message=f"runtime error: {msg.strip()}",
+                    file=resolved,
+                    raw_file=raw_file,
+                    line=int(line_s),
+                    col=int(col_s) if col_s else None,
+                    context="UBSan",
+                )
+            )
+            return
+
+        m_san_sum = SANITIZER_SUMMARY_RE.match(line)
+        if m_san_sum:
+            san_name, summary_kind, raw_file, line_s, col_s = m_san_sum.groups()
+            resolved = self._resolve(raw_file) if raw_file else None
+            # Suppress non-fatal upstream checkout UBSan summary lines (e.g. CNIOLLHTTP).
+            if (
+                san_name == "UndefinedBehaviorSanitizer"
+                and summary_kind.strip() == "undefined-behavior"
+                and raw_file
+                and resolved is None
+            ):
+                return
+            short_kind = {
+                "ThreadSanitizer": "TSan",
+                "AddressSanitizer": "ASan",
+                "UndefinedBehaviorSanitizer": "UBSan",
+            }[san_name]
+            self.diagnostics.append(
+                Diagnostic(
+                    level="error",
+                    kind=short_kind,
+                    title=f"{san_name}: {truncate(summary_kind.strip(), 120)}",
+                    message=stripped,
+                    file=resolved,
+                    raw_file=raw_file,
+                    line=int(line_s) if line_s else None,
+                    col=int(col_s) if col_s else None,
+                    context=short_kind,
+                )
+            )
+            return
+
+        m_san_hdr = SANITIZER_HEADER_RE.match(line)
+        if m_san_hdr:
+            san_name = m_san_hdr.group(1) or m_san_hdr.group(2) or "Sanitizer"
+            detail = m_san_hdr.group(3).strip()
+            short_kind = {
+                "ThreadSanitizer": "TSan",
+                "AddressSanitizer": "ASan",
+                "UndefinedBehaviorSanitizer": "UBSan",
+            }.get(san_name, "Sanitizer")
+            self.diagnostics.append(
+                Diagnostic(
+                    level="error",
+                    kind=short_kind,
+                    title=f"{san_name}: {truncate(detail, 120)}",
+                    message=stripped,
+                    context=short_kind,
                 )
             )
             return

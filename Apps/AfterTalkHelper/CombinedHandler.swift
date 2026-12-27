@@ -57,19 +57,19 @@ final class CombinedHandler: NSObject, AfterTalkCombinedProtocol, @unchecked Sen
         }
     }
 
-    func connect(host: String, port: UInt16, reply: @escaping @Sendable (Error?) -> Void) {
+    func connect(host: String, port: UInt16, reply: @escaping @Sendable ((any Error)?) -> Void) {
         getDSIHandler().connect(host: host, port: port, reply: reply)
     }
 
-    func sendFrame(_ frame: Data, reply: @escaping @Sendable (Error?) -> Void) {
+    func sendFrame(_ frame: Data, reply: @escaping @Sendable ((any Error)?) -> Void) {
         getDSIHandler().sendFrame(frame, reply: reply)
     }
 
-    func recvFrame(reply: @escaping @Sendable (Data?, Error?) -> Void) {
+    func recvFrame(reply: @escaping @Sendable (Data?, (any Error)?) -> Void) {
         getDSIHandler().recvFrame(reply: reply)
     }
 
-    func disconnect(reply: @escaping @Sendable (Error?) -> Void) {
+    func disconnect(reply: @escaping @Sendable ((any Error)?) -> Void) {
         getDSIHandler().disconnect(reply: reply)
     }
 
@@ -103,23 +103,23 @@ final class CombinedHandler: NSObject, AfterTalkCombinedProtocol, @unchecked Sen
         }
     }
 
-    func bind(interface: String, socket: UInt8, reply: @escaping @Sendable (XPCDDPBindResult?, Error?) -> Void) {
+    func bind(interface: String, socket: UInt8, reply: @escaping @Sendable (XPCDDPBindResult?, (any Error)?) -> Void) {
         getDDPHandler().bind(interface: interface, socket: socket, reply: reply)
     }
 
-    func sendPacket(dest: XPCDDPAddress, ddpType: UInt8, data: Data, reply: @escaping @Sendable (Error?) -> Void) {
+    func sendPacket(dest: XPCDDPAddress, ddpType: UInt8, data: Data, reply: @escaping @Sendable ((any Error)?) -> Void) {
         getDDPHandler().sendPacket(dest: dest, ddpType: ddpType, data: data, reply: reply)
     }
 
-    func sendPackets(dest: XPCDDPAddress, ddpType: UInt8, payloads: [Data], reply: @escaping @Sendable (Error?) -> Void) {
+    func sendPackets(dest: XPCDDPAddress, ddpType: UInt8, payloads: [Data], reply: @escaping @Sendable ((any Error)?) -> Void) {
         getDDPHandler().sendPackets(dest: dest, ddpType: ddpType, payloads: payloads, reply: reply)
     }
 
-    func recvPacket(reply: @escaping @Sendable (XPCDDPPacket?, Error?) -> Void) {
+    func recvPacket(reply: @escaping @Sendable (XPCDDPPacket?, (any Error)?) -> Void) {
         getDDPHandler().recvPacket(reply: reply)
     }
 
-    func unbind(reply: @escaping @Sendable (Error?) -> Void) {
+    func unbind(reply: @escaping @Sendable ((any Error)?) -> Void) {
         getDDPHandler().unbind(reply: reply)
     }
 

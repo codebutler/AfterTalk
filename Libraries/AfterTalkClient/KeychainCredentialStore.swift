@@ -8,10 +8,11 @@
 // live in the login keychain; servers.json keeps only the non-secret parts of a
 // connection.
 
-import Foundation
-
 #if canImport(Security)
+public import Foundation
 import Security
+#else
+import Foundation
 #endif
 
 /// Where a saved server's secrets are kept.

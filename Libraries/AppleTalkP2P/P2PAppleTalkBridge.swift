@@ -9,10 +9,10 @@
 
 #if !os(WASI)
 
-import Foundation
+public import Foundation
 import Logging
-import AppleTalkCore
-import AppleTalkRouter
+public import AppleTalkCore
+public import AppleTalkRouter
 
 private let bridgeLogger = Logger(label: "com.codebutler.aftertalk.p2p.bridge")
 

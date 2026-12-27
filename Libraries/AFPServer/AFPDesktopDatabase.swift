@@ -8,9 +8,9 @@
 // database the server keeps per volume for as long as it runs.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Utilities
 

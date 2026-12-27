@@ -6,9 +6,9 @@
 // Figures 4-3 & 4-4) and Appendix C (pp. C-6 to C-8, Figures C-3 & C-4).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 #if canImport(ObjectiveC)

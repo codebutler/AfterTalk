@@ -8,7 +8,7 @@
 // read as the end of the file — which turns a dropped connection into a
 // silently truncated download that reports success.
 
-import AFPProtocol
+public import AFPProtocol
 import Foundation
 import Logging
 import Utilities
@@ -386,7 +386,7 @@ public actor FileTransferService {
     ///
     /// A refusal is definite — the server said no. A disconnect is not: the
     /// request may have arrived and been carried out.
-    static func isConnectionFailure(_ error: Error) -> Bool {
+    static func isConnectionFailure(_ error: any Error) -> Bool {
         if error is CancellationError { return false }
         if let dsiError = error as? DSIError {
             switch dsiError {

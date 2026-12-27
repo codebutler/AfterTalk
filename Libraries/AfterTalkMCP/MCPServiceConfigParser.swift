@@ -13,17 +13,17 @@
 // so CLI, GUI, and MCP can never drift on option names or defaults.
 
 #if !os(WASI)
-import Foundation
-import MCP
+public import Foundation
+public import MCP
 import AppleTalkCore
-import AFPServer
-import AppleTalkRouter
-import ARAPServer
-import MacIPGateway
-import NetBootServer
-import PAPProtocol
-import RetroProxy
-import TimeServer
+public import AFPServer
+public import AppleTalkRouter
+public import ARAPServer
+public import MacIPGateway
+public import NetBootServer
+public import PAPProtocol
+public import RetroProxy
+public import TimeServer
 
 // MARK: - Parsed MCP Service Configurations
 

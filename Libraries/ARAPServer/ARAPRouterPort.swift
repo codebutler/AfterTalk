@@ -34,8 +34,8 @@ import FoundationEssentials
 import Foundation
 #endif
 import Logging
-import AppleTalkCore
-import AppleTalkRouter
+public import AppleTalkCore
+public import AppleTalkRouter
 import Utilities
 
 private let arapPortLogger = Logger(label: "com.codebutler.aftertalk.arap.port")

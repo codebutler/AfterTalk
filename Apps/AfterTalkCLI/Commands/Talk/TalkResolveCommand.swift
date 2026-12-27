@@ -86,7 +86,7 @@ extension TalkCommand {
             return nil
         }
 
-        private func runResolveNBPOnly(io: AppleTalkDatagramIO, spec: String, label: String) async throws {
+        private func runResolveNBPOnly(io: any AppleTalkDatagramIO, spec: String, label: String) async throws {
             if let address = Self.parseDirectAddress(target) {
                 print("\(address.network).\(address.node).\(address.socket) (\(label); no AARP MAC)")
                 return

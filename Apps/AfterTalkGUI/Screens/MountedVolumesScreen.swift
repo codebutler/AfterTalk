@@ -9,6 +9,7 @@
 import Foundation
 import CImGui
 import SwiftImGui
+import AfterTalkClient
 
 @MainActor
 struct MountedVolumesScreen: Screen {

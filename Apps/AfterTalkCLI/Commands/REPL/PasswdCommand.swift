@@ -6,6 +6,7 @@
 import ArgumentParser
 import Foundation
 import AFPProtocol
+import Utilities
 
 /// Change the current AFP user's password via `FPChangePassword` (`0x24`).
 ///

@@ -17,9 +17,9 @@
 //   * `DSIAttention` (DSI command 8, one-way server-to-client 2-byte attention quantum)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// `MessageType` field (2-byte big-endian `UInt16` at request/reply offset 2/0) for

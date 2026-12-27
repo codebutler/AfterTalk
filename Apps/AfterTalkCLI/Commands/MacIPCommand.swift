@@ -180,16 +180,16 @@ struct MacIPCommand: AsyncParsableCommand {
 private final class ShutdownResumeOnce: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Never>?
-    private var sources: [DispatchSourceSignal]
+    private var sources: [any DispatchSourceSignal]
 
-    init(continuation: CheckedContinuation<Void, Never>, sources: [DispatchSourceSignal]) {
+    init(continuation: CheckedContinuation<Void, Never>, sources: [any DispatchSourceSignal]) {
         self.continuation = continuation
         self.sources = sources
     }
 
     func resume() {
         let cont: CheckedContinuation<Void, Never>?
-        let srcs: [DispatchSourceSignal]
+        let srcs: [any DispatchSourceSignal]
         lock.lock()
         cont = continuation
         continuation = nil

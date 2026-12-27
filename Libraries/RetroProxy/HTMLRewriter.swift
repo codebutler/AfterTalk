@@ -246,6 +246,34 @@ public enum HTMLRewriter {
         return url
     }
 
+    /// Parses HTML into a WHATWG HTML5 `Document` via `SwiftSoup`.
+    ///
+    /// For bare HTML fragments that omit document-shell elements (`<!doctype`,
+    /// `<html`, `<head`, `<body`, `<title`, `<meta`, `<link`, `<base`, `<frameset`,
+    /// `<?xml`), routes through `SwiftSoup.parseBodyFragment` so `HtmlTreeBuilderState`
+    /// starts directly in `InBody` rather than recursing 5 levels deep through
+    /// `Initial -> BeforeHtml -> BeforeHead -> InHead -> AfterHead -> InBody`
+    /// (which can overflow macOS's 512 KB secondary/cooperative worker thread stack
+    /// under AddressSanitizer instrumentation).
+    private static func parseHTMLDocument(_ html: String) throws -> Document {
+        let probe = html.prefix(2048).lowercased()
+        let hasDocumentShell =
+            probe.contains("<!doctype") ||
+            probe.contains("<html") ||
+            probe.contains("<head") ||
+            probe.contains("<body") ||
+            probe.contains("<title") ||
+            probe.contains("<meta") ||
+            probe.contains("<link") ||
+            probe.contains("<base") ||
+            probe.contains("<frameset") ||
+            probe.contains("<?xml")
+        if hasDocumentShell {
+            return try SwiftSoup.parse(html)
+        }
+        return try SwiftSoup.parseBodyFragment(html)
+    }
+
     /// Pass-through TLS Downgrade (``RetroTransformMode/passthrough`` and
     /// ``RetroTransformMode/wayback``): parses `html` into a WHATWG HTML5 DOM via
     /// `SwiftSoup`, rewrites `https://` (and optionally Wayback) URLs across all URL
@@ -262,7 +290,7 @@ public enum HTMLRewriter {
         onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)? = nil
     ) -> String {
         do {
-            let doc = try SwiftSoup.parse(html)
+            let doc = try parseHTMLDocument(html)
             doc.outputSettings()
                 .syntax(syntax: .html)
                 .prettyPrint(pretty: false)
@@ -330,7 +358,7 @@ public enum HTMLRewriter {
         onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)? = nil
     ) -> String {
         do {
-            let doc = try SwiftSoup.parse(html)
+            let doc = try parseHTMLDocument(html)
             doc.outputSettings()
                 .syntax(syntax: .html)
                 .prettyPrint(pretty: false)

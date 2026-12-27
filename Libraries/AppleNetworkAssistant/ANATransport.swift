@@ -13,11 +13,12 @@
 //   `ARD Agent` `FUN_0000584c`, `FUN_00006374`.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 import Dispatch
 #endif
+import Utilities
 import AppleTalkCore
 import Logging
 
@@ -111,7 +112,7 @@ internal final class ANADDPTransport: ANADatagramTransport, @unchecked Sendable 
             do {
                 return try ANAWireCodec.decodeDatagram(raw.payload)
             } catch {
-                ANASession.logger.warning("DDP 0xAF decodeDatagram failed (rawLen=\(raw.payload.count), head=\(raw.payload.prefix(24).map { String(format: "%02X", $0) }.joined(separator: " "))): \(error)")
+                ANASession.logger.warning("DDP 0xAF decodeDatagram failed (rawLen=\(raw.payload.count), head=\(raw.payload.prefix(24).map { $0.hex(2) }.joined(separator: " "))): \(error)")
             }
         }
         return nil
@@ -158,17 +159,17 @@ public final class ANAUDPSocket: @unchecked Sendable {
         }
 
         var yes: Int32 = 1
-        _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
         #if canImport(Darwin)
-        _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
+        _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
         #endif
         if allowBroadcast {
-            _ = setsockopt(sockFD, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
         }
 
         // Set 50ms receive timeout so background reader loops exit promptly on cancel/close.
         var tv = timeval(tv_sec: 0, tv_usec: 50_000)
-        _ = setsockopt(sockFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
         var addr = sockaddr_in()
         #if canImport(Darwin)
@@ -179,13 +180,11 @@ public final class ANAUDPSocket: @unchecked Sendable {
         if bindHost.isEmpty || bindHost == "0.0.0.0" {
             addr.sin_addr.s_addr = INADDR_ANY
         } else {
-            _ = bindHost.withCString { inet_pton(AF_INET, $0, &addr.sin_addr) }
+            _ = unsafe anaWithCString(bindHost) { unsafe inet_pton(AF_INET, $0, &addr.sin_addr) }
         }
 
-        let bindRes = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
+        let bindRes = unsafe anaWithSockAddr(&addr) { sa in
+            unsafe bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
         }
         guard bindRes == 0 else {
             let err = errno
@@ -195,10 +194,8 @@ public final class ANAUDPSocket: @unchecked Sendable {
 
         var actual = sockaddr_in()
         var actualLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &actual) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                getsockname(sockFD, sa, &actualLen)
-            }
+        _ = unsafe anaWithMutableSockAddr(&actual) { sa in
+            unsafe getsockname(sockFD, sa, &actualLen)
         }
 
         self.fd = sockFD
@@ -277,19 +274,15 @@ public final class ANAUDPSocket: @unchecked Sendable {
         dst.sin_port = port.bigEndian
         dst.sin_addr.s_addr = remoteIPv4.bigEndian
 
-        let connRes = withUnsafePointer(to: &dst) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                connect(probeFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
+        let connRes = unsafe anaWithSockAddr(&dst) { sa in
+            unsafe connect(probeFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
         }
         guard connRes == 0 else { return 0 }
 
         var local = sockaddr_in()
         var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let nameRes = withUnsafeMutablePointer(to: &local) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                getsockname(probeFD, sa, &len)
-            }
+        let nameRes = unsafe anaWithMutableSockAddr(&local) { sa in
+            unsafe getsockname(probeFD, sa, &len)
         }
         guard nameRes == 0 else { return 0 }
         return UInt32(bigEndian: local.sin_addr.s_addr)
@@ -317,20 +310,20 @@ public final class ANAUDPSocket: @unchecked Sendable {
         if let parsed = ANANetAddress.parseIPv4(host) {
             return parsed
         }
-        var hints = addrinfo()
-        hints.ai_family = AF_INET
+        var hints = unsafe addrinfo()
+        unsafe hints.ai_family = AF_INET
         #if canImport(Darwin)
-        hints.ai_socktype = SOCK_DGRAM
+        unsafe hints.ai_socktype = SOCK_DGRAM
         #else
-        hints.ai_socktype = Int32(SOCK_DGRAM.rawValue)
+        unsafe hints.ai_socktype = Int32(SOCK_DGRAM.rawValue)
         #endif
         var result: UnsafeMutablePointer<addrinfo>?
-        let status = host.withCString { getaddrinfo($0, nil, &hints, &result) }
-        guard status == 0, let info = result else {
+        let status = unsafe anaWithCString(host) { unsafe getaddrinfo($0, nil, &hints, &result) }
+        guard status == 0, let info = unsafe result else {
             throw ANAClientError.transportError("Could not resolve IPv4 host '\(host)'")
         }
-        defer { freeaddrinfo(info) }
-        let sin = info.pointee.ai_addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+        defer { unsafe freeaddrinfo(info) }
+        let sin = unsafe info.pointee.ai_addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { unsafe $0.pointee }
         return UInt32(bigEndian: sin.sin_addr.s_addr)
     }
 
@@ -345,11 +338,9 @@ public final class ANAUDPSocket: @unchecked Sendable {
         dest.sin_port = port.bigEndian
         dest.sin_addr.s_addr = ipv4.bigEndian
 
-        let sent: Int = data.withUnsafeBytes { rawBuf in
-            withUnsafePointer(to: &dest) { destPtr in
-                destPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    sendto(fd, rawBuf.baseAddress, rawBuf.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
+        let sent: Int = unsafe data.withUnsafeBytes { rawBuf in
+            unsafe anaWithSockAddr(&dest) { sa in
+                unsafe sendto(fd, rawBuf.baseAddress, rawBuf.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
         if sent < 0 {
@@ -364,11 +355,9 @@ public final class ANAUDPSocket: @unchecked Sendable {
         var sender = sockaddr_in()
         var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
 
-        let n: Int = buffer.withUnsafeMutableBytes { bufPtr in
-            withUnsafeMutablePointer(to: &sender) { senderPtr in
-                senderPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    recvfrom(fd, bufPtr.baseAddress, bufPtr.count, 0, sa, &senderLen)
-                }
+        let n: Int = unsafe anaWithMutableByteBuffer(&buffer) { bufPtr in
+            unsafe anaWithMutableSockAddr(&sender) { sa in
+                unsafe recvfrom(fd, bufPtr.baseAddress, bufPtr.count, 0, sa, &senderLen)
             }
         }
         if n < 0 {
@@ -421,6 +410,58 @@ private func DarwinOrGlibcClose(_ fd: Int32) -> Int32 {
     return Darwin.close(fd)
     #else
     return Glibc.close(fd)
+    #endif
+}
+
+@unsafe
+private func anaWithSockAddr<T, R>(_ addr: inout T, _ body: (UnsafePointer<sockaddr>) throws -> R) rethrows -> R {
+    #if compiler(>=6.4)
+    return try withUnsafePointer(to: &addr) { ptr in
+        try unsafe ptr.withMemoryRebound(to: sockaddr.self, capacity: 1, body)
+    }
+    #else
+    return try unsafe withUnsafePointer(to: &addr) { ptr in
+        try unsafe ptr.withMemoryRebound(to: sockaddr.self, capacity: 1, body)
+    }
+    #endif
+}
+
+@unsafe
+private func anaWithMutableSockAddr<T, R>(_ addr: inout T, _ body: (UnsafeMutablePointer<sockaddr>) throws -> R) rethrows -> R {
+    #if compiler(>=6.4)
+    return try withUnsafeMutablePointer(to: &addr) { ptr in
+        try unsafe ptr.withMemoryRebound(to: sockaddr.self, capacity: 1, body)
+    }
+    #else
+    return try unsafe withUnsafeMutablePointer(to: &addr) { ptr in
+        try unsafe ptr.withMemoryRebound(to: sockaddr.self, capacity: 1, body)
+    }
+    #endif
+}
+
+@unsafe
+private func anaWithMutableByteBuffer<R>(_ buffer: inout [UInt8], _ body: (UnsafeMutableRawBufferPointer) throws -> R) rethrows -> R {
+    #if compiler(>=6.4)
+    return try buffer.withUnsafeMutableBytes { raw in
+        try unsafe body(raw)
+    }
+    #else
+    return try unsafe buffer.withUnsafeMutableBytes { raw in
+        try unsafe body(raw)
+    }
+    #endif
+}
+
+@unsafe
+private func anaWithCString<R>(_ string: String, _ body: (UnsafePointer<CChar>) throws -> R) rethrows -> R {
+    #if compiler(>=6.4)
+    return try string.withCString { cStr in
+        try unsafe body(cStr)
+    }
+    #else
+    return try unsafe string.withCString { cStr in
+        try unsafe body(cStr)
+    }
     #endif
 }
 

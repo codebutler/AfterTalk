@@ -9,9 +9,10 @@
 import FoundationEssentials
 #else
 import Foundation
+import NIOCore
 #endif
 import Logging
-import AppleTalkCore
+public import AppleTalkCore
 
 private let portLogger = Logger(label: "com.codebutler.aftertalk.router.port")
 
@@ -757,7 +758,7 @@ public actor AURPRouterPort: RouterPort {
     private var rxTask: Task<Void, Never>?
     private var tickleTask: Task<Void, Never>?
     private var rxContinuation: AsyncStream<Data>.Continuation?
-    private var openWaiter: CheckedContinuation<Void, Error>?
+    private var openWaiter: CheckedContinuation<Void, any Error>?
     private var routesWaiter: CheckedContinuation<Void, Never>?
     private var zonesWaiter: CheckedContinuation<Void, Never>?
 

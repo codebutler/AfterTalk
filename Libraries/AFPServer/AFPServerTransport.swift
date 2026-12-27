@@ -4,11 +4,11 @@
 // Protocol definitions for AFP server transports (ASP/EtherTalk and DSI/TCP)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 
 /// An incoming AFP command from a client
 public struct AFPIncomingCommand: Sendable {

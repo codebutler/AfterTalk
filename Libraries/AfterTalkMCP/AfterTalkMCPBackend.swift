@@ -6,8 +6,8 @@
 // and JSON / CallTool.Result encoding helpers.
 
 #if !os(WASI)
-import Foundation
-import MCP
+public import Foundation
+public import MCP
 import AppleTalkCore
 import AFPProtocol
 import AFPSession

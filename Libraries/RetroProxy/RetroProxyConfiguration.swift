@@ -6,7 +6,7 @@
 // the Retro HTTP Proxy (RFC 9110 / RFC 9112) and Retro TLS Bridge (RFC 8446 /
 // RFC 3207 / RFC 2595).
 
-import Foundation
+public import Foundation
 
 // MARK: - HTTP Proxy Transform Mode
 

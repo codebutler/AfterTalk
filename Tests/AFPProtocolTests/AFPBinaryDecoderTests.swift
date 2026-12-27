@@ -410,7 +410,7 @@ struct AFPBinaryDecoderTests {
         @Test("Parse server params throws on truncated data")
         func parseTruncatedData() {
             let data = Data([0x00, 0x00])  // Only 2 bytes, need at least 5
-            #expect(throws: Error.self) {
+            #expect(throws: (any Error).self) {
                 try AFPBinaryDecoder.parseServerParams(data)
             }
         }
@@ -418,7 +418,7 @@ struct AFPBinaryDecoderTests {
         @Test("Parse server params throws on empty data")
         func parseEmptyData() {
             let data = Data()
-            #expect(throws: Error.self) {
+            #expect(throws: (any Error).self) {
                 try AFPBinaryDecoder.parseServerParams(data)
             }
         }
@@ -543,7 +543,7 @@ struct AFPBinaryDecoderTests {
         @Test("Parse volume throws on empty data")
         func parseEmptyData() {
             let data = Data()
-            #expect(throws: Error.self) {
+            #expect(throws: (any Error).self) {
                 try AFPBinaryDecoder.parseOpenVolume(data, bitmap: .volumeID)
             }
         }
@@ -629,7 +629,7 @@ struct AFPBinaryDecoderTests {
         @Test("Parse open fork throws on empty data")
         func parseEmptyData() {
             let data = Data()
-            #expect(throws: Error.self) {
+            #expect(throws: (any Error).self) {
                 try AFPBinaryDecoder.parseOpenFork(data)
             }
         }
@@ -638,7 +638,7 @@ struct AFPBinaryDecoderTests {
         func parseTruncatedData() {
             // Only 2 bytes, missing fork ref num
             let data = Data([0x00, 0x00])
-            #expect(throws: Error.self) {
+            #expect(throws: (any Error).self) {
                 try AFPBinaryDecoder.parseOpenFork(data)
             }
         }
@@ -666,7 +666,7 @@ struct AFPBinaryDecoderTests {
         @Test("Parse open DT throws on empty data")
         func parseOpenDTEmptyData() {
             let data = Data()
-            #expect(throws: Error.self) {
+            #expect(throws: (any Error).self) {
                 try AFPBinaryDecoder.parseOpenDT(data)
             }
         }
@@ -674,7 +674,7 @@ struct AFPBinaryDecoderTests {
         @Test("Parse open DT throws on single byte")
         func parseOpenDTSingleByte() {
             let data = Data([0x01])
-            #expect(throws: Error.self) {
+            #expect(throws: (any Error).self) {
                 try AFPBinaryDecoder.parseOpenDT(data)
             }
         }
@@ -756,7 +756,7 @@ struct AFPBinaryDecoderTests {
         @Test("Parse icon info throws on empty data")
         func parseIconInfoEmptyData() {
             let data = Data()
-            #expect(throws: Error.self) {
+            #expect(throws: (any Error).self) {
                 try AFPBinaryDecoder.parseGetIconInfo(data)
             }
         }
@@ -765,7 +765,7 @@ struct AFPBinaryDecoderTests {
         func parseIconInfoTruncatedData() {
             // Only 6 bytes, need at least 10
             let data = Data([0x00, 0x00, 0x00, 0x00, 0x54, 0x45])
-            #expect(throws: Error.self) {
+            #expect(throws: (any Error).self) {
                 try AFPBinaryDecoder.parseGetIconInfo(data)
             }
         }

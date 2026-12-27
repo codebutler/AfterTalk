@@ -15,6 +15,7 @@ import AppleTalkCore
 import AFPProtocol
 import PAPProtocol
 import Shared
+import Utilities
 
 struct PrintCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -53,7 +54,7 @@ struct PrintCommand: AsyncParsableCommand {
         return NetworkInterfaces.defaultEthernetInterface()
     }
 
-    func openDatagramIO(replySocket: UInt8, isServerNode: Bool = false) async throws -> (io: AppleTalkDatagramIO, interfaceName: String) {
+    func openDatagramIO(replySocket: UInt8, isServerNode: Bool = false) async throws -> (io: any AppleTalkDatagramIO, interfaceName: String) {
         let resolved: NetworkTransport
         do {
             resolved = try AppleTalkDatagramOpener.resolveTransport(
@@ -94,7 +95,7 @@ struct PrintCommand: AsyncParsableCommand {
         target: String,
         explicitType: ClassicPrinterType?,
         zone: String,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         localAddress: AppleTalkAddress,
         replySocket: UInt8,
         router: AppleTalkRouterInfo?
@@ -509,7 +510,7 @@ struct PrintCommand: AsyncParsableCommand {
             let enableLPR = serviceConfig.enableLPR
             let enablePAP = !serviceConfig.lprOnly
 
-            var papIO: AppleTalkDatagramIO?
+            var papIO: (any AppleTalkDatagramIO)?
             var multiPAPServer: PAPMultiPrinterServer?
             var lprServer: LPRServer?
 

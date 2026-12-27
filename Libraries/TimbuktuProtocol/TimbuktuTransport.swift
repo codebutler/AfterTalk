@@ -18,13 +18,13 @@
 // - *Inside AppleTalk, Second Edition* (1990), Ch. 9 (ATP Fig. 9-7 p. 9-14) & Ch. 12 (ADSP).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 import NIOCore
 import NIOPosix
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 
 private let transportLogger = Logger(label: "com.codebutler.aftertalk.timbuktu.transport")
@@ -467,12 +467,12 @@ public final class TimbuktuADSPStream: TimbuktuStreamTransport, @unchecked Senda
 private final class NIOInboundQueue: @unchecked Sendable {
     private let lock = TimbuktuLock()
     private var buffer: [Data] = []
-    private var waiters: [CheckedContinuation<Data?, Error>] = []
+    private var waiters: [CheckedContinuation<Data?, any Error>] = []
     private var finished = false
-    private var terminalError: Error?
+    private var terminalError: (any Error)?
 
     func push(_ element: Data) {
-        let waiter: CheckedContinuation<Data?, Error>? = lock.withLock {
+        let waiter: CheckedContinuation<Data?, any Error>? = lock.withLock {
             guard !finished else { return nil }
             if !waiters.isEmpty {
                 return waiters.removeFirst()
@@ -483,8 +483,8 @@ private final class NIOInboundQueue: @unchecked Sendable {
         waiter?.resume(returning: element)
     }
 
-    func finish(error: Error? = nil) {
-        let pending: [CheckedContinuation<Data?, Error>] = lock.withLock {
+    func finish(error: (any Error)? = nil) {
+        let pending: [CheckedContinuation<Data?, any Error>] = lock.withLock {
             guard !finished else { return [] }
             finished = true
             terminalError = error
@@ -505,7 +505,7 @@ private final class NIOInboundQueue: @unchecked Sendable {
         enum Immediate {
             case value(Data)
             case eof
-            case error(Error)
+            case error(any Error)
             case wait
         }
         let immediate: Immediate = lock.withLock {
@@ -524,7 +524,7 @@ private final class NIOInboundQueue: @unchecked Sendable {
         case .error(let err): throw err
         case .wait:
             return try await withCheckedThrowingContinuation { cont in
-                enum PostAction { case resume(Data?), fail(Error), none }
+                enum PostAction { case resume(Data?), fail(any Error), none }
                 let action: PostAction = lock.withLock {
                     if !buffer.isEmpty {
                         return .resume(buffer.removeFirst())
@@ -562,7 +562,7 @@ private final class TimbuktuUDPHandler: ChannelInboundHandler, @unchecked Sendab
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         queue.finish(error: error)
         context.close(promise: nil)
     }
@@ -588,7 +588,7 @@ private final class TimbuktuTCPHandler: ChannelInboundHandler, @unchecked Sendab
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         queue.finish(error: error)
         context.close(promise: nil)
     }

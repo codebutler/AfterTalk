@@ -4,7 +4,7 @@
 // Linux FUSE 3 mount driver using fusermount3/fusermount + SCM_RIGHTS FD passing
 // over a Unix domain socketpair, with zero C/libfuse3 dependencies.
 
-import Foundation
+public import Foundation
 import Logging
 import AFPProtocol
 
@@ -116,7 +116,7 @@ public final class FuseMountSession: @unchecked Sendable {
     private var stopRequested = false
     #if os(Linux)
     private let ioQueue = DispatchQueue(label: "com.codebutler.aftertalk.fuse.io", qos: .userInitiated)
-    private var readSource: DispatchSourceRead?
+    private var readSource: (any DispatchSourceRead)?
     private var frameContinuation: AsyncStream<Data>.Continuation?
     #endif
 
@@ -395,7 +395,7 @@ public final class FuseMountSession: @unchecked Sendable {
     /// Requests a graceful shutdown and triggers unmount so any active FUSE session wakes up.
     public func stop() {
         #if os(Linux)
-        let (sourceToCancel, contToFinish): (DispatchSourceRead?, AsyncStream<Data>.Continuation?) = stateLock.withLock {
+        let (sourceToCancel, contToFinish): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?) = stateLock.withLock {
             stopRequested = true
             let src = readSource
             let cont = frameContinuation
@@ -411,7 +411,7 @@ public final class FuseMountSession: @unchecked Sendable {
 
     #if os(Linux)
     private func cleanupAfterRunLoop() async {
-        let (sourceToCancel, contToFinish, fdToClose): (DispatchSourceRead?, AsyncStream<Data>.Continuation?, Int32) = stateLock.withLock {
+        let (sourceToCancel, contToFinish, fdToClose): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?, Int32) = stateLock.withLock {
             let src = readSource
             let cont = frameContinuation
             let current = fuseFD
@@ -465,8 +465,8 @@ public final class FuseMountSession: @unchecked Sendable {
         let streamCont = capturedCont!
 
         final class ReadSourceBox: @unchecked Sendable {
-            let source: DispatchSourceRead
-            init(_ source: DispatchSourceRead) { self.source = source }
+            let source: any DispatchSourceRead
+            init(_ source: any DispatchSourceRead) { self.source = source }
         }
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
         let sourceBox = ReadSourceBox(source)
@@ -543,7 +543,7 @@ public final class FuseMountSession: @unchecked Sendable {
             }
         } onCancel: { [weak self] in
             guard let self else { return }
-            let (src, cont): (DispatchSourceRead?, AsyncStream<Data>.Continuation?) = self.stateLock.withLock {
+            let (src, cont): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?) = self.stateLock.withLock {
                 let s = self.readSource
                 let c = self.frameContinuation
                 self.readSource = nil
@@ -673,11 +673,11 @@ public final class FuseMountSession: @unchecked Sendable {
                           let base = ctrlRaw.baseAddress else {
                         return -1
                     }
-                    let hdr = base.assumingMemoryBound(to: cmsghdr.self).pointee
+                    let hdr = base.loadUnaligned(as: cmsghdr.self)
                     guard hdr.cmsg_level == SOL_SOCKET && hdr.cmsg_type == Int32(SCM_RIGHTS) else {
                         return -1
                     }
-                    return base.advanced(by: cmsgHeaderSize).load(as: Int32.self)
+                    return base.advanced(by: cmsgHeaderSize).loadUnaligned(as: Int32.self)
                 }
             }
         }

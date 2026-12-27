@@ -6,9 +6,9 @@
 // (`talk_decode_packet`), and `aftertalk://packets` resource snapshots.
 
 #if !os(WASI)
-import Foundation
-import MCP
-import AppleTalkCore
+public import Foundation
+public import MCP
+public import AppleTalkCore
 
 extension StandaloneMCPBackend {
 
@@ -264,3 +264,4 @@ extension StandaloneMCPBackend {
     }
 }
 #endif
+import AFPSession

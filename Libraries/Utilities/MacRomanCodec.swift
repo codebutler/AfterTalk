@@ -4,9 +4,9 @@
 // MacRoman (Mac OS Roman) character encoding support for Classic Mac OS filenames
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Codec for converting between MacRoman encoding and Unicode/UTF-8

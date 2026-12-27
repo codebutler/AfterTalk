@@ -10,6 +10,7 @@ import AppleTalkCore
 import AFPProtocol
 import AFPSession
 import Shared
+import Utilities
 
 extension TalkCommand {
     // MARK: - Zones Subcommand

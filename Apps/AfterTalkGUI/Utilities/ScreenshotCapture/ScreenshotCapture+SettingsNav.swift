@@ -11,6 +11,7 @@ import Foundation
 import SwiftImGui
 import AppleTalkCore
 import AFPServer
+import RetroProxy
 
 extension ScreenshotCapture {
     static func runSettingsNavCaptureSequence(appState: AppState, outputDir: URL) async {

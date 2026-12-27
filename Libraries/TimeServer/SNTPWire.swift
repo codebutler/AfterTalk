@@ -17,9 +17,9 @@
 //   - §8: On-Wire Protocol (T1 Originate, T2 Receive, T3 Transmit, T4 Destination exchange)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - SNTP / NTP Constants

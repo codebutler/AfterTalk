@@ -11,9 +11,9 @@
 // - RFC 4330 §4 & §6 / RFC 5905 §8: SNTP UDP port `123`, stratum `1`, Reference ID `"LOCL"`.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Validation errors thrown when constructing a ``TimeServerServiceConfiguration``.

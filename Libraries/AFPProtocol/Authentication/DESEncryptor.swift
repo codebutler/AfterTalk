@@ -5,9 +5,9 @@
 // Provides a clean interface over platform-specific implementations
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 #if canImport(CommonCrypto)
@@ -84,10 +84,10 @@ public enum DESEncryptor {
         var outLength = 0
         var outData = Data(count: 8)
 
-        let status = outData.withUnsafeMutableBytes { outBuffer in
-            data.withUnsafeBytes { dataBuffer in
-                key.withUnsafeBytes { keyBuffer in
-                    CCCrypt(
+        let status = unsafe outData.withUnsafeMutableBytes { outBuffer in
+            unsafe data.withUnsafeBytes { dataBuffer in
+                unsafe key.withUnsafeBytes { keyBuffer in
+                    unsafe CCCrypt(
                         CCOperation(kCCEncrypt),
                         CCAlgorithm(kCCAlgorithmDES),
                         CCOptions(kCCOptionECBMode),
@@ -115,10 +115,10 @@ public enum DESEncryptor {
         var outLength = 0
         var outData = Data(count: 8)
 
-        let status = outData.withUnsafeMutableBytes { outBuffer in
-            data.withUnsafeBytes { dataBuffer in
-                key.withUnsafeBytes { keyBuffer in
-                    CCCrypt(
+        let status = unsafe outData.withUnsafeMutableBytes { outBuffer in
+            unsafe data.withUnsafeBytes { dataBuffer in
+                unsafe key.withUnsafeBytes { keyBuffer in
+                    unsafe CCCrypt(
                         CCOperation(kCCDecrypt),
                         CCAlgorithm(kCCAlgorithmDES),
                         CCOptions(kCCOptionECBMode),

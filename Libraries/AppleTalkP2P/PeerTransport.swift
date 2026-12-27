@@ -11,7 +11,7 @@
 
 #if !os(WASI)
 
-import Foundation
+public import Foundation
 import Dispatch
 import Crypto
 import Logging
@@ -336,7 +336,7 @@ public actor EncryptedUDPPeerTransport: PeerChannelLink {
     private var boundPort: UInt16 = 0
     private var remoteAddr: sockaddr_in?
     private var candidateAddrs: [sockaddr_in] = []
-    private var readSource: DispatchSourceRead?
+    private var readSource: (any DispatchSourceRead)?
     private let rxQueue = DispatchQueue(label: "com.codebutler.aftertalk.p2p.udp", qos: .userInitiated)
 
     private var state: PeerConnectionState = .connecting

@@ -11,9 +11,9 @@
 // - RFC 1179: Line Printer Daemon Protocol (LPR/LPD, TCP port 515)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Validation errors thrown while constructing a ``PrintServerServiceConfiguration``.

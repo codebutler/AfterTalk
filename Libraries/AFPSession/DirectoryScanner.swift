@@ -125,7 +125,7 @@ public enum DirectoryScanner {
         session: AFPSession,
         remotePath: String,
         localBasePath: String,
-        progress: ScanProgressHandler? = nil
+        progress: (any ScanProgressHandler)? = nil
     ) async throws -> DirectoryScan {
         var scan = DirectoryScan()
 
@@ -160,7 +160,7 @@ public enum DirectoryScanner {
         localPath: String,
         currentDirPath: [String],
         scan: inout DirectoryScan,
-        progress: ScanProgressHandler?
+        progress: (any ScanProgressHandler)?
     ) async throws {
         // Record this directory
         scan.directories.append(localPath)

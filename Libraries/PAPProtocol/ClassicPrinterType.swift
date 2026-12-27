@@ -31,9 +31,9 @@
 //   `"StyleWriter1200"`, `"ColorStyleWriter2400"`, `"ColorStyleWriterPro"`.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Wire-level 2-byte binary PAP status bitmask used by Classic Mac OS

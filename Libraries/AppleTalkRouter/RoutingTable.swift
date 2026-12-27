@@ -8,7 +8,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 
 /// RTMP route validity state (Inside AppleTalk Ch. 5, pp. 5-13, 5-23..5-24).
 public enum RouteState: String, Equatable, Sendable {

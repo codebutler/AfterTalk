@@ -11,6 +11,7 @@ import AFPProtocol
 import AFPSession
 import AfterTalkClient
 import Shared
+import Utilities
 
 extension TalkCommand {
     // MARK: - Discover Subcommand
@@ -170,7 +171,7 @@ extension TalkCommand {
             }
         }
 
-        private func makeDiscoveryIO(for transport: NetworkTransport) throws -> (label: String, spec: String, io: AppleTalkDatagramIO) {
+        private func makeDiscoveryIO(for transport: NetworkTransport) throws -> (label: String, spec: String, io: any AppleTalkDatagramIO) {
             let built = try AppleTalkDatagramOpener.make(
                 transport: transport,
                 mode: parent.root.globalOptions.mode,
@@ -367,7 +368,7 @@ extension TalkCommand {
         }
 
         private func runWatch(
-            io: AppleTalkDatagramIO,
+            io: any AppleTalkDatagramIO,
             interface: String,
             query: NBPDiscoverQuery,
             includeSLP: Bool,

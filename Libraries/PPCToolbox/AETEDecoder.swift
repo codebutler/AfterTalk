@@ -15,9 +15,9 @@
 //   `kGetAETE = 'gdte'`, `typeAETE = 'aete'`).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Utilities
 

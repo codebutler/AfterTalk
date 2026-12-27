@@ -10,11 +10,11 @@
 // Timbuktu Pro 5.0 PEF Drop-Ins and Timbuktu Pro 3.0 68k+PPC Fat live on System 7.5.5).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 
 // MARK: - Protocol Constants
 

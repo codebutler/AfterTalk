@@ -5,13 +5,13 @@
 // shared across all AfterTalkMCP tools and resources.
 
 #if !os(WASI)
-import Foundation
-import AppleTalkCore
+public import Foundation
+public import AppleTalkCore
 import AFPProtocol
 import AFPSession
 import AfterTalkClient
 import ClassicMacArchives
-import Shared
+public import Shared
 import Utilities
 
 // MARK: - Unified TransportSpec
@@ -245,7 +245,7 @@ public indirect enum FileTarget: Codable, Equatable, Sendable {
         case source
     }
 
-    public init(from decoder: Decoder) throws {
+    public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try c.decode(String.self, forKey: .kind).lowercased()
         switch kind {
@@ -274,7 +274,7 @@ public indirect enum FileTarget: Codable, Equatable, Sendable {
         }
     }
 
-    public func encode(to encoder: Encoder) throws {
+    public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
         case .afp(let sessionID, let volume, let path):

@@ -9,9 +9,9 @@
 // `Documentation/ReverseEngineering/11-timbuktu.md` §§3–6.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import AppleTalkCore
 import Utilities

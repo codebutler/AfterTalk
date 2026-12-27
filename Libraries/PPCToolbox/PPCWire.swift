@@ -29,9 +29,9 @@
 // - RFC 3174 (SHA-1), RFC 2104 (HMAC), RFC 2898 (PBKDF2).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import AFPProtocol
 import Utilities

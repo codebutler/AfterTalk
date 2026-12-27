@@ -4,7 +4,7 @@
 // Pure, platform-aware defaults and helper formatting for AfterTalk's
 // first-time Setup Assistant (shared across GUI, CLI, and MCP tests).
 
-import Foundation
+public import Foundation
 
 /// Resolution result for the default local folder shared by AppleShare.
 public struct DefaultSharedFolderResolution: Sendable, Codable, Equatable {

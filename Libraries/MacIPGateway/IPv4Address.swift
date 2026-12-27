@@ -4,7 +4,7 @@
 // Pure-Swift IPv4 address and CIDR subnet value types used across the MacIP
 // control plane, lease manager, IPv4 packet parser, and userspace NAT engine.
 
-import Foundation
+public import Foundation
 
 /// A 32-bit IPv4 address stored in host byte order (e.g. `192.168.199.1` = `0xC0A8C701`).
 public struct IPv4Address: Hashable, Comparable, Sendable, Codable, CustomStringConvertible {

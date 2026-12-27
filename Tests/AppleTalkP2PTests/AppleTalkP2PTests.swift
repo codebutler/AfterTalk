@@ -58,7 +58,7 @@ struct P2PIdentityTests {
         #expect(opened == secret)
 
         // Eve cannot decrypt Bob's sealed inbox message
-        #expect(throws: Error.self) {
+        #expect(throws: (any Error).self) {
             _ = try eve.unseal(sealed)
         }
     }

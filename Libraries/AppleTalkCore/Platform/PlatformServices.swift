@@ -7,9 +7,9 @@
 
 import Foundation
 #if canImport(Darwin)
-import Darwin
+public import struct Darwin.termios
 #elseif canImport(Glibc)
-import Glibc
+public import struct Glibc.termios
 #endif
 
 /// Protocol for platform-specific networking services.

@@ -19,6 +19,7 @@ import AppleTalkRouter
 import RetroProxy
 import ClassicMacArchives
 import Utilities
+import AppleTalkP2P
 
 extension ScreenshotCapture {
     /// Capture visual QA screenshots of non-intrusive inline Platinum AFP server

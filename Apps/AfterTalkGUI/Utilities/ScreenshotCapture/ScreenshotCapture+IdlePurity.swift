@@ -16,6 +16,7 @@ import Darwin
 import Glibc
 #endif
 import SwiftImGui
+import RetroProxy
 
 extension ScreenshotCapture {
     private final class DefaultsChangeCounter: @unchecked Sendable {

@@ -4,7 +4,7 @@
 // Kitty terminal graphics protocol support for inline image display
 
 import Dispatch
-import Foundation
+public import Foundation
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)

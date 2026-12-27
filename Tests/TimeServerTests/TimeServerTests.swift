@@ -439,7 +439,7 @@ struct TimeLordServerTests {
     }
 
     private func readNextATPResponse(
-        from io: AppleTalkDatagramIO,
+        from io: any AppleTalkDatagramIO,
         socket: UInt8,
         tid: UInt16,
         timeout: Duration = .seconds(5)

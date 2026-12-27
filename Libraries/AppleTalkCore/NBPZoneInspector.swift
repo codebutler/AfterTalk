@@ -726,7 +726,7 @@ extension AppleTalkZoneDiscovery {
     ///   - Rejects concrete non-`"*"` zone requests (returns `[]`, Ch. 7 p. 7-9).
     ///   - Broadcasts NBP `LkUp` (fn 2, `@*`) on the local link.
     public static func nbpLookupAcrossZones(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         localAddress: AppleTalkAddress,
         replySocket: UInt8,
         router: AppleTalkRouterInfo?,
@@ -771,7 +771,7 @@ extension AppleTalkZoneDiscovery {
     }
 
     internal static func nbpLookupAcrossZones(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         inbox: AppleTalkDatagramInbox?,
         localAddress: AppleTalkAddress,
         replySocket: UInt8,
@@ -996,7 +996,7 @@ extension AppleTalkZoneDiscovery {
     /// so `recvPacket` calls never overlap and timeouts/cancellation always fire promptly.
     public static func inspectNetwork(
         interface: String,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         replySocket: UInt8,
         object: String = "=",
         type: String = "=",
@@ -1074,7 +1074,7 @@ extension AppleTalkZoneDiscovery {
     }
 
     private static func readDatagram(
-        from io: AppleTalkDatagramIO,
+        from io: any AppleTalkDatagramIO,
         inbox: AppleTalkDatagramInbox?,
         until deadline: ContinuousClock.Instant
     ) async throws -> AppleTalkDatagram? {

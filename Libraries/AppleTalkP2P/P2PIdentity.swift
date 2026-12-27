@@ -7,8 +7,8 @@
 
 #if !os(WASI)
 
-import Foundation
-import Crypto
+public import Foundation
+public import Crypto
 
 // MARK: - Errors
 

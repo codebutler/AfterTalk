@@ -8,6 +8,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    # Nightly runtime sanitizer (TSan / ASan + UBSan) and release-mode test sweep.
+    - cron: '0 6 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -105,9 +108,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-
+            ${{ runner.os }}-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
 
       - name: Test CI annotator
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
@@ -156,9 +159,13 @@ jobs:
       - name: Generate Xcode project
         run: |
           xcodegen generate
-          # Guard against silently dropping warnings-as-errors in project.yml
+          # Guard against silently dropping warnings-as-errors or strict memory safety in project.yml
           grep -q "SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;" AfterTalk.xcodeproj/project.pbxproj
           ! grep -q "SWIFT_TREAT_WARNINGS_AS_ERRORS = NO;" AfterTalk.xcodeproj/project.pbxproj
+          grep -q -- "-strict-memory-safety" AfterTalk.xcodeproj/project.pbxproj
+          grep -q "InternalImportsByDefault" AfterTalk.xcodeproj/project.pbxproj
+          grep -q "MemberImportVisibility" AfterTalk.xcodeproj/project.pbxproj
+          grep -q "ExistentialAny" AfterTalk.xcodeproj/project.pbxproj
 
       - name: Build AfterTalk.app, AfterTalkFS, and AfterTalkHelper
         run: |
@@ -203,9 +210,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-swift624-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-swift624-${{ github.repository }}-spm-
+            ${{ runner.os }}-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
 
       - name: Build
         run: |
@@ -277,9 +284,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-gui-swift624-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-gui-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-gui-swift624-${{ github.repository }}-spm-
+            ${{ runner.os }}-gui-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
 
       - name: Build AfterTalkGUI & run SwiftImGuiTests
         run: |
@@ -342,3 +349,104 @@ jobs:
         with:
           name: AfterTalkEmbed
           path: .build-wasm/dist/AfterTalkEmbed.wasm
+
+  # Runtime sanitizer and release-mode test jobs run on pushes to `main`,
+  # nightly cron schedule, and `workflow_dispatch` so PR checks stay fast while
+  # catching data races, memory errors, UB, and `-O` lifetime bugs automatically.
+  sanitize-thread-macos:
+    name: ThreadSanitizer (macOS)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Swift version
+        run: swift --version
+
+      - name: Cache SwiftPM TSan build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-tsan-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-tsan-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+
+      - name: Run ThreadSanitizer tests
+        run: python3 .github/scripts/annotate-swift-test.py --title "ThreadSanitizer (macOS)" -- swift test --sanitize=thread --parallel --num-workers 3
+
+  sanitize-asan-ubsan-macos:
+    name: ASan + UBSan (macOS)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Swift version
+        run: swift --version
+
+      - name: Cache SwiftPM ASan+UBSan build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-asan-ubsan-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-asan-ubsan-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+
+      - name: Run AddressSanitizer + UndefinedBehaviorSanitizer tests
+        run: python3 .github/scripts/annotate-swift-test.py --title "ASan + UBSan (macOS)" -- swift test --sanitize=address --sanitize=undefined --parallel --num-workers 3
+
+  release-test-macos:
+    name: Release Tests (macOS)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Swift version
+        run: swift --version
+
+      - name: Cache SwiftPM Release build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-release-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-release-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+
+      - name: Run Release-mode tests
+        run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (macOS)" -- swift test -c release --parallel --num-workers 3
+
+  release-test-linux:
+    name: Release Tests (Linux)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    container: swift:6.2.4-noble
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Swift and Python versions
+        run: |
+          swift --version
+          if ! command -v python3 >/dev/null 2>&1; then
+            apt-get update -qq && apt-get install -y --no-install-recommends python3
+          fi
+          python3 --version
+
+      - name: Cache SwiftPM Release build (Linux)
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-release-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-release-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+
+      - name: Run Release-mode tests
+        run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (Linux)" -- swift test -c release

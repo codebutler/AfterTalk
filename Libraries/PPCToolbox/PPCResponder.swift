@@ -24,7 +24,7 @@ import Foundation
 import NIOCore
 import NIOPosix
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 
 private let ppcResponderLogger = Logger(label: "com.codebutler.aftertalk.ppc.responder")

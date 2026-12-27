@@ -6,11 +6,11 @@
 // forks, Type/Creator, Finder flags, and timestamps (WASI/Linux/macOS safe).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import Utilities
+public import Utilities
 
 /// Archive container generation detected in a StuffIt (`.sit`) stream.
 ///

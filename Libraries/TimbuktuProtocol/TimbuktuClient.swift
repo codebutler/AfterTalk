@@ -19,7 +19,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 import Utilities
 
@@ -49,9 +49,9 @@ public actor TimbuktuScreenSession {
     private var hostCapabilities: UInt32 = 0
     private var pendingFontClears: [(fontID: Int16, clearMask0: UInt16, clearMask1: UInt16, clearMask2: UInt16)] = []
     private var eventWhenTicks: UInt32 = 1
-    private var frameWaiters: [(id: UUID, afterSeq: UInt64, cont: CheckedContinuation<TimbuktuFrame, Error>)] = []
+    private var frameWaiters: [(id: UUID, afterSeq: UInt64, cont: CheckedContinuation<TimbuktuFrame, any Error>)] = []
     private var streamContinuations: [UUID: AsyncStream<TimbuktuFrame>.Continuation] = [:]
-    private var terminalError: Error?
+    private var terminalError: (any Error)?
 
     internal init(
         stream: any TimbuktuStreamTransport,
@@ -147,7 +147,7 @@ public actor TimbuktuScreenSession {
     private func registerFrameWaiter(
         id: UUID,
         afterSeq: UInt64,
-        cont: CheckedContinuation<TimbuktuFrame, Error>
+        cont: CheckedContinuation<TimbuktuFrame, any Error>
     ) {
         let current = decoder.snapshot()
         if current.sequenceNumber > afterSeq {
@@ -316,7 +316,7 @@ public actor TimbuktuScreenSession {
     }
 
     private func notifyFrame(_ frame: TimbuktuFrame) {
-        var remaining: [(id: UUID, afterSeq: UInt64, cont: CheckedContinuation<TimbuktuFrame, Error>)] = []
+        var remaining: [(id: UUID, afterSeq: UInt64, cont: CheckedContinuation<TimbuktuFrame, any Error>)] = []
         for waiter in frameWaiters {
             if frame.sequenceNumber > waiter.afterSeq {
                 waiter.cont.resume(returning: frame)
@@ -330,7 +330,7 @@ public actor TimbuktuScreenSession {
         }
     }
 
-    private func finishWaiters(error: Error) {
+    private func finishWaiters(error: any Error) {
         let pending = frameWaiters
         frameWaiters.removeAll()
         for waiter in pending {

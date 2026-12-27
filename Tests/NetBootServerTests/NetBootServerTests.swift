@@ -848,9 +848,9 @@ struct BOOTPAndBSDPWireTests {
 
 private final class LoopbackUDPBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<Data, Error>?
+    private var continuation: CheckedContinuation<Data, any Error>?
     private var timeoutTask: Scheduled<Void>?
-    init(_ continuation: CheckedContinuation<Data, Error>) { self.continuation = continuation }
+    init(_ continuation: CheckedContinuation<Data, any Error>) { self.continuation = continuation }
     func setTimeoutTask(_ task: Scheduled<Void>) {
         lock.lock()
         if continuation == nil {
@@ -861,7 +861,7 @@ private final class LoopbackUDPBox: @unchecked Sendable {
             lock.unlock()
         }
     }
-    func finish(_ result: Result<Data, Error>) {
+    func finish(_ result: Result<Data, any Error>) {
         lock.lock()
         let c = continuation
         continuation = nil
@@ -885,7 +885,7 @@ private final class LoopbackUDPReceiver: ChannelInboundHandler, @unchecked Senda
             context.close(promise: nil)
         }
     }
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         box.finish(.failure(error))
         context.close(promise: nil)
     }
@@ -1193,12 +1193,12 @@ private final class DSITCPClientHandler: ChannelInboundHandler, @unchecked Senda
     typealias InboundIn = ByteBuffer
     private let lock = NSLock()
     private var buffer: [UInt8] = []
-    private var waiter: CheckedContinuation<Data, Error>?
+    private var waiter: CheckedContinuation<Data, any Error>?
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var buf = unwrapInboundIn(data)
         guard let bytes = buf.readBytes(length: buf.readableBytes) else { return }
-        var toResume: (CheckedContinuation<Data, Error>, Data)?
+        var toResume: (CheckedContinuation<Data, any Error>, Data)?
         lock.lock()
         buffer.append(contentsOf: bytes)
         if buffer.count >= 16 {
@@ -1214,7 +1214,7 @@ private final class DSITCPClientHandler: ChannelInboundHandler, @unchecked Senda
         toResume?.0.resume(returning: toResume!.1)
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         lock.lock()
         let cont = waiter
         waiter = nil
@@ -1256,7 +1256,7 @@ private func verifyLANDiskAFPLoginAndDimgType(
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
 
     let handler = DSITCPClientHandler()
-    let channel: Channel
+    let channel: any Channel
     do {
         channel = try await ClientBootstrap(group: group)
             .channelInitializer { $0.pipeline.addHandler(handler) }

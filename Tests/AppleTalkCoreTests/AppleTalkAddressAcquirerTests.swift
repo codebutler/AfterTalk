@@ -26,7 +26,7 @@ actor MockFrameIOState {
     var sentFrames: [Data] = []
     var framesToReturn: [Data?] = []
     var frameIndex = 0
-    var sendFrameError: Error?
+    var sendFrameError: (any Error)?
     var alwaysConflict = false
     var conflictLocalMac: [UInt8]?
 
@@ -55,11 +55,11 @@ actor MockFrameIOState {
         frameIndex = 0
     }
 
-    func setSendFrameError(_ error: Error?) {
+    func setSendFrameError(_ error: (any Error)?) {
         sendFrameError = error
     }
 
-    func getSendFrameError() -> Error? {
+    func getSendFrameError() -> (any Error)? {
         sendFrameError
     }
 

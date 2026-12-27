@@ -507,6 +507,47 @@ class EndToEndSubprocessTests(unittest.TestCase):
             self.assertIn("### ❌ E2E Smoke — Failed (exit code 42)", summary)
             self.assertIn("Expectation failed: a \\| b", summary)
 
+    def test_sanitizer_diagnostics_tsan_asan_ubsan(self) -> None:
+        index = mod.RepoPathIndex(
+            Path("/Users/runner/work/AfterTalk/AfterTalk"),
+            [
+                "Libraries/AppleTalkCore/AEP.swift",
+                "Libraries/AFPServer/AFPSessionHandler+FileOps.swift",
+            ],
+        )
+        parser = mod.OutputParser(index)
+        lines = [
+            "WARNING: ThreadSanitizer: data race (pid=4242)\n",
+            "SUMMARY: ThreadSanitizer: data race /Users/runner/work/AfterTalk/AfterTalk/Libraries/AppleTalkCore/AEP.swift:865 in AEPPingClient.pingOnce\n",
+            "==5555==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000014\n",
+            "SUMMARY: AddressSanitizer: heap-buffer-overflow /Users/runner/work/AfterTalk/AfterTalk/Libraries/AFPServer/AFPSessionHandler+FileOps.swift:295:12 in handleRead\n",
+            "/Users/runner/work/AfterTalk/AfterTalk/Libraries/AFPServer/AFPSessionHandler+FileOps.swift:296:18: runtime error: load of misaligned address\n",
+            # Upstream third-party checkout UBSan noise must be suppressed cleanly.
+            "/private/tmp/build/checkouts/swift-nio/Sources/CNIOLLHTTP/c_nio_llhttp.c:2657:37: runtime error: passing zero to __builtin_ctz()\n",
+            "SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /private/tmp/build/checkouts/swift-nio/Sources/CNIOLLHTTP/c_nio_llhttp.c:2657:37\n",
+        ]
+        for line in lines:
+            parser.feed_line(line)
+        diags = parser.finalize(exit_code=1, title="Sanitizers")
+
+        # 5 repo diagnostics (TSan hdr+summary, ASan hdr+summary, repo UBSan runtime error), 0 upstream CNIOLLHTTP noise.
+        self.assertEqual(len(diags), 5)
+        self.assertFalse(any("c_nio_llhttp" in d.message for d in diags))
+
+        tsan_sum = next(d for d in diags if d.kind == "TSan" and d.file is not None)
+        self.assertEqual(tsan_sum.file, "Libraries/AppleTalkCore/AEP.swift")
+        self.assertEqual(tsan_sum.line, 865)
+
+        asan_sum = next(d for d in diags if d.kind == "ASan" and d.file is not None)
+        self.assertEqual(asan_sum.file, "Libraries/AFPServer/AFPSessionHandler+FileOps.swift")
+        self.assertEqual(asan_sum.line, 295)
+        self.assertEqual(asan_sum.col, 12)
+
+        ubsan = next(d for d in diags if d.kind == "UBSan")
+        self.assertEqual(ubsan.file, "Libraries/AFPServer/AFPSessionHandler+FileOps.swift")
+        self.assertEqual(ubsan.line, 296)
+        self.assertEqual(ubsan.col, 18)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

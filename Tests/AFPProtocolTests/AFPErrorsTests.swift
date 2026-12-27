@@ -343,13 +343,13 @@ struct AFPErrorTests {
 
     @Test("AFPError conforms to Error")
     func errorConformance() {
-        let error: Error = AFPError.accessDenied
+        let error: any Error = AFPError.accessDenied
         #expect(error is AFPError)
     }
 
     @Test("AFPError conforms to LocalizedError")
     func localizedErrorConformance() {
-        let error: LocalizedError = AFPError.notConnected
+        let error: any LocalizedError = AFPError.notConnected
         #expect(error.errorDescription != nil)
     }
 
@@ -817,7 +817,7 @@ struct AFPResultCodeTests {
 
     @Test("CustomStringConvertible conformance")
     func customStringConvertibleConformance() {
-        let code: CustomStringConvertible = AFPResultCode.accessDenied
+        let code: any CustomStringConvertible = AFPResultCode.accessDenied
         #expect(!code.description.isEmpty)
     }
 }

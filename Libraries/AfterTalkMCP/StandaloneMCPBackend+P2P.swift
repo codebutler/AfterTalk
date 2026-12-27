@@ -6,9 +6,9 @@
 
 #if !os(WASI)
 import Foundation
-import MCP
+public import MCP
 import AFPServer
-import AppleTalkP2P
+public import AppleTalkP2P
 
 extension StandaloneMCPBackend {
 

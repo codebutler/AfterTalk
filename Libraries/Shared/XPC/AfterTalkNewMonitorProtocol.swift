@@ -7,7 +7,7 @@
 // methods (discovery is now done via DDP protocol).
 
 #if os(macOS)
-import Foundation
+public import Foundation
 
 /// XPC protocol for monitoring helper operations
 @objc public protocol AfterTalkNewMonitorProtocol {
@@ -37,12 +37,12 @@ import Foundation
 public enum AfterTalkCombinedXPC {
     /// Create a properly configured NSXPCInterface for AfterTalkCombinedProtocol
     public static func interface() -> NSXPCInterface {
-        let iface = NSXPCInterface(with: AfterTalkCombinedProtocol.self)
+        let iface = NSXPCInterface(with: (any AfterTalkCombinedProtocol).self)
 
         // Register DDP types for bind reply
         iface.setClasses(
             NSSet(array: [XPCDDPBindResult.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkDDPProtocol.bind(interface:socket:reply:)),
+            for: #selector((any AfterTalkDDPProtocol).bind(interface:socket:reply:)),
             argumentIndex: 0,
             ofReply: true
         )
@@ -50,7 +50,7 @@ public enum AfterTalkCombinedXPC {
         // Register DDP types for sendPacket dest parameter
         iface.setClasses(
             NSSet(array: [XPCDDPAddress.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkDDPProtocol.sendPacket(dest:ddpType:data:reply:)),
+            for: #selector((any AfterTalkDDPProtocol).sendPacket(dest:ddpType:data:reply:)),
             argumentIndex: 0,
             ofReply: false
         )
@@ -58,13 +58,13 @@ public enum AfterTalkCombinedXPC {
         // Register DDP types for sendPackets parameters
         iface.setClasses(
             NSSet(array: [XPCDDPAddress.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkDDPProtocol.sendPackets(dest:ddpType:payloads:reply:)),
+            for: #selector((any AfterTalkDDPProtocol).sendPackets(dest:ddpType:payloads:reply:)),
             argumentIndex: 0,
             ofReply: false
         )
         iface.setClasses(
             NSSet(array: [NSArray.self, NSData.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkDDPProtocol.sendPackets(dest:ddpType:payloads:reply:)),
+            for: #selector((any AfterTalkDDPProtocol).sendPackets(dest:ddpType:payloads:reply:)),
             argumentIndex: 2,
             ofReply: false
         )
@@ -72,7 +72,7 @@ public enum AfterTalkCombinedXPC {
         // Register DDP types for recvPacket reply
         iface.setClasses(
             NSSet(array: [XPCDDPPacket.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkDDPProtocol.recvPacket(reply:)),
+            for: #selector((any AfterTalkDDPProtocol).recvPacket(reply:)),
             argumentIndex: 0,
             ofReply: true
         )
@@ -80,7 +80,7 @@ public enum AfterTalkCombinedXPC {
         // Register monitor types for subscribeToLogs
         iface.setClasses(
             NSSet(array: [NSArray.self, XPCLogMessage.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkNewMonitorProtocol.subscribeToLogs(reply:)),
+            for: #selector((any AfterTalkNewMonitorProtocol).subscribeToLogs(reply:)),
             argumentIndex: 0,
             ofReply: true
         )
@@ -88,7 +88,7 @@ public enum AfterTalkCombinedXPC {
         // Register monitor types for getActiveConnections
         iface.setClasses(
             NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkNewMonitorProtocol.getActiveConnections(reply:)),
+            for: #selector((any AfterTalkNewMonitorProtocol).getActiveConnections(reply:)),
             argumentIndex: 0,
             ofReply: true
         )

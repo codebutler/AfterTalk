@@ -22,10 +22,11 @@
 //   RGBA8888 rendering, and pure-Swift PNG encoding (ISO/IEC 15948).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
+import Utilities
 
 // MARK: - Control Messages Multiplexed on the ScreenShare Stream
 
@@ -721,7 +722,7 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
                     state = .framedChunks
                 } else {
                     throw TimbuktuError.qdpDecodeFailed(
-                        String(format: "Unexpected unframed QDP byte 0x%02X", lead)
+                        "Unexpected unframed QDP byte 0x\(lead.hex(2))"
                     )
                 }
 
@@ -737,7 +738,7 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
                 }
                 guard lead >= 0x71 && lead <= 0x77 else {
                     throw TimbuktuError.qdpDecodeFailed(
-                        String(format: "Unexpected framed QDP chunk opcode 0x%02X", lead)
+                        "Unexpected framed QDP chunk opcode 0x\(lead.hex(2))"
                     )
                 }
                 guard availableBytes >= 3 else { break parseLoop }
@@ -772,48 +773,46 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
     /// Renders the current native framebuffer to an RGBA8888 ``TimbuktuFrame`` snapshot.
     public func snapshot() -> TimbuktuFrame {
         let count = width * height
-        var rgba = Data(count: count * 4)
-        rgba.withUnsafeMutableBytes { rawBuf in
-            guard let dst = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
-            switch pixelDepth {
-            case 1:
-                // Classic Mac 1bpp: 0 = white, 1 = black
-                for i in 0..<count {
-                    let c: UInt8 = (nativePixels[i] & 1) == 0 ? 0xFF : 0x00
-                    let o = i * 4
-                    dst[o] = c; dst[o + 1] = c; dst[o + 2] = c; dst[o + 3] = 0xFF
-                }
-            case 2, 4, 8:
-                for i in 0..<count {
-                    let entry = clut[Int(nativePixels[i] & 0xFF)]
-                    let o = i * 4
-                    dst[o] = entry.r; dst[o + 1] = entry.g; dst[o + 2] = entry.b; dst[o + 3] = 0xFF
-                }
-            case 16:
-                // RGB555: 0RRRRRGGGGGBBBBB; 5->8 expansion (c5 << 3) | (c5 >> 2)
-                for i in 0..<count {
-                    let px = nativePixels[i]
-                    let r5 = UInt8((px >> 10) & 0x1F)
-                    let g5 = UInt8((px >> 5) & 0x1F)
-                    let b5 = UInt8(px & 0x1F)
-                    let o = i * 4
-                    dst[o]     = (r5 << 3) | (r5 >> 2)
-                    dst[o + 1] = (g5 << 3) | (g5 >> 2)
-                    dst[o + 2] = (b5 << 3) | (b5 >> 2)
-                    dst[o + 3] = 0xFF
-                }
-            default:
-                // 32bpp: 0x00RRGGBB
-                for i in 0..<count {
-                    let px = nativePixels[i]
-                    let o = i * 4
-                    dst[o]     = UInt8((px >> 16) & 0xFF)
-                    dst[o + 1] = UInt8((px >> 8) & 0xFF)
-                    dst[o + 2] = UInt8(px & 0xFF)
-                    dst[o + 3] = 0xFF
-                }
+        var dst = [UInt8](repeating: 0, count: count * 4)
+        switch pixelDepth {
+        case 1:
+            // Classic Mac 1bpp: 0 = white, 1 = black
+            for i in 0..<count {
+                let c: UInt8 = (nativePixels[i] & 1) == 0 ? 0xFF : 0x00
+                let o = i * 4
+                dst[o] = c; dst[o + 1] = c; dst[o + 2] = c; dst[o + 3] = 0xFF
+            }
+        case 2, 4, 8:
+            for i in 0..<count {
+                let entry = clut[Int(nativePixels[i] & 0xFF)]
+                let o = i * 4
+                dst[o] = entry.r; dst[o + 1] = entry.g; dst[o + 2] = entry.b; dst[o + 3] = 0xFF
+            }
+        case 16:
+            // RGB555: 0RRRRRGGGGGBBBBB; 5->8 expansion (c5 << 3) | (c5 >> 2)
+            for i in 0..<count {
+                let px = nativePixels[i]
+                let r5 = UInt8((px >> 10) & 0x1F)
+                let g5 = UInt8((px >> 5) & 0x1F)
+                let b5 = UInt8(px & 0x1F)
+                let o = i * 4
+                dst[o]     = (r5 << 3) | (r5 >> 2)
+                dst[o + 1] = (g5 << 3) | (g5 >> 2)
+                dst[o + 2] = (b5 << 3) | (b5 >> 2)
+                dst[o + 3] = 0xFF
+            }
+        default:
+            // 32bpp: 0x00RRGGBB
+            for i in 0..<count {
+                let px = nativePixels[i]
+                let o = i * 4
+                dst[o]     = UInt8((px >> 16) & 0xFF)
+                dst[o + 1] = UInt8((px >> 8) & 0xFF)
+                dst[o + 2] = UInt8(px & 0xFF)
+                dst[o + 3] = 0xFF
             }
         }
+        let rgba = Data(dst)
         return TimbuktuFrame(
             width: width,
             height: height,
@@ -885,7 +884,7 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
 
         default:
             throw TimbuktuError.qdpDecodeFailed(
-                String(format: "Unknown high-bit Timbuktu stream opcode 0x%02X", op)
+                "Unknown high-bit Timbuktu stream opcode 0x\(op.hex(2))"
             )
         }
     }
@@ -1278,7 +1277,7 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
 
             default:
                 throw TimbuktuError.qdpDecodeFailed(
-                    String(format: "Unsupported QDP 0x77 inner opcode 0x%02X at offset %d", op, c - 1)
+                    "Unsupported QDP 0x77 inner opcode 0x\(op.hex(2)) at offset \(c - 1)"
                 )
             }
         }

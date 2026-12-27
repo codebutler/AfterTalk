@@ -4,9 +4,9 @@
 // Volume abstraction protocol and local filesystem implementation.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Logging
 import Utilities
@@ -157,7 +157,7 @@ public protocol AFPServerVolume: Sendable {
     func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32
     func delete(directoryID: UInt32, path: String) async throws
     func rename(directoryID: UInt32, oldPath: String, newName: String) async throws
-    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle
+    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle
     /// Keeps what FPSetFileParms / FPSetDirParms / FPSetFileDirParms set.
     func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws
     /// FPMoveAndRename: move the object at (`directoryID`, `path`) into the
@@ -390,7 +390,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         // Check if path exists and whether it is a non-empty directory
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir) else {
+        guard unsafe FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir) else {
             throw AFPVolumeError.objectNotFound
         }
         if isDir.boolValue {
@@ -540,7 +540,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let relativePath = try resolveExistingPath(directoryID: directoryID, path: path)
         let fullPath = try contained(relativePath)
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir) else {
+        guard unsafe FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir) else {
             throw AFPVolumeError.objectNotFound
         }
         let resolvedURL = fullPath.resolvingSymlinksInPath()
@@ -569,7 +569,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
     }
 
-    public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
+    public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
         let relativePath = try resolveExistingPath(directoryID: directoryID, path: path)
         let fullPath = try contained(relativePath)
 

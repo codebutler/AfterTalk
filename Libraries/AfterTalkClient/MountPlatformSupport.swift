@@ -5,7 +5,7 @@
 // and default mount base directory resolution. Compiled and unit-tested on both
 // macOS and Linux so GUI screens stay consistent across platforms.
 
-import Foundation
+public import Foundation
 
 /// Host desktop mount integration backend.
 public enum MountPlatformKind: String, Sendable, Equatable {

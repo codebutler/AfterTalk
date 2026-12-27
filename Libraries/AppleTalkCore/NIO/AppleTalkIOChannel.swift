@@ -5,10 +5,11 @@
 // High-level async AppleTalk I/O using RawFrameSource.
 // Provides an async sequence of parsed DDP datagrams with automatic AARP handling.
 
-import Foundation
+public import Foundation
 import NIOCore
 import NIOConcurrencyHelpers
 import Logging
+import Utilities
 
 /// Parsed DDP datagram for consumers
 public struct DDPMessage: Sendable {
@@ -33,7 +34,7 @@ public struct DDPMessage: Sendable {
 public final class AppleTalkIOChannel: @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.appletalkio")
     private let frameSource: RawFrameSource
-    private let device: RawEthernetIO
+    private let device: any RawEthernetIO
     private let sourceMac: [UInt8]
     private var localAddressStorage: AppleTalkAddress?
     private let stateLock = NIOLock()
@@ -52,7 +53,7 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
     /// - Parameters:
     ///   - device: The raw Ethernet device
     ///   - sourceMac: Our MAC address
-    public init(device: RawEthernetIO, sourceMac: [UInt8]) {
+    public init(device: any RawEthernetIO, sourceMac: [UInt8]) {
         self.device = device
         self.sourceMac = sourceMac
         self.frameSource = RawFrameSource(device: device)
@@ -220,14 +221,14 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
 
         // Parse the frame
         guard let parsed = EtherTalkFramer.parse(frame) else {
-            logger.warning("EtherTalkFramer.parse failed for frame: \(frame.prefix(30).map { String(format: "%02X", $0) }.joined(separator: " "))")
+            logger.warning("EtherTalkFramer.parse failed for frame: \(frame.prefix(30).map { $0.hex(2) }.joined(separator: " "))")
             return nil
         }
 
         if parsed.isAppleTalk {
             // EtherTalk only carries Long DDP headers
             guard let ddp = DDPHelper.parse(parsed.payload) else {
-                logger.warning("DDPHelper.parse failed, payload=\(parsed.payload.prefix(20).map { String(format: "%02X", $0) }.joined(separator: " "))")
+                logger.warning("DDPHelper.parse failed, payload=\(parsed.payload.prefix(20).map { $0.hex(2) }.joined(separator: " "))")
                 return nil
             }
 
@@ -251,7 +252,7 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
             )
         } else {
             // Handle AARP
-            logger.trace("AARP packet received from \(frameMac.map { String(format: "%02X", $0) }.joined(separator: ":"))")
+            logger.trace("AARP packet received from \(frameMac.map { $0.hex(2) }.joined(separator: ":"))")
             handleAARP(parsed.payload, sourceMac: frameMac)
             return nil
         }
@@ -277,8 +278,8 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         let targetNode = targetProto[3]
 
         let local = currentLocalAddress
-        let srcBytes = sourceProto.map { String(format: "%02X", $0) }.joined(separator: " ")
-        let tgtBytes = targetProto.map { String(format: "%02X", $0) }.joined(separator: " ")
+        let srcBytes = sourceProto.map { $0.hex(2) }.joined(separator: " ")
+        let tgtBytes = targetProto.map { $0.hex(2) }.joined(separator: " ")
         logger.trace("AARP func=\(function) srcProto=[\(srcBytes)] tgtProto=[\(tgtBytes)] -> from \(network).\(node) asking for \(targetNet).\(targetNode), our addr=\(local?.network ?? 0).\(local?.node ?? 0)")
 
         switch function {
@@ -432,7 +433,7 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         timeoutNanoseconds: UInt64
     ) async throws -> [UInt8]? {
         let waiterID = UUID()
-        let writeErrorBox = NIOLockedValueBox<Error?>(nil)
+        let writeErrorBox = NIOLockedValueBox<(any Error)?>(nil)
 
         let result: [UInt8]? = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<[UInt8]?, Never>) in

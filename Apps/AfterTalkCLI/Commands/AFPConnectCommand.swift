@@ -12,6 +12,7 @@ import AFPServer
 import AFPSession
 import Shared
 import AppleTalkCore
+import Utilities
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -780,7 +781,7 @@ struct AFPCommand: AsyncParsableCommand {
             let logger = Logger(label: "com.codebutler.aftertalk.serve")
 
             // Parse volume specs
-            var volumes: [AFPServerVolume] = []
+            var volumes: [any AFPServerVolume] = []
             var volumeID: UInt16 = 1
 
             for spec in volume {
@@ -886,7 +887,7 @@ struct AFPCommand: AsyncParsableCommand {
                     loginMessage: loginMessage ?? AFPServerConfig.Defaults.loginMessage
                 )
 
-                let ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)?
+                let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)?
                 if useTashTalk {
                     let dev = tashTalkDevice
                     let preferred = localNode

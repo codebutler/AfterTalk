@@ -27,7 +27,7 @@ private struct ADSPPairKey: Hashable, Sendable {
 /// Pending ``ADSPListener/accept()`` waiter.
 private struct ADSPAcceptWaiter {
     let id: UUID
-    let continuation: CheckedContinuation<ADSPConnection, Error>
+    let continuation: CheckedContinuation<ADSPConnection, any Error>
 }
 
 /// Passive ADSP connection-listening socket implementing *Inside AppleTalk, Second Edition*,

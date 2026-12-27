@@ -7,7 +7,7 @@
 // trusted automatically on future reconnects until explicitly revoked.
 
 #if !os(WASI)
-import Foundation
+public import Foundation
 
 /// Persisted record of an approved MCP client identity.
 public struct ApprovedMCPClient: Codable, Equatable, Identifiable, Sendable {

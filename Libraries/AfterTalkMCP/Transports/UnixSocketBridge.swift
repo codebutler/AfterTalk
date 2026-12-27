@@ -18,9 +18,9 @@
 
 #if !os(WASI)
 import Dispatch
-import Foundation
-import Logging
-import MCP
+public import Foundation
+public import Logging
+public import MCP
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -120,9 +120,9 @@ public actor UnixSocketTransport: Transport {
     private let writeQueue: DispatchQueue
     private var isConnected = false
     private var isClosed = false
-    private var readSource: DispatchSourceRead?
-    private let messageStream: AsyncThrowingStream<Data, Swift.Error>
-    private let messageContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
+    private var readSource: (any DispatchSourceRead)?
+    private let messageStream: AsyncThrowingStream<Data, any Swift.Error>
+    private let messageContinuation: AsyncThrowingStream<Data, any Swift.Error>.Continuation
     /// Optional bridge preamble parsed from the first line if the peer is `aft mcp`.
     public private(set) var preamble: MCPBridgePreamble?
     private let onPreamble: (@Sendable (MCPBridgePreamble) -> Void)?
@@ -137,7 +137,7 @@ public actor UnixSocketTransport: Transport {
         self.writeQueue = DispatchQueue(label: "com.codebutler.aftertalk.mcp.uds.write.\(fd)")
         self.logger = logger
         self.onPreamble = onPreamble
-        var cont: AsyncThrowingStream<Data, Swift.Error>.Continuation!
+        var cont: AsyncThrowingStream<Data, any Swift.Error>.Continuation!
         self.messageStream = AsyncThrowingStream { cont = $0 }
         self.messageContinuation = cont
     }
@@ -270,7 +270,7 @@ public actor UnixSocketTransport: Transport {
         }
     }
 
-    public func receive() async -> AsyncThrowingStream<Data, Swift.Error> {
+    public func receive() async -> AsyncThrowingStream<Data, any Swift.Error> {
         messageStream
     }
 
@@ -352,7 +352,7 @@ public actor UnixSocketListener {
     private let socketPath: String
     private let logger = Logger(label: "com.codebutler.aftertalk.mcp.uds.listener")
     private let acceptQueue = DispatchQueue(label: "com.codebutler.aftertalk.mcp.uds.accept")
-    private var acceptSource: DispatchSourceRead?
+    private var acceptSource: (any DispatchSourceRead)?
     private var acceptSourceCancelled = false
     private var listenHandle: OwnedSocketFD?
     private var cancelContinuation: CheckedContinuation<Void, Never>?

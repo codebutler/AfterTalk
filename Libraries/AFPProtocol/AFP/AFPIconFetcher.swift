@@ -11,11 +11,11 @@
 // - Resource fork streaming for efficient network access
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import Utilities
+public import Utilities
 
 /// Result of fetching icon data from an AFP server
 public struct AFPIconData: Sendable {

@@ -5,9 +5,9 @@
 // These are useful for random-access binary reading patterns
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - Data Extensions for Binary Reading
@@ -53,6 +53,11 @@ public extension Data {
     /// Alias for readUInt32(at:) with explicit endianness in name
     func readBigEndianUInt32(at offset: Int) -> UInt32 {
         return readUInt32(at: offset)
+    }
+
+    /// Read a big-endian Int32 at the specified offset (slice-safe, alignment-independent)
+    func readInt32(at offset: Int) -> Int32 {
+        return Int32(bitPattern: readUInt32(at: offset))
     }
 
     /// Read a big-endian Int64 at the specified offset (slice-safe)

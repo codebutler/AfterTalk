@@ -11,7 +11,7 @@
 //   `FUN_00001706` IPGP_ASSIGN reply, `FUN_00001982` IPGP_SERVER reply)
 // - Documentation/ReverseEngineering/02-timelord-interpoll-macip.md §4
 
-import Foundation
+public import Foundation
 import AppleTalkCore
 
 // MARK: - MacIP Constants

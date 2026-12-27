@@ -3,6 +3,7 @@
 
 import SwiftImGui
 import CImGui
+import Foundation
 
 @MainActor
 struct NewFolderDialog: Screen {

@@ -7,6 +7,7 @@
 
 import Testing
 import Foundation
+import Utilities
 @testable import AFPProtocol
 
 /// Mock AFPTransport advertising an ASP-sized write quantum (4,624 B) and

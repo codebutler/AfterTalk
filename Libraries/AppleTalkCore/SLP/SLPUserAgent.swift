@@ -680,22 +680,22 @@ public struct SLPUserAgent: Sendable {
 
         // Enable SO_REUSEADDR + SO_REUSEPORT for BSD/macOS UDP socket hygiene.
         var one: Int32 = 1
-        _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
-        _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
 
         // Multicast TTL=16 reaches local routed subnets; IP_MULTICAST_LOOP=1 lets local SA respond too.
         // Darwin `ip(4)` expects `u_char` (`UInt8`) for IP_MULTICAST_TTL / IP_MULTICAST_LOOP,
         // whereas Linux `ip(7)` expects `int` (`Int32`).
         #if canImport(Darwin)
         var ttl: UInt8 = 16
-        _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
+        _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
         var loop: UInt8 = 1
-        _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<UInt8>.size))
+        _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<UInt8>.size))
         #elseif canImport(Glibc)
         var ttl: Int32 = 16
-        _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<Int32>.size))
+        _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<Int32>.size))
         var loop: Int32 = 1
-        _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<Int32>.size))
+        _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<Int32>.size))
         #endif
 
         var bindAddr = sockaddr_in()
@@ -706,10 +706,8 @@ public struct SLPUserAgent: Sendable {
         bindAddr.sin_port = 0 // Kernel-assigned ephemeral source port (RFC 2165 §3.6, RFC 2608 §6.1)
         bindAddr.sin_addr = in_addr(s_addr: INADDR_ANY)
 
-        let bindRes = withUnsafePointer(to: &bindAddr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
+        let bindRes = unsafe withSockAddr(&bindAddr) { sa in
+            unsafe bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
         }
         guard bindRes == 0 else {
             let err = errno
@@ -739,18 +737,16 @@ public struct SLPUserAgent: Sendable {
         #endif
         dst.sin_family = sa_family_t(AF_INET)
         dst.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, host, &dst.sin_addr) == 1 else {
+        guard unsafe inet_pton(AF_INET, host, &dst.sin_addr) == 1 else {
             slpUALogger.debug("SLP UA skipping non-IPv4 destination '\(host)'")
             return
         }
 
         func transmit() {
-            data.withUnsafeBytes { rawBuf in
+            unsafe data.withUnsafeBytes { rawBuf in
                 guard let base = rawBuf.baseAddress else { return }
-                _ = withUnsafePointer(to: &dst) { ptr in
-                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                        sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    }
+                _ = unsafe withSockAddr(&dst) { sa in
+                    unsafe sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
         }
@@ -759,7 +755,7 @@ public struct SLPUserAgent: Sendable {
             // Fan out multicast queries across every active IPv4 interface so multi-homed hosts
             // (e.g. Wi-Fi + Ethernet + VM bridge) discover servers on all attached LANs.
             for var ifAddr in multicastIfaces {
-                _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_IF, &ifAddr, socklen_t(MemoryLayout<in_addr>.size))
+                _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_IF, &ifAddr, socklen_t(MemoryLayout<in_addr>.size))
                 transmit()
             }
         } else {
@@ -775,11 +771,9 @@ public struct SLPUserAgent: Sendable {
         while true {
             var peer = sockaddr_in()
             var peerLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let n: Int = buf.withUnsafeMutableBytes { rawBuf in
-                withUnsafeMutablePointer(to: &peer) { peerPtr in
-                    peerPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                        recvfrom(sockFD, rawBuf.baseAddress, rawBuf.count, 0, sa, &peerLen)
-                    }
+            let n: Int = unsafe withMutableByteBuffer(&buf) { rawBuf in
+                unsafe withMutableSockAddr(&peer) { sa in
+                    unsafe recvfrom(sockFD, rawBuf.baseAddress, rawBuf.count, 0, sa, &peerLen)
                 }
             }
             if n <= 0 { break }

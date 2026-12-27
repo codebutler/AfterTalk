@@ -14,6 +14,7 @@ import SwiftImGui
 import CImGui
 import AFPServer
 import AppleTalkP2P
+import AppleTalkCore
 
 extension SettingsScreen {
     // MARK: - Pane 11: P2P

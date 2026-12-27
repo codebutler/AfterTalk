@@ -4,7 +4,7 @@
 // Model for active AFP connection details, passed over XPC
 
 #if os(macOS)
-import Foundation
+public import Foundation
 
 /// Connection details passed over XPC from helper to UI clients
 @objc(XPCConnectionInfo)

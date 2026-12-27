@@ -1,9 +1,9 @@
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 
 /// The server's hardware address could not be verified (no AARP answer,
 /// or conflicting answers, or another station is bound to the address).
@@ -22,8 +22,8 @@ public actor AppleTalkTransport: AFPTransport {
     private let serverSLS: AppleTalkAddress
     private let sourceSocket: UInt8
     private let localNode: UInt8
-    private let ioFactory: @Sendable () throws -> AppleTalkDatagramIO
-    private var io: AppleTalkDatagramIO?
+    private let ioFactory: @Sendable () throws -> any AppleTalkDatagramIO
+    private var io: (any AppleTalkDatagramIO)?
     private var dispatcher: AppleTalkPacketDispatcher?
     private var aspClient: ASPClient?
     private var isConnected = false
@@ -41,7 +41,7 @@ public actor AppleTalkTransport: AFPTransport {
     public init(
         interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1,
         timing: ASPSessionTiming = .standard,
-        ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO
+        ioFactory: @escaping @Sendable () throws -> any AppleTalkDatagramIO
     ) {
         self.interface = interface
         self.serverSLS = serverSLS
@@ -185,7 +185,7 @@ public actor AppleTalkTransport: AFPTransport {
         // Everything from the server (GetStatus and OpenSess replies, every
         // packet of the session) is accepted only from the hardware address
         // our requests go to, resolved through the table / AARP now.
-        if let verifier = io as? AppleTalkLinkVerifying {
+        if let verifier = io as? any AppleTalkLinkVerifying {
             let target = await verifier.linkTarget(for: serverSLS)
             await dispatcher.bindServerLink(target)
             // The server's hardware address is verified (a full AARP

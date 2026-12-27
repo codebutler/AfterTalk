@@ -21,9 +21,9 @@
 //      answer AEP echo requests (socket 4), and deliver DDP datagrams via `readDDP()`.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Logging
 import Utilities

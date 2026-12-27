@@ -13,9 +13,9 @@
 //   backslash escaping (`\\`, `\(`, `\)`), plus standard Ctrl-D (`0x04`) job-end prefix.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 import Dispatch
 #if canImport(ImageIO) && canImport(CoreGraphics)
 import ImageIO
@@ -937,9 +937,9 @@ public enum PrintOutputBackend {
         var page = RasterPage(width: targetW, height: targetH, dpiX: 72, dpiY: 72)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        let ok = page.rgba.withUnsafeMutableBytes { buf -> Bool in
+        let ok = unsafe Self.withMutableRGBABuffer(&page.rgba) { buf -> Bool in
             guard let base = buf.baseAddress,
-                  let ctx = CGContext(
+                  let ctx = unsafe CGContext(
                     data: base,
                     width: targetW,
                     height: targetH,
@@ -958,6 +958,24 @@ public enum PrintOutputBackend {
         return nil
         #endif
     }
+
+    #if canImport(ImageIO) && canImport(CoreGraphics)
+    @unsafe
+    private static func withMutableRGBABuffer<R>(
+        _ buffer: inout [UInt8],
+        _ body: (UnsafeMutableRawBufferPointer) throws -> R
+    ) rethrows -> R {
+        #if compiler(>=6.4)
+        return try buffer.withUnsafeMutableBytes { raw in
+            try unsafe body(raw)
+        }
+        #else
+        return try unsafe buffer.withUnsafeMutableBytes { raw in
+            try unsafe body(raw)
+        }
+        #endif
+    }
+    #endif
 
     /// Minimal binary PPM (`P6`) parser for cross-platform Linux image-to-printer encoding without ImageIO.
     private static func decodeBinaryPPM(_ data: Data) -> RasterPage? {

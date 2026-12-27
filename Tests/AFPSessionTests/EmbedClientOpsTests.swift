@@ -178,7 +178,7 @@ actor TreeVolume: AFPServerVolume {
         if params.bitmap & SettableFileDirParams.finderInfoBit != 0 { nodes[node.id]?.finderInfo = params.finderInfo }
     }
 
-    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
+    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
         let node = try resolve(directoryID, path)
         guard !node.isDirectory else { throw AFPVolumeError(.objectTypeErr) }
         if resourceFork { resourceOpens += 1 }

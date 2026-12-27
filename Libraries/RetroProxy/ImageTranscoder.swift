@@ -10,7 +10,7 @@
 //   are transcoded via Apple `ImageIO`/`CoreGraphics` on macOS, with graceful
 //   passthrough fallback on Linux and WASI where native codecs are absent.
 
-import Foundation
+public import Foundation
 #if canImport(ImageIO) && canImport(CoreGraphics)
 import ImageIO
 import CoreGraphics

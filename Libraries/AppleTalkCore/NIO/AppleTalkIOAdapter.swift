@@ -5,9 +5,10 @@
 // Adapter that wraps AppleTalkIOChannel to provide the AppleTalkDatagramIO interface.
 // This allows existing code (like ASPServer) to use the new efficient I/O layer.
 
-import Foundation
+public import Foundation
 import NIOConcurrencyHelpers
 import Logging
+import Utilities
 
 /// Adapter that provides AppleTalkDatagramIO and AppleTalkFrameIO interfaces over AppleTalkIOChannel
 public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @unchecked Sendable {
@@ -73,7 +74,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
             rawDevice.close()
             throw error
         }
-        logger.debug("Source MAC: \(sourceMac.map { String(format: "%02X", $0) }.joined(separator: ":"))")
+        logger.debug("Source MAC: \(sourceMac.map { $0.hex(2) }.joined(separator: ":"))")
 
         // Create and start the channel
         let chan = AppleTalkIOChannel(device: rawDevice, sourceMac: sourceMac)

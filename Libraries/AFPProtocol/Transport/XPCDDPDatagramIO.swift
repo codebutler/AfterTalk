@@ -7,8 +7,8 @@
 // to work transparently over XPC without any changes.
 
 #if os(macOS)
-import Foundation
-import AppleTalkCore
+public import Foundation
+public import AppleTalkCore
 import Shared
 import Logging
 
@@ -17,7 +17,7 @@ private let logger = Logger(label: "com.codebutler.aftertalk.xpcddp")
 /// AppleTalkDatagramIO that proxies all DDP I/O through XPC
 public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
     private let socket: UInt8
-    private var xpcConnection: XPCConnection<AfterTalkDDPProtocol>?
+    private var xpcConnection: XPCConnection<any AfterTalkDDPProtocol>?
     private var localAddress: AppleTalkAddress?
     private var isBound = false
 
@@ -35,7 +35,7 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
             existing.invalidate()
         }
 
-        let conn = XPCConnection<AfterTalkDDPProtocol>(
+        let conn = XPCConnection<any AfterTalkDDPProtocol>(
             serviceName: AfterTalkHelperServiceName,
             interface: AfterTalkDDPXPC.interface()
         )

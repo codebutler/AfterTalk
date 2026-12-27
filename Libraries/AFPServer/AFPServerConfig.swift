@@ -8,7 +8,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Utilities
 
 /// Configuration for an AFP server

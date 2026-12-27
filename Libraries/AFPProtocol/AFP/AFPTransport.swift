@@ -1,7 +1,7 @@
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 public protocol AFPTransport: Sendable {

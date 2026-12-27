@@ -54,8 +54,8 @@ enum RandNumAuth {
         // For 2-Way Randnum, shift each byte left per AFP 2.1 spec
         var keyData = PasswordKeyPreparer.prepareKey(password, shiftLeft: shiftKey)
         defer {
-            _ = keyData.withUnsafeMutableBytes { buf in
-                buf.initializeMemory(as: UInt8.self, repeating: 0)
+            _ = unsafe keyData.withUnsafeMutableBytes { buf in
+                _ = unsafe buf.initializeMemory(as: UInt8.self, repeating: 0)
             }
         }
 
@@ -82,7 +82,7 @@ enum RandNumAuth {
             var bytes = [UInt8](repeating: 0, count: 8)
             var filled = false
             #if canImport(Security)
-            if SecRandomCopyBytes(kSecRandomDefault, 8, &bytes) == errSecSuccess {
+            if unsafe SecRandomCopyBytes(kSecRandomDefault, 8, &bytes) == errSecSuccess {
                 filled = true
             }
             #endif
@@ -155,8 +155,8 @@ enum RandNumAuth {
         var oldKey = PasswordKeyPreparer.prepareKey(oldPassword, shiftLeft: false)
         var newKey = PasswordKeyPreparer.prepareKey(newPassword, shiftLeft: false)
         defer {
-            _ = oldKey.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
-            _ = newKey.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
+            _ = unsafe oldKey.withUnsafeMutableBytes { _ = unsafe $0.initializeMemory(as: UInt8.self, repeating: 0) }
+            _ = unsafe newKey.withUnsafeMutableBytes { _ = unsafe $0.initializeMemory(as: UInt8.self, repeating: 0) }
         }
         return try encryptChangePasswordBlocks(oldBlock: oldKey, newBlock: newKey)
     }
@@ -166,8 +166,8 @@ enum RandNumAuth {
         var oldBlock = Data(AFPWire.paddedPassword(oldPasswordBytes))
         var newBlock = Data(AFPWire.paddedPassword(newPasswordBytes))
         defer {
-            _ = oldBlock.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
-            _ = newBlock.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
+            _ = unsafe oldBlock.withUnsafeMutableBytes { _ = unsafe $0.initializeMemory(as: UInt8.self, repeating: 0) }
+            _ = unsafe newBlock.withUnsafeMutableBytes { _ = unsafe $0.initializeMemory(as: UInt8.self, repeating: 0) }
         }
         return try encryptChangePasswordBlocks(oldBlock: oldBlock, newBlock: newBlock)
     }

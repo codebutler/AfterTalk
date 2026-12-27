@@ -34,11 +34,11 @@
 //     `Rgn `, `Poly`, `BitM`, `PixM`, `Mask`, `CTab`, `PixP`, `Stte`, `Patt`).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 import Utilities
 
@@ -1091,8 +1091,8 @@ public struct GrayShareSessionHandler: Sendable {
 public actor GrayShareServer {
     private enum Mode {
         case node(AppleTalkNode)
-        case standalone(io: AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
-        case multiplexed(listenerIO: AppleTalkDatagramIO, listenerAddress: AppleTalkAddress)
+        case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
+        case multiplexed(listenerIO: any AppleTalkDatagramIO, listenerAddress: AppleTalkAddress)
     }
 
     public let configuration: GrayShareServerConfiguration
@@ -1123,7 +1123,7 @@ public actor GrayShareServer {
 
     /// Create a standalone GrayShare server over an ``AppleTalkDatagramIO``.
     public init(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         interface: String,
         localAddress: AppleTalkAddress? = nil,
         ownsIO: Bool = true,
@@ -1138,7 +1138,7 @@ public actor GrayShareServer {
     /// Internal initializer used by ``PAPMultiPrinterServer`` when multiplexing a GrayShare
     /// ADSP listener alongside PAP printers over a single shared ``AppleTalkDatagramIO``.
     internal init(
-        multiplexedListenerIO: AppleTalkDatagramIO,
+        multiplexedListenerIO: any AppleTalkDatagramIO,
         listenerAddress: AppleTalkAddress,
         configuration: GrayShareServerConfiguration,
         onJobReceived: (@Sendable (GrayShareSpoolJob) async -> Void)?
@@ -1359,7 +1359,7 @@ public actor GrayShareServer {
     // MARK: - Standalone NBP & DDP Routing
 
     private func runStandaloneReaderLoop(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         listenAddr: AppleTalkAddress,
         mux: PAPSocketMux
     ) async {
@@ -1401,7 +1401,7 @@ public actor GrayShareServer {
 
     private func handleStandaloneNBP(
         _ datagram: AppleTalkDatagram,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         listenAddr: AppleTalkAddress
     ) async {
         var payload = datagram.payload

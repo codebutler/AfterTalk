@@ -5,7 +5,7 @@
 // checksums, IPv4 fragmentation/reassembly for the 586-byte AppleTalk DDP MTU,
 // and TCP MSS clamping (<= 536 bytes) so Classic Mac TCP flows cleanly over DDP.
 
-import Foundation
+public import Foundation
 
 // MARK: - Protocol Numbers & MTU Constants
 
@@ -29,17 +29,16 @@ public enum MacIPMTU {
 public enum IPChecksum {
     /// Accumulate 16-bit big-endian words from `data` into `sum`.
     public static func accumulate(_ data: Data, into sum: inout UInt32) {
-        data.withUnsafeBytes { raw in
-            let count = raw.count
-            var i = 0
-            while i + 1 < count {
-                let word = (UInt32(raw[i]) << 8) | UInt32(raw[i + 1])
-                sum &+= word
-                i += 2
-            }
-            if i < count {
-                sum &+= UInt32(raw[i]) << 8
-            }
+        let base = data.startIndex
+        let count = data.count
+        var i = 0
+        while i + 1 < count {
+            let word = (UInt32(data[base + i]) << 8) | UInt32(data[base + i + 1])
+            sum &+= word
+            i += 2
+        }
+        if i < count {
+            sum &+= UInt32(data[base + i]) << 8
         }
     }
 

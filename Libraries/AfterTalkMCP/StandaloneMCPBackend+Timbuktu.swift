@@ -7,10 +7,10 @@
 // and TCP/IP (UDP 407 + dynamic TCP streams).
 
 #if !os(WASI)
-import Foundation
-import MCP
+public import Foundation
+public import MCP
 import AppleTalkCore
-import TimbuktuProtocol
+public import TimbuktuProtocol
 import Shared
 
 extension StandaloneMCPBackend {
@@ -437,3 +437,4 @@ extension StandaloneMCPBackend {
 }
 
 #endif // !os(WASI)
+import AFPSession

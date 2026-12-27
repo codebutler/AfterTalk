@@ -11,9 +11,9 @@
 // (multicast 224.0.1.22 for SLPv1 and 239.255.255.253 for SLPv2).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Utilities
 

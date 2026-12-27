@@ -6,9 +6,9 @@
 // Zero external dependencies; compatible with macOS, Linux, and WASI.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Arbitrary-precision unsigned integer stored in little-endian 64-bit limbs.

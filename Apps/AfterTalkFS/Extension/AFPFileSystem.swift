@@ -60,7 +60,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
 
     // MARK: - FSUnaryFileSystemOperations
 
-    func probeResource(resource: FSResource, replyHandler reply: @escaping (FSProbeResult?, Error?) -> Void) {
+    func probeResource(resource: FSResource, replyHandler reply: @escaping (FSProbeResult?, (any Error)?) -> Void) {
         guard let urlResource = resource as? FSGenericURLResource else {
             reply(FSProbeResult.notRecognized, nil)
             return
@@ -88,9 +88,9 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         reply(FSProbeResult.usable(name: name, containerID: containerID), nil)
     }
 
-    func loadResource(resource: FSResource, options: FSTaskOptions, replyHandler reply: @escaping (FSVolume?, Error?) -> Void) {
+    func loadResource(resource: FSResource, options: FSTaskOptions, replyHandler reply: @escaping (FSVolume?, (any Error)?) -> Void) {
         let urlResource = resource as? FSGenericURLResource
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSVolume?, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSVolume?, (any Error)?) -> Void).self)
 
         Task.detached { [weak self] in
             guard let self = self else {
@@ -143,7 +143,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         }
         let isReadOnly = taskRequestsReadOnly || queryRequestsReadOnly
 
-        let transport: AFPTransport
+        let transport: any AFPTransport
         let connectionInfo: AFPConnectionInfo
         let volumeName: String
         let keychainServerKey: String
@@ -303,7 +303,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         return volume
     }
 
-    func unloadResource(resource: FSResource, options: FSTaskOptions, replyHandler reply: @escaping (Error?) -> Void) {
+    func unloadResource(resource: FSResource, options: FSTaskOptions, replyHandler reply: @escaping ((any Error)?) -> Void) {
         logger.info("Unloading AFP resource")
         containerStatus = .notReady(status: POSIXError(.EAGAIN))
         reply(nil)

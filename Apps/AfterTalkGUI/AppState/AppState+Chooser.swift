@@ -265,7 +265,7 @@ extension AppState {
         }
     }
 
-    private func makeDatagramIO(forInterface iface: String, replySocket: UInt8, useXPC: Bool) -> AppleTalkDatagramIO {
+    private func makeDatagramIO(forInterface iface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
         let mode: RuntimeMode
         #if os(macOS)
         mode = useXPC ? .xpc : .standalone

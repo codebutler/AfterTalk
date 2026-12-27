@@ -11,6 +11,10 @@ import AfterTalkMCP
 import AppleTalkCore
 import NetBootServer
 import RetroProxy
+import AFPServer
+import ARAPServer
+import AppleTalkRouter
+import TimeServer
 
 extension GUIMCPBackend {
 

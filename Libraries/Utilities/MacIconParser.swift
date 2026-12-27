@@ -4,9 +4,9 @@
 // Parser for Classic Mac icon formats
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 #if canImport(CoreGraphics)
 import CoreGraphics
@@ -50,7 +50,7 @@ public enum MacIconParser {
             let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
 
             guard let provider = CGDataProvider(data: rgba as CFData),
-                  let cgImage = CGImage(
+                  let cgImage = unsafe CGImage(
                       width: width,
                       height: height,
                       bitsPerComponent: 8,
@@ -134,12 +134,11 @@ public enum MacIconParser {
             let rowBytes = width * 4
             var scanlines = [UInt8]()
             scanlines.reserveCapacity(height * (1 + rowBytes))
-            rgba.withUnsafeBytes { raw in
-                for y in 0..<height {
-                    scanlines.append(0)
-                    let start = y * rowBytes
-                    scanlines.append(contentsOf: raw[start..<(start + rowBytes)])
-                }
+            let rgbaBase = rgba.startIndex
+            for y in 0..<height {
+                scanlines.append(0)
+                let start = rgbaBase + y * rowBytes
+                scanlines.append(contentsOf: rgba[start..<(start + rowBytes)])
             }
 
             // RFC 1950 zlib stream wrapping RFC 1951 §3.2.4 uncompressed stored blocks (BTYPE=00)

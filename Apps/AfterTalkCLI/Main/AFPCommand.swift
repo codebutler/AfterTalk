@@ -3,7 +3,7 @@
 //
 // AFP command-line client for Classic Mac OS file servers
 
-import ArgumentParser
+public import ArgumentParser
 import Foundation
 import Logging
 import AFPSession
@@ -29,7 +29,7 @@ struct GlobalOptions: ParsableArguments {
     var receiveInterface: String?
 
     /// Create the service factory for this session (throws on unsupported platform modes)
-    func makeServiceFactory() throws -> ServiceFactory {
+    func makeServiceFactory() throws -> any ServiceFactory {
         switch mode {
         case .standalone:
             return StandaloneServiceFactory(receiveInterface: receiveInterface)

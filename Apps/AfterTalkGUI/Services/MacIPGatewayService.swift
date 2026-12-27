@@ -182,7 +182,7 @@ final class MacIPGatewayService {
         gatewayIPDisplay = config.gatewayIP.description
         statusMessage = "Starting \"\(config.gatewayName)\" on \(ifaceLabel)..."
 
-        let io: AppleTalkDatagramIO
+        let io: any AppleTalkDatagramIO
         do {
             let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interfaceName)
             let mode: RuntimeMode

@@ -10,8 +10,8 @@
 
 #if !os(WASI)
 
-import Foundation
-import Crypto
+public import Foundation
+public import Crypto
 import Logging
 import NIOCore
 import NIOPosix
@@ -642,7 +642,7 @@ private final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandl
         context.fireChannelInactive()
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         context.close(promise: nil)
     }
 
@@ -686,7 +686,7 @@ public actor NostrRelayPool: SignalingTransport {
     private let group: MultiThreadedEventLoopGroup
     private let ephemeralNostrSecret: Data
 
-    private var channels: [String: Channel] = [:]
+    private var channels: [String: any Channel] = [:]
     private var relayStatusMap: [String: SignalingRelayStatus] = [:]
     private var subscriptions: [String: Int64?] = [:]
     private var seenEventIDs: Set<String> = []
@@ -858,7 +858,7 @@ public actor NostrRelayPool: SignalingTransport {
         let port = url.port ?? (useTLS ? 443 : 80)
         let path = url.path.isEmpty ? "/" : url.path
 
-        let wsPromise = group.next().makePromise(of: Channel.self)
+        let wsPromise = group.next().makePromise(of: (any Channel).self)
         do {
             let sslContext: NIOSSLContext?
             if useTLS {
@@ -916,7 +916,7 @@ public actor NostrRelayPool: SignalingTransport {
             rawChannel.closeFuture.whenComplete { _ in
                 wsPromise.fail(ChannelError.eof)
             }
-            let upgraded = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Channel, Error>) in
+            let upgraded = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<any Channel, any Error>) in
                 let timer = rawChannel.eventLoop.scheduleTask(in: .seconds(6)) {
                     wsPromise.fail(ChannelError.connectTimeout(.seconds(6)))
                 }
@@ -1006,7 +1006,7 @@ public actor NostrRelayPool: SignalingTransport {
         "aft-\(topicTag.prefix(12))"
     }
 
-    private func sendText(_ text: String, on channel: Channel) {
+    private func sendText(_ text: String, on channel: any Channel) {
         guard channel.isActive else { return }
         var buf = channel.allocator.buffer(capacity: text.utf8.count)
         buf.writeString(text)

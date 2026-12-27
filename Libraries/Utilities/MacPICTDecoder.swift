@@ -16,9 +16,9 @@
 //   (CompressedQuickTime 0x8200 / UncompressedQuickTime 0x8201 opcodes)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Decoded Classic Macintosh QuickDraw `PICT` image containing an RGBA8888 bitmap and

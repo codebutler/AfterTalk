@@ -10,11 +10,11 @@
 // (WASI/Linux/macOS safe).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import Utilities
+public import Utilities
 
 /// Disk image container wrapper detected around an embedded Classic Mac HFS volume.
 ///

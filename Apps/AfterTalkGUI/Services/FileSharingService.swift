@@ -26,7 +26,7 @@ struct SharedVolumeConfig: Identifiable, Codable, Equatable {
         self.p2pAudience = p2pAudience
     }
 
-    init(from decoder: Decoder) throws {
+    init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
@@ -235,7 +235,7 @@ final class FileSharingService {
             ? AFPServerConfig.Defaults.serverName
             : serverName.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        var serverVolumes: [AFPServerVolume] = []
+        var serverVolumes: [any AFPServerVolume] = []
         var nextVolID: UInt16 = 1
         for vol in volumes {
             var isDir: ObjCBool = false

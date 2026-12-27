@@ -22,9 +22,9 @@
 //   plane order (KCMY for `-4 U`, CMY for `-3 U`, RGB for `3 U`), `ESC * b <n> V` / `W`.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Pure-Swift encoders producing wire-ready print job streams for physical vintage

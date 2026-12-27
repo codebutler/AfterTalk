@@ -3,6 +3,7 @@
 
 import SwiftImGui
 import CImGui
+import AFPProtocol
 
 @MainActor
 struct DeleteConfirmDialog: Screen {

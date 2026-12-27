@@ -5,19 +5,20 @@
 // Raw Ethernet frame source using kqueue/DispatchSource for efficient I/O.
 // Eliminates actor hops by using GCD for event-driven reads.
 
-import Foundation
+public import Foundation
 import Dispatch
-import NIOCore
+public import NIOCore
 import NIOConcurrencyHelpers
 import Logging
+import Utilities
 
 /// A raw Ethernet frame source using kqueue via DispatchSource for true event-driven I/O.
 /// This eliminates actor hops - frames flow directly from the device to consumers.
 public final class RawFrameSource: @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.rawframesource")
-    private let device: RawEthernetIO
+    private let device: any RawEthernetIO
     private let readQueue: DispatchQueue
-    private var readSource: DispatchSourceRead?
+    private var readSource: (any DispatchSourceRead)?
     private var closed = false
     private var isSuspended = false
     private let lock = NIOLock()
@@ -33,7 +34,7 @@ public final class RawFrameSource: @unchecked Sendable {
     /// Create a new raw frame source
     /// - Parameters:
     ///   - device: The raw Ethernet I/O device (BPFDevice on macOS)
-    public init(device: RawEthernetIO) {
+    public init(device: any RawEthernetIO) {
         self.device = device
         self.readQueue = DispatchQueue(label: "com.codebutler.aftertalk.rawframe", qos: .userInteractive)
 
@@ -98,7 +99,7 @@ public final class RawFrameSource: @unchecked Sendable {
 
     /// Stop reading and close the device
     public func stop() {
-        let (wasActive, source, wasSuspended) = lock.withLock { () -> (Bool, DispatchSourceRead?, Bool) in
+        let (wasActive, source, wasSuspended) = lock.withLock { () -> (Bool, (any DispatchSourceRead)?, Bool) in
             let active = !closed
             closed = true
             let currentSource = readSource
@@ -164,10 +165,10 @@ public final class RawFrameSource: @unchecked Sendable {
                 // Log raw frame info: dest MAC, src MAC, ethertype/length (slice-safe)
                 if frame.count >= 14 {
                     let base = frame.startIndex
-                    let destMac = frame[base..<(base + 6)].map { String(format: "%02X", $0) }.joined(separator: ":")
-                    let srcMac = frame[(base + 6)..<(base + 12)].map { String(format: "%02X", $0) }.joined(separator: ":")
+                    let destMac = frame[base..<(base + 6)].map { $0.hex(2) }.joined(separator: ":")
+                    let srcMac = frame[(base + 6)..<(base + 12)].map { $0.hex(2) }.joined(separator: ":")
                     let typeLen = UInt16(frame[base + 12]) << 8 | UInt16(frame[base + 13])
-                    logger.trace("Raw frame #\(frameCount): \(frame.count)B \(srcMac) -> \(destMac) type/len=0x\(String(format: "%04X", typeLen))")
+                    logger.trace("Raw frame #\(frameCount): \(frame.count)B \(srcMac) -> \(destMac) type/len=0x\(typeLen.hex(4))")
                 }
                 if let source = frameSource {
                     switch source.yield(frame) {

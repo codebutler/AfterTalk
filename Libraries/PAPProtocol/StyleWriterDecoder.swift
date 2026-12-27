@@ -27,9 +27,9 @@
 //   3. Other opaque binary spool streams are classified as `.proprietarySpool` and saved raw.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// The 12 authentic QuickDraw spool stream four-character record tags defined in

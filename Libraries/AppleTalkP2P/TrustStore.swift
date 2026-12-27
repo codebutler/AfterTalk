@@ -6,9 +6,9 @@
 
 #if !os(WASI)
 
-import Foundation
-import AFPServer
-import AppleTalkRouter
+public import Foundation
+public import AFPServer
+public import AppleTalkRouter
 
 // MARK: - Visibility & Privacy Policies
 

@@ -22,9 +22,9 @@
 //   - 1/2/4/8-bit indexed pixels, `clut` ID 8 standard Mac 256-color palette, 16-bit BE RGB555
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Utilities
 

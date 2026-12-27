@@ -5,11 +5,11 @@
 // These functions are network-independent and fully testable
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 
 // MARK: - Packet Filtering
 

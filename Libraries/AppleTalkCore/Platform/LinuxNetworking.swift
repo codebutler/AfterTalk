@@ -11,11 +11,7 @@ public enum LinuxPlatformServices: PlatformServices {
 
     public static var xpcAvailable: Bool { false }
 
-    // MARK: - Terminal
-
-    public static func disableTerminalEcho(_ settings: inout termios) {
-        settings.c_lflag &= ~UInt32(ECHO | ICANON)
-    }
+    internal static var terminalEchoAndCanonicalMask: UInt32 { UInt32(ECHO | ICANON) }
 
     // MARK: - Device Creation
 

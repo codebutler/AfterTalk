@@ -17,7 +17,7 @@ import Utilities
 extension AFPSessionHandler {
     // MARK: - Desktop Database
 
-    func desktopVolume(_ ref: UInt16) -> AFPServerVolume? {
+    func desktopVolume(_ ref: UInt16) -> (any AFPServerVolume)? {
         guard let volumeID = desktopRefs[ref] else { return nil }
         return openVolumes[volumeID]
     }
@@ -25,7 +25,7 @@ extension AFPSessionHandler {
     /// Runs `body` on the volume's own Desktop database storage; if that
     /// declines (callNotSupported) or there is none, on the server's
     /// in-memory one.
-    func withDesktop<T>(_ volume: AFPServerVolume, _ body: (any AFPDesktopDatabase) async throws -> T) async throws -> T {
+    func withDesktop<T>(_ volume: any AFPServerVolume, _ body: (any AFPDesktopDatabase) async throws -> T) async throws -> T {
         if let own = volume.desktopDatabase {
             do {
                 return try await body(own)
@@ -124,7 +124,7 @@ extension AFPSessionHandler {
     }
 
     /// The volume and directory a Desktop call names (DTRefNum, Directory ID).
-    func desktopTarget(_ reader: inout AFPRequestReader) throws -> (AFPServerVolume, UInt32, String) {
+    func desktopTarget(_ reader: inout AFPRequestReader) throws -> (any AFPServerVolume, UInt32, String) {
         let ref = try reader.u16()
         let directoryID = try reader.u32()
         guard let volume = desktopVolume(ref) else { throw AFPVolumeError(.paramErr) }

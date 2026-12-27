@@ -18,12 +18,12 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
     private let onUnbound: (@Sendable () -> Void)?
 
     /// All mutable binding state, protected exclusively by `lock`
-    private var io: AppleTalkDatagramIO?
+    private var io: (any AppleTalkDatagramIO)?
     private var boundSocket: UInt8 = 0
     private var localAddress: AppleTalkAddress?
     private var isBound = false
     private var receivedPackets: [XPCDDPPacket] = []
-    private var pendingRecv: (@Sendable (XPCDDPPacket?, Error?) -> Void)?
+    private var pendingRecv: (@Sendable (XPCDDPPacket?, (any Error)?) -> Void)?
     private var readTask: Task<Void, Never>?
 
     private let lock = NSLock()
@@ -39,13 +39,13 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
 
     // MARK: - AfterTalkDDPProtocol
 
-    func bind(interface: String, socket: UInt8, reply: @escaping @Sendable (XPCDDPBindResult?, Error?) -> Void) {
+    func bind(interface: String, socket: UInt8, reply: @escaping @Sendable (XPCDDPBindResult?, (any Error)?) -> Void) {
         logger.info("DDP bind: interface=\(interface) socket=\(socket)")
 
         Task {
             do {
                 // Clean up any existing binding first
-                let (oldTask, oldIO) = self.lock.withLock { () -> (Task<Void, Never>?, AppleTalkDatagramIO?) in
+                let (oldTask, oldIO) = self.lock.withLock { () -> (Task<Void, Never>?, (any AppleTalkDatagramIO)?) in
                     let task = self.readTask
                     let io = self.io
                     self.readTask = nil
@@ -71,7 +71,7 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                     probeTimeout: .milliseconds(250)
                 )
                 let localAddress = routed.address
-                let io: AppleTalkDatagramIO = etherIO
+                let io: any AppleTalkDatagramIO = etherIO
 
                 self.lock.withLock {
                     self.io = io
@@ -98,8 +98,8 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
         }
     }
 
-    func sendPacket(dest: XPCDDPAddress, ddpType: UInt8, data: Data, reply: @escaping @Sendable (Error?) -> Void) {
-        let state = lock.withLock { () -> (AppleTalkDatagramIO, UInt8)? in
+    func sendPacket(dest: XPCDDPAddress, ddpType: UInt8, data: Data, reply: @escaping @Sendable ((any Error)?) -> Void) {
+        let state = lock.withLock { () -> (any AppleTalkDatagramIO, UInt8)? in
             guard isBound, let io else { return nil }
             return (io, boundSocket)
         }
@@ -125,8 +125,8 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
         }
     }
 
-    func sendPackets(dest: XPCDDPAddress, ddpType: UInt8, payloads: [Data], reply: @escaping @Sendable (Error?) -> Void) {
-        let state = lock.withLock { () -> (AppleTalkDatagramIO, UInt8)? in
+    func sendPackets(dest: XPCDDPAddress, ddpType: UInt8, payloads: [Data], reply: @escaping @Sendable ((any Error)?) -> Void) {
+        let state = lock.withLock { () -> (any AppleTalkDatagramIO, UInt8)? in
             guard isBound, let io else { return nil }
             return (io, boundSocket)
         }
@@ -152,9 +152,9 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
         }
     }
 
-    func recvPacket(reply: @escaping @Sendable (XPCDDPPacket?, Error?) -> Void) {
+    func recvPacket(reply: @escaping @Sendable (XPCDDPPacket?, (any Error)?) -> Void) {
         var packetToDeliver: XPCDDPPacket?
-        var errorToDeliver: Error?
+        var errorToDeliver: (any Error)?
 
         lock.lock()
         if !receivedPackets.isEmpty {
@@ -175,12 +175,12 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
         }
     }
 
-    func unbind(reply: @escaping @Sendable (Error?) -> Void) {
+    func unbind(reply: @escaping @Sendable ((any Error)?) -> Void) {
         logger.info("DDP unbind")
 
         Task {
             let (taskToCancel, ioToClose, pending) = self.lock.withLock {
-                () -> (Task<Void, Never>?, AppleTalkDatagramIO?, (@Sendable (XPCDDPPacket?, Error?) -> Void)?) in
+                () -> (Task<Void, Never>?, (any AppleTalkDatagramIO)?, (@Sendable (XPCDDPPacket?, (any Error)?) -> Void)?) in
                 let task = self.readTask
                 let io = self.io
                 let recv = self.pendingRecv
@@ -211,7 +211,7 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
             guard let self else { return }
 
             while !Task.isCancelled {
-                let snapshot = self.lock.withLock { () -> (AppleTalkDatagramIO, UInt8)? in
+                let snapshot = self.lock.withLock { () -> (any AppleTalkDatagramIO, UInt8)? in
                     guard self.isBound, let io = self.io else { return nil }
                     return (io, self.boundSocket)
                 }
@@ -239,7 +239,7 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                     if !Task.isCancelled {
                         self.logger.error("DDP read error (stopping): \(error)")
                     }
-                    let pending = self.lock.withLock { () -> (@Sendable (XPCDDPPacket?, Error?) -> Void)? in
+                    let pending = self.lock.withLock { () -> (@Sendable (XPCDDPPacket?, (any Error)?) -> Void)? in
                         self.isBound = false
                         let recv = self.pendingRecv
                         self.pendingRecv = nil
@@ -257,7 +257,7 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
     }
 
     private func deliverPacket(_ packet: XPCDDPPacket) {
-        let pending = lock.withLock { () -> (@Sendable (XPCDDPPacket?, Error?) -> Void)? in
+        let pending = lock.withLock { () -> (@Sendable (XPCDDPPacket?, (any Error)?) -> Void)? in
             if let pending = pendingRecv {
                 pendingRecv = nil
                 return pending

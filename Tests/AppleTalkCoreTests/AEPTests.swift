@@ -547,6 +547,43 @@ struct AEPTests {
         }
     }
 
+    @Test("Rapid sequential pingOnce calls tear down previous reader deterministically without reply stealing")
+    func rapidSequentialPingOnceNoReplyStealing() async throws {
+        let lan = NodeTestSwitch()
+        let macA: [UInt8] = [0x02, 0xAE, 0x00, 0x00, 0x00, 0x11]
+        let macB: [UInt8] = [0x02, 0xAE, 0x00, 0x00, 0x00, 0x12]
+        let devA = lan.port(macA)
+        let devB = lan.port(macB)
+        defer { devA.close(); devB.close() }
+
+        let serviceA = LocalAppleTalkService(device: devA, mac: macA)
+        let serviceB = LocalAppleTalkService(device: devB, mac: macB)
+        try await serviceA.setLocalAddress(network: 0xFF00, node: 30)
+        try await serviceB.setLocalAddress(network: 0xFF00, node: 40)
+
+        let pumpB = Task {
+            while !Task.isCancelled {
+                _ = try? await serviceB.readDDP(until: ContinuousClock.now + .milliseconds(30))
+            }
+        }
+        defer { pumpB.cancel() }
+
+        let client = AEPPingClient(io: serviceA)
+        let target = AppleTalkAddress(network: 0xFF00, node: 40, socket: 4)
+
+        for seq in UInt16(1)...UInt16(20) {
+            let reply = try await client.pingOnce(
+                target: target,
+                sequence: seq,
+                payloadSize: 32,
+                timeout: .seconds(2),
+                sourceSocket: 241
+            )
+            #expect(reply.succeeded)
+            #expect(reply.responder == target)
+        }
+    }
+
     @Test("End-to-end AppleTalkNode NBP resolution + AEP ping + intranode ping")
     func appleTalkNodeNBPResolveAndPing() async throws {
         let lan = NodeTestSwitch()

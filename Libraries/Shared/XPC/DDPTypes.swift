@@ -5,7 +5,7 @@
 // These wrap AppleTalk address and packet information for XPC serialization.
 
 #if os(macOS)
-import Foundation
+public import Foundation
 
 // MARK: - DDP Address
 

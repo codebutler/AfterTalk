@@ -4,7 +4,7 @@
 // Simple log message - just captures Logger output
 
 #if os(macOS)
-import Foundation
+public import Foundation
 
 /// Log message capturing os.log output from AfterTalkHelper
 @objc(XPCLogMessage)

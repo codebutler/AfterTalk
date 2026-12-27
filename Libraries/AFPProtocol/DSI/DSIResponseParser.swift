@@ -6,9 +6,9 @@
 
 import BinaryParsing
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Pure functions for parsing DSI responses

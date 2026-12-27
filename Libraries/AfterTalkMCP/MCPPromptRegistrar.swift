@@ -5,7 +5,7 @@
 
 #if !os(WASI)
 import Foundation
-import MCP
+public import MCP
 
 /// Registers guided Classic Mac MCP prompts on `MCP.Server`.
 public enum MCPPromptRegistrar {

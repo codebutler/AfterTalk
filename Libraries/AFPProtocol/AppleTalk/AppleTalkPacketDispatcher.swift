@@ -1,9 +1,9 @@
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 import Utilities
 
@@ -36,7 +36,7 @@ public struct WriteContinueRequest: Sendable {
 /// Central packet dispatcher that owns the read loop and dispatches to handlers
 public actor AppleTalkPacketDispatcher {
     private let logger = Logger(label: "com.codebutler.aftertalk.dispatch")
-    private let io: AppleTalkDatagramIO
+    private let io: any AppleTalkDatagramIO
     public let sourceSocket: UInt8
     public private(set) var localNetwork: UInt16 = 0
     public private(set) var localNode: UInt8 = 0
@@ -98,7 +98,7 @@ public actor AppleTalkPacketDispatcher {
     /// Called once when the server closes our session (CloseSess to the WSS).
     private var peerCloseHandler: (@Sendable () -> Void)?
 
-    public init(io: AppleTalkDatagramIO, sourceSocket: UInt8) {
+    public init(io: any AppleTalkDatagramIO, sourceSocket: UInt8) {
         self.io = io
         self.sourceSocket = sourceSocket
     }

@@ -5,10 +5,12 @@
 // via `AFPFuse` (Linux FUSE 3) or macOS FSKit (`mount -F -t aft`).
 
 #if !os(WASI)
+import AFPFuse
+import AFPProtocol
+import AFPSession
 import Dispatch
 import Foundation
-import MCP
-import AFPFuse
+public import MCP
 #if os(Linux)
 import Glibc
 #endif
@@ -170,3 +172,4 @@ extension StandaloneMCPBackend {
     }
 }
 #endif
+import AfterTalkClient

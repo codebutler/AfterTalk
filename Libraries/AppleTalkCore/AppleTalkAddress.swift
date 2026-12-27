@@ -6,9 +6,9 @@
 // Appendix C (pp. C-6 to C-8, Figure C-4 "DDP socket numbers").
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// An AppleTalk internet socket address consisting of a 16-bit network number,

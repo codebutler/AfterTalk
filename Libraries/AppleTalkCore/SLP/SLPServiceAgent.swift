@@ -7,9 +7,9 @@
 // SA <-> UA testing without touching live network sockets.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 import Dispatch
 #endif
 import Logging
@@ -194,7 +194,7 @@ public enum SLPAgentError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .socketFailed(let op, let code):
-            let msg = String(cString: strerror(code))
+            let msg = unsafe String(cString: strerror(code))
             return "SLP \(op) failed (errno \(code): \(msg))"
         case .invalidAddress(let msg):
             return "SLP invalid address: \(msg)"
@@ -256,30 +256,30 @@ public enum SLPNetworkInterfaceHelper {
     /// Return all active, non-loopback, non-link-local (`169.254.x.x`) IPv4 interface address/netmask pairs.
     public static func localIPv4Subnets() -> [SLPIPv4Subnet] {
         var addrs: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&addrs) == 0, let first = addrs else { return [] }
-        defer { freeifaddrs(addrs) }
+        guard unsafe getifaddrs(&addrs) == 0, let first = unsafe addrs else { return [] }
+        defer { unsafe freeifaddrs(addrs) }
 
         var results: [SLPIPv4Subnet] = []
         var seen = Set<String>()
-        var ptr: UnsafeMutablePointer<ifaddrs>? = first
-        while let current = ptr {
-            defer { ptr = current.pointee.ifa_next }
-            let flags = Int(current.pointee.ifa_flags)
+        var ptr: UnsafeMutablePointer<ifaddrs>? = unsafe first
+        while let current = unsafe ptr {
+            defer { unsafe ptr = current.pointee.ifa_next }
+            let flags = Int(unsafe current.pointee.ifa_flags)
             guard (flags & Int(IFF_UP)) != 0, (flags & Int(IFF_LOOPBACK)) == 0 else { continue }
-            guard let sa = current.pointee.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET) else {
+            guard let sa = unsafe current.pointee.ifa_addr, unsafe sa.pointee.sa_family == sa_family_t(AF_INET) else {
                 continue
             }
-            var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+            var sin = unsafe sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { unsafe $0.pointee }
             var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-            guard inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else {
+            guard unsafe inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else {
                 continue
             }
             let ip = decodeCStringBuffer(buf)
             guard !ip.hasPrefix("169.254."), seen.insert(ip).inserted else { continue }
 
             let maskVal: UInt32
-            if let nm = current.pointee.ifa_netmask, nm.pointee.sa_family == sa_family_t(AF_INET) {
-                let nmSin = nm.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+            if let nm = unsafe current.pointee.ifa_netmask, unsafe nm.pointee.sa_family == sa_family_t(AF_INET) {
+                let nmSin = unsafe nm.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { unsafe $0.pointee }
                 maskVal = UInt32(bigEndian: nmSin.sin_addr.s_addr)
             } else {
                 // Fallback to /24 if the OS does not provide a netmask sockaddr.
@@ -308,24 +308,24 @@ public enum SLPNetworkInterfaceHelper {
     ///   offline/air-gapped hosts where no non-loopback multicast interface is active.
     static func activeMulticastInterfaceAddresses(includeLoopback: Bool = false) -> [in_addr] {
         var addrs: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&addrs) == 0, let first = addrs else { return [] }
-        defer { freeifaddrs(addrs) }
+        guard unsafe getifaddrs(&addrs) == 0, let first = unsafe addrs else { return [] }
+        defer { unsafe freeifaddrs(addrs) }
 
         var results: [in_addr] = []
         var loopbackAddrs: [in_addr] = []
         var seen = Set<UInt32>()
-        var ptr: UnsafeMutablePointer<ifaddrs>? = first
-        while let current = ptr {
-            defer { ptr = current.pointee.ifa_next }
-            let flags = Int(current.pointee.ifa_flags)
+        var ptr: UnsafeMutablePointer<ifaddrs>? = unsafe first
+        while let current = unsafe ptr {
+            defer { unsafe ptr = current.pointee.ifa_next }
+            let flags = Int(unsafe current.pointee.ifa_flags)
             guard (flags & Int(IFF_UP)) != 0,
                   (flags & Int(IFF_MULTICAST)) != 0 else { continue }
             let isLoopback = (flags & Int(IFF_LOOPBACK)) != 0
             if isLoopback && !includeLoopback { continue }
-            guard let sa = current.pointee.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET) else {
+            guard let sa = unsafe current.pointee.ifa_addr, unsafe sa.pointee.sa_family == sa_family_t(AF_INET) else {
                 continue
             }
-            let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+            let sin = unsafe sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { unsafe $0.pointee }
             if seen.insert(sin.sin_addr.s_addr).inserted {
                 if isLoopback {
                     loopbackAddrs.append(sin.sin_addr)
@@ -344,7 +344,7 @@ public enum SLPNetworkInterfaceHelper {
     static func formatIPv4(_ addr: in_addr) -> String {
         var copy = addr
         var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        guard inet_ntop(AF_INET, &copy, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else {
+        guard unsafe inet_ntop(AF_INET, &copy, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else {
             return "0.0.0.0"
         }
         return decodeCStringBuffer(buf)
@@ -381,7 +381,7 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
 
     private let lock = NSLock()
     private var fd: Int32 = -1
-    private var readSource: DispatchSourceRead?
+    private var readSource: (any DispatchSourceRead)?
     private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.slp.sa.rx", qos: .userInitiated)
     private var membershipsByGroup: [String: [ip_mreq]] = [:]
     /// Actual bound UDP port (non-zero once `open` succeeds; resolves ephemeral port `0`).
@@ -406,27 +406,27 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             // SO_REUSEADDR + SO_REUSEPORT allow coexisting with other SLP listeners; SO_BROADCAST
             // satisfies RFC 2165 §3.6.1.1 / RFC 2608 §6.1 broadcast reception.
             var one: Int32 = 1
-            guard setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            guard unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
                 throw SLPAgentError.socketFailed(operation: "SO_REUSEADDR", errno: errno)
             }
-            _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
-            _ = setsockopt(sockFD, SOL_SOCKET, SO_BROADCAST, &one, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_BROADCAST, &one, socklen_t(MemoryLayout<Int32>.size))
             // Enable multicast loopback on the SA socket as well (Darwin `ip(4)` uses `u_char`,
             // Linux `ip(7)` uses `int`) for consistent same-host multicast delivery.
             #if canImport(Darwin)
             var mcastLoop: UInt8 = 1
-            _ = setsockopt(sockFD, IPPROTO_IP, IP_MULTICAST_LOOP, &mcastLoop, socklen_t(MemoryLayout<UInt8>.size))
+            _ = unsafe setsockopt(sockFD, IPPROTO_IP, IP_MULTICAST_LOOP, &mcastLoop, socklen_t(MemoryLayout<UInt8>.size))
             #elseif canImport(Glibc)
             var mcastLoop: Int32 = 1
-            _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &mcastLoop, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &mcastLoop, socklen_t(MemoryLayout<Int32>.size))
             #endif
 
             // Request packet destination IPv4 via recvmsg() cmsg so SLPv1 (which has no header
             // REQUEST_MCAST flag unlike SLPv2) can still distinguish multicast vs unicast requests.
             #if canImport(Darwin)
-            _ = setsockopt(sockFD, IPPROTO_IP, IP_RECVDSTADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, IPPROTO_IP, IP_RECVDSTADDR, &one, socklen_t(MemoryLayout<Int32>.size))
             #elseif canImport(Glibc)
-            _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_PKTINFO, &one, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_PKTINFO, &one, socklen_t(MemoryLayout<Int32>.size))
             #endif
 
             var bindAddr = sockaddr_in()
@@ -437,10 +437,8 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             bindAddr.sin_port = port.bigEndian
             bindAddr.sin_addr = in_addr(s_addr: INADDR_ANY)
 
-            let bindRes = withUnsafePointer(to: &bindAddr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
+            let bindRes = unsafe withSockAddr(&bindAddr) { sa in
+                unsafe bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
             guard bindRes == 0 else {
                 throw SLPAgentError.socketFailed(operation: "bind(:\(port))", errno: errno)
@@ -449,10 +447,8 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             // Query kernel-assigned port when `port == 0` (ephemeral test binding).
             var actualAddr = sockaddr_in()
             var actualLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let nameRes = withUnsafeMutablePointer(to: &actualAddr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    getsockname(sockFD, sa, &actualLen)
-                }
+            let nameRes = unsafe withMutableSockAddr(&actualAddr) { sa in
+                unsafe getsockname(sockFD, sa, &actualLen)
             }
             let resolvedPort = (nameRes == 0) ? UInt16(bigEndian: actualAddr.sin_port) : port
 
@@ -515,14 +511,14 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
                 return self.membershipsByGroup.removeValue(forKey: group) ?? []
             }
             for var mreq in dropped {
-                _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_DROP_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size))
+                _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_DROP_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size))
             }
         }
     }
 
     private static func joinGroup(_ groupStr: String, on sockFD: Int32) throws -> [ip_mreq] {
         var groupAddr = in_addr()
-        guard inet_pton(AF_INET, groupStr, &groupAddr) == 1 else {
+        guard unsafe inet_pton(AF_INET, groupStr, &groupAddr) == 1 else {
             throw SLPAgentError.invalidAddress(groupStr)
         }
         // Join across all active LAN interfaces AND loopback (`lo0` / `127.0.0.1`) so same-host
@@ -533,14 +529,14 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         var joinedAny = false
         for ifAddr in ifaceAddrs {
             var mreq = ip_mreq(imr_multiaddr: groupAddr, imr_interface: ifAddr)
-            if setsockopt(sockFD, Int32(IPPROTO_IP), IP_ADD_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size)) == 0 {
+            if unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_ADD_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size)) == 0 {
                 memberships.append(mreq)
                 joinedAny = true
             }
         }
         if !joinedAny {
             var mreq = ip_mreq(imr_multiaddr: groupAddr, imr_interface: in_addr(s_addr: INADDR_ANY))
-            if setsockopt(sockFD, Int32(IPPROTO_IP), IP_ADD_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size)) == 0 {
+            if unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_ADD_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size)) == 0 {
                 memberships.append(mreq)
             } else {
                 slpSALogger.debug("SLP could not join multicast group \(groupStr) (errno \(errno)); unicast still active")
@@ -554,19 +550,17 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         let sockFD = lock.withLock { fd }
         guard sockFD >= 0 else { return }
         var dst = address
-        data.withUnsafeBytes { rawBuf in
+        unsafe data.withUnsafeBytes { rawBuf in
             guard let base = rawBuf.baseAddress else { return }
-            _ = withUnsafePointer(to: &dst) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
+            _ = unsafe withSockAddr(&dst) { sa in
+                unsafe sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
     }
 
     /// Leave all joined multicast groups, cancel the read source, and close the socket.
     func closeSocket() {
-        let (sockFD, source, memberships) = lock.withLock { () -> (Int32, DispatchSourceRead?, [ip_mreq]) in
+        let (sockFD, source, memberships) = lock.withLock { () -> (Int32, (any DispatchSourceRead)?, [ip_mreq]) in
             let f = fd
             let s = readSource
             let m = membershipsByGroup.values.flatMap { $0 }
@@ -578,7 +572,7 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         }
         if sockFD >= 0 {
             for var mreq in memberships {
-                _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_DROP_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size))
+                _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_DROP_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size))
             }
         }
         if let source {
@@ -599,21 +593,21 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
 
             // Keep `iovPtr`, `peerPtr`, `dataRaw`, and `ctrlRaw` strictly scoped inside nested closures
             // across `recvmsg` so no temporary pointer can ever dangle under optimization.
-            let bytesRead: Int = payloadBuf.withUnsafeMutableBytes { dataRaw in
-                controlBuf.withUnsafeMutableBytes { ctrlRaw in
-                    withUnsafeMutablePointer(to: &peerAddr) { peerPtr in
-                        var iov = iovec(iov_base: dataRaw.baseAddress, iov_len: dataRaw.count)
-                        return withUnsafeMutablePointer(to: &iov) { iovPtr in
-                            var msg = msghdr()
-                            msg.msg_name = UnsafeMutableRawPointer(peerPtr)
-                            msg.msg_namelen = socklen_t(MemoryLayout<sockaddr_in>.size)
-                            msg.msg_iov = iovPtr
-                            msg.msg_iovlen = 1
-                            msg.msg_control = ctrlRaw.baseAddress
-                            msg.msg_controllen = .init(ctrlRaw.count)
-                            let n = recvmsg(sockFD, &msg, 0)
+            let bytesRead: Int = unsafe withMutableByteBuffer(&payloadBuf) { dataRaw in
+                unsafe withMutableByteBuffer(&controlBuf) { ctrlRaw in
+                    unsafe withMutablePointerCompat(to: &peerAddr) { peerPtr in
+                        var iov = unsafe iovec(iov_base: dataRaw.baseAddress, iov_len: dataRaw.count)
+                        return unsafe withMutablePointerCompat(to: &iov) { iovPtr in
+                            var msg = unsafe msghdr()
+                            unsafe msg.msg_name = UnsafeMutableRawPointer(peerPtr)
+                            unsafe msg.msg_namelen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                            unsafe msg.msg_iov = iovPtr
+                            unsafe msg.msg_iovlen = 1
+                            unsafe msg.msg_control = ctrlRaw.baseAddress
+                            unsafe msg.msg_controllen = .init(ctrlRaw.count)
+                            let n = unsafe recvmsg(sockFD, &msg, 0)
                             if n > 0 {
-                                receivedMulticast = Self.detectMulticastDestination(in: &msg)
+                                receivedMulticast = unsafe Self.detectMulticastDestination(in: &msg)
                             }
                             return n
                         }
@@ -645,12 +639,11 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
     /// Walk `msghdr.msg_control` ancillary headers to determine whether the packet's IPv4 destination
     /// was a multicast (`224.0.0.0/4`) or broadcast (`255.255.255.255`) address.
     private static func detectMulticastDestination(in msg: inout msghdr) -> Bool {
-        guard msg.msg_control != nil, msg.msg_controllen >= MemoryLayout<cmsghdr>.size else {
+        guard let base = unsafe msg.msg_control, unsafe msg.msg_controllen >= MemoryLayout<cmsghdr>.size else {
             return false
         }
-        let base = msg.msg_control!
-        let end = base.advanced(by: Int(msg.msg_controllen))
-        var ptr = base
+        let end = unsafe base.advanced(by: Int(msg.msg_controllen))
+        var ptr = unsafe base
         let hdrSize = MemoryLayout<cmsghdr>.size
         #if canImport(Darwin)
         // Darwin `CMSG_ALIGN` uses 4-byte (`__darwin_size_t` / `UInt32`) alignment even on 64-bit macOS:
@@ -665,28 +658,28 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             (n + align - 1) & ~(align - 1)
         }
 
-        while ptr.advanced(by: hdrSize) <= end {
-            let hdr = ptr.assumingMemoryBound(to: cmsghdr.self).pointee
+        while unsafe ptr.advanced(by: hdrSize) <= end {
+            let hdr = unsafe ptr.loadUnaligned(as: cmsghdr.self)
             let cmsgLen = Int(hdr.cmsg_len)
-            guard cmsgLen >= hdrSize, ptr.advanced(by: cmsgLen) <= end else { break }
-            let dataPtr = ptr.advanced(by: alignUp(hdrSize))
+            guard cmsgLen >= hdrSize, unsafe ptr.advanced(by: cmsgLen) <= end else { break }
+            let dataPtr = unsafe ptr.advanced(by: alignUp(hdrSize))
             let dataLen = cmsgLen - alignUp(hdrSize)
 
             #if canImport(Darwin)
             if hdr.cmsg_level == IPPROTO_IP && hdr.cmsg_type == IP_RECVDSTADDR && dataLen >= MemoryLayout<in_addr>.size {
-                let dstAddr = dataPtr.assumingMemoryBound(to: in_addr.self).pointee
+                let dstAddr = unsafe dataPtr.loadUnaligned(as: in_addr.self)
                 return SLPNetworkInterfaceHelper.isMulticastIPv4(dstAddr)
             }
             #elseif canImport(Glibc)
             if hdr.cmsg_level == Int32(IPPROTO_IP) && hdr.cmsg_type == IP_PKTINFO && dataLen >= MemoryLayout<in_pktinfo>.size {
-                let pktInfo = dataPtr.assumingMemoryBound(to: in_pktinfo.self).pointee
+                let pktInfo = unsafe dataPtr.loadUnaligned(as: in_pktinfo.self)
                 return SLPNetworkInterfaceHelper.isMulticastIPv4(pktInfo.ipi_addr)
             }
             #endif
 
             let step = alignUp(cmsgLen)
             guard step > 0 else { break }
-            ptr = ptr.advanced(by: step)
+            unsafe ptr = ptr.advanced(by: step)
         }
         return false
     }

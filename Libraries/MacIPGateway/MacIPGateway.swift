@@ -14,8 +14,8 @@
 //   verification, 576-byte MTU fragmentation/reassembly, TCP MSS clamping (<= 536),
 //   NBP ARP fallback, Mac-to-Mac subnet forwarding, and zero-root userspace NAT.
 
-import Foundation
-import AppleTalkCore
+public import Foundation
+public import AppleTalkCore
 import Logging
 
 private let macipLogger = Logger(label: "com.codebutler.aftertalk.macip")
@@ -268,7 +268,7 @@ public struct MacIPGatewaySnapshot: Sendable, Equatable {
 public actor MacIPGateway {
     private enum Mode {
         case node(AppleTalkNode)
-        case standalone(io: AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
+        case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
     }
 
     private struct XOKey: Hashable {
@@ -290,7 +290,7 @@ public actor MacIPGateway {
     private var reassembler = IPv4Reassembler()
     private var natEngine: UserspaceNATEngine?
 
-    private var gatewayIO: AppleTalkDatagramIO?
+    private var gatewayIO: (any AppleTalkDatagramIO)?
     private var gatewayAddress: AppleTalkAddress?
     private var interfaceName: String = ""
     private var learnedLocalZone: String?
@@ -331,7 +331,7 @@ public actor MacIPGateway {
     /// Create a standalone MacIP gateway running directly over any `AppleTalkDatagramIO`
     /// (`LocalAppleTalkService`, `LToUDPService`, `AURPTunnelService`, `XPCDDPDatagramIO`).
     public init(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         interface: String,
         localAddress: AppleTalkAddress? = nil,
         ownsIO: Bool = true,

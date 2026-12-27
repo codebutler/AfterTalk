@@ -6,9 +6,9 @@
 
 #if os(macOS)
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Darwin
 
@@ -17,11 +17,11 @@ public enum MetadataPreserver {
 
     /// Get FinderInfo from local file's extended attributes
     public static func getFinderInfo(at path: String) -> FinderInfo? {
-        let size = getxattr(path, finderInfoAttr, nil, 0, 0, 0)
+        let size = unsafe getxattr(path, finderInfoAttr, nil, 0, 0, 0)
         guard size == 32 else { return nil }
 
         var buffer = [UInt8](repeating: 0, count: 32)
-        let result = getxattr(path, finderInfoAttr, &buffer, 32, 0, 0)
+        let result = unsafe getxattr(path, finderInfoAttr, &buffer, 32, 0, 0)
         guard result == 32 else { return nil }
 
         return FinderInfo(data: Data(buffer))
@@ -30,8 +30,8 @@ public enum MetadataPreserver {
     /// Set FinderInfo on local file via extended attributes
     public static func setFinderInfo(_ info: FinderInfo, at path: String) {
         let data = info.data
-        data.withUnsafeBytes { buffer in
-            _ = setxattr(path, finderInfoAttr, buffer.baseAddress, 32, 0, 0)
+        unsafe data.withUnsafeBytes { buffer in
+            _ = unsafe setxattr(path, finderInfoAttr, buffer.baseAddress, 32, 0, 0)
         }
     }
 
@@ -46,9 +46,9 @@ public enum MetadataPreserver {
 }
 #else
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 #if os(WASI)

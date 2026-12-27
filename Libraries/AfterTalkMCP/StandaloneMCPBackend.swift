@@ -21,9 +21,9 @@
 // - `StandaloneMCPBackend+ANAScreen.swift`
 
 #if !os(WASI)
-import Foundation
+public import Foundation
 import Logging
-import MCP
+public import MCP
 import AppleTalkCore
 import AFPProtocol
 import AFPServer
@@ -391,13 +391,13 @@ final class PrintJobRecorder: @unchecked Sendable {
 /// Thread-safe error box used to capture async startup failures before `waitUntilListening()` resumes.
 final class StartErrorBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var stored: Error?
+    private var stored: (any Error)?
 
-    func set(_ error: Error) {
+    func set(_ error: any Error) {
         lock.withLock { stored = error }
     }
 
-    var error: Error? {
+    var error: (any Error)? {
         lock.withLock { stored }
     }
 }

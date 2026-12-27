@@ -15,7 +15,7 @@ import FoundationEssentials
 import Foundation
 #endif
 import Logging
-import AppleTalkCore
+public import AppleTalkCore
 
 private let routerLogger = Logger(label: "com.codebutler.aftertalk.router")
 

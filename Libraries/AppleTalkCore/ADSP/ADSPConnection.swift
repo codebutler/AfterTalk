@@ -7,9 +7,9 @@
 // Stream Protocol", pp. 12-1–12-39).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Logging
 
@@ -89,28 +89,28 @@ struct ADSPConnIDAllocator: Sendable {
 private struct ADSPReceiveWaiter {
     let id: UUID
     let maxBytes: Int
-    let continuation: CheckedContinuation<ADSPReceivedData?, Error>
+    let continuation: CheckedContinuation<ADSPReceivedData?, any Error>
 }
 
 /// Pending async writer waiting for `requiredUnits` of local send-buffer capacity.
 private struct ADSPSendSpaceWaiter {
     let id: UUID
     let requiredUnits: Int
-    let continuation: CheckedContinuation<Void, Error>
+    let continuation: CheckedContinuation<Void, any Error>
 }
 
 /// Pending ``ADSPConnection/flush()`` waiter tracking acknowledgment of `targetSeq`.
 private struct ADSPFlushWaiter {
     let id: UUID
     let targetSeq: UInt32
-    let continuation: CheckedContinuation<Void, Error>
+    let continuation: CheckedContinuation<Void, any Error>
 }
 
 /// Active in-flight ``ADSPConnection/sendAttention(code:data:)`` waiter tracked by ID so
 /// task cancellation resumes the caller immediately while keeping wire retransmission intact.
 private struct ADSPInFlightAttentionWaiter {
     let id: UUID
-    let continuation: CheckedContinuation<Void, Error>
+    let continuation: CheckedContinuation<Void, any Error>
 }
 
 /// Pending async reader waiting for a buffered inbound Attention message.
@@ -124,7 +124,7 @@ private struct ADSPAttentionReceiveWaiter {
 private struct ADSPPendingAttention {
     let id: UUID
     let message: ADSPAttentionMessage
-    let continuation: CheckedContinuation<Void, Error>
+    let continuation: CheckedContinuation<Void, any Error>
 }
 
 /// A full-duplex, reliable, ordered, flow-controlled ADSP connection (DDP type 7) per
@@ -204,14 +204,14 @@ public actor ADSPConnection {
     /// `OTLib$adsp` `CD30:30` `FUN_10002b8c`).
     private var rttMeasurement: (targetSeq: UInt32, sentAt: ContinuousClock.Instant)?
 
-    private var openWaiters: [CheckedContinuation<Void, Error>] = []
+    private var openWaiters: [CheckedContinuation<Void, any Error>] = []
     private var receiveWaiters: [ADSPReceiveWaiter] = []
     private var attentionReceiveWaiters: [ADSPAttentionReceiveWaiter] = []
     private var sendSpaceWaiters: [ADSPSendSpaceWaiter] = []
     private var flushWaiters: [ADSPFlushWaiter] = []
     private var inFlightAttentionWaiter: ADSPInFlightAttentionWaiter?
     private var queuedAttentionWaiters: [ADSPPendingAttention] = []
-    private var forwardResetWaiters: [CheckedContinuation<Void, Error>] = []
+    private var forwardResetWaiters: [CheckedContinuation<Void, any Error>] = []
 
     private var terminalError: ADSPError?
     private var didNotifyClosed = false
@@ -592,7 +592,7 @@ public actor ADSPConnection {
     /// consumption. Invokes ``receive(maxBytes:)`` only when the consumer awaits the next
     /// element, allowing a slow reader to naturally close the ADSP receive window (`PktRecvWdw`)
     /// rather than buffering unbounded memory ("Flow control and windows", pp. 12-8–12-9).
-    public nonisolated var incomingData: AsyncThrowingStream<ADSPReceivedData, Error> {
+    public nonisolated var incomingData: AsyncThrowingStream<ADSPReceivedData, any Error> {
         AsyncThrowingStream {
             try await self.receive()
         }

@@ -7,9 +7,9 @@
 // or proxied via XPC to the helper daemon.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Protocol for DSI frame-level I/O transport

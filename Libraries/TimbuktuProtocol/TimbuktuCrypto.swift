@@ -12,9 +12,9 @@
 //    overlap quirk (`FUN_1000bf8c @ 0x1000bf8c`).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Utilities
 

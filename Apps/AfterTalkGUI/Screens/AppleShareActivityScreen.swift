@@ -10,6 +10,7 @@ import Foundation
 import CImGui
 import SwiftImGui
 import AFPServer
+import AppleTalkCore
 
 @MainActor
 struct AppleShareActivityScreen: Screen {

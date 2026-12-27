@@ -7,6 +7,7 @@
 import Foundation
 import AfterTalkClient
 import SwiftImGui
+import AppleTalkP2P
 
 extension AppState {
     // MARK: - Customize Toolbar Window

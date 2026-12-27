@@ -10,6 +10,7 @@ import AppleTalkCore
 import AFPProtocol
 import AFPSession
 import Shared
+import Utilities
 
 extension TalkCommand {
     // MARK: - Ping Subcommand (AEP)
@@ -148,7 +149,7 @@ extension TalkCommand {
             target: AppleTalkAddress,
             configuration: AEPPingConfiguration
         ) async throws -> [AEPPingReply] {
-            let task = Task<[AEPPingReply], Error> {
+            let task = Task<[AEPPingReply], any Error> {
                 var collected: [AEPPingReply] = []
                 for try await reply in client.pingStream(target: target, configuration: configuration) {
                     collected.append(reply)

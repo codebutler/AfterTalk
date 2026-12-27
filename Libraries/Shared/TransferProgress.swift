@@ -5,9 +5,9 @@
 // Can be implemented by CLI (terminal progress bar), GUI (progress view), etc.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Progress update for file transfers
@@ -83,7 +83,7 @@ public enum TransferPhase: Sendable {
     case complete
 
     /// Transfer failed
-    case failed(Error)
+    case failed(any Error)
 
     public var description: String {
         switch self {

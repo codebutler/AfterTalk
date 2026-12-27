@@ -8,7 +8,7 @@
 // load and written back to it on save, and are deliberately absent from the
 // encoded JSON.
 
-import Foundation
+public import Foundation
 
 /// A saved server connection with credentials
 public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
@@ -89,7 +89,7 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
         case password, volumePassword
     }
 
-    public init(from decoder: Decoder) throws {
+    public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         name = try container.decode(String.self, forKey: .name)
         transportType = try container.decode(String.self, forKey: .transportType)
@@ -105,7 +105,7 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
         volumePassword = try container.decodeIfPresent(String.self, forKey: .volumePassword) ?? ""
     }
 
-    public func encode(to encoder: Encoder) throws {
+    public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(name, forKey: .name)
         try container.encode(transportType, forKey: .transportType)

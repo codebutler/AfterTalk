@@ -7,8 +7,8 @@
 // encoding (`mac_encode_archive`).
 
 #if !os(WASI)
-import Foundation
-import MCP
+public import Foundation
+public import MCP
 import AFPProtocol
 import AFPSession
 import ClassicMacArchives

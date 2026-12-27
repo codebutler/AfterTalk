@@ -7,8 +7,8 @@
 //    `AFPSession.ProgressHandler` during `afp_transfer` uploads and downloads.
 
 #if !os(WASI)
-import Foundation
-import MCP
+public import Foundation
+public import MCP
 import AFPSession
 
 /// Callback bridging backend transfer progress into the active MCP `Server.HandlerContext.reportProgress`.
@@ -254,7 +254,7 @@ final class MCPAFPProgressBridge: ProgressHandler, @unchecked Sendable {
         // Final completion is reported deterministically by transferFile() before returning.
     }
 
-    func failed(_ error: Error) {
+    func failed(_ error: any Error) {
         // Failure is recorded deterministically by transferFile() catch handler.
     }
 }

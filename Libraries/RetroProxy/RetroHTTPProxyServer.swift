@@ -9,7 +9,7 @@
 // Wayback rewrites with explicit TLS port tracking and credential stripping, and
 // serves clean uncompressed HTTP/1.0–1.1 plaintext responses downstream.
 
-import Foundation
+public import Foundation
 import Logging
 #if !os(WASI)
 import NIOCore
@@ -92,7 +92,7 @@ public actor RetroHTTPProxyServer {
     public nonisolated let logBuffer: RetroProxyLogBuffer
 
     private var group: MultiThreadedEventLoopGroup?
-    private var serverChannel: Channel?
+    private var serverChannel: (any Channel)?
     private var boundPort: UInt16 = 0
     private var activeConnections: Int = 0
     private var totalRequests: UInt64 = 0
@@ -235,7 +235,7 @@ public actor RetroHTTPProxyServer {
     fileprivate func processRequest(
         _ request: HTTPRequest,
         clientAddress: String,
-        eventLoopGroup: EventLoopGroup
+        eventLoopGroup: any EventLoopGroup
     ) async -> HTTPResponse {
         let cfg = self.configuration
 
@@ -656,7 +656,7 @@ public actor RetroHTTPProxyServer {
         stripCredentials: Bool,
         timeoutSeconds: Int,
         maxBodyBytes: Int,
-        eventLoopGroup: EventLoopGroup
+        eventLoopGroup: any EventLoopGroup
     ) async throws -> HTTPResponse {
         let isHTTPS = (endpoint.scheme == "https")
         let sslContext: NIOSSLContext?
@@ -702,7 +702,7 @@ public actor RetroHTTPProxyServer {
                 }
             }
 
-        let channel: Channel
+        let channel: any Channel
         do {
             channel = try await bootstrap.connect(host: endpoint.host, port: Int(endpoint.port)).get()
         } catch {
@@ -735,12 +735,12 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
     typealias OutboundOut = ByteBuffer
 
     private let server: RetroHTTPProxyServer
-    private let eventLoopGroup: EventLoopGroup
+    private let eventLoopGroup: any EventLoopGroup
     private var buffer = Data()
     private var handlingRequest = false
     private var clientAddressString = "unknown"
 
-    init(server: RetroHTTPProxyServer, eventLoopGroup: EventLoopGroup) {
+    init(server: RetroHTTPProxyServer, eventLoopGroup: any EventLoopGroup) {
         self.server = server
         self.eventLoopGroup = eventLoopGroup
     }
@@ -822,7 +822,7 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         httpProxyLogger.debug("HTTP proxy client error: \(error)")
         context.close(promise: nil)
     }
@@ -831,10 +831,10 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
     /// (such as Classilla) that explicitly request end-to-end tunneling.
     private func handleConnectTunnel(
         request: HTTPRequest,
-        channel: Channel,
+        channel: any Channel,
         clientAddress: String,
         server: RetroHTTPProxyServer,
-        eventLoopGroup: EventLoopGroup
+        eventLoopGroup: any EventLoopGroup
     ) {
         guard let endpoint = try? request.resolvedEndpoint() else {
             let err = HTTPResponse.plainError(statusCode: 400, title: "Bad Request", message: "Invalid CONNECT target")
@@ -971,7 +971,7 @@ private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @uncheck
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         // Many HTTPS servers close TCP after sending a full HTTP/1.1 `Connection: close`
         // response without sending a TLS close_notify alert (RFC 8446 §6.1). If the
         // incremental parser already has a complete response, succeed cleanly.
@@ -1009,13 +1009,13 @@ final class ProxyByteRelayHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
 
-    private let peer: Channel
+    private let peer: any Channel
     private let onBytes: (@Sendable (UInt64) -> Void)?
     private let onClose: (@Sendable () -> Void)?
     private var didNotifyClose = false
 
     init(
-        peer: Channel,
+        peer: any Channel,
         onBytes: (@Sendable (UInt64) -> Void)? = nil,
         onClose: (@Sendable () -> Void)? = nil
     ) {
@@ -1059,7 +1059,7 @@ final class ProxyByteRelayHandler: ChannelInboundHandler, @unchecked Sendable {
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         notifyClosed()
         context.close(promise: nil)
         peer.close(promise: nil)

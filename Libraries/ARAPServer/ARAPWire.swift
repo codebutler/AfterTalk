@@ -35,12 +35,12 @@
 // - Apple Computer, "Inside AppleTalk, Second Edition" (1990), Ch. 1 & Ch. 4.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import AFPProtocol
-import AppleTalkCore
+public import AppleTalkCore
 import Utilities
 
 // MARK: - ARAP Wire Constants & Versions

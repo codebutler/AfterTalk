@@ -5,11 +5,11 @@
 // for AfterTalk's Phase 2 AppleTalk Internet Router.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 
 /// Transport type for a router port.
 public enum RouterPortKind: String, Codable, CaseIterable, Sendable {

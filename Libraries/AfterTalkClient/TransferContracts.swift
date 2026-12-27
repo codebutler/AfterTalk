@@ -10,7 +10,7 @@
 // where, and what to do about collisions, and nothing it reads can change
 // underneath it.
 
-import Foundation
+public import Foundation
 
 /// Identifies a particular connection, including which incarnation of it.
 ///

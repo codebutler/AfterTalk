@@ -17,9 +17,9 @@
 //   0x82 = lapACK      (node ID collision reply, dst == src == owner)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 import Dispatch
 #endif
 import Logging
@@ -206,7 +206,7 @@ public enum LToUDPError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .socketFailed(let op, let code):
-            let msg = String(cString: strerror(code))
+            let msg = unsafe String(cString: strerror(code))
             return "LToUDP \(op) failed (errno \(code): \(msg))"
         case .invalidAddress(let msg):
             return msg
@@ -219,7 +219,7 @@ public enum LToUDPError: Error, LocalizedError, Sendable {
 public final class LToUDPMulticastSocket: @unchecked Sendable {
     private let lock = NSLock()
     private var fd: Int32 = -1
-    private var readSource: DispatchSourceRead?
+    private var readSource: (any DispatchSourceRead)?
     private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.ltoudp.rx", qos: .userInitiated)
     private var groupAddr = sockaddr_in()
 
@@ -237,13 +237,13 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 
         do {
             var reuse: Int32 = 1
-            guard setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            guard unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
                 throw LToUDPError.socketFailed(operation: "SO_REUSEADDR", errno: errno)
             }
 
             // SO_REUSEPORT lets multiple LToUDP processes (e.g. Mini vMac + AfterTalk) share port 1954.
             var reusePort: Int32 = 1
-            _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &reusePort, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &reusePort, socklen_t(MemoryLayout<Int32>.size))
 
             var bindAddr = sockaddr_in()
             #if canImport(Darwin)
@@ -255,14 +255,12 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
             bindAddr.sin_port = port.bigEndian
             bindAddr.sin_addr = in_addr(s_addr: in_addr_t(INADDR_ANY).bigEndian)
 
-            let bindRes = withUnsafePointer(to: &bindAddr) { ptr -> Int32 in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    #if canImport(Darwin)
-                    Darwin.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    #elseif canImport(Glibc)
-                    Glibc.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    #endif
-                }
+            let bindRes = unsafe withSockAddr(&bindAddr) { sa -> Int32 in
+                #if canImport(Darwin)
+                unsafe Darwin.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #elseif canImport(Glibc)
+                unsafe Glibc.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #endif
             }
             guard bindRes == 0 else {
                 throw LToUDPError.socketFailed(operation: "bind", errno: errno)
@@ -270,14 +268,14 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 
             // Parse multicast group address
             var mcastAddr = in_addr()
-            guard inet_pton(AF_INET, group, &mcastAddr) == 1 else {
+            guard unsafe inet_pton(AF_INET, group, &mcastAddr) == 1 else {
                 throw LToUDPError.invalidAddress("Invalid LToUDP multicast group: \(group)")
             }
 
             var mreq = ip_mreq()
             mreq.imr_multiaddr = mcastAddr
             mreq.imr_interface = in_addr(s_addr: in_addr_t(INADDR_ANY).bigEndian)
-            let joinRes = setsockopt(
+            let joinRes = unsafe setsockopt(
                 sockFD,
                 Int32(IPPROTO_IP),
                 IP_ADD_MEMBERSHIP,
@@ -291,14 +289,14 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
             // Enable multicast loopback so local emulators / processes on the same machine can communicate.
             #if canImport(Darwin)
             var loop: UInt8 = 1
-            _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<UInt8>.size))
+            _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<UInt8>.size))
             var ttl: UInt8 = 1
-            _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
+            _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
             #elseif canImport(Glibc)
             var loop: Int32 = 1
-            _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<Int32>.size))
             var ttl: Int32 = 1
-            _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<Int32>.size))
             #endif
 
             // Set non-blocking mode for DispatchSourceRead
@@ -319,12 +317,12 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
             source.setEventHandler {
                 var buf = [UInt8](repeating: 0, count: 2048)
                 while true {
-                    let received = buf.withUnsafeMutableBytes { raw -> Int in
+                    let received = unsafe withMutableByteBuffer(&buf) { raw -> Int in
                         guard let base = raw.baseAddress else { return -1 }
                         #if canImport(Darwin)
-                        return Darwin.recvfrom(sockFD, base, raw.count, 0, nil, nil)
+                        return unsafe Darwin.recvfrom(sockFD, base, raw.count, 0, nil, nil)
                         #elseif canImport(Glibc)
-                        return Glibc.recvfrom(sockFD, base, raw.count, 0, nil, nil)
+                        return unsafe Glibc.recvfrom(sockFD, base, raw.count, 0, nil, nil)
                         #endif
                     }
                     if received > 0 {
@@ -364,16 +362,14 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
             throw AppleTalkIOError.deviceNotOpen
         }
         var target = dest
-        let sent = data.withUnsafeBytes { raw -> Int in
+        let sent = unsafe data.withUnsafeBytes { raw -> Int in
             guard let base = raw.baseAddress else { return 0 }
-            return withUnsafePointer(to: &target) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    #if canImport(Darwin)
-                    return Darwin.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    #elseif canImport(Glibc)
-                    return Glibc.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    #endif
-                }
+            return unsafe withSockAddr(&target) { sa in
+                #if canImport(Darwin)
+                return unsafe Darwin.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #elseif canImport(Glibc)
+                return unsafe Glibc.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #endif
             }
         }
         if sent < 0 {
@@ -382,7 +378,7 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
     }
 
     public func close() {
-        let sourceToCancel = lock.withLock { () -> DispatchSourceRead? in
+        let sourceToCancel = lock.withLock { () -> (any DispatchSourceRead)? in
             let src = readSource
             readSource = nil
             fd = -1

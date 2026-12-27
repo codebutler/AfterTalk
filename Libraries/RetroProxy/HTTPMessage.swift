@@ -7,7 +7,7 @@
 // handling), RFC 3986 authority/IPv6 URI parser, and Classic Mac–friendly HTTP
 // response serializer.
 
-import Foundation
+public import Foundation
 
 // MARK: - HTTP Errors
 

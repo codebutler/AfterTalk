@@ -8,7 +8,7 @@ import Foundation
 import Security
 import Shared
 import os.log
-import Logging
+public import Logging
 
 // MARK: - Broadcast Log Handler
 

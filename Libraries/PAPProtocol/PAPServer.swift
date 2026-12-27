@@ -6,11 +6,11 @@
 // per-connection Rs sockets) and Ch. 14 (PostScript DSC 2.0 query responder).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 
 private let papServerLogger = Logger(label: "com.codebutler.aftertalk.pap.server")
@@ -275,13 +275,13 @@ public struct PAPArbitrationStateMachine: Sendable {
 // MARK: - Standalone Socket Multiplexer (for AppleTalkDatagramIO mode)
 
 internal final class PAPSocketMux: @unchecked Sendable {
-    private let io: AppleTalkDatagramIO
+    private let io: any AppleTalkDatagramIO
     private let lock = PAPServerLock()
     private var queues: [UInt8: AsyncStream<AppleTalkDatagram>.Continuation] = [:]
     private var reservedSockets: Set<UInt8> = []
     private var nextDynamic: UInt8 = 128
 
-    init(io: AppleTalkDatagramIO) {
+    init(io: any AppleTalkDatagramIO) {
         self.io = io
     }
 
@@ -358,7 +358,7 @@ internal final class PAPSocketMux: @unchecked Sendable {
 }
 
 internal final class PAPMuxedSocketIO: AppleTalkDatagramIO, AppleTalkDirectReplying, @unchecked Sendable {
-    private let parentIO: AppleTalkDatagramIO
+    private let parentIO: any AppleTalkDatagramIO
     let socketNumber: UInt8
     private var iterator: AsyncStream<AppleTalkDatagram>.AsyncIterator
     private let onClose: @Sendable () -> Void
@@ -366,7 +366,7 @@ internal final class PAPMuxedSocketIO: AppleTalkDatagramIO, AppleTalkDirectReply
     private var closed = false
 
     init(
-        parentIO: AppleTalkDatagramIO,
+        parentIO: any AppleTalkDatagramIO,
         socketNumber: UInt8,
         stream: AsyncStream<AppleTalkDatagram>,
         onClose: @escaping @Sendable () -> Void
@@ -465,9 +465,9 @@ private final class PAPServerLock: @unchecked Sendable {
 public actor PAPServer {
     private enum Mode {
         case node(AppleTalkNode)
-        case standalone(io: AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
+        case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
         /// Multiplexed under a `PAPMultiPrinterServer` sharing one `AppleTalkDatagramIO` and `PAPSocketMux`.
-        case multiplexed(slsIO: AppleTalkDatagramIO, slsAddress: AppleTalkAddress, sharedMux: PAPSocketMux)
+        case multiplexed(slsIO: any AppleTalkDatagramIO, slsAddress: AppleTalkAddress, sharedMux: PAPSocketMux)
     }
 
     public let configuration: PAPServerConfiguration
@@ -478,7 +478,7 @@ public actor PAPServer {
     private var arbitration: PAPArbitrationStateMachine
     private var arbitrationTask: Task<Void, Never>?
 
-    private var slsIO: AppleTalkDatagramIO?
+    private var slsIO: (any AppleTalkDatagramIO)?
     private var slsAddress: AppleTalkAddress?
     private var learnedLocalZone: String?
     private var standaloneMux: PAPSocketMux?
@@ -508,7 +508,7 @@ public actor PAPServer {
 
     /// Create a standalone PAP server running over an `AppleTalkDatagramIO`.
     public init(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         interface: String,
         localAddress: AppleTalkAddress? = nil,
         ownsIO: Bool = true,
@@ -525,7 +525,7 @@ public actor PAPServer {
     /// Internal initializer used by ``PAPMultiPrinterServer`` when multiplexing multiple virtual
     /// printers over one shared standalone `AppleTalkDatagramIO` and ``PAPSocketMux``.
     internal init(
-        multiplexedSLSIO: AppleTalkDatagramIO,
+        multiplexedSLSIO: any AppleTalkDatagramIO,
         slsAddress: AppleTalkAddress,
         sharedMux: PAPSocketMux,
         configuration: PAPServerConfiguration,
@@ -937,7 +937,7 @@ public actor PAPServer {
             return
         }
 
-        let allocated: (socket: UInt8, io: AppleTalkDatagramIO)?
+        let allocated: (socket: UInt8, io: any AppleTalkDatagramIO)?
         switch mode {
         case .node(let node):
             if let sock = try? await node.openSocket() {

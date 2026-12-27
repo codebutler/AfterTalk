@@ -7,9 +7,9 @@
 // Copyright (c) 2023 Martin Michelsen
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Decompressor for Classic Mac compressed resources

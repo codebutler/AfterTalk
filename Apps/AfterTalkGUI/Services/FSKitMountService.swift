@@ -13,10 +13,10 @@ import ServiceManagement
 import Glibc
 import AFPFuse
 import AFPProtocol
-import AppleTalkCore
 #endif
 import Foundation
 import AfterTalkClient
+import AppleTalkCore
 import Shared
 import SwiftImGui
 #if canImport(FSKit)
@@ -96,9 +96,9 @@ final class FSKitMountService {
     @State var errorMessage: String = ""
 
     #if os(macOS)
-    private nonisolated(unsafe) var mountObserver: NSObjectProtocol?
-    private nonisolated(unsafe) var unmountObserver: NSObjectProtocol?
-    private nonisolated(unsafe) var activeObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var mountObserver: (any NSObjectProtocol)?
+    private nonisolated(unsafe) var unmountObserver: (any NSObjectProtocol)?
+    private nonisolated(unsafe) var activeObserver: (any NSObjectProtocol)?
     #elseif os(Linux)
     private var activeFuseSessions: [String: (session: FuseMountSession, task: Task<Void, Never>)] = [:]
     #endif
@@ -613,7 +613,7 @@ final class FSKitMountService {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let transport: AFPTransport
+                let transport: any AFPTransport
                 let hostLabel: String
                 switch selection.transport {
                 case .tcp(let host, let port):
@@ -698,8 +698,8 @@ final class FSKitMountService {
                 )
 
                 let runTask = Task { @MainActor [weak self] in
-                    let mountError: Error? = await Task.detached {
-                        var caughtError: Error?
+                    let mountError: (any Error)? = await Task.detached {
+                        var caughtError: (any Error)?
                         do {
                             try await session.mountAndRun()
                         } catch {

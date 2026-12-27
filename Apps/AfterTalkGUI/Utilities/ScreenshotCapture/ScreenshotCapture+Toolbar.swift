@@ -14,6 +14,7 @@ import AfterTalkClient
 import SwiftImGui
 import AFPServer
 import AppleTalkCore
+import RetroProxy
 import AppleNetworkAssistant
 import PPCToolbox
 

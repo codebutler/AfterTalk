@@ -15,6 +15,7 @@ import Testing
 import AFPSession
 @testable import AppleTalkCore
 import AfterTalkEmbedKit
+import Shared
 
 private func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
 private func be32(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
@@ -28,7 +29,7 @@ actor ForkLog {
 }
 
 struct CountingFork: ForkHandle {
-    let inner: ForkHandle
+    let inner: any ForkHandle
     let name: String
     let log: ForkLog
     var readDelay: Duration = .zero
@@ -73,7 +74,7 @@ struct WrappedVolume: AFPServerVolume {
     func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 { try await inner.createDirectory(directoryID: directoryID, name: name) }
     func delete(directoryID: UInt32, path: String) async throws { try await inner.delete(directoryID: directoryID, path: path) }
     func rename(directoryID: UInt32, oldPath: String, newName: String) async throws { try await inner.rename(directoryID: directoryID, oldPath: oldPath, newName: newName) }
-    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
+    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
         CountingFork(inner: try await inner.openFork(directoryID: directoryID, path: path, resourceFork: resourceFork, accessMode: accessMode),
                      name: path, log: log, readDelay: readDelay)
     }

@@ -4,9 +4,9 @@
 // Detects Mac type/creator codes from file content and extensions
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Detects Mac type/creator codes from file magic signatures and extensions

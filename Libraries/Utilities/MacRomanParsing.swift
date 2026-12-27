@@ -3,11 +3,11 @@
 //
 // BinaryParsing extensions for MacRoman strings, AFP timestamps, and protocol parsing
 
-import BinaryParsing
+public import BinaryParsing
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - Custom Error for MacRoman Decoding

@@ -483,7 +483,7 @@ enum PlatinumForm {
         return trimmed
     }
 
-    static func friendlyError(_ error: Error) -> String {
+    static func friendlyError(_ error: any Error) -> String {
         friendlyError(error.localizedDescription)
     }
 }
