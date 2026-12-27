@@ -53,7 +53,7 @@ export const vintageColumns: VintageColumn[] = [
   { key: 'remote', label: 'Remote', href: 'docs/remote/', description: 'Apple Network Assistant, ARD 1.x & Timbuktu Pro' },
   { key: 'scripting', label: 'Scripting', href: 'docs/linking/', description: 'Program Linking & AppleScript' },
   { key: 'webProxy', label: 'Web Proxy', href: 'docs/retro-proxy/', description: 'Retro Web Proxy & TLS Bridge' },
-  { key: 'macip', label: 'MacIP', href: 'docs/macip/', description: 'TCP/IP over AppleTalk (MacIP)' },
+  { key: 'macip', label: 'MacIP', href: 'docs/dial-in/#macip', description: 'TCP/IP over AppleTalk (MacIP)' },
   { key: 'dialIn', label: 'Dial-In', href: 'docs/dial-in/', description: 'ARAP & PPP Dial-In' },
   { key: 'time', label: 'Time', href: 'docs/time/', description: 'TimeLord & SNTP clock sync' },
   { key: 'netboot', label: 'NetBoot', href: 'docs/netboot/', description: 'NetBoot 1.0 (8.6) & 2.0 BSDP (9.x)' },
@@ -62,7 +62,7 @@ export const vintageColumns: VintageColumn[] = [
 export const hostColumns: HostColumn[] = [
   { key: 'desktop', label: 'Desktop App', href: 'docs/install/', icon: 'aftertalk_32.png', description: 'AfterTalk desktop app' },
   { key: 'cli', label: 'CLI', href: 'docs/cli/', icon: 'tools_32.png', description: 'aft command-line tool' },
-  { key: 'mounts', label: 'Mounts', href: 'docs/mounts/', icon: 'volume_32.png', description: 'Native OS disk mounting' },
+  { key: 'mounts', label: 'Mounts', href: 'docs/file-sharing/#mount-in-finder-or-on-linux', icon: 'volume_32.png', description: 'Native OS disk mounting' },
   { key: 'autoUpdate', label: 'Auto-Update', href: 'docs/install/', icon: 'application_32.png', description: 'Built-in and package repository updates' },
 ];
 

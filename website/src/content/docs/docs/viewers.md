@@ -1,16 +1,16 @@
 ---
-title: File and resource viewers
-description: Preview SimpleText styled documents, QuickDraw PICT images, playable classic Mac sounds, resource forks, Get Info metadata, and HFS disk images in AfterTalk.
+title: Viewers & archives
+description: Preview SimpleText documents, QuickDraw PICT images, playable classic Mac sounds, resource forks, Get Info metadata, StuffIt/MacBinary/BinHex archives, and Classic HFS disk images.
 ---
 
-AfterTalk includes built-in classic Mac file and resource viewers so you can inspect vintage documents, graphics, sounds, application resources, and disk images directly inside AfterTalk — without launching an emulator or copying files out first.
+AfterTalk includes built-in classic Mac viewers and archive tools so you can inspect documents, graphics, sounds, application resources, StuffIt/MacBinary/BinHex archives, and HFS disk images directly inside AfterTalk — without launching an emulator or copying files out first.
 
 ## Open a viewer
 
-- **Double-click** any file in an AfterTalk [Finder window](/AfterTalk/docs/file-sharing/#as-a-client) (or press **⌘O** / choose **File → Open**) to open it in the Content Viewer. AfterTalk detects QuickDraw `PICT` files, standard images, SimpleText `'styl'` documents, and plain text automatically.
-- Right-click a file with a resource fork and choose **View Resources** (or **File → View Resources**) to open the 3-pane ResEdit-style Resource Viewer.
-- Press **⌘I** (or right-click and choose **Get Info**) to inspect or edit classic Mac metadata.
-- Double-click a classic disk image (or choose **File → Open Disk Image…** for a local image) to browse its HFS volume directly.
+- **Content Viewer:** Double-click any file in an AfterTalk [Finder window](/AfterTalk/docs/file-sharing/#as-a-client) (or press **⌘O** / choose **File → Open**). AfterTalk detects QuickDraw `PICT` files, standard images, SimpleText `'styl'` documents, and plain text automatically.
+- **Resource Viewer:** Right-click a file with a resource fork and choose **View Resources** (or **File → View Resources**).
+- **Get Info:** Press **⌘I** (or right-click and choose **Get Info**) to inspect or edit classic Mac metadata.
+- **Disk Image Browser:** Double-click a classic disk image on a shared volume, or choose **File → Open Disk Image…** for a local image.
 
 Press **Escape** to close any viewer dialog.
 
@@ -55,9 +55,7 @@ Select any sampled `'snd '` resource inside the Resource Viewer to inspect its w
 
 ## 3-pane Resource Fork Viewer
 
-Modeled on classic [ResEdit](https://macintoshgarden.org/apps/resedit), the Resource Viewer browses any file’s resource fork (including transparently decompressing System `dcmp 0–3` compressed resources) across three panes: resource types, resource IDs/names, and an inspector pane with a **Show Hex** toggle (displaying a 16-byte-per-row hex and ASCII dump).
-
-Decoded previews are built in for:
+Modeled on classic [ResEdit](https://macintoshgarden.org/apps/resedit), the Resource Viewer browses any file’s resource fork (including transparently decompressing System `dcmp 0–3` compressed resources) across three panes: resource types, resource IDs/names, and an inspector pane with a **Show Hex** toggle (16-byte-per-row hex and ASCII dump).
 
 | Resource types | Preview |
 | --- | --- |
@@ -89,10 +87,35 @@ Select any file or folder in an AfterTalk Finder window and press **⌘I** to op
 
 *Inspecting and editing classic Mac metadata in Get Info*
 
-## Archive & disk image browsing
+## Archives and disk images
 
-AfterTalk also opens classic archives and HFS disk images directly from shared volumes or local storage — see [Archives and disk images](/AfterTalk/docs/archives/) for step-by-step instructions:
+### Browse Classic HFS disk images
 
-- **Disk images:** Read-only Platinum Finder window (Icon and List views) for raw Classic HFS (`.dsk`/`.hfv`), [Disk Copy](https://macintoshgarden.org/apps/disk-copy) 4.2 (`.img`/`.dc42`), uncompressed Apple Partition Map `.img`/`.smi`, and MacBinary-wrapped images — with inline content/resource previews and extraction to disk, MacBinary III, or an open writable AFP window.
-- **Archives & encodings:** Decode **MacBinary I/II/III** (`.bin`) and **BinHex 4.0** (`.hqx`), export any file as MacBinary III, and extract **[StuffIt](https://macintoshgarden.org/apps/stuffit-expander-55) Classic** (1.5–4.x) and **StuffIt 5** (`.sit`, plus classic Mac-fork StuffIt `.sea` archives; compression Methods 0, 1, 2, 3, 13, and 15).
-- **Terminal tools:** Inspect local archives, disk images, resource forks, and render icons to PNG from the command line with [`aft mac`](/AfterTalk/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources).
+AfterTalk opens read-only Classic HFS disk images directly in a Platinum Finder window (Icon and List views) — supporting raw HFS (`.dsk`, `.hfv`), [Disk Copy](https://macintoshgarden.org/apps/disk-copy) 4.2 (`.img`, `.dc42`), uncompressed Apple Partition Map `.img`/`.smi`, and MacBinary-wrapped variants.
+
+- Choose **File → Open Disk Image…** for a local image, or right-click an image on a [shared disk](/AfterTalk/docs/file-sharing/#as-a-client) and choose **Browse Disk Image…**.
+- Extract individual files or the entire volume locally (**Extract to Disk…**), export as MacBinary III, or copy items straight into an open writable AFP window.
+
+![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](/AfterTalk/gui/light/disk-image.png)
+![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](/AfterTalk/gui/dark/disk-image.png)
+
+*Browsing a Disk Copy 4.2 HFS disk image in AfterTalk*
+
+### Unpack StuffIt, MacBinary & BinHex
+
+Right-click any archive on a shared volume to unpack it while preserving both forks, Type/Creator codes, and Finder metadata (extracts directly onto writable volumes, or prompts for a local folder on read-only volumes):
+
+- **[StuffIt](https://macintoshgarden.org/apps/stuffit-expander-55) (`.sit` & classic Mac-fork `.sea`):** Choose **Extract StuffIt Archive…** (supports StuffIt Classic 1.5–4.x and StuffIt 5, compression Methods 0, 1, 2, 3, 13, and 15).
+- **MacBinary I/II/III (`.bin`) & BinHex 4.0 (`.hqx`):** Choose **Decode MacBinary/BinHex…**, or enable automatic decoding on upload in Finder settings. Right-click any file and choose **Export as MacBinary (.bin)…** to create a portable MacBinary III copy.
+
+### Work with local archives from Terminal
+
+```bash
+aft mac inspect Fonts.sit
+aft mac decode Fonts.sit --output-dir ./Unpacked
+aft mac diskimage list Utilities.dsk
+aft mac resources SimpleText.bin
+aft mac icon SimpleText.bin --size 32 --output simpletext.png
+```
+
+See [`aft mac`](/AfterTalk/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for every encode, decode, disk image, resource, and icon flag.

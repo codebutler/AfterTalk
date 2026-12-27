@@ -1,9 +1,9 @@
 ---
-title: Network Inspector & Packet Monitor
-description: Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS Helper daemon.
+title: Network tools & troubleshooting
+description: Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, the macOS Helper daemon, and diagnose common connection issues.
 ---
 
-AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to verify cables and routers, see every service advertised on your network, test round-trip latency, and decode live AppleTalk packets.
+AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to verify cables and routers, see every service advertised on your network, test round-trip latency, decode live AppleTalk packets, and troubleshoot connectivity.
 
 ## Open the diagnostic tools
 
@@ -25,7 +25,7 @@ The **Zones & NBP** tab scans your network for AppleTalk zones and queries every
 The remaining tabs inspect lower-level state:
 
 - **Routing Table:** Live view of RTMP routes and ZIP zone mappings when [AppleTalk Router](/AfterTalk/docs/routing/) is running.
-- **MacIP Leases:** Active IPv4 leases assigned by [MacIP](/AfterTalk/docs/macip/).
+- **MacIP Leases:** Active IPv4 leases assigned by [MacIP](/AfterTalk/docs/dial-in/#macip).
 - **Resolve:** Look up an NBP name or AppleTalk address (`net.node.socket`) and resolve its Ethernet MAC address via AARP.
 - **Ping:** Send AEP echo requests to an NBP name or AppleTalk address and measure packet loss and round-trip time.
 
@@ -71,3 +71,28 @@ aft talk sniff --interface en0 --filter nbp,asp,zip --hex
 ```
 
 To check TCP/IP discovery protocols as well, run `aft talk discover --slp` (for Mac OS 8.5–9 Network Browser) or `aft talk discover --bonjour` (for Mac OS X).
+
+## Troubleshooting
+
+### The Mac is missing from the Chooser
+
+1. Verify the vintage Mac is awake with File Sharing enabled, and that both machines share a network segment or are linked by an [AppleTalk Router](/AfterTalk/docs/routing/).
+2. In **Settings → Network**, confirm the wired interface is active (or enable **Automatically use all active interfaces**). On macOS, confirm **AfterTalk Helper** is connected in Helper Monitor.
+3. Try connecting directly via **Chooser → AppleShare → Server Address…** using either the Mac’s IP address (**TCP/IP**) or full AppleTalk `net.node.socket` address from `aft talk discover`. If you reach the login prompt, the network path works and only discovery is blocked.
+
+### My Mac or laptop is on Wi-Fi
+
+Most Wi-Fi routers and access points drop raw EtherTalk frames, so AppleTalk discovery does not cross Wi-Fi natively. Tunnel AppleTalk over IP with **AURP** using [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), or connect the two computers directly with Ethernet — see [Using Wi-Fi](/AfterTalk/docs/transports/#using-wi-fi).
+
+### Login rejected or missing volumes
+
+- Use **Registered User** with an account configured on the Mac’s **Users & Groups** control panel (note that Classic Mac OS limits passwords to 8 characters).
+- A second password prompt after choosing a disk is requesting a per-volume password.
+
+### Can browse in AfterTalk, but OS mount fails
+
+If the volume opens in AfterTalk’s built-in file browser, the AFP connection is healthy — check [Mount in Finder or on Linux](/AfterTalk/docs/file-sharing/#mount-in-finder-or-on-linux) to verify the macOS FSKit extension approval or Linux `fuse3` setup.
+
+### Missed a server message or shutdown notice
+
+Right-click empty space in an open volume window and choose **Connection & Volume Info…** to view the last server greeting, broadcast message, or shutdown notice.

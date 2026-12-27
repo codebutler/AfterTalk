@@ -1,28 +1,30 @@
 ---
-title: Dial-In
-description: Connect a Mac through its serial port, a modem or an emulator’s virtual cable.
+title: Dial-In & MacIP
+description: Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 ---
 
-AfterTalk answers calls from a vintage Mac’s modem or serial port. A Mac that connects with PPP gets an internet connection, and a Mac that connects with Apple Remote Access joins your AppleTalk network.
+AfterTalk gives Macs without Ethernet — or Macs on AppleTalk-only networks — full network and internet connectivity in two ways: **Dial-In** (ARAP 1.0/2.0 and PPP over serial, modem, or TCP) and **MacIP** (IPv4 over AppleTalk with zero-root userspace NAT).
 
-## Choose a connection
+## Dial-In (ARAP & PPP)
 
-1. Open **Settings → Dial-In**. Choose **Auto (ARAP & PPP)** under **Protocol** to accept either type of call.
-2. For a direct cable, connect the Mac to a USB serial adapter with a null-modem cable. Select **Enable Async Serial / Modem Port**, choose **Serial Port** and match the Mac’s **Baud Rate**. Only select **Answer Real Modem (ATA)** for a modem answering phone calls.
-3. For an emulator or WiModem232 instead, select **Enable TCP Listener (WiModem232 / Emulators)**. Set the device’s destination to the host computer’s address and the **TCP Port** shown here, normally `2323`.
-4. Enter a **Username** and **Password** for the Mac and clear **Allow Guest Dial-In Access**. For PPP, choose a **PPP Subnet** distinct from your local network. For AppleTalk, check the **Network** number and **Zone**.
-5. Click **Start**, then **Activity…** to watch for the call.
+AfterTalk answers calls from a vintage Mac’s modem or serial port. A Mac connecting with **PPP** gets routed IPv4 internet access, while a Mac connecting with **Apple Remote Access (ARAP)** joins your AppleTalk network.
+
+### Configure the server
+
+1. Open **Settings → Dial-In** and choose **Auto (ARAP & PPP)** under **Protocol** to accept both.
+2. For a physical cable, connect the Mac to a USB serial adapter with a null-modem cable, select **Enable Async Serial / Modem Port**, pick the **Serial Port**, and match the Mac’s **Baud Rate**. Select **Answer Real Modem (ATA)** only for a real modem answering phone calls.
+3. For an emulator or WiModem232, select **Enable TCP Listener (WiModem232 / Emulators)** (default port `2323`).
+4. Set a **Username** and **Password** (clear **Allow Guest Dial-In Access** unless needed). Choose a **PPP Subnet** distinct from your LAN (`192.168.200.0/24` by default), and verify the ARAP **Network** number and **Zone**.
+5. Click **Start**, then **Activity…** to monitor live calls.
 
 ![Dial-In settings in AfterTalk configured for Auto ARAP and PPP on a USB serial port and TCP port 2323](/AfterTalk/gui/light/dial-in.png)
 ![Dial-In settings in AfterTalk configured for Auto ARAP and PPP on a USB serial port and TCP port 2323](/AfterTalk/gui/dark/dial-in.png)
 
 *Dial-In settings in AfterTalk*
 
-## Call from the Mac
+### Call from the Mac
 
-Connect with [FreePPP](https://macintoshgarden.org/apps/freeppp-262) or [Open Transport](https://macintoshgarden.org/apps/open-transport) PPP for internet access, or [Apple Remote Access](https://macintoshgarden.org/apps/apple-remote-access-client-2x) for AppleTalk. Use the account you set up in AfterTalk. Dial-In Activity shows the assigned address and the amount of data transferred.
-
-With the default PPP subnet, the Mac can reach AfterTalk at `192.168.200.1`. If [Retro Proxy](/AfterTalk/docs/retro-proxy/) is running, use that address and port `1984` in the browser’s web proxy settings.
+Connect with [FreePPP](https://macintoshgarden.org/apps/freeppp-262) or [Open Transport](https://macintoshgarden.org/apps/open-transport) PPP for internet access, or [Apple Remote Access](https://macintoshgarden.org/apps/apple-remote-access-client-2x) for AppleTalk. With the default PPP subnet, AfterTalk is reachable at `192.168.200.1` (for [Retro Proxy & TLS Bridge](/AfterTalk/docs/retro-proxy/) or TCP/IP AFP).
 
 ![The Remote Access control panel on Mac OS 9.2.2 configured for a Registered User dial-in connection](/AfterTalk/classic/remote-access.png)
 
@@ -33,10 +35,38 @@ With the default PPP subnet, the Mac can reach AfterTalk at `192.168.200.1`. If 
 
 *Dial-In Activity showing connected ARAP and PPP clients*
 
-## Identify a serial adapter from Terminal
+```bash
+# List serial ports, then start an Auto ARAP/PPP dial-in server
+aft talk dialin --list-serial-ports
+aft talk dialin --tcp-port 2323 --user alex --password-stdin
+```
 
-Run this before and after plugging in the adapter. The extra entry is the port to choose in Dial-In settings.
+## MacIP
+
+**MacIP** carries IPv4 over AppleTalk (DDP type `22`), giving LocalTalk-only Macs (such as a Mac Plus, SE, or PowerBook connected via TashTalk) or AppleTalk-only Ethernet Macs an IP address and internet access without root privileges or kernel `tun`/`tap` devices.
+
+### Start the gateway
+
+1. Open **Settings → MacIP**.
+2. Set **Gateway Name**, choose the **Interface** connected to the Mac (Ethernet, TashTalk LocalTalk, or LocalTalk over UDP), keep **Subnet** at `192.168.199.0/24` (or another unused private range), and set a **DNS** server (such as `1.1.1.1`).
+3. Click **Start**. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](/AfterTalk/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac.
+
+![MacIP settings in AfterTalk with the gateway running](/AfterTalk/gui/light/06-macip.png)
+![MacIP settings in AfterTalk with the gateway running](/AfterTalk/gui/dark/06-macip.png)
+
+*MacIP settings in AfterTalk*
+
+### Set up the Mac
+
+- **[Open Transport](https://macintoshgarden.org/apps/open-transport) (Mac OS 7.6 through 9):** Open the **TCP/IP** control panel, set **Connect via** to **AppleTalk (MacIP)** and **Configure** to **Using MacIP Server**, then close and save.
+- **[MacTCP](https://macintoshgarden.org/apps/mactcp-206) (System 6 and System 7):** Open the **MacTCP** control panel, select LocalTalk or EtherTalk, click **More…**, and set **Obtain Address** to **Server**.
+
+Open any TCP/IP app to trigger lease assignment, and click **Leases…** in MacIP settings to view active leases.
+
+![The Mac OS 9.2.2 TCP/IP control panel connected through MacIP](/AfterTalk/classic/macip-tcpip.png)
+
+*The TCP/IP control panel on Mac OS 9.2.2 with an address from AfterTalk*
 
 ```bash
-aft talk dialin --list-serial-ports
+aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 ```

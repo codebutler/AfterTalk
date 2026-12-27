@@ -153,7 +153,7 @@ AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
 ### `aft afp passwd` & `aft afp mount`
 
 - **`aft afp passwd`** changes an account password on a remote AFP server (`-H/--host`, `-u/--user`, `--old-password` / `AFTERTALK_PASSWORD`, `--new-password` / `AFTERTALK_NEW_PASSWORD`, `--uam`, plus transport flags).
-- **`aft afp mount <mount-point>`** mounts a remote AFP volume via **FUSE 3** on Linux (accepts the same host/auth/transport/volume flags as `connect`, plus `--read-only` and `--allow-other`). On macOS 26+, use `mount -F -t aft` as shown in [Finder and FUSE](/AfterTalk/docs/mounts/).
+- **`aft afp mount <mount-point>`** mounts a remote AFP volume via **FUSE 3** on Linux (accepts the same host/auth/transport/volume flags as `connect`, plus `--read-only` and `--allow-other`). On macOS 26+, use `mount -F -t aft` as shown in [Mount in Finder or on Linux](/AfterTalk/docs/file-sharing/#mount-in-finder-or-on-linux).
 
 ```bash
 mkdir -p "$HOME/MacShare"

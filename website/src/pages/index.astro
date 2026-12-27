@@ -45,15 +45,15 @@ const features = [
   },
 ];
 const guides = [
-  ['transports', 'appleTalk_32.png', 'Connect Macs over Ethernet, LocalTalk or USB'],
-  ['viewers', 'finder_32.png', 'Preview SimpleText, PICT, sounds and resource forks'],
-  ['mounts', 'volume_32.png', 'Open a vintage Mac’s disks in Finder or on Linux'],
-  ['dial-in', 'modem_32.png', 'Connect a Mac by modem or serial cable'],
-  ['macip', 'macip_32.png', 'Get a LocalTalk Mac online'],
-  ['tls-bridge', 'proxy_32.png', 'Connect classic mail, news and chat apps'],
-  ['network-tools', 'tools_32.png', 'Inspect AppleTalk zones, nodes and packets'],
-  ['time', 'time_32.png', 'Set a vintage Mac’s clock from your computer'],
-  ['compatibility', 'devices_32.png', 'Supported vintage Macs and operating systems'],
+  ['docs/transports/', 'appleTalk_32.png', 'Connect Macs over Ethernet, LocalTalk or USB'],
+  ['docs/viewers/', 'finder_32.png', 'Preview SimpleText, PICT, sounds, resource forks and archives'],
+  ['docs/file-sharing/#mount-in-finder-or-on-linux', 'volume_32.png', 'Open a vintage Mac’s disks in Finder or on Linux'],
+  ['docs/dial-in/', 'modem_32.png', 'Connect a Mac by modem or serial cable'],
+  ['docs/dial-in/#macip', 'macip_32.png', 'Get a LocalTalk Mac online'],
+  ['docs/retro-proxy/#retro-tls-bridge', 'proxy_32.png', 'Connect classic mail, news and chat apps'],
+  ['docs/network-tools/', 'tools_32.png', 'Inspect AppleTalk zones, nodes and packets'],
+  ['docs/time/', 'time_32.png', 'Set a vintage Mac’s clock from your computer'],
+  ['docs/compatibility/', 'devices_32.png', 'Supported vintage Macs and operating systems'],
 ] as const;
 ---
 
@@ -195,8 +195,8 @@ const guides = [
         <h2>More documentation</h2>
         <div>
           {
-            guides.map(([slug, icon, label]) => (
-              <a href={base + 'docs/' + slug + '/'}>
+            guides.map(([href, icon, label]) => (
+              <a href={base + href}>
                 <img
                   class="pixel-icon"
                   src={base + 'icons/' + icon}
