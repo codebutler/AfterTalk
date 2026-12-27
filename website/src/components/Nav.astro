@@ -79,7 +79,14 @@ const { docs = false, home = false } = Astro.props;
       opacity 0.22s ease,
       transform 0.22s ease;
   }
-  :global(header.scrolled) .mast.home .brand {
+  .mast.home .brand img {
+    width: 28px;
+    height: 32px;
+  }
+  .mast.home .brand span {
+    font-size: 30px;
+  }
+  :global(header.show-brand) .mast.home .brand {
     opacity: 1;
     transform: translateY(0);
     pointer-events: auto;

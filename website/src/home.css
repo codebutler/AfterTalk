@@ -47,13 +47,16 @@ header {
   position: sticky;
   top: 0;
   z-index: 50;
+  height: 56px;
+  display: flex;
+  align-items: center;
   background: transparent;
   border-bottom: 1px solid transparent;
   transition:
-    background-color 0.22s ease,
-    border-color 0.22s ease;
+    background-color 0.2s ease,
+    border-color 0.2s ease;
 }
-header.scrolled {
+header.stuck {
   background: var(--header-glass);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
@@ -65,7 +68,7 @@ header.scrolled {
   }
 }
 header .wrap {
-  height: 72px;
+  height: 100%;
 }
 
 /* Hero */
@@ -346,8 +349,8 @@ footer a {
   }
 }
 @media (max-width: 790px) {
-  header .wrap {
-    height: 60px;
+  header {
+    height: 52px;
   }
   .wrap {
     width: 89%;

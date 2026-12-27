@@ -234,23 +234,28 @@ const guides = [
       const heroBrand = document.getElementById('hero-brand');
       const headerBrand = siteHeader?.querySelector<HTMLAnchorElement>('.brand');
       if (siteHeader && heroBrand) {
-        const setScrolled = (scrolled: boolean) => {
-          siteHeader.classList.toggle('scrolled', scrolled);
+        const updateHeader = () => {
+          const stuck = window.scrollY > 4;
+          const showBrand = heroBrand.getBoundingClientRect().bottom <= siteHeader.offsetHeight;
+          siteHeader.classList.toggle('stuck', stuck);
+          siteHeader.classList.toggle('show-brand', showBrand);
           if (headerBrand) {
-            headerBrand.tabIndex = scrolled ? 0 : -1;
-            headerBrand.setAttribute('aria-hidden', scrolled ? 'false' : 'true');
+            headerBrand.tabIndex = showBrand ? 0 : -1;
+            headerBrand.setAttribute('aria-hidden', showBrand ? 'false' : 'true');
           }
         };
-        const observer = new IntersectionObserver(
-          (entries) => {
-            const entry = entries[0];
-            if (entry) {
-              setScrolled(!entry.isIntersecting && entry.boundingClientRect.top < 72);
-            }
-          },
-          { rootMargin: '-64px 0px 0px 0px', threshold: 0 },
-        );
-        observer.observe(heroBrand);
+        let ticking = false;
+        const onScroll = () => {
+          if (ticking) return;
+          ticking = true;
+          requestAnimationFrame(() => {
+            ticking = false;
+            updateHeader();
+          });
+        };
+        updateHeader();
+        window.addEventListener('scroll', onScroll, { passive: true });
+        window.addEventListener('resize', updateHeader, { passive: true });
         headerBrand?.addEventListener('click', (e) => {
           e.preventDefault();
           const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
