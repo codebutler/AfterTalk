@@ -9,7 +9,7 @@
 # Options:
 #   --version <ver>       Release version (e.g. 1.0.0 or v1.0.0; default: git tag or 1.0.0)
 #   --out-dir <dir>       Output directory (default: dist)
-#   --skip-build          Skip running Embed/build.sh (copy from --wasm-input or .build-wasm/dist/AfterTalkEmbed.wasm)
+#   --skip-build          Skip running scripts/build-wasm.sh (copy from --wasm-input or .build-wasm/dist/AfterTalkEmbed.wasm)
 #   --wasm-input <path>   Explicit path to prebuilt AfterTalkEmbed.wasm (used with --skip-build)
 #   --help                Show this help message
 
@@ -68,8 +68,8 @@ mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 if [[ "$SKIP_BUILD" == "0" ]]; then
-  echo "==> Building, shrinking, and verifying AfterTalkEmbed.wasm via Embed/build.sh..."
-  "${ROOT_DIR}/Embed/build.sh" "${ROOT_DIR}/.build-wasm/dist"
+  echo "==> Building, shrinking, and verifying AfterTalkEmbed.wasm via scripts/build-wasm.sh..."
+  "${ROOT_DIR}/scripts/build-wasm.sh" "${ROOT_DIR}/.build-wasm/dist"
 fi
 
 if [[ -z "$WASM_INPUT" ]]; then

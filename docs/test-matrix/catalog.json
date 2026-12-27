@@ -72,7 +72,7 @@
       "phase": 1,
       "arch": "wasm32-wasi",
       "machine": "wasi-preview1",
-      "description": "AfterTalkEmbed.wasm build, wasm-opt -Oz, two-station proof, and browser P2P client (Embed/web/)"
+      "description": "AfterTalkEmbed.wasm build, wasm-opt -Oz, two-station proof, and browser P2P client (scripts/wasm/web/)"
     }
   ],
   "statuses": {
@@ -284,12 +284,13 @@
       "number": 16,
       "name": "WASM Embed, Packaging, NetCommander ANA & Planned Tickets",
       "libraries": [
-        "Embed",
+        "AfterTalkEmbed",
+        "AfterTalkEmbedKit",
         "AppleNetworkAssistant",
         "AfterTalkMCP"
       ],
       "cli": [
-        "Embed/build.sh",
+        "scripts/build-wasm.sh",
         "scripts/package-*.sh"
       ]
     }
@@ -319,7 +320,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/09-appletalk-core-aurp.md"
+        "docs/ReverseEngineering/09-appletalk-core-aurp.md"
       ]
     },
     {
@@ -398,7 +399,7 @@
       "topology": "shared",
       "refs": [
         "Inside AppleTalk Ch. 6",
-        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -423,7 +424,7 @@
       "automation": "vm-assisted",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -445,7 +446,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/07-netboot-slp.md"
+        "docs/ReverseEngineering/07-netboot-slp.md"
       ]
     },
     {
@@ -467,7 +468,7 @@
       "automation": "vm-assisted",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/07-netboot-slp.md"
+        "docs/ReverseEngineering/07-netboot-slp.md"
       ]
     },
     {
@@ -544,7 +545,7 @@
       "topology": "shared",
       "refs": [
         "Inside AppleTalk Ch. 12",
-        "Documentation/ReverseEngineering/09-appletalk-core-aurp.md"
+        "docs/ReverseEngineering/09-appletalk-core-aurp.md"
       ]
     },
     {
@@ -578,7 +579,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/09-appletalk-core-aurp.md"
+        "docs/ReverseEngineering/09-appletalk-core-aurp.md"
       ]
     },
     {
@@ -633,7 +634,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -706,7 +707,7 @@
       "topology": "multi-zone",
       "refs": [
         "RFC 1504",
-        "Documentation/ReverseEngineering/09-appletalk-core-aurp.md"
+        "docs/ReverseEngineering/09-appletalk-core-aurp.md"
       ]
     },
     {
@@ -827,7 +828,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -850,7 +851,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -956,7 +957,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -984,7 +985,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1035,7 +1036,7 @@
       "topology": "shared",
       "refs": [
         "#93",
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1062,7 +1063,7 @@
       "topology": "shared",
       "refs": [
         "#93",
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1090,7 +1091,7 @@
       "topology": "shared",
       "refs": [
         "#91",
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1116,7 +1117,7 @@
       "automation": "vm-assisted",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1166,7 +1167,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1244,7 +1245,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1271,7 +1272,7 @@
       "automation": "vm-assisted",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1321,7 +1322,7 @@
       "topology": "shared",
       "refs": [
         "#91",
-        "Documentation/ReverseEngineering/06-afp-appleshare.md"
+        "docs/ReverseEngineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1484,7 +1485,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/05-printers.md"
+        "docs/ReverseEngineering/05-printers.md"
       ]
     },
     {
@@ -1510,7 +1511,7 @@
       "topology": "shared",
       "refs": [
         "#90",
-        "Documentation/ReverseEngineering/05-printers.md"
+        "docs/ReverseEngineering/05-printers.md"
       ]
     },
     {
@@ -1535,7 +1536,7 @@
       "topology": "shared",
       "refs": [
         "#90",
-        "Documentation/ReverseEngineering/05-printers.md"
+        "docs/ReverseEngineering/05-printers.md"
       ]
     },
     {
@@ -1561,7 +1562,7 @@
       "topology": "shared",
       "refs": [
         "#90",
-        "Documentation/ReverseEngineering/05-printers.md"
+        "docs/ReverseEngineering/05-printers.md"
       ]
     },
     {
@@ -1587,7 +1588,7 @@
       "topology": "shared",
       "refs": [
         "#90",
-        "Documentation/ReverseEngineering/05-printers.md"
+        "docs/ReverseEngineering/05-printers.md"
       ]
     },
     {
@@ -1638,7 +1639,7 @@
       "topology": "shared",
       "refs": [
         "#62",
-        "Documentation/ReverseEngineering/05-printers.md"
+        "docs/ReverseEngineering/05-printers.md"
       ]
     },
     {
@@ -1711,7 +1712,7 @@
       "automation": "hybrid",
       "topology": "multi-zone",
       "refs": [
-        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -1811,7 +1812,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -1836,7 +1837,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -1885,7 +1886,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -1911,7 +1912,7 @@
       "topology": "shared",
       "refs": [
         "#79",
-        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -1956,7 +1957,7 @@
       "topology": "shared",
       "refs": [
         "#79",
-        "Documentation/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -2076,7 +2077,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+        "docs/ReverseEngineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2103,7 +2104,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+        "docs/ReverseEngineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2131,7 +2132,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+        "docs/ReverseEngineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2155,7 +2156,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+        "docs/ReverseEngineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2181,7 +2182,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+        "docs/ReverseEngineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2208,7 +2209,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "Documentation/ReverseEngineering/04-ppc-eppc.md"
+        "docs/ReverseEngineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2234,7 +2235,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/08-archives-media.md"
+        "docs/ReverseEngineering/08-archives-media.md"
       ]
     },
     {
@@ -2260,7 +2261,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/08-archives-media.md"
+        "docs/ReverseEngineering/08-archives-media.md"
       ]
     },
     {
@@ -2282,7 +2283,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/08-archives-media.md"
+        "docs/ReverseEngineering/08-archives-media.md"
       ]
     },
     {
@@ -2304,7 +2305,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/08-archives-media.md"
+        "docs/ReverseEngineering/08-archives-media.md"
       ]
     },
     {
@@ -2326,7 +2327,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/08-archives-media.md"
+        "docs/ReverseEngineering/08-archives-media.md"
       ]
     },
     {
@@ -2349,7 +2350,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/10-utilities-dcmp-media.md"
+        "docs/ReverseEngineering/10-utilities-dcmp-media.md"
       ]
     },
     {
@@ -2378,7 +2379,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "Documentation/ReverseEngineering/10-utilities-dcmp-media.md"
+        "docs/ReverseEngineering/10-utilities-dcmp-media.md"
       ]
     },
     {
@@ -2400,7 +2401,7 @@
       "topology": "shared",
       "refs": [
         "#119",
-        "Documentation/ReverseEngineering/07-netboot-slp.md"
+        "docs/ReverseEngineering/07-netboot-slp.md"
       ]
     },
     {
@@ -2422,7 +2423,7 @@
       "topology": "shared",
       "refs": [
         "#119",
-        "Documentation/ReverseEngineering/07-netboot-slp.md"
+        "docs/ReverseEngineering/07-netboot-slp.md"
       ]
     },
     {
@@ -2444,7 +2445,7 @@
       "topology": "shared",
       "refs": [
         "#119",
-        "Documentation/ReverseEngineering/07-netboot-slp.md"
+        "docs/ReverseEngineering/07-netboot-slp.md"
       ]
     },
     {
@@ -2467,7 +2468,7 @@
       "topology": "shared",
       "refs": [
         "#119",
-        "Documentation/ReverseEngineering/07-netboot-slp.md"
+        "docs/ReverseEngineering/07-netboot-slp.md"
       ]
     },
     {
@@ -2488,7 +2489,7 @@
       "topology": "shared",
       "refs": [
         "#119",
-        "Documentation/ReverseEngineering/07-netboot-slp.md"
+        "docs/ReverseEngineering/07-netboot-slp.md"
       ]
     },
     {
@@ -2511,7 +2512,7 @@
       "refs": [
         "#89",
         "#123",
-        "Documentation/ReverseEngineering/03-arap.md"
+        "docs/ReverseEngineering/03-arap.md"
       ]
     },
     {
@@ -2534,7 +2535,7 @@
       "refs": [
         "#89",
         "#123",
-        "Documentation/ReverseEngineering/03-arap.md"
+        "docs/ReverseEngineering/03-arap.md"
       ]
     },
     {
@@ -2557,7 +2558,7 @@
       "refs": [
         "#89",
         "#123",
-        "Documentation/ReverseEngineering/03-arap.md"
+        "docs/ReverseEngineering/03-arap.md"
       ]
     },
     {
@@ -2579,7 +2580,7 @@
       "refs": [
         "#89",
         "#123",
-        "Documentation/ReverseEngineering/03-arap.md"
+        "docs/ReverseEngineering/03-arap.md"
       ]
     },
     {
@@ -2742,9 +2743,9 @@
     {
       "id": "PKG-001",
       "area": "wasm-packaging-planned",
-      "title": "AfterTalkEmbed.wasm build + wasm-opt -Oz + two-station proof + Embed/web/",
-      "description": "Builds AfterTalkEmbed.wasm for wasm32-wasi, optimizes with wasm-opt -Oz, runs two-station loopback/scripted client proofs, and validates Embed/web/ browser P2P client assets.",
-      "verification": "Embed/build.sh and EmbedClientOpsTests/EmbedClientScriptedTests succeed cleanly.",
+      "title": "AfterTalkEmbed.wasm build + wasm-opt -Oz + two-station proof + scripts/wasm/web/",
+      "description": "Builds AfterTalkEmbed.wasm for wasm32-wasi, optimizes with wasm-opt -Oz, runs two-station loopback/scripted client proofs, and validates scripts/wasm/web/ browser P2P client assets.",
+      "verification": "scripts/build-wasm.sh and EmbedClientOpsTests/EmbedClientScriptedTests succeed cleanly.",
       "targets": [
         "wasm"
       ],
@@ -2825,7 +2826,7 @@
       "refs": [
         "#84",
         "#127",
-        "Documentation/ReverseEngineering/01-ana-ard.md"
+        "docs/ReverseEngineering/01-ana-ard.md"
       ]
     },
     {
@@ -2850,7 +2851,7 @@
       "refs": [
         "#84",
         "#127",
-        "Documentation/ReverseEngineering/01-ana-ard.md"
+        "docs/ReverseEngineering/01-ana-ard.md"
       ]
     },
     {
@@ -2875,7 +2876,7 @@
       "refs": [
         "#84",
         "#127",
-        "Documentation/ReverseEngineering/01-ana-ard.md"
+        "docs/ReverseEngineering/01-ana-ard.md"
       ]
     },
     {

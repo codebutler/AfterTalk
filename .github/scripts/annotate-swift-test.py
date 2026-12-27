@@ -114,14 +114,14 @@ XCTEST_SUMMARY_RE = re.compile(
 
 # --- Fatal errors, assertions & signal crashes ---
 # File-prefixed fatal error:
-#   Libraries/AppleTalkCore/DDP.swift:123: Fatal error: Index out of range
+#   Sources/AppleTalkCore/DDP.swift:123: Fatal error: Index out of range
 #   Swift/ContiguousArrayBuffer.swift:690: Fatal error: Index out of range
 FATAL_PREFIXED_RE = re.compile(
     r"^\s*(.+?):(\d+):(?:(\d+):)?\s+(Fatal error|Precondition failed|Assertion failed):\s*(.+)$"
 )
 
 # Suffix file/line fatal error:
-#   Fatal error: Unexpectedly found nil: file Libraries/AFPClient/Session.swift, line 88
+#   Fatal error: Unexpectedly found nil: file Sources/AFPClient/Session.swift, line 88
 #   Assertion failed: bad state: file Foo.swift, line 42
 FATAL_SUFFIX_RE = re.compile(
     r"^\s*(?:Thread\s+\d+:\s+)?(Fatal error|Precondition failed|Assertion failed):\s*(.+?):\s*file\s+(.+?),\s*line\s+(\d+)\s*$"
@@ -170,7 +170,7 @@ COMPILER_DIAG_RE = re.compile(
     r"^\s*(?:file://)?(.+?\.(?:swift|c|cc|cpp|cxx|h|hpp|m|mm|S|s)):(\d+):(?:(\d+):)?\s+(?:fatal\s+)?(error|warning):\s+(.+)$"
 )
 
-# --- Node / WASI proof patterns (Embed/test/*.mjs & Embed/build.sh) ---
+# --- Node / WASI proof patterns (scripts/wasm/test/*.mjs & scripts/build-wasm.sh) ---
 WASI_PASS_RE = re.compile(r"^\s*\d+ms\s+PASS\s+(.+)$")
 WASI_FAIL_RE = re.compile(r"^\s*\d+ms\s+FAIL\s+(.+?):\s+(.+)$")
 NODE_STACK_FRAME_RE = re.compile(
@@ -897,8 +897,8 @@ class OutputParser:
                     kind="WASI Build",
                     title="WASM binary size check failed",
                     message=m_wasm_size.group(1),
-                    file=self._resolve("Embed/build.sh"),
-                    raw_file="Embed/build.sh",
+                    file=self._resolve("scripts/build-wasm.sh"),
+                    raw_file="scripts/build-wasm.sh",
                     context="AfterTalkEmbed.wasm",
                 )
             )

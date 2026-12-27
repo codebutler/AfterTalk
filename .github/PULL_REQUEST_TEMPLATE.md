@@ -4,7 +4,7 @@
 ## Screenshots / Media
 <!--
 REQUIRED for:
-1. Any PR touching Apps/AfterTalkGUI/, SwiftImGui/, Apps/AfterTalk/, icons, themes, layout, dialogs, or web dashboards (e.g. docs/test-matrix/).
+1. Any PR touching Sources/AfterTalkGUI/, Packages/SwiftImGui/, icons, themes, layout, dialogs, or web dashboards (e.g. docs/test-matrix/).
    Capture with `./scripts/capture-readme-screenshots.sh qa`, `AFTERTALK_CAPTURE_DIR=...`, or live VM captures.
 2. Any crash or bug fix PR with a host GUI or Classic Mac VM visual symptom:
    Include clearly labeled **Before** and **After** image(s) and/or video/GIF showing the crash/bug reproducing before the fix and the fixed working behavior after the fix (e.g., via `scripts/vm-lab/aft-vm-lab screenshot`, `AFTERTALK_CAPTURE_DIR`, or screen recording).
@@ -16,10 +16,10 @@ Screenshots / Media: N/A (no UI changes or visual bug fix).
 
 ## Verification
 - [ ] `swift build` and `swift test` pass
-- [ ] Shared logic lives in `Libraries/` (no duplicated protocol, transport, parsing, or inspection logic across CLI, GUI, and MCP)
-- [ ] `Libraries/AfterTalkMCP` and `Tests/AfterTalkMCPTests` updated if new user-facing features, transports, services, decoders, or GUI screens were added (or N/A)
+- [ ] Shared logic lives in library targets under `Sources/` (no duplicated protocol, transport, parsing, or inspection logic across CLI, GUI, and MCP)
+- [ ] `Sources/AfterTalkMCP` and `Tests/AfterTalkMCPTests` updated if new user-facing features, transports, services, decoders, or GUI screens were added (or N/A)
 - [ ] `project.yml` updated and verified locally with `xcodegen generate` if files/targets/settings changed (`AfterTalk.xcodeproj/` is gitignored and never committed)
-- [ ] Documentation updated: `Documentation/REFERENCE.md` reflects all changed CLI commands/flags (verified against `Apps/AfterTalkCLI/`), protocols, packaging, and project structure, while `README.md` stays concise (~120–200 lines) and human-readable (if user-facing features, CLI commands, transports, or screens changed; or N/A)
+- [ ] Documentation updated: `docs/REFERENCE.md` reflects all changed CLI commands/flags (verified against `Sources/AfterTalkCLI/`), protocols, packaging, and project structure, while `README.md` stays concise (~120–200 lines) and human-readable (if user-facing features, CLI commands, transports, or screens changed; or N/A)
 - [ ] README/docs screenshots in `docs/screenshots/` updated as **Light & Dark Platinum pairs** (`--light` / `--dark`) from an isolated clean `$HOME` (zero private data), with **modern native Wayland only** (Sway + `grim`, never X11/XWayland/XFCE) for Linux desktop captures and unchanged Classic Mac captures from `docs/test-matrix/artifacts/` (or N/A)
 - [ ] Visually inspected screenshots/videos (if UI changed or visual/VM bug/crash fix)
 - [ ] Crash/bug fix PR includes **Before** and **After** image(s) or video demonstrating the fix (or explains why visual evidence is N/A)

@@ -36,16 +36,16 @@ SAMPLE_FILES = [
     "Tests/AFPSessionTests/ConcurrentSessionTests.swift",
     "Tests/PAPProtocolTests/PAPProtocolTests.swift",
     "Tests/UtilitiesTests/UtilitiesTests.swift",
-    "Libraries/AppleTalkCore/DDP.swift",
-    "Libraries/AFPClient/Session.swift",
-    "Apps/AfterTalkGUI/Models/DiscoveredServer.swift",
-    "Libraries/AppleTalkCore/Discovery/DiscoveredServer.swift",
+    "Sources/AppleTalkCore/DDP.swift",
+    "Sources/AFPClient/Session.swift",
+    "Sources/AfterTalkGUI/Models/DiscoveredServer.swift",
+    "Sources/AppleTalkCore/Discovery/DiscoveredServer.swift",
     "Tests/AmbiguousA/SharedHelper.swift",
-    "Libraries/Core/SharedHelper.swift",
-    "Embed/build.sh",
-    "Embed/web/p2p-client.js",
-    "Embed/test/harness.mjs",
-    "Embed/test/two-stations.mjs",
+    "Sources/Core/SharedHelper.swift",
+    "scripts/build-wasm.sh",
+    "scripts/wasm/web/p2p-client.js",
+    "scripts/wasm/test/harness.mjs",
+    "scripts/wasm/test/two-stations.mjs",
     "scripts/test-wayland-headless.sh",
 ]
 
@@ -80,24 +80,24 @@ class PathResolutionTests(unittest.TestCase):
     def test_strips_github_actions_workspace_prefixes(self) -> None:
         idx = make_index()
         self.assertEqual(
-            idx.resolve("/Users/runner/work/AfterTalk/AfterTalk/Libraries/AppleTalkCore/DDP.swift"),
-            "Libraries/AppleTalkCore/DDP.swift",
+            idx.resolve("/Users/runner/work/AfterTalk/AfterTalk/Sources/AppleTalkCore/DDP.swift"),
+            "Sources/AppleTalkCore/DDP.swift",
         )
         self.assertEqual(
             idx.resolve("/__w/AfterTalk/AfterTalk/Tests/PAPProtocolTests/PAPProtocolTests.swift"),
             "Tests/PAPProtocolTests/PAPProtocolTests.swift",
         )
         self.assertEqual(
-            idx.resolve("/home/runner/work/AfterTalk/AfterTalk/Embed/test/two-stations.mjs"),
-            "Embed/test/two-stations.mjs",
+            idx.resolve("/home/runner/work/AfterTalk/AfterTalk/scripts/wasm/test/two-stations.mjs"),
+            "scripts/wasm/test/two-stations.mjs",
         )
         self.assertEqual(
-            idx.resolve("file:///__w/AfterTalk/AfterTalk/Embed/test/two-stations.mjs"),
-            "Embed/test/two-stations.mjs",
+            idx.resolve("file:///__w/AfterTalk/AfterTalk/scripts/wasm/test/two-stations.mjs"),
+            "scripts/wasm/test/two-stations.mjs",
         )
         self.assertEqual(
-            idx.resolve("/custom/ws/Libraries/AFPClient/Session.swift", workspace_env="/custom/ws"),
-            "Libraries/AFPClient/Session.swift",
+            idx.resolve("/custom/ws/Sources/AFPClient/Session.swift", workspace_env="/custom/ws"),
+            "Sources/AFPClient/Session.swift",
         )
 
     def test_ambiguous_and_external_paths_fall_back_gracefully(self) -> None:
@@ -107,7 +107,7 @@ class PathResolutionTests(unittest.TestCase):
         # Disambiguated with hint.
         self.assertEqual(
             idx.resolve("DiscoveredServer.swift", hint="AppleTalkCore"),
-            "Libraries/AppleTalkCore/Discovery/DiscoveredServer.swift",
+            "Sources/AppleTalkCore/Discovery/DiscoveredServer.swift",
         )
         # prefer_tests disambiguates test vs library file.
         self.assertEqual(
@@ -304,10 +304,10 @@ Test Case 'UtilitiesTests.testUnexplained' failed (0.002 seconds)
 class CompilerAndCrashParsingTests(unittest.TestCase):
     def test_compiler_errors_and_warnings_strip_workspace_and_filter_external_warnings(self) -> None:
         log = """\
-/Users/runner/work/AfterTalk/AfterTalk/Libraries/AppleTalkCore/DDP.swift:44:12: error: cannot find 'missingSymbol' in scope
-/__w/AfterTalk/AfterTalk/Libraries/AFPClient/Session.swift:91:5: warning: immutable value 'x' was never used
+/Users/runner/work/AfterTalk/AfterTalk/Sources/AppleTalkCore/DDP.swift:44:12: error: cannot find 'missingSymbol' in scope
+/__w/AfterTalk/AfterTalk/Sources/AFPClient/Session.swift:91:5: warning: immutable value 'x' was never used
 /__w/AfterTalk/AfterTalk/.build/checkouts/swift-nio/Sources/Foo.swift:10:1: warning: external dependency warning
-/__w/AfterTalk/AfterTalk/Libraries/AppleTalkCore/DDP.swift:100:1: fatal error: could not build module
+/__w/AfterTalk/AfterTalk/Sources/AppleTalkCore/DDP.swift:100:1: fatal error: could not build module
 """
         parser = mod.OutputParser(make_index())
         for line in log.splitlines():
@@ -317,19 +317,19 @@ class CompilerAndCrashParsingTests(unittest.TestCase):
         # External checkout warning is filtered out; 2 errors + 1 in-repo warning remain.
         self.assertEqual(len(diags), 3)
         self.assertEqual(diags[0].level, "error")
-        self.assertEqual(diags[0].file, "Libraries/AppleTalkCore/DDP.swift")
+        self.assertEqual(diags[0].file, "Sources/AppleTalkCore/DDP.swift")
         self.assertEqual(diags[0].line, 44)
         self.assertEqual(diags[0].col, 12)
         self.assertEqual(diags[1].level, "warning")
-        self.assertEqual(diags[1].file, "Libraries/AFPClient/Session.swift")
+        self.assertEqual(diags[1].file, "Sources/AFPClient/Session.swift")
         self.assertEqual(diags[2].level, "error")
         self.assertEqual(diags[2].line, 100)
 
     def test_fatal_errors_and_signal_crashes(self) -> None:
         log = """\
-Libraries/AppleTalkCore/DDP.swift:123: Fatal error: Index out of range
+Sources/AppleTalkCore/DDP.swift:123: Fatal error: Index out of range
 Swift/ContiguousArrayBuffer.swift:690: Fatal error: Index out of range
-Fatal error: Unexpectedly found nil: file Libraries/AFPClient/Session.swift, line 88
+Fatal error: Unexpectedly found nil: file Sources/AFPClient/Session.swift, line 88
 error: Exited with unexpected signal code 11
 """
         parser = mod.OutputParser(make_index())
@@ -338,11 +338,11 @@ error: Exited with unexpected signal code 11
         diags = parser.finalize(139, "Crash Test")
 
         self.assertEqual(len(diags), 4)
-        self.assertEqual(diags[0].file, "Libraries/AppleTalkCore/DDP.swift")
+        self.assertEqual(diags[0].file, "Sources/AppleTalkCore/DDP.swift")
         self.assertEqual(diags[0].line, 123)
         self.assertIsNone(diags[1].file)
         self.assertEqual(diags[1].raw_file, "Swift/ContiguousArrayBuffer.swift")
-        self.assertEqual(diags[2].file, "Libraries/AFPClient/Session.swift")
+        self.assertEqual(diags[2].file, "Sources/AFPClient/Session.swift")
         self.assertEqual(diags[2].line, 88)
         self.assertEqual(diags[3].kind, "Crash")
         self.assertIn("Signal 11", diags[3].title)
@@ -363,8 +363,8 @@ class WasiAndWaylandProofTests(unittest.TestCase):
         log = """\
     45ms PASS S serverStart "Test Server" (12 ms)
    210ms FAIL C discover =:AFPServer@*: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal: 0 !== 1
-    at Object.ok (file:///__w/AfterTalk/AfterTalk/Embed/test/harness.mjs:537:22)
-    at async file:///__w/AfterTalk/AfterTalk/Embed/test/two-stations.mjs:59:5
+    at Object.ok (file:///__w/AfterTalk/AfterTalk/scripts/wasm/test/harness.mjs:537:22)
+    at async file:///__w/AfterTalk/AfterTalk/scripts/wasm/test/two-stations.mjs:59:5
 """
         parser = mod.OutputParser(make_index())
         for line in log.splitlines():
@@ -376,13 +376,13 @@ class WasiAndWaylandProofTests(unittest.TestCase):
         self.assertEqual(len(diags), 1)
         self.assertEqual(diags[0].kind, "WASI Proof")
         # Must prefer two-stations.mjs over harness.mjs.
-        self.assertEqual(diags[0].file, "Embed/test/two-stations.mjs")
+        self.assertEqual(diags[0].file, "scripts/wasm/test/two-stations.mjs")
         self.assertEqual(diags[0].line, 59)
         self.assertEqual(diags[0].col, 5)
 
     def test_node_check_syntax_error_captures_file_and_line(self) -> None:
         log = """\
-/__w/AfterTalk/AfterTalk/Embed/web/p2p-client.js:42
+/__w/AfterTalk/AfterTalk/scripts/wasm/web/p2p-client.js:42
 const broken = ;
                ^
 
@@ -393,7 +393,7 @@ SyntaxError: Unexpected token ';'
             parser.feed_line(line)
         diags = parser.finalize(1, "WebAssembly Embed Proofs")
         self.assertEqual(len(diags), 1)
-        self.assertEqual(diags[0].file, "Embed/web/p2p-client.js")
+        self.assertEqual(diags[0].file, "scripts/wasm/web/p2p-client.js")
         self.assertEqual(diags[0].line, 42)
 
     def test_wayland_proof_pass_and_fail_and_no_false_positive_on_passing_error_text(self) -> None:
@@ -441,16 +441,16 @@ class ProblemMatcherTests(unittest.TestCase):
 
         samples = [
             (
-                "/Users/runner/work/AfterTalk/AfterTalk/Libraries/AFPClient/Session.swift:42:9: error: cannot find 'x'",
-                ("Libraries/AFPClient/Session.swift", "42", "9", "error", "cannot find 'x'"),
+                "/Users/runner/work/AfterTalk/AfterTalk/Sources/AFPClient/Session.swift:42:9: error: cannot find 'x'",
+                ("Sources/AFPClient/Session.swift", "42", "9", "error", "cannot find 'x'"),
             ),
             (
-                "/__w/AfterTalk/AfterTalk/SwiftImGui/Sources/CImGui/imgui/imgui.cpp:100:5: warning: unused variable",
-                ("SwiftImGui/Sources/CImGui/imgui/imgui.cpp", "100", "5", "warning", "unused variable"),
+                "/__w/AfterTalk/AfterTalk/Packages/SwiftImGui/Sources/CImGui/imgui/imgui.cpp:100:5: warning: unused variable",
+                ("Packages/SwiftImGui/Sources/CImGui/imgui/imgui.cpp", "100", "5", "warning", "unused variable"),
             ),
             (
-                "/src/Libraries/Core/Bridge.h:12: fatal error: 'missing.h' file not found",
-                ("Libraries/Core/Bridge.h", "12", None, "error", "'missing.h' file not found"),
+                "/src/Sources/Core/Bridge.h:12: fatal error: 'missing.h' file not found",
+                ("Sources/Core/Bridge.h", "12", None, "error", "'missing.h' file not found"),
             ),
         ]
         for line, (path_suffix, exp_line, exp_col, exp_sev, exp_msg) in samples:
@@ -465,7 +465,7 @@ class ProblemMatcherTests(unittest.TestCase):
 
         # Must not match `note:` lines.
         self.assertIsNone(
-            pat.match("/src/Libraries/AFPClient/Session.swift:42:9: note: did you mean 'y'?")
+            pat.match("/src/Sources/AFPClient/Session.swift:42:9: note: did you mean 'y'?")
         )
 
 
@@ -511,17 +511,17 @@ class EndToEndSubprocessTests(unittest.TestCase):
         index = mod.RepoPathIndex(
             Path("/Users/runner/work/AfterTalk/AfterTalk"),
             [
-                "Libraries/AppleTalkCore/AEP.swift",
-                "Libraries/AFPServer/AFPSessionHandler+FileOps.swift",
+                "Sources/AppleTalkCore/AEP.swift",
+                "Sources/AFPServer/AFPSessionHandler+FileOps.swift",
             ],
         )
         parser = mod.OutputParser(index)
         lines = [
             "WARNING: ThreadSanitizer: data race (pid=4242)\n",
-            "SUMMARY: ThreadSanitizer: data race /Users/runner/work/AfterTalk/AfterTalk/Libraries/AppleTalkCore/AEP.swift:865 in AEPPingClient.pingOnce\n",
+            "SUMMARY: ThreadSanitizer: data race /Users/runner/work/AfterTalk/AfterTalk/Sources/AppleTalkCore/AEP.swift:865 in AEPPingClient.pingOnce\n",
             "==5555==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000014\n",
-            "SUMMARY: AddressSanitizer: heap-buffer-overflow /Users/runner/work/AfterTalk/AfterTalk/Libraries/AFPServer/AFPSessionHandler+FileOps.swift:295:12 in handleRead\n",
-            "/Users/runner/work/AfterTalk/AfterTalk/Libraries/AFPServer/AFPSessionHandler+FileOps.swift:296:18: runtime error: load of misaligned address\n",
+            "SUMMARY: AddressSanitizer: heap-buffer-overflow /Users/runner/work/AfterTalk/AfterTalk/Sources/AFPServer/AFPSessionHandler+FileOps.swift:295:12 in handleRead\n",
+            "/Users/runner/work/AfterTalk/AfterTalk/Sources/AFPServer/AFPSessionHandler+FileOps.swift:296:18: runtime error: load of misaligned address\n",
             # Upstream third-party checkout UBSan noise must be suppressed cleanly.
             "/private/tmp/build/checkouts/swift-nio/Sources/CNIOLLHTTP/c_nio_llhttp.c:2657:37: runtime error: passing zero to __builtin_ctz()\n",
             "SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /private/tmp/build/checkouts/swift-nio/Sources/CNIOLLHTTP/c_nio_llhttp.c:2657:37\n",
@@ -535,16 +535,16 @@ class EndToEndSubprocessTests(unittest.TestCase):
         self.assertFalse(any("c_nio_llhttp" in d.message for d in diags))
 
         tsan_sum = next(d for d in diags if d.kind == "TSan" and d.file is not None)
-        self.assertEqual(tsan_sum.file, "Libraries/AppleTalkCore/AEP.swift")
+        self.assertEqual(tsan_sum.file, "Sources/AppleTalkCore/AEP.swift")
         self.assertEqual(tsan_sum.line, 865)
 
         asan_sum = next(d for d in diags if d.kind == "ASan" and d.file is not None)
-        self.assertEqual(asan_sum.file, "Libraries/AFPServer/AFPSessionHandler+FileOps.swift")
+        self.assertEqual(asan_sum.file, "Sources/AFPServer/AFPSessionHandler+FileOps.swift")
         self.assertEqual(asan_sum.line, 295)
         self.assertEqual(asan_sum.col, 12)
 
         ubsan = next(d for d in diags if d.kind == "UBSan")
-        self.assertEqual(ubsan.file, "Libraries/AFPServer/AFPSessionHandler+FileOps.swift")
+        self.assertEqual(ubsan.file, "Sources/AFPServer/AFPSessionHandler+FileOps.swift")
         self.assertEqual(ubsan.line, 296)
         self.assertEqual(ubsan.col, 18)
 

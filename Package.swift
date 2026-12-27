@@ -26,8 +26,7 @@ var packageTargets: [Target] = [
         name: "Shared",
         dependencies: [
             .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Libraries/Shared"
+        ]
     ),
 
     // AFP Protocol implementation
@@ -41,8 +40,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/AFPProtocol"
+        ]
     ),
 
     // AppleTalk Core - Transport layer and discovery
@@ -53,8 +51,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/AppleTalkCore"
+        ]
     ),
 
     // Apple Network Assistant (ANA) admin client, wire codecs, framebuffer compositor & mock agent
@@ -64,8 +61,7 @@ var packageTargets: [Target] = [
             "AppleTalkCore",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Libraries/AppleNetworkAssistant"
+        ]
     ),
 
     // Farallon / Netopia Timbuktu Pro wire protocol, QDP framebuffer decoder, auth & client
@@ -77,8 +73,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/TimbuktuProtocol"
+        ]
     ),
 
     // Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, AURP)
@@ -89,8 +84,7 @@ var packageTargets: [Target] = [
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/AppleTalkRouter"
+        ]
     ),
 
     // Serverless P2P Trusted Peers (Trystero/Nostr signaling + encrypted UDP hole-punching)
@@ -108,8 +102,7 @@ var packageTargets: [Target] = [
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOWebSocket", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/AppleTalkP2P"
+        ]
     ),
 
     // PAP (Printer Access Protocol), RFC 1179 LPR, and PostScript DSC 2.0 client/server
@@ -121,8 +114,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/PAPProtocol"
+        ]
     ),
 
     // MacIP / KIP Gateway (IP over AppleTalk, DDP type 22 + zero-root userspace NAT)
@@ -134,8 +126,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/MacIPGateway"
+        ]
     ),
 
     // Network Time Server (Classic Mac TimeLord over AppleTalk ATP + RFC 4330 SNTP/NTP)
@@ -147,8 +138,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/TimeServer"
+        ]
     ),
 
     // AppleTalk Remote Access Protocol (ARAP 1.0/2.0) dial-in & serial server (MNP4 + AT modem + RouterPort)
@@ -162,8 +152,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/ARAPServer"
+        ]
     ),
 
     // Program Linking / PPC Toolbox (Remote Apple Events over ADSP & eppc://)
@@ -176,8 +165,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/PPCToolbox"
+        ]
     ),
     // Classic Mac NetBoot Server (TFTP + BSDP ProxyDHCP + optional NetBoot 1.0 BOOTP backed by AFPServer)
     .target(
@@ -188,8 +176,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/NetBootServer"
+        ]
     ),
 
     // Retro HTTP Proxy & TLS Downgrade Bridge (mini stunnel) for Classic Mac internet apps
@@ -201,8 +188,7 @@ var packageTargets: [Target] = [
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/RetroProxy"
+        ]
     ),
     // Utilities
     .target(
@@ -210,7 +196,6 @@ var packageTargets: [Target] = [
         dependencies: [
             .product(name: "BinaryParsing", package: "swift-binary-parsing"),
         ],
-        path: "Libraries/Utilities",
         swiftSettings: [
             .enableExperimentalFeature("Lifetimes"),
         ]
@@ -221,8 +206,7 @@ var packageTargets: [Target] = [
         name: "ClassicMacArchives",
         dependencies: [
             "Utilities",
-        ],
-        path: "Libraries/ClassicMacArchives"
+        ]
     ),
 
     // AFP Server library - AFP file server implementation
@@ -237,8 +221,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/AFPServer"
+        ]
     ),
 
     // AFP Session library - High-level session management for client apps
@@ -250,8 +233,7 @@ var packageTargets: [Target] = [
             "Utilities",
             "Shared",
             .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Libraries/AFPSession"
+        ]
     ),
 
     // Pure-Swift Linux FUSE 3 filesystem & wire protocol for AFP volumes
@@ -261,8 +243,7 @@ var packageTargets: [Target] = [
             "AFPProtocol",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Libraries/AFPFuse"
+        ]
     ),
 
     // Application-facing client services shared by client apps and tests
@@ -279,8 +260,7 @@ var packageTargets: [Target] = [
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/AfterTalkClient"
+        ]
     ),
 
     // Model Context Protocol (MCP) server library built on modelcontextprotocol/swift-sdk
@@ -312,8 +292,7 @@ var packageTargets: [Target] = [
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Libraries/AfterTalkMCP"
+        ]
     ),
 
     // The embedder ABI's station, records and host-backed volume. Plain
@@ -327,8 +306,7 @@ var packageTargets: [Target] = [
             "AFPSession",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Embed/AfterTalkEmbedKit"
+        ]
     ),
 
     // The wasm reactor module (imports, exports, executor). Off WASI it
@@ -339,7 +317,6 @@ var packageTargets: [Target] = [
             "AfterTalkEmbedKit",
             .product(name: "Logging", package: "swift-log"),
         ],
-        path: "Embed/AfterTalkEmbed",
         swiftSettings: [
             .enableExperimentalFeature("Extern"),
         ],
@@ -376,35 +353,29 @@ var packageTargets: [Target] = [
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
             .product(name: "LineNoise", package: "linenoise-swift"),
             .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Apps/AfterTalkCLI"
+        ]
     ),
 
     // Tests - organized by library
     .testTarget(
         name: "AppleTalkCoreTests",
-        dependencies: ["AppleTalkCore", "AFPProtocol"],
-        path: "Tests/AppleTalkCoreTests"
+        dependencies: ["AppleTalkCore", "AFPProtocol"]
     ),
     .testTarget(
         name: "UtilitiesTests",
-        dependencies: ["Utilities"],
-        path: "Tests/UtilitiesTests"
+        dependencies: ["Utilities"]
     ),
     .testTarget(
         name: "ClassicMacArchivesTests",
-        dependencies: ["ClassicMacArchives", "Utilities"],
-        path: "Tests/ClassicMacArchivesTests"
+        dependencies: ["ClassicMacArchives", "Utilities"]
     ),
     .testTarget(
         name: "SharedTests",
-        dependencies: ["Shared"],
-        path: "Tests/SharedTests"
+        dependencies: ["Shared"]
     ),
     .testTarget(
         name: "AFPProtocolTests",
-        dependencies: ["AFPProtocol"],
-        path: "Tests/AFPProtocolTests"
+        dependencies: ["AFPProtocol"]
     ),
     .testTarget(
         name: "AfterTalkClientTests",
@@ -414,28 +385,24 @@ var packageTargets: [Target] = [
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Tests/AfterTalkClientTests"
+        ]
     ),
     .testTarget(
         name: "AFPServerTests",
-        dependencies: ["AFPServer", "AFPProtocol", "AppleTalkCore", "Utilities"],
-        path: "Tests/AFPServerTests"
+        dependencies: ["AFPServer", "AFPProtocol", "AppleTalkCore", "Utilities"]
     ),
     .testTarget(
         name: "AFPSessionTests",
         dependencies: [
             "AFPSession", "AFPProtocol", "AFPServer", "AppleTalkCore", "Shared", "AfterTalkEmbedKit",
             .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Tests/AFPSessionTests"
+        ]
     ),
     .testTarget(
         name: "AFPFuseTests",
         dependencies: [
             "AFPFuse", "AFPProtocol", "AFPServer", "AppleTalkCore", "Utilities", "Shared",
-        ],
-        path: "Tests/AFPFuseTests"
+        ]
     ),
     .testTarget(
         name: "PAPProtocolTests",
@@ -443,8 +410,7 @@ var packageTargets: [Target] = [
             "PAPProtocol", "AppleTalkCore", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Tests/PAPProtocolTests"
+        ]
     ),
     .testTarget(
         name: "MacIPGatewayTests",
@@ -452,8 +418,7 @@ var packageTargets: [Target] = [
             "MacIPGateway", "AppleTalkCore", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Tests/MacIPGatewayTests"
+        ]
     ),
     .testTarget(
         name: "PPCToolboxTests",
@@ -461,8 +426,7 @@ var packageTargets: [Target] = [
             "PPCToolbox", "AppleTalkCore", "AFPProtocol", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Tests/PPCToolboxTests"
+        ]
     ),
     .testTarget(
         name: "TimeServerTests",
@@ -470,8 +434,7 @@ var packageTargets: [Target] = [
             "TimeServer", "AppleTalkCore", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Tests/TimeServerTests"
+        ]
     ),
     .testTarget(
         name: "ARAPServerTests",
@@ -480,8 +443,7 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Tests/ARAPServerTests"
+        ]
     ),
     .testTarget(
         name: "NetBootServerTests",
@@ -489,16 +451,14 @@ var packageTargets: [Target] = [
             "NetBootServer", "AFPServer", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Tests/NetBootServerTests"
+        ]
     ),
     .testTarget(
         name: "AppleTalkRouterTests",
         dependencies: [
             "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
             .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Tests/AppleTalkRouterTests"
+        ]
     ),
     .testTarget(
         name: "AppleTalkP2PTests",
@@ -506,8 +466,7 @@ var packageTargets: [Target] = [
             "AppleTalkP2P", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Tests/AppleTalkP2PTests"
+        ]
     ),
     .testTarget(
         name: "AppleNetworkAssistantTests",
@@ -516,8 +475,7 @@ var packageTargets: [Target] = [
             "AppleTalkCore",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Tests/AppleNetworkAssistantTests"
+        ]
     ),
     .testTarget(
         name: "TimbuktuProtocolTests",
@@ -526,8 +484,7 @@ var packageTargets: [Target] = [
             "AppleTalkCore",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Tests/TimbuktuProtocolTests"
+        ]
     ),
     .testTarget(
         name: "RetroProxyTests",
@@ -536,8 +493,7 @@ var packageTargets: [Target] = [
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
-        ],
-        path: "Tests/RetroProxyTests"
+        ]
     ),
     .testTarget(
         name: "AfterTalkMCPTests",
@@ -564,8 +520,7 @@ var packageTargets: [Target] = [
             "Shared",
             .product(name: "MCP", package: "swift-sdk", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Tests/AfterTalkMCPTests"
+        ]
     ),
 ]
 
@@ -586,7 +541,7 @@ let enableGUI = false
 #endif
 
 if enableGUI {
-    packageDependencies.append(.package(path: "SwiftImGui"))
+    packageDependencies.append(.package(path: "Packages/SwiftImGui"))
     packageTargets.append(
         // GUI client (macOS Metal / Linux SDL3 + OpenGL3)
         .executableTarget(
@@ -615,7 +570,6 @@ if enableGUI {
                 .product(name: "SwiftImGui", package: "SwiftImGui"),
                 .product(name: "Logging", package: "swift-log"),
             ],
-            path: "Apps/AfterTalkGUI",
             exclude: [
                 "Info.plist",
                 "AfterTalk.entitlements",
@@ -642,7 +596,6 @@ if enableGUI {
             dependencies: [
                 .product(name: "SwiftImGui", package: "SwiftImGui"),
             ],
-            path: "Tests/SwiftImGuiTests",
             swiftSettings: [
                 .interoperabilityMode(.Cxx),
             ],

@@ -44,12 +44,9 @@ jobs:
             swift_core:
               - 'Package.swift'
               - 'Package.resolved'
-              - 'Libraries/**'
-              - 'Apps/**'
+              - 'Sources/**'
               - 'Tests/**'
-              - 'SwiftImGui/**'
-              - 'Embed/AfterTalkEmbed/**'
-              - 'Embed/AfterTalkEmbedKit/**'
+              - 'Packages/SwiftImGui/**'
               - '.github/workflows/swift.yml'
               - '.github/scripts/**'
               - '.github/problem-matchers/**'
@@ -57,21 +54,16 @@ jobs:
               - 'project.yml'
               - 'Package.swift'
               - 'Package.resolved'
-              - 'Apps/AfterTalk/**'
-              - 'Apps/AfterTalkGUI/**'
-              - 'Apps/AfterTalkFS/**'
-              - 'Apps/AfterTalkHelper/**'
-              - 'SwiftImGui/**'
-              - 'Libraries/**'
+              - 'Sources/**'
+              - 'Packages/SwiftImGui/**'
               - '.github/workflows/swift.yml'
               - '.github/problem-matchers/**'
             wayland_gui:
               - 'Package.swift'
               - 'Package.resolved'
-              - 'Apps/AfterTalkGUI/**'
-              - 'SwiftImGui/**'
+              - 'Sources/**'
+              - 'Packages/SwiftImGui/**'
               - 'Tests/SwiftImGuiTests/**'
-              - 'Libraries/**'
               - 'scripts/test-wayland-headless.sh'
               - '.github/workflows/swift.yml'
               - '.github/scripts/**'
@@ -79,13 +71,16 @@ jobs:
             wasm:
               - 'Package.swift'
               - 'Package.resolved'
-              - 'Embed/**'
-              - 'Libraries/Shared/**'
-              - 'Libraries/Utilities/**'
-              - 'Libraries/AppleTalkCore/**'
-              - 'Libraries/AFPProtocol/**'
-              - 'Libraries/AFPServer/**'
-              - 'Libraries/AFPSession/**'
+              - 'Sources/AfterTalkEmbed/**'
+              - 'Sources/AfterTalkEmbedKit/**'
+              - 'Sources/Shared/**'
+              - 'Sources/Utilities/**'
+              - 'Sources/AppleTalkCore/**'
+              - 'Sources/AFPProtocol/**'
+              - 'Sources/AFPServer/**'
+              - 'Sources/AFPSession/**'
+              - 'scripts/build-wasm.sh'
+              - 'scripts/wasm/**'
               - '.github/workflows/swift.yml'
               - '.github/scripts/**'
 
@@ -342,7 +337,7 @@ jobs:
           echo "$PWD/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
       - name: Build, shrink and run the proof
-        run: python3 .github/scripts/annotate-swift-test.py --title "WebAssembly Embed (build + proofs)" -- Embed/build.sh
+        run: python3 .github/scripts/annotate-swift-test.py --title "WebAssembly Embed (build + proofs)" -- scripts/build-wasm.sh
 
       - name: Upload the module
         uses: actions/upload-artifact@v4

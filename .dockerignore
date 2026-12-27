@@ -3,12 +3,12 @@
 .swiftpm/
 DerivedData/
 AfterTalk.xcodeproj/
-Apps/AfterTalkFS/
-Apps/AfterTalkHelper/
-Apps/AfterTalkGUI/
-SwiftImGui/
+Sources/AfterTalkFS/
+Sources/AfterTalkHelper/
+Sources/AfterTalkGUI/
+Packages/SwiftImGui/
 AfterTalkDriver/
-Documentation/
+docs/
 *.log
 *.profraw
 .DS_Store
