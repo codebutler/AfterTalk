@@ -103,10 +103,13 @@ p {
   margin: 0;
 }
 .actions {
+  position: relative;
+  z-index: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 22px;
-  margin: 36px 0 0 4px;
+  align-items: center;
+  gap: 18px;
+  margin: 34px 0 0 4px;
 }
 figcaption {
   font-size: 14px;
@@ -159,15 +162,34 @@ figcaption {
 }
 /* Segmented Platinum bevel buttons share their inner borders. */
 .platform {
-  display: flex;
+  display: inline-flex;
   position: relative;
 }
 .platform .bevel {
-  min-width: 92px;
-  padding-block: 6px;
+  position: relative;
+  min-width: 84px;
+  padding: 5px 14px;
+  border-radius: 0;
+}
+.platform .bevel:first-child {
+  border-radius: 2px 0 0 2px;
+}
+.platform .bevel:last-child {
+  border-radius: 0 2px 2px 0;
 }
 .platform .bevel + .bevel {
   margin-left: -1px;
+}
+.platform .bevel[aria-pressed='true'],
+.platform .bevel:focus-visible {
+  z-index: 1;
+}
+
+/* Crisp Classic Mac OS 9 32x32 pixel-art icons */
+.pixel-icon {
+  image-rendering: pixelated;
+  flex: none;
+  display: block;
 }
 
 /* File sharing */
@@ -183,9 +205,9 @@ figcaption {
   padding: 64px 0;
 }
 .mark {
-  width: 48px;
-  height: 48px;
-  margin-bottom: 10px;
+  width: 64px;
+  height: 64px;
+  margin-bottom: 12px;
 }
 .split a {
   margin-top: 6px;
@@ -229,15 +251,21 @@ figcaption {
 .gallery h2 {
   margin-top: 28px;
   font-size: clamp(40px, 3.8vw, 52px);
+  transform: none;
 }
 .gallery h2 a {
   color: inherit;
   font-weight: 400;
-  gap: 18px;
+  gap: 14px;
 }
-.gallery h2 svg {
-  width: 36px;
-  height: 36px;
+.gallery h2 a span {
+  display: inline-block;
+  transform: scaleX(0.88);
+  transform-origin: left;
+}
+.gallery h2 img.pixel-icon {
+  width: 32px;
+  height: 32px;
 }
 .gallery h2 a:hover {
   color: var(--blue);
@@ -260,13 +288,12 @@ figcaption {
 }
 .topics a {
   gap: 14px;
-  padding: 14px 0;
+  padding: 12px 0;
   border-top: 1px solid var(--line);
 }
-.topics a svg:first-child {
-  width: 24px;
-  height: 24px;
-  color: var(--ink);
+.topics a img.pixel-icon {
+  width: 32px;
+  height: 32px;
 }
 .topics a span {
   flex: auto;

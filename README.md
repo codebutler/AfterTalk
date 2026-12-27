@@ -13,9 +13,9 @@
   <a href="LICENSE">License</a>
 </p>
 
-Connect vintage Macs with the modern world. File sharing, printing, web browsing,
-remote screen control, and more. Link AppleTalk networks with friends over the internet.
-Automate with AI agents and AppleScript.
+Everything you need to connect vintage Macs with the modern world. File sharing,
+printing, web browsing, remote screen control, and more. Link AppleTalk networks with
+friends over the internet. Automate with AI agents and AppleScript.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-action-dark.png">
@@ -74,7 +74,7 @@ apps to modern services.
 [Set up browsing, mail and chat](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) ·
 [Get online over AppleTalk](docs/REFERENCE.md#macip-gateway-aft-macip)
 
-## Easy peering
+## Internet peering
 
 Link your vintage Mac network directly to a friend’s over the internet with a single
 invite code — no port forwarding, VPN, or central server required. Their Macs show up
@@ -156,7 +156,7 @@ to choose which tools it can use or turn on read-only access.
 | Program Linking, AppleScript Engine & Platinum Script Editor | [Program Linking (`aft ppc`)](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc) |
 | Retro Web Proxy & TLS Bridge (HTTPS, HTML/CSS rewriting, Wayback, IRC/mail) | [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) |
 | MacIP Gateway (IPv4 NAT over AppleTalk for MacTCP & Open Transport) | [MacIP Gateway (`aft macip`)](docs/REFERENCE.md#macip-gateway-aft-macip) |
-| Easy Peering / Trusted Peers (serverless encrypted P2P AppleTalk) | [Serverless P2P Trusted Peers (`aft p2p`)](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |
+| Internet Peering / Trusted Peers (serverless encrypted P2P AppleTalk) | [Serverless P2P Trusted Peers (`aft p2p`)](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |
 | AppleTalk discovery, zones, AEP ping & Packet Monitor | [AppleTalk Operations (`aft talk`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
 | Phase 2 AppleTalk Router (EtherTalk, LToUDP, TashTalk, AURP) | [AppleTalk Router (`aft router`)](docs/REFERENCE.md#built-in-appletalk-router-aft-router) |
 | Dial-In Server (ARAP 1.0/2.0 & PPP with auto-detection) | [ARAP & PPP Dial-In (`aft talk arap`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |

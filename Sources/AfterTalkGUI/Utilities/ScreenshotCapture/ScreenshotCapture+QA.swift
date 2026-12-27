@@ -106,6 +106,28 @@ extension ScreenshotCapture {
         appState.setMainWindowCompact(false, persist: false)
 
         // 1. Classic Mac OS 9 Chooser (AppleShare with On Network + Saved Servers sections)
+        appState.savedServerStore.seedDemo([
+            SavedServer(
+                name: "PowerBook 1400",
+                transportType: "tcp",
+                host: "192.168.1.42",
+                port: 548,
+                interface: nil,
+                isGuest: false,
+                username: "alex",
+                lastVolume: "Macintosh HD"
+            ),
+            SavedServer(
+                name: "Macintosh IIci",
+                transportType: "ethertalk",
+                host: "65280.12.254",
+                port: 548,
+                interface: "en0",
+                isGuest: true,
+                username: "",
+                lastVolume: "System 7"
+            ),
+        ])
         appState.appleTalkBrowsingMode = 1
         appState.browseScope = .automatic
         let demoNBPEntries: [DiscoveredServer] = [

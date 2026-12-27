@@ -15,6 +15,11 @@ AfterTalk shares a folder on your Mac or Linux computer as a disk that vintage M
 
 To connect by IP address as well, select **Enable TCP/IP**. Mac OS 8.5 through 9 can also find the server in Network Browser if you select **Advertise via SLP**.
 
+![AppleShare settings in AfterTalk sharing two folders over AppleTalk and TCP/IP with Bonjour and SLP enabled](/AfterTalk/gui/light/appleshare.png)
+![AppleShare settings in AfterTalk sharing two folders over AppleTalk and TCP/IP with Bonjour and SLP enabled](/AfterTalk/gui/dark/appleshare.png)
+
+*AppleShare file sharing settings in AfterTalk*
+
 ## Open the disk on the vintage Mac
 
 1. Choose **Apple menu → Chooser**, make sure AppleTalk is **Active** and select **AppleShare**.

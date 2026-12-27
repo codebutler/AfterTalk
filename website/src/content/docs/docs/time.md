@@ -20,6 +20,11 @@ AfterTalk can set a vintage Mac’s clock over the network. Mac OS 8.5 through 9
 
 You can enable both services if your Macs span several generations.
 
+![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running alongside recent client syncs](/AfterTalk/gui/light/time.png)
+![Time Server settings in AfterTalk with TimeLord over AppleTalk and the local SNTP responder running alongside recent client syncs](/AfterTalk/gui/dark/time.png)
+
+*Time Server settings and recent syncs in AfterTalk*
+
 ## Check the server from Terminal
 
 Run this on the host to test its network time responder. To test from another computer, substitute the host’s local IP address.
