@@ -224,8 +224,16 @@ struct TelemetryClientTests {
                 == .skip(reason: "disabled during screenshot capture")
         )
         #expect(
+            TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: ["AFTERTALK_SCREENSHOT_MODE": "1"], isDebugBuild: false)
+                == .skip(reason: "disabled in AFTERTALK_SCREENSHOT_MODE")
+        )
+        #expect(
             TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: ["AFTERTALK_WAYLAND_DEMO": "1"], isDebugBuild: false)
                 == .skip(reason: "disabled during Wayland demo run")
+        )
+        #expect(
+            TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: ["AFTERTALK_IDLE_PURITY_CHECK": "1"], isDebugBuild: false)
+                == .skip(reason: "disabled during idle purity check")
         )
         #expect(
             TelemetryEnvironmentPolicy.evaluate(isEnabled: true, environment: [:], isDebugBuild: true)
@@ -368,8 +376,404 @@ struct TelemetryClientTests {
         #expect(received.uri == "/v3/com.codebutler/")
     }
     #endif
+
+    // MARK: - 24-Hour Heartbeat & Surface Tests
+
+    @Test("Default heartbeat interval is 24 hours (86,400 seconds)")
+    func defaultHeartbeatIntervalIs24Hours() {
+        #expect(TelemetryClient.defaultHeartbeatInterval == .seconds(86_400))
+    }
+
+    @Test("Surface parameter (gui vs cli-server) encodes cleanly on launch and heartbeat with zero PII")
+    func surfaceParameterEncodesCleanlyWithZeroPII() throws {
+        let context = TelemetryDeviceContext(
+            operatingSystem: "macOS",
+            platform: "macOS",
+            systemVersion: "macOS 26.0.0",
+            systemMajorVersion: "macOS 26",
+            systemMajorMinorVersion: "macOS 26.0",
+            architecture: "arm64",
+            appVersion: "1.2.3",
+            isDebug: false
+        )
+
+        let guiParams = context.telemetryParameters()
+        #expect(guiParams["surface"] == .string("gui"))
+
+        let cliContext = TelemetryDeviceContext(
+            operatingSystem: "Linux",
+            platform: "Linux",
+            systemVersion: "Ubuntu 24.04",
+            systemMajorVersion: "Ubuntu 24",
+            systemMajorMinorVersion: "Ubuntu 24.04",
+            architecture: "x86_64",
+            appVersion: "1.2.3",
+            isDebug: false,
+            surface: .cliServer
+        )
+        let cliEvent = TelemetryEvent(
+            appID: TelemetryConfig.defaultAppID,
+            clientUser: TelemetryClient.hashUserIdentifier("cli-install-id"),
+            type: TelemetryEvent.heartbeatType,
+            sessionID: "CLI-HB-1",
+            isTestMode: false,
+            parameters: cliContext.telemetryParameters()
+        )
+
+        let data = try TelemetryEvent.encodeBatchJSON([cliEvent])
+        let decoded = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        let obj = try #require(decoded?.first)
+
+        #expect(obj["type"] as? String == "app.heartbeat")
+        #expect(obj["surface"] as? String == "cli-server")
+        // Verify strictly coarse keys only — no hostnames, usernames, IPs, paths, or CLI args.
+        let allowedKeys: Set<String> = [
+            "appID",
+            "clientUser",
+            "receivedAt",
+            "type",
+            "sessionID",
+            "isTestMode",
+            "surface",
+            "TelemetryDeck.AppInfo.version",
+            "TelemetryDeck.Device.operatingSystem",
+            "TelemetryDeck.Device.platform",
+            "TelemetryDeck.Device.systemVersion",
+            "TelemetryDeck.Device.systemMajorVersion",
+            "TelemetryDeck.Device.systemMajorMinorVersion",
+            "TelemetryDeck.Device.architecture",
+            "TelemetryDeck.RunContext.isDebug",
+        ]
+        #expect(Set(obj.keys) == allowedKeys)
+    }
+
+    @Test("Heartbeat sends periodically at configured interval and stops cleanly on stopHeartbeat()")
+    func heartbeatPeriodicSendingAndCleanStop() async throws {
+        let transport = RecordingTelemetryTransport()
+        let client = TelemetryClient(
+            config: TelemetryConfig(isTestMode: false),
+            store: InMemoryTelemetryPreferencesStore(isTelemetryEnabled: true, installIdentifier: "hb-uuid"),
+            transport: transport,
+            surface: .gui
+        )
+
+        let tickCounter = TickWaiter(target: 3)
+        await client.startHeartbeat(
+            interval: .milliseconds(20),
+            environmentProvider: { [:] },
+            isDebugBuild: false,
+            onTick: { result in
+                if case .sent = result {
+                    await tickCounter.record()
+                }
+            }
+        )
+        #expect(await client.isHeartbeatRunning == true)
+
+        await tickCounter.wait()
+        await client.stopHeartbeat()
+        #expect(await client.isHeartbeatRunning == false)
+
+        let countAtStop = await transport.requestCount()
+        #expect(countAtStop >= 3)
+
+        // Wait several intervals after stopping and confirm no additional requests fire.
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(await transport.requestCount() == countAtStop)
+
+        // Verify payload shape of emitted heartbeat events.
+        let payloads = await transport.decodedEvents()
+        let first = try #require(payloads.first)
+        #expect(first["type"] == .string(TelemetryEvent.heartbeatType))
+        #expect(first["surface"] == .string("gui"))
+        #expect(first["clientUser"] == .string(TelemetryClient.hashUserIdentifier("hb-uuid")))
+    }
+
+    @Test("Disabling telemetryEnabled mid-run immediately suppresses subsequent heartbeat ticks")
+    func disablingTelemetryMidRunSuppressesHeartbeats() async throws {
+        let transport = RecordingTelemetryTransport()
+        let client = TelemetryClient(
+            config: TelemetryConfig(isTestMode: false),
+            store: InMemoryTelemetryPreferencesStore(isTelemetryEnabled: true, installIdentifier: "midrun-uuid"),
+            transport: transport,
+            surface: .gui
+        )
+
+        let firstTickWaiter = TickWaiter(target: 1)
+        let skippedWaiter = TickWaiter(target: 2)
+        await client.startHeartbeat(
+            interval: .milliseconds(20),
+            environmentProvider: { [:] },
+            isDebugBuild: false,
+            onTick: { result in
+                switch result {
+                case .sent:
+                    await firstTickWaiter.record()
+                case .skipped(let reason) where reason == "disabled by user preference":
+                    await skippedWaiter.record()
+                default:
+                    break
+                }
+            }
+        )
+
+        await firstTickWaiter.wait()
+        await client.setEnabled(false)
+        let countAfterDisable = await transport.requestCount()
+
+        // Wait for at least two post-disable ticks to be evaluated and skipped.
+        await skippedWaiter.wait()
+        await client.stopHeartbeat()
+
+        // Zero additional network requests after opt-out.
+        #expect(await transport.requestCount() == countAfterDisable)
+    }
+
+    @Test("Environment guards suppress heartbeat completely (DO_NOT_TRACK, AFTERTALK_NO_TELEMETRY, CAPTURE, SCREENSHOT, IDLE_PURITY, CI)")
+    func environmentGuardsSuppressHeartbeat() async throws {
+        let suppressedEnvironments: [(String, [String: String])] = [
+            ("DO_NOT_TRACK", ["DO_NOT_TRACK": "1"]),
+            ("AFTERTALK_NO_TELEMETRY", ["AFTERTALK_NO_TELEMETRY": "1"]),
+            ("AFTERTALK_CAPTURE_DIR", ["AFTERTALK_CAPTURE_DIR": "/tmp/shots"]),
+            ("AFTERTALK_SCREENSHOT_MODE", ["AFTERTALK_SCREENSHOT_MODE": "1"]),
+            ("AFTERTALK_IDLE_PURITY_CHECK", ["AFTERTALK_IDLE_PURITY_CHECK": "1"]),
+            ("CI", ["CI": "true"]),
+        ]
+
+        for (_, env) in suppressedEnvironments {
+            let transport = RecordingTelemetryTransport()
+            let client = TelemetryClient(
+                config: TelemetryConfig(isTestMode: false),
+                store: InMemoryTelemetryPreferencesStore(isTelemetryEnabled: true, installIdentifier: "env-uuid"),
+                transport: transport,
+                surface: .cliServer
+            )
+
+            // Direct single-tick check
+            let direct = await client.sendHeartbeatIfAllowed(environment: env, isDebugBuild: false)
+            if case .skipped = direct {
+                // expected
+            } else {
+                Issue.record("Expected heartbeat skip for env \(env), got \(direct)")
+            }
+
+            // Periodic heartbeat loop check
+            let skipWaiter = TickWaiter(target: 2)
+            await client.startHeartbeat(
+                interval: .milliseconds(15),
+                environmentProvider: { env },
+                isDebugBuild: false,
+                onTick: { result in
+                    if case .skipped = result {
+                        await skipWaiter.record()
+                    }
+                }
+            )
+            await skipWaiter.wait()
+            await client.stopHeartbeat()
+
+            #expect(await transport.requestCount() == 0)
+        }
+    }
+
+    @Test("Idempotent startHeartbeat() never creates duplicate timers")
+    func startHeartbeatIsIdempotent() async throws {
+        let transport = RecordingTelemetryTransport()
+        let sleepRecorder = SleepInvocationCounter()
+        let client = TelemetryClient(
+            config: TelemetryConfig(isTestMode: false),
+            store: InMemoryTelemetryPreferencesStore(isTelemetryEnabled: true, installIdentifier: "idem-uuid"),
+            transport: transport,
+            surface: .gui,
+            sleep: { duration in
+                await sleepRecorder.recordStart()
+                do {
+                    try await Task.sleep(for: duration)
+                    await sleepRecorder.recordEnd()
+                } catch {
+                    await sleepRecorder.recordEnd()
+                    throw error
+                }
+            }
+        )
+
+        let twoTicks = TickWaiter(target: 2)
+        // Call startHeartbeat multiple times concurrently/sequentially.
+        await client.startHeartbeat(
+            interval: .milliseconds(25),
+            environmentProvider: { [:] },
+            isDebugBuild: false,
+            onTick: { _ in await twoTicks.record() }
+        )
+        await client.startHeartbeat(
+            interval: .milliseconds(25),
+            environmentProvider: { [:] },
+            isDebugBuild: false,
+            onTick: { _ in await twoTicks.record() }
+        )
+        await client.startHeartbeat(
+            interval: .milliseconds(25),
+            environmentProvider: { [:] },
+            isDebugBuild: false,
+            onTick: { _ in await twoTicks.record() }
+        )
+
+        await twoTicks.wait()
+        await client.stopHeartbeat()
+
+        // If duplicate timers were spawned, max concurrent sleeps would exceed 1.
+        #expect(await sleepRecorder.maxConcurrent() == 1)
+    }
+
+    @Test("withHeartbeat sends cli-server launch + heartbeats and cancels cleanly on exit and error")
+    func withHeartbeatLifecycle() async throws {
+        let transport = RecordingTelemetryTransport()
+        let client = TelemetryClient(
+            config: TelemetryConfig(isTestMode: false),
+            store: InMemoryTelemetryPreferencesStore(isTelemetryEnabled: true, installIdentifier: "cli-uuid"),
+            transport: transport,
+            surface: .cliServer
+        )
+
+        let twoHeartbeats = TickWaiter(target: 2)
+        let value = await client.withHeartbeat(
+            interval: .milliseconds(20),
+            surface: .cliServer,
+            environmentProvider: { [:] },
+            isDebugBuild: false,
+            onTick: { result in
+                if case .sent = result {
+                    await twoHeartbeats.record()
+                }
+            },
+            operation: {
+                await twoHeartbeats.wait()
+                return "done"
+            }
+        )
+
+        #expect(value == "done")
+        #expect(await client.isHeartbeatRunning == false)
+
+        let events = await transport.decodedEvents()
+        let types = events.compactMap { event -> String? in
+            if case .string(let v) = event["type"] { return v }
+            return nil
+        }
+        let surfaces = events.compactMap { event -> String? in
+            if case .string(let v) = event["surface"] { return v }
+            return nil
+        }
+        #expect(types.contains(TelemetryEvent.sessionStartedType))
+        #expect(types.contains(TelemetryEvent.heartbeatType))
+        #expect(!surfaces.isEmpty)
+        #expect(surfaces.allSatisfy { $0 == "cli-server" })
+
+        let countAfterExit = await transport.requestCount()
+        try await Task.sleep(for: .milliseconds(70))
+        #expect(await transport.requestCount() == countAfterExit)
+
+        // Verify thrown errors also cancel heartbeat cleanly.
+        struct SampleError: Error {}
+        await #expect(throws: SampleError.self) {
+            try await client.withHeartbeat(
+                interval: .milliseconds(20),
+                surface: .cliServer,
+                sendInitialLaunch: false,
+                environmentProvider: { [:] },
+                isDebugBuild: false,
+                operation: {
+                    throw SampleError()
+                }
+            )
+        }
+        #expect(await client.isHeartbeatRunning == false)
+    }
     #endif
 }
+
+// MARK: - Deterministic Heartbeat Test Doubles
+
+#if !os(WASI)
+private actor RecordingTelemetryTransport: TelemetryHTTPTransport {
+    private var bodies: [Data] = []
+    private let statusCode: Int
+
+    init(statusCode: Int = 200) {
+        self.statusCode = statusCode
+    }
+
+    func postJSON(_ body: Data, to url: URL, timeoutSeconds: Int) async throws -> Int {
+        bodies.append(body)
+        return statusCode
+    }
+
+    func requestCount() -> Int {
+        bodies.count
+    }
+
+    func decodedEvents() -> [[String: TelemetryParameterValue]] {
+        let decoder = JSONDecoder()
+        var result: [[String: TelemetryParameterValue]] = []
+        for body in bodies {
+            if let arr = try? decoder.decode([[String: TelemetryParameterValue]].self, from: body) {
+                result.append(contentsOf: arr)
+            }
+        }
+        return result
+    }
+}
+
+private actor TickWaiter {
+    private let target: Int
+    private var count: Int = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(target: Int) {
+        self.target = target
+    }
+
+    func record() {
+        count += 1
+        if count >= target {
+            let toResume = waiters
+            waiters.removeAll()
+            for cont in toResume {
+                cont.resume()
+            }
+        }
+    }
+
+    func wait() async {
+        if count >= target {
+            return
+        }
+        await withCheckedContinuation { cont in
+            waiters.append(cont)
+        }
+    }
+}
+
+private actor SleepInvocationCounter {
+    private var active: Int = 0
+    private var maxActive: Int = 0
+
+    func recordStart() {
+        active += 1
+        if active > maxActive {
+            maxActive = active
+        }
+    }
+
+    func recordEnd() {
+        active = max(0, active - 1)
+    }
+
+    func maxConcurrent() -> Int {
+        maxActive
+    }
+}
+#endif
 
 // MARK: - Local Loopback HTTP Test Server
 

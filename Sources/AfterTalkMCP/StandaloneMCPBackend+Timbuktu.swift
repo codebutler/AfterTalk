@@ -27,7 +27,7 @@ extension StandaloneMCPBackend {
         let timeoutDur = Duration.milliseconds(max(300, Int((timeoutSeconds * 1000.0).rounded())))
 
         if case .etherTalk(let iface) = tx {
-            let device = try PlatformFactory.createRawEthernetDevice(
+            let device = try await PlatformFactory.createRawEthernetDeviceAsync(
                 interface: iface,
                 promiscuous: true,
                 enableSNAPFilter: true
@@ -352,7 +352,7 @@ extension StandaloneMCPBackend {
         let tx = try resolveAppleTalkTransport(transport)
         let directAddr = parseDottedAppleTalk(trimmed)
         if case .etherTalk(let iface) = tx {
-            let device = try PlatformFactory.createRawEthernetDevice(
+            let device = try await PlatformFactory.createRawEthernetDeviceAsync(
                 interface: iface,
                 promiscuous: true,
                 enableSNAPFilter: true

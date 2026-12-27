@@ -699,7 +699,9 @@ public actor NostrRelayPool: SignalingTransport {
 
     public init(relayURLs: [String] = TrysteroTopics.defaultRelays) {
         self.relayURLs = relayURLs.isEmpty ? TrysteroTopics.defaultRelays : relayURLs
-        self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        // Use SwiftNIO's shared singleton event-loop group so `deinit` never has to call
+        // blocking `syncShutdownGracefully()` on a Swift cooperative thread.
+        self.group = MultiThreadedEventLoopGroup.singleton
         var sec = Data(count: 32)
         for i in 0..<32 { sec[i] = UInt8.random(in: 0...255) }
         self.ephemeralNostrSecret = sec
@@ -711,10 +713,6 @@ public actor NostrRelayPool: SignalingTransport {
             initialMap[url] = SignalingRelayStatus(url: url, state: .disconnected)
         }
         self.relayStatusMap = initialMap
-    }
-
-    deinit {
-        try? group.syncShutdownGracefully()
     }
 
     public func start() async {

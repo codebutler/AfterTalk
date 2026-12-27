@@ -83,7 +83,7 @@ extension SettingsScreen {
         }()
 
         let portEditorHeight: Float = {
-            guard selIdx >= 0 && selIdx < router.ports.count else { return 54 }
+            guard selIdx >= 0 && selIdx < router.ports.count else { return 49 }
             let draft = router.ports[selIdx]
             let hasNetRow = !draft.kind.isExterior && draft.seedMode != .nonSeed
             switch draft.kind {
@@ -94,18 +94,18 @@ extension SettingsScreen {
                     useCustomPath: router.customSerialPathPortIDs.contains(draft.id)
                 )
                 if customOpen {
-                    return hasNetRow ? 148 : 122
+                    return hasNetRow ? 133 : 107
                 }
-                return hasNetRow ? 120 : 94
+                return hasNetRow ? 107 : 81
             case .etherTalk, .ltoUDP:
-                return hasNetRow ? 120 : 94
+                return hasNetRow ? 107 : 81
             case .aurp, .p2p, .arap:
-                return 94
+                return 81
             }
         }()
         let errorReserve: Float = router.errorMessage.isEmpty ? 0 : 24
-        // Add/Remove row (~32) + spacing (~12) + Port Settings box
-        let tableHeight = max(110, (UI.contentRegionAvail.y - 44 - portEditorHeight - errorReserve).rounded(.down))
+        // Add/Remove row (~30) + spacing (8) + Port Settings box
+        let tableHeight = max(110, (UI.contentRegionAvail.y - 38 - portEditorHeight - errorReserve).rounded(.down))
 
         ListFontScope { [self] in
             Table(
@@ -234,10 +234,10 @@ extension SettingsScreen {
         Spacing()
 
         ContentRegion { [self] rem in
-            let statusReserve: Float = canEdit ? 0 : 20
+            let statusReserve: Float = canEdit ? 0 : 17
             let errorReserve: Float = router.errorMessage.isEmpty ? 0 : 24
-            // Input row (~30) + Classic Mac software footer (~24)
-            let tableH = max(120, (rem.y - 54 - statusReserve - errorReserve).rounded(.down))
+            // Spacing (8) + Input row (26) + Classic Mac software footer (Spacing 4 + Geneva 13 = 17)
+            let tableH = max(120, (rem.y - 51 - statusReserve - errorReserve).rounded(.down))
 
             ListFontScope { [self] in
                 Table(

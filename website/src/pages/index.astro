@@ -1,34 +1,20 @@
 ---
-import ThemeProvider from '@astrojs/starlight/components/ThemeProvider.astro';
-import Install from '../components/Install.astro';
+import ThemeProvider from '../components/ThemeProvider.astro';
 import PlatinumImage from '../components/PlatinumImage.astro';
 import Nav from '../components/Nav.astro';
 import Zoom from '../components/Zoom.astro';
-import Folder from '../assets/icons/folder.svg';
-import Print from '../assets/icons/print.svg';
-import Desktop from '../assets/icons/desktop.svg';
-import Globe from '../assets/icons/globe.svg';
-import Users from '../assets/icons/users-group.svg';
-import Phone from '../assets/icons/phone.svg';
-import Network from '../assets/icons/network.svg';
-import Drive from '../assets/icons/hard-drive.svg';
-import Clock from '../assets/icons/clock.svg';
-import Lock from '../assets/icons/lock.svg';
-import Search from '../assets/icons/search.svg';
-import CheckCircle from '../assets/icons/check-circle.svg';
-import Download from '../assets/icons/download.svg';
 import Next from '../assets/icons/chevron-right.svg';
 import '../common.css';
 import '../home.css';
 
 const base = import.meta.env.BASE_URL;
 const description =
-  'Connect vintage Macs with the modern world. File sharing, printing, web browsing, remote screen control, and more. Link AppleTalk networks with friends over the internet. Automate with AI agents and AppleScript.';
+  'Everything you need to connect vintage Macs with the modern world. File sharing, printing, web browsing, remote screen control, and more. Link AppleTalk networks with friends over the internet. Automate with AI agents and AppleScript.';
 const features = [
   {
     slug: 'printing',
     title: 'Printing',
-    Icon: Print,
+    icon: 'laserWriter_32.png',
     image: { src: 'classic/chooser-printer.png', width: 474, height: 321 },
     alt: 'The Mac OS 9.2.2 Chooser with AfterTalk ImageWriter II available as a printer',
     text: 'Print in both directions: print from classic Mac apps to PDF files or a modern printer on your computer, or send files from your modern computer to a vintage AppleTalk printer.',
@@ -36,7 +22,7 @@ const features = [
   {
     slug: 'remote',
     title: 'Remote control',
-    Icon: Desktop,
+    icon: 'remoteControl_32.png',
     image: { gui: 'remote' },
     alt: 'The Remote Control list in AfterTalk with five vintage Macs and the Observe and Control buttons',
     text: 'See a vintage Mac’s screen in a window and control it with your own keyboard and mouse. You can also show a window from your computer on the vintage Mac’s screen.',
@@ -44,29 +30,29 @@ const features = [
   {
     slug: 'retro-proxy',
     title: 'Web browsing',
-    Icon: Globe,
+    icon: 'proxy_32.png',
     image: { src: 'classic/internet-explorer.png', width: 845, height: 653 },
     alt: 'Internet Explorer 5 on Mac OS 9.2.2 showing the Hacker News front page through AfterTalk',
     text: 'Browse current websites in Netscape or Internet Explorer. AfterTalk loads each page, simplifies its layout and converts its images so the older browser can display them.',
   },
   {
     slug: 'peers',
-    title: 'Easy peering',
-    Icon: Users,
+    title: 'Internet peering',
+    icon: 'peers_32.png',
     image: { gui: '09-peers' },
     alt: 'Trusted peers in AfterTalk with their connection status and shared services',
     text: 'Link your vintage Mac network directly to a friend’s over the internet with a single invite code. Their Macs show up right in your Chooser to share files, print across town, or play classic LAN games like Marathon and Bolo without port forwarding or a VPN.',
   },
 ];
 const guides = [
-  ['transports', Network, 'Connect Macs over Ethernet, LocalTalk or USB'],
-  ['mounts', Drive, 'Open a vintage Mac’s disks in Finder or on Linux'],
-  ['dial-in', Phone, 'Connect a Mac by modem or serial cable'],
-  ['macip', Globe, 'Get a LocalTalk Mac online'],
-  ['tls-bridge', Lock, 'Connect classic mail, news and chat apps'],
-  ['network-tools', Search, 'Inspect AppleTalk zones, nodes and packets'],
-  ['time', Clock, 'Set a vintage Mac’s clock from your computer'],
-  ['compatibility', CheckCircle, 'Supported vintage Macs and operating systems'],
+  ['transports', 'appleTalk_32.png', 'Connect Macs over Ethernet, LocalTalk or USB'],
+  ['mounts', 'finder_32.png', 'Open a vintage Mac’s disks in Finder or on Linux'],
+  ['dial-in', 'modem_32.png', 'Connect a Mac by modem or serial cable'],
+  ['macip', 'macip_32.png', 'Get a LocalTalk Mac online'],
+  ['tls-bridge', 'proxy_32.png', 'Connect classic mail, news and chat apps'],
+  ['network-tools', 'tools_32.png', 'Inspect AppleTalk zones, nodes and packets'],
+  ['time', 'time_32.png', 'Set a vintage Mac’s clock from your computer'],
+  ['compatibility', 'devices_32.png', 'Supported vintage Macs and operating systems'],
 ] as const;
 ---
 
@@ -82,6 +68,11 @@ const guides = [
     <meta property="og:title" content="AfterTalk" />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={new URL(base + 'gui/light/aftertalk-action.png', Astro.site)} />
+    <script
+      src="https://cdn.telemetrydeck.com/websdk/telemetrydeck.min.js"
+      data-app-id="857FBB68-712A-45A8-8E16-832D1D81ADC8"
+      defer
+    ></script>
     <ThemeProvider />
   </head>
   <body>
@@ -98,9 +89,7 @@ const guides = [
             <p>{description}</p>
             <div class="actions">
               <a class="button default" href={base + 'docs/start/'}>Get started</a>
-              <a class="button" href="https://github.com/codebutler/AfterTalk/releases/latest">
-                <Download aria-hidden="true" /> Download
-              </a>
+              <a class="button" href="https://github.com/codebutler/AfterTalk/releases/latest">Download</a>
             </div>
           </div>
           <div class="preview">
@@ -134,7 +123,14 @@ const guides = [
       <section class="sharing">
         <div class="split wrap">
           <div>
-            <Folder class="mark" aria-hidden="true" />
+            <img
+              class="mark pixel-icon"
+              src={base + 'icons/fileSharing_32.png'}
+              width="64"
+              height="64"
+              alt=""
+              aria-hidden="true"
+            />
             <h2>File sharing</h2>
             <p>
               Share a folder from your Mac or Linux computer and it appears as a disk in the Finder on a vintage Mac.
@@ -159,7 +155,7 @@ const guides = [
       </section>
       <section class="gallery wrap" aria-label="More features">
         {
-          features.map(({ slug, title, Icon, image, alt, text }) => (
+          features.map(({ slug, title, icon, image, alt, text }) => (
             <article>
               <div class="frame">
                 {'gui' in image ? (
@@ -178,8 +174,15 @@ const guides = [
               </div>
               <h2>
                 <a href={base + 'docs/' + slug + '/'}>
-                  <Icon aria-hidden="true" />
-                  {title}
+                  <img
+                    class="pixel-icon"
+                    src={base + 'icons/' + icon}
+                    width="32"
+                    height="32"
+                    alt=""
+                    aria-hidden="true"
+                  />
+                  <span>{title}</span>
                 </a>
               </h2>
               <p>{text}</p>
@@ -191,9 +194,16 @@ const guides = [
         <h2>More guides</h2>
         <div>
           {
-            guides.map(([slug, Icon, label]) => (
+            guides.map(([slug, icon, label]) => (
               <a href={base + 'docs/' + slug + '/'}>
-                <Icon aria-hidden="true" />
+                <img
+                  class="pixel-icon"
+                  src={base + 'icons/' + icon}
+                  width="32"
+                  height="32"
+                  alt=""
+                  aria-hidden="true"
+                />
                 <span>{label}</span>
                 <Next aria-hidden="true" />
               </a>
@@ -201,14 +211,12 @@ const guides = [
           }
         </div>
       </section>
-      <Install />
     </main>
     <footer class="wrap">
-      <a href={base + 'docs/start/'}>Guides</a>
+      <a href={base + 'docs/start/'}>Documentation</a>
       <a href={base + 'test-matrix/'}>Compatibility tests</a>
       <a href="https://github.com/codebutler/AfterTalk/issues">Report an issue</a>
-      <a href={base + 'llms.txt'}>Guide index as text</a>
-      <a href={base + 'llms-full.txt'}>All guides as text</a>
+      <a href={base + 'llms.txt'}>Documentation for LLMs</a>
     </footer>
     <Zoom />
     <script>

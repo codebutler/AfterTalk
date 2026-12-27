@@ -216,6 +216,7 @@ jobs:
           args=(
             --version "$VERSION"
             --build-number "$GITHUB_RUN_NUMBER"
+            --arch universal
             --team-id "$APPLE_TEAM_ID"
             --out-dir dist/macos
           )
@@ -314,7 +315,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: aarch64
     runs-on: ${{ matrix.runner }}
-    container: swift:6.2-bookworm
+    container: swift:6.4.4-bookworm
     env:
       SDL3_VERSION: "3.2.8"
       DEBIAN_FRONTEND: noninteractive
@@ -366,9 +367,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: linux-bookworm-release-${{ matrix.arch }}-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
+          key: linux-bookworm-swift-6.4.4-release-${{ matrix.arch }}-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            linux-bookworm-release-${{ matrix.arch }}-${{ github.repository }}-spm-
+            linux-bookworm-swift-6.4.4-release-${{ matrix.arch }}-${{ github.repository }}-spm-
 
       - name: Evaluate Sentry symbol upload secrets
         id: sentry
@@ -455,7 +456,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-24.04
     # Pinned to match .github/workflows/swift.yml's build-wasm job.
-    container: swift:6.4.2-noble
+    container: swift:6.4.4-noble
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -468,8 +469,8 @@ jobs:
       - name: Install the wasm SDK
         run: |
           swift sdk install \
-            https://download.swift.org/swift-6.4.2-release/wasm-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_wasm.artifactbundle.tar.gz \
-            --checksum 83baca83553f8c443cda7b84800912e6e709c3acd2e7ebf277794ca5836c0da5
+            https://download.swift.org/swift-6.4.4-release/wasm-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_wasm.artifactbundle.tar.gz \
+            --checksum 01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734
 
       - name: Install wasm-opt (binaryen)
         run: |
@@ -566,7 +567,7 @@ jobs:
 
           ### Downloads & Installation
 
-          - **macOS (Developer ID Signed & Notarized):** Download \`AfterTalk-${VERSION}-macOS.dmg\`, drag **AfterTalk.app** to **Applications**, and enable **AfterTalk File System** in **System Settings → General → Login Items & Extensions → File System Extensions** for native Finder FSKit mounting. The \`aft\` CLI is bundled at \`/Applications/AfterTalk.app/Contents/MacOS/aft\`.
+          - **macOS (Universal Apple Silicon & Intel, Developer ID Signed & Notarized):** Download \`AfterTalk-${VERSION}-macOS.dmg\`, drag **AfterTalk.app** to **Applications**, and enable **AfterTalk File System** in **System Settings → General → Login Items & Extensions → File System Extensions** for native Finder FSKit mounting. The \`aft\` CLI is bundled at \`/Applications/AfterTalk.app/Contents/MacOS/aft\`.
           - **Raspberry Pi (64-bit) & Headless Debian / Ubuntu (\`arm64\` & \`amd64\`, glibc 2.36+ — Bookworm, Trixie, Ubuntu 22.04+/24.04+):** Zero GUI dependencies, statically linked Swift runtime (no Swift install required):
             \`\`\`bash
             sudo apt install ./aftertalk-cli_${DEB_VERSION}_arm64.deb   # or _amd64.deb
@@ -619,40 +620,101 @@ jobs:
             gh release create "${create_args[@]}"
           fi
 
-  # Optional gated static Debian/Ubuntu APT repository builder.
-  # Runs only on stable tagged releases when APT_GPG_PRIVATE_KEY is configured,
-  # so releases never fail before GPG signing secrets are provisioned.
+      - name: Sync latest.json and Sparkle appcast.xml to Cloudflare R2
+        if: ${{ needs.prepare.outputs.prerelease != 'true' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ] || [ -z "$R2_BUCKET" ] || [ -z "$R2_ENDPOINT" ]; then
+            echo "R2 credentials (R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET / R2_ENDPOINT) are not configured; skipping R2 update-feed sync."
+            exit 0
+          fi
+
+          aws s3 cp release-assets/latest.json "s3://${R2_BUCKET}/latest.json" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/json" \
+            --cache-control "public, max-age=300"
+
+          if [ -f release-assets/appcast.xml ]; then
+            aws s3 cp release-assets/appcast.xml "s3://${R2_BUCKET}/appcast.xml" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --content-type "application/rss+xml" \
+              --cache-control "public, max-age=300"
+          else
+            echo "appcast.xml was not generated (SPARKLE_PRIVATE_ED_KEY unset); skipping R2 appcast.xml upload."
+          fi
+
+          echo "Synced update feeds to Cloudflare R2 bucket '${R2_BUCKET}' (${R2_PUBLIC_URL:-https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev})."
+
+  # Optional gated static Debian/Ubuntu APT repository builder & Cloudflare R2 publisher.
+  # Runs only on stable tagged releases when APT_GPG_PRIVATE_KEY (or PACKAGE_GPG_PRIVATE_KEY)
+  # is configured, so releases never fail before GPG signing or R2 secrets are provisioned.
   apt-repo:
-    name: Build static APT repository (optional, GPG-gated)
+    name: Build & publish APT repository (optional, GPG + R2 gated)
     needs: [prepare, linux-packages, github-release]
     if: ${{ needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.prerelease != 'true' }}
     runs-on: ubuntu-24.04
     steps:
-      - name: Check APT GPG signing secret
-        id: gpg_check
+      - name: Check APT GPG signing and R2 credentials
+        id: checks
         env:
-          HAS_APT_GPG_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
+          HAS_APT_GPG_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY != '' || secrets.PACKAGE_GPG_PRIVATE_KEY != '' }}
+          HAS_R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+          HAS_R2_SECRET_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY != '' }}
+          HAS_R2_BUCKET: ${{ secrets.R2_BUCKET != '' }}
+          HAS_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT != '' }}
         run: |
           if [ "$HAS_APT_GPG_KEY" != "true" ]; then
-            echo "APT_GPG_PRIVATE_KEY secret is not configured; skipping static APT repository generation."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "APT_GPG_PRIVATE_KEY / PACKAGE_GPG_PRIVATE_KEY secret is not configured; skipping static APT repository generation."
+            echo "gpg_enabled=false" >> "$GITHUB_OUTPUT"
           else
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "gpg_enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "$HAS_R2_ACCESS_KEY" = "true" ] && [ "$HAS_R2_SECRET_KEY" = "true" ] && [ "$HAS_R2_BUCKET" = "true" ] && [ "$HAS_R2_ENDPOINT" = "true" ]; then
+            echo "r2_enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "R2 credentials not fully configured; APT repo will be built as a workflow artifact without R2 sync."
+            echo "r2_enabled=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Download Linux .deb packages
-        if: steps.gpg_check.outputs.enabled == 'true'
+        if: steps.checks.outputs.gpg_enabled == 'true'
         uses: actions/download-artifact@v4
         with:
           pattern: release-linux-*
           merge-multiple: true
           path: deb-inputs
 
-      - name: Build and GPG-sign static APT repository
-        if: steps.gpg_check.outputs.enabled == 'true'
+      - name: Pull existing APT pool from Cloudflare R2 (preserve older versions)
+        if: steps.checks.outputs.gpg_enabled == 'true' && steps.checks.outputs.r2_enabled == 'true'
         env:
-          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
-          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/apt-repo/pool/main
+          aws s3 sync "s3://${R2_BUCKET}/apt/pool/main/" dist/apt-repo/pool/main/ \
+            --endpoint-url "$R2_ENDPOINT" || true
+
+      - name: Build and GPG-sign static APT repository
+        if: steps.checks.outputs.gpg_enabled == 'true'
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY || secrets.PACKAGE_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE || secrets.PACKAGE_GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -702,9 +764,178 @@ jobs:
           rm -rf "$GNUPGHOME"
 
       - name: Upload static APT repository artifact
-        if: steps.gpg_check.outputs.enabled == 'true'
+        if: steps.checks.outputs.gpg_enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: release-apt-repo
           path: dist/apt-repo
           if-no-files-found: error
+
+      - name: Sync APT repository and keyring to Cloudflare R2
+        if: steps.checks.outputs.gpg_enabled == 'true' && steps.checks.outputs.r2_enabled == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          # Upload pool packages and keyring files first
+          aws s3 sync dist/apt-repo/pool/ "s3://${R2_BUCKET}/apt/pool/" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --cache-control "public, max-age=86400"
+
+          for keyring in aftertalk-archive-keyring.gpg aftertalk-archive-keyring.asc; do
+            aws s3 cp "dist/apt-repo/${keyring}" "s3://${R2_BUCKET}/apt/${keyring}" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --cache-control "public, max-age=3600"
+            aws s3 cp "dist/apt-repo/${keyring}" "s3://${R2_BUCKET}/${keyring}" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --cache-control "public, max-age=3600"
+          done
+
+          # Publish signed APT index metadata last with a short TTL so clients see updates quickly
+          aws s3 sync dist/apt-repo/dists/ "s3://${R2_BUCKET}/apt/dists/" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --delete \
+            --cache-control "public, max-age=300"
+
+          echo "Published signed APT repository to ${R2_PUBLIC_URL:-https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev}/apt/"
+
+  # Optional gated self-hosted Arch Linux Pacman repository builder & Cloudflare R2 publisher.
+  # Builds GPG-signed .pkg.tar.zst packages and aftertalk.db.tar.gz for x86_64 and aarch64
+  # from prebuilt release tarballs — zero third-party AUR dependency required.
+  arch-repo:
+    name: Build & publish Pacman repository (optional, GPG + R2 gated)
+    needs: [prepare, linux-packages, github-release]
+    if: ${{ needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.prerelease != 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check Pacman GPG signing and R2 credentials
+        id: checks
+        env:
+          HAS_GPG_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY != '' || secrets.PACKAGE_GPG_PRIVATE_KEY != '' }}
+          HAS_R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+          HAS_R2_SECRET_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY != '' }}
+          HAS_R2_BUCKET: ${{ secrets.R2_BUCKET != '' }}
+          HAS_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT != '' }}
+        run: |
+          if [ "$HAS_GPG_KEY" != "true" ]; then
+            echo "APT_GPG_PRIVATE_KEY / PACKAGE_GPG_PRIVATE_KEY secret is not configured; skipping Pacman repository generation."
+            echo "gpg_enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "gpg_enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "$HAS_R2_ACCESS_KEY" = "true" ] && [ "$HAS_R2_SECRET_KEY" = "true" ] && [ "$HAS_R2_BUCKET" = "true" ] && [ "$HAS_R2_ENDPOINT" = "true" ]; then
+            echo "r2_enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "R2 credentials not fully configured; Pacman repo will be built as a workflow artifact without R2 sync."
+            echo "r2_enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.checks.outputs.gpg_enabled == 'true'
+        uses: actions/checkout@v4
+
+      - name: Download Linux release tarballs
+        if: steps.checks.outputs.gpg_enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-linux-*
+          merge-multiple: true
+          path: linux-inputs
+
+      - name: Pull existing Pacman repository from Cloudflare R2 (preserve older versions)
+        if: steps.checks.outputs.gpg_enabled == 'true' && steps.checks.outputs.r2_enabled == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/arch-repo
+          aws s3 sync "s3://${R2_BUCKET}/arch/" dist/arch-repo/ \
+            --endpoint-url "$R2_ENDPOINT" || true
+
+      - name: Build and GPG-sign Pacman repository in archlinux:latest
+        if: steps.checks.outputs.gpg_enabled == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY || secrets.PACKAGE_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE || secrets.PACKAGE_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/arch-repo
+          docker run --rm \
+            -e GPG_PRIVATE_KEY \
+            -e GPG_PASSPHRASE \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            archlinux:latest \
+            /work/scripts/build-arch-repo.sh \
+              --version "$VERSION" \
+              --tarball-dir /work/linux-inputs \
+              --arch-packaging-dir /work/packaging/arch \
+              --out-dir /work/dist/arch-repo
+
+      - name: Upload Pacman repository artifact
+        if: steps.checks.outputs.gpg_enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-arch-repo
+          path: dist/arch-repo
+          if-no-files-found: error
+
+      - name: Sync Pacman repository and keyring to Cloudflare R2
+        if: steps.checks.outputs.gpg_enabled == 'true' && steps.checks.outputs.r2_enabled == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          for arch in x86_64 aarch64; do
+            if [ ! -d "dist/arch-repo/${arch}" ]; then
+              continue
+            fi
+            # Upload signed .pkg.tar.zst packages first
+            aws s3 sync "dist/arch-repo/${arch}/" "s3://${R2_BUCKET}/arch/${arch}/" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --exclude "aftertalk.db*" \
+              --exclude "aftertalk.files*" \
+              --cache-control "public, max-age=86400"
+
+            # Publish signed Pacman DB and files metadata last with a short TTL
+            aws s3 sync "dist/arch-repo/${arch}/" "s3://${R2_BUCKET}/arch/${arch}/" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --exclude "*" \
+              --include "aftertalk.db*" \
+              --include "aftertalk.files*" \
+              --cache-control "public, max-age=300"
+          done
+
+          for keyring in aftertalk-archive-keyring.gpg aftertalk-archive-keyring.asc; do
+            if [ -f "dist/arch-repo/${keyring}" ]; then
+              aws s3 cp "dist/arch-repo/${keyring}" "s3://${R2_BUCKET}/arch/${keyring}" \
+                --endpoint-url "$R2_ENDPOINT" \
+                --cache-control "public, max-age=3600"
+              aws s3 cp "dist/arch-repo/${keyring}" "s3://${R2_BUCKET}/${keyring}" \
+                --endpoint-url "$R2_ENDPOINT" \
+                --cache-control "public, max-age=3600"
+            fi
+          done
+
+          echo "Published signed Pacman repository to ${R2_PUBLIC_URL:-https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev}/arch/"

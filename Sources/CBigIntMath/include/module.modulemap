@@ -1,0 +1,4 @@
+module CBigIntMath {
+    header "CBigIntMath.h"
+    export *
+}

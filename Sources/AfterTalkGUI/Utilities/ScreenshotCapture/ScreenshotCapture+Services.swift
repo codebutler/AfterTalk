@@ -446,6 +446,83 @@ extension ScreenshotCapture {
         await snap("proxy-connection-log.png", in: outputDir, focusedOnly: true)
         appState.showRetroProxyLog = false
 
+        // 3b. Dedicated Retro TLS Bridge view (HTTP proxy off, TLS bridge active with 5 rules)
+        let savedEnableHTTP = appState.retroProxyService.enableHTTPProxy
+        appState.retroProxyService.seedDemo(mode: .retro)
+        appState.retroProxyService.enableHTTPProxy = false
+        appState.retroProxyService.isHTTPRunning = false
+        appState.retroProxyService.httpBoundPort = 0
+        appState.retroProxyService.httpTotalBytes = 0
+        appState.retroProxyService.enableTLSBridge = true
+        appState.retroProxyService.isTLSRunning = true
+        appState.retroProxyService.tlsRules = [
+            TLSBridgePreset.ircLibera.makeRule(enabled: true),
+            TLSBridgePreset.imaps.makeRule(enabled: true),
+            TLSBridgePreset.pop3s.makeRule(enabled: true),
+            TLSBridgePreset.smtpStartTLS.makeRule(enabled: true),
+            TLSBridgePreset.nntps.makeRule(enabled: true),
+        ]
+        appState.retroProxyService.selectedRuleIndex = 3
+        appState.retroProxyService.tlsActiveListeners = 5
+        appState.retroProxyService.tlsActiveSessions = 3
+        appState.retroProxyService.tlsTotalSessions = 14
+        appState.retroProxyService.tlsTotalBytes = 528_384
+        appState.selectedSettingsTab = 6
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(400)
+        await snap("proxy-tls-bridge.png", in: outputDir, focusedOnly: true)
+        appState.showSettings = false
+
+        // 3c. Dedicated Proxy Activity window filtered to TLS Bridge sessions
+        let now = Date()
+        appState.retroProxyService.logEntries = [
+            RetroProxyLogEntry(
+                id: 4,
+                timestamp: now.addingTimeInterval(-4),
+                kind: .tlsBridge,
+                clientAddress: "192.168.199.10",
+                summary: "Libera.Chat IRC (:6667 -> irc.libera.chat:6697)",
+                status: "TLS Connected",
+                bytesTransferred: 18_420
+            ),
+            RetroProxyLogEntry(
+                id: 3,
+                timestamp: now.addingTimeInterval(-19),
+                kind: .tlsBridge,
+                clientAddress: "192.168.199.11",
+                summary: "IMAPS Mail (:1143 -> imap.gmail.com:993)",
+                status: "TLS Connected",
+                bytesTransferred: 94_208
+            ),
+            RetroProxyLogEntry(
+                id: 2,
+                timestamp: now.addingTimeInterval(-47),
+                kind: .tlsBridge,
+                clientAddress: "192.168.199.11",
+                summary: "SMTP STARTTLS (:1587 -> smtp.gmail.com:587)",
+                status: "SMTP+TLS Connected",
+                bytesTransferred: 6_144
+            ),
+            RetroProxyLogEntry(
+                id: 1,
+                timestamp: now.addingTimeInterval(-112),
+                kind: .tlsBridge,
+                clientAddress: "192.168.199.10",
+                summary: "NNTPS (:1119 -> news.eternal-september.org:563)",
+                status: "TLS Connected",
+                bytesTransferred: 32_768
+            ),
+        ]
+        appState.retroProxyService.logFilterIndex = 2
+        appState.showRetroProxyLog = true
+        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+        await waitFrames(400)
+        await snap("proxy-tls-activity.png", in: outputDir, focusedOnly: true)
+        appState.showRetroProxyLog = false
+        appState.retroProxyService.logFilterIndex = 0
+        appState.retroProxyService.enableHTTPProxy = savedEnableHTTP
+
         // 4. Stopped / Idle state
         appState.retroProxyService.clearDemo()
         appState.retroProxyService.transformModeIndex = 0

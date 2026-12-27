@@ -1057,24 +1057,13 @@ public actor ASPServer: AFPServerTransport {
         logger.debug("NBP lookup: object='\(requestTuple.object)' type='\(requestTuple.type)' zone='\(requestTuple.zone)' from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
         let localZone: String?
-        let isNonExtendedTransport: Bool
+        let isNonExtendedTransport = io.isNonExtendedLocalTalk
         if let learnedLocalZone, !learnedLocalZone.isEmpty {
             localZone = learnedLocalZone
-            isNonExtendedTransport = false
         } else if let localService = io as? LocalAppleTalkService {
             localZone = await localService.activeRouter?.defaultZone
-            isNonExtendedTransport = false
         } else {
             localZone = nil
-            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-7 & Ch. 7 p. 7-11:
-            // Non-extended LocalTalk transports (LToUDP / TashTalk) belong to a single zone
-            // already validated by the internet router before broadcasting LkUp on the link,
-            // so nodes on non-extended networks accept any zone in an incoming LkUp.
-            #if !os(WASI)
-            isNonExtendedTransport = (io is LToUDPService) || (io is TashTalkService)
-            #else
-            isNonExtendedTransport = false
-            #endif
         }
 
         // Refresh network number if a self-addressing LocalTalk transport learned its seeded

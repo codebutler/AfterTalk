@@ -118,9 +118,25 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 2. **MCP parity (`Sources/AfterTalkMCP`)**: Expose the new capability in `AfterTalkMCP` in the same PR — extending existing generalized surfaces first (`TransportSpec`, `FileTarget`, `talk_probe`, `service_*` daemon kinds, `mac_*` decoders, or `AppState.buildMCPStateTree()` / `dispatchMCPGUIAction()` for GUI windows) rather than adding redundant one-off tools, and add tests in `Tests/AfterTalkMCPTests/`.
 3. When adding a GUI feature, also add a demo seed / capture step in `Sources/AfterTalkGUI/Utilities/ScreenshotCapture/` so it is covered by screenshot QA.
 
+### Commit Messages & PR Titles - ALWAYS Use Conventional Commits
+**IMPORTANT**: Every git commit message and every GitHub Pull Request title **MUST** follow the [Conventional Commits](https://www.conventionalcommits.org/) specification (`<type>[optional scope]: <lowercase summary>`):
+- **Allowed types**: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`
+- **Optional scope**: concise subsystem or package name, e.g., `gui`, `cli`, `afp`, `appletalk`, `pap`, `ana`, `mcp`, `website`, `fskit`, `telemetry`, `updates`, `release`, `screenshots`
+- **Summary**: imperative mood, lowercase start, no trailing period, concise (≤ 72 characters for the header)
+- **PR titles matter**: PRs are squash-merged, so the PR title becomes the commit message on `main` and is checked automatically by `.github/workflows/pr-title.yml`.
+
+```text
+feat(gui): add Resource Fork preview tab for sound resources
+fix(afp): handle empty reply bitmap in FPGetFileDirParms
+docs(website): overhaul compatibility matrix and CLI reference
+ci: upgrade Linux CI containers to Swift 6.4.4
+chore: prune stale screenshot fixtures
+```
+
 ### Pull Requests - ALWAYS Include Screenshots / Media for UI Changes & Bug/Crash Fixes
 **IMPORTANT**: Every PR that touches GUI/visual code (`Sources/AfterTalkGUI/`, `Packages/SwiftImGui/`, icons, themes, layout, dialogs, web dashboards such as `docs/test-matrix/`) **OR** fixes a crash or user-visible/VM-reproducible bug:
 1. **UI / visual changes**: **MUST** capture and visually inspect screenshots (and/or short screen-recording videos/GIFs for animations, interactions, or multi-step flows) of every affected window/state (using `./scripts/capture-readme-screenshots.sh qa`, `AFTERTALK_CAPTURE_DIR=/tmp/shots .build/debug/AfterTalkGUI`, or live VM captures) before opening or merging the PR.
+   - **100% Headless Offscreen Metal by default on macOS**: Setting `AFTERTALK_CAPTURE_DIR` (non-empty) or `AFTERTALK_IDLE_PURITY_CHECK=1` automatically runs `AfterTalkGUI` **100% headlessly via offscreen Metal** at 2× Retina scale (`NSApplication.ActivationPolicy.prohibited`, zero `NSWindow`s, no Dock icon, no menu bar takeover, no focus steal). Agents **MUST NEVER** pass `AFTERTALK_VISIBLE_CAPTURE=1` or open visible GUI windows on the host desktop without explicit user permission.
 2. **Crash & bug fix PRs (Before & After proof)**: **MUST** include **Before** and **After** visual evidence (screenshots and/or video/GIF) demonstrating the bug/crash reproducing before the fix and the working behavior after the fix:
    - Covers host GUI crashes/glitches (`AfterTalkGUI` / `AfterTalk`) as well as Classic Mac VM interop crashes and bugs (e.g. Mac OS bomb / Bus Error dialogs, mangled IE rendering, stalled PrintMonitor / Chooser dialogs, broken icons — capture via `scripts/vm-lab/aft-vm-lab screenshot` / QMP `screendump`, `AFTERTALK_CAPTURE_DIR`, or screen recording).
    - Clearly label **Before** and **After** (for example, `### Before` / `### After` or a side-by-side Markdown table) so reviewers can immediately verify the fix.

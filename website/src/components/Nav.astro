@@ -1,5 +1,4 @@
 ---
-import Bulb from '../assets/icons/bulb.svg';
 const base = import.meta.env.BASE_URL;
 // The home page shows the large wordmark in its hero, so it leaves the small one out of the bar.
 const { docs = false, home = false } = Astro.props;
@@ -16,25 +15,11 @@ const { docs = false, home = false } = Astro.props;
   }
   <slot />
   <div class="links">
-    <a class="guide" href={base + 'docs/start/'}>Guides</a>
-    <a href={base + 'test-matrix/'}>Compatibility</a>
+    <a class="guide" href={base + 'docs/start/'}>Documentation</a>
+    <a href={base + 'docs/compatibility/'}>Compatibility</a>
     <a href="https://github.com/codebutler/AfterTalk">GitHub</a>
   </div>
-  <button class="bevel theme" aria-label="Dark appearance" title="Dark appearance" id="theme">
-    <Bulb aria-hidden="true" />
-  </button>
 </div>
-<script>
-  const theme = document.querySelector('#theme')!;
-  const root = document.documentElement;
-  theme.setAttribute('aria-pressed', String(root.dataset.theme === 'dark'));
-  theme.addEventListener('click', () => {
-    const mode = root.dataset.theme === 'light' ? 'dark' : 'light';
-    root.dataset.theme = mode;
-    localStorage.setItem('starlight-theme', mode);
-    theme.setAttribute('aria-pressed', String(mode === 'dark'));
-  });
-</script>
 <style>
   .mast,
   a,
@@ -71,15 +56,6 @@ const { docs = false, home = false } = Astro.props;
     letter-spacing: -0.045em;
     transform: scaleX(0.82);
     transform-origin: left;
-  }
-  .theme {
-    width: 34px;
-    height: 34px;
-    padding: 0;
-  }
-  .theme svg {
-    width: 24px;
-    height: 24px;
   }
   .docs .guide {
     display: none;

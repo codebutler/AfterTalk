@@ -5,6 +5,9 @@
 // `PKGBUILD-bin`, `aftertalk.install`, `aftertalk.desktop`, and hicolor PNG icons).
 
 import Foundation
+#if !os(WASI)
+import Dispatch
+#endif
 import Testing
 
 @Suite("Arch Linux & Omarchy Packaging Validation")
@@ -72,7 +75,7 @@ struct ArchPackagingValidationTests {
     }
 
     @Test("PKGBUILD, PKGBUILD-bin, and aftertalk.install pass bash -n syntax validation and declare required metadata")
-    func pkgbuildAndInstallScriptValidation() throws {
+    func pkgbuildAndInstallScriptValidation() async throws {
         let pkgbuild = try String(contentsOf: Self.archDirURL.appendingPathComponent("PKGBUILD"), encoding: .utf8)
         let pkgbuildBin = try String(contentsOf: Self.archDirURL.appendingPathComponent("PKGBUILD-bin"), encoding: .utf8)
         let installScript = try String(contentsOf: Self.archDirURL.appendingPathComponent("aftertalk.install"), encoding: .utf8)
@@ -103,15 +106,26 @@ struct ArchPackagingValidationTests {
         if FileManager.default.isExecutableFile(atPath: bashPath) {
             for filename in ["PKGBUILD", "PKGBUILD-bin", "aftertalk.install", "validate-packaging.sh"] {
                 let fileURL = Self.archDirURL.appendingPathComponent(filename)
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: bashPath)
-                process.arguments = ["-n", fileURL.path]
-                let errPipe = Pipe()
-                process.standardError = errPipe
-                try process.run()
-                process.waitUntilExit()
-                let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                #expect(process.terminationStatus == 0, "bash -n failed for \(filename): \(errText)")
+                // Run blocking `Process.waitUntilExit()` off Swift's cooperative thread pool.
+                let (status, errText): (Int32, String) = try await withCheckedThrowingContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        do {
+                            let process = Process()
+                            process.executableURL = URL(fileURLWithPath: bashPath)
+                            process.arguments = ["-n", fileURL.path]
+                            let errPipe = Pipe()
+                            process.standardError = errPipe
+                            try process.run()
+                            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                            process.waitUntilExit()
+                            let text = String(data: errData, encoding: .utf8) ?? ""
+                            continuation.resume(returning: (process.terminationStatus, text))
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+                #expect(status == 0, "bash -n failed for \(filename): \(errText)")
             }
         }
         #endif

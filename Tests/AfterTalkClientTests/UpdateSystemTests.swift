@@ -390,7 +390,7 @@ struct UpdateSystemTests {
             manifest: manifest,
             architecture: .x86_64
         )
-        #expect(aur.commands == ["yay -Syu", "paru -Syu"])
+        #expect(aur.commands == ["sudo pacman -Syu"])
 
         let appImage = UpgradeInstructions.make(
             detection: .init(channel: .linuxAppImage, reason: "APPIMAGE"),
@@ -574,6 +574,27 @@ struct UpdateSystemTests {
         } else {
             Issue.record("Expected .failed, got \(failedStatus)")
         }
+
+        // Default manifest URL points to Cloudflare R2 and falls back to GitHub Releases on primary failure
+        #expect(UpdateManifest.defaultURL.absoluteString == "https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/latest.json")
+        #expect(UpdateCheckConfiguration.defaultManifestURL == UpdateManifest.defaultURL)
+
+        let fallbackService = UpdateCheckService(
+            configuration: olderConfig,
+            fetcher: StubFetcher { url in
+                if url == UpdateManifest.defaultURL {
+                    throw UpdateFetchError.httpStatus(404)
+                }
+                #expect(url == UpdateManifest.fallbackGitHubURL)
+                return manifestBytes
+            }
+        )
+        let fallbackStatus = await fallbackService.check(trigger: .manual, environment: [:], isDebugBuild: false)
+        if case .updateAvailable(let result) = fallbackStatus {
+            #expect(result.latestVersion == "1.3.0")
+        } else {
+            Issue.record("Expected fallback to GitHub Releases to succeed, got \(fallbackStatus)")
+        }
     }
 
     @Test("FileUpdateManifestFetcher reads file:// manifests off the cooperative pool")
@@ -600,7 +621,7 @@ struct UpdateSystemTests {
         let status = await service.check(trigger: .manual, environment: [:], isDebugBuild: false)
         if case .updateAvailable(let result) = status {
             #expect(result.latestVersion == "2.0.0")
-            #expect(result.instructions.commands == ["yay -Syu", "paru -Syu"])
+            #expect(result.instructions.commands == ["sudo pacman -Syu"])
         } else {
             Issue.record("Expected .updateAvailable from file:// manifest, got \(status)")
         }

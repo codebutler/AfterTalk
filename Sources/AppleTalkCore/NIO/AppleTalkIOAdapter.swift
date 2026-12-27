@@ -55,7 +55,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
         let spec = AppleTalkInterfaceSpec.parse(interface)
 
         // Create raw Ethernet device via factory
-        let rawDevice = try PlatformFactory.createRawEthernetDevice(
+        let rawDevice = try await PlatformFactory.createRawEthernetDeviceAsync(
             interface: spec.sendInterface,
             promiscuous: promiscuous,
             enableSNAPFilter: true

@@ -11,8 +11,19 @@ AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appe
 2. Enter a **Base Name** you’ll recognize, such as `AfterTalk`. Under **Share on**, choose the network connection the vintage Mac uses.
 3. Select the printers to offer. Choose **LaserWriter (PostScript)** for Macs with the LaserWriter 8 driver, and the ImageWriter, DeskWriter or StyleWriter models that match the Mac’s other printer drivers.
 4. Set **Destination** to **Save as PDF**. Click **Choose…** next to **Output Folder**, pick a folder and click **Start**.
+
+![Printing settings in AfterTalk with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](/AfterTalk/gui/light/printing.png)
+![Printing settings in AfterTalk with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](/AfterTalk/gui/dark/printing.png)
+
+*Printing settings in AfterTalk*
+
 5. On the vintage Mac, open **Apple menu → Chooser**. Select the printer driver, then the AfterTalk printer, and close the Chooser.
 6. Open a document and choose **File → Print**. To follow the job, click **Activity…** in Printing settings.
+
+![Printing Activity window in AfterTalk showing active virtual printers and five recent PAP and LPR print jobs](/AfterTalk/gui/light/printing-activity.png)
+![Printing Activity window in AfterTalk showing active virtual printers and five recent PAP and LPR print jobs](/AfterTalk/gui/dark/printing-activity.png)
+
+*Printing Activity showing recent print jobs*
 
 ![The Mac OS 9.2.2 Chooser with AfterTalk ImageWriter II available as a printer](/AfterTalk/classic/chooser-printer.png)
 

@@ -104,7 +104,7 @@ Tagged releases (`v*`) publish prebuilt, checksummed artifacts on the [GitHub Re
 
 | Platform | Artifact | Notes |
 | --- | --- | --- |
-| **macOS** | `AfterTalk-<version>-macOS.dmg` | Developer ID signed, hardened runtime, Apple notarized & stapled (required for `AfterTalkFS.appex` FSKit extension). Includes `AfterTalk.app` (`AfterTalkFS.appex`, `AfterTalkHelper`, and bundled `aft` CLI at `AfterTalk.app/Contents/MacOS/aft`). |
+| **macOS** | `AfterTalk-<version>-macOS.dmg` | Universal (**Apple Silicon & Intel**, `arm64` + `x86_64`), Developer ID signed, hardened runtime, Apple notarized & stapled (required for `AfterTalkFS.appex` FSKit extension). Includes `AfterTalk.app` (`AfterTalkFS.appex`, `AfterTalkHelper`, and bundled `aft` CLI at `AfterTalk.app/Contents/MacOS/aft`). |
 | **Raspberry Pi / Headless Linux** (`arm64`, `amd64`) | `aftertalk-cli_<version>_<arm64\|amd64>.deb` / `AfterTalk-CLI-<version>-linux-<arch>.tar.gz` | Headless `aft` CLI only with **zero GUI dependencies** (`libsdl3`/`libgl1`/`libpng` not required), statically linked Swift runtime (`--static-swift-stdlib`), Debian 12 Bookworm **glibc 2.36+ floor** (runs on Raspberry Pi OS Bookworm & Trixie, Debian 12+, Ubuntu 22.04+/24.04+), and `setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft` in `postinst`. |
 | **Desktop Debian / Ubuntu / Raspberry Pi OS** (`amd64`, `arm64`) | `aftertalk_<version>_<amd64\|arm64>.deb` | Installs `aft`, the AfterTalk desktop app (OpenGL 3.3 Core + automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), resources, desktop entry, icons, statically linked Swift runtime (glibc 2.36+ floor), `fuse3` & SDL3 dependencies, and rootless EtherTalk capabilities (`setcap`) in `postinst`. |
 | **Linux Tarball / Arch** (`x86_64`, `aarch64`) | `AfterTalk-<version>-linux-<arch>.tar.gz` | Prebuilt statically linked Swift runtime binaries, resources, desktop entry, and hicolor icons; consumed directly by `packaging/arch/PKGBUILD-bin` (`aftertalk-bin`). |
@@ -138,10 +138,33 @@ Prebuilt `arm64` / `aarch64` release packages are compiled inside Debian 12 Book
 
 ### Arch Linux & Omarchy (`x86_64` / `aarch64`)
 
-Ready-to-build AUR packaging files live in [`packaging/arch/`](../packaging/arch/) for both source builds (`PKGBUILD` / `aftertalk`) and prebuilt release tarballs (`PKGBUILD-bin` / `aftertalk-bin`) on `x86_64` and `aarch64` (Apple Silicon Asahi/VMs, Raspberry Pi, etc.):
+Install prebuilt, GPG-signed packages directly from AfterTalk's self-hosted Cloudflare R2 Pacman repository (no AUR helper required):
 
 ```bash
-# Build and install from source (requires Swift 6.2+, sdl3, libgl, libpng, fuse3)
+# 1. Import and trust the AfterTalk package signing key
+curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/aftertalk-archive-keyring.gpg \
+  -o /tmp/aftertalk-archive-keyring.gpg
+KEY_FPR="$(gpg --show-keys --with-colons /tmp/aftertalk-archive-keyring.gpg | awk -F: '/^fpr/ { print $10; exit }')"
+sudo pacman-key --add /tmp/aftertalk-archive-keyring.gpg
+sudo pacman-key --lsign-key "$KEY_FPR"
+rm -f /tmp/aftertalk-archive-keyring.gpg
+
+# 2. Add the [aftertalk] repository to /etc/pacman.conf
+sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
+
+[aftertalk]
+SigLevel = Required DatabaseOptional
+Server = https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/arch/$arch
+EOF
+
+# 3. Install (and later upgrade with `sudo pacman -Syu`)
+sudo pacman -Syu aftertalk
+```
+
+Source-build and binary `PKGBUILD` files also live in [`packaging/arch/`](../packaging/arch/) (`PKGBUILD` / `aftertalk` and `PKGBUILD-bin` / `aftertalk-bin`) for both `x86_64` and `aarch64` (Apple Silicon Asahi/VMs, Raspberry Pi, etc.):
+
+```bash
+# Optional: build and install from source (requires Swift 6.2+, sdl3, libgl, libpng, fuse3)
 cd packaging/arch
 makepkg -si
 ```
@@ -777,12 +800,14 @@ AfterTalk adapts its update behavior to the distribution channel from which it w
 
 | Channel (`AFTERTALK_INSTALL_CHANNEL`) | Detection | Update Mechanism |
 |---|---|---|
-| `macos-dmg` | Packaged `AfterTalk.app` without `_MASReceipt` (notarized DMG or Homebrew Cask) | **Sparkle 2** (`SPUStandardUpdaterController`) reading EdDSA-signed `appcast.xml`, with automatic fallback to `latest.json` when EdDSA keys are not configured |
+| `macos-dmg` | Packaged `AfterTalk.app` without `_MASReceipt` (notarized DMG or Homebrew Cask) | **Sparkle 2** (`SPUStandardUpdaterController`) reading EdDSA-signed `appcast.xml` from AfterTalk's Cloudflare R2 host (`https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/appcast.xml`), with automatic fallback to `latest.json` when EdDSA keys are not configured |
 | `mac-app-store` | Compile-time `-D AFTERTALK_MAC_APP_STORE` (Xcode `AfterTalkMAS` scheme or `AFTERTALK_MAC_APP_STORE=1 swift build`) or `Contents/_MASReceipt/receipt` | Managed exclusively by the Mac App Store — **zero Sparkle linkage**, **Check for Updates…** menu item omitted, and Settings update controls omitted |
 | `debian-apt` | `/var/lib/dpkg/info/aftertalk*.list` or baked `share/aftertalk/build-info.json` | Platinum Software Update dialog & `aft update` guiding `sudo apt update && sudo apt upgrade` (plus `.deb` fallback) |
-| `arch-aur` | `/var/lib/pacman/local/aftertalk*` or baked `share/aftertalk/build-info.json` | Platinum Software Update dialog & `aft update` guiding `yay -Syu` / `paru -Syu` |
+| `arch-aur` | `/var/lib/pacman/local/aftertalk*` or baked `share/aftertalk/build-info.json` | Platinum Software Update dialog & `aft update` guiding `sudo pacman -Syu` against AfterTalk's self-hosted Pacman repository |
 | `linux-appimage` | `$APPIMAGE` environment variable or baked `build-info.json` | AppImageUpdate `.zsync` delta (`appimageupdatetool`) or direct `.AppImage` download |
 | `source-build` | Local `swift build`, extracted tarball, or unmanaged binary | GitHub Releases page & `git pull && swift build -c release` |
+
+By default, `aft update` and the Platinum Update dialog read `https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/latest.json` (with automatic fallback to `https://github.com/codebutler/AfterTalk/releases/latest/download/latest.json`). Swapping to a custom domain later is a one-line constant change in `UpdateManifest.packageRepositoryBaseURL`.
 
 ### Sparkle 2 EdDSA Setup (macOS DMG)
 
@@ -790,7 +815,7 @@ AfterTalk adapts its update behavior to the distribution channel from which it w
 2. Add two GitHub Actions repository secrets:
    - `SPARKLE_PUBLIC_ED_KEY` — base64 public key stamped into `Info.plist` (`SUPublicEDKey`) by `scripts/package-macos.sh --sparkle-public-key` / `project.yml`.
    - `SPARKLE_PRIVATE_ED_KEY` — base64 private key passed on stdin to `sign_update --ed-key-file -` in `.github/workflows/release.yml` to sign `AfterTalk-<version>-macOS.dmg` and emit `appcast.xml`.
-3. When `SPARKLE_PRIVATE_ED_KEY` is not yet configured, tagged releases still succeed and publish `latest.json` without breaking CI; once configured, `appcast.xml` is automatically published alongside every release at `https://github.com/codebutler/AfterTalk/releases/latest/download/appcast.xml`.
+3. When `SPARKLE_PRIVATE_ED_KEY` is not yet configured, tagged releases still succeed and publish `latest.json` without breaking CI; once configured, `appcast.xml` is automatically published to both GitHub Releases and Cloudflare R2 (`https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/appcast.xml`, 5-minute cache TTL).
 4. To build a Mac App Store–clean binary with zero Sparkle linkage:
    - Xcode: `xcodegen generate && xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalkMAS -configuration Release build`
    - SwiftPM: `AFTERTALK_MAC_APP_STORE=1 swift build -c release`
@@ -814,14 +839,38 @@ cask "aftertalk" do
 end
 ```
 
-### Static APT Repository (Debian / Ubuntu / Raspberry Pi)
+### Self-Hosted Cloudflare R2 Package Repositories (APT, Pacman, Sparkle, `latest.json`)
 
-`.github/workflows/release.yml` includes a GPG-gated `apt-repo` job on stable tagged releases. Provision `APT_GPG_PRIVATE_KEY` (and optional `APT_GPG_PASSPHRASE`) in repository secrets to automatically build a signed static APT repository (`dists/stable/InRelease`, `Release.gpg`, `Packages.gz`, `aftertalk-archive-keyring.gpg`) as the `release-apt-repo` artifact for static hosting / GitHub Pages. When the secret is unset, the job skips cleanly.
+Stable tagged releases automatically publish to AfterTalk's self-hosted Cloudflare R2 bucket (`aftertalk`, public base URL `https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev`):
 
-### AppImage `.zsync` & AUR Workflow
-
+- **APT repository (`/apt/`):** GPG-signed `dists/stable/InRelease`, `Release.gpg`, `Packages.gz`, `pool/main/a/aftertalk/*.deb` (merged with existing pool versions), and `apt/aftertalk-archive-keyring.gpg` (also mirrored at `/aftertalk-archive-keyring.gpg`).
+  ```bash
+  sudo install -d -m 0755 /etc/apt/keyrings
+  curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt/aftertalk-archive-keyring.gpg \
+    | sudo tee /etc/apt/keyrings/aftertalk-archive-keyring.gpg >/dev/null
+  sudo tee /etc/apt/sources.list.d/aftertalk.sources >/dev/null <<'EOF'
+  Types: deb
+  URIs: https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt
+  Suites: stable
+  Components: main
+  Signed-By: /etc/apt/keyrings/aftertalk-archive-keyring.gpg
+  EOF
+  sudo apt update
+  sudo apt install aftertalk        # or aftertalk-cli for headless / Raspberry Pi Lite
+  ```
+- **Pacman repository (`/arch/x86_64/` and `/arch/aarch64/`):** Built in `archlinux:latest` via `scripts/build-arch-repo.sh` from `AfterTalk-<version>-linux-<arch>.tar.gz` and `packaging/arch/PKGBUILD-bin`, GPG-signed (`*.pkg.tar.zst.sig` and `repo-add --sign aftertalk.db.tar.gz`), and synced to R2 with zero third-party AUR dependency.
+- **Update feeds (`/latest.json` and `/appcast.xml`):** Uploaded to R2 root with `Cache-Control: public, max-age=300` so clients see new releases within 5 minutes.
 - **AppImage `.zsync`:** `scripts/package-linux.sh` embeds `gh-releases-zsync|codebutler|AfterTalk|latest|AfterTalk-*-linux-<arch>.AppImage.zsync` into AppImages and runs `zsyncmake` when available; `.github/workflows/release.yml` installs `zsync` and uploads `*.AppImage.zsync` alongside release assets so `appimageupdatetool` downloads only changed blocks.
-- **Arch AUR (`aftertalk-bin` / `aftertalk`):** Update `pkgver` and `sha256sums_*` in `packaging/arch/PKGBUILD-bin` from `SHA256SUMS.txt` on each tagged release and push to the AUR git remote; installed packages include `/usr/share/aftertalk/build-info.json` (`"channel": "arch-aur"`).
+
+#### GitHub Actions Repository Secrets for Release Publishing
+
+All R2, Sparkle, GPG, and Sentry upload steps are gracefully gated so dry-run or partially configured releases never fail:
+
+- **Pre-configured:** `R2_BUCKET` (`aftertalk`), `R2_ENDPOINT`, `R2_PUBLIC_URL`, `SENTRY_DSN`, `SENTRY_ORG`, `SENTRY_PROJECT`, `SPARKLE_PRIVATE_ED_KEY`, `SPARKLE_PUBLIC_ED_KEY`, `APT_GPG_PRIVATE_KEY`
+- **Remaining / optional secrets:**
+  - `R2_ACCESS_KEY_ID` & `R2_SECRET_ACCESS_KEY` — Cloudflare R2 S3 API token with read/write access to `aftertalk` (enables APT, Pacman, `latest.json`, and `appcast.xml` syncing)
+  - `SENTRY_AUTH_TOKEN` — Sentry auth token for uploading macOS `.dSYM` bundles and Linux split DWARF debug symbols during tagged releases
+  - `APT_GPG_PASSPHRASE` (optional) — passphrase if `APT_GPG_PRIVATE_KEY` is passphrase-protected
 
 ## Supported Features
 
@@ -938,15 +987,15 @@ python3 -m unittest discover -s scripts/vm-lab
 
 ## Telemetry & Privacy
 
-### Anonymous Launch Telemetry
+### Anonymous Launch & Daily Heartbeat Telemetry
 
-The AfterTalk desktop app sends anonymous usage telemetry (such as app launches, app version, OS/version, and CPU architecture) to [TelemetryDeck](https://telemetrydeck.com/) (`https://nom.telemetrydeck.com/v3/com.codebutler/`) using a locally SHA-256-hashed random install UUID. No IP addresses, hardware serials, usernames, hostnames, AppleTalk zones, or file data are ever collected or stored.
+Release builds of the AfterTalk desktop app and long-running headless `aft` server/daemon commands (`afp serve`, `router start`, `print serve`, `proxy`, `talk arap`/`dialin`, `macip start`, `p2p run`, `time serve`, `netboot serve`, standalone `mcp`, and Linux FUSE `afp mount`) send one anonymous launch ping (`TelemetryDeck.Session.started`) and one periodic heartbeat (`app.heartbeat`) every 24 hours while running to [TelemetryDeck](https://telemetrydeck.com/) (`https://nom.telemetrydeck.com/v3/com.codebutler/`) using a locally SHA-256-hashed random install UUID. Only coarse app version, OS/version, CPU architecture, and runtime surface (`gui` vs. `cli-server`) are sent — no IP addresses, hardware serials, usernames, hostnames, AppleTalk zones, CLI arguments, or file data are ever collected or stored. Short-lived one-shot `aft` commands never send telemetry.
 
-Telemetry is automatically disabled in `DEBUG` builds, CI environments, and screenshot capture runs, and can be opted out anytime in **Settings → Application → General** (**Send anonymous telemetry**) or via `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1`.
+Policy is re-evaluated fresh on launch and before every 24-hour heartbeat tick. Telemetry is automatically disabled in `DEBUG` builds, CI environments, and automated capture/demo/idle-purity runs (`CI`, `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_SCREENSHOT_MODE`, `AFTERTALK_WAYLAND_DEMO`, `AFTERTALK_IDLE_PURITY_CHECK`), and can be opted out anytime in **Settings → Application → General** (**Send anonymous telemetry**) or via `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1`.
 
 ### Anonymous Crash Reporting (macOS & Linux)
 
-When a Sentry- or GlitchTip-compatible DSN is configured in a release build, AfterTalk captures fatal crashes and stack traces across macOS (`AfterTalk.app`, `AfterTalkFS.appex`, `AfterTalkHelper`, and `aft`) and Linux (`AfterTalk` desktop app and `aft` CLI):
+Release builds ship with AfterTalk's public Sentry ingest DSN (`codebutler/aftertalk`, overridable via `AfterTalkSentryDSN` in `Info.plist` or `AFTERTALK_SENTRY_DSN`) to capture fatal crashes and stack traces across macOS (`AfterTalk.app`, `AfterTalkFS.appex`, `AfterTalkHelper`, and `aft`) and Linux (`AfterTalk` desktop app and `aft` CLI):
 
 - **macOS:** Uses `sentry-cocoa` (`Sentry-WithoutUIKitOrAppKit`, Mac App Store & App Sandbox compatible, with view hierarchy, screenshot, session replay, swizzling, breadcrumb, and network tracing disabled).
 - **Linux:** Installs an async-signal-safe POSIX fatal signal handler (`SIGSEGV`, `SIGABRT`, `SIGILL`, `SIGBUS`, `SIGFPE`) that writes a crash record under `$XDG_CACHE_HOME/aftertalk/crashes/` (or `~/.cache/aftertalk/crashes/`), preserves default exit/core behavior, and uploads it as a standard Sentry Envelope on the next launch off the main thread.

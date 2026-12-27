@@ -30,6 +30,9 @@ public import FoundationEssentials
 public import Foundation
 #endif
 import Utilities
+#if canImport(CBigIntMath)
+import CBigIntMath
+#endif
 
 #if canImport(Darwin)
 import Darwin
@@ -427,13 +430,13 @@ public enum ANACrypto {
             return rem
         }
 
-        /// Modular exponentiation `base^exponent mod modulus` via Montgomery multiplication
-        /// (for odd moduli like the 512-bit ARD 1.2 DH prime `P`), falling back to binary
-        /// square-and-multiply for even moduli.
+        /// Modular exponentiation `base^exponent mod modulus` via 64-bit CIOS Montgomery
+        /// multiplication (`CBigIntMath.aftertalk_montgomery_pow_u64`) for odd moduli such as
+        /// the 512-bit ARD 1.2 DH prime `P`, with a pure-Swift fallback when `CBigIntMath` is
+        /// unavailable or `modulus` is even.
         ///
-        /// Using CIOS (Coarsely Integrated Operand Scanning) Montgomery multiplication over
-        /// 32-bit limbs eliminates per-step division and heap allocations, computing 512-bit
-        /// DH in a few milliseconds even in unoptimized Debug builds.
+        /// Keeps 512-bit ARD 1.2 DHEX key agreement under ~2 ms even in unoptimized Debug
+        /// builds so ANA/ARD handshakes never starve Swift's cooperative thread pool.
         static func modPow(_ base: BigUInt, _ exponent: BigUInt, _ modulus: BigUInt) -> BigUInt {
             if modulus == .one { return .zero }
             let bits = exponent.bitWidth
@@ -441,45 +444,82 @@ public enum ANACrypto {
 
             // Fast path: odd modulus (always true for ARD 1.2 512-bit DH prime P ending in 0xD7).
             if let low = modulus.limbs.first, (low & 1) == 1 {
+                #if canImport(CBigIntMath)
+                func packU64(_ src: [UInt32]) -> [UInt64] {
+                    let count = (src.count + 1) / 2
+                    var out = [UInt64](repeating: 0, count: count)
+                    for i in 0..<count {
+                        let lo = UInt64(src[2 * i])
+                        let hi = (2 * i + 1 < src.count) ? UInt64(src[2 * i + 1]) : 0
+                        out[i] = lo | (hi << 32)
+                    }
+                    return out
+                }
+
+                let mod64 = packU64(modulus.limbs)
+                let base64 = packU64(modulo(base, modulus).limbs)
+                let exp64 = packU64(exponent.limbs)
+                let n64 = mod64.count
+                var out64 = [UInt64](repeating: 0, count: n64)
+
+                let ok: Int32 = unsafe ANACrypto.withBufferPointerCompat(base64) { baseBuf in
+                    unsafe ANACrypto.withBufferPointerCompat(exp64) { expBuf in
+                        unsafe ANACrypto.withBufferPointerCompat(mod64) { modBuf in
+                            unsafe ANACrypto.withMutableBufferPointerCompat(&out64) { outBuf in
+                                unsafe aftertalk_montgomery_pow_u64(
+                                    baseBuf.baseAddress,
+                                    baseBuf.count,
+                                    expBuf.baseAddress,
+                                    expBuf.count,
+                                    modBuf.baseAddress,
+                                    n64,
+                                    outBuf.baseAddress
+                                )
+                            }
+                        }
+                    }
+                }
+                if ok == 1 {
+                    var out32 = [UInt32](repeating: 0, count: n64 * 2)
+                    for i in 0..<n64 {
+                        let v = out64[i]
+                        out32[2 * i] = UInt32(truncatingIfNeeded: v)
+                        out32[2 * i + 1] = UInt32(truncatingIfNeeded: v >> 32)
+                    }
+                    return BigUInt(limbs: out32)
+                }
+                #endif
+
                 let n = modulus.limbs.count
                 let modLimbs = modulus.limbs
-                // Compute n0Inv = -mod[0]^{-1} mod 2^32 via Newton-Raphson (5 iterations).
                 var inv: UInt32 = 1
                 for _ in 0..<5 {
                     inv = inv &* (2 &- modLimbs[0] &* inv)
                 }
                 let n0Prime: UInt32 = 0 &- inv
 
-                // Compute R^2 mod M where R = 2^(32*n).
                 var r2Limbs = [UInt32](repeating: 0, count: 2 * n + 1)
                 r2Limbs[2 * n] = 1
                 let r2Mod = modulo(BigUInt(limbs: r2Limbs), modulus)
                 let r2 = padLimbs(r2Mod.limbs, count: n)
-
                 let baseReduced = padLimbs(modulo(base, modulus).limbs, count: n)
                 let oneLimbs = padLimbs([1], count: n)
-
-                // Reusable scratch buffer for CIOS Montgomery multiplication (zero allocations in loop).
                 var scratch = [UInt32](repeating: 0, count: n + 2)
-
-                // Convert base and 1 into Montgomery domain: aBar = a * R mod M, resBar = 1 * R mod M.
                 var baseBar = [UInt32](repeating: 0, count: n)
                 var resBar = [UInt32](repeating: 0, count: n)
                 var tmp = [UInt32](repeating: 0, count: n)
-                montMul(baseReduced, r2, modLimbs, n0Prime, scratch: &scratch, out: &baseBar)
-                montMul(oneLimbs, r2, modLimbs, n0Prime, scratch: &scratch, out: &resBar)
+                montMul32(baseReduced, r2, modLimbs, n0Prime, scratch: &scratch, out: &baseBar)
+                montMul32(oneLimbs, r2, modLimbs, n0Prime, scratch: &scratch, out: &resBar)
 
                 for i in stride(from: bits - 1, through: 0, by: -1) {
-                    montMul(resBar, resBar, modLimbs, n0Prime, scratch: &scratch, out: &tmp)
+                    montMul32(resBar, resBar, modLimbs, n0Prime, scratch: &scratch, out: &tmp)
                     swap(&resBar, &tmp)
                     if exponent.bit(at: i) {
-                        montMul(resBar, baseBar, modLimbs, n0Prime, scratch: &scratch, out: &tmp)
+                        montMul32(resBar, baseBar, modLimbs, n0Prime, scratch: &scratch, out: &tmp)
                         swap(&resBar, &tmp)
                     }
                 }
-
-                // Exit Montgomery domain: result = resBar * 1 * R^{-1} mod M.
-                montMul(resBar, oneLimbs, modLimbs, n0Prime, scratch: &scratch, out: &tmp)
+                montMul32(resBar, oneLimbs, modLimbs, n0Prime, scratch: &scratch, out: &tmp)
                 return BigUInt(limbs: tmp)
             }
 
@@ -500,8 +540,7 @@ public enum ANACrypto {
             return limbs + [UInt32](repeating: 0, count: count - limbs.count)
         }
 
-        /// CIOS Montgomery multiplication: `out = a * b * R^{-1} mod mod` (`R = 2^(32*n)`).
-        private static func montMul(
+        private static func montMul32(
             _ a: [UInt32],
             _ b: [UInt32],
             _ mod: [UInt32],
@@ -511,7 +550,6 @@ public enum ANACrypto {
         ) {
             let n = mod.count
             for k in 0..<(n + 2) { t[k] = 0 }
-
             for i in 0..<n {
                 let ai = UInt64(a[i])
                 var carry: UInt64 = 0
@@ -523,7 +561,6 @@ public enum ANACrypto {
                 let s1 = UInt64(t[n]) &+ carry
                 t[n] = UInt32(truncatingIfNeeded: s1)
                 t[n + 1] = UInt32(truncatingIfNeeded: s1 >> 32)
-
                 let m = UInt64(t[0] &* n0Prime)
                 var c2: UInt64 = (UInt64(t[0]) &+ m &* UInt64(mod[0])) >> 32
                 for j in 1..<n {
@@ -536,8 +573,6 @@ public enum ANACrypto {
                 t[n] = t[n + 1] &+ UInt32(truncatingIfNeeded: s2 >> 32)
                 t[n + 1] = 0
             }
-
-            // Final conditional subtraction if t >= mod.
             var needsSub = t[n] != 0
             if !needsSub {
                 for i in stride(from: n - 1, through: 0, by: -1) {
@@ -565,6 +600,42 @@ public enum ANACrypto {
             }
         }
     }
+
+    #if canImport(CBigIntMath)
+    /// Cross-Swift-version (6.2/6.3 & 6.4+) strict-memory-safety wrapper for `Array.withUnsafeBufferPointer`.
+    @unsafe
+    private static func withBufferPointerCompat<T, R>(
+        _ array: [T],
+        _ body: (UnsafeBufferPointer<T>) throws -> R
+    ) rethrows -> R {
+        #if compiler(>=6.4)
+        return try array.withUnsafeBufferPointer { buf in
+            try unsafe body(buf)
+        }
+        #else
+        return try unsafe array.withUnsafeBufferPointer { buf in
+            try unsafe body(buf)
+        }
+        #endif
+    }
+
+    /// Cross-Swift-version (6.2/6.3 & 6.4+) strict-memory-safety wrapper for `Array.withUnsafeMutableBufferPointer`.
+    @unsafe
+    private static func withMutableBufferPointerCompat<T, R>(
+        _ array: inout [T],
+        _ body: (UnsafeMutableBufferPointer<T>) throws -> R
+    ) rethrows -> R {
+        #if compiler(>=6.4)
+        return try array.withUnsafeMutableBufferPointer { buf in
+            try unsafe body(buf)
+        }
+        #else
+        return try unsafe array.withUnsafeMutableBufferPointer { buf in
+            try unsafe body(buf)
+        }
+        #endif
+    }
+    #endif
 
     // MARK: - Pure-Swift MD5 (RFC 1321)
 

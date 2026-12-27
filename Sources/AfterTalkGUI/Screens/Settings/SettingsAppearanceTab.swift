@@ -262,7 +262,7 @@ extension SettingsScreen {
         )
 
         let availForBox = UI.contentRegionAvail.y
-        let boxChromeAndCaption: Float = isLinuxUI ? 86 : 56
+        let boxChromeAndCaption: Float = isLinuxUI ? 82 : 52
         let listHeight: Float = max(140, (availForBox - boxChromeAndCaption).rounded(.down))
 
         PlatinumGroupBox("Platinum Variation", width: innerWidth) {

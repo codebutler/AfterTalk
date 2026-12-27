@@ -89,10 +89,14 @@ final class PlatinumMetalView: NSView {
 
 @MainActor
 final class MacNativeWindowHandle: NativeWindowHandle {
-    let window: PlatinumNSWindow
-    let metalView: PlatinumMetalView
-    let windowDelegate: MacWindowDelegate
+    let window: PlatinumNSWindow?
+    let metalView: PlatinumMetalView?
+    let windowDelegate: MacWindowDelegate?
     let renderPassDescriptor = MTLRenderPassDescriptor()
+    var frame: NSRect
+    var offscreenTexture: MTLTexture?
+    var lastCommandBuffer: MTLCommandBuffer?
+    var lastFrameTimestamp: CFTimeInterval = 0
     var constraints: WindowSizeConstraints
     var isModalWindow: Bool
     var isPaletteWindow: Bool
@@ -102,9 +106,10 @@ final class MacNativeWindowHandle: NativeWindowHandle {
         key: String,
         title: String,
         imguiContext: OpaquePointer,
-        window: PlatinumNSWindow,
-        metalView: PlatinumMetalView,
-        windowDelegate: MacWindowDelegate,
+        window: PlatinumNSWindow?,
+        metalView: PlatinumMetalView?,
+        windowDelegate: MacWindowDelegate?,
+        frame: NSRect,
         initialSize: ImVec2,
         constraints: WindowSizeConstraints,
         isPopup: Bool,
@@ -116,6 +121,7 @@ final class MacNativeWindowHandle: NativeWindowHandle {
         self.window = window
         self.metalView = metalView
         self.windowDelegate = windowDelegate
+        self.frame = frame
         self.constraints = constraints
         self.isModalWindow = isModal
         self.isPaletteWindow = isPalette
@@ -128,6 +134,24 @@ final class MacNativeWindowHandle: NativeWindowHandle {
             isTooltip: isTooltip,
             parentKey: parentKey
         )
+    }
+
+    func ensureOffscreenTexture(device: MTLDevice, scale: Float) -> MTLTexture? {
+        let desc = HeadlessCaptureConfig.makeOffscreenTextureDescriptor(
+            logicalWidth: currentSize.x,
+            logicalHeight: currentSize.y,
+            scale: scale,
+            hasUnifiedMemory: device.hasUnifiedMemory
+        )
+        if let existing = offscreenTexture,
+           existing.width == desc.width,
+           existing.height == desc.height,
+           existing.pixelFormat == desc.pixelFormat {
+            return existing
+        }
+        let tex = device.makeTexture(descriptor: desc)
+        offscreenTexture = tex
+        return tex
     }
 }
 
@@ -160,8 +184,9 @@ final class MacWindowDelegate: NSObject, NSWindowDelegate {
         guard let window = notification.object as? NSWindow,
               let handle = host?.handle(forKey: windowKey) else { return }
         let bounds = window.contentView?.bounds.size ?? window.frame.size
+        handle.frame = window.frame
         handle.currentSize = ImVec2(Float(bounds.width), Float(bounds.height))
-        handle.metalView.syncMetalLayerSize()
+        handle.metalView?.syncMetalLayerSize()
         window.invalidateShadow()
     }
 }
@@ -177,6 +202,7 @@ final class MacNativeWindowHost: NativeWindowHost {
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
     let dpiScale: Float
+    let isHeadless: Bool
 
     private var handlesByKey: [String: MacNativeWindowHandle] = [:]
     private var handlesByViewPtr: [UnsafeRawPointer: MacNativeWindowHandle] = [:]
@@ -191,16 +217,25 @@ final class MacNativeWindowHost: NativeWindowHost {
     private(set) var focusedWindowKey: String?
 
     var isAppActive: Bool {
-        if ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false {
+        if isHeadless || HeadlessCaptureConfig.isCaptureOrCheckActive() {
             return true
         }
         return appActiveState
     }
 
-    init(device: MTLDevice, commandQueue: MTLCommandQueue, dpiScale: Float) {
+    init(
+        device: MTLDevice,
+        commandQueue: MTLCommandQueue,
+        dpiScale: Float,
+        isHeadless: Bool = HeadlessCaptureConfig.isHeadlessCaptureMode()
+    ) {
         self.device = device
         self.commandQueue = commandQueue
         self.dpiScale = dpiScale
+        self.isHeadless = isHeadless
+
+        guard !isHeadless else { return }
+
         Self.activeHost = self
 
         let nc = NotificationCenter.default
@@ -249,9 +284,10 @@ final class MacNativeWindowHost: NativeWindowHost {
         // as firstResponder so Tab, Shift-Tab, arrows, Return, Space, Escape, Cmd+.,
         // and type-ahead characters always reach ImGui cleanly.
         if let handle = handlesByKey[key],
-           let responder = handle.metalView.subviews.first,
-           handle.window.firstResponder !== responder {
-            handle.window.makeFirstResponder(responder)
+           let window = handle.window,
+           let responder = handle.metalView?.subviews.first,
+           window.firstResponder !== responder {
+            window.makeFirstResponder(responder)
         }
     }
 
@@ -273,8 +309,8 @@ final class MacNativeWindowHost: NativeWindowHost {
         return NSRect(x: CGFloat(topLeftX), y: y, width: CGFloat(width), height: CGFloat(height))
     }
 
-    private func topLeftPosition(of window: NSWindow) -> ImVec2 {
-        let frame = window.frame
+    private func topLeftPosition(of handle: MacNativeWindowHandle) -> ImVec2 {
+        let frame = handle.window?.frame ?? handle.frame
         let screenH = primaryScreenHeight
         let topY = screenH - frame.origin.y - frame.size.height
         return ImVec2(Float(frame.origin.x), Float(topY))
@@ -282,7 +318,7 @@ final class MacNativeWindowHost: NativeWindowHost {
 
     private func computeDefaultRect(width: Float, height: Float, parentKey: String?, isModal: Bool) -> NSRect {
         if isModal, let parentKey, let parentHandle = handlesByKey[parentKey] {
-            let pFrame = parentHandle.window.frame
+            let pFrame = parentHandle.window?.frame ?? parentHandle.frame
             let x = (pFrame.midX - CGFloat(width) * 0.5).rounded()
             let y = (pFrame.midY - CGFloat(height) * 0.5).rounded()
             return NSRect(x: x, y: y, width: CGFloat(width), height: CGFloat(height))
@@ -317,28 +353,38 @@ final class MacNativeWindowHost: NativeWindowHost {
             rect = computeDefaultRect(width: initialSize.x, height: initialSize.y, parentKey: parentKey, isModal: isModal)
         }
 
-        let window = PlatinumNSWindow(
-            contentRect: rect,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = title
-        window.isOpaque = true
-        window.hasShadow = true
-        window.backgroundColor = .clear
-        window.isReleasedWhenClosed = false
-        window.acceptsMouseMovedEvents = true
-        window.isPaletteWindow = isPalette
-        window.collectionBehavior = [.managed, .participatesInCycle]
+        var window: PlatinumNSWindow?
+        var metalView: PlatinumMetalView?
+        var delegate: MacWindowDelegate?
 
-        let metalView = PlatinumMetalView(frame: NSRect(origin: .zero, size: rect.size), device: device)
-        metalView.autoresizingMask = [.width, .height]
-        window.contentView = metalView
-        metalView.syncMetalLayerSize()
+        if !isHeadless {
+            let win = PlatinumNSWindow(
+                contentRect: rect,
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = title
+            win.isOpaque = true
+            win.hasShadow = true
+            win.backgroundColor = .clear
+            win.isReleasedWhenClosed = false
+            win.acceptsMouseMovedEvents = true
+            win.isPaletteWindow = isPalette
+            win.collectionBehavior = [.managed, .participatesInCycle]
 
-        let delegate = MacWindowDelegate(host: self, windowKey: key)
-        window.delegate = delegate
+            let view = PlatinumMetalView(frame: NSRect(origin: .zero, size: rect.size), device: device)
+            view.autoresizingMask = [.width, .height]
+            win.contentView = view
+            view.syncMetalLayerSize()
+
+            let winDelegate = MacWindowDelegate(host: self, windowKey: key)
+            win.delegate = winDelegate
+
+            window = win
+            metalView = view
+            delegate = winDelegate
+        }
 
         // Create dedicated ImGuiContext sharing the single ImFontAtlas.
         let prevCtx = ImGui.GetCurrentContext()
@@ -354,7 +400,9 @@ final class MacNativeWindowHost: NativeWindowHost {
         }
 
         ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
-        ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(metalView).toOpaque())
+        if let metalView {
+            ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(metalView).toOpaque())
+        }
         ImGui.SetCurrentContext(prevCtx)
 
         let handle = MacNativeWindowHandle(
@@ -364,6 +412,7 @@ final class MacNativeWindowHost: NativeWindowHost {
             window: window,
             metalView: metalView,
             windowDelegate: delegate,
+            frame: rect,
             initialSize: initialSize,
             constraints: constraints,
             isPopup: false,
@@ -374,7 +423,9 @@ final class MacNativeWindowHost: NativeWindowHost {
         )
 
         handlesByKey[key] = handle
-        handlesByViewPtr[UnsafeRawPointer(Unmanaged.passUnretained(metalView).toOpaque())] = handle
+        if let metalView {
+            handlesByViewPtr[UnsafeRawPointer(Unmanaged.passUnretained(metalView).toOpaque())] = handle
+        }
         return handle
     }
 
@@ -388,30 +439,40 @@ final class MacNativeWindowHost: NativeWindowHost {
     ) -> NativeWindowHandle? {
         let rect = computePopupRect(parentKey: parentKey, relativeAnchor: relativeAnchor, size: initialSize)
 
-        let window = PlatinumNSWindow(
-            contentRect: rect,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = ""
-        window.isOpaque = true
-        window.hasShadow = true
-        window.backgroundColor = .clear
-        window.isReleasedWhenClosed = false
-        window.acceptsMouseMovedEvents = true
-        window.isPopupWindow = true
-        window.isTooltipWindow = isTooltip
-        window.ignoresMouseEvents = isTooltip
-        window.level = .popUpMenu
+        var window: PlatinumNSWindow?
+        var metalView: PlatinumMetalView?
+        var delegate: MacWindowDelegate?
 
-        let metalView = PlatinumMetalView(frame: NSRect(origin: .zero, size: rect.size), device: device)
-        metalView.autoresizingMask = [.width, .height]
-        window.contentView = metalView
-        metalView.syncMetalLayerSize()
+        if !isHeadless {
+            let win = PlatinumNSWindow(
+                contentRect: rect,
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = ""
+            win.isOpaque = true
+            win.hasShadow = true
+            win.backgroundColor = .clear
+            win.isReleasedWhenClosed = false
+            win.acceptsMouseMovedEvents = true
+            win.isPopupWindow = true
+            win.isTooltipWindow = isTooltip
+            win.ignoresMouseEvents = isTooltip
+            win.level = .popUpMenu
 
-        let delegate = MacWindowDelegate(host: self, windowKey: key)
-        window.delegate = delegate
+            let view = PlatinumMetalView(frame: NSRect(origin: .zero, size: rect.size), device: device)
+            view.autoresizingMask = [.width, .height]
+            win.contentView = view
+            view.syncMetalLayerSize()
+
+            let winDelegate = MacWindowDelegate(host: self, windowKey: key)
+            win.delegate = winDelegate
+
+            window = win
+            metalView = view
+            delegate = winDelegate
+        }
 
         let prevCtx = ImGui.GetCurrentContext()
         guard let ctx = ImGuiBootstrap.configureContext(
@@ -426,7 +487,9 @@ final class MacNativeWindowHost: NativeWindowHost {
         }
 
         ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
-        ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(metalView).toOpaque())
+        if let metalView {
+            ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(metalView).toOpaque())
+        }
         ImGui.SetCurrentContext(prevCtx)
 
         let constraints = WindowSizeConstraints.compute(
@@ -441,6 +504,7 @@ final class MacNativeWindowHost: NativeWindowHost {
             window: window,
             metalView: metalView,
             windowDelegate: delegate,
+            frame: rect,
             initialSize: initialSize,
             constraints: constraints,
             isPopup: true,
@@ -451,7 +515,9 @@ final class MacNativeWindowHost: NativeWindowHost {
         )
 
         handlesByKey[key] = handle
-        handlesByViewPtr[UnsafeRawPointer(Unmanaged.passUnretained(metalView).toOpaque())] = handle
+        if let metalView {
+            handlesByViewPtr[UnsafeRawPointer(Unmanaged.passUnretained(metalView).toOpaque())] = handle
+        }
         return handle
     }
 
@@ -459,14 +525,22 @@ final class MacNativeWindowHost: NativeWindowHost {
         guard let mac = handle as? MacNativeWindowHandle else { return }
 
         handlesByKey.removeValue(forKey: mac.key)
-        handlesByViewPtr.removeValue(forKey: UnsafeRawPointer(Unmanaged.passUnretained(mac.metalView).toOpaque()))
+        if let metalView = mac.metalView {
+            handlesByViewPtr.removeValue(forKey: UnsafeRawPointer(Unmanaged.passUnretained(metalView).toOpaque()))
+        }
         if focusedWindowKey == mac.key {
-            focusedWindowKey = nil
+            if isHeadless, mac.isPopup, let parentKey = mac.parentKey, handlesByKey[parentKey] != nil {
+                focusedWindowKey = parentKey
+            } else {
+                focusedWindowKey = nil
+            }
         }
 
         let prevCtx = ImGui.GetCurrentContext()
         ImGui.SetCurrentContext(mac.imguiContext)
-        ImGui_ImplOSX_Bridge_Shutdown()
+        if mac.metalView != nil {
+            ImGui_ImplOSX_Bridge_Shutdown()
+        }
         ImGui_ImplMetal_Bridge_Shutdown()
         ImGui.DestroyContext(mac.imguiContext)
         if prevCtx != mac.imguiContext {
@@ -475,47 +549,103 @@ final class MacNativeWindowHost: NativeWindowHost {
             ImGui.SetCurrentContext(nil)
         }
 
-        if let parent = mac.window.parent {
-            parent.removeChildWindow(mac.window)
+        mac.lastCommandBuffer = nil
+        mac.offscreenTexture = nil
+
+        if let window = mac.window {
+            if let parent = window.parent {
+                parent.removeChildWindow(window)
+            }
+            window.delegate = nil
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
         }
-        mac.window.delegate = nil
-        mac.window.orderOut(nil)
-        mac.window.contentView = nil
-        mac.window.close()
         mac.isVisible = false
     }
 
     func beginWindowFrame(_ handle: NativeWindowHandle) -> Bool {
         guard let mac = handle as? MacNativeWindowHandle else { return false }
-        let bounds = mac.metalView.bounds.size
+
+        // Only pass a format-compatible descriptor to ImGui_ImplMetal_NewFrame here;
+        // acquire CAMetalDrawable or offscreen MTLTexture exclusively in endWindowFrameAndPresent()
+        // so settle pre-passes never acquire a drawable at the pre-resize dimensions.
+        guard let rpd = makePipelineRenderPassDescriptor() else { return false }
+
+        if isHeadless {
+            let scale = max(1.0, dpiScale)
+            let io = ImGui.GetIO()
+            io.pointee.DisplaySize = ImVec2(max(1.0, mac.currentSize.x), max(1.0, mac.currentSize.y))
+            io.pointee.DisplayFramebufferScale = ImVec2(scale, scale)
+            let now = CACurrentMediaTime()
+            if mac.lastFrameTimestamp > 0 {
+                io.pointee.DeltaTime = max(1.0 / 240.0, min(0.1, Float(now - mac.lastFrameTimestamp)))
+            } else {
+                io.pointee.DeltaTime = 1.0 / 60.0
+            }
+            mac.lastFrameTimestamp = now
+            ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(rpd).toOpaque())
+            return true
+        }
+
+        guard let metalView = mac.metalView else { return false }
+        let bounds = metalView.bounds.size
         if bounds.width > 0, bounds.height > 0 {
             mac.currentSize = ImVec2(Float(bounds.width), Float(bounds.height))
         }
 
-        // Only pass a format-compatible descriptor to ImGui_ImplMetal_NewFrame here;
-        // acquire CAMetalDrawable exclusively in endWindowFrameAndPresent() so settle
-        // pre-passes never acquire or cache a drawable at the pre-resize dimensions.
-        guard let rpd = makePipelineRenderPassDescriptor() else { return false }
-
         ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(rpd).toOpaque())
-        ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(mac.metalView).toOpaque())
+        ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(metalView).toOpaque())
         return true
     }
 
     func endWindowFrameAndPresent(_ handle: NativeWindowHandle) {
         guard let mac = handle as? MacNativeWindowHandle else { return }
 
-        // Always render the first frame before showWindow() to avoid an initial black flash.
-        // Afterwards, skip completely occluded windows so nextDrawable() never stalls ~1s.
-        if mac.hasPresentedFirstFrame && !mac.window.occlusionState.contains(.visible) {
+        if isHeadless {
+            guard let drawData = ImGui.GetDrawData(),
+                  drawData.pointee.CmdListsCount > 0,
+                  let texture = mac.ensureOffscreenTexture(device: device, scale: dpiScale),
+                  let cmdBuf = commandQueue.makeCommandBuffer() else {
+                return
+            }
+
+            let rpd = mac.renderPassDescriptor
+            rpd.colorAttachments[0].texture = texture
+            rpd.colorAttachments[0].loadAction = .clear
+            rpd.colorAttachments[0].storeAction = .store
+            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+
+            guard let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) else {
+                return
+            }
+
+            ImGui_ImplMetal_Bridge_RenderDrawData(
+                drawData,
+                Unmanaged.passUnretained(cmdBuf as MTLCommandBuffer).toOpaque(),
+                Unmanaged.passUnretained(encoder as MTLRenderCommandEncoder).toOpaque()
+            )
+            encoder.endEncoding()
+            HeadlessCaptureConfig.synchronizeTextureIfManaged(texture, commandBuffer: cmdBuf)
+            cmdBuf.commit()
+            mac.lastCommandBuffer = cmdBuf
+            mac.hasPresentedFirstFrame = true
             return
         }
 
-        mac.metalView.syncMetalLayerSize()
+        guard let window = mac.window, let metalView = mac.metalView else { return }
+
+        // Always render the first frame before showWindow() to avoid an initial black flash.
+        // Afterwards, skip completely occluded windows so nextDrawable() never stalls ~1s.
+        if mac.hasPresentedFirstFrame && !window.occlusionState.contains(.visible) {
+            return
+        }
+
+        metalView.syncMetalLayerSize()
 
         guard let drawData = ImGui.GetDrawData(),
               drawData.pointee.CmdListsCount > 0,
-              let drawable = mac.metalView.metalLayer.nextDrawable(),
+              let drawable = metalView.metalLayer.nextDrawable(),
               let cmdBuf = commandQueue.makeCommandBuffer() else {
             return
         }
@@ -552,7 +682,7 @@ final class MacNativeWindowHost: NativeWindowHost {
         guard let mac = handle as? MacNativeWindowHandle else { return }
         if mac.title != title {
             mac.title = title
-            mac.window.title = title
+            mac.window?.title = title
         }
         mac.constraints = constraints
         mac.hitTestMetrics = hitTestMetrics
@@ -565,7 +695,7 @@ final class MacNativeWindowHost: NativeWindowHost {
         let targetW = max(16.0, size.x.rounded())
         let targetH = max(16.0, size.y.rounded())
 
-        var frame = mac.window.frame
+        var frame = mac.window?.frame ?? mac.frame
         if keepTopAnchored {
             let geom = WindowShadeGeometry.transition(
                 currentOriginY: Float(frame.origin.y),
@@ -582,11 +712,14 @@ final class MacNativeWindowHost: NativeWindowHost {
         }
         frame.size.width = CGFloat(targetW)
 
+        mac.frame = frame
         mac.currentSize = ImVec2(targetW, targetH)
-        mac.window.setFrame(frame, display: true)
-        mac.metalView.frame = NSRect(origin: .zero, size: frame.size)
-        mac.metalView.syncMetalLayerSize()
-        mac.window.invalidateShadow()
+        if let window = mac.window, let metalView = mac.metalView {
+            window.setFrame(frame, display: true)
+            metalView.frame = NSRect(origin: .zero, size: frame.size)
+            metalView.syncMetalLayerSize()
+            window.invalidateShadow()
+        }
     }
 
     func repositionPopup(_ handle: NativeWindowHandle, parentKey: String, relativeAnchor: ImVec2, size: ImVec2) {
@@ -594,43 +727,60 @@ final class MacNativeWindowHost: NativeWindowHost {
         let targetW = max(24.0, size.x.rounded())
         let targetH = max(16.0, size.y.rounded())
         let rect = computePopupRect(parentKey: parentKey, relativeAnchor: relativeAnchor, size: ImVec2(targetW, targetH))
+        mac.frame = rect
         mac.currentSize = ImVec2(targetW, targetH)
-        mac.window.setFrame(rect, display: true)
-        mac.metalView.frame = NSRect(origin: .zero, size: rect.size)
-        mac.metalView.syncMetalLayerSize()
-        mac.window.invalidateShadow()
+        if let window = mac.window, let metalView = mac.metalView {
+            window.setFrame(rect, display: true)
+            metalView.frame = NSRect(origin: .zero, size: rect.size)
+            metalView.syncMetalLayerSize()
+            window.invalidateShadow()
+        }
     }
 
     func showWindow(_ handle: NativeWindowHandle, focus: Bool) {
         guard let mac = handle as? MacNativeWindowHandle else { return }
-        if mac.isPopup, let parentKey = mac.parentKey, let parent = handlesByKey[parentKey] {
-            if mac.window.parent == nil {
-                parent.window.addChildWindow(mac.window, ordered: .above)
+        if isHeadless {
+            if focus && !mac.isTooltip {
+                focusedWindowKey = mac.key
+            }
+            mac.isVisible = true
+            return
+        }
+
+        guard let window = mac.window else { return }
+        if mac.isPopup, let parentKey = mac.parentKey, let parent = handlesByKey[parentKey], let parentWindow = parent.window {
+            if window.parent == nil {
+                parentWindow.addChildWindow(window, ordered: .above)
             }
             if focus && !mac.isTooltip {
-                mac.window.makeKeyAndOrderFront(nil)
+                window.makeKeyAndOrderFront(nil)
                 focusedWindowKey = mac.key
             } else {
-                mac.window.orderFront(nil)
+                window.orderFront(nil)
             }
         } else {
             if focus {
-                mac.window.makeKeyAndOrderFront(nil)
+                window.makeKeyAndOrderFront(nil)
                 focusedWindowKey = mac.key
             } else {
-                mac.window.orderFront(nil)
+                window.orderFront(nil)
             }
         }
-        mac.window.invalidateShadow()
+        window.invalidateShadow()
         mac.isVisible = true
     }
 
     func focusWindow(_ handle: NativeWindowHandle) {
         guard let mac = handle as? MacNativeWindowHandle else { return }
-        if mac.window.isMiniaturized {
-            mac.window.deminiaturize(nil)
+        if isHeadless {
+            focusedWindowKey = mac.key
+            return
         }
-        mac.window.makeKeyAndOrderFront(nil)
+        guard let window = mac.window else { return }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
         focusedWindowKey = mac.key
     }
 
@@ -638,14 +788,18 @@ final class MacNativeWindowHost: NativeWindowHost {
         guard let mac = handle as? MacNativeWindowHandle else { return }
         mac.preferredPosition = ImVec2(x, y)
         let frame = appKitFrame(topLeftX: x, topLeftY: y, width: mac.currentSize.x, height: mac.currentSize.y)
-        mac.window.setFrame(frame, display: true)
-        mac.window.invalidateShadow()
+        mac.frame = frame
+        if let window = mac.window {
+            window.setFrame(frame, display: true)
+            window.invalidateShadow()
+        }
     }
 
     func bringAllToFront() {
+        guard !isHeadless else { return }
         NSApp.activate()
         for (_, mac) in handlesByKey where mac.isVisible && !mac.isPopup {
-            mac.window.orderFront(nil)
+            mac.window?.orderFront(nil)
         }
     }
 
@@ -655,8 +809,8 @@ final class MacNativeWindowHost: NativeWindowHost {
         guard let parent = handlesByKey[parentKey] else {
             return appKitFrame(topLeftX: relativeAnchor.x, topLeftY: relativeAnchor.y, width: size.x, height: size.y)
         }
-        let parentTopLeft = topLeftPosition(of: parent.window)
-        let screen = parent.window.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let parentTopLeft = topLeftPosition(of: parent)
+        let screen = parent.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
         let screenH = primaryScreenHeight
         let vis = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let screenMinX = Float(vis.minX)
@@ -682,7 +836,10 @@ final class MacNativeWindowHost: NativeWindowHost {
     // MARK: - Native Platinum Chrome Event Handling (Drag, Resize, WindowShade, Popup Dismiss)
 
     private func preHandleEvent(_ event: NSEvent, viewPtr: UnsafeRawPointer) -> Bool {
-        guard let handle = handlesByViewPtr[viewPtr] else { return false }
+        guard !isHeadless,
+              let handle = handlesByViewPtr[viewPtr],
+              let window = handle.window,
+              let view = handle.metalView else { return false }
 
         // Dismiss open menu/combo popups when clicking inside a different window.
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
@@ -698,12 +855,11 @@ final class MacNativeWindowHost: NativeWindowHost {
         // Ctrl+Cmd+click drags any Platinum window from anywhere.
         if event.modifierFlags.contains([.control, .command]) {
             NSApp.activate()
-            handle.window.makeKeyAndOrderFront(nil)
-            handle.window.performDrag(with: event)
+            window.makeKeyAndOrderFront(nil)
+            window.performDrag(with: event)
             return true
         }
 
-        let view = handle.metalView
         let pt = view.convert(event.locationInWindow, from: nil)
         let lx = Float(pt.x)
         let ly = Float(view.isFlipped ? pt.y : view.bounds.height - pt.y)
@@ -712,25 +868,25 @@ final class MacNativeWindowHost: NativeWindowHost {
         switch region {
         case .titleBar:
             NSApp.activate()
-            handle.window.makeKeyAndOrderFront(nil)
+            window.makeKeyAndOrderFront(nil)
             focusedWindowKey = handle.key
             if event.clickCount == 2 && handle.hitTestMetrics.hasCollapseButton {
                 handle.pendingCollapseToggle = true
             } else {
-                handle.window.performDrag(with: event)
+                window.performDrag(with: event)
             }
             return true
 
         case .growBox:
             NSApp.activate()
-            handle.window.makeKeyAndOrderFront(nil)
+            window.makeKeyAndOrderFront(nil)
             focusedWindowKey = handle.key
             runNativeGrowBoxResizeLoop(handle: handle, initialEvent: event)
             return true
 
         case .closeBox, .zoomBox, .collapseBox, .normal:
-            if !handle.window.isKeyWindow {
-                handle.window.makeKeyAndOrderFront(nil)
+            if !window.isKeyWindow {
+                window.makeKeyAndOrderFront(nil)
                 focusedWindowKey = handle.key
             }
             return false
@@ -739,7 +895,7 @@ final class MacNativeWindowHost: NativeWindowHost {
 
     /// Runs a smooth native bottom-right resize loop anchoring the top-left corner of `handle.window`.
     private func runNativeGrowBoxResizeLoop(handle: MacNativeWindowHandle, initialEvent: NSEvent) {
-        let window = handle.window
+        guard let window = handle.window, let metalView = handle.metalView else { return }
         let startMouse = NSEvent.mouseLocation
         let startFrame = window.frame
         let topLeftY = startFrame.origin.y + startFrame.size.height
@@ -762,9 +918,10 @@ final class MacNativeWindowHost: NativeWindowHost {
             let newH = min(maxH, max(minH, (startFrame.size.height + dy).rounded()))
             let newFrame = NSRect(x: startFrame.origin.x, y: topLeftY - newH, width: newW, height: newH)
             window.setFrame(newFrame, display: true)
+            handle.frame = newFrame
             handle.currentSize = ImVec2(Float(newW), Float(newH))
-            handle.metalView.frame = NSRect(origin: .zero, size: newFrame.size)
-            handle.metalView.syncMetalLayerSize()
+            metalView.frame = NSRect(origin: .zero, size: newFrame.size)
+            metalView.syncMetalLayerSize()
             window.invalidateShadow()
         }
     }
@@ -829,46 +986,57 @@ final class MacNativeWindowHost: NativeWindowHost {
             let pixelW = max(1, Int(roundf(sz.x * scale)))
             let pixelH = max(1, Int(roundf(sz.y * scale)))
 
-            let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .bgra8Unorm,
-                width: pixelW,
-                height: pixelH,
-                mipmapped: false
-            )
-            desc.usage = [.renderTarget, .shaderRead]
-            desc.storageMode = .shared
-            guard let tex = device.makeTexture(descriptor: desc) else { continue }
+            let readbackTex: MTLTexture
+            if isHeadless,
+               mac.hasPresentedFirstFrame,
+               let cached = mac.offscreenTexture,
+               cached.width == pixelW,
+               cached.height == pixelH {
+                mac.lastCommandBuffer?.waitUntilCompleted()
+                mac.lastCommandBuffer = nil
+                readbackTex = cached
+            } else {
+                let desc = HeadlessCaptureConfig.makeOffscreenTextureDescriptor(
+                    logicalWidth: sz.x,
+                    logicalHeight: sz.y,
+                    scale: scale,
+                    hasUnifiedMemory: device.hasUnifiedMemory
+                )
+                guard let tex = device.makeTexture(descriptor: desc) else { continue }
 
-            let rpd = MTLRenderPassDescriptor()
-            rpd.colorAttachments[0].texture = tex
-            rpd.colorAttachments[0].loadAction = .clear
-            rpd.colorAttachments[0].storeAction = .store
-            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+                let rpd = MTLRenderPassDescriptor()
+                rpd.colorAttachments[0].texture = tex
+                rpd.colorAttachments[0].loadAction = .clear
+                rpd.colorAttachments[0].storeAction = .store
+                rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
 
-            let savedScale = drawData.pointee.FramebufferScale
-            drawData.pointee.FramebufferScale = ImVec2(scale, scale)
+                let savedScale = drawData.pointee.FramebufferScale
+                drawData.pointee.FramebufferScale = ImVec2(scale, scale)
 
-            guard let cmdBuf = commandQueue.makeCommandBuffer(),
-                  let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) else {
+                guard let cmdBuf = commandQueue.makeCommandBuffer(),
+                      let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) else {
+                    drawData.pointee.FramebufferScale = savedScale
+                    continue
+                }
+
+                ImGui_ImplMetal_Bridge_RenderDrawData(
+                    drawData,
+                    Unmanaged.passUnretained(cmdBuf as MTLCommandBuffer).toOpaque(),
+                    Unmanaged.passUnretained(encoder as MTLRenderCommandEncoder).toOpaque()
+                )
+                encoder.endEncoding()
+                HeadlessCaptureConfig.synchronizeTextureIfManaged(tex, commandBuffer: cmdBuf)
+                cmdBuf.commit()
+                cmdBuf.waitUntilCompleted()
                 drawData.pointee.FramebufferScale = savedScale
-                continue
+                readbackTex = tex
             }
-
-            ImGui_ImplMetal_Bridge_RenderDrawData(
-                drawData,
-                Unmanaged.passUnretained(cmdBuf as MTLCommandBuffer).toOpaque(),
-                Unmanaged.passUnretained(encoder as MTLRenderCommandEncoder).toOpaque()
-            )
-            encoder.endEncoding()
-            cmdBuf.commit()
-            cmdBuf.waitUntilCompleted()
-            drawData.pointee.FramebufferScale = savedScale
 
             let bytesPerRow = pixelW * 4
             var bytes = Data(count: bytesPerRow * pixelH)
             bytes.withUnsafeMutableBytes { ptr in
                 guard let base = ptr.baseAddress else { return }
-                tex.getBytes(base, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, pixelW, pixelH), mipmapLevel: 0)
+                readbackTex.getBytes(base, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, pixelW, pixelH), mipmapLevel: 0)
             }
 
             guard let provider = CGDataProvider(data: bytes as CFData),
@@ -884,8 +1052,8 @@ final class MacNativeWindowHost: NativeWindowHost {
                       intent: .defaultIntent
                   ) else { continue }
 
-            let topLeft = topLeftPosition(of: mac.window)
-            let isFocused = (mac.key == focusedKey) || mac.window.isKeyWindow
+            let topLeft = topLeftPosition(of: mac)
+            let isFocused = (mac.key == focusedKey) || (mac.window?.isKeyWindow ?? false)
             captured.append(CapturedWindow(
                 key: mac.key,
                 parentKey: mac.parentKey,

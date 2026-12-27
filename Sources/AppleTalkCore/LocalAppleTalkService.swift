@@ -147,7 +147,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         #else
         logger.debug(">>> LocalAppleTalkService opening on \(interface) <<<")
         let spec = AppleTalkInterfaceSpec.parse(interface)
-        let openedDevice = try PlatformFactory.createRawEthernetDevice(
+        let openedDevice = try await PlatformFactory.createRawEthernetDeviceAsync(
             interface: spec.sendInterface,
             promiscuous: promiscuous
         )
@@ -158,7 +158,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             sourceMac = try MacAddress(bytes: PlatformFactory.macAddress(for: spec.sendInterface))
         }
         if let receiveInterface = spec.receiveInterface {
-            receiveDevice = try PlatformFactory.createRawEthernetDevice(
+            receiveDevice = try await PlatformFactory.createRawEthernetDeviceAsync(
                 interface: receiveInterface,
                 promiscuous: false,
                 enableSNAPFilter: true

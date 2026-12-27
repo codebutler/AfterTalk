@@ -469,8 +469,10 @@ public actor TimeLordServer {
         guard let (id, req) = NBPParser.parseLookupRequest(payload) else { return }
 
         let zoneMatches: Bool
-        if isForwarded && (configuration.zone.isEmpty || configuration.zone == "*") {
-            // Forwarding router already matched the target zone onto our cable (Ch. 7 / Ch. 8).
+        if (serverIO?.isNonExtendedLocalTalk ?? false) || (isForwarded && (configuration.zone.isEmpty || configuration.zone == "*")) {
+            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-7 & Ch. 7 p. 7-11: non-extended LocalTalk
+            // transports (LToUDP / TashTalk) and router-forwarded FwdReq packets accept any zone
+            // in incoming NBP LkUp (also required for System 6 tardis sending Chooser's STR -4096).
             zoneMatches = true
         } else {
             zoneMatches = AppleTalkNameCodec.matchesNBPZone(

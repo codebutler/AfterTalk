@@ -35,6 +35,7 @@ from vm_profiles import (
     build_gsport_config,
     build_overlay_argv,
     build_qemu_argv,
+    build_snow_workspace,
     default_macemu_dir,
     default_runtime_dir,
     default_socket_vmnet_client,
@@ -271,11 +272,16 @@ def plan_vm_launch(
 
             disk_suffix = base_disk.suffix or ".img"
             runtime_disk = vm_run_dir / f"{profile.id}-disk{disk_suffix}"
-            config_file = (vm_run_dir / f"{profile.id}-config.txt") if profile.id == "a2gs" else None
+            if profile.id == "a2gs":
+                config_file: Optional[Path] = vm_run_dir / f"{profile.id}-config.txt"
+            elif profile.id == "sys608":
+                config_file = vm_run_dir / f"{profile.id}.snoww"
+            else:
+                config_file = None
             pid_file = vm_run_dir / f"{profile.id}.pid"
             log_file = vm_run_dir / f"{profile.id}.log"
 
-            emulator_bin = resolve_emulator_binary(profile)
+            emulator_bin = resolve_emulator_binary(profile, vm_dir=vdir)
             overlay_argv = build_disk_clone_argv(base_disk, runtime_disk, host_platform=host_platform)
             emu_argv = build_emulator_argv(
                 profile,
@@ -747,12 +753,19 @@ def lab_up(
                 if clone_proc.returncode != 0:
                     shutil.copy2(plan["baseDisk"], plan["overlayDisk"])
 
-        # Generate throwaway GSport / KEGS config pointing to cloned runtime disk
+        # Generate throwaway emulator config/workspace pointing to cloned runtime disk
         if plan.get("configFile") and plan.get("rom") and plan.get("overlayDisk"):
-            Path(plan["configFile"]).write_text(
-                build_gsport_config(Path(plan["rom"]), Path(plan["overlayDisk"])),
-                encoding="utf-8",
-            )
+            cfg_path = Path(plan["configFile"])
+            if vm_id == "sys608":
+                cfg_path.write_text(
+                    build_snow_workspace(Path(plan["rom"]), Path(plan["overlayDisk"])),
+                    encoding="utf-8",
+                )
+            else:
+                cfg_path.write_text(
+                    build_gsport_config(Path(plan["rom"]), Path(plan["overlayDisk"])),
+                    encoding="utf-8",
+                )
 
         # Copy PRAM (or create zeroed 256-byte PRAM if golden PRAM absent)
         if plan["pramCopy"]:

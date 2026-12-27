@@ -1,5 +1,5 @@
 ---
-title: Easy peering
+title: Internet peering
 description: Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
 ---
 
@@ -27,6 +27,11 @@ Connections are end-to-end encrypted and isolated per peer. Friends who connect 
 3. To change permissions later, double-click your friend in **Trusted**. Adjust what’s shared, or click **Remove** to revoke trust.
 
 If a peer appears offline, click **Activity…** in Peers settings to check direct UDP connectivity and relay status.
+
+![Peers Activity window in AfterTalk showing connected direct and relayed peers, AppleTalk network aliases, and Open in Chooser](/AfterTalk/gui/light/peers-activity.png)
+![Peers Activity window in AfterTalk showing connected direct and relayed peers, AppleTalk network aliases, and Open in Chooser](/AfterTalk/gui/dark/peers-activity.png)
+
+*Peers Activity showing direct and relayed connections*
 
 ## Manage peers from Terminal
 

@@ -957,8 +957,9 @@ public actor EPPCClient {
         )
         try await sendCOBSFrame(req.encode(), authenticated: false)
 
-        // Message 1: PortInfoRec[] (trailer stripped by receiveCOBSFrame).
-        let portListBytes = try await receiveCOBSFrame(authenticated: false)
+        // Message 1: PortInfoRec[] (Mac OS 9.2.2 appends 20 zero trailer bytes -> len % 74 == 20;
+        // Mac OS X AEServer omits the trailer while fUseHMAC == 0 -> len % 74 == 0).
+        let portListBytes = try await receiveCOBSFrame(authenticated: false, isPortInfoList: true)
         let ports = try PPCControlMessage.decodePortInfoList(portListBytes)
 
         // Message 2: mandatory 6-byte 'LRSP' + BE16 actualCount.
@@ -1209,34 +1210,59 @@ public actor EPPCClient {
         try await writeRaw(COBSZPE.encodeFrame(wireBody))
     }
 
-    /// COBS-ZPE frame reception (`nlib -20987` `FUN_10002df0 @ 0x10002e90..0x10002fc0`):
-    /// ALWAYS strips the mandatory 20-byte trailer from every COBS-ZPE frame. Prior to `'SAPT'`
-    /// the 20-byte zero trailer is discarded; after `'SAPT'` it is verified against the chained
-    /// Mac OS 9 HMAC-SHA1 (`networkErr = -925` / ``PPCError/integrityCheckFailed`` on mismatch).
-    private func receiveCOBSFrame(authenticated: Bool) async throws -> Data {
+    /// COBS-ZPE frame reception:
+    /// - When `authenticated == true` (post-`'SAPT'`): ALWAYS requires and verifies the 20-byte
+    ///   chained Mac OS 9 HMAC-SHA1 (`nlib -20987` `FUN_10002df0 @ 0x10002e90..0x10002fc0`,
+    ///   identical in Mac OS X `AE.framework/Versions/A/Support/AEServer` once `fUseHMAC == 1`),
+    ///   throwing ``PPCError/integrityCheckFailed`` (`networkErr = -925`) on truncation or mismatch.
+    /// - When `authenticated == false` (pre-`'SAPT'`): accepts BOTH Mac OS 9.2.2 (`nlib -20987`
+    ///   `FUN_100029fc @ 0x10002ac8`, which appends a 20-byte all-zero trailer to every frame) AND
+    ///   Mac OS X `AEServer` (`0x100002272`: `fUseHMAC` at `+0x10c9` is `0` prior to `'SAPT'`, so
+    ///   no 20-byte trailer is appended to `PortInfoRec[]`, `'LRSP'`, `'ACNT'`, or `'SAPT'`).
+    private func receiveCOBSFrame(authenticated: Bool, isPortInfoList: Bool = false) async throws -> Data {
         let rawEncoded = try await readUntilZeroDelimiter()
         let decoded = try COBSZPE.decode(rawEncoded)
-        guard decoded.count >= PPCConstants.eppcTrailerLength else {
-            throw authenticated
-                ? PPCError.integrityCheckFailed
-                : PPCError.truncated(
-                    expected: PPCConstants.eppcTrailerLength,
-                    available: decoded.count,
-                    context: "EPPC mandatory 20-byte COBS frame trailer"
-                )
-        }
-        let bodyCount = decoded.count - PPCConstants.eppcTrailerLength
-        let body = Data(decoded.prefix(bodyCount))
-        let trailer = Data(decoded.suffix(PPCConstants.eppcTrailerLength))
-
-        if authenticated, let key = sessionKey {
-            let expectedMAC = PPCCrypto.eppcV0ChainedMAC(sessionKey: key, message: body, previousDigest: recvChainMAC)
-            guard PPCCrypto.constantTimeEqual(trailer, expectedMAC) else {
+        if authenticated {
+            guard decoded.count >= PPCConstants.eppcTrailerLength else {
                 throw PPCError.integrityCheckFailed
             }
-            recvChainMAC = trailer
+            let bodyCount = decoded.count - PPCConstants.eppcTrailerLength
+            let body = Data(decoded.prefix(bodyCount))
+            let trailer = Data(decoded.suffix(PPCConstants.eppcTrailerLength))
+
+            if let key = sessionKey {
+                let expectedMAC = PPCCrypto.eppcV0ChainedMAC(sessionKey: key, message: body, previousDigest: recvChainMAC)
+                guard PPCCrypto.constantTimeEqual(trailer, expectedMAC) else {
+                    throw PPCError.integrityCheckFailed
+                }
+                recvChainMAC = trailer
+            }
+            return body
         }
-        return body
+
+        // Unauthenticated (pre-'SAPT') framing: distinguish Mac OS 9.2.2 (+20 zero trailer) from
+        // Mac OS X AEServer (0-byte trailer).
+        if isPortInfoList {
+            // PortInfoRec is 74 bytes and 74 does not divide 20, so the two formats are unambiguous
+            // even when the final PortInfoRec ends with 20 zero-padded bytes.
+            if decoded.count % PortInfoRec.wireSize == 0 {
+                return decoded
+            }
+            if decoded.count >= PPCConstants.eppcTrailerLength,
+               (decoded.count - PPCConstants.eppcTrailerLength) % PortInfoRec.wireSize == 0,
+               decoded.suffix(PPCConstants.eppcTrailerLength).allSatisfy({ $0 == 0 }) {
+                return Data(decoded.prefix(decoded.count - PPCConstants.eppcTrailerLength))
+            }
+            return decoded
+        }
+
+        // Pre-'SAPT' control replies ('LRSP' 6B, 'SAPT'/'SREJ'/'UREJ' 8B, 'ACNT' 12B) are all
+        // strictly shorter than 20 bytes without a trailer; strip the 20-byte zero trailer when present.
+        if decoded.count >= PPCConstants.eppcTrailerLength,
+           decoded.suffix(PPCConstants.eppcTrailerLength).allSatisfy({ $0 == 0 }) {
+            return Data(decoded.prefix(decoded.count - PPCConstants.eppcTrailerLength))
+        }
+        return decoded
     }
 
     private func writeRaw(_ data: Data) async throws {

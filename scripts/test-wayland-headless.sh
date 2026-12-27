@@ -14,7 +14,7 @@
 #                         with real GNOME Files (Nautilus) showing Macintosh HD
 #   --appearance <mode>   Platinum appearance for --hero: light (default) or dark
 #   --skip-build          Skip `swift build` and `swift test --filter SwiftImGuiTests`
-#   --docker              Run inside an Ubuntu 24.04 Swift 6.2 Docker container
+#   --docker              Run inside an Ubuntu 24.04 Swift 6.4.4 Docker container
 #                         (for macOS hosts or Linux machines without SDL3/Sway)
 #   --help                Show this help message
 #
@@ -106,7 +106,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
     HERO_APT_PKGS="swaybg waybar nautilus yaru-theme-gtk yaru-theme-icon ubuntu-wallpapers fonts-ubuntu adwaita-icon-theme gsettings-desktop-schemas dconf-cli dconf-gsettings-backend dbus shared-mime-info librsvg2-common xdg-user-dirs"
   fi
 
-  echo "==> Running headless Wayland (Sway) verification in Docker (swift:6.2-noble)..."
+  echo "==> Running headless Wayland (Sway) verification in Docker (swift:6.4.4-noble)..."
   docker run --rm \
     -v "$ROOT_DIR":/src \
     -v "$OUT_DIR":/out \
@@ -114,7 +114,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
     -v aftertalk-wayland-sdl3:/opt/sdl3-cache \
     -w /src \
     -e SDL3_VERSION="$SDL3_VERSION" \
-    swift:6.2-noble \
+    swift:6.4.4-noble \
     bash -euo pipefail -c "
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -qq

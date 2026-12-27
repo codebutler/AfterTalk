@@ -362,6 +362,10 @@ stamp_plist_version() {
   fi
 }
 stamp_plist_version "${STAGE_APP}/Contents/Info.plist"
+if [[ -n "$SPARKLE_PUBLIC_ED_KEY" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey ${SPARKLE_PUBLIC_ED_KEY}" "${STAGE_APP}/Contents/Info.plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string ${SPARKLE_PUBLIC_ED_KEY}" "${STAGE_APP}/Contents/Info.plist"
+fi
 stamp_plist_version "${STAGE_APP}/Contents/Extensions/AfterTalkFS.appex/Contents/Info.plist"
 
 # Verify expected embedded components exist

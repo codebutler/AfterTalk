@@ -201,7 +201,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.swift_core == 'true'
     runs-on: ubuntu-24.04
-    container: swift:6.2.4-noble
+    container: swift:6.4.4-noble
     timeout-minutes: 25
     steps:
       - name: Checkout
@@ -219,9 +219,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
 
       - name: Build
         run: |
@@ -242,7 +242,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.wayland_gui == 'true'
     runs-on: ubuntu-24.04
-    container: swift:6.2.4-noble
+    container: swift:6.4.4-noble
     timeout-minutes: 25
     env:
       SDL3_VERSION: "3.2.8"
@@ -293,9 +293,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-gui-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-gui-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
 
       - name: Build AfterTalkGUI & run SwiftImGuiTests
         run: |
@@ -322,9 +322,9 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.wasm == 'true'
     runs-on: ubuntu-24.04
-    # Pinned: Reactor.swift uses Swift 6.4.2's experimental custom-executor
+    # Pinned: Reactor.swift uses Swift 6.4.4's experimental custom-executor
     # interface. Move toolchain and SDK together, deliberately.
-    container: swift:6.4.2-noble
+    container: swift:6.4.4-noble
     timeout-minutes: 25
     steps:
       - name: Checkout
@@ -338,8 +338,8 @@ jobs:
       - name: Install the wasm SDK
         run: |
           swift sdk install \
-            https://download.swift.org/swift-6.4.2-release/wasm-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_wasm.artifactbundle.tar.gz \
-            --checksum 83baca83553f8c443cda7b84800912e6e709c3acd2e7ebf277794ca5836c0da5
+            https://download.swift.org/swift-6.4.4-release/wasm-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_wasm.artifactbundle.tar.gz \
+            --checksum 01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734
 
       - name: Install wasm-opt
         run: |
@@ -435,7 +435,7 @@ jobs:
     name: Release Tests (Linux)
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    container: swift:6.2.4-noble
+    container: swift:6.4.4-noble
     timeout-minutes: 35
     steps:
       - name: Checkout
@@ -453,9 +453,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-release-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-release-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-release-swift624-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-release-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
 
       - name: Run Release-mode tests
         run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (Linux)" -- swift test -c release

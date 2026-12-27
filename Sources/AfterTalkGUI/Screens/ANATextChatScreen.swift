@@ -65,7 +65,8 @@ struct ANATextChatView: Screen {
             Spacing()
 
             // Recessed Classic Mac Platinum scrolling transcript well
-            let footerReserve: Float = 78
+            // Exact reserve: Spacing(8) + compose row(26) + Spacing/Separator/Spacing(13) + footer row(22) + 1pt default ring = 70
+            let footerReserve: Float = 70
             let transcriptHeight = max(120, UI.contentRegionAvail.y - footerReserve)
 
             Child(

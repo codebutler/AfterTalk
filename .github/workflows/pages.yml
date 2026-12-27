@@ -1,8 +1,14 @@
 name: Website
+
 on:
   push:
     branches: [main]
   pull_request:
+    paths:
+      - 'website/**'
+      - 'docs/screenshots/**'
+      - 'docs/test-matrix/**'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -10,6 +16,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -19,22 +26,41 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run build
+        env:
+          SITE_BASE: /AfterTalk/
       - run: bun run check
-      - uses: actions/upload-pages-artifact@v4
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        with:
-          path: website/dist
+        env:
+          SITE_BASE: /AfterTalk/
+
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: build
     runs-on: ubuntu-latest
-    concurrency: pages
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.publish.outputs.page_url }}
+      contents: write
     steps:
-      - id: publish
-        uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: website
+      - run: bun run build
+        working-directory: website
+        env:
+          SITE_BASE: /AfterTalk/
+      - run: bun run check
+        working-directory: website
+        env:
+          SITE_BASE: /AfterTalk/
+      - name: Disable Jekyll processing on gh-pages
+        run: touch website/dist/.nojekyll
+      - name: Deploy website to gh-pages
+        uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          branch: gh-pages
+          folder: website/dist
+          clean: true
+          clean-exclude: |
+            pr-preview
+            .nojekyll
