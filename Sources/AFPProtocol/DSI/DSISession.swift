@@ -297,8 +297,9 @@ public actor DSISession: AFPTransport {
 
     private func isCredentialBearingCommand(_ command: DSICommand, payload: Data) -> Bool {
         guard command == .command, let afpCode = payload.first else { return false }
-        // FPLogin (18), FPLoginCont (19), FPOpenVol (24 - may contain volume password), FPChangePassword (36)
-        return afpCode == 18 || afpCode == 19 || afpCode == 24 || afpCode == 36
+        // FPLogin (18), FPLoginCont (19), FPOpenVol (24 - may contain volume password),
+        // FPChangePassword (36), FPLoginExt (63)
+        return afpCode == 18 || afpCode == 19 || afpCode == 24 || afpCode == 36 || afpCode == 63
     }
 
     private func sendCommandInternal(

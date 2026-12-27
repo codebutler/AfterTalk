@@ -126,6 +126,15 @@ public protocol AFPServerSession: Sendable {
 
     /// Why the session ended (meaningful once `receiveCommand` has thrown).
     func closeReason() async -> AFPServerSessionEndReason
+
+    /// Whether this session's underlying transport permits AFP 3.0+ (`AFPX03` / `AFP3.1` / `AFP3.2`).
+    /// Per Apple's AFP 3.x specification, AFP 3.x runs exclusively over TCP/DSI (`true`) and is
+    /// disallowed over Classic AppleTalk/ASP (`false`).
+    var supportsAFP3: Bool { get }
+
+    /// Maximum single-reply payload size (in bytes) supported by this session's transport
+    /// (`kATPMaxTransactionPayload` = 4,624 bytes for ASP/ATP; `131_072` bytes for DSI/TCP).
+    var maxReplyQuantum: Int { get }
 }
 
 extension AFPServerSession {
@@ -139,6 +148,8 @@ extension AFPServerSession {
     }
     public var sessionOrigin: AFPSessionOrigin { .localLAN }
     public func closeReason() async -> AFPServerSessionEndReason { .clientClosed }
+    public var supportsAFP3: Bool { true }
+    public var maxReplyQuantum: Int { kATPMaxTransactionPayload }
 }
 
 /// Protocol for AFP server transports (ASP/EtherTalk or DSI/TCP)

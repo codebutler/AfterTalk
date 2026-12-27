@@ -607,6 +607,12 @@ actor DSIServerSessionImpl: AFPServerSession {
 
     public nonisolated var workstationAddress: AppleTalkAddress? { nil }
 
+    /// TCP/DSI supports AFP 3.0 / 3.1 / 3.2 alongside AFP 1.1–2.2.
+    public nonisolated var supportsAFP3: Bool { true }
+
+    /// DSI reply quantum (128 KiB, matching `DSIOpenSession` Server Request Quantum).
+    public nonisolated var maxReplyQuantum: Int { 131_072 }
+
     /// Per-client IP throttle key (`"tcp:<ip>"`) so distinct TCP/DSI clients are throttled
     /// independently rather than sharing the AppleTalk `nil` bucket.
     public nonisolated var clientThrottleKey: String { "tcp:\(clientIPAddress)" }

@@ -34,7 +34,7 @@ extension AFPSessionHandler {
             requestDirectoryID = try reader.u32()
             bitmap = try reader.u16()
             accessMode = try reader.u16()
-            pathname = try reader.pathname()
+            pathname = try reader.pathname(allowUTF8: isAFP3)
         } catch {
             return failure(error, default: .paramErr)
         }
@@ -75,96 +75,20 @@ extension AFPSessionHandler {
                 canRead: wantsRead, canWrite: wantsWrite, directoryID: directoryID, path: path
             )
 
-            // Build response with file parameters in bitmap order
+            // Build response with file parameters in bitmap order via shared fileParameters encoder
+            // (handles AFP 1.1/2.x ProDOSInfo and AFP 3.x UTF8Name, ExtDataForkLen, ExtRsrcForkLen, UnixPrivs).
+            var fileInfo = try await entry.volume.getFileDirParams(directoryID: directoryID, path: path)
+            let liveForkLength = try await handle.getLength()
+            if isResourceFork {
+                fileInfo.resourceForkLength = liveForkLength
+            } else {
+                fileInfo.dataForkLength = liveForkLength
+            }
+
             var response = Data()
             response.append(contentsOf: bitmap.bigEndianBytes)
             response.append(contentsOf: forkRef.bigEndianBytes)
-
-            // Get file info for requested parameters
-            let fileInfo = try await entry.volume.getFileDirParams(directoryID: directoryID, path: path)
-
-            // File parameters in bitmap order (same as buildFileDirEntry)
-            if bitmap & 0x0001 != 0 {  // Attributes (masked for negotiated AFP version; p. 13-20–13-21)
-                let wireAttrs = protocolVersion.wireAttributes(raw: fileInfo.attributes, isDirectory: false)
-                response.append(contentsOf: wireAttrs.bigEndianBytes)
-            }
-            if bitmap & 0x0002 != 0 {  // Parent DirID
-                response.append(contentsOf: fileInfo.parentDirectoryID.bigEndianBytes)
-            }
-            if bitmap & 0x0004 != 0 {  // Creation date
-                response.append(contentsOf: fileInfo.creationDate.bigEndianBytes)
-            }
-            if bitmap & 0x0008 != 0 {  // Modification date
-                response.append(contentsOf: fileInfo.modificationDate.bigEndianBytes)
-            }
-            if bitmap & 0x0010 != 0 {  // Backup date
-                response.append(contentsOf: UInt32(0x80000000).bigEndianBytes)  // Never
-            }
-            if bitmap & 0x0020 != 0 {  // FinderInfo (32 bytes)
-                response.append(fileInfo.finderInfo)
-            }
-
-            // Track name offset positions for variable-length fields
-            var longNameOffsetPos: Int? = nil
-            var shortNameOffsetPos: Int? = nil
-            let paramsStart = 4  // After bitmap (2) + forkRef (2)
-
-            if bitmap & 0x0040 != 0 {  // Long name offset
-                longNameOffsetPos = response.count
-                response.append(contentsOf: UInt16(0).bigEndianBytes)  // Placeholder
-            }
-            if bitmap & 0x0080 != 0 {  // Short name offset
-                shortNameOffsetPos = response.count
-                response.append(contentsOf: UInt16(0).bigEndianBytes)  // Placeholder
-            }
-            if bitmap & 0x0100 != 0 {  // NodeID
-                response.append(contentsOf: fileInfo.nodeID.bigEndianBytes)
-            }
-
-            // Fork length - use the actual fork length from the handle
-            let forkLength = try await handle.getLength()
-            if bitmap & 0x0200 != 0 {  // Data fork length
-                if !isResourceFork {
-                    let len = UInt32(clamping: forkLength)
-                    logger.debug("OpenFork: returning data fork length=\(forkLength) as \(len)")
-                    response.append(contentsOf: len.bigEndianBytes)
-                } else {
-                    // Opening resource fork but requesting data fork length - return data fork length from file info
-                    let len = UInt32(clamping: fileInfo.dataForkLength)
-                    response.append(contentsOf: len.bigEndianBytes)
-                }
-            }
-            if bitmap & 0x0400 != 0 {  // Resource fork length
-                if isResourceFork {
-                    let len = UInt32(clamping: forkLength)
-                    logger.debug("OpenFork: returning resource fork length=\(forkLength) as \(len)")
-                    response.append(contentsOf: len.bigEndianBytes)
-                } else {
-                    // Opening data fork but requesting resource fork length - return resource fork length from file info
-                    let len = UInt32(clamping: fileInfo.resourceForkLength)
-                    response.append(contentsOf: len.bigEndianBytes)
-                }
-            }
-            if bitmap & 0x2000 != 0 {  // Bit 13: 6-byte ProDOS Info (AFP 2.0+ only, p. 13-18)
-                response.append(Self.proDOSInfo6(for: fileInfo))
-            }
-
-            // Append variable-length names at end and update offsets
-            let nameBytes = MacRomanCodec.encode(fileInfo.name) ?? fileInfo.name.data(using: .utf8) ?? Data()
-            if let offsetPos = longNameOffsetPos {
-                let namePosition = response.count - paramsStart  // Relative to start of parameters
-                response[offsetPos] = UInt8((namePosition >> 8) & 0xFF)
-                response[offsetPos + 1] = UInt8(namePosition & 0xFF)
-                response.append(UInt8(min(nameBytes.count, 31)))
-                response.append(nameBytes.prefix(31))
-            }
-            if let offsetPos = shortNameOffsetPos {
-                let namePosition = response.count - paramsStart  // Relative to start of parameters
-                response[offsetPos] = UInt8((namePosition >> 8) & 0xFF)
-                response[offsetPos + 1] = UInt8(namePosition & 0xFF)
-                response.append(UInt8(min(nameBytes.count, 12)))
-                response.append(nameBytes.prefix(12))
-            }
+            response.append(fileParameters(item: fileInfo, bitmap: bitmap, isReadOnlyVolume: isReadOnly(entry)))
 
             let responseHex = response.hex(separator: " ")
             logger.trace("OpenFork: assigned ref=\(forkRef) response=\(responseHex)")
@@ -222,7 +146,7 @@ extension AFPSessionHandler {
 
         logger.debug("GetForkParms: ref=\(forkRef) bitmap=0x\(bitmap.hex(4))")
 
-        guard let (fork, _) = await openForkEntry(forkRef) else {
+        guard let (fork, entry) = await openForkEntry(forkRef) else {
             logger.error("GetForkParms: unknown or invalidated fork ref \(forkRef)")
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -234,8 +158,9 @@ extension AFPSessionHandler {
             return r(.accessDenied)
         }
 
-        // Null bitmap or requesting the other fork's length or unsupported bits -> kFPBitmapErr (-5004).
-        if bitmap == 0 || bitmap & (fork.isResourceFork ? 0x0200 : 0x0400) != 0 {
+        // Null bitmap or requesting the other fork's length (32-bit or 64-bit) or unsupported bits -> kFPBitmapErr (-5004).
+        let otherForkBits: UInt16 = fork.isResourceFork ? (0x0200 | 0x0800) : (0x0400 | 0x4000)
+        if bitmap == 0 || (bitmap & otherForkBits) != 0 {
             return .error(AFPServerResultCode.bitmapErr.rawValue)
         }
         guard bitmap & ~protocolVersion.validFileBitmapMask == 0 else {
@@ -251,7 +176,7 @@ extension AFPSessionHandler {
         var item = item0
         if fork.isResourceFork { item.resourceForkLength = forkLength } else { item.dataForkLength = forkLength }
         var response = Data(bitmap.bigEndianBytes)
-        response.append(fileParameters(item: item, bitmap: bitmap))
+        response.append(fileParameters(item: item, bitmap: bitmap, isReadOnlyVolume: isReadOnly(entry)))
 
         let responseHex = response.hex(separator: " ")
         logger.trace("GetForkParms response: \(responseHex)")
@@ -269,9 +194,6 @@ extension AFPSessionHandler {
 
         let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
         let bitmap = UInt16(payload[4]) << 8 | UInt16(payload[5])
-        let forkLength = Int64(payload.readUInt32(at: 6))
-
-        logger.debug("SetForkParms: ref=\(forkRef) bitmap=0x\(bitmap.hex(4)) length=\(forkLength)")
 
         guard let (fork, entry) = await openForkEntry(forkRef) else {
             logger.error("SetForkParms: unknown or invalidated fork ref \(forkRef)")
@@ -286,15 +208,33 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.accessDenied.rawValue)
         }
 
-        // Validate bitmap - only the appropriate fork length bit is allowed
-        // 0x0200 = Data Fork Length, 0x0400 = Resource Fork Length
-        let expectedBit: UInt16 = fork.isResourceFork ? 0x0400 : 0x0200
-
-        // Allow either the specific fork length bit, or both (some clients may set both)
-        if bitmap != expectedBit && bitmap != 0x0200 && bitmap != 0x0400 && bitmap != 0x0600 {
-            logger.error("SetForkParms: invalid bitmap 0x\(bitmap.hex(4)) for \(fork.isResourceFork ? "resource" : "data") fork")
-            return .error(AFPServerResultCode.bitmapErr.rawValue)
+        // Validate bitmap and parse 32-bit or 64-bit fork length:
+        // - Classic (32-bit): 0x0200 (DataForkLen), 0x0400 (RsrcForkLen), or 0x0600 (legacy clients)
+        // - AFP 3.0+ (64-bit): 0x0800 (ExtDataForkLen) for data fork, 0x4000 (ExtRsrcForkLen) for resource fork
+        let forkLength: Int64
+        if bitmap == 0x0800 || bitmap == 0x4000 {
+            guard isAFP3 else {
+                return .error(AFPServerResultCode.bitmapErr.rawValue)
+            }
+            let expectedExtBit: UInt16 = fork.isResourceFork ? 0x4000 : 0x0800
+            guard bitmap == expectedExtBit else {
+                return .error(AFPServerResultCode.bitmapErr.rawValue)
+            }
+            var reader = AFPRequestReader(payload, at: 6)
+            guard let extLength = try? reader.i64(), extLength >= 0 else {
+                return .error(AFPServerResultCode.paramErr.rawValue)
+            }
+            forkLength = extLength
+        } else {
+            let expectedBit: UInt16 = fork.isResourceFork ? 0x0400 : 0x0200
+            if bitmap != expectedBit && bitmap != 0x0200 && bitmap != 0x0400 && bitmap != 0x0600 {
+                logger.error("SetForkParms: invalid bitmap 0x\(bitmap.hex(4)) for \(fork.isResourceFork ? "resource" : "data") fork")
+                return .error(AFPServerResultCode.bitmapErr.rawValue)
+            }
+            forkLength = Int64(payload.readUInt32(at: 6))
         }
+
+        logger.debug("SetForkParms: ref=\(forkRef) bitmap=0x\(bitmap.hex(4)) length=\(forkLength)")
 
         do {
             try await fork.handle.setLength(forkLength)
@@ -558,6 +498,219 @@ extension AFPSessionHandler {
         }
     }
 
+    /// Handle `FPReadExt` (`0x3C` / `60`; *Apple Filing Protocol Reference*, AFP 3.0+).
+    ///
+    /// Wire request (20 bytes, big-endian):
+    /// - Byte 0: `0x3C`, Byte 1: `0x00` (Pad)
+    /// - Bytes 2..3: `OForkRefNum` (`UInt16`)
+    /// - Bytes 4..11: `Offset` (`Int64`, >= 0)
+    /// - Bytes 12..19: `ReqCount` (`Int64`, >= 0)
+    ///
+    /// Wire reply: raw data bytes (up to DSI quantum); returns `kFPEOFErr (-5009)` with any partial
+    /// bytes when the read reaches or starts past EOF.
+    func handleReadExt(_ payload: Data) async -> AFPServerResponse {
+        guard isLoggedIn else { return r(.userNotAuth) }
+        guard isAFP3 else { return r(.callNotSupported) }
+        guard payload.count >= 20 else { return r(.paramErr) }
+
+        var reader = AFPRequestReader(payload, at: 2)
+        let forkRef: UInt16, offset: Int64, reqCount: Int64
+        do {
+            forkRef = try reader.u16()
+            offset = try reader.i64()
+            reqCount = try reader.i64()
+        } catch {
+            return r(.paramErr)
+        }
+        guard offset >= 0, reqCount >= 0 else { return r(.paramErr) }
+
+        guard let (fork, _) = await openForkEntry(forkRef) else {
+            return r(.paramErr)
+        }
+        if reqCount == 0 {
+            return .success(Data())
+        }
+
+        let maxRead = Int64(max(session.maxReplyQuantum, 131_072))
+        let actualCount = Int32(min(reqCount, maxRead))
+
+        do {
+            let data = try await fork.handle.read(offset: offset, length: actualCount)
+            if data.isEmpty {
+                return r(.eofErr)
+            }
+            let forkLength = try await fork.handle.getLength()
+            let newOffset = offset + Int64(data.count)
+            if data.count < Int(actualCount) && newOffset >= forkLength {
+                return AFPServerResponse(errorCode: AFPServerResultCode.eofErr.rawValue, payload: data)
+            }
+            return .success(data)
+        } catch {
+            logger.error("ReadExt failed: \(error)")
+            return failure(error)
+        }
+    }
+
+    /// Handle `FPWriteExt` (`0x3D` / `61`; *Apple Filing Protocol Reference*, AFP 3.0+).
+    ///
+    /// Wire request (20-byte AFP header + DSI inline write body):
+    /// - Byte 0: `0x3D`, Byte 1: `Flags` (bit 7 `0x80` = `StartEndFlag`, offset relative to EOF)
+    /// - Bytes 2..3: `OForkRefNum` (`UInt16`)
+    /// - Bytes 4..11: `Offset` (`Int64`)
+    /// - Bytes 12..19: `ReqCount` (`Int64`, >= 0)
+    ///
+    /// Wire reply (`kFPNoErr`): 8-byte big-endian `LastWritten` (`Int64`).
+    func handleWriteExt(_ payload: Data, writeData: Data?) async -> AFPServerResponse {
+        guard isLoggedIn else { return r(.userNotAuth) }
+        guard isAFP3 else { return r(.callNotSupported) }
+        guard payload.count >= 20 else { return r(.paramErr) }
+
+        let flag = payload.byte(at: 1) ?? 0
+        var reader = AFPRequestReader(payload, at: 2)
+        let forkRef: UInt16, offset: Int64, reqCount: Int64
+        do {
+            forkRef = try reader.u16()
+            offset = try reader.i64()
+            reqCount = try reader.i64()
+        } catch {
+            return r(.paramErr)
+        }
+        guard reqCount >= 0 else { return r(.paramErr) }
+
+        guard let (fork, entry) = await openForkEntry(forkRef) else {
+            return r(.paramErr)
+        }
+        if isReadOnly(entry) { return r(readOnlyVolumeError) }
+        guard fork.canWrite else { return r(.accessDenied) }
+
+        do {
+            let actualOffset: Int64
+            if (flag & 0x80) != 0 {
+                let eof = try await fork.handle.getLength()
+                let (sum, overflow) = eof.addingReportingOverflow(offset)
+                guard !overflow, sum >= 0 else { return r(.paramErr) }
+                actualOffset = sum
+            } else {
+                guard offset >= 0 else { return r(.paramErr) }
+                actualOffset = offset
+            }
+
+            if reqCount == 0 {
+                return .success(Data(actualOffset.bigEndianBytes))
+            }
+
+            guard let rawData = writeData, !rawData.isEmpty else {
+                return r(.paramErr)
+            }
+            let writeSlice = Int64(rawData.count) > reqCount
+                ? Data(rawData.prefix(Int(reqCount)))
+                : rawData
+            let written = try await fork.handle.write(offset: actualOffset, data: writeSlice)
+            return .success(Data(written.bigEndianBytes))
+        } catch {
+            logger.error("WriteExt failed: \(error)")
+            return failure(error)
+        }
+    }
+
+    /// `FPSyncFork` (`0x4F` / `79`; *Apple Filing Protocol Reference*, AFP 3.2+):
+    /// flush buffered writes for an open fork (`cmd(1) | pad(1) | forkRef(2)`).
+    func handleSyncFork(_ payload: Data) async -> AFPServerResponse {
+        guard isAFP3 else { return r(.callNotSupported) }
+        return await handleFlushFork(payload)
+    }
+
+    /// Handle `FPByteRangeLockExt` (`0x3B` / `59`; *Apple Filing Protocol Reference*, AFP 3.0+).
+    ///
+    /// Wire request (20 bytes, big-endian):
+    /// - Byte 0: `0x3B`, Byte 1: `Flags` (bit 7 `0x80` = `StartEndFlag`, bit 0 `0x01` = `UnlockFlag`)
+    /// - Bytes 2..3: `OForkRefNum` (`UInt16`)
+    /// - Bytes 4..11: `Offset` (`Int64`, may be negative when `StartEndFlag == 1`)
+    /// - Bytes 12..19: `Length` (`Int64`; `-1` / `0xFFFFFFFFFFFFFFFF` locks from `RangeStart` through `Int64.max`)
+    ///
+    /// Wire reply:
+    /// - Lock (`UnlockFlag == 0`): 8-byte big-endian `RangeStart` (`Int64`).
+    /// - Unlock (`UnlockFlag == 1`): 0-byte payload (`FPError == 0`).
+    func handleByteRangeLockExt(_ payload: Data) async -> AFPServerResponse {
+        guard isLoggedIn else { return r(.userNotAuth) }
+        guard isAFP3 else { return r(.callNotSupported) }
+        guard payload.count >= 20 else { return r(.paramErr) }
+
+        let flags = payload.byte(at: 1) ?? 0
+        let startEndFromEOF = (flags & 0x80) != 0
+        let isUnlock = (flags & 0x01) != 0
+
+        var reader = AFPRequestReader(payload, at: 2)
+        let forkRef: UInt16, offset: Int64, rawLength: UInt64
+        do {
+            forkRef = try reader.u16()
+            offset = try reader.i64()
+            rawLength = try reader.u64()
+        } catch {
+            return r(.paramErr)
+        }
+
+        guard let (fork, _) = await openForkEntry(forkRef) else {
+            return r(.paramErr)
+        }
+        if isUnlock && startEndFromEOF {
+            return r(.paramErr)
+        }
+
+        let baseOffset: Int64
+        if startEndFromEOF {
+            guard let eof = try? await fork.handle.getLength() else {
+                return r(.miscErr)
+            }
+            baseOffset = eof
+        } else {
+            baseOffset = 0
+        }
+
+        let (resolvedStart, startOverflow) = baseOffset.addingReportingOverflow(offset)
+        guard !startOverflow, resolvedStart >= 0 else {
+            return r(.paramErr)
+        }
+
+        let resolvedLength: Int64
+        if rawLength == UInt64.max {
+            // Length == -1 locks from resolvedStart through Int64.max without Int64 overflow.
+            resolvedLength = resolvedStart == 0 ? Int64.max : (Int64.max - resolvedStart) + 1
+        } else {
+            let signedLen = Int64(bitPattern: rawLength)
+            guard signedLen > 0 else { return r(.paramErr) }
+            resolvedLength = signedLen
+        }
+
+        let forkKey = AFPByteRangeLockTable.ForkKey(
+            volumeID: fork.volume.volumeID,
+            directoryID: fork.directoryID,
+            foldedPath: MacRomanFastRelString.foldKey(fork.path),
+            isResourceFork: fork.isResourceFork
+        )
+
+        if isUnlock {
+            let rc = shared.byteRangeLocks.unlock(
+                forkKey: forkKey,
+                sessionID: id,
+                forkRef: forkRef,
+                start: resolvedStart,
+                length: resolvedLength
+            )
+            return rc == .noError ? .success() : r(rc)
+        } else {
+            let rc = shared.byteRangeLocks.acquire(
+                forkKey: forkKey,
+                sessionID: id,
+                forkRef: forkRef,
+                start: resolvedStart,
+                length: resolvedLength
+            )
+            guard rc == .noError else { return r(rc) }
+            return .success(Data(resolvedStart.bigEndianBytes))
+        }
+    }
+
     // MARK: - File Management Commands
 
     func handleCreateFile(_ payload: Data) async -> AFPServerResponse {
@@ -606,7 +759,7 @@ extension AFPSessionHandler {
     func handleRename(_ payload: Data) async -> AFPServerResponse {
         do {
             var (entry, directory, name, reader) = try await target(payload)
-            guard let newName = try reader.newName() else { return .error(AFPServerResultCode.paramErr.rawValue) }
+            guard let newName = try reader.newName(allowUTF8: isAFP3) else { return .error(AFPServerResultCode.paramErr.rawValue) }
             if name.isEmpty {
                 // Renaming a directory named by its ID: its parent holds it.
                 guard directory != 2 else { return .error(AFPServerResultCode.cantRename.rawValue) }
@@ -633,9 +786,9 @@ extension AFPSessionHandler {
             let volumeID = try reader.u16()
             let sourceDir = try reader.u32()
             let destinationDir = try reader.u32()
-            let sourcePath = try reader.pathname()
-            let destinationPath = try reader.pathname()
-            let newName = try reader.newName()
+            let sourcePath = try reader.pathname(allowUTF8: isAFP3)
+            let destinationPath = try reader.pathname(allowUTF8: isAFP3)
+            let newName = try reader.newName(allowUTF8: isAFP3)
             if sourcePath.ascendsPastRoot(from: sourceDir) || destinationPath.ascendsPastRoot(from: destinationDir) { return r(.paramErr) }
             guard let entry = openVolumeEntry(volumeID) else { return r(.paramErr) }
             if isReadOnly(entry) { return r(readOnlyVolumeError) }
@@ -661,9 +814,9 @@ extension AFPSessionHandler {
             let sourceDir = try reader.u32()
             let destinationVolumeID = try reader.u16()
             let destinationDir = try reader.u32()
-            let sourcePath = try reader.pathname()
-            let destinationPath = try reader.pathname()
-            let newName = try reader.newName()
+            let sourcePath = try reader.pathname(allowUTF8: isAFP3)
+            let destinationPath = try reader.pathname(allowUTF8: isAFP3)
+            let newName = try reader.newName(allowUTF8: isAFP3)
             if sourcePath.ascendsPastRoot(from: sourceDir) || destinationPath.ascendsPastRoot(from: destinationDir) { return r(.paramErr) }
             guard let source = openVolumeEntry(sourceVolumeID), let destination = openVolumeEntry(destinationVolumeID) else {
                 return r(.paramErr)

@@ -48,14 +48,26 @@ public enum AFPServerProtocolVersion: Int, Comparable, Sendable, CaseIterable {
     case afp22 = 22
     /// `"AFP2.3"` — AppleShare IP 6.3.3+.
     case afp23 = 23
+    /// `"AFPX03"` / `"AFP3.0"` — Mac OS X 10.0–10.1 (adds TCP-only UTF-8 names, 64-bit file I/O, `FPLoginExt`, `FPEnumerateExt`).
+    case afp30 = 30
+    /// `"AFP3.1"` — Mac OS X 10.2–10.3 (adds `FPEnumerateExt2`, `FPGetSessionToken` with time/ID, DHX2 UAM).
+    case afp31 = 31
+    /// `"AFP3.2"` — Mac OS X 10.4–10.6 (adds `FPZzzzz`, `FPSyncDir`/`FPSyncFork`, extended attributes/ACLs optional).
+    case afp32 = 32
 
     public static func < (lhs: Self, rhs: Self) -> Bool {
         lhs.rawValue < rhs.rawValue
     }
 
-    /// Parse a wire `AFPVersion` Pascal string from `FPLogin` (`0x12`), comparing
-    /// case-insensitively per *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-28 and
-    /// `ASIP 6.2.0` (`Login__10AFPRequest @ 1007f708` using `FastRelString`).
+    /// `true` for AFP 3.0+ (`"AFPX03"`, `"AFP3.1"`, `"AFP3.2"`), which run exclusively over TCP/DSI
+    /// and enable UTF-8 pathnames, 64-bit fork lengths/offsets, and `FPLoginExt`.
+    public var isAFP3: Bool {
+        self >= .afp30
+    }
+
+    /// Parse a wire `AFPVersion` Pascal string from `FPLogin` (`0x12`) or `FPLoginExt` (`0x3F`),
+    /// comparing case-insensitively per *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-28,
+    /// *Apple Filing Protocol Reference* (AFP 3.0–3.2), and `ASIP 6.2.0` (`Login__10AFPRequest @ 1007f708`).
     ///
     /// Returns `nil` for unknown or unsupported version strings (caller returns `kFPBadVersNum -5003`).
     public init?(wireString: String) {
@@ -72,43 +84,60 @@ public enum AFPServerProtocolVersion: Int, Comparable, Sendable, CaseIterable {
             self = .afp22
         } else if MacRomanFastRelString.equal(wireString, "AFP2.3") {
             self = .afp23
+        } else if MacRomanFastRelString.equal(wireString, "AFPX03")
+                    || MacRomanFastRelString.equal(wireString, "AFP3.0") {
+            self = .afp30
+        } else if MacRomanFastRelString.equal(wireString, "AFP3.1") {
+            self = .afp31
+        } else if MacRomanFastRelString.equal(wireString, "AFP3.2") {
+            self = .afp32
         } else {
             return nil
         }
     }
 
-    /// Valid File Bitmap bits for read calls (`FPGetFileDirParms`, `FPEnumerate`, `FPOpenFork`,
-    /// `FPGetForkParms`, `FPGetAPPL`) under this AFP version.
+    /// Valid File Bitmap bits for read calls (`FPGetFileDirParms`, `FPEnumerate`, `FPEnumerateExt`,
+    /// `FPEnumerateExt2`, `FPOpenFork`, `FPGetForkParms`, `FPGetAPPL`) under this AFP version.
     ///
     /// - AFP 1.1: bits `0..10` (`0x07FF`); bit 13 (`ProDOSInfo`) did not exist yet (*Inside AppleTalk* p. 13-83).
-    /// - AFP 2.0+: bits `0..10` plus bit 13 `ProDOSInfo` (`0x27FF`).
+    /// - AFP 2.0–2.3: bits `0..10` plus bit 13 `ProDOSInfo` (`0x27FF`).
+    /// - AFP 3.0+: all 16 bits (`0xFFFF`), adding bit 11 (`ExtDataForkLen`), bit 12 (`LaunchLimit`),
+    ///   bit 13 (`UTF8Name`, replacing `ProDOSInfo`), bit 14 (`ExtRsrcForkLen`), and bit 15 (`UnixPrivs`).
     public var validFileBitmapMask: UInt16 {
-        self == .afp11 ? 0x07FF : 0x27FF
+        if self >= .afp30 { return 0xFFFF }
+        return self == .afp11 ? 0x07FF : 0x27FF
     }
 
-    /// Valid Directory Bitmap bits for read calls (`FPGetFileDirParms`, `FPEnumerate`)
-    /// under this AFP version.
+    /// Valid Directory Bitmap bits for read calls (`FPGetFileDirParms`, `FPEnumerate`,
+    /// `FPEnumerateExt`, `FPEnumerateExt2`) under this AFP version.
     ///
     /// - AFP 1.1: bits `0..12` (`0x1FFF`); bit 13 (`ProDOSInfo`) did not exist yet (*Inside AppleTalk* p. 13-84).
-    /// - AFP 2.0+: bits `0..13` (`0x3FFF`).
+    /// - AFP 2.0–2.3: bits `0..13` (`0x3FFF`).
+    /// - AFP 3.0+: bits `0..13` (with bit 13 = `UTF8Name`) plus bit 15 (`UnixPrivs`) → `0xBFFF`
+    ///   (bit 14 is undefined on directories).
     public var validDirectoryBitmapMask: UInt16 {
-        self == .afp11 ? 0x1FFF : 0x3FFF
+        if self >= .afp30 { return 0xBFFF }
+        return self == .afp11 ? 0x1FFF : 0x3FFF
     }
 
     /// Valid settable bitmap bits for `FPSetFileDirParms` (`0x23`) and `FPSetFileParms` (`0x1E`).
     ///
     /// - Common bits (`0x003D`): Attributes (0), CreationDate (2), ModDate (3), BackupDate (4), FinderInfo (5).
-    /// - AFP 2.0+ adds ProDOSInfo (bit 13, `0x2000`) → `0x203D` (*Inside AppleTalk* pp. 13-135, 13-138).
+    /// - AFP 2.0–2.3 adds ProDOSInfo (bit 13, `0x2000`) → `0x203D` (*Inside AppleTalk* pp. 13-135, 13-138).
+    /// - AFP 3.0+ replaces bit 13 with read-only `UTF8Name` and adds `UnixPrivs` (bit 15, `0x8000`) → `0x803D`.
     public var validSetFileBitmapMask: UInt16 {
-        self == .afp11 ? 0x003D : 0x203D
+        if self >= .afp30 { return 0x803D }
+        return self == .afp11 ? 0x003D : 0x203D
     }
 
     /// Valid settable bitmap bits for `FPSetDirParms` (`0x1D`).
     ///
     /// - AFP 1.1 (`0x1C3D`): Attributes (0), Dates (2..4), FinderInfo (5), OwnerID (10), GroupID (11), AccessRights (12).
-    /// - AFP 2.0+ (`0x3C3D`): adds ProDOSInfo (bit 13, `0x2000`) (*Inside AppleTalk* p. 13-132).
+    /// - AFP 2.0–2.3 (`0x3C3D`): adds ProDOSInfo (bit 13, `0x2000`) (*Inside AppleTalk* p. 13-132).
+    /// - AFP 3.0+ (`0x9C3D`): replaces bit 13 with read-only `UTF8Name` and adds `UnixPrivs` (bit 15, `0x8000`).
     public var validSetDirBitmapMask: UInt16 {
-        self == .afp11 ? 0x1C3D : 0x3C3D
+        if self >= .afp30 { return 0x9C3D }
+        return self == .afp11 ? 0x1C3D : 0x3C3D
     }
 
     /// Mask an internal file/directory attributes word for wire encoding to a client
@@ -130,7 +159,7 @@ public enum AFPServerProtocolVersion: Int, Comparable, Sendable, CaseIterable {
             case .afp20:
                 // AFP 2.0 directories: Invisible (0), System (2), BackupNeeded (6), RenameInhibit (7), DeleteInhibit (8).
                 return raw & 0x01C5
-            case .afp21, .afp22, .afp23:
+            case .afp21, .afp22, .afp23, .afp30, .afp31, .afp32:
                 // AFP 2.1+ adds IsExpFolder (1), Mounted (3), InExpFolder (4).
                 return raw & 0x01DF
             }
@@ -145,7 +174,7 @@ public enum AFPServerProtocolVersion: Int, Comparable, Sendable, CaseIterable {
                     out |= 0x0020 // ReadOnly (bit 5)
                 }
                 return out
-            case .afp20, .afp21, .afp22, .afp23:
+            case .afp20, .afp21, .afp22, .afp23, .afp30, .afp31, .afp32:
                 // AFP 2.0+ file attributes: bits 0..8 and bit 10 (CopyProtect).
                 return raw & 0x05FF
             }

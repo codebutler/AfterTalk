@@ -306,6 +306,251 @@ public enum DHX2Auth {
 
         return try CAST128.encryptCBC(plaintext, key: session.sessionKey, iv: DHXConstants.c2sIV)
     }
+
+    // MARK: - Server Operations
+
+    /// Default 512-bit Sophie Germain safe prime (`p = 2q + 1`, 64 bytes, pi-derived RFC 2409/3526
+    /// construction) matching Apple AFP 3.1+ `DHX2` minimum (`minKeyLength = 64`) and Netatalk
+    /// `uams_dhx2` default prime size so PowerPC Mac OS X clients and strict-pool Swift tests
+    /// complete DHX2 handshakes rapidly without stalling.
+    public static let defaultServerPrimeBytes: [UInt8] = {
+        let words: [UInt64] = [
+            0xFFFF_FFFF_FFFF_FFFF, 0xC90F_DAA2_2168_C234,
+            0xC4C6_628B_80DC_1CD1, 0x2902_4E08_8A67_CC74,
+            0x020B_BEA6_3B13_9B22, 0x514A_0879_8E34_04DD,
+            0xEF95_19B3_CD3A_439D, 0xFFFF_FFFF_FFFF_FFFF,
+        ]
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(words.count * 8)
+        for word in words {
+            for shift in stride(from: 56, through: 0, by: -8) {
+                bytes.append(UInt8((word >> shift) & 0xFF))
+            }
+        }
+        return bytes
+    }()
+
+    /// Default generator `g = 5` (primitive root mod ``defaultServerPrimeBytes``, matching Netatalk `uams_dhx2`).
+    public static let defaultServerGenerator: UInt32 = 5
+
+    /// Exact Stage 2 encrypted client-nonce size (16 bytes).
+    public static let stage2EncryptedNonceLength = DHXConstants.nonceLength
+
+    /// Exact Stage 2 server reply size (`ID2(2) + CAST128-CBC(32)` = 34 bytes).
+    public static let stage2ReplyLength = 2 + DHXConstants.nonceLength * 2
+
+    /// Exact Login Stage 3 ciphertext size (`serverNonce+1[16] || password[256]` = 272 bytes).
+    public static let loginStage3CiphertextLength = DHXConstants.nonceLength + DHXConstants.dhx2PasswordLength
+
+    /// Exact `FPChangePassword` Stage 3 ciphertext size (`serverNonce+1[16] || newPwd[256] || oldPwd[256]` = 528 bytes).
+    public static let changePasswordStage3CiphertextLength =
+        DHXConstants.nonceLength + DHXConstants.dhx2PasswordLength * 2
+
+    /// Ephemeral server state after Stage 1 (`FPLogin`/`FPLoginExt` or `FPChangePassword` RT 1).
+    /// Holds the server's DH private exponent `Rb` and modulus `p` until Stage 2 arrives.
+    public struct ServerStage1Session: Sendable {
+        public let id: UInt16
+        public let keyLength: Int
+        public let primeBytes: [UInt8]
+        var privateKey: BigUInt
+
+        public mutating func zeroFill() {
+            privateKey.zeroFill()
+        }
+    }
+
+    /// Ephemeral server state after Stage 2 (`FPLoginCont` RT 1 or `FPChangePassword` RT 2).
+    /// Holds the derived 16-byte CAST-128 key `K = MD5(Ma^Rb mod p)` and `serverNonce`.
+    public struct ServerStage2Session: Sendable {
+        public let id: UInt16
+        public var sessionKey: [UInt8]
+        public var serverNonce: [UInt8]
+
+        public init(id: UInt16, sessionKey: [UInt8], serverNonce: [UInt8]) {
+            self.id = id
+            self.sessionKey = sessionKey
+            self.serverNonce = serverNonce
+        }
+
+        public mutating func zeroFill() {
+            sessionKey.zeroFill()
+            serverNonce.zeroFill()
+        }
+    }
+
+    /// Generate a DHX2 server Stage 1 challenge (`ID(2) | g(4) | len(2) | p(len) | Mb(len)`).
+    ///
+    /// Per *Apple Filing Protocol Reference* (AFP 3.1+ DHX2 UAM) and Netatalk `uams_dhx2`:
+    /// - Selects a safe prime `p` (`keyLength` in `64...1024`) and generator `g`.
+    /// - Computes `Mb = g^Rb mod p` left-zero-padded to `keyLength`.
+    /// - Pass `serverPrivateKey` only for deterministic unit tests.
+    public static func createServerChallenge(
+        id: UInt16,
+        primeBytes: [UInt8] = defaultServerPrimeBytes,
+        generator: UInt32 = defaultServerGenerator,
+        serverPrivateKey: [UInt8]? = nil
+    ) throws -> (session: ServerStage1Session, replyPayload: Data) {
+        let keyLength = primeBytes.count
+        guard keyLength >= minKeyLength && keyLength <= maxKeyLength else {
+            throw AFPError.protocolError("Invalid DHX2 server prime length \(keyLength)")
+        }
+        let p = BigUInt(bigEndianBytes: primeBytes)
+        let g = BigUInt(UInt64(generator))
+        guard p > BigUInt(2) && p.isOdd, g >= BigUInt(2) && g < p else {
+            throw AFPError.protocolError("Invalid DHX2 prime or generator")
+        }
+
+        let rb: BigUInt
+        if let serverPrivateKey {
+            rb = BigUInt(bigEndianBytes: serverPrivateKey)
+        } else {
+            rb = DHXConstants.randomPrivateExponent(byteLength: keyLength, modulus: p)
+        }
+
+        let mb = g.modularPow(rb, modulus: p).bigEndianBytes(paddedTo: keyLength)
+
+        var reply = Data(capacity: 8 + keyLength * 2)
+        reply.append(UInt8((id >> 8) & 0xFF))
+        reply.append(UInt8(id & 0xFF))
+        reply.append(UInt8((generator >> 24) & 0xFF))
+        reply.append(UInt8((generator >> 16) & 0xFF))
+        reply.append(UInt8((generator >> 8) & 0xFF))
+        reply.append(UInt8(generator & 0xFF))
+        reply.append(UInt8((keyLength >> 8) & 0xFF))
+        reply.append(UInt8(keyLength & 0xFF))
+        reply.append(contentsOf: primeBytes)
+        reply.append(contentsOf: mb)
+
+        let session = ServerStage1Session(id: id, keyLength: keyLength, primeBytes: primeBytes, privateKey: rb)
+        return (session: session, replyPayload: reply)
+    }
+
+    /// Process DHX2 client Stage 2 (`Ma(keyLen) | CAST128-CBC(K, C2SIV, clientNonce[16])`)
+    /// and build the 34-byte Stage 2 reply (`ID2(2) | CAST128-CBC(K, S2CIV, (clientNonce+1)[16] || serverNonce[16])`).
+    ///
+    /// Per *Apple Filing Protocol Reference* (DHX2 UAM) and Netatalk `uams_dhx2`:
+    /// - Validates `2 <= Ma < p - 1`.
+    /// - Derives `K = MD5(Ma^Rb mod p padded to keyLength)`.
+    /// - Increments `id` by 1 (`id2 = stage1.id &+ 1`).
+    public static func processClientStage2(
+        clientMa: [UInt8],
+        encryptedClientNonce: [UInt8],
+        stage1: ServerStage1Session,
+        serverNonce: [UInt8]? = nil
+    ) throws -> (session: ServerStage2Session, replyPayload: Data) {
+        guard clientMa.count == stage1.keyLength,
+              encryptedClientNonce.count == stage2EncryptedNonceLength else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
+
+        let p = BigUInt(bigEndianBytes: stage1.primeBytes)
+        let ma = BigUInt(bigEndianBytes: clientMa)
+        guard ma >= BigUInt(2) && ma < p.subtracting(BigUInt(1)) else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
+
+        var sharedInt = ma.modularPow(stage1.privateKey, modulus: p)
+        var sharedBytes = sharedInt.bigEndianBytes(paddedTo: stage1.keyLength)
+        defer {
+            sharedInt.zeroFill()
+            sharedBytes.zeroFill()
+        }
+        let sessionKey = MD5Hash.hash(sharedBytes)
+
+        var clientNonce = try CAST128.decryptCBC(encryptedClientNonce, key: sessionKey, iv: DHXConstants.c2sIV)
+        defer { clientNonce.zeroFill() }
+
+        let clientNoncePlus1 = BigUInt.incrementBigEndian128(clientNonce)
+
+        let nonce: [UInt8]
+        if let serverNonce {
+            guard serverNonce.count == DHXConstants.nonceLength else {
+                throw AFPError.protocolError("Invalid DHX2 server nonce length \(serverNonce.count)")
+            }
+            nonce = serverNonce
+        } else {
+            var generated = DHXConstants.secureRandomBytes(count: DHXConstants.nonceLength)
+            generated[0] &= 0x7F
+            nonce = generated
+        }
+
+        var plaintext = [UInt8](repeating: 0, count: DHXConstants.nonceLength * 2)
+        defer { plaintext.zeroFill() }
+        for i in 0..<DHXConstants.nonceLength {
+            plaintext[i] = clientNoncePlus1[i]
+            plaintext[DHXConstants.nonceLength + i] = nonce[i]
+        }
+
+        let encryptedBlock = try CAST128.encryptCBC(plaintext, key: sessionKey, iv: DHXConstants.s2cIV)
+        let id2 = stage1.id &+ 1
+
+        var reply = Data(capacity: stage2ReplyLength)
+        reply.append(UInt8((id2 >> 8) & 0xFF))
+        reply.append(UInt8(id2 & 0xFF))
+        reply.append(contentsOf: encryptedBlock)
+
+        let session = ServerStage2Session(id: id2, sessionKey: sessionKey, serverNonce: nonce)
+        return (session: session, replyPayload: reply)
+    }
+
+    /// Decrypt and verify DHX2 Login Stage 3 ciphertext (`272` bytes):
+    /// `CAST128-CBC(K, C2SIV, (serverNonce+1)[16] || password[256])`.
+    ///
+    /// Returns the password bytes up to the first NUL byte. Throws `kFPUserNotAuth (-5023)`
+    /// if the returned nonce does not match `serverNonce + 1`.
+    public static func decryptClientLoginStage3(
+        ciphertext: [UInt8],
+        session: ServerStage2Session
+    ) throws -> [UInt8] {
+        guard ciphertext.count == loginStage3CiphertextLength else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
+        var decrypted = try CAST128.decryptCBC(ciphertext, key: session.sessionKey, iv: DHXConstants.c2sIV)
+        defer { decrypted.zeroFill() }
+
+        let expectedNoncePlus1 = BigUInt.incrementBigEndian128(session.serverNonce)
+        let returnedNoncePlus1 = Array(decrypted[0..<DHXConstants.nonceLength])
+        guard DHXConstants.constantTimeEqual(returnedNoncePlus1, expectedNoncePlus1) else {
+            throw AFPError.afpError(code: AFPResultCode.userNotAuth.rawValue)
+        }
+
+        let pwdSlice = decrypted[DHXConstants.nonceLength..<loginStage3CiphertextLength]
+        let end = pwdSlice.firstIndex(of: 0) ?? pwdSlice.endIndex
+        return Array(pwdSlice[pwdSlice.startIndex..<end])
+    }
+
+    /// Decrypt and verify DHX2 `FPChangePassword` Stage 3 ciphertext (`528` bytes):
+    /// `CAST128-CBC(K, C2SIV, (serverNonce+1)[16] || newPassword[256] || oldPassword[256])`.
+    ///
+    /// Returns `(newPassword, oldPassword)` extracted up to the first NUL in each 256-byte slot.
+    /// Throws `kFPUserNotAuth (-5023)` if the returned nonce does not match `serverNonce + 1`.
+    public static func decryptClientChangePasswordStage3(
+        ciphertext: [UInt8],
+        session: ServerStage2Session
+    ) throws -> (newPassword: [UInt8], oldPassword: [UInt8]) {
+        guard ciphertext.count == changePasswordStage3CiphertextLength else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
+        var decrypted = try CAST128.decryptCBC(ciphertext, key: session.sessionKey, iv: DHXConstants.c2sIV)
+        defer { decrypted.zeroFill() }
+
+        let expectedNoncePlus1 = BigUInt.incrementBigEndian128(session.serverNonce)
+        let returnedNoncePlus1 = Array(decrypted[0..<DHXConstants.nonceLength])
+        guard DHXConstants.constantTimeEqual(returnedNoncePlus1, expectedNoncePlus1) else {
+            throw AFPError.afpError(code: AFPResultCode.userNotAuth.rawValue)
+        }
+
+        let newStart = DHXConstants.nonceLength
+        let oldStart = newStart + DHXConstants.dhx2PasswordLength
+        let newSlice = decrypted[newStart..<oldStart]
+        let newEnd = newSlice.firstIndex(of: 0) ?? newSlice.endIndex
+        let oldSlice = decrypted[oldStart..<changePasswordStage3CiphertextLength]
+        let oldEnd = oldSlice.firstIndex(of: 0) ?? oldSlice.endIndex
+        return (
+            newPassword: Array(newSlice[newSlice.startIndex..<newEnd]),
+            oldPassword: Array(oldSlice[oldSlice.startIndex..<oldEnd])
+        )
+    }
 }
 
 // MARK: - DHCAST128 Authentication ("DHCAST128")

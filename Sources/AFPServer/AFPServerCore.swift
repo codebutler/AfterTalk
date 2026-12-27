@@ -88,13 +88,24 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
         let isResourceFork: Bool
     }
 
-    /// A single locked byte range `[start, endExclusive)` held by one open fork reference.
+    /// A single locked byte range `[start, endInclusive]` held by one open fork reference.
+    /// Uses closed-interval `endInclusive` with saturating addition so 64-bit `FPByteRangeLockExt`
+    /// locks extending through `Int64.max` (`length == -1`) never overflow `Int64`.
     private struct LockEntry: Sendable {
         let sessionID: UInt32
         let forkRef: UInt16
         let start: Int64
         let length: Int64
-        var endExclusive: Int64 { start + length }
+        let endInclusive: Int64
+
+        init(sessionID: UInt32, forkRef: UInt16, start: Int64, length: Int64) {
+            self.sessionID = sessionID
+            self.forkRef = forkRef
+            self.start = start
+            self.length = length
+            let (end, overflow) = start.addingReportingOverflow(length - 1)
+            self.endInclusive = overflow ? Int64.max : end
+        }
     }
 
     /// Maximum total locks permitted server-wide before returning `kFPNoMoreLocks` (`-5015`).
@@ -104,7 +115,7 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
     private var entriesByFork: [ForkKey: [LockEntry]] = [:]
     private var totalLocks = 0
 
-    /// Attempt to acquire a byte-range lock `[start, start + length)` on `forkKey`.
+    /// Attempt to acquire a byte-range lock `[start, start + length - 1]` on `forkKey`.
     ///
     /// Returns `.noError` on success, `.rangeOverlap` (`-5021`) if the same `(sessionID, forkRef)`
     /// already locks an overlapping byte, `.lockErr` (`-5013`) if another open fork holds an
@@ -117,11 +128,12 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
         length: Int64
     ) -> AFPServerResultCode {
         lock.withLock {
-            let endExclusive = start + length
+            let (rawEnd, overflow) = start.addingReportingOverflow(length - 1)
+            let endInclusive = overflow ? Int64.max : rawEnd
             let existing = entriesByFork[forkKey] ?? []
             for entry in existing {
-                // Two half-open intervals [a, b) and [c, d) overlap iff a < d && c < b.
-                if start < entry.endExclusive && entry.start < endExclusive {
+                // Two closed intervals [a, b] and [c, d] overlap iff a <= d && c <= b.
+                if start <= entry.endInclusive && entry.start <= endInclusive {
                     if entry.sessionID == sessionID && entry.forkRef == forkRef {
                         return .rangeOverlap
                     }
@@ -265,6 +277,9 @@ final class AFPServerSharedState: @unchecked Sendable {
     private var liveVolumes: [LiveVolumeEntry] = []
     private var nextVolumeIDCursor: UInt16 = 1
     private var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
+    /// AFP 3.1+ session tokens (`FPGetSessionToken` `0x40` / `FPDisconnectOldSession` `0x41`):
+    /// maps opaque 16-byte server token -> session ID so reconnect/disconnect requests can recognize active tokens.
+    private var sessionTokens: [Data: UInt32] = [:]
     let byteRangeLocks = AFPByteRangeLockTable()
     let loginThrottle = AFPLoginThrottle()
 
@@ -397,6 +412,27 @@ final class AFPServerSharedState: @unchecked Sendable {
             let database = InMemoryDesktopDatabase()
             desktops[volumeID] = database
             return database
+        }
+    }
+
+    /// Record an AFP 3.1+ session token issued by `FPGetSessionToken` (`0x40`).
+    func registerSessionToken(_ token: Data, sessionID: UInt32) {
+        lock.withLock {
+            if sessionTokens.count >= 4096 { sessionTokens.removeAll() }
+            sessionTokens[token] = sessionID
+        }
+    }
+
+    /// Remove and return the session ID associated with an AFP 3.1+ session token (`FPDisconnectOldSession` `0x41`).
+    @discardableResult
+    func consumeSessionToken(_ token: Data) -> UInt32? {
+        lock.withLock { sessionTokens.removeValue(forKey: token) }
+    }
+
+    /// Purge any AFP 3.1+ session tokens belonging to a closing session.
+    func removeSessionTokens(for sessionID: UInt32) {
+        lock.withLock {
+            sessionTokens = sessionTokens.filter { $0.value != sessionID }
         }
     }
 
@@ -1365,13 +1401,27 @@ public actor AFPServerCore {
     /// Build the `FPGetSrvrInfo` payload for `ASPGetStatus` / `DSIGetStatus`.
     ///
     /// Wire layout matches *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-95–13-97, *AFP Version 2.1*
-    /// p. 7, *AFP 2.2*, and `ASIP 6.2.0` (`SetupGetStatus__9AFPServerFP6FPName @ 1006ff9c`):
+    /// p. 7, *AFP 2.2*, *Apple Filing Protocol Reference* (AFP 3.0–3.2 `FPGetSrvrInfo`), and
+    /// `ASIP 6.2.0` (`SetupGetStatus__9AFPServerFP6FPName @ 1006ff9c`):
     /// - Fixed 10-byte header (`machineTypeOffset`, `versionsOffset`, `uamOffset`,
-    ///   `volumeIconOffset`, `flags`) + Pascal `serverName` + even pad + optional AFP 2.2
-    ///   positional offset slots (`signatureOffset`, `networkAddressesOffset`).
+    ///   `volumeIconOffset`, `flags`) + Pascal `serverName` + even pad + positional optional
+    ///   offset slots:
+    ///   - AFP 2.2 TCP (`forTCP == false` with `enableTCP`, or AFP 2.x-only TCP): 2 slots
+    ///     (`signatureOffset`, `networkAddressesOffset`).
+    ///   - AFP 3.0+ TCP (`forTCP == true` with AFP 3.x versions): 4 slots (`signatureOffset`,
+    ///     `networkAddressesOffset`, `directoryNamesOffset = 0`, `utf8ServerNameOffset`) and
+    ///     `AFPServerFlags.supportsUTF8ServerName` (`0x0200`) set in `flags`.
+    /// - **Per-transport version gating (Apple AFP 3.x spec):**
+    ///   - Over **DSI/TCP** (`forTCP == true`): advertises `"AFP3.2"`, `"AFP3.1"`, `"AFPX03"`
+    ///     alongside `"AFP2.2"`, `"AFPVersion 2.1"`, `"AFPVersion 2.0"`, `"AFPVersion 1.1"`
+    ///     when using default `config.supportedVersions` (or preserves caller's custom list verbatim).
+    ///   - Over **ASP/AppleTalk** (`forTCP == false`): strictly filters out AFP 3.x strings so
+    ///     Classic AppleTalk Macs never see `AFPX03`/`AFP3.1`/`AFP3.2`, while still including
+    ///     `"AFP2.2"` when `config.enableTCP` is enabled for AppleTalk-to-TCP auto-upgrade.
     /// - Variable sections in authentic ASIP 6.2.0 order:
     ///   `machineType` → `afpVersions` → `uams` → `volumeIcon` (256B `ICN#`, always non-zero
-    ///   and `>= 0x2a`) → `serverSignature` (16B, TCP) → `networkAddresses` (tags `0x01`/`0x02`, TCP).
+    ///   and `>= 0x2a`) → `serverSignature` (16B, TCP) → `networkAddresses` (tags `0x01`/`0x02`, TCP)
+    ///   → `utf8ServerName` (`UInt16 BE len + UTF-8`, AFP 3.x TCP only).
     /// - Parameter origin: Session origin used to select advertised UAMs via
     ///   ``AFPServerConfig/advertisedUAMs(for:)`` (verified P2P peers always see `"No User Authent"`
     ///   even when local LAN `allowGuest == false`).
@@ -1388,11 +1438,31 @@ public actor AFPServerCore {
         let machineTypeBytes = MacRomanCodec.encode(config.machineType) ?? Data()
         let machineTypePascal = Data([UInt8(min(machineTypeBytes.count, 31))]) + machineTypeBytes.prefix(31)
 
-        // AFP versions: include "AFP2.2" when TCP/DSI is enabled
-        var versions = config.supportedVersions
-        if config.enableTCP && !versions.contains("AFP2.2") {
-            versions.insert("AFP2.2", at: 0)
+        // AFP versions: per-transport gating.
+        // - DSI/TCP (forTCP == true): when default supportedVersions are in effect, prepend
+        //   AFP3.2 / AFP3.1 / AFPX03 / AFP2.2; if caller passed a custom version list (e.g.
+        //   AFP 3.x-only or AFP 2.2-only for NetBoot/tests), respect it verbatim.
+        // - ASP/AppleTalk (forTCP == false): strictly strip any AFP 3.x strings (Apple AFP spec
+        //   forbids AFP 3.x over ASP), and include "AFP2.2" when TCP is enabled.
+        var versions: [String]
+        if forTCP {
+            if config.supportedVersions == AFPServerConfig.Defaults.supportedVersions {
+                versions = ["AFP3.2", "AFP3.1", "AFPX03", "AFP2.2"] + config.supportedVersions
+            } else {
+                versions = config.supportedVersions
+            }
+        } else {
+            versions = config.supportedVersions.filter {
+                !(AFPServerProtocolVersion(wireString: $0)?.isAFP3 ?? false)
+            }
+            if versions.isEmpty {
+                versions = AFPServerConfig.Defaults.supportedVersions
+            }
+            if config.enableTCP && !versions.contains("AFP2.2") {
+                versions.insert("AFP2.2", at: 0)
+            }
         }
+
         var versionsData = Data([UInt8(versions.count)])
         for ver in versions {
             let verBytes = MacRomanCodec.encode(ver) ?? Data()
@@ -1410,9 +1480,24 @@ public actor AFPServerCore {
         }
 
         let includeTCPMeta = config.enableTCP
+        // AFP 3.0+ UTF-8 server name is advertised exclusively on DSI/TCP when AFP 3.x versions are listed.
+        let includeUTF8ServerName = includeTCPMeta && forTCP
+            && versions.contains(where: { AFPServerProtocolVersion(wireString: $0)?.isAFP3 == true })
         let nameEnd = headerSize + serverNamePascal.count
         let padBytes = (includeTCPMeta && nameEnd % 2 != 0) ? 1 : 0
-        let optionalOffsetsSize = includeTCPMeta ? 4 : 0 // 2B signatureOffset + 2B networkAddressesOffset
+        // Positional optional offset slots after serverName + evenPad (AFP 2.2 = 2 slots, AFP 3.0+ UTF8ServerName = 4 slots):
+        //   slot 0: signatureOffset
+        //   slot 1: networkAddressesOffset
+        //   slot 2: directoryNamesOffset (0 when supportsOpenDirectory is unset)
+        //   slot 3: utf8ServerNameOffset
+        let optionalOffsetsSize: Int = includeUTF8ServerName ? 8 : (includeTCPMeta ? 4 : 0)
+
+        var wireFlags = advertisedFlags
+        if includeUTF8ServerName {
+            wireFlags |= AFPServerFlags.supportsUTF8ServerName
+        } else {
+            wireFlags &= ~AFPServerFlags.supportsUTF8ServerName
+        }
 
         let machineTypeOffset = UInt16(nameEnd + padBytes + optionalOffsetsSize)
         let versionsOffset = machineTypeOffset + UInt16(machineTypePascal.count)
@@ -1460,12 +1545,24 @@ public actor AFPServerCore {
             }
         }
 
+        // AFP 3.0+ UTF-8 server name block: UInt16 BE byte length + UTF-8 bytes (no encoding hint).
+        var utf8ServerNameBlock = Data()
+        let utf8ServerNameOffset: UInt16
+        if includeUTF8ServerName {
+            let utf8Bytes = Array(config.serverName.utf8.prefix(Int(UInt16.max)))
+            utf8ServerNameBlock.append(contentsOf: UInt16(utf8Bytes.count).bigEndianBytes)
+            utf8ServerNameBlock.append(contentsOf: utf8Bytes)
+            utf8ServerNameOffset = networkAddressesOffset + UInt16(netAddrBlock.count)
+        } else {
+            utf8ServerNameOffset = 0
+        }
+
         // Fixed header (10 bytes)
         data.append(contentsOf: machineTypeOffset.bigEndianBytes)
         data.append(contentsOf: versionsOffset.bigEndianBytes)
         data.append(contentsOf: uamOffset.bigEndianBytes)
         data.append(contentsOf: volumeIconOffset.bigEndianBytes)
-        data.append(contentsOf: advertisedFlags.bigEndianBytes)
+        data.append(contentsOf: wireFlags.bigEndianBytes)
 
         // Server name
         data.append(serverNamePascal)
@@ -1473,13 +1570,17 @@ public actor AFPServerCore {
             data.append(0x00)
         }
 
-        // Optional offsets (AFP 2.1/2.2)
+        // Optional offsets (AFP 2.2 / AFP 3.0+)
         if includeTCPMeta {
             data.append(contentsOf: signatureOffset.bigEndianBytes)
             data.append(contentsOf: networkAddressesOffset.bigEndianBytes)
+            if includeUTF8ServerName {
+                data.append(contentsOf: UInt16(0).bigEndianBytes) // directoryNamesOffset (unused)
+                data.append(contentsOf: utf8ServerNameOffset.bigEndianBytes)
+            }
         }
 
-        // Variable sections (exact ASIP 6.2.0 order: machineType -> versions -> uams -> icon -> sig -> netAddrs)
+        // Variable sections (exact ASIP 6.2.0 order: machineType -> versions -> uams -> icon -> sig -> netAddrs -> utf8Name)
         data.append(machineTypePascal)
         data.append(versionsData)
         data.append(uamData)
@@ -1491,6 +1592,9 @@ public actor AFPServerCore {
         if includeTCPMeta {
             data.append(serverSignature)
             data.append(netAddrBlock)
+            if includeUTF8ServerName {
+                data.append(utf8ServerNameBlock)
+            }
         }
 
         return data
@@ -1531,6 +1635,12 @@ extension UInt32 {
 extension Int32 {
     var bigEndianBytes: [UInt8] {
         UInt32(bitPattern: self).bigEndianBytes
+    }
+}
+
+extension Int64 {
+    var bigEndianBytes: [UInt8] {
+        UInt64(bitPattern: self).bigEndianBytes
     }
 }
 
