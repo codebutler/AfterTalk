@@ -6,7 +6,7 @@
 // CLUT encoder, cross-packet tile splitter, and sender-side 32-packet selective-repeat ARQ
 // window for Apple Network Assistant 4.0 / ARD 1.0–1.2 Share Screen (`0x03`, `0x05`).
 //
-// Authoritative reverse-engineered specifications (`docs/ReverseEngineering/01-ana-ard.md`):
+// Authoritative reverse-engineered specifications (`docs/reverse-engineering/01-ana-ard.md`):
 // - Cross-packet tile splitter & 28-byte `0x03 sub=0x0D/0x0E` header:
 //   - Classic `Network Assistant Startup` / `Remote Desktop Startup` `PROC_501.bin`
 //     `FUN_10005df4 @ 0x10005df4` (tile packing & 2-packet split) and

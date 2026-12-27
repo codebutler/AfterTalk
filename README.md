@@ -176,7 +176,7 @@ to choose which tools it can use or turn on read-only access.
 - [`docs/`](docs/) includes screenshots, research notes and the [full technical reference](docs/REFERENCE.md).
 
 Run `swift test` for the Swift test suite. For Classic Mac VM verification, see
-[VM Lab Setup](docs/Testing/VM_LAB_SETUP.md), the [Compatibility tests](docs/test-matrix/),
+[VM Lab Setup](docs/testing/VM_LAB_SETUP.md), the [Compatibility tests](docs/test-matrix/),
 and [`AGENTS.md`](AGENTS.md).
 
 ## Privacy & telemetry

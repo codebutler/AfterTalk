@@ -12,7 +12,7 @@
 // 3. In-memory loopback transport for deterministic unit & integration testing.
 //
 // Authoritative reverse-engineered specifications:
-// - `docs/ReverseEngineering/11-timbuktu.md` §2 (AppleTalk & TCP/IP transports)
+// - `docs/reverse-engineering/11-timbuktu.md` §2 (AppleTalk & TCP/IP transports)
 // - `AppleTalk_Transport_DropIn.pef @ 0x1000a800..0x1000b300` (ATP 4-byte reply quirk, ADSP)
 // - `pef_0_Host.TCPIPOTTransport.ppc.pef @ 0x100020b0, 0x1000eb7c, 0x1000f4e4` (UDP 407/1419, TCP)
 // - *Inside AppleTalk, Second Edition* (1990), Ch. 9 (ATP Fig. 9-7 p. 9-14) & Ch. 12 (ADSP).

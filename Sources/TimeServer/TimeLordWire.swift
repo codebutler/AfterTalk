@@ -13,7 +13,7 @@
 //   local `Time` `0x020C` @ `0x04b0`, `TL_OK = 0x0C` @ `0x04ce..0x04de`; `host 128`: `"Boot"`,
 //   `"Chsr"`, `"Prdc"`), `tardis 1.6` (`NETW 128 .UMELTrds`: `TReq|XO` @ `0x0192..0x01f4`,
 //   context `0/1/2` @ `0x0268`, `_SetDateTime` `0xA03A` raw without PRAM GMT offset @ `0x02aa`),
-//   and Netatalk `etc/timelord/timelord.c` wire format (`docs/ReverseEngineering/02-timelord-interpoll-macip.md` §2):
+//   and Netatalk `etc/timelord/timelord.c` wire format (`docs/reverse-engineering/02-timelord-interpoll-macip.md` §2):
 //   Inside DDP type 3 (ATP):
 //   ```
 //   Offset  Size  Field
@@ -76,7 +76,7 @@ public enum TimeLordConstants {
 
 /// Controls whether TimeLord timestamps represent local wall-clock time or GMT/UTC.
 ///
-/// Verified against authentic Classic Mac binaries (`docs/ReverseEngineering/02-timelord-interpoll-macip.md` §2.3):
+/// Verified against authentic Classic Mac binaries (`docs/reverse-engineering/02-timelord-interpoll-macip.md` §2.3):
 /// neither `Timelord 1.4`, `Timelord 1990`, `tardis 1.6`, `tardis 1990`, nor Netatalk `timelord.c`
 /// carries a GMT offset or DST flag on the wire.
 /// - `.local` (**authentic default**): Seconds since `1904-01-01 00:00:00` local wall-clock time.
@@ -378,7 +378,7 @@ public struct TimeLordATPHeader: Sendable, Equatable {
 /// `data[0]` of `TL_GETTIME` ATP requests.
 ///
 /// Verified against `tardis 1.6` (`NETW 128 @ 0x0268`, `DRVR 45`) and `Timelord 1.4` (`host 128`
-/// status table strings `"Boot"`, `"Chsr"`, `"Prdc"` — `docs/ReverseEngineering/02-timelord-interpoll-macip.md` §2.2).
+/// status table strings `"Boot"`, `"Chsr"`, `"Prdc"` — `docs/reverse-engineering/02-timelord-interpoll-macip.md` §2.2).
 public enum TimeLordRequestContext: String, Sendable, Equatable {
     /// Client requested time automatically during Mac OS startup (`data[0] == 0x00`, `Timelord 1.4` `"Boot"`).
     case atBoot = "at boot"

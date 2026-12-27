@@ -1166,7 +1166,7 @@ def provisioning_recipe(vm_id: str, vm_dir: Optional[Path] = None) -> Dict[str, 
             "./scripts/vm-lab/aft-vm-lab init",
             f"./scripts/vm-lab/aft-vm-lab up --vms {profile.id} --socket-vmnet",
         ],
-        "notes": f"See docs/Testing/VM_LAB_SETUP.md for full {profile.label} golden-image setup.",
+        "notes": f"See docs/testing/VM_LAB_SETUP.md for full {profile.label} golden-image setup.",
     }
 
 

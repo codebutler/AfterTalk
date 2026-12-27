@@ -7,7 +7,7 @@
 // Verified byte-for-byte against BOTH sides:
 // - Host encoder: `pef_0_QDC.ppc.pef` (`SHA-256: bed3e39e03192e18e3dda59bee4d6ff4a44db48dde242a5fffaa10a40a31f9c8`)
 // - Client decoder: `ScreenShare_Client_DropIn.pef` (`SHA-256: a12fa3571a93850f34192762a3f47e3402050acb48ee2f3654fb9a47325830d2`)
-// - Spec: `docs/ReverseEngineering/11-timbuktu.md` §5.2.
+// - Spec: `docs/reverse-engineering/11-timbuktu.md` §5.2.
 //
 // Includes:
 // - Unframed preamble (`0x07` B&W, `0x3B <depth>` color, `0x78` version + `PUP_Cache` geometry)

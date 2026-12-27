@@ -8,7 +8,7 @@
 // 2. IPv4 **UDP port `3283`** (`0x0CD3`, max 1450 B payload; `ARD Agent` `FUN_00006374`,
 //    `PROC_600.bin` `FUN_10004a6c`).
 //
-// Authoritative reverse-engineered specifications (`docs/AppleTalk/Apple_Network_Assistant_Protocol.md`):
+// Authoritative reverse-engineered specifications (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`):
 // - Transport & Framing: `PROC_600.bin` `FUN_10001888`, `FUN_100027a0`, `FUN_100032dc`, `FUN_10004a6c`;
 //   `ARD Agent` `FUN_0000584c`, `FUN_00006374`.
 
@@ -209,7 +209,7 @@ public final class ANAUDPSocket: @unchecked Sendable {
 
     /// Open an IPv4 UDP client socket suitable for Classic Mac ANA 3.6–4.0 / ARD 1.0–1.2
     /// NetCommander exchanges (`Remote Desktop Startup` `PROC 600` `FUN_10004a6c @ 0x10004a6c`,
-    /// `docs/ReverseEngineering/01-ana-ard.md` §2.3).
+    /// `docs/reverse-engineering/01-ana-ard.md` §2.3).
     ///
     /// Classic Mac `PROC 600` (`FUN_10004a6c`) always transmits UDP replies back to static port
     /// `3283` (`'UDP ' 128` = `0x0CD3`), ignoring the administrator's ephemeral UDP source port.

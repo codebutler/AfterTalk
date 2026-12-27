@@ -6,7 +6,7 @@
 // streaming + `0x05` ARQ retransmission -> `0x03 sub=8` keepalive -> `0x03 sub=0x10` &
 // `0x23 sub=6` stop, plus handling client-initiated `0x23 sub=7` observer leave).
 //
-// Authoritative reverse-engineered specifications (`docs/ReverseEngineering/01-ana-ard.md`):
+// Authoritative reverse-engineered specifications (`docs/reverse-engineering/01-ana-ard.md`):
 // - Admin Share Screen orchestrator:
 //   - `Remote Desktop.app` (ARD 1.2 GM) `FUN_00066ec4 @ 0x00066ec4` (`0x23 sub=9` query,
 //     `0x23 sub=4` start with `peerAddress = .empty` when sharing own screen, `0x23 sub=5`

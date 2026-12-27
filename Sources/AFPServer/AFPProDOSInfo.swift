@@ -14,7 +14,7 @@
 //   - File & Directory parameter bitmaps: pp. 13-83–13-88
 //   - Result codes (AFP 1.1 vs 2.0): Appendix C, pp. C-15–C-16
 // - *AppleTalk Filing Protocol Version 2.1* (1992): pp. 1–14, 28–30
-// - Binary verification (`docs/ReverseEngineering/06-afp-appleshare.md` §5.1, §5.5):
+// - Binary verification (`docs/reverse-engineering/06-afp-appleshare.md` §5.1, §5.5):
 //   `ASIP 6.2.0` (`Login__10AFPRequest @ 1007f708`, `AddVolParam__10AFPRequest @ 10078050`).
 
 #if os(WASI)

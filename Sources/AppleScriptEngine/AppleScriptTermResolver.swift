@@ -11,7 +11,7 @@
 // - Apple Carbon Headers: `AEObjects.h`, `AERegistry.h`, `FinderRegistry.h`, `ASRegistry.h`.
 // - System 7.6.1 `Finder Scripting Extension` `'aete'` resource ID `0` (22,688 B) &
 //   Mac OS 9.2.2 `AppleScript` `'aeut'` resource ID `0` (31,646 B) verified in
-//   `docs/ReverseEngineering/04-ppc-eppc.md` §3.4.
+//   `docs/reverse-engineering/04-ppc-eppc.md` §3.4.
 
 #if os(WASI)
 import FoundationEssentials

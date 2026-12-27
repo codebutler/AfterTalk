@@ -6,7 +6,7 @@
 // wire protocol.
 //
 // Authoritative reverse-engineered specification:
-// `docs/ReverseEngineering/11-timbuktu.md` (verified against authentic Classic Mac
+// `docs/reverse-engineering/11-timbuktu.md` (verified against authentic Classic Mac
 // Timbuktu Pro 5.0 PEF Drop-Ins and Timbuktu Pro 3.0 68k+PPC Fat live on System 7.5.5).
 
 #if os(WASI)
@@ -20,7 +20,7 @@ public import AppleTalkCore
 
 /// Wire constants for Farallon / Netopia Timbuktu Pro over AppleTalk and TCP/IP.
 ///
-/// Citations: `docs/ReverseEngineering/11-timbuktu.md` §§2–6.
+/// Citations: `docs/reverse-engineering/11-timbuktu.md` §§2–6.
 public enum TimbuktuConstants {
     /// Primary NBP entity type registered by Classic Mac Timbuktu Pro hosts
     /// (`AppleTalk_Transport_DropIn.pef @ 0x1000f159`, 13 bytes).
@@ -594,7 +594,7 @@ public enum TimbuktuError: Error, LocalizedError, Sendable, Equatable {
     }
 
     /// Maps verified `pef_2_TimbuktuHost.ppc.pef` and `pef_0_Host.SendHost.ppc.pef` negative
-    /// error codes to human-readable descriptions (`docs/ReverseEngineering/11-timbuktu.md` §2.3).
+    /// error codes to human-readable descriptions (`docs/reverse-engineering/11-timbuktu.md` §2.3).
     public static func fromHostCode(_ code: Int16, service: TimbuktuServiceID? = nil) -> TimbuktuError {
         switch code {
         case -12001:
