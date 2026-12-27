@@ -6,8 +6,9 @@
 
 - [Quick start](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/start/): Download AfterTalk, finish Setup Assistant, and make your first connection to a vintage Mac.
 - [Installation](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/): Install AfterTalk on macOS, Debian, Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, or build it from source.
-- [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/): Connect vintage Macs to AfterTalk over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, or TCP/IP.
+- [Connections](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/): Connect vintage Macs over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, or TCP/IP.
 - [Compatibility](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/compatibility/): Vintage Macs, Apple IIgs, and modern macOS, Linux, Raspberry Pi, and WebAssembly platforms supported by AfterTalk.
+- [Troubleshooting](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/): Solutions for common AfterTalk issues including AppleTalk over Wi-Fi, Chooser discovery, authentication, OS mounting, and the macOS Helper daemon.
 
 ## Features
 
@@ -21,11 +22,10 @@
 - [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/dial-in/): Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 - [Time Server](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
 - [NetBoot](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/netboot/): Start a compatible PowerPC Mac from a system image on your network.
-
-## Tools & developers
-
 - [AppleTalk Tools](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/network-tools/): Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
-- [Troubleshooting](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/): Solutions for common AfterTalk issues including AppleTalk over Wi-Fi, Chooser discovery, authentication, OS mounting, and the macOS Helper daemon.
+
+## Developers
+
 - [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/): Complete reference for the aft CLI — AppleTalk diagnostics, AFP client and server, printing, remote control, Program Linking, Retro Proxy, MacIP, routing, Internet Peering, Time, NetBoot, Classic Mac archives, and MCP.
 - [MCP & AI assistants](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mcp/): Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
 - [WebAssembly](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/embed/): Run AfterTalk’s AppleTalk and file sharing engine in a web browser, for web apps and in-browser Classic Mac emulators.
@@ -258,7 +258,7 @@ sudo setcap cap_net_raw,cap_net_admin=eip .build/release/aft
 
 For WebAssembly builds, see [WebAssembly](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/embed/). For all command-line subcommands, see the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/). Once installed, continue with [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/) or [Quick start](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/start/).
 
-# Connecting vintage Macs
+# Connections
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/
 
@@ -398,6 +398,51 @@ AfterTalk is tested against real vintage Mac operating systems in automated QEMU
 ## Live test matrix
 
 The interactive [Compatibility Test Matrix](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/test-matrix/) tracks 17 subsystems across 10 targets (macOS, Linux, System 6.0.8, System 7.5.5, System 7.6.1, Mac OS 8.1, Mac OS 9.2.2, Mac OS X 10.4 Tiger, Apple IIgs GS/OS, and WebAssembly) with historical runs and captured screenshots. To run the QEMU test lab locally, see [VM Lab Setup](https://github.com/codebutler/AfterTalk/blob/main/docs/testing/VM_LAB_SETUP.md).
+
+# Troubleshooting
+
+https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/
+
+Common connection, discovery, and mounting fixes for vintage Macs running with AfterTalk.
+
+## AppleTalk over Wi-Fi
+
+Most Wi-Fi routers and access points drop raw EtherTalk frames, so AppleTalk discovery does not cross Wi-Fi natively — even when your vintage Mac and modern computer are on the same home network.
+
+To run AppleTalk over Wi-Fi, tunnel it over IP with **AURP** (UDP port `387`):
+
+1. Install [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) with the **AppleTalk/IP Wide Area Extension** on the vintage Mac, and configure it to peer with your modern computer’s IP address.
+2. In AfterTalk, open **Settings → Router → AURP Tunnels**, add the vintage Mac’s IP address, and start the router (see [AURP tunnels](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/#aurp-tunnels)).
+
+If you would rather skip router setup, bypass Wi-Fi by connecting the two computers directly with an Ethernet cable (or an unmanaged Ethernet switch).
+
+## The Mac is missing from the Chooser
+
+1. Verify the vintage Mac is awake with File Sharing enabled, and that both machines share a network segment or are linked by an [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/).
+2. In **Settings → Network → Interfaces**, confirm the wired Ethernet interface is active (or enable **Automatically use all active interfaces**).
+3. Use [AppleTalk Tools](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/network-tools/) (or `aft talk discover --interface en0 --all`) to verify whether NBP packets are reaching your computer.
+4. Try connecting directly via **Chooser → AppleShare → Server Address…** using either the Mac’s IP address (**TCP/IP**) or full AppleTalk `net.node.socket` address. If you reach the login prompt, the network path works and only discovery is blocked.
+
+## AfterTalk Helper not connected (macOS)
+
+macOS restricts raw Ethernet packet capture (`/dev/bpf`) and native Finder mounting to the background **AfterTalk Helper** daemon.
+
+1. Open **Network → Helper Monitor…** (or **Settings → Finder**) and click **Install Helper** / **Enable Helper**.
+2. Approve AfterTalk under **System Settings → General → Login Items & Extensions**.
+3. If you replaced `AfterTalk.app` with a new build, toggle the AfterTalk file system extension off and back on in System Settings.
+
+## Login rejected or missing volumes
+
+- Use **Registered User** with an account configured on the vintage Mac’s **Users & Groups** control panel (note that Classic Mac OS limits passwords to 8 characters).
+- A second password prompt after choosing a disk is requesting a per-volume password.
+
+## Can browse in AfterTalk, but OS mount fails
+
+If the volume opens in AfterTalk’s built-in file browser, the AFP connection is healthy — check [Mounting shared disks](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#mounting-shared-disks) to verify the macOS FSKit extension approval or Linux `fuse3` setup.
+
+## Missed a server message or shutdown notice
+
+Right-click empty space in an open volume window and choose **Connection & Volume Info…** to view the last server greeting, broadcast message, or shutdown notice.
 
 # File sharing
 
@@ -676,40 +721,43 @@ If only **Program Linking…** is available for a Mac, you can [send AppleScript
 
 ## Remote actions (`Actions…`)
 
-Select a Mac in **Chooser → Remote Control** (or right-click it) and open **Actions…** to run remote administration tools. Available actions depend on the protocol running on the Mac:
+Select a Mac in **Chooser → Remote Control** (or right-click it) and open **Actions…** to run remote administration tools.
 
-### Apple Network Assistant & ARD 1.x
+### Share Screen (ANA & ARD 1.x)
 
-- **Share Screen…** — Project a **Display**, **Window**, **Active Remote Screen**, or **Image File…** (PNG/PPM) from your modern computer onto the vintage Mac’s display. Choose color depth (**Auto (Recommended)**, **Thousands (16-bit Tiles)**, or **256 Colors (8-bit Classic CLUT)**), frame rate (**2–15 fps**), and **Scale to fit Classic Mac display**, then click **Share** (**Stop Sharing** when finished).
+Project a **Display**, **Window**, **Active Remote Screen**, or **Image File…** (PNG/PPM) from your modern computer onto the vintage Mac’s display. Choose color depth (**Auto (Recommended)**, **Thousands (16-bit Tiles)**, or **256 Colors (8-bit Classic CLUT)**), frame rate (**2–15 fps**), and **Scale to fit Classic Mac display**, then click **Share** (**Stop Sharing** when finished).
 
 ![Share Screen dialog in AfterTalk configured to project a modern display to a vintage Mac over Apple Network Assistant](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/remote-share-screen.png)
 ![Share Screen dialog in AfterTalk configured to project a modern display to a vintage Mac over Apple Network Assistant](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/remote-share-screen.png)
 
 *Projecting your display onto a vintage Mac with Share Screen*
 
-- **Text Chat…** — Open a live two-way **Text Chat** window (messages appear immediately in the Mac’s *Text Chat With Administrator* window). Press Return or click **Send**, and **End Chat** when done.
+### Text Chat (ANA & ARD 1.x)
+
+Open a live two-way **Text Chat** window — messages appear immediately in the Mac’s *Text Chat With Administrator* window. Press Return or click **Send**, and **End Chat** when done.
 
 ![Text Chat window in AfterTalk exchanging live messages with a classic Mac](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/remote-text-chat.png)
 ![Text Chat window in AfterTalk exchanging live messages with a classic Mac](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/remote-text-chat.png)
 
 *Live two-way Text Chat with a vintage Mac*
 
-- **Announce / Talk…** — Open **Audio Announce & Talk** for one-way broadcasts (**Announce (One-Way)**) or two-way intercom (**Talk (Two-Way)**). Select a codec (**MACE 3:1**, **8-bit PCM**, or **MACE 6:1**), pick an audio source (**Attention Chime**, **WAV File**, or **Live Microphone**), monitor **Send (TX)** and **Receive (RX)** level meters, and click **Start Announce** / **Start Talk**.
-- **Copy Items…** — Push local files or folders directly to the Mac while preserving dual forks and FinderInfo (with optional **Unwrap MacBinary (.bin) and BinHex (.hqx) archives**). Choose a target under **Place items in** (`Desktop Folder`, `Top Folder of the Disk`, `System Folder`, `Extensions Folder`, `Control Panels Folder`, `Preferences Folder`, `Apple Menu Items Folder`, `Documents Folder`, `Fonts Folder`, `Startup Items Folder`, `Shutdown Items Folder`, `Same Relative Location`, or `Specify full path…`), set conflict handling (**Cancel copy** or **Replace existing item**), and click **Copy** or **Copy and Open**.
+### Copy Items (ANA & ARD 1.x)
+
+Push local files or folders directly to the Mac while preserving dual forks and FinderInfo (with optional **Unwrap MacBinary (.bin) and BinHex (.hqx) archives**). Choose a target under **Place items in** (`Desktop Folder`, `Top Folder of the Disk`, `System Folder`, `Extensions Folder`, `Control Panels Folder`, `Preferences Folder`, `Apple Menu Items Folder`, `Documents Folder`, `Fonts Folder`, `Startup Items Folder`, `Shutdown Items Folder`, `Same Relative Location`, or `Specify full path…`), set conflict handling (**Cancel copy** or **Replace existing item**), and click **Copy** or **Copy and Open**.
 
 ![Copy Items dialog in AfterTalk pushing a MacBinary file to a vintage Mac’s Desktop Folder while preserving forks](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/light/remote-copy-items.png)
 ![Copy Items dialog in AfterTalk pushing a MacBinary file to a vintage Mac’s Desktop Folder while preserving forks](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/gui/dark/remote-copy-items.png)
 
 *Pushing files directly to a vintage Mac with Copy Items*
 
-- **Quit Applications…** — Send a Quit Apple Event to every running application on Classic Mac OS (Finder stays open), or log out the console user on Mac OS X ARD.
-- **Info…** & **Message…** — Inspect remote hardware, network, running apps, and mounted volumes (**Computer Info**), or pop up an administrator alert dialog (**Send Message**).
-- **Lock Screen…** / **Unlock Screen** — Engage or release the Screen Curtain with an optional custom message.
-- **Workstation management:** **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…**, and **Shut Down Computer…**.
+### Audio, workstation controls & Timbuktu
 
-### Timbuktu Pro 3–5
-
-- **Send FlashNote…** — Send an instant FlashNote message to a Timbuktu host (from **Chooser → Actions…**, right-click, or **FlashNote…** in the live Timbuktu remote screen strip).
+- **Announce / Talk… (ANA & ARD 1.x)** — Open **Audio Announce & Talk** for one-way broadcasts (**Announce (One-Way)**) or two-way intercom (**Talk (Two-Way)**). Select a codec (**MACE 3:1**, **8-bit PCM**, or **MACE 6:1**), pick an audio source (**Attention Chime**, **WAV File**, or **Live Microphone**), monitor **Send (TX)** and **Receive (RX)** level meters, and click **Start Announce** / **Start Talk**.
+- **Quit Applications… (ANA & ARD 1.x)** — Send a Quit Apple Event to every running application on Classic Mac OS (Finder stays open), or log out the console user on Mac OS X ARD.
+- **Info… & Message… (ANA & ARD 1.x)** — Inspect remote hardware, network, running apps, and mounted volumes (**Computer Info**), or pop up an administrator alert dialog (**Send Message**).
+- **Lock Screen… / Unlock Screen (ANA & ARD 1.x)** — Engage or release the Screen Curtain with an optional custom message.
+- **Workstation management (ANA & ARD 1.x):** **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…**, and **Shut Down Computer…**.
+- **Send FlashNote… (Timbuktu Pro 3–5)** — Send an instant FlashNote message to a Timbuktu host (from **Chooser → Actions…**, right-click, or **FlashNote…** in the live Timbuktu remote screen strip).
 
 *(Hosts that also advertise `PPCToolBox` include **Program Linking…** in the same menu.)*
 
@@ -1223,51 +1271,6 @@ aft talk sniff --interface en0 --filter nbp,asp,zip --hex
 ```
 
 To check TCP/IP discovery protocols as well, run `aft talk discover --slp` (for Mac OS 8.5–9 Network Browser) or `aft talk discover --bonjour` (for Mac OS X). See [`aft talk`](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/#aft-talk--appletalk-diagnostics--dial-in) in the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/) for all discovery, ping, resolve, and packet-sniffer flags. For common connection problems, see [Troubleshooting](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/).
-
-# Troubleshooting
-
-https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/
-
-Common connection, discovery, and mounting fixes for vintage Macs running with AfterTalk.
-
-## AppleTalk over Wi-Fi
-
-Most Wi-Fi routers and access points drop raw EtherTalk frames, so AppleTalk discovery does not cross Wi-Fi natively — even when your vintage Mac and modern computer are on the same home network.
-
-To run AppleTalk over Wi-Fi, tunnel it over IP with **AURP** (UDP port `387`):
-
-1. Install [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) with the **AppleTalk/IP Wide Area Extension** on the vintage Mac, and configure it to peer with your modern computer’s IP address.
-2. In AfterTalk, open **Settings → Router → AURP Tunnels**, add the vintage Mac’s IP address, and start the router (see [AURP tunnels](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/#aurp-tunnels)).
-
-If you would rather skip router setup, bypass Wi-Fi by connecting the two computers directly with an Ethernet cable (or an unmanaged Ethernet switch).
-
-## The Mac is missing from the Chooser
-
-1. Verify the vintage Mac is awake with File Sharing enabled, and that both machines share a network segment or are linked by an [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/).
-2. In **Settings → Network → Interfaces**, confirm the wired Ethernet interface is active (or enable **Automatically use all active interfaces**).
-3. Use [AppleTalk Tools](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/network-tools/) (or `aft talk discover --interface en0 --all`) to verify whether NBP packets are reaching your computer.
-4. Try connecting directly via **Chooser → AppleShare → Server Address…** using either the Mac’s IP address (**TCP/IP**) or full AppleTalk `net.node.socket` address. If you reach the login prompt, the network path works and only discovery is blocked.
-
-## AfterTalk Helper not connected (macOS)
-
-macOS restricts raw Ethernet packet capture (`/dev/bpf`) and native Finder mounting to the background **AfterTalk Helper** daemon.
-
-1. Open **Network → Helper Monitor…** (or **Settings → Finder**) and click **Install Helper** / **Enable Helper**.
-2. Approve AfterTalk under **System Settings → General → Login Items & Extensions**.
-3. If you replaced `AfterTalk.app` with a new build, toggle the AfterTalk file system extension off and back on in System Settings.
-
-## Login rejected or missing volumes
-
-- Use **Registered User** with an account configured on the vintage Mac’s **Users & Groups** control panel (note that Classic Mac OS limits passwords to 8 characters).
-- A second password prompt after choosing a disk is requesting a per-volume password.
-
-## Can browse in AfterTalk, but OS mount fails
-
-If the volume opens in AfterTalk’s built-in file browser, the AFP connection is healthy — check [Mounting shared disks](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/file-sharing/#mounting-shared-disks) to verify the macOS FSKit extension approval or Linux `fuse3` setup.
-
-## Missed a server message or shutdown notice
-
-Right-click empty space in an open volume window and choose **Connection & Volume Info…** to view the last server greeting, broadcast message, or shutdown notice.
 
 # CLI reference
 

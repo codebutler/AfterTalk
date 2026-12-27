@@ -6,8 +6,9 @@
 
 - [Quick start](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/start/): Download AfterTalk, finish Setup Assistant, and make your first connection to a vintage Mac.
 - [Installation](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/): Install AfterTalk on macOS, Debian, Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, or build it from source.
-- [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/): Connect vintage Macs to AfterTalk over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, or TCP/IP.
+- [Connections](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/transports/): Connect vintage Macs over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, or TCP/IP.
 - [Compatibility](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/compatibility/): Vintage Macs, Apple IIgs, and modern macOS, Linux, Raspberry Pi, and WebAssembly platforms supported by AfterTalk.
+- [Troubleshooting](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/): Solutions for common AfterTalk issues including AppleTalk over Wi-Fi, Chooser discovery, authentication, OS mounting, and the macOS Helper daemon.
 
 ## Features
 
@@ -21,11 +22,10 @@
 - [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/dial-in/): Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 - [Time Server](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
 - [NetBoot](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/netboot/): Start a compatible PowerPC Mac from a system image on your network.
-
-## Tools & developers
-
 - [AppleTalk Tools](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/network-tools/): Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
-- [Troubleshooting](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/troubleshooting/): Solutions for common AfterTalk issues including AppleTalk over Wi-Fi, Chooser discovery, authentication, OS mounting, and the macOS Helper daemon.
+
+## Developers
+
 - [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/): Complete reference for the aft CLI — AppleTalk diagnostics, AFP client and server, printing, remote control, Program Linking, Retro Proxy, MacIP, routing, Internet Peering, Time, NetBoot, Classic Mac archives, and MCP.
 - [MCP & AI assistants](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/mcp/): Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
 - [WebAssembly](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/embed/): Run AfterTalk’s AppleTalk and file sharing engine in a web browser, for web apps and in-browser Classic Mac emulators.
