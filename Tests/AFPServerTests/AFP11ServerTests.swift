@@ -66,8 +66,10 @@ struct AFP11ServerTests {
     }
 
     private func pstr(_ s: String) -> [UInt8] {
-        let bytes = Array(MacRomanCodec.encodeWithReplacement(s))
-        return [UInt8(bytes.count)] + bytes
+        let encoded = Array(MacRomanCodec.encodeWithReplacement(s))
+        var out: [UInt8] = [UInt8(encoded.count)]
+        out.append(contentsOf: encoded)
+        return out
     }
 
     private func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
@@ -76,32 +78,39 @@ struct AFP11ServerTests {
     }
 
     private func buildLogin(version: String, uam: String, user: String? = nil, password: String? = nil) -> Data {
-        var bytes: [UInt8] = [0x12] + pstr(version) + pstr(uam)
+        var bytes: [UInt8] = [0x12]
+        bytes.append(contentsOf: pstr(version))
+        bytes.append(contentsOf: pstr(uam))
         if let user {
-            bytes += pstr(user)
+            bytes.append(contentsOf: pstr(user))
             if let password {
                 if bytes.count % 2 != 0 { bytes.append(0) }
                 var pw = Array(MacRomanCodec.encodeWithReplacement(password).prefix(8))
                 while pw.count < 8 { pw.append(0) }
-                bytes += pw
+                bytes.append(contentsOf: pw)
             }
         }
         return Data(bytes)
     }
 
     private func buildOpenVol(bitmap: UInt16, name: String, password: String? = nil) -> Data {
-        var bytes: [UInt8] = [0x18, 0x00] + be16(bitmap) + pstr(name)
+        var bytes: [UInt8] = [0x18, 0x00]
+        bytes.append(contentsOf: be16(bitmap))
+        bytes.append(contentsOf: pstr(name))
         if let password {
             if bytes.count % 2 != 0 { bytes.append(0) }
             var pw = Array(MacRomanCodec.encodeWithReplacement(password).prefix(8))
             while pw.count < 8 { pw.append(0) }
-            bytes += pw
+            bytes.append(contentsOf: pw)
         }
         return Data(bytes)
     }
 
     private func buildGetVolParms(volID: UInt16, bitmap: UInt16) -> Data {
-        Data([0x11, 0x00] + be16(volID) + be16(bitmap))
+        var bytes: [UInt8] = [0x11, 0x00]
+        bytes.append(contentsOf: be16(volID))
+        bytes.append(contentsOf: be16(bitmap))
+        return Data(bytes)
     }
 
     private func buildEnumerate(
@@ -116,10 +125,15 @@ struct AFP11ServerTests {
         path: String = ""
     ) -> Data {
         var bytes: [UInt8] = [0x09, 0x00]
-            + be16(volID) + be32(dirID)
-            + be16(fileBitmap) + be16(dirBitmap)
-            + be16(reqCount) + be16(startIndex) + be16(maxReply)
-            + [pathType] + pstr(path)
+        bytes.append(contentsOf: be16(volID))
+        bytes.append(contentsOf: be32(dirID))
+        bytes.append(contentsOf: be16(fileBitmap))
+        bytes.append(contentsOf: be16(dirBitmap))
+        bytes.append(contentsOf: be16(reqCount))
+        bytes.append(contentsOf: be16(startIndex))
+        bytes.append(contentsOf: be16(maxReply))
+        bytes.append(pathType)
+        bytes.append(contentsOf: pstr(path))
         if bytes.count % 2 != 0 { bytes.append(0) }
         return Data(bytes)
     }
@@ -133,9 +147,12 @@ struct AFP11ServerTests {
         path: String
     ) -> Data {
         var bytes: [UInt8] = [0x22, 0x00]
-            + be16(volID) + be32(dirID)
-            + be16(fileBitmap) + be16(dirBitmap)
-            + [pathType] + pstr(path)
+        bytes.append(contentsOf: be16(volID))
+        bytes.append(contentsOf: be32(dirID))
+        bytes.append(contentsOf: be16(fileBitmap))
+        bytes.append(contentsOf: be16(dirBitmap))
+        bytes.append(pathType)
+        bytes.append(contentsOf: pstr(path))
         if bytes.count % 2 != 0 { bytes.append(0) }
         return Data(bytes)
     }
@@ -150,10 +167,13 @@ struct AFP11ServerTests {
         params: [UInt8]
     ) -> Data {
         var bytes: [UInt8] = [cmd, 0x00]
-            + be16(volID) + be32(dirID) + be16(bitmap)
-            + [pathType] + pstr(path)
+        bytes.append(contentsOf: be16(volID))
+        bytes.append(contentsOf: be32(dirID))
+        bytes.append(contentsOf: be16(bitmap))
+        bytes.append(pathType)
+        bytes.append(contentsOf: pstr(path))
         if bytes.count % 2 != 0 { bytes.append(0) }
-        bytes += params
+        bytes.append(contentsOf: params)
         return Data(bytes)
     }
 
@@ -167,14 +187,21 @@ struct AFP11ServerTests {
         path: String
     ) -> Data {
         var bytes: [UInt8] = [0x1A, resource ? 0x80 : 0x00]
-            + be16(volID) + be32(dirID) + be16(bitmap) + be16(accessMode)
-            + [pathType] + pstr(path)
+        bytes.append(contentsOf: be16(volID))
+        bytes.append(contentsOf: be32(dirID))
+        bytes.append(contentsOf: be16(bitmap))
+        bytes.append(contentsOf: be16(accessMode))
+        bytes.append(pathType)
+        bytes.append(contentsOf: pstr(path))
         if bytes.count % 2 != 0 { bytes.append(0) }
         return Data(bytes)
     }
 
     private func buildGetForkParms(forkRef: UInt16, bitmap: UInt16) -> Data {
-        Data([0x0E, 0x00] + be16(forkRef) + be16(bitmap))
+        var bytes: [UInt8] = [0x0E, 0x00]
+        bytes.append(contentsOf: be16(forkRef))
+        bytes.append(contentsOf: be16(bitmap))
+        return Data(bytes)
     }
 
     private func buildRead(
@@ -184,11 +211,13 @@ struct AFP11ServerTests {
         newlineMask: UInt8 = 0,
         newlineChar: UInt8 = 0
     ) -> Data {
-        Data([0x1B, 0x00]
-            + be16(forkRef)
-            + be32(UInt32(bitPattern: offset))
-            + be32(UInt32(bitPattern: reqCount))
-            + [newlineMask, newlineChar])
+        var bytes: [UInt8] = [0x1B, 0x00]
+        bytes.append(contentsOf: be16(forkRef))
+        bytes.append(contentsOf: be32(UInt32(bitPattern: offset)))
+        bytes.append(contentsOf: be32(UInt32(bitPattern: reqCount)))
+        bytes.append(newlineMask)
+        bytes.append(newlineChar)
+        return Data(bytes)
     }
 
     private func buildByteRangeLock(
@@ -199,7 +228,11 @@ struct AFP11ServerTests {
         fromEOF: Bool = false
     ) -> Data {
         let flags: UInt8 = (fromEOF ? 0x80 : 0x00) | (unlock ? 0x01 : 0x00)
-        return Data([0x01, flags] + be16(forkRef) + be32(UInt32(bitPattern: offset)) + be32(length))
+        var bytes: [UInt8] = [0x01, flags]
+        bytes.append(contentsOf: be16(forkRef))
+        bytes.append(contentsOf: be32(UInt32(bitPattern: offset)))
+        bytes.append(contentsOf: be32(length))
+        return Data(bytes)
     }
 
     // MARK: - 1. FPGetSrvrInfo Advertisement & Version Negotiation
@@ -296,7 +329,10 @@ struct AFP11ServerTests {
             let challenge = Data(step1.payload.dropFirst(2))
             let key = AFPSessionHandler.desKey(Array("macplus".utf8), shift: false)
             let answer = try DESEncryptor.encrypt(challenge, key: key)
-            let step2 = await send(Data([0x13, 0x00] + idBytes + [UInt8](answer)), to: handler, session: session)
+            var step2Payload: [UInt8] = [0x13, 0x00]
+            step2Payload.append(contentsOf: idBytes)
+            step2Payload.append(contentsOf: answer)
+            let step2 = await send(Data(step2Payload), to: handler, session: session)
             #expect(step2.errorCode == 0)
             #expect(await handler.protocolVersion == .afp11)
         }
@@ -435,7 +471,11 @@ struct AFP11ServerTests {
         #expect(await send(AFPCommandBuilder.delete(volumeID: 2, directoryID: 2, path: "Locked.txt"), to: h11, session: s11).errorCode == denied)
         #expect(await send(AFPCommandBuilder.rename(volumeID: 2, directoryID: 2, oldPath: "Locked.txt", newName: "B"), to: h11, session: s11).errorCode == denied)
         #expect(await send(buildOpenFork(volID: 2, dirID: 2, bitmap: 0, accessMode: 0x0003, path: "Locked.txt"), to: h11, session: s11).errorCode == denied)
-        #expect(await send(Data([0x20, 0x00] + be16(2) + be16(0x0010) + be32(0)), to: h11, session: s11).errorCode == denied) // FPSetVolParms
+        var setVolParmsBytes: [UInt8] = [0x20, 0x00]
+        setVolParmsBytes.append(contentsOf: be16(2))
+        setVolParmsBytes.append(contentsOf: be16(0x0010))
+        setVolParmsBytes.append(contentsOf: be32(0))
+        #expect(await send(Data(setVolParmsBytes), to: h11, session: s11).errorCode == denied) // FPSetVolParms
         #expect(await send(buildSetParms(cmd: 0x23, volID: 2, dirID: 2, bitmap: 0x0004, path: "Locked.txt", params: be32(0)), to: h11, session: s11).errorCode == denied)
 
         // Contrast: AFP 2.1 session sees HasVolumePassword (0x0002) and kFPVolLocked (-5031)
@@ -743,7 +783,9 @@ struct AFP11ServerTests {
         #expect(volID == 1)
 
         // 2. Desktop DB lifecycle (all 11 Desktop calls existed in AFP 1.1)
-        let openDT = await send(Data([0x30, 0x00] + be16(volID)), to: handler, session: session)
+        var openDTBytes: [UInt8] = [0x30, 0x00]
+        openDTBytes.append(contentsOf: be16(volID))
+        let openDT = await send(Data(openDTBytes), to: handler, session: session)
         #expect(openDT.errorCode == 0)
         let dtRef = openDT.payload.readUInt16(at: 0)
         #expect(dtRef == volID)
@@ -762,11 +804,12 @@ struct AFP11ServerTests {
         #expect(getIcon.payload == iconBitmap)
 
         // FPGetAPPL rejects bit 13 (ProDOSInfo) under AFP 1.1 with kFPBitmapErr (-5004)
-        let badAppl = await send(
-            Data([0x37, 0x00] + be16(dtRef) + Array("MACS".utf8) + be16(0) + be16(0x2040)),
-            to: handler,
-            session: session
-        )
+        var badApplBytes: [UInt8] = [0x37, 0x00]
+        badApplBytes.append(contentsOf: be16(dtRef))
+        badApplBytes.append(contentsOf: Array("MACS".utf8))
+        badApplBytes.append(contentsOf: be16(0))
+        badApplBytes.append(contentsOf: be16(0x2040))
+        let badAppl = await send(Data(badApplBytes), to: handler, session: session)
         #expect(badAppl.errorCode == AFPServerResultCode.bitmapErr.rawValue)
 
         #expect(await send(AFPCommandBuilder.closeDT(dtRefNum: dtRef), to: handler, session: session).errorCode == 0)
