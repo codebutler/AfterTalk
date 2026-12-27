@@ -10,6 +10,7 @@ import CImGui
 import AFPProtocol
 import AppleTalkCore
 import ClassicMacArchives
+import CrashReporting
 #if os(macOS)
 import AppKit
 #endif
@@ -254,6 +255,10 @@ private func parseWidgetGalleryArgs(into appState: AppState) {
 // MARK: - Entry Point
 
 MainActor.assumeIsolated {
+    // Initialize privacy-preserving crash reporting as early as possible
+    // (complete no-op when unconfigured, in DEBUG/CI/screenshot runs, or opted out).
+    CrashReportingService.shared.startIfAllowed(config: .forComponent(.gui))
+
     let appState = AppState()
     appState.refreshInterfaces()
     parseWidgetGalleryArgs(into: appState)

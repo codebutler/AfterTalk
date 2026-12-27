@@ -9,6 +9,7 @@ import Security
 import Logging
 import AFPProtocol
 import AppleTalkCore
+import CrashReporting
 import Shared
 
 // MARK: - Extension Entry Point
@@ -18,6 +19,9 @@ struct AfterTalkFSExtension: UnaryFileSystemExtension {
     init() {
         earlyLog("AfterTalkFSExtension: INIT called")
         configureOSLogging()
+        CrashReportingService.shared.startIfAllowed(
+            config: .forComponent(.fskitExtension)
+        )
         earlyLog("AfterTalkFSExtension: logging configured")
     }
 

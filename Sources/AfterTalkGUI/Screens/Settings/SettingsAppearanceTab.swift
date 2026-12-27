@@ -111,6 +111,13 @@ extension SettingsScreen {
                 appState.setTelemetryEnabled(newValue)
             }
         )
+        let crashReportingBinding = Binding<Bool>(
+            get: { appState.crashReportingEnabled },
+            set: { newValue in
+                guard newValue != appState.crashReportingEnabled else { return }
+                appState.setCrashReportingEnabled(newValue)
+            }
+        )
 
         PlatinumGroupBox("Startup", width: innerWidth) { [self] in
             BeginDisabled(!loginAvailable) {
@@ -151,6 +158,9 @@ extension SettingsScreen {
         PlatinumGroupBox("Privacy", width: innerWidth) {
             Checkbox("Send anonymous telemetry", value: telemetryBinding)
             Caption("Sends anonymous usage telemetry (such as app launches, version, OS, and CPU architecture) to TelemetryDeck. No personal data or IP addresses are stored.", wrapped: true)
+            Spacing()
+            Checkbox("Send anonymous crash reports", value: crashReportingBinding)
+            Caption("Sends anonymized crash reports (OS version, app version, CPU architecture, and scrubbed stack traces) when AfterTalk crashes. Paths, IP addresses, server names, and personal data are removed before sending.", wrapped: true)
         }
 
         Spacing()

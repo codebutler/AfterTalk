@@ -158,6 +158,7 @@ extension AppState {
                 "enable_tashtalk": .bool(enableTashTalk),
                 "auto_decode_archives": .bool(autoDecodeArchivesOnUpload),
                 "telemetry_enabled": .bool(telemetryEnabled),
+                "crash_reporting_enabled": .bool(crashReportingEnabled),
                 "scheme_index": .int(currentSchemeIndex),
                 "appearance_mode": .int(Int(appearanceMode)),
                 "pinned_toolbar_services": .array(
@@ -390,6 +391,9 @@ extension AppState {
             }
             if let telemetry = params["telemetry_enabled"]?.boolValue {
                 setTelemetryEnabled(telemetry)
+            }
+            if let crashReporting = params["crash_reporting_enabled"]?.boolValue {
+                setCrashReportingEnabled(crashReporting)
             }
             return .object(["action": .string(action), "ok": .bool(true)])
 
