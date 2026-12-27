@@ -2,6 +2,23 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261227T184834Z-phase3-live",
+      "timestamp": "2026-12-27T12:23:08Z",
+      "gitSha": "78d7bc4b",
+      "gitBranch": "feat/live-test-sys608-macosx104-a2gs",
+      "label": "Expanded Matrix (10 Targets, 17 Subsystems, 125 Tests): +sys608/macosx104/a2gs, +18 Shipped Features & Live macOS Swift Test Verification",
+      "resultsFile": "results.json",
+      "summary": {
+        "pass": 527,
+        "fail": 0,
+        "skip": 0,
+        "untested": 114,
+        "planned": 0,
+        "applicable": 641,
+        "passRate": 82.22
+      }
+    },
+    {
       "runId": "20261227-expand-matrix-10targets-125tests",
       "timestamp": "2026-12-27T12:23:08Z",
       "gitSha": "ba8ebbb",
