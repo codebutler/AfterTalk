@@ -31,11 +31,12 @@ struct P2PActivityScreen: Screen {
 
     @UIBuilder var body: Void {
         let snap = p2p.snapshot
+        let alignedHero = ProcessInfo.processInfo.environment["AFTERTALK_ALIGNED_HERO"] == "1"
 
         Window("Peers Activity\(AfterTalkWindowID.p2pActivity)",
                open: appState.$showP2PActivity,
-               size: ImVec2(780, 460),
-               sizeCondition: .firstUseEver,
+               size: alignedHero ? ImVec2(644, 360) : ImVec2(780, 460),
+               sizeCondition: alignedHero ? .always : .firstUseEver,
                minSize: ImVec2(600, 360),
                maxSize: ImVec2(1400, 1000),
                flags: windowFlags) { [self] in

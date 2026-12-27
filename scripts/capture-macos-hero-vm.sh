@@ -210,26 +210,38 @@ on run argv
         set toolbar visible of w to true
         set statusbar visible of w to true
         set pathbar visible of w to false
-        -- Keep Finder's sidebar visible (~170px) so Macintosh HD appears under Locations
-        -- with an eject icon, mirroring Ubuntu Nautilus's mounted-volume sidebar.
-        set sidebar width of w to 170
+        -- Keep Finder's sidebar visible (188px) so Macintosh HD appears unclipped under
+        -- Locations with an eject icon, mirroring Ubuntu Nautilus's mounted-volume sidebar.
+        set sidebar width of w to 188
         set bounds of w to {200, 120, 873, 440}
         set ivo to icon view options of w
         set arrangement of ivo to not arranged
-        set icon size of ivo to 48
+        set icon size of ivo to 44
         set text size of ivo to 11
         set shows item info of ivo to false
         set shows icon preview of ivo to true
         set label position of ivo to bottom
-        -- Centered 4x2 grid inside the 503px content pane (673px window - 170px sidebar)
-        set position of item "Applications (Mac OS 9)" of stageFolder to {64, 46}
-        set position of item "Documents" of stageFolder to {188, 46}
-        set position of item "System Folder" of stageFolder to {312, 46}
-        set position of item "Utilities" of stageFolder to {436, 46}
-        set position of item "Disk Copy" of stageFolder to {64, 146}
-        set position of item "QuickTime READ ME" of stageFolder to {188, 146}
-        set position of item "Sample Movie" of stageFolder to {312, 146}
-        set position of item "SimpleText" of stageFolder to {436, 146}
+        delay 0.3
+        -- Address each item by POSIX file alias (avoids startup disk "Macintosh HD" ambiguity)
+        -- and place row 2 first in 2 passes so Finder collision avoidance never bounces an icon.
+        set coords to {¬
+            {"Disk Copy", {76, 140}}, ¬
+            {"QuickTime READ ME", {202, 140}}, ¬
+            {"Sample Movie", {322, 140}}, ¬
+            {"SimpleText", {432, 140}}, ¬
+            {"Applications (Mac OS 9)", {76, 50}}, ¬
+            {"Documents", {202, 50}}, ¬
+            {"System Folder", {322, 50}}, ¬
+            {"Utilities", {432, 50}}}
+        repeat 2 times
+            repeat with entry in coords
+                set nm to item 1 of entry
+                set xy to item 2 of entry
+                set fAlias to (POSIX file (stagePath & "/" & nm)) as alias
+                set position of (item fAlias) to xy
+            end repeat
+            delay 0.2
+        end repeat
         set selection to {}
         set index of w to 1
         activate
