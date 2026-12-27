@@ -62,7 +62,7 @@ aft talk discover --ltoudp --all
 
 ## AURP and GlobalTalk
 
-**AURP** (AppleTalk Update-Based Routing Protocol, UDP port `387`) tunnels AppleTalk networks over IP. Use it to connect with an [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), `jrouter`, a **GlobalTalk** peer, or a vintage Mac with a BlueSCSI Wi-Fi card.
+**AURP** (AppleTalk Update-Based Routing Protocol, UDP port `387`) tunnels AppleTalk networks over IP. Use it to connect with an [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), `jrouter`, or a **GlobalTalk** peer.
 
 - In the desktop app, open **Settings → Router → AURP Tunnels**, add your remote peer’s hostname or IP address, and start the router. See [AppleTalk Router](/AfterTalk/docs/routing/) for zone and network-number setup.
 - From Terminal, pass `--aurp` to any `aft talk`, `aft afp`, or `aft print` command:
@@ -82,17 +82,13 @@ Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshga
 
 ## Using Wi-Fi
 
-Most Wi-Fi routers and access points drop raw EtherTalk and AppleTalk multicast frames. If your modern laptop or your vintage Mac is on Wi-Fi, servers may never appear in the Chooser even when both computers are on the same home network.
+Most Wi-Fi routers and access points drop raw EtherTalk frames, so AppleTalk discovery does not cross Wi-Fi natively — even when your vintage Mac and modern computer are on the same home network.
 
-You have four ways around this:
+To run AppleTalk over Wi-Fi, tunnel it over IP with **AURP** (UDP port `387`):
 
-1. **Connect over TCP/IP instead (Mac OS 7.5–9 and Mac OS X):** Standard IP traffic crosses Wi-Fi normally.
-   - **File sharing:** Open **Chooser → AppleShare → Server IP Address…** (port `548`).
-   - **Printing:** Use **LPR** printing (port `515`) in [Printing](/AfterTalk/docs/printing/).
-   - **Remote control & scripting:** Connect by IP to Apple Network Assistant / ARD (port `3283`), Timbuktu Pro (port `407`), or Program Linking over `eppc://` (port `3031`).
-   - **Web & mail:** [Retro Proxy](/AfterTalk/docs/retro-proxy/) (port `1984`) and [TLS Bridge](/AfterTalk/docs/tls-bridge/) run over regular TCP/IP.
-2. **Link Ethernet to Wi-Fi with a wired machine:** Plug a Raspberry Pi (or any wired Mac or PC) running AfterTalk into Ethernet next to the vintage Mac, then link it to your Wi-Fi laptop with [Internet Peering](/AfterTalk/docs/peers/) or [AURP](/AfterTalk/docs/routing/). Your Wi-Fi laptop gets full AppleTalk Chooser access without raw EtherTalk crossing Wi-Fi.
-3. **BlueSCSI Wi-Fi:** Connect over **AURP** (UDP port `387`, using AfterTalk’s passive LAN AURP mode) or connect directly over TCP/IP.
-4. **Use a direct Ethernet cable or USB-C Ethernet adapter:** Plug the vintage Mac straight into your modern computer — or connect both to a cheap unmanaged Ethernet switch. No router is needed.
+1. Install [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) with the **AppleTalk/IP Wide Area Extension** on the vintage Mac, and configure it to peer with your modern computer’s IP address.
+2. In AfterTalk, open **Settings → Router → AURP Tunnels**, add the vintage Mac’s IP address, and start the router (see [AppleTalk Router](/AfterTalk/docs/routing/)).
+
+If you would rather skip router setup, bypass Wi-Fi by connecting the two computers directly with an Ethernet cable (or a cheap unmanaged Ethernet switch).
 
 For Macs connected over a serial cable or modem, see [Dial-In](/AfterTalk/docs/dial-in/). To give a LocalTalk-only Mac an IP address over AppleTalk, see [MacIP](/AfterTalk/docs/macip/).
