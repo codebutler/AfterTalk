@@ -478,9 +478,7 @@ public struct PlatinumBevelButton: UIComponent {
             if let font {
                 ImGui.PushFont(font)
             }
-            textW = label.withCString { cstr in
-                ImGui.CalcTextSize(cstr, nil, false, -1.0).x
-            }
+            textW = ImGui.CalcTextSize(label, nil, false, -1.0).x
             if font != nil {
                 ImGui.PopFont()
             }
@@ -568,7 +566,8 @@ public struct PlatinumBevelButton: UIComponent {
             return Self.standardPopupWasOpen.contains(popupId) || ImGui.IsPopupOpen(popupId, 0)
         }()
 
-        let clicked = ImGui.InvisibleButton(id, buttonSize, ImGuiButtonFlags(ImGuiButtonFlags_EnableNav.rawValue))
+        let btnSize = ImVec2(buttonSize.x, buttonSize.y)
+        let clicked = ImGui.InvisibleButton(id, btnSize, ImGuiButtonFlags(ImGuiButtonFlags_EnableNav.rawValue))
         let itemID = ImGui.GetItemID()
         let held = ImGui.IsItemActive()
         let hovered = ImGui.IsItemHovered(0)
@@ -647,110 +646,34 @@ public struct PlatinumBevelButton: UIComponent {
             let tint: ImU32 = !winActive ? 0x99FFFFFF : (isPressed ? 0xFFBBBBBB : 0xFFFFFFFF)
 
             if let label {
-                // Measure label with its target font so icon, label, badge, and arrow share
-                // one pixel-symmetric CompactLayout (leftPad == rightPad == compactSidePadding).
-                if let labelFont {
-                    ImGui.PushFont(labelFont)
-                }
-                let textSz = label.withCString { cstr in
-                    ImGui.CalcTextSize(cstr, nil, false, -1.0)
-                }
-                let layout = Self.computeCompactLayout(
-                    labelWidth: textSz.x,
-                    badgeCount: badgeCount,
-                    hasPopupArrow: hasPopupArrow,
-                    iconSize: iconSize
+                renderCompactLabeled(
+                    dl: dl,
+                    label: label,
+                    posX: pos.x,
+                    posY: pos.y,
+                    winActive: winActive,
+                    pressedVisual: pressedVisual,
+                    pressShift: pressShift,
+                    tint: tint
                 )
-                let contentOriginX = (pos.x + max(layout.sidePadding, (buttonSize.x - layout.contentWidth) * 0.5)).rounded() + pressShift
-
-                // 1. Crisp 16x16 icon vertically centered inside the bevel
-                let ix = (contentOriginX + layout.iconOffsetX).rounded()
-                let iy = (pos.y + (buttonSize.y - iconSize) * 0.5).rounded() + pressShift
-                dl.pointee.AddImage(
-                    ImTextureRef(icon),
-                    ImVec2(ix, iy),
-                    ImVec2(ix + iconSize, iy + iconSize),
-                    ImVec2(0, 0),
-                    ImVec2(1, 1),
-                    tint
-                )
-
-                // 2. Crisp label optically centered vertically (aligns Charcoal cap-height midline
-                //    to the exact vertical center of the 16x16 icon and 7x4 disclosure arrow).
-                let textX = (contentOriginX + layout.labelOffsetX).rounded()
-                let textY = (pos.y + (buttonSize.y - textSz.y) * 0.5 - 0.5).rounded() + pressShift
-                let textCol: ImU32 = {
-                    if pressedVisual {
-                        return 0xFFFFFFFF
-                    }
-                    if !winActive || dimmedLabel {
-                        return ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)
-                    }
-                    return ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1.0)
-                }()
-                let activeFont = ImGui.GetFont()
-                let activeFontSize = ImGui.GetFontSize()
-                label.withCString { cstr in
-                    dl.pointee.AddText(activeFont, activeFontSize, ImVec2(textX, textY), textCol, cstr, nil, 0.0, nil)
-                }
-                if labelFont != nil {
-                    ImGui.PopFont()
-                }
-
-                // 3. Inline Classic Mac OS 9 3x5 bitmap pixel badge right after the label
-                if let badgeOffsetX = layout.badgeOffsetX, badgeCount > 0 {
-                    let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
-                    let badgeLeft = (contentOriginX + badgeOffsetX).rounded()
-                    let badgeTop = (pos.y + (buttonSize.y - 9.0) * 0.5).rounded() + pressShift
-                    Self.drawClassicPixelBadge(dl: dl, label: badgeLabel, leftEdge: badgeLeft, topEdge: badgeTop, active: winActive)
-                }
-
-                // 4. Centered 7x4 CDEF 12 downward disclosure triangle (exact [arrowLeft .. arrowLeft+6])
-                if let arrowOffsetX = layout.arrowOffsetX {
-                    let arrowLeft = Int32((contentOriginX + arrowOffsetX).rounded())
-                    let arrowTop = Int32((pos.y + (buttonSize.y - 4.0) * 0.5).rounded()) + Int32(pressShift)
-                    platinum_draw_popup_arrow(
-                        dl,
-                        arrowLeft,
-                        arrowTop,
-                        arrowLeft + 6,
-                        arrowTop + 4,
-                        3,
-                        true,
-                        winActive && (!dimmedLabel || pressedVisual),
-                        pressedVisual
-                    )
-                }
             } else {
-                // Draw centered icon inside the bevel button (matches Classic Mac OS 9 AppleShare IP toolbar)
-                let ix = (pos.x + (buttonSize.x - iconSize) * 0.5).rounded() + pressShift
-                let iy = (pos.y + (buttonSize.y - iconSize) * 0.5).rounded() + pressShift
-                dl.pointee.AddImage(
-                    ImTextureRef(icon),
-                    ImVec2(ix, iy),
-                    ImVec2(ix + iconSize, iy + iconSize),
-                    ImVec2(0, 0),
-                    ImVec2(1, 1),
-                    tint
+                renderIconOnly(
+                    dl: dl,
+                    posX: pos.x,
+                    posY: pos.y,
+                    top: t,
+                    right: r,
+                    bottom: b,
+                    winActive: winActive,
+                    pressedVisual: pressedVisual,
+                    pressShift: pressShift,
+                    tint: tint
                 )
-
-                // Classic AppleShare IP bottom-right downward disclosure arrow (7x4 CDEF 12 triangle)
-                if hasPopupArrow {
-                    let ax = r - 11
-                    let ay = b - 9
-                    platinum_draw_popup_arrow(dl, ax, ay, ax + 8, ay + 6, 3, true, winActive, pressedVisual)
-                }
-
-                // Classic Mac OS 9 sharp-cornered pixel badge (3x5 bitmap digits, 1px black border + drop shadow)
-                if badgeCount > 0 {
-                    let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
-                    Self.drawClassicPixelBadge(dl: dl, label: badgeLabel, rightEdge: Float(r) - 3, topEdge: Float(t) + 3, active: winActive)
-                }
             }
 
             // Classic Mac OS 9 Appearance Manager keyboard focus ring when keyboard-focused
             if winActive && CImGui_IsNavFocusOnItem(itemID) {
-                PlatinumDrawFocusRing(dl, pos, ImVec2(pos.x + buttonSize.x, pos.y + buttonSize.y), true)
+                PlatinumDrawFocusRing(dl, ImVec2(pos.x, pos.y), ImVec2(pos.x + btnSize.x, pos.y + btnSize.y), true)
             }
         }
 
@@ -772,12 +695,117 @@ public struct PlatinumBevelButton: UIComponent {
                     NativeWindowManager.shared.enqueueMenuPopup(id: popupId, anchor: anchor, content: menuContent)
                 }
             } else {
-                ImGui.SetNextWindowPos(anchor, 0, ImVec2(0, 0))
+                ImGui.SetNextWindowPos(ImVec2(anchor.x, anchor.y), 0, ImVec2(0, 0))
                 if ImGui.BeginPopup(popupId, 0) {
                     menuContent()
                     ImGui.EndPopup()
                 }
             }
+        }
+    }
+
+    /// Renders a compact Control-Strip labeled bevel button (`[icon] [label] [badge] [▾]`)
+    /// with pixel-symmetric horizontal padding (`leftPad == rightPad == compactSidePadding`).
+    private func renderCompactLabeled(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        label: String,
+        posX: Float,
+        posY: Float,
+        winActive: Bool,
+        pressedVisual: Bool,
+        pressShift: Float,
+        tint: ImU32
+    ) {
+        if let labelFont {
+            ImGui.PushFont(labelFont)
+        }
+        let textSz = ImGui.CalcTextSize(label, nil, false, -1.0)
+        let layout = Self.computeCompactLayout(
+            labelWidth: textSz.x,
+            badgeCount: badgeCount,
+            hasPopupArrow: hasPopupArrow,
+            iconSize: iconSize
+        )
+        let contentOriginX = (posX + max(layout.sidePadding, (buttonSize.x - layout.contentWidth) * 0.5)).rounded() + pressShift
+
+        // 1. Crisp 16x16 icon vertically centered inside the bevel
+        let ix = (contentOriginX + layout.iconOffsetX).rounded()
+        let iy = (posY + (buttonSize.y - iconSize) * 0.5).rounded() + pressShift
+        CImGui_DrawListAddImage(dl, icon, ix, iy, ix + iconSize, iy + iconSize, tint)
+
+        // 2. Crisp label optically centered vertically (aligns Charcoal cap-height midline
+        //    to the exact vertical center of the 16x16 icon and 7x4 disclosure arrow).
+        let textX = (contentOriginX + layout.labelOffsetX).rounded()
+        let textY = (posY + (buttonSize.y - textSz.y) * 0.5 - 0.5).rounded() + pressShift
+        let textCol: ImU32
+        if pressedVisual {
+            textCol = 0xFFFFFFFF
+        } else if !winActive || dimmedLabel {
+            textCol = ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)
+        } else {
+            textCol = ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1.0)
+        }
+        let activeFont = ImGui.GetFont()
+        let activeFontSize = ImGui.GetFontSize()
+        CImGui_DrawListAddText(dl, activeFont, activeFontSize, textX, textY, textCol, label)
+        if labelFont != nil {
+            ImGui.PopFont()
+        }
+
+        // 3. Inline Classic Mac OS 9 3x5 bitmap pixel badge right after the label
+        if let badgeOffsetX = layout.badgeOffsetX, badgeCount > 0 {
+            let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
+            let badgeLeft = (contentOriginX + badgeOffsetX).rounded()
+            let badgeTop = (posY + (buttonSize.y - 9.0) * 0.5).rounded() + pressShift
+            Self.drawClassicPixelBadge(dl: dl, label: badgeLabel, leftEdge: badgeLeft, topEdge: badgeTop, active: winActive)
+        }
+
+        // 4. Centered 7x4 CDEF 12 downward disclosure triangle (exact [arrowLeft .. arrowLeft+6])
+        if let arrowOffsetX = layout.arrowOffsetX {
+            let arrowLeft = Int32((contentOriginX + arrowOffsetX).rounded())
+            let arrowTop = Int32((posY + (buttonSize.y - 4.0) * 0.5).rounded()) + Int32(pressShift)
+            platinum_draw_popup_arrow(
+                dl,
+                arrowLeft,
+                arrowTop,
+                arrowLeft + 6,
+                arrowTop + 4,
+                3,
+                true,
+                winActive && (!dimmedLabel || pressedVisual),
+                pressedVisual
+            )
+        }
+    }
+
+    /// Renders a classic centered icon-only Platinum bevel button (e.g. 32x32 toolbar button).
+    private func renderIconOnly(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        posX: Float,
+        posY: Float,
+        top: Int32,
+        right: Int32,
+        bottom: Int32,
+        winActive: Bool,
+        pressedVisual: Bool,
+        pressShift: Float,
+        tint: ImU32
+    ) {
+        let ix = (posX + (buttonSize.x - iconSize) * 0.5).rounded() + pressShift
+        let iy = (posY + (buttonSize.y - iconSize) * 0.5).rounded() + pressShift
+        CImGui_DrawListAddImage(dl, icon, ix, iy, ix + iconSize, iy + iconSize, tint)
+
+        // Classic AppleShare IP bottom-right downward disclosure arrow (7x4 CDEF 12 triangle)
+        if hasPopupArrow {
+            let ax = right - 11
+            let ay = bottom - 9
+            platinum_draw_popup_arrow(dl, ax, ay, ax + 8, ay + 6, 3, true, winActive, pressedVisual)
+        }
+
+        // Classic Mac OS 9 sharp-cornered pixel badge (3x5 bitmap digits, 1px black border + drop shadow)
+        if badgeCount > 0 {
+            let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
+            Self.drawClassicPixelBadge(dl: dl, label: badgeLabel, rightEdge: Float(right) - 3, topEdge: Float(top) + 3, active: winActive)
         }
     }
 

@@ -244,6 +244,30 @@ inline void CImGui_SetClipboardText(const char* text) {
     ImGui::SetClipboardText(text);
 }
 
+// Draw a textured quad onto an ImDrawList with scalar coordinates (avoids Swift 6.3
+// C++ interop SILGen addressable-parameter crashes when passing ImVec2 by const&).
+inline void CImGui_DrawListAddImage(
+    ImDrawList* dl,
+    ImTextureID tex,
+    float x0, float y0,
+    float x1, float y1,
+    ImU32 col
+) {
+    dl->AddImage(ImTextureRef(tex), ImVec2(x0, y0), ImVec2(x1, y1), ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), col);
+}
+
+// Draw UTF-8 text onto an ImDrawList with explicit font and scalar coordinates.
+inline void CImGui_DrawListAddText(
+    ImDrawList* dl,
+    ImFont* font,
+    float fontSize,
+    float x, float y,
+    ImU32 col,
+    const char* text
+) {
+    dl->AddText(font, fontSize, ImVec2(x, y), col, text, nullptr, 0.0f, nullptr);
+}
+
 // Register callbacks for OS file drag-and-drop and native chrome event interception on macOS.
 #ifdef __APPLE__
 #ifdef __cplusplus
