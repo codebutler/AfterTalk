@@ -10,6 +10,7 @@ import CImGui
 import AFPProtocol
 import AppleTalkCore
 import ClassicMacArchives
+import CrashReporting
 #if os(macOS)
 import AppKit
 #endif
@@ -119,6 +120,9 @@ struct AfterTalkScene: Scene {
         }
         if state.showMCPActivity {
             MCPActivityScreen(appState: state).render()
+        }
+        if state.showMCPAgentInstructions {
+            MCPAgentInstructionsScreen(appState: state).render()
         }
         for remoteWin in state.anaService.remoteWindows {
             if remoteWin.isOpen {
@@ -261,6 +265,10 @@ private func parseWidgetGalleryArgs(into appState: AppState) {
 // MARK: - Entry Point
 
 MainActor.assumeIsolated {
+    // Initialize privacy-preserving crash reporting as early as possible
+    // (complete no-op when unconfigured, in DEBUG/CI/screenshot runs, or opted out).
+    CrashReportingService.shared.startIfAllowed(config: .forComponent(.gui))
+
     let appState = AppState()
     appState.refreshInterfaces()
     parseWidgetGalleryArgs(into: appState)
@@ -915,6 +923,22 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.arapActivity)
+                    }
+                }
+                if appState.showMCPActivity {
+                    NativeMenuItem("MCP Activity", isChecked: {
+                        if case .mcpActivity = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+                    }
+                }
+                if appState.showMCPAgentInstructions {
+                    NativeMenuItem("Agent Setup Instructions", isChecked: {
+                        if case .mcpAgentInstructions = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.mcpAgentInstructions)
                     }
                 }
                 if appState.showProgramLinking {

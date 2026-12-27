@@ -19,6 +19,8 @@
 #   --notary-issuer-id <id>   App Store Connect Issuer ID (or APPLE_NOTARY_ISSUER_ID)
 #   --notary-profile <name>   Alternative notarytool keychain profile (or APPLE_NOTARY_PROFILE)
 #   --sparkle-public-key <k>  Base64 Sparkle 2 EdDSA public key stamped into SUPublicEDKey (or SPARKLE_PUBLIC_ED_KEY)
+#   --dsym-dir <dir>          Optional output directory to copy .dSYM bundles for symbolication
+#   --sentry-dsn <dsn>        Optional Sentry/GlitchTip DSN to embed into Info.plist (or AFTERTALK_SENTRY_DSN)
 #   --unsigned                Build and create an unsigned .dmg (local dev / CI dry-run without certs)
 #   --skip-notarize           Sign with Developer ID but skip Apple notarization & stapling
 #   --dry-run                 Validate configuration and render entitlements without building or signing
@@ -48,6 +50,8 @@ NOTARY_KEY_ID="${APPLE_NOTARY_KEY_ID:-}"
 NOTARY_ISSUER_ID="${APPLE_NOTARY_ISSUER_ID:-}"
 NOTARY_PROFILE="${APPLE_NOTARY_PROFILE:-}"
 SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
+DSYM_DIR=""
+SENTRY_DSN="${AFTERTALK_SENTRY_DSN:-}"
 UNSIGNED=0
 SKIP_NOTARIZE=0
 DRY_RUN=0
@@ -104,6 +108,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --sparkle-public-key)
       SPARKLE_PUBLIC_ED_KEY="$2"
+      shift 2
+      ;;
+    --dsym-dir)
+      DSYM_DIR="$2"
+      shift 2
+      ;;
+    --sentry-dsn)
+      SENTRY_DSN="$2"
       shift 2
       ;;
     --unsigned)
@@ -280,6 +292,7 @@ xcodebuild \
   MARKETING_VERSION="${BUNDLE_SHORT_VERSION}" \
   CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
   SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY}" \
+  DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
   CODE_SIGN_IDENTITY="" \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGNING_ALLOWED=NO \
@@ -289,6 +302,15 @@ BUILT_APP="${DERIVED_DATA}/Build/Products/Release/AfterTalk.app"
 if [[ ! -d "$BUILT_APP" ]]; then
   echo "Error: Built AfterTalk.app not found at ${BUILT_APP}" >&2
   exit 1
+fi
+
+if [[ -n "$DSYM_DIR" ]]; then
+  mkdir -p "$DSYM_DIR"
+  DSYM_DIR="$(cd "$DSYM_DIR" && pwd)"
+  echo "==> Collecting macOS .dSYM bundles into ${DSYM_DIR}..."
+  while IFS= read -r -d '' dsym; do
+    ditto "$dsym" "${DSYM_DIR}/$(basename "$dsym")"
+  done < <(find "${DERIVED_DATA}/Build/Products/Release" -maxdepth 2 -name '*.dSYM' -print0)
 fi
 
 # ---------------------------------------------------------------------------
@@ -312,6 +334,10 @@ else
 fi
 chmod 755 "$AFT_BIN"
 
+if [[ -n "$DSYM_DIR" ]] && command -v dsymutil >/dev/null 2>&1; then
+  dsymutil "$AFT_BIN" -o "${DSYM_DIR}/aft.dSYM" 2>/dev/null || true
+fi
+
 # ---------------------------------------------------------------------------
 # 4. Stage AfterTalk.app and bundle `aft` CLI inside Contents/MacOS/
 # ---------------------------------------------------------------------------
@@ -329,6 +355,10 @@ stamp_plist_version() {
       || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${BUNDLE_SHORT_VERSION}" "$plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER}" "$plist" 2>/dev/null \
       || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${BUILD_NUMBER}" "$plist"
+    if [[ -n "$SENTRY_DSN" ]]; then
+      /usr/libexec/PlistBuddy -c "Set :AfterTalkSentryDSN ${SENTRY_DSN}" "$plist" 2>/dev/null \
+        || /usr/libexec/PlistBuddy -c "Add :AfterTalkSentryDSN string ${SENTRY_DSN}" "$plist"
+    fi
   fi
 }
 stamp_plist_version "${STAGE_APP}/Contents/Info.plist"

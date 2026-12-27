@@ -86,8 +86,16 @@ public struct BroadcastLogHandler: Logging.LogHandler {
     }
 }
 
-/// Configure logging to broadcast to XPC subscribers
+private let broadcastBootstrapLock = NSLock()
+private nonisolated(unsafe) var isBroadcastLoggingBootstrapped = false
+
+/// Configure logging to broadcast to XPC subscribers (strictly idempotent).
 public func configureBroadcastLogging(level: Logging.Logger.Level = .debug) {
+    broadcastBootstrapLock.lock()
+    defer { broadcastBootstrapLock.unlock() }
+    guard !isBroadcastLoggingBootstrapped else { return }
+    isBroadcastLoggingBootstrapped = true
+
     LoggingSystem.bootstrap { label in
         BroadcastLogHandler(label: label, level: level)
     }

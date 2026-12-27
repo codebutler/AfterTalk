@@ -7,6 +7,10 @@ public import ArgumentParser
 import Foundation
 import Logging
 import AFPSession
+import CrashReporting
+
+private let cliLoggingBootstrapLock = NSLock()
+private nonisolated(unsafe) var isCLILoggingBootstrapped = false
 
 // MARK: - ArgumentParser Conformance for Library Types
 
@@ -51,17 +55,30 @@ struct GlobalOptions: ParsableArguments {
     }
 
     func configureLogging() {
-        if logLevel.lowercased() == "none" {
-            // Use a no-op handler that discards all log messages
-            LoggingSystem.bootstrap { _ in SwiftLogNoOpLogHandler() }
-        } else {
-            let level = parseLogLevel(logLevel)
-            LoggingSystem.bootstrap { label in
-                var handler = StreamLogHandler.standardError(label: label)
-                handler.logLevel = level
-                return handler
+        cliLoggingBootstrapLock.lock()
+        let shouldBootstrap = !isCLILoggingBootstrapped
+        isCLILoggingBootstrapped = true
+        cliLoggingBootstrapLock.unlock()
+
+        if shouldBootstrap {
+            if logLevel.lowercased() == "none" {
+                // Use a no-op handler that discards all log messages
+                LoggingSystem.bootstrap { _ in SwiftLogNoOpLogHandler() }
+            } else {
+                let level = parseLogLevel(logLevel)
+                LoggingSystem.bootstrap { label in
+                    var handler = StreamLogHandler.standardError(label: label)
+                    handler.logLevel = level
+                    return handler
+                }
             }
         }
+
+        // Start privacy-preserving crash reporting once (strictly idempotent,
+        // complete no-op when unconfigured, in DEBUG/CI, or opted out).
+        CrashReportingService.shared.startIfAllowed(
+            config: .forComponent(.cli)
+        )
     }
 
     private func parseLogLevel(_ string: String) -> Logger.Level {

@@ -24,6 +24,7 @@
 #   --skip-build            Skip `swift build -c release` (use --bin-dir or existing .build/release)
 #   --stage-only            Stage tarball & .deb control/postinst trees without running dpkg-deb or AppImage
 #   --stage-dir <dir>       Preserve staged packaging trees in <dir> (implies inspecting staged .deb/tar layout)
+#   --debug-symbols-dir <d> Extract split DWARF debug symbols into <d> and strip shipped ELF binaries
 #   --no-tar                Skip .tar.gz generation
 #   --no-deb                Skip .deb generation
 #   --no-appimage           Skip optional AppImage generation
@@ -42,6 +43,7 @@ STATIC_SWIFT_STDLIB=1
 SKIP_BUILD=0
 STAGE_ONLY=0
 KEEP_STAGE_DIR=""
+DEBUG_SYMBOLS_DIR=""
 BUILD_TAR=1
 BUILD_DEB=1
 BUILD_APPIMAGE="auto"
@@ -90,6 +92,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --stage-dir)
       KEEP_STAGE_DIR="$2"
+      shift 2
+      ;;
+    --debug-symbols-dir)
+      DEBUG_SYMBOLS_DIR="$2"
       shift 2
       ;;
     --no-tar)
@@ -270,6 +276,11 @@ build_deb_package() {
 # 1. Build Release binaries (`aft`, plus `AfterTalkGUI` unless --cli-only)
 # ---------------------------------------------------------------------------
 SWIFT_BUILD_FLAGS=(-c release)
+if [[ -n "$DEBUG_SYMBOLS_DIR" ]]; then
+  # Emit DWARF debug info so split .debug files can be extracted for release symbolication
+  # before stripping the shipped binaries.
+  SWIFT_BUILD_FLAGS+=(-Xswiftc -g)
+fi
 SWIFT_GUI_EXTRA_FLAGS=()
 if [[ "$STATIC_SWIFT_STDLIB" == "1" ]]; then
   SWIFT_BUILD_FLAGS+=(--static-swift-stdlib)
@@ -343,6 +354,38 @@ if [[ "$CLI_ONLY" == "0" ]]; then
   verify_elf_runtime_deps "$GUI_BIN" "gui"
 fi
 
+# Extract split debug symbols when --debug-symbols-dir is requested, then strip
+# staged copies so shipped packages remain small while DWARF symbols stay uploadable.
+if [[ -n "$DEBUG_SYMBOLS_DIR" ]]; then
+  mkdir -p "$DEBUG_SYMBOLS_DIR"
+  DEBUG_SYMBOLS_DIR="$(cd "$DEBUG_SYMBOLS_DIR" && pwd)"
+  STRIPPED_BIN_DIR="${WORK_DIR}/stripped-bins"
+  mkdir -p "$STRIPPED_BIN_DIR"
+
+  extract_split_symbols() {
+    local src_bin="$1"
+    local name="$2"
+    local dst_bin="${STRIPPED_BIN_DIR}/${name}"
+    local sym_file="${DEBUG_SYMBOLS_DIR}/${name}-${ARCH}.debug"
+    cp "$src_bin" "$dst_bin"
+    chmod 755 "$dst_bin"
+    if is_elf_binary "$dst_bin" && command -v objcopy >/dev/null 2>&1; then
+      echo "==> Extracting split debug symbols for ${name} (${ARCH})..."
+      objcopy --only-keep-debug "$dst_bin" "$sym_file"
+      chmod 644 "$sym_file"
+      objcopy --strip-debug "$dst_bin"
+      objcopy --add-gnu-debuglink="$sym_file" "$dst_bin" 2>/dev/null || true
+    fi
+  }
+
+  extract_split_symbols "$AFT_BIN" "aft"
+  AFT_BIN="${STRIPPED_BIN_DIR}/aft"
+  if [[ "$CLI_ONLY" == "0" ]]; then
+    extract_split_symbols "$GUI_BIN" "AfterTalkGUI"
+    GUI_BIN="${STRIPPED_BIN_DIR}/AfterTalkGUI"
+  fi
+fi
+
 # Helper: write channel & version metadata read by `AfterTalkVersionResolver` and `InstallChannelDetector`
 write_build_info() {
   local prefix="$1"
@@ -356,7 +399,6 @@ write_build_info() {
 EOF
   chmod 644 "${prefix}/share/aftertalk/build-info.json"
 }
-
 # Helper: populate standard FHS layout for the full desktop package under a prefix directory
 install_fhs_payload() {
   local prefix="$1"

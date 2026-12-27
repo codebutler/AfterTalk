@@ -29,6 +29,9 @@ packages:
   swift-binary-parsing:
     url: https://github.com/apple/swift-binary-parsing.git
     revision: 223d08d5e8886c4e844dfc9d9a168b466cbc0cb6
+  sentry-cocoa:
+    url: https://github.com/getsentry/sentry-cocoa
+    from: "9.38.0"
   SwiftImGui:
     path: Packages/SwiftImGui
   # Sparkle 2 in-app updater for the notarized DMG (`AfterTalk` target only — never `AfterTalkMAS`).
@@ -161,6 +164,7 @@ targetTemplates:
           - "-lAppleNetworkAssistant"
           - "-lTimbuktuProtocol"
           - "-lClassicMacArchives"
+          - "-lCrashReporting"
           - "-lMacIPGateway"
           - "-lPAPProtocol"
           - "-lPPCToolbox"
@@ -176,6 +180,7 @@ targetTemplates:
           CODE_SIGN_ENTITLEMENTS: Sources/AfterTalkGUI/AfterTalk.debug.entitlements
         Release:
           CODE_SIGN_ENTITLEMENTS: Sources/AfterTalkGUI/AfterTalk.entitlements
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
     dependencies:
       - target: AFPProtocol
       - target: AFPServer
@@ -189,6 +194,7 @@ targetTemplates:
       - target: AppleNetworkAssistant
       - target: TimbuktuProtocol
       - target: ClassicMacArchives
+      - target: CrashReporting
       - target: MacIPGateway
       - target: PAPProtocol
       - target: PPCToolbox
@@ -235,6 +241,8 @@ targetTemplates:
         product: BinaryParsing
       - package: swift-sdk
         product: MCP
+      - package: sentry-cocoa
+        product: Sentry-WithoutUIKitOrAppKit
 
 targets:
   # Shipping application: the Platinum GUI, also hosting the AfterTalkFS FSKit
@@ -299,6 +307,7 @@ targets:
         OTHER_LDFLAGS:
           - "-lAFPProtocol"
           - "-lAppleTalkCore"
+          - "-lCrashReporting"
           - "-lShared"
           - "-lUtilities"
       configs:
@@ -306,9 +315,11 @@ targets:
           CODE_SIGN_ENTITLEMENTS: Sources/AfterTalkFS/AfterTalkFS.debug.entitlements
         Release:
           CODE_SIGN_ENTITLEMENTS: Sources/AfterTalkFS/AfterTalkFS.entitlements
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
+      - target: CrashReporting
       - target: Utilities
       - target: Shared
       - sdk: FSKit.framework
@@ -320,6 +331,25 @@ targets:
         product: BinaryParsing
       - package: swift-sdk
         product: MCP
+      - package: sentry-cocoa
+        product: Sentry-WithoutUIKitOrAppKit
+
+  CrashReporting:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/CrashReporting
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: CrashReporting
+        DEFINES_MODULE: YES
+    dependencies:
+      - package: swift-log
+        product: Logging
+      - package: sentry-cocoa
+        product: Sentry-WithoutUIKitOrAppKit
 
   AfterTalkClient:
     type: library.static
@@ -904,11 +934,16 @@ targets:
         OTHER_LDFLAGS:
           - "-lAFPProtocol"
           - "-lAppleTalkCore"
+          - "-lCrashReporting"
           - "-lShared"
           - "-lUtilities"
+      configs:
+        Release:
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
+      - target: CrashReporting
       - target: Shared
       - target: Utilities
       - package: swift-log
@@ -931,6 +966,8 @@ targets:
         product: BinaryParsing
       - package: swift-sdk
         product: MCP
+      - package: sentry-cocoa
+        product: Sentry-WithoutUIKitOrAppKit
 
 schemes:
   AfterTalk:
@@ -946,6 +983,7 @@ schemes:
         AppleTalkRouter: all
         AppleTalkP2P: all
         ClassicMacArchives: all
+        CrashReporting: all
         MacIPGateway: all
         PAPProtocol: all
         PPCToolbox: all
@@ -982,6 +1020,7 @@ schemes:
         AppleTalkRouter: all
         AppleTalkP2P: all
         ClassicMacArchives: all
+        CrashReporting: all
         MacIPGateway: all
         PAPProtocol: all
         PPCToolbox: all

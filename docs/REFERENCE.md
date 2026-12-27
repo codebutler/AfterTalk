@@ -328,7 +328,7 @@ Claude Desktop / Cursor configuration (`claude_desktop_config.json` or `.cursor/
 }
 ```
 
-In AfterTalk, configure the built-in MCP bridge, copy the ready-to-paste client config, and review/approve first-time MCP clients or revoke access in **Settings → MCP**, and inspect live tool activity in the dedicated **MCP Activity** window (accessible from the **MCP** toolbar button or **Settings → MCP → Activity…**).
+In AfterTalk, configure the built-in MCP bridge, open **Agent Instructions…** for per-agent setup tabs (Claude Code, Claude Desktop, Codex, Cursor, VS Code, and Other), and review/approve first-time MCP clients or revoke access in **Settings → MCP**, and inspect live tool activity in the dedicated **MCP Activity** window (accessible from the **MCP** toolbar button or **Settings → MCP → Activity…**).
 
 ### Built-in AppleTalk Router (`aft router`)
 
@@ -938,9 +938,22 @@ python3 -m unittest discover -s scripts/vm-lab
 
 ## Telemetry & Privacy
 
+### Anonymous Launch Telemetry
+
 The AfterTalk desktop app sends anonymous usage telemetry (such as app launches, app version, OS/version, and CPU architecture) to [TelemetryDeck](https://telemetrydeck.com/) (`https://nom.telemetrydeck.com/v3/com.codebutler/`) using a locally SHA-256-hashed random install UUID. No IP addresses, hardware serials, usernames, hostnames, AppleTalk zones, or file data are ever collected or stored.
 
 Telemetry is automatically disabled in `DEBUG` builds, CI environments, and screenshot capture runs, and can be opted out anytime in **Settings → Application → General** (**Send anonymous telemetry**) or via `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1`.
+
+### Anonymous Crash Reporting (macOS & Linux)
+
+When a Sentry- or GlitchTip-compatible DSN is configured in a release build, AfterTalk captures fatal crashes and stack traces across macOS (`AfterTalk.app`, `AfterTalkFS.appex`, `AfterTalkHelper`, and `aft`) and Linux (`AfterTalk` desktop app and `aft` CLI):
+
+- **macOS:** Uses `sentry-cocoa` (`Sentry-WithoutUIKitOrAppKit`, Mac App Store & App Sandbox compatible, with view hierarchy, screenshot, session replay, swizzling, breadcrumb, and network tracing disabled).
+- **Linux:** Installs an async-signal-safe POSIX fatal signal handler (`SIGSEGV`, `SIGABRT`, `SIGILL`, `SIGBUS`, `SIGFPE`) that writes a crash record under `$XDG_CACHE_HOME/aftertalk/crashes/` (or `~/.cache/aftertalk/crashes/`), preserves default exit/core behavior, and uploads it as a standard Sentry Envelope on the next launch off the main thread.
+- **What is collected:** OS version, app version/build, CPU architecture, crash signal/exception type, and anonymized stack trace frames (library, symbol, offset, filename without user path).
+- **What is stripped / never collected (`sendDefaultPii = false`):** All reports pass through the shared `CrashReportSanitizer` before leaving the machine, removing user home directory prefixes (`/Users/<name>/` and `/home/<name>/` → `~/`), IPv4/IPv6 addresses, AppleTalk `net.node.socket` addresses and NBP `Object:Type@Zone` names, AFP/AFT/EPPC/PAP URLs and credentials, Tailscale (`*.ts.net`) and mDNS (`*.local`) hostnames, peer IDs, device hostnames, environment variables, local stack variables, breadcrumbs, and command-line arguments.
+- **No-op by default & opt-out controls:** Crash reporting is a complete no-op (zero network calls) when no DSN is configured (`AfterTalkSentryDSN` Info.plist key or `AFTERTALK_SENTRY_DSN` environment variable), in `DEBUG` builds, in CI or screenshot capture runs (`CI`, `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_SCREENSHOT_MODE`), when unchecked in **Settings → Application → General** (**Send anonymous crash reports**), or when `DO_NOT_TRACK=1`, `AFTERTALK_NO_TELEMETRY=1`, or `AFTERTALK_NO_CRASH_REPORTS=1` is set.
+- **Release symbolication:** Tagged releases optionally upload macOS `.dSYM` bundles and Linux split DWARF `.debug` files when `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, and `SENTRY_PROJECT` (and optional `SENTRY_URL`) secrets are configured in GitHub Actions.
 
 ## Contributing
 

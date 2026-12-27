@@ -340,32 +340,19 @@ public enum SetupWizardDefaults {
 
     /// Canonical MCP client JSON snippet for Claude Desktop, Cursor, and other stdio MCP hosts.
     /// Always uses a full path to the `aft` executable so GUI hosts without shell `PATH` work reliably.
+    /// See `MCPAgentSetupInstructions` for the per-agent variants (VS Code, Codex, ...).
     public static func mcpClientConfigJSON(
         command: String = CLIPathResolver.defaultCommandPath(),
         args: [String] = ["mcp"]
     ) -> String {
-        let escapedCmd = command
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let argsJSON = args.map { "\"\($0)\"" }.joined(separator: ", ")
-        return """
-        {
-          "mcpServers": {
-            "aftertalk": {
-              "command": "\(escapedCmd)",
-              "args": [\(argsJSON)]
-            }
-          }
-        }
-        """
+        MCPAgentSetupInstructions.standardConfigJSON(command: command, args: args)
     }
 
-    /// One-line CLI setup command for Claude Code using the full path to `aft`.
+    /// One-line, POSIX shell-quoted CLI setup command for Claude Code using the full path to `aft`.
     public static func claudeCodeMCPCommand(
         command: String = CLIPathResolver.defaultCommandPath()
     ) -> String {
-        let quoted = command.contains(" ") ? "\"\(command)\"" : command
-        return "claude mcp add aftertalk -- \(quoted) mcp"
+        MCPAgentSetupInstructions.claudeCodeCommand(command: command)
     }
 
     /// Formatted proxy endpoint string (`host:port`) for Classic Mac browser setup.

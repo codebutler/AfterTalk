@@ -117,6 +117,21 @@ jobs:
           echo "can_sign=${can_sign}" >> "$GITHUB_OUTPUT"
           echo "can_notarize=${can_notarize}" >> "$GITHUB_OUTPUT"
 
+      - name: Evaluate Sentry symbol upload secrets
+        id: sentry
+        env:
+          HAS_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN != '' }}
+          HAS_ORG: ${{ secrets.SENTRY_ORG != '' }}
+          HAS_PROJECT: ${{ secrets.SENTRY_PROJECT != '' }}
+        run: |
+          can_upload="false"
+          if [ "$HAS_AUTH_TOKEN" = "true" ] && [ "$HAS_ORG" = "true" ] && [ "$HAS_PROJECT" = "true" ]; then
+            can_upload="true"
+          else
+            echo "Sentry symbol upload secrets not configured; skipping .dSYM upload."
+          fi
+          echo "can_upload=${can_upload}" >> "$GITHUB_OUTPUT"
+
       - name: Import Developer ID certificate into temporary keychain
         if: steps.signing.outputs.can_sign == 'true'
         id: keychain
@@ -195,6 +210,8 @@ jobs:
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || 'ZJ9GEQ36AH' }}
           SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
+          CAN_UPLOAD_SYMBOLS: ${{ steps.sentry.outputs.can_upload }}
+          AFTERTALK_SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
         run: |
           args=(
             --version "$VERSION"
@@ -204,6 +221,9 @@ jobs:
           )
           if [ -n "$SPARKLE_PUBLIC_ED_KEY" ]; then
             args+=(--sparkle-public-key "$SPARKLE_PUBLIC_ED_KEY")
+          fi
+          if [ "$CAN_UPLOAD_SYMBOLS" = "true" ]; then
+            args+=(--dsym-dir dist/macos/dsyms)
           fi
           if [ "$CAN_SIGN" != "true" ]; then
             args+=(--unsigned)
@@ -244,6 +264,23 @@ jobs:
           printf '%s\n' "$SIG" > dist/macos/sparkle-ed-signature.txt
           echo "Generated Sparkle EdDSA signature for $(basename "$DMG_FILE")."
 
+      - name: Upload macOS debug symbols (.dSYM) to Sentry
+        if: steps.sentry.outputs.can_upload == 'true'
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+          SENTRY_URL: ${{ secrets.SENTRY_URL }}
+        run: |
+          set -euo pipefail
+          if ! command -v sentry-cli >/dev/null 2>&1; then
+            brew install getsentry/tools/sentry-cli
+          fi
+          if [ -d dist/macos/dsyms ]; then
+            sentry-cli debug-files upload --include-sources dist/macos/dsyms
+          else
+            echo "::warning::dist/macos/dsyms not found; skipping macOS .dSYM upload."
+          fi
       - name: Clean up temporary keychain and secrets
         if: always()
         run: |
@@ -333,12 +370,52 @@ jobs:
           restore-keys: |
             linux-bookworm-release-${{ matrix.arch }}-${{ github.repository }}-spm-
 
-      - name: Build & package Linux desktop and headless CLI artifacts (.tar.gz & .deb)
+      - name: Evaluate Sentry symbol upload secrets
+        id: sentry
+        env:
+          HAS_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN != '' }}
+          HAS_ORG: ${{ secrets.SENTRY_ORG != '' }}
+          HAS_PROJECT: ${{ secrets.SENTRY_PROJECT != '' }}
         run: |
-          ./scripts/package-linux.sh \
-            --version "${{ needs.prepare.outputs.version }}" \
-            --arch "${{ matrix.arch }}" \
+          can_upload="false"
+          if [ "$HAS_AUTH_TOKEN" = "true" ] && [ "$HAS_ORG" = "true" ] && [ "$HAS_PROJECT" = "true" ]; then
+            can_upload="true"
+          else
+            echo "Sentry symbol upload secrets not configured; skipping Linux debug symbol upload."
+          fi
+          echo "can_upload=${can_upload}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & package Linux desktop and headless CLI artifacts (.tar.gz & .deb)
+        env:
+          CAN_UPLOAD_SYMBOLS: ${{ steps.sentry.outputs.can_upload }}
+        run: |
+          args=(
+            --version "${{ needs.prepare.outputs.version }}"
+            --arch "${{ matrix.arch }}"
             --out-dir dist/linux
+          )
+          if [ "$CAN_UPLOAD_SYMBOLS" = "true" ]; then
+            args+=(--debug-symbols-dir dist/linux/debug-symbols)
+          fi
+          ./scripts/package-linux.sh "${args[@]}"
+
+      - name: Upload Linux split debug symbols to Sentry
+        if: steps.sentry.outputs.can_upload == 'true'
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+          SENTRY_URL: ${{ secrets.SENTRY_URL }}
+        run: |
+          set -euo pipefail
+          if ! command -v sentry-cli >/dev/null 2>&1; then
+            curl -fsSL https://sentry.io/get-cli/ | sh
+          fi
+          if [ -d dist/linux/debug-symbols ]; then
+            sentry-cli debug-files upload dist/linux/debug-symbols
+          else
+            echo "::warning::dist/linux/debug-symbols not found; skipping Linux symbol upload."
+          fi
 
       - name: Verify glibc 2.36 compatibility floor & inspect generated Debian packages
         run: |

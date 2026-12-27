@@ -6,6 +6,7 @@
 
 import Foundation
 import Logging
+import CrashReporting
 
 let helperVersion = 10  // Increment when making changes to verify deployment
 
@@ -16,6 +17,11 @@ configureBroadcastLogging(level: .debug)
 #else
 configureBroadcastLogging(level: .info)
 #endif
+
+// Initialize privacy-preserving crash reporting (no-op when unconfigured, in DEBUG, or opted out)
+CrashReportingService.shared.startIfAllowed(
+    config: .forComponent(.helperDaemon)
+)
 
 let logger = Logger(label: "com.codebutler.aftertalk.helper.main")
 logger.info("AfterTalkHelper v\(helperVersion) starting...")

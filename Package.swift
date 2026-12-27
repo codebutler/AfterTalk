@@ -355,6 +355,7 @@ var packageTargets: [Target] = [
             "AppleNetworkAssistant",
             "TimbuktuProtocol",
             "ClassicMacArchives",
+            "CrashReporting",
             "MacIPGateway",
             "PAPProtocol",
             "PPCToolbox",
@@ -397,6 +398,15 @@ var packageTargets: [Target] = [
         dependencies: [
             "AfterTalkClient",
             "AFPProtocol",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ]
+    ),
+    .testTarget(
+        name: "CrashReportingTests",
+        dependencies: [
+            "CrashReporting",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -546,9 +556,32 @@ var packageTargets: [Target] = [
     ),
 ]
 
+var crashReportingDependencies: [Target.Dependency] = [
+    .product(name: "Logging", package: "swift-log"),
+]
+
 #if os(macOS)
+packageDependencies.append(
+    .package(url: "https://github.com/getsentry/sentry-cocoa", from: "9.38.0")
+)
+crashReportingDependencies.append(
+    .product(name: "Sentry-WithoutUIKitOrAppKit", package: "sentry-cocoa")
+)
 let enableGUI = true
 #elseif os(Linux)
+packageTargets.append(
+    .target(
+        name: "CCrashSignalHandler",
+        path: "Sources/CCrashSignalHandler",
+        publicHeadersPath: "include"
+    )
+)
+crashReportingDependencies.append("CCrashSignalHandler")
+crashReportingDependencies.append(.product(name: "NIOCore", package: "swift-nio"))
+crashReportingDependencies.append(.product(name: "NIOPosix", package: "swift-nio"))
+crashReportingDependencies.append(.product(name: "NIOHTTP1", package: "swift-nio"))
+crashReportingDependencies.append(.product(name: "NIOSSL", package: "swift-nio-ssl"))
+
 let sdl3PkgConfigPaths = [
     "/usr/local/lib/pkgconfig/sdl3.pc",
     "/usr/lib/pkgconfig/sdl3.pc",
@@ -560,6 +593,15 @@ let enableGUI = ProcessInfo.processInfo.environment["AFTERTALK_ENABLE_LINUX_GUI"
 #else
 let enableGUI = false
 #endif
+
+// Privacy-preserving cross-platform crash reporting (sentry-cocoa on macOS,
+// async-signal-safe POSIX signal handler + Sentry Envelope uploader on Linux).
+packageTargets.append(
+    .target(
+        name: "CrashReporting",
+        dependencies: crashReportingDependencies
+    )
+)
 
 /// Mac App Store build flavor (`AFTERTALK_MAC_APP_STORE=1 swift build`): defines the
 /// `AFTERTALK_MAC_APP_STORE` compilation condition on every target and never adds Sparkle,
@@ -589,6 +631,7 @@ if enableGUI {
         "AppleTalkP2P",
         "AppleNetworkAssistant",
         "ClassicMacArchives",
+        "CrashReporting",
         "MacIPGateway",
         "PAPProtocol",
         "PPCToolbox",
@@ -681,7 +724,7 @@ let nonisolatedNonsendingTargets: Set<String> = [
 // Enforce warnings-as-errors (SE-0443) and Swift 6.2 compile-time hardening
 // (SE-0409, SE-0444, SE-0335, plus SE-0458 on protocol/parser targets and
 // SE-0461 on audited targets) on every AfterTalk Swift target.
-for target in packageTargets {
+for target in packageTargets where target.name != "CCrashSignalHandler" {
     var settings: [SwiftSetting] = [
         .treatAllWarnings(as: .error),
         .enableUpcomingFeature("InternalImportsByDefault"),
@@ -800,6 +843,11 @@ let package = Package(
         .library(
             name: "ClassicMacArchives",
             targets: ["ClassicMacArchives"]
+        ),
+        // Privacy-preserving cross-platform crash reporting
+        .library(
+            name: "CrashReporting",
+            targets: ["CrashReporting"]
         ),
         // Model Context Protocol (MCP) server library
         .library(
