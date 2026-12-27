@@ -13,9 +13,9 @@
   <a href="LICENSE">License</a>
 </p>
 
-Connect vintage Macs with the modern world. File sharing, printing, web browsing,
-remote screen control, and more. Link AppleTalk networks with friends over the internet.
-Automate with AI agents and AppleScript.
+Everything you need to connect vintage Macs with the modern world. File sharing,
+printing, web browsing, remote screen control, and more. Link AppleTalk networks with
+friends over the internet. Automate with AI agents and AppleScript.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-action-dark.png">

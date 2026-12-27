@@ -20,12 +20,25 @@
   --panel: #efeee7;
   --blue: #234fca;
   --blue-ink: white;
-  /* Light Platinum, matching the push buttons and windows drawn by platinum_cdef.cpp. */
+  /* Light Platinum, matching CDEF 23 (push button + default ring) and CDEF 2 (bevel button) in platinum_cdef.cpp. */
   --plat: #dddddd;
-  --plat-down: #aaaaaa;
+  --plat-down: #666666;
   --plat-hi: #ffffff;
-  --plat-lo: #888888;
+  --plat-hi2: #eeeeee;
+  --plat-lo: #777777;
+  --plat-lo2: #aaaaaa;
+  --plat-down-hi: #888888;
+  --plat-down-hi2: #777777;
+  --plat-down-lo: #444444;
+  --plat-down-lo2: #555555;
+  --plat-ring-fill: #cccccc;
+  --plat-ring-hi: #dddddd;
+  --plat-ring-mid: #aaaaaa;
+  --plat-ring-lo: #777777;
+  --plat-bevel: #dddddd;
+  --plat-bevel-down: #666666;
   --plat-ink: #000000;
+  --plat-down-ink: #ffffff;
   --frame: #000000;
   --well: #ffffff;
   --stripe-hi: #ffffff;
@@ -49,12 +62,25 @@
   --panel: #23252e;
   --blue: #98b9ff;
   --blue-ink: #11182b;
-  /* Dark Platinum, from the dark CDEF 23 palette. */
-  --plat: #36363c;
+  /* Dark Platinum, matching CDEF 23 & CDEF 2 dark palettes in platinum_cdef.cpp. */
+  --plat: #3e3e46;
   --plat-down: #1f1f25;
-  --plat-hi: #58585f;
-  --plat-lo: #1d1d22;
-  --plat-ink: #f4f4fa;
+  --plat-hi: #62626d;
+  --plat-hi2: #4e4e57;
+  --plat-lo: #222228;
+  --plat-lo2: #303038;
+  --plat-down-hi: #42424c;
+  --plat-down-hi2: #303038;
+  --plat-down-lo: #121216;
+  --plat-down-lo2: #18181d;
+  --plat-ring-fill: #44444e;
+  --plat-ring-hi: #52525e;
+  --plat-ring-mid: #303038;
+  --plat-ring-lo: #1c1c21;
+  --plat-bevel: #3a3a42;
+  --plat-bevel-down: #1f1f25;
+  --plat-ink: #ececf2;
+  --plat-down-ink: #ffffff;
   --frame: #08080a;
   --well: #1d1d22;
   --stripe-hi: #4e4e58;
@@ -66,25 +92,31 @@
 }
 
 /*
- * Mac OS 8/9 Platinum push button: flat fill, 1px black frame with small rounded corners,
- * a 1px white highlight on the top and left and a 1px gray shadow on the bottom and right.
+ * Mac OS 8/9 Platinum CDEF 23 push button (platinum_cdef.cpp):
+ * 1px #000000 rounded frame (FrameRoundRect 8,8 -> 4px radius), #DDDDDD face,
+ * 2-layer 3D bevel (#FFFFFF/#EEEEEE TL, #777777/#AAAAAA BR).
+ * Pressed state flips to #666666 face with #FFFFFF text and inverted bevel.
  */
 .button {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-width: 112px;
-  padding: 7px 18px;
+  gap: 6px;
+  min-width: 96px;
+  min-height: 30px;
+  padding: 5px 16px;
   color: var(--plat-ink);
   background: var(--plat);
   border: 1px solid var(--frame);
   border-radius: 4px;
   box-shadow:
-    inset 1px 1px var(--plat-hi),
-    inset -1px -1px var(--plat-lo);
+    inset 1px 1px 0 var(--plat-hi),
+    inset -1px -1px 0 var(--plat-lo),
+    inset 2px 2px 0 var(--plat-hi2),
+    inset -2px -2px 0 var(--plat-lo2);
   font:
-    600 15px/1.2 Inter,
+    600 14px/1.2 Inter,
     sans-serif;
   letter-spacing: -0.01em;
   text-decoration: none;
@@ -94,36 +126,42 @@
   text-decoration: none;
 }
 .button:active {
+  color: var(--plat-down-ink);
   background: var(--plat-down);
   box-shadow:
-    inset 1px 1px var(--plat-lo),
-    inset -1px -1px var(--plat-hi);
+    inset 1px 1px 0 var(--plat-down-lo),
+    inset -1px -1px 0 var(--plat-down-hi),
+    inset 2px 2px 0 var(--plat-down-lo2),
+    inset -2px -2px 0 var(--plat-down-hi2);
 }
 .button:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 6px;
 }
-/* The default button carries the 3px black ring, set 1px away from the button. */
-.button.default {
+/*
+ * Authentic 3D beveled CDEF 23 default button ring (cdef23_default_ring, InsetRect -3,-3):
+ * 1px outer black frame (7px radius) enclosing a sculpted 3px beveled Platinum gray ring.
+ */
+.button.default::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--plat-ring-fill);
+  border: 1px solid var(--frame);
+  border-radius: 7px;
   box-shadow:
-    inset 1px 1px var(--plat-hi),
-    inset -1px -1px var(--plat-lo),
-    0 0 0 1px var(--paper),
-    0 0 0 4px var(--frame);
-}
-.button.default:active {
-  box-shadow:
-    inset 1px 1px var(--plat-lo),
-    inset -1px -1px var(--plat-hi),
-    0 0 0 1px var(--paper),
-    0 0 0 4px var(--frame);
-}
-.button svg {
-  width: 20px;
-  height: 20px;
+    inset 1px 1px 0 var(--plat-ring-hi),
+    inset -1px -1px 0 var(--plat-ring-lo),
+    inset 2px 2px 0 var(--plat-ring-mid);
 }
 
-/* Square Platinum bevel button. A pressed or selected bevel button is darker with the bevel reversed. */
+/*
+ * Mac OS 8/9 Platinum CDEF 2 bevel button (platinum_cdef.cpp):
+ * Elevated 2-layer bevel when unpressed; sunken #666666 (Light) / #1F1F25 (Dark)
+ * face with crisp #FFFFFF text and inverted bevel when pressed or selected.
+ */
 .bevel {
   display: inline-flex;
   align-items: center;
@@ -131,12 +169,14 @@
   margin: 0;
   padding: 5px 14px;
   color: var(--plat-ink);
-  background: var(--plat);
+  background: var(--plat-bevel);
   border: 1px solid var(--frame);
-  border-radius: 0;
+  border-radius: 2px;
   box-shadow:
-    inset 1px 1px var(--plat-hi),
-    inset -1px -1px var(--plat-lo);
+    inset 1px 1px 0 var(--plat-hi),
+    inset -1px -1px 0 var(--plat-lo),
+    inset 2px 2px 0 var(--plat-hi2),
+    inset -2px -2px 0 var(--plat-lo2);
   font:
     600 13px/1.2 Inter,
     sans-serif;
@@ -144,13 +184,13 @@
 }
 .bevel:active,
 .bevel[aria-pressed='true'] {
-  background: var(--plat-down);
+  color: var(--plat-down-ink);
+  background: var(--plat-bevel-down);
   box-shadow:
-    inset 1px 1px var(--plat-lo),
-    inset -1px -1px var(--plat-hi);
-}
-[data-theme='light'] .bevel[aria-pressed='true'] {
-  background: #bbbbbb;
+    inset 1px 1px 0 var(--plat-down-lo),
+    inset -1px -1px 0 var(--plat-down-hi),
+    inset 2px 2px 0 var(--plat-down-lo2),
+    inset -2px -2px 0 var(--plat-down-hi2);
 }
 .bevel:focus-visible {
   outline: 2px solid var(--blue);

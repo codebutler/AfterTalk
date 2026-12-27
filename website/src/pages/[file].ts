@@ -28,7 +28,7 @@ export const GET: APIRoute = async ({ params, site }) => {
   const guides = new Map((await getCollection('docs', (e) => !e.data.draft)).map((e) => [e.id, e]));
   const sections = [
     '# AfterTalk',
-    '> Connect vintage Macs with the modern world. File sharing, printing, web browsing, remote screen control, and more. Link AppleTalk networks with friends over the internet. Automate with AI agents and AppleScript.',
+    '> Everything you need to connect vintage Macs with the modern world. File sharing, printing, web browsing, remote screen control, and more. Link AppleTalk networks with friends over the internet. Automate with AI agents and AppleScript.',
   ];
   const chapters = [];
   for (const { label, items } of sidebar) {
