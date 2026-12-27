@@ -1,5 +1,5 @@
 ---
-title: Network tools & troubleshooting
+title: AppleTalk Tools & troubleshooting
 description: Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, the macOS Helper daemon, and diagnose common connection issues.
 ---
 
