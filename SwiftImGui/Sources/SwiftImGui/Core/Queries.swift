@@ -60,6 +60,55 @@ public enum UI {
         ImGui.IsKeyPressed(key, allowRepeat)
     }
 
+    /// Whether a Classic Mac cancel key (`Escape` or `Cmd+.`) was pressed this frame.
+    public static var isCancelPressed: Bool {
+        CImGui_IsCancelKeyPressed()
+    }
+
+    /// Current ImGui keyboard navigation item ID (0 when none).
+    public static var navId: ImGuiID {
+        CImGui_GetNavId()
+    }
+
+    /// Whether the keyboard navigation focus ring is currently visible.
+    public static var isNavCursorVisible: Bool {
+        CImGui_IsNavCursorVisible()
+    }
+
+    /// Sets whether the keyboard navigation focus ring is currently visible.
+    public static func setNavCursorVisible(_ visible: Bool) {
+        CImGui_SetNavCursorVisible(visible)
+    }
+
+    /// Whether any interactive control currently has a visible keyboard focus ring.
+    public static var hasVisibleNavFocus: Bool {
+        CImGui_HasVisibleNavFocusOnControl()
+    }
+
+    /// Active Platinum Appearance Manager keyboard focus ring color as `ImVec4`.
+    public static var platinumFocusRingColor: ImVec4 {
+        var r: UInt8 = 0x66
+        var g: UInt8 = 0x66
+        var b: UInt8 = 0xCC
+        PlatinumGetFocusRingColor(&r, &g, &b)
+        return ImVec4(Float(r) / 255.0, Float(g) / 255.0, Float(b) / 255.0, 1.0)
+    }
+
+    /// Injects a synthetic key press (down + up) into the active ImGui context (for tests & QA captures).
+    public static func injectKeyPress(_ key: ImGuiKey, shift: Bool = false, command: Bool = false) {
+        CImGui_InjectKeyPress(key, shift, command)
+    }
+
+    /// Injects a synthetic key press into the currently focused native window (or active context).
+    @MainActor
+    public static func injectKeyPressInFocusedWindow(_ key: ImGuiKey, shift: Bool = false, command: Bool = false) {
+        if NativeWindowManager.shared.isEnabled {
+            NativeWindowManager.shared.injectKeyPressToFocusedWindow(key, shift: shift, command: command)
+        } else {
+            CImGui_InjectKeyPress(key, shift, command)
+        }
+    }
+
     /// Whether the current window is appearing for the first time (e.g. just opened).
     public static var isWindowAppearing: Bool {
         ImGui.IsWindowAppearing()

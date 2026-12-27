@@ -26,6 +26,7 @@ public struct KeyboardShortcut: UIComponent {
     private let modifiers: KeyModifiers
     private let allowInPopup: Bool
     private let allowInTextInput: Bool
+    private let suppressWhenControlFocused: Bool
     private let action: () -> Void
 
     public init(
@@ -33,12 +34,14 @@ public struct KeyboardShortcut: UIComponent {
         modifiers: KeyModifiers = [],
         allowInPopup: Bool = false,
         allowInTextInput: Bool = false,
+        suppressWhenControlFocused: Bool = false,
         action: @escaping () -> Void
     ) {
         self.key = key
         self.modifiers = modifiers
         self.allowInPopup = allowInPopup
         self.allowInTextInput = allowInTextInput
+        self.suppressWhenControlFocused = suppressWhenControlFocused
         self.action = action
     }
 
@@ -47,8 +50,15 @@ public struct KeyboardShortcut: UIComponent {
         guard ImGui.IsWindowFocused(ImGuiFocusedFlags(ImGuiFocusedFlags_RootAndChildWindows.rawValue)) else {
             return
         }
-        if !allowInPopup && ImGui.IsPopupOpen("", ImGuiPopupFlags(ImGuiPopupFlags_AnyPopupId.rawValue)) {
-            return
+        if !allowInPopup {
+            if NativeWindowManager.shared.isEnabled
+                && NativeWindowManager.shared.currentRenderingOverlayKey == nil
+                && NativeWindowManager.shared.hasOpenMenuOrComboPopup {
+                return
+            }
+            if ImGui.IsPopupOpen("", ImGuiPopupFlags(ImGuiPopupFlags_AnyPopupId.rawValue)) {
+                return
+            }
         }
 
         let io = ImGui.GetIO()
@@ -56,11 +66,26 @@ public struct KeyboardShortcut: UIComponent {
         // Do not steal keys while a text input widget is actively consuming keyboard input unless explicitly allowed
         if !allowInTextInput && io.pointee.WantTextInput { return }
 
-        // Require exact match across all modifier keys
-        if modifiers.contains(.command) != io.pointee.KeySuper { return }
+        // Optionally yield to keyboard-focused controls (e.g. so Enter activates a focused Cancel button
+        // rather than also triggering a window-level primary shortcut).
+        if suppressWhenControlFocused && CImGui_HasVisibleNavFocusOnControl() {
+            return
+        }
+
+        // Classic Mac OS convention: Escape shortcuts with no modifiers also accept Cmd+.
+        if key == ImGuiKey_Escape && modifiers.isEmpty && CImGui_IsCancelKeyPressed() {
+            action()
+            return
+        }
+
+        // Require exact match across all modifier keys.
+        // Dear ImGui swaps ImGuiMod_Super <-> ImGuiMod_Ctrl when ConfigMacOSXBehaviors is true.
+        let commandDown = io.pointee.ConfigMacOSXBehaviors ? io.pointee.KeyCtrl : io.pointee.KeySuper
+        let controlDown = io.pointee.ConfigMacOSXBehaviors ? io.pointee.KeySuper : io.pointee.KeyCtrl
+        if modifiers.contains(.command) != commandDown        { return }
         if modifiers.contains(.shift)   != io.pointee.KeyShift { return }
         if modifiers.contains(.alt)     != io.pointee.KeyAlt   { return }
-        if modifiers.contains(.ctrl)    != io.pointee.KeyCtrl  { return }
+        if modifiers.contains(.ctrl)    != controlDown        { return }
 
         if ImGui.IsKeyPressed(key, false) {
             action()

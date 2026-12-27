@@ -53,6 +53,9 @@ bool PlatinumRenderWindowOuterBorders(ImGuiWindow* window);
 // WDEF 64 diagonal grow-box corner renderer (used by full-bleed resizable children such as Finder Icon View).
 void PlatinumRenderGrowBoxCorner(ImDrawList* dl, float sep_x, float sep_y, float cb_right, float cb_bottom, bool is_active);
 
+// Classic Mac OS 8/9 Appearance Manager 2px keyboard focus ring renderer hook called from ImGui::RenderNavCursor.
+void PlatinumRenderNavCursor(ImGuiWindow* window, const ImRect& bb, ImGuiID id, ImGuiNavRenderCursorFlags flags);
+
 // Consumes and resets the one-shot Platinum default-button flag set by PlatinumSetNextButtonDefault().
 bool PlatinumConsumeNextButtonDefault(void);
 

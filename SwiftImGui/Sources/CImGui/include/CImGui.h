@@ -66,6 +66,43 @@ extern "C"
 #endif
 void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b);
 
+// Get the current Classic Mac OS 8/9 Appearance Manager Platinum keyboard focus ring color
+// (mode-adapted for Light or Dark Platinum and all Platinum Variations).
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumGetFocusRingColor(uint8_t* r, uint8_t* g, uint8_t* b);
+
+// Draw a crisp 2px Classic Mac OS 8/9 Platinum keyboard focus ring around [minPt, maxPt].
+// When `compact` is false, draws 2px outset outside the control; when true, draws 2px inset.
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumDrawFocusRing(ImDrawList* dl, ImVec2 minPt, ImVec2 maxPt, bool compact);
+
+// Keyboard navigation query & control helpers (safe C ABI for Swift without exposing GImGui).
+#ifdef __cplusplus
+extern "C" {
+#endif
+ImGuiID CImGui_GetNavId(void);
+ImGuiID CImGui_GetActiveId(void);
+bool CImGui_IsNavCursorVisible(void);
+void CImGui_SetNavCursorVisible(bool visible);
+void CImGui_SetNavID(ImGuiID id);
+bool CImGui_WasLastItemNavJustMovedByArrow(void);
+bool CImGui_WasLastItemNavJustMovedByTab(void);
+bool CImGui_IsCurrentItemDisabled(void);
+bool CImGui_HasVisibleNavFocusOnControl(void);
+bool CImGui_IsNavFocusOnItem(ImGuiID id);
+bool CImGui_IsCancelKeyPressed(void);
+void CImGui_PushItemFlagNoTabStop(void);
+void CImGui_PopItemFlagNoTabStop(void);
+void CImGui_InjectKeyPress(ImGuiKey key, bool shift, bool superMod);
+void CImGui_ClearKeyEvents(void);
+#ifdef __cplusplus
+}
+#endif
+
 // Enable or disable Dark Platinum mode at runtime across all ImGui contexts and CDEFs.
 #ifdef __cplusplus
 extern "C"

@@ -250,6 +250,10 @@ extension SettingsScreen {
                         Text(scheme.name)
                     }
                     .rowIsDivider { $0 == 1 }
+                    .typeAheadLabels { i in
+                        guard i != 1 else { return nil }
+                        return (i == 0) ? appState.systemAccentScheme.name : platinumSchemes[i - 2].name
+                    }
                 }
             }
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)

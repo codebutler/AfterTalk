@@ -16,6 +16,7 @@ public struct Child: UIComponent {
     var size: ImVec2
     var childFlags: ImGuiChildFlags
     var windowFlags: ImGuiWindowFlags
+    var navFlattened: Bool
     let content: () -> Void
 
     public init(
@@ -23,17 +24,22 @@ public struct Child: UIComponent {
         size: ImVec2 = ImVec2(0, 0),
         childFlags: ImGuiChildFlags = 0,
         windowFlags: ImGuiWindowFlags = 0,
+        navFlattened: Bool = true,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.id = id
         self.size = size
         self.childFlags = childFlags
         self.windowFlags = windowFlags
+        self.navFlattened = navFlattened
         self.content = content
     }
 
     public func render() {
-        let visible = ImGui.BeginChild(id, size, childFlags, windowFlags)
+        let effectiveChildFlags = navFlattened
+            ? (childFlags | ImGuiChildFlags(ImGuiChildFlags_NavFlattened.rawValue))
+            : childFlags
+        let visible = ImGui.BeginChild(id, size, effectiveChildFlags, windowFlags)
 
         if visible {
             content()
@@ -62,6 +68,13 @@ public struct Child: UIComponent {
     public func windowFlags(_ flags: ImGuiWindowFlags) -> Child {
         var copy = self
         copy.windowFlags = flags
+        return copy
+    }
+
+    /// Controls whether Tab/arrow focus flows seamlessly across this child's boundary.
+    public func navFlattened(_ flattened: Bool) -> Child {
+        var copy = self
+        copy.navFlattened = flattened
         return copy
     }
 }

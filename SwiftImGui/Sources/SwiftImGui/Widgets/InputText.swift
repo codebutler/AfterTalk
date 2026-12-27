@@ -194,10 +194,18 @@ public struct InputText: UIComponent {
             text.value = newValue
             onChange?(newValue)
         }
-        if let onSubmit,
-           (ImGui.IsItemFocused() || ImGui.IsItemDeactivatedAfterEdit()),
+        if (ImGui.IsItemFocused() || ImGui.IsItemDeactivatedAfterEdit()),
            (ImGui.IsKeyPressed(ImGuiKey_Enter, false) || ImGui.IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
-            onSubmit()
+            if let onSubmit {
+                MainActor.assumeIsolated {
+                    KeyboardNavState.shared.markEnterConsumed()
+                }
+                onSubmit()
+            } else {
+                MainActor.assumeIsolated {
+                    KeyboardNavState.shared.markSingleLineInputSubmittedWithoutHandler()
+                }
+            }
         }
     }
 }
@@ -356,10 +364,18 @@ public struct InputTextWithHint: UIComponent {
             text.value = newValue
             onChange?(newValue)
         }
-        if let onSubmit,
-           (ImGui.IsItemFocused() || ImGui.IsItemDeactivatedAfterEdit()),
+        if (ImGui.IsItemFocused() || ImGui.IsItemDeactivatedAfterEdit()),
            (ImGui.IsKeyPressed(ImGuiKey_Enter, false) || ImGui.IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
-            onSubmit()
+            if let onSubmit {
+                MainActor.assumeIsolated {
+                    KeyboardNavState.shared.markEnterConsumed()
+                }
+                onSubmit()
+            } else {
+                MainActor.assumeIsolated {
+                    KeyboardNavState.shared.markSingleLineInputSubmittedWithoutHandler()
+                }
+            }
         }
     }
 }

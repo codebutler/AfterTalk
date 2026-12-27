@@ -983,8 +983,23 @@ public final class NativeWindowManager {
     /// Closes the currently rendering native popup or modal (called by `CloseCurrentPopup`).
     public func closeCurrentOverlay() {
         guard let key = currentRenderingOverlayKey else { return }
-        activePopups.removeValue(forKey: key)
-        openModals.removeValue(forKey: key)
+        if let popup = activePopups.removeValue(forKey: key) {
+            restoreFocusToParent(popup.parentKey)
+        }
+        if let parentKey = openModals.removeValue(forKey: key) {
+            restoreFocusToParent(parentKey)
+        }
+    }
+
+    private func restoreFocusToParent(_ parentKey: String) {
+        if windows[parentKey] != nil {
+            pendingFocusKey = parentKey
+        }
+    }
+
+    /// Returns the overlay key of the active menu/combo popup owned by `parentKey`, if any.
+    public func activePopupKey(forParentKey parentKey: String) -> String? {
+        activePopups.values.first(where: { $0.parentKey == parentKey })?.popupKey
     }
 
     /// Dismisses all open menu/combo popups (e.g. when user clicks outside the popup window).
@@ -1158,7 +1173,7 @@ public final class NativeWindowManager {
             } else if isCombo {
                 let comboPopupId = "##Combo_00"
                 if CImGui_BeginNativeComboPopup(comboPopupId, minWidth, maxHeight) {
-                    if ImGui.IsKeyPressed(ImGuiKey_Escape, false) {
+                    if CImGui_IsCancelKeyPressed() {
                         ImGui.CloseCurrentPopup()
                         shouldClosePopup = true
                     }
@@ -1190,7 +1205,7 @@ public final class NativeWindowManager {
                     ImGuiWindowFlags_NoSavedSettings.rawValue
                 )
                 if ImGui.BeginPopup(popupWindowId, menuFlags) {
-                    if ImGui.IsKeyPressed(ImGuiKey_Escape, false) {
+                    if CImGui_IsCancelKeyPressed() {
                         ImGui.CloseCurrentPopup()
                         shouldClosePopup = true
                     }
@@ -1232,7 +1247,9 @@ public final class NativeWindowManager {
         }
 
         if shouldClosePopup {
-            activePopups.removeValue(forKey: overlayKey)
+            if let closed = activePopups.removeValue(forKey: overlayKey) {
+                restoreFocusToParent(closed.parentKey)
+            }
         }
     }
 
@@ -1303,6 +1320,7 @@ public final class NativeWindowManager {
             handle.pendingOSClose = false
             open?.value = false
             openModals.removeValue(forKey: overlayKey)
+            restoreFocusToParent(parentKey)
             return
         }
 
@@ -1344,6 +1362,7 @@ public final class NativeWindowManager {
                 }
                 if !open.value {
                     openModals.removeValue(forKey: overlayKey)
+                    restoreFocusToParent(parentKey)
                 }
             } else {
                 visible = ImGui.Begin(name, nil, effectiveFlags)
@@ -1475,6 +1494,16 @@ public final class NativeWindowManager {
         let prev = ImGui.GetCurrentContext()
         ImGui.SetCurrentContext(targetCtx)
         CImGui_SendTextEditShortcut(key)
+        ImGui.SetCurrentContext(prev)
+    }
+
+    /// Injects a synthetic key press into the currently focused native window's `ImGuiContext`
+    /// (used by keyboard QA screenshot captures and automated UI tests).
+    public func injectKeyPressToFocusedWindow(_ key: ImGuiKey, shift: Bool = false, command: Bool = false) {
+        guard isEnabled, let targetCtx = focusedOrLastContext else { return }
+        let prev = ImGui.GetCurrentContext()
+        ImGui.SetCurrentContext(targetCtx)
+        CImGui_InjectKeyPress(key, shift, command)
         ImGui.SetCurrentContext(prev)
     }
 
