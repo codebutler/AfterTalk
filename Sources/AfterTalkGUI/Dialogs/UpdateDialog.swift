@@ -114,7 +114,7 @@ struct UpdateDialog: Screen {
         }()
         let iconTex = (isError && icons.stop32 != ImTextureID_Invalid)
             ? icons.stop32
-            : icons.aftertalk128
+            : icons.aftertalk128(dark: UI.isDarkMode)
 
         Image(textureID: iconTex, size: ImVec2(iconSize, iconSize))
         SameLine(spacing: 12)

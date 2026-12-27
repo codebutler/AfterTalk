@@ -31,11 +31,12 @@ struct P2PActivityScreen: Screen {
 
     @UIBuilder var body: Void {
         let snap = p2p.snapshot
+        let alignedHero = ProcessInfo.processInfo.environment["AFTERTALK_ALIGNED_HERO"] == "1"
 
         Window("Peers Activity\(AfterTalkWindowID.p2pActivity)",
                open: appState.$showP2PActivity,
-               size: ImVec2(780, 460),
-               sizeCondition: .firstUseEver,
+               size: alignedHero ? ImVec2(644, 360) : ImVec2(780, 460),
+               sizeCondition: alignedHero ? .always : .firstUseEver,
                minSize: ImVec2(600, 360),
                maxSize: ImVec2(1400, 1000),
                flags: windowFlags) { [self] in
@@ -182,11 +183,11 @@ struct P2PActivityScreen: Screen {
                     flags: PlatinumForm.tableFlags,
                     outerSize: ImVec2(tableW, tableH)
                 ) { [self] in
-                    TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.25)
-                    TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.15)
-                    TableSetupColumn("Connection", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.29)
-                    TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 70)
-                    TableSetupColumn("Services / Alias", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.31)
+                    TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
+                    TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.13)
+                    TableSetupColumn("Connection", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.31)
+                    TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
+                    TableSetupColumn("Services / Alias", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.32)
                     TableSetupScrollFreeze(cols: 0, rows: 1)
                     TableHeadersRow()
 

@@ -383,6 +383,8 @@ jobs:
             ${{ runner.os }}-tsan-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
 
       - name: Run ThreadSanitizer tests
+        env:
+          TSAN_OPTIONS: "suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt"
         run: python3 .github/scripts/annotate-swift-test.py --title "ThreadSanitizer (macOS)" -- swift test --sanitize=thread --parallel --num-workers 3
 
   sanitize-asan-ubsan-macos:

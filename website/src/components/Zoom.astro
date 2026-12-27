@@ -3,35 +3,192 @@ import Close from '../assets/icons/close.svg';
 ---
 
 <dialog id="viewer" aria-label="Screenshot">
-  <button aria-label="Close screenshot"><Close aria-hidden="true" /></button>
+  <button type="button" aria-label="Close screenshot"><Close aria-hidden="true" /></button>
   <div></div>
   <p></p>
 </dialog>
 <script>
   const dialog = document.querySelector<HTMLDialogElement>('#viewer')!;
+  const stage = dialog.querySelector('div')!;
+  const caption = dialog.querySelector('p')!;
   const preview = new Image();
-  dialog.querySelector('div')!.append(preview);
+  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  let openedAt = 0;
+  let activeSource: HTMLImageElement | null = null;
+  let currentAnim: Animation | null = null;
+  let closing = false;
+
+  const flipTransform = (from: DOMRect, to: DOMRect) => {
+    const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+    const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+    const sx = from.width / to.width;
+    const sy = from.height / to.height;
+    return `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
+  };
+
+  const resetDialog = () => {
+    currentAnim?.cancel();
+    currentAnim = null;
+    preview.style.visibility = '';
+    delete dialog.dataset.state;
+    closing = false;
+    if (dialog.open) dialog.close();
+  };
+
+  const openImage = async (image: HTMLImageElement, label?: string) => {
+    if (dialog.open) resetDialog();
+
+    const text = label || image.alt;
+    const fromRect = image.getBoundingClientRect();
+    activeSource = image;
+    closing = false;
+
+    const src = image.currentSrc || image.src;
+    preview.src = src;
+    preview.alt = text;
+    if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+      preview.width = image.naturalWidth;
+      preview.height = image.naturalHeight;
+    } else {
+      preview.removeAttribute('width');
+      preview.removeAttribute('height');
+    }
+
+    // Scale up small 1x Classic Mac window crops cleanly (up to 2x / 960px) so zooming
+    // genuinely enlarges them rather than rendering smaller than the card.
+    const naturalW = image.naturalWidth;
+    preview.style.width = naturalW > 0 && naturalW < 600 ? `${Math.min(naturalW * 2, 960)}px` : '';
+    stage.replaceChildren(preview);
+    caption.textContent = text;
+    openedAt = performance.now();
+
+    if (reducedMotion() || fromRect.width === 0 || fromRect.height === 0) {
+      dialog.dataset.state = 'open';
+      dialog.showModal();
+      return;
+    }
+
+    // Open with transparent backdrop/chrome first, then measure target rect for FLIP.
+    delete dialog.dataset.state;
+    preview.style.visibility = 'hidden';
+    dialog.showModal();
+
+    if (!preview.complete) {
+      await new Promise<void>((resolve) => {
+        preview.addEventListener('load', () => resolve(), { once: true });
+        preview.addEventListener('error', () => resolve(), { once: true });
+      });
+      if (!dialog.open || closing) return;
+      if (preview.naturalWidth > 0 && preview.naturalWidth < 600) {
+        preview.style.width = `${Math.min(preview.naturalWidth * 2, 960)}px`;
+      }
+    }
+
+    const toRect = preview.getBoundingClientRect();
+    preview.style.visibility = '';
+    // Trigger CSS backdrop & caption/close-button fade-in after initial layout flush.
+    dialog.dataset.state = 'open';
+
+    if (toRect.width > 0 && toRect.height > 0) {
+      currentAnim?.cancel();
+      currentAnim = preview.animate(
+        [
+          { transform: flipTransform(fromRect, toRect) },
+          { transform: 'translate(0px, 0px) scale(1, 1)' },
+        ],
+        {
+          duration: 260,
+          easing: 'cubic-bezier(0.2, 0.85, 0.25, 1)',
+        },
+      );
+      currentAnim.finished.catch(() => {});
+    }
+  };
+
+  const closeViewer = () => {
+    if (!dialog.open || closing) return;
+    closing = true;
+    currentAnim?.cancel();
+    currentAnim = null;
+
+    if (reducedMotion()) {
+      resetDialog();
+      return;
+    }
+
+    dialog.dataset.state = 'closing';
+
+    const toRect = preview.getBoundingClientRect();
+    const fromRect = activeSource?.isConnected ? activeSource.getBoundingClientRect() : null;
+    const canFlipBack =
+      fromRect !== null &&
+      fromRect.width > 0 &&
+      fromRect.height > 0 &&
+      toRect.width > 0 &&
+      toRect.height > 0;
+
+    const anim = preview.animate(
+      canFlipBack
+        ? [
+            { transform: 'translate(0px, 0px) scale(1, 1)', opacity: 1 },
+            { transform: flipTransform(fromRect, toRect), opacity: 0.92 },
+          ]
+        : [
+            { transform: 'scale(1)', opacity: 1 },
+            { transform: 'scale(0.94)', opacity: 0 },
+          ],
+      {
+        duration: 200,
+        easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
+        fill: 'forwards',
+      },
+    );
+    currentAnim = anim;
+    anim.finished
+      .catch(() => {})
+      .finally(() => {
+        if (currentAnim === anim) {
+          resetDialog();
+        }
+      });
+  };
+
   for (const image of document.querySelectorAll<HTMLImageElement>(
     '.sl-markdown-content p img, [data-zoom]',
   )) {
     image.tabIndex = 0;
     image.setAttribute('role', 'button');
     image.setAttribute('aria-haspopup', 'dialog');
-    const open = () => {
-      preview.src = image.currentSrc;
-      preview.alt = image.alt;
-      dialog.querySelector('p')!.textContent = image.alt;
-      dialog.showModal();
-    };
-    image.addEventListener('click', open);
+    image.addEventListener('click', () => openImage(image));
     image.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        open();
+        openImage(image);
       }
     });
   }
-  dialog.addEventListener('click', () => dialog.close());
+
+  for (const trigger of document.querySelectorAll<HTMLElement>('[data-zoom-trigger]')) {
+    trigger.addEventListener('click', () => {
+      const visible =
+        Array.from(trigger.querySelectorAll<HTMLImageElement>('img')).find(
+          (img) => getComputedStyle(img).display !== 'none',
+        ) ?? trigger.querySelector('img');
+      if (visible) openImage(visible, trigger.dataset.zoomCaption);
+    });
+  }
+
+  dialog.addEventListener('click', () => {
+    // Ignore synthetic follow-up events from the same Enter/Space keystroke that opened the dialog.
+    if (performance.now() - openedAt < 120) return;
+    closeViewer();
+  });
+
+  dialog.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    closeViewer();
+  });
 </script>
 <style>
   #viewer {
@@ -46,14 +203,25 @@ import Close from '../assets/icons/close.svg';
     overflow: visible;
   }
   #viewer::backdrop {
+    background: rgba(7, 7, 14, 0);
+    transition: background-color 240ms ease;
+  }
+  #viewer[data-state='open']::backdrop {
     background: rgba(7, 7, 14, 0.89);
+  }
+  #viewer[data-state='closing']::backdrop {
+    background: rgba(7, 7, 14, 0);
+    transition-duration: 200ms;
   }
   #viewer :global(img) {
     display: block;
     margin: auto;
+    width: auto;
+    height: auto;
     max-width: 94vw;
     max-height: 76dvh;
     object-fit: contain;
+    will-change: transform;
   }
   #viewer button {
     display: block;
@@ -63,6 +231,8 @@ import Close from '../assets/icons/close.svg';
     background: none;
     border: none;
     cursor: pointer;
+    opacity: 0;
+    transition: opacity 200ms ease;
   }
   #viewer button svg {
     display: block;
@@ -70,9 +240,31 @@ import Close from '../assets/icons/close.svg';
     height: 24px;
   }
   #viewer p {
+    color: white;
+    max-width: 68ch;
     font:
       14px/1.4 Inter,
       sans-serif;
-    margin: 12px 0;
+    margin: 14px auto 0;
+    opacity: 0;
+    transition: opacity 200ms ease;
+  }
+  #viewer[data-state='open'] button,
+  #viewer[data-state='open'] p {
+    opacity: 1;
+    transition-delay: 60ms;
+  }
+  #viewer[data-state='closing'] button,
+  #viewer[data-state='closing'] p {
+    opacity: 0;
+    transition-duration: 140ms;
+    transition-delay: 0ms;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #viewer::backdrop,
+    #viewer button,
+    #viewer p {
+      transition: none;
+    }
   }
 </style>

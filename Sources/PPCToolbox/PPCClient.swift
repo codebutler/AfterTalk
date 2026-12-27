@@ -794,63 +794,149 @@ public enum PPCClient {
 
 #if !os(WASI)
 
-/// Concurrency-safe actor queue bridging SwiftNIO `ChannelInboundHandler` byte deliveries
-/// to `EPPCClient` and `EPPCResponder` async reads without non-Sendable iterator isolation issues.
-internal actor EPPCInboundQueue {
+/// Outcome of checking ``EPPCInboundQueue`` under its lock. Declared at file scope
+/// to avoid Swift 6.2 IRGen crashes on local enums inside continuation closures.
+private enum EPPCQueuePopResult {
+    case chunk(Data)
+    case finished((any Error)?)
+    case cancelled
+    case parked(UInt64)
+}
+
+/// Strictly FIFO, lock-synchronized inbound byte queue bridging synchronous SwiftNIO
+/// `ChannelInboundHandler` callbacks (`channelRead`, `channelInactive`, `errorCaught`)
+/// to async ``EPPCClient`` and ``EPPCResponder`` reads.
+///
+/// Synchronous lock-guarded `push(_:)` and `finish(throwing:)` preserve exact TCP stream
+/// ordering on the NIO `EventLoop` thread: when a Mac OS 9.2.2 `eppc://` responder (or
+/// ``EPPCResponder``) sends `'LRSP'`, `'SREJ'`, or `'UREJ'` and immediately closes the
+/// TCP connection (`nlib -20987` `FUN_10008200`), `channelInactive` can never overtake
+/// `channelRead` and drop buffered reply bytes.
+internal final class EPPCInboundQueue: @unchecked Sendable {
+    private let lock = NSLock()
     private var chunks: [Data] = []
     private var isFinished = false
     private var terminalError: (any Error)?
-    private var waiter: CheckedContinuation<Data?, any Error>?
+    private var waiter: (id: UInt64, continuation: CheckedContinuation<Data?, any Error>)?
+    private var nextWaiterID: UInt64 = 0
+    private var cancelledWaiterID: UInt64?
 
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    /// Enqueue inbound TCP bytes synchronously in exact NIO `channelRead` order.
     func push(_ data: Data) {
-        guard !isFinished else { return }
-        if let w = waiter {
-            waiter = nil
-            w.resume(returning: data)
-        } else {
-            chunks.append(data)
-        }
-    }
-
-    func finish(throwing error: (any Error)? = nil) {
-        guard !isFinished else { return }
-        isFinished = true
-        terminalError = error
-        if let w = waiter {
-            waiter = nil
-            if let error {
-                w.resume(throwing: error)
-            } else {
-                w.resume(returning: nil)
+        let pending: CheckedContinuation<Data?, any Error>? = withLock {
+            guard !isFinished else { return nil }
+            if let existing = waiter {
+                waiter = nil
+                return existing.continuation
             }
-        }
-    }
-
-    func next() async throws -> Data? {
-        if !chunks.isEmpty {
-            return chunks.removeFirst()
-        }
-        if isFinished {
-            if let error = terminalError { throw error }
+            chunks.append(data)
             return nil
         }
-        return try await withCheckedThrowingContinuation { cont in
+        pending?.resume(returning: data)
+    }
+
+    /// Mark EOF or transport error synchronously in exact NIO `channelInactive` / `errorCaught`
+    /// order. Any chunks already enqueued before `finish` remain buffered and are drained by
+    /// ``next()`` before EOF is reported.
+    func finish(throwing error: (any Error)? = nil) {
+        let pending: CheckedContinuation<Data?, any Error>? = withLock {
+            guard !isFinished else { return nil }
+            isFinished = true
+            terminalError = error
+            guard let existing = waiter else { return nil }
+            waiter = nil
+            return existing.continuation
+        }
+        guard let pending else { return }
+        if let error {
+            pending.resume(throwing: error)
+        } else {
+            pending.resume(returning: nil)
+        }
+    }
+
+    /// Pop the next inbound chunk in FIFO order, returning `nil` only after all queued bytes
+    /// have been consumed and the channel has closed cleanly.
+    func next() async throws -> Data? {
+        let fast: EPPCQueuePopResult = withLock {
             if !chunks.isEmpty {
-                cont.resume(returning: chunks.removeFirst())
-            } else if isFinished {
-                if let error = terminalError {
-                    cont.resume(throwing: error)
-                } else {
-                    cont.resume(returning: nil)
-                }
-            } else {
-                waiter = cont
+                return .chunk(chunks.removeFirst())
             }
+            if isFinished {
+                return .finished(terminalError)
+            }
+            if Task.isCancelled {
+                return .cancelled
+            }
+            nextWaiterID &+= 1
+            return .parked(nextWaiterID)
+        }
+        let waiterID: UInt64
+        switch fast {
+        case .chunk(let data):
+            return data
+        case .finished(let error):
+            if let error { throw error }
+            return nil
+        case .cancelled:
+            throw CancellationError()
+        case .parked(let id):
+            waiterID = id
+        }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, any Error>) in
+                let outcome: EPPCQueuePopResult = withLock {
+                    if !chunks.isEmpty {
+                        return .chunk(chunks.removeFirst())
+                    }
+                    if isFinished {
+                        return .finished(terminalError)
+                    }
+                    if cancelledWaiterID == waiterID || Task.isCancelled {
+                        cancelledWaiterID = nil
+                        return .cancelled
+                    }
+                    waiter = (id: waiterID, continuation: cont)
+                    return .parked(waiterID)
+                }
+                switch outcome {
+                case .parked:
+                    break
+                case .chunk(let data):
+                    cont.resume(returning: data)
+                case .finished(let error):
+                    if let error {
+                        cont.resume(throwing: error)
+                    } else {
+                        cont.resume(returning: nil)
+                    }
+                case .cancelled:
+                    cont.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            let pending: CheckedContinuation<Data?, any Error>? = withLock {
+                if let existing = waiter, existing.id == waiterID {
+                    waiter = nil
+                    return existing.continuation
+                }
+                cancelledWaiterID = waiterID
+                return nil
+            }
+            pending?.resume(throwing: CancellationError())
         }
     }
 }
 
-/// Simple NIO channel handler forwarding inbound bytes into an ``EPPCInboundQueue``.
+/// Simple NIO channel handler forwarding inbound bytes synchronously into an ``EPPCInboundQueue``
+/// so `channelRead`, `channelInactive`, and `errorCaught` preserve exact EventLoop FIFO ordering.
 internal final class EPPCByteCollectorHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 
@@ -863,20 +949,17 @@ internal final class EPPCByteCollectorHandler: ChannelInboundHandler, @unchecked
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var buffer = unwrapInboundIn(data)
         if let bytes = buffer.readBytes(length: buffer.readableBytes), !bytes.isEmpty {
-            let chunk = Data(bytes)
-            let queue = self.queue
-            Task { await queue.push(chunk) }
+            queue.push(Data(bytes))
         }
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        let queue = self.queue
-        Task { await queue.finish() }
+        queue.finish()
+        context.fireChannelInactive()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
-        let queue = self.queue
-        Task { await queue.finish(throwing: error) }
+        queue.finish(throwing: error)
         context.close(promise: nil)
     }
 }
@@ -1168,6 +1251,7 @@ public actor EPPCClient {
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
+        inboundQueue.finish()
         try? await channel.close().get()
         try? await group.shutdownGracefully()
     }

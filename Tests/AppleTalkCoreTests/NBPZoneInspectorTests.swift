@@ -610,6 +610,60 @@ struct NBPZoneInspectorTests {
         #expect(host260?.zone == "Zone-260")
     }
 
+    @Test("Late retransmission replies from batch 1 are drained before batch 2 reuses NBP IDs")
+    func testMultiBatchDrainsLateRetransmissionBeforeReusingIDs() async throws {
+        let router = AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            isExtended: true,
+            defaultZone: "Zone-001"
+        )
+        let zones = (1...260).map { String(format: "Zone-%03d", $0) }
+
+        let io = ScriptedInspectorIO { sent in
+            guard sent.protocolType == DDPConstants.protocolNBP,
+                  let parsed = NBPParser.parseSingleTupleRequest(sent.payload),
+                  parsed.function == NBPConstants.brRq else {
+                return []
+            }
+            let suffix = parsed.tuple.zone.split(separator: "-").last.flatMap { Int($0) } ?? 1
+            let net = UInt16(1000 + suffix)
+            let obj = "Host-\(parsed.tuple.zone)"
+            let tuple = NBPTuple(network: net, node: 10, socket: 250, object: obj, type: "AFPServer", zone: "*")
+            let replyPayload = NBPBuilder.lookupReplyPacket(id: parsed.id, tuples: [tuple])
+            return [
+                AppleTalkDatagram(
+                    sourceNet: 100, sourceNode: 1, sourceSocket: NBPConstants.nisSocket,
+                    destinationNet: parsed.tuple.network, destinationNode: parsed.tuple.node, destinationSocket: parsed.tuple.socket,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: replyPayload
+                )
+            ]
+        }
+
+        // Tight retryInterval (90ms) vs perBatchTimeout (100ms) forces a full 255-zone retransmission
+        // burst right at batch 1's deadline so batch 1 replies are still queued when the deadline expires.
+        let results = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+            io: io,
+            localAddress: AppleTalkAddress(network: 100, node: 5, socket: 0),
+            replySocket: 0x26,
+            router: router,
+            zones: zones,
+            object: "=",
+            type: "=",
+            targetZone: nil,
+            interface: "en0",
+            timeout: .milliseconds(200),
+            retryInterval: .milliseconds(90)
+        )
+
+        #expect(results.count == 260)
+        // Every Host-Zone-NNN must be attributed solely to Zone-NNN (zero stale batch-1 misattribution).
+        for entity in results {
+            #expect(entity.object == "Host-\(entity.zone)")
+        }
+    }
+
     @Test("Promiscuous reply filtering ignores unrelated nodes, networks, and destination sockets")
     func testPromiscuousReplyFiltering() async throws {
         let localAddr = AppleTalkAddress(network: 100, node: 5, socket: 0)

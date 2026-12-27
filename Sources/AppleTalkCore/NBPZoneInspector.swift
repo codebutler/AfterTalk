@@ -886,7 +886,7 @@ extension AppleTalkZoneDiscovery {
             ? timeout
             : max(.milliseconds(100), timeout / batchCount)
 
-        for batch in probeBatches {
+        for (batchIndex, batch) in probeBatches.enumerated() {
             guard !Task.isCancelled else { break }
 
             var zoneByID: [UInt8: String] = [:]
@@ -895,21 +895,25 @@ extension AppleTalkZoneDiscovery {
                 zoneByID[probe.nbpID] = probe.zone
             }
 
-            func processDatagram(_ datagram: AppleTalkDatagram) {
+            /// Process one received DDP datagram against the active batch's `zoneByID` map.
+            /// Returns `true` when the datagram is an NBP `LkUp-Reply` matching this batch's
+            /// reply socket, local address, and one of this batch's in-flight 8-bit NBP IDs.
+            @discardableResult
+            func processDatagram(_ datagram: AppleTalkDatagram) -> Bool {
                 // Verify DDP protocol type, local destination socket, and local node/network
                 // so promiscuous captures (LocalAppleTalkService) never admit other nodes' replies.
                 guard datagram.protocolType == DDPConstants.protocolNBP,
                       datagram.destinationSocket == replySocket,
                       isAddressedToLocalNode(datagram, localAddress: localAddress),
                       datagram.payload.count >= 2 else {
-                    return
+                    return false
                 }
 
                 // Byte 0 high nibble must be 3 (LkUp-Reply); byte 1 is echoed NBP ID (Ch. 7 Fig. 7-1).
                 let base = datagram.payload.startIndex
-                guard (datagram.payload[base] >> 4) == NBPConstants.lookupReply else { return }
+                guard (datagram.payload[base] >> 4) == NBPConstants.lookupReply else { return false }
                 let replyID = datagram.payload[base + 1]
-                guard let queriedZone = zoneByID[replyID] else { return }
+                guard let queriedZone = zoneByID[replyID] else { return false }
 
                 let tuples = NBPParser.parseLookupReply(datagram.payload)
                 for tuple in tuples {
@@ -931,6 +935,7 @@ extension AppleTalkZoneDiscovery {
                         results.append(entity)
                     }
                 }
+                return true
             }
 
             // Send initial probe burst for this batch before starting the reply collection timer,
@@ -971,6 +976,28 @@ extension AppleTalkZoneDiscovery {
                     processDatagram(datagram)
                 } else if ContinuousClock.now < stepDeadline {
                     try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+
+            // Inside AppleTalk Ch. 7 Fig. 7-1 (p. 7-14) & Ch. 8 (pp. 8-7–8-8):
+            // NBP IDs are 8-bit (1...255), so querying >255 zones across multiple batches on the
+            // same reply socket reuses NBP IDs in subsequent batches. Before starting the next
+            // batch, drain any replies still queued in the transport or inbox reader pump (e.g.,
+            // from a late retransmission burst under heavy scheduler or ASan load) until matching
+            // replies go quiet. Otherwise stale LkUp-Reply tuples echoing zone "*" from batch N
+            // can collide with batch N+1's reused NBP IDs and be misattributed to batch N+1's zones.
+            if batchIndex + 1 < probeBatches.count {
+                let quietWindow: Duration = .milliseconds(100)
+                let drainCap = ContinuousClock.now + max(.seconds(2), perBatchTimeout)
+                var quietDeadline = min(drainCap, ContinuousClock.now + quietWindow)
+                while !Task.isCancelled && ContinuousClock.now < quietDeadline {
+                    if let datagram = try await readDatagram(from: io, inbox: inbox, until: quietDeadline) {
+                        if processDatagram(datagram) {
+                            quietDeadline = min(drainCap, ContinuousClock.now + quietWindow)
+                        }
+                    } else {
+                        break
+                    }
                 }
             }
 

@@ -920,10 +920,20 @@ struct NativeWindowManagerLifecycleTests {
             CImGui_DestroySharedFontAtlas(sharedAtlas)
         }
 
-        var showChooser = true
-        var showFinder = true
-        var openToolbarPopup = false
-        var showDeleteModal = false
+        @MainActor
+        final class LifecycleState {
+            var showChooser = true
+            var showFinder = true
+            var openToolbarPopup = false
+            @State var showDeleteModal = false
+
+            func consumeOpenToolbarPopup() -> Bool {
+                guard openToolbarPopup else { return false }
+                openToolbarPopup = false
+                return true
+            }
+        }
+        let state = LifecycleState()
 
         @MainActor func stepFrame() {
             ImGuiBootstrap.prepareFrame()
@@ -933,9 +943,8 @@ struct NativeWindowManagerLifecycleTests {
                 Window("AfterTalk###toolbar",
                        isPalette: true,
                        flags: ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_NoCollapse.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue)) {
-                    if openToolbarPopup {
+                    if state.consumeOpenToolbarPopup() {
                         OpenPopup("##tb_menu")
-                        let _ = { openToolbarPopup = false }()
                     }
                     Button("Chooser") {}
                     Popup("##tb_menu") {
@@ -944,7 +953,7 @@ struct NativeWindowManagerLifecycleTests {
                     }
                 }
 
-                if showChooser {
+                if state.showChooser {
                     Window("Chooser###chooser",
                            size: ImVec2(480, 320),
                            flags: ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue)) {
@@ -952,12 +961,12 @@ struct NativeWindowManagerLifecycleTests {
                     }
                 }
 
-                if showFinder {
+                if state.showFinder {
                     Window("Macintosh HD###browser_1",
                            size: ImVec2(580, 360),
                            sizeCondition: .firstUseEver) {
                         Text("8 items")
-                        OpenPopupTrigger("Delete", trigger: Binding(get: { showDeleteModal }, set: { showDeleteModal = $0 }))
+                        OpenPopupTrigger("Delete", trigger: state.$showDeleteModal)
                         PopupModal("Delete", size: ImVec2(320, 0), flags: Int32(ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue)) {
                             Text("Confirm delete?")
                             Button("Cancel") { CloseCurrentPopup.now() }
@@ -1001,7 +1010,7 @@ struct NativeWindowManagerLifecycleTests {
         #expect(host.resizedEvents.last(where: { $0.key == "###browser_1" })?.size.y == 360)
 
         // Open overflowing Toolbar dropdown popup -> creates child popup overlay parented to ###toolbar
-        openToolbarPopup = true
+        state.openToolbarPopup = true
         stepFrame()
         #expect(mgr.activeOverlayCount == 1)
         #expect(host.popupParentsByKey.values.contains("###toolbar"))
@@ -1012,18 +1021,18 @@ struct NativeWindowManagerLifecycleTests {
         #expect(mgr.activeOverlayCount == 0)
 
         // Open Delete PopupModal -> creates modal overlay parented to ###browser_1
-        showDeleteModal = true
+        state.showDeleteModal = true
         stepFrame()
         #expect(mgr.activeOverlayCount == 1)
 
         // Close Chooser dynamically -> pruned cleanly on next frame
-        showChooser = false
+        state.showChooser = false
         stepFrame()
         #expect(mgr.activeWindowCount == 2)
         #expect(host.destroyedKeys.contains("###chooser"))
 
         // Closing Finder also cleans up its owned Delete modal
-        showFinder = false
+        state.showFinder = false
         stepFrame()
         #expect(mgr.activeWindowCount == 1)
         #expect(mgr.activeOverlayCount == 0)
@@ -1054,8 +1063,18 @@ struct NativeWindowManagerLifecycleTests {
             CImGui_DestroySharedFontAtlas(sharedAtlas)
         }
 
-        var selected: Int32 = 0
-        var openCombo = false
+        @MainActor
+        final class ComboState {
+            @State var selected: Int32 = 0
+            var openCombo = false
+
+            func consumeOpenCombo() -> Bool {
+                guard openCombo else { return false }
+                openCombo = false
+                return true
+            }
+        }
+        let state = ComboState()
 
         @MainActor func stepFrame() {
             ImGuiBootstrap.prepareFrame()
@@ -1063,20 +1082,17 @@ struct NativeWindowManagerLifecycleTests {
 
             UIBuilder.render {
                 Window("Settings###settings", size: ImVec2(400, 300)) {
-                    if openCombo {
-                        let _ = {
-                            mgr.toggleComboPopup(
-                                id: "##native_combo_##transport",
-                                anchor: ImVec2(10, 40),
-                                minWidth: 160,
-                                maxHeight: 160
-                            )
-                            openCombo = false
-                        }()
+                    if state.consumeOpenCombo() {
+                        mgr.toggleComboPopup(
+                            id: "##native_combo_##transport",
+                            anchor: ImVec2(10, 40),
+                            minWidth: 160,
+                            maxHeight: 160
+                        )
                     }
                     Combo(
                         "##transport",
-                        currentItem: Binding(get: { selected }, set: { selected = $0 }),
+                        currentItem: state.$selected,
                         items: ["EtherTalk", "TCP/IP (DSI)", "LocalTalk"]
                     )
                 }
@@ -1092,7 +1108,7 @@ struct NativeWindowManagerLifecycleTests {
         #expect(mgr.activeOverlayCount == 0)
 
         // Frame 2: opening native combo popup renders via OpenPopup + BeginPopup without asserting
-        openCombo = true
+        state.openCombo = true
         stepFrame()
         #expect(mgr.activeOverlayCount == 1)
         #expect(host.popupParentsByKey.values.contains("###settings"))

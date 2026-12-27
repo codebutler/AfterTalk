@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/screenshots/aftertalk-icon.png" width="64" height="72" alt="AfterTalk">
+  <img src="docs/screenshots/aftertalk-icon.png" width="76" height="76" alt="AfterTalk">
 </p>
 
 <h1 align="center">AfterTalk</h1>
@@ -17,10 +17,9 @@ Everything you need to connect vintage Macs with the modern world. File sharing,
 printing, web browsing, remote screen control, and more. Link AppleTalk networks with
 friends over the internet. Automate with AI agents and AppleScript.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-action-dark.png">
+<p align="center">
   <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk on macOS showing shared disks, connected friends and a live view of a Mac OS 9 desktop">
-</picture>
+</p>
 
 ## File sharing
 
