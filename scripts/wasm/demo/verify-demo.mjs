@@ -328,18 +328,21 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '01-desktop-initial-light.png'));
     console.log('==> Captured 01-desktop-initial-light.png');
 
-    // 2. Double-click the System 7.5.5 desktop icon to boot real Basilisk II Classic Mac!
-    const iconRect = await cdp.eval(`
-      (function() {
-        const el = document.querySelector('[data-icon-id="system-7.5.5"]');
-        if (!el) return null;
-        const r = el.getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      })()
-    `);
-    if (!iconRect) throw new Error('System 7.5.5 desktop icon not found');
-    console.log(`==> Double-clicking System 7.5.5 icon at (${Math.round(iconRect.x)}, ${Math.round(iconRect.y)})...`);
-    await cdp.doubleClick(iconRect.x, iconRect.y);
+    // 2. Confirm System 7.5.5 boots AUTOMATICALLY on page load (zero clicks required!)
+    const autoBootWait = Date.now();
+    let autoStarted = false;
+    while (Date.now() - autoBootWait < 10000) {
+      const m = await cdp.eval(`window.afterTalkDemo.getMachine('system-7.5.5')`);
+      if (m && ['loading', 'booting', 'running'].includes(m.state)) {
+        autoStarted = true;
+        console.log(`==> Confirmed System 7.5.5 auto-booted on load without clicking (state=${m.state})`);
+        break;
+      }
+      await sleep(150);
+    }
+    if (!autoStarted) {
+      throw new Error('Expected System 7.5.5 (autoStart: true) to boot automatically on page load');
+    }
 
     // 3. Wait for System 7.5.5 to finish booting & exchange live EtherTalk frames with AfterTalk!
     const bootStart = Date.now();
@@ -835,7 +838,25 @@ async function main() {
     console.log('==> Final Bidirectional AfterTalk Status:', JSON.stringify(afterChooser.aftertalk, null, 2));
     console.log('==> Final Floating AfterTalk Window Rects:', JSON.stringify(afterChooser.rects));
 
-    // Cleanly stop System 7.5.5
+    // Cleanly stop System 7.5.5, then verify double-clicking its desktop icon re-launches it cleanly!
+    await cdp.eval(`window.afterTalkDemo.stopMachine('system-7.5.5')`);
+    await sleep(300);
+    const iconRect = await cdp.eval(`
+      (function() {
+        const el = document.querySelector('[data-icon-id="system-7.5.5"]');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()
+    `);
+    if (!iconRect) throw new Error('System 7.5.5 desktop icon not found for relaunch check');
+    await cdp.doubleClick(iconRect.x, iconRect.y);
+    await sleep(600);
+    const relaunched = await cdp.eval(`window.afterTalkDemo.getMachine('system-7.5.5')`);
+    if (!relaunched || !['loading', 'booting', 'running'].includes(relaunched.state)) {
+      throw new Error(`Expected double-clicking System 7.5.5 desktop icon after close to relaunch it, got ${JSON.stringify(relaunched)}`);
+    }
+    console.log(`==> Confirmed double-clicking System 7.5.5 icon re-launches it (state=${relaunched.state})`);
     await cdp.eval(`window.afterTalkDemo.stopMachine('system-7.5.5')`);
     await sleep(300);
     console.log('==> Recent frames after Chooser & AFP mount:');

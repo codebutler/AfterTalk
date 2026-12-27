@@ -9,6 +9,7 @@
       "emulator": "basiliskii",
       "icon": "./assets/Icons/finder_32.png",
       "pixelatedIcon": true,
+      "autoStart": true,
       "screenWidth": 640,
       "screenHeight": 480,
       "ramBytes": 16777216,
