@@ -73,7 +73,7 @@ enum SetupWizardStep: Int, CaseIterable {
         case .p2p:
             return "Peer Sharing lets you securely share files and printers with trusted friends' Classic Macs over the internet without configuring your home router. Discoverable lists you in the Directory, and anyone new must ask your approval before connecting."
         case .mcp:
-            return "The MCP server lets AI assistants like Claude Desktop, Claude Code, and Cursor inspect your Classic Macs, transfer files, and help control AfterTalk. Every new assistant requires your one-time approval in Settings → MCP."
+            return "The MCP server lets AI assistants like Claude, Codex, Cursor, and VS Code inspect your Classic Macs, transfer files, and help control AfterTalk. Click Agent Instructions… for step-by-step setup. Every new assistant requires your one-time approval in Settings > MCP."
         case .extras:
             return "These optional services start off by default. Check any you want running now, or click [i] for more details. You can turn them on anytime later in Settings."
         case .summary:
@@ -126,7 +126,6 @@ final class SetupWizardState {
     @State var infoPopupTitle: String = ""
     @State var infoPopupDetail: String = ""
     @State var proxyCopyFeedback: String = ""
-    @State var mcpCopyFeedback: String = ""
     @State var statusError: String = ""
     @State var sharedFolderOriginNote: String = ""
 
@@ -136,7 +135,6 @@ final class SetupWizardState {
         mcpCommandPathOverride = nil
         showHelpPopover = false
         proxyCopyFeedback = ""
-        mcpCopyFeedback = ""
         statusError = ""
 
         if appState.availableInterfaces.isEmpty {
@@ -209,7 +207,6 @@ final class SetupWizardState {
         currentStep = .welcome
         showHelpPopover = false
         proxyCopyFeedback = ""
-        mcpCopyFeedback = ""
         statusError = ""
         let home = platform == .macOS ? "/Users/eric" : "/home/eric"
         let res = SetupWizardDefaults.resolveDefaultSharedFolder(
@@ -297,16 +294,10 @@ final class SetupWizardState {
         proxyCopyFeedback = "Copied \(formattedProxyEndpoint) to clipboard."
     }
 
-    func copyMCPConfig(appState: AppState) {
-        let cmd = mcpCommandPath(appState: appState)
-        PlatformBridge.copyToClipboard(SetupWizardDefaults.mcpClientConfigJSON(command: cmd))
-        mcpCopyFeedback = "Copied MCP config JSON to clipboard."
-    }
-
-    func copyClaudeCodeCommand(appState: AppState) {
-        let cmd = mcpCommandPath(appState: appState)
-        PlatformBridge.copyToClipboard(SetupWizardDefaults.claudeCodeMCPCommand(command: cmd))
-        mcpCopyFeedback = "Copied Claude Code command to clipboard."
+    /// Open the shared Agent Setup Instructions window using the wizard's resolved `aft` path
+    /// and draft local HTTP settings.
+    func openAgentInstructions(appState: AppState) {
+        appState.openMCPAgentInstructions(source: .setupWizard, commandPath: mcpCommandPath(appState: appState))
     }
 
     /// Apply all choices to AppState + background services, persist settings, and start enabled services.

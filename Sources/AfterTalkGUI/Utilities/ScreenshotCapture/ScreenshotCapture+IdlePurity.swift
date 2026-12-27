@@ -146,6 +146,13 @@ extension ScreenshotCapture {
         await verifyIdle("Activity -> MCP")
         appState.showMCPActivity = false
 
+        appState.openMCPAgentInstructions(
+            source: .settings,
+            commandPath: "/Applications/AfterTalk.app/Contents/MacOS/aft"
+        )
+        await verifyIdle("Window -> Agent Setup Instructions")
+        appState.closeMCPAgentInstructions()
+
         appState.showNetBootActivity = true
         await verifyIdle("Activity -> NetBoot")
         appState.showNetBootActivity = false

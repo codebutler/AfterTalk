@@ -11,6 +11,8 @@ import SwiftImGui
 extension ScreenshotCapture {
     static func runSetupWizardCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.appearanceOverride = .light
+        appState.applyCurrentAppearance()
         appState.stopDiscovery()
         appState.showMainWindow = false
         appState.showSettings = false
@@ -51,12 +53,17 @@ extension ScreenshotCapture {
         await waitFrames(300)
         await snap("03b-wizard-router-on.png", in: outputDir, focusedOnly: true)
 
-        // Also capture Welcome in Dark Platinum mode to verify dark theme parity
+        // Also capture Welcome and AI Assistants (MCP) in Dark Platinum mode to verify dark theme parity
         appState.appearanceOverride = .dark
         appState.applyCurrentAppearance()
         appState.setupWizard.currentStep = .welcome
         await waitFrames(300)
         await snap("11-wizard-welcome-dark.png", in: outputDir, focusedOnly: true)
+
+        appState.setupWizard.currentStep = .mcp
+        SetWindowFocus.now(AfterTalkWindowID.setupWizard)
+        await waitFrames(300)
+        await snap("08b-wizard-mcp-dark.png", in: outputDir, focusedOnly: true)
 
         Application.quit()
     }

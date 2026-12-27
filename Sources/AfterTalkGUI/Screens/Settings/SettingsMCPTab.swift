@@ -5,7 +5,7 @@
 // Follows the unified Classic Mac OS 8/9 Platinum Services layout:
 // - Bridge & Access configuration (auto-start, read-only mode, Unix socket, local HTTP endpoint)
 // - Clients list (Pending Approval Requests with Approve/Deny + Approved Clients with Revoke)
-// - Client Setup helper (Copy MCP Config JSON)
+// - "Agent Instructions…" button opening the per-agent Agent Setup Instructions window
 // Live recent tool call logs live in MCPActivityScreen.
 
 import Foundation
@@ -179,7 +179,7 @@ extension SettingsScreen {
                     if pending.isEmpty && approved.isEmpty {
                         TableNextRow()
                         TableNextColumn()
-                        TextDisabled("No MCP clients yet. Copy the config below to connect Claude, Cursor, or Claude Code.")
+                        TextDisabled("No MCP clients yet. Click Agent Instructions\u{2026} to connect an AI assistant.")
                         TableNextColumn()
                         TableNextColumn()
                         TableNextColumn()
@@ -302,10 +302,12 @@ extension SettingsScreen {
             let revokeW: Float = 74
             let buttonsW = approveW + denyW + revokeW + 16
 
-            let copyConfigLabel = mcp.configCopied ? "Copied!###copy_mcp_config" : "Copy MCP Config JSON###copy_mcp_config"
-            Button(copyConfigLabel, size: ImVec2(174, 0)) {
-                mcp.copyClientConfigJSON()
+            let agentLabel = "Agent Instructions\u{2026}"
+            let agentBtnW = max(150, ceil(UI.calcTextSize(agentLabel).x + 24))
+            Button("\(agentLabel)##mcp_agent_instructions", size: ImVec2(agentBtnW, 0)) { [self] in
+                appState.openMCPAgentInstructions(source: .settings)
             }
+            .tooltip("Step-by-step setup for Claude, Codex, Cursor, VS Code, and other AI assistants")
 
             SameLine(spacing: 0)
             SetCursorPosX(max(UI.cursorPos.x + 8, footerOriginX + boxInnerWidth - buttonsW))

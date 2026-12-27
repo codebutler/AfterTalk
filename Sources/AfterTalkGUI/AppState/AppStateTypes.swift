@@ -233,6 +233,7 @@ enum FocusedWindowKind {
     case netBootActivity
     case arapActivity
     case mcpActivity
+    case mcpAgentInstructions
     case anaRemoteScreen(ANARemoteScreenWindow)
     case anaTextChat(ANAChatWindow)
     case timbuktuRemoteScreen(TimbuktuRemoteScreenWindow)
@@ -262,6 +263,7 @@ enum AfterTalkWindowID {
     static let netBootActivity = "###netboot_activity"
     static let arapActivity = "###arap_activity"
     static let mcpActivity = "###mcp_activity"
+    static let mcpAgentInstructions = "###mcp_agent_instructions"
     static let setupWizard = "###setup_wizard"
     static let about = "###about_aftertalk"
 }

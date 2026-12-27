@@ -28,6 +28,33 @@ extension AppState {
         SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
     }
 
+    /// Show (or bring to front) the Platinum "Agent Setup Instructions" window.
+    /// - Parameters:
+    ///   - source: Whether live HTTP endpoint settings come from Settings → MCP or the Setup Assistant draft.
+    ///   - commandPath: Full path to `aft` shown in every snippet (resolved automatically when `nil`).
+    func openMCPAgentInstructions(source: MCPAgentInstructionsSource = .settings, commandPath: String? = nil) {
+        let resolved: String
+        if let commandPath, !commandPath.isEmpty {
+            resolved = commandPath
+        } else if source == .setupWizard {
+            resolved = setupWizard.mcpCommandPath(appState: self)
+        } else {
+            resolved = fskitService.resolvedMCPCommandPath(platform: mountUIPlatform)
+        }
+        mcpAgentInstructions.prepare(source: source, commandPath: resolved)
+        showMCPAgentInstructions = true
+        SetWindowFocus.now(AfterTalkWindowID.mcpAgentInstructions)
+    }
+
+    /// Close the Agent Setup Instructions window and reset any in-place "Copied!" confirmation.
+    func closeMCPAgentInstructions() {
+        showMCPAgentInstructions = false
+        mcpAgentInstructions.clearCopied()
+        if case .mcpAgentInstructions = _focusedWindow {
+            _focusedWindow = nil
+        }
+    }
+
     // MARK: - Generic MCP State Tree (`aftertalk://gui/state/{+path}`)
 
     func buildMCPStateTree() -> MCP.Value {
@@ -63,6 +90,7 @@ extension AppState {
             case .netBootActivity: return "netboot_activity"
             case .arapActivity: return "arap_activity"
             case .mcpActivity: return "mcp_activity"
+            case .mcpAgentInstructions: return "mcp_agent_instructions"
             case .anaRemoteScreen(let win): return "ana_remote:\(win.id.uuidString)"
             case .anaTextChat(let win): return "ana_chat:\(win.id.uuidString)"
             case .timbuktuRemoteScreen(let win): return "timbuktu_remote:\(win.id.uuidString)"
@@ -123,6 +151,7 @@ extension AppState {
                 "netboot_activity": .bool(showNetBootActivity),
                 "arap_activity": .bool(showARAPActivity),
                 "mcp_activity": .bool(showMCPActivity),
+                "mcp_agent_instructions": .bool(showMCPAgentInstructions),
                 "ana_remote_windows": .int(anaService.remoteWindows.filter(\.isOpen).count),
                 "ana_share_screen_active": .bool(anaService.shareScreen.isSharing),
                 "ana_share_screen_target": .string(anaService.shareScreen.activeTargetName),
@@ -231,6 +260,7 @@ extension AppState {
         case "netboot_activity": openNetBootActivityWindow()
         case "arap_activity": openARAPActivityWindow()
         case "mcp_activity": openMCPActivityWindow()
+        case "mcp_agent_instructions", "agent_instructions": openMCPAgentInstructions()
         case "remote_control", "network_assistant", "ana": openRemoteControlWindow()
         default:
             if let browser = browserSessions.first(where: { $0.id.uuidString.lowercased() == name.lowercased() || $0.volumeName.lowercased() == name.lowercased() }) {
@@ -263,6 +293,7 @@ extension AppState {
                 case "about", "about_aftertalk": showAbout = false
                 case "settings": showSettings = false
                 case "mcp_activity": showMCPActivity = false
+                case "mcp_agent_instructions", "agent_instructions": closeMCPAgentInstructions()
                 case "appleshare_activity": showAppleShareActivity = false
                 case "printers", "printing_activity": showPrinters = false
                 case "mounted_volumes": showMountedVolumes = false
