@@ -15,8 +15,8 @@ const features = [
     slug: 'printing',
     title: 'Printing',
     icon: 'laserWriter_32.png',
-    image: { src: 'classic/chooser-printer.png', width: 474, height: 321 },
-    alt: 'The Mac OS 9.2.2 Chooser with AfterTalk ImageWriter II available as a printer',
+    image: { gui: 'printing' },
+    alt: 'Virtual LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR printer settings in AfterTalk',
     text: 'Print in both directions: print from classic Mac apps to PDF files or a modern printer on your computer, or send files from your modern computer to a vintage AppleTalk printer.',
   },
   {
@@ -65,7 +65,8 @@ const guides = [
     <title>AfterTalk — Connect vintage Macs to modern Macs and Linux</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={new URL(base, Astro.site)} />
-    <link rel="icon" href={base + 'mac.svg'} />
+    <link rel="icon" type="image/svg+xml" href={base + 'favicon.svg'} />
+    <link rel="apple-touch-icon" sizes="180x180" href={base + 'apple-touch-icon.png'} />
     <meta property="og:title" content="AfterTalk" />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={new URL(base + 'gui/light/aftertalk-action.png', Astro.site)} />
@@ -84,7 +85,8 @@ const guides = [
         <div class="hero wrap">
           <div class="copy">
             <h1 id="hero-brand">
-              <img src={base + 'mac.svg'} alt="" width="64" height="72" />
+              <img class="app-icon app-icon-light" src={base + 'app-icon.png'} alt="" width="72" height="72" />
+              <img class="app-icon app-icon-dark" src={base + 'app-icon-dark.png'} alt="" width="72" height="72" />
               <span>AfterTalk</span>
             </h1>
             <p>{description}</p>
@@ -133,22 +135,19 @@ const guides = [
             <h2>File sharing</h2>
             <p>
               Share a folder from your Mac or Linux computer and it appears as a disk in the Finder on a vintage Mac.
-              You can also open a vintage Mac’s shared disks in AfterTalk. Files copied either way keep their classic
-              Mac icons and file types.
+              You can also open a vintage Mac’s shared disks in AfterTalk. Mount vintage Mac disks directly in Finder on
+              macOS or in your file manager on Linux.
             </p>
             <a href={base + 'docs/file-sharing/'}>Share a folder <Next aria-hidden="true" /></a>
           </div>
           <figure>
-            <img
-              src={base + 'classic/file-sharing.png'}
-              width="1024"
-              height="768"
-              loading="lazy"
-              decoding="async"
-              data-zoom
-              alt="Mac OS 9.2.2 with AfterTalk selected in the Chooser and the Shared Files disk open in the Finder"
+            <PlatinumImage
+              name="appleshare"
+              width={1800}
+              height={1216}
+              alt="AppleShare file sharing settings in AfterTalk with shared folders, network identity, and access controls"
             />
-            <figcaption>A folder shared by AfterTalk, open on Mac OS 9.2.2</figcaption>
+            <figcaption>AppleShare file sharing settings in AfterTalk</figcaption>
           </figure>
         </div>
       </section>
@@ -190,7 +189,7 @@ const guides = [
         }
       </section>
       <section class="topics wrap">
-        <h2>More documentation</h2>
+        <h2>More features</h2>
         <div>
           {
             guides.map(([href, icon, label]) => (

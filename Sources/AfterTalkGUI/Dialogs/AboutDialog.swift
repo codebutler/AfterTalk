@@ -1,8 +1,8 @@
 // AboutDialog.swift
 // AfterTalkGUI
 //
-// Classic Mac OS 9 Platinum "About AfterTalk" window featuring the official
-// pixel-art Classic Compact Mac logo.
+// Classic Mac OS 9 Platinum "About AfterTalk" window featuring the AfterTalk
+// Liquid Glass app icon (Light and Dark appearances).
 
 import Foundation
 import SwiftImGui
@@ -67,10 +67,13 @@ struct AboutDialog: Screen {
 
             Spacing()
 
-            // Crisp 64x64pt (@2x Retina from 128x128 integer-scaled pixel art) AfterTalk logo
+            // Crisp 64x64pt (@2x+ from 256x256 Liquid Glass render) AfterTalk app icon
             let iconSize: Float = 64
             SetCursorPosX(startX + floor((availW - iconSize) * 0.5))
-            Image(textureID: SystemIconTextures.shared.aftertalk128, size: ImVec2(iconSize, iconSize))
+            Image(
+                textureID: SystemIconTextures.shared.aftertalk128(dark: UI.isDarkMode),
+                size: ImVec2(iconSize, iconSize)
+            )
 
             Spacing()
 

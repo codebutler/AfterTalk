@@ -81,7 +81,9 @@
   --stripe-lo: #1d1d22;
 }
 [data-theme='dark'] img[src*='/gui/light/'],
-[data-theme='light'] img[src*='/gui/dark/'] {
+[data-theme='light'] img[src*='/gui/dark/'],
+[data-theme='dark'] .app-icon-light,
+[data-theme='light'] .app-icon-dark {
   display: none !important;
 }
 @media (prefers-color-scheme: dark) {
@@ -119,12 +121,14 @@
     --stripe-hi: #4e4e58;
     --stripe-lo: #1d1d22;
   }
-  :root:not([data-theme='light']) img[src*='/gui/light/'] {
+  :root:not([data-theme='light']) img[src*='/gui/light/'],
+  :root:not([data-theme='light']) .app-icon-light {
     display: none !important;
   }
 }
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme='dark']) img[src*='/gui/dark/'] {
+  :root:not([data-theme='dark']) img[src*='/gui/dark/'],
+  :root:not([data-theme='dark']) .app-icon-dark {
     display: none !important;
   }
 }
