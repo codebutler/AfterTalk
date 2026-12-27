@@ -129,6 +129,8 @@ enum ScreenshotCapture {
                 await runLivePAPCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_HERO"] == "1" {
                 await runLiveHeroCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_ALIGNED_HERO"] == "1" {
+                await runAlignedHeroCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_HERO_CAPTURE"] == "1" {
                 await runHeroCaptureSequence(appState: appState, outputDir: outputDir)
             } else {

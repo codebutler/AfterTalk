@@ -4,6 +4,9 @@
 // README hero composite and live end-to-end PAP printing capture sequences.
 
 import Foundation
+#if canImport(AppKit)
+import AppKit
+#endif
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -440,20 +443,28 @@ extension ScreenshotCapture {
         PlatformBridge.exitProcess(0)
     }
 
-    /// Populates the 5-window hero desktop composition (unified AfterTalk Chooser,
-    /// Peers Activity, Macintosh HD Finder, Disk Copy Info, and PowerMac G4 — Control
-    /// displaying a genuine Mac OS 9.2.2 capture) without exiting, for native Linux
-    /// Wayland (Sway + grim) Light & Dark Platinum README/website hero captures.
-    static func setupWaylandHeroDemo(appState: AppState) async {
+    /// Configures the deterministic 3-window AfterTalk hero state shared by BOTH macOS
+    /// (`aftertalk-action*.png`) and Linux Wayland (`aftertalk-linux*.png`) hero captures:
+    ///   1. Unified `AfterTalk` (toolbar + Chooser, `Engineering` selected, `PowerMac G4` highlighted)
+    ///   2. `Peers Activity` (deterministic Peer ID `A7F2-91C4`, 2 peers online, 3 relays connected)
+    ///   3. `PowerMac G4 — Control` (current Remote Control toolbar + genuine Mac OS 9.2.2 screen)
+    ///
+    /// The top-right `Macintosh HD` slot is intentionally left to the real native OS file
+    /// manager (macOS Finder on macOS, GNOME Files / Nautilus on Linux) — no Platinum
+    /// `Macintosh HD` browser window and no Get Info dialog are opened here.
+    static func configureAlignedHeroState(appState: AppState) async {
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.showSetupWizard = false
         appState.stopDiscovery()
-        appState.bonjourBrowser.clearResults()
-        appState.slpBrowser.clearResults()
+        appState.bonjourBrowser.seedDemo(servers: [])
+        appState.slpBrowser.seedDemo(servers: [])
+        appState.savedServerStore.seedDemo([])
         appState.discoveryError = ""
+        appState.browserSessions = []
+        appState.getInfoWindows = []
 
         // 1. Unified AfterTalk window: Chooser (AppleShare, 4 zones, Engineering selected,
-        //    PowerMac G4 highlighted) + active File Sharing, Print Server, and Peers toolbar badges.
+        //    PowerMac G4 highlighted) + active File Sharing, Print Server, and Peers [2] toolbar badges.
         appState.appleTalkBrowsingMode = 1
         appState.browseScope = .automatic
         appState.selectedChooserService = .appleShare
@@ -480,52 +491,11 @@ extension ScreenshotCapture {
         appState.printSharingService.printerName = "AfterTalk"
         appState.printSharingService.isRunning = true
 
-        // 2. Peers Activity window
+        // 2. Peers Activity window (deterministic Peer ID, 2 peers online, 3 relays connected)
         appState.p2pService.seedDemo()
         appState.showP2PActivity = true
 
-        // 3. Macintosh HD Finder window (9 items, 3.2 GB available, Disk Copy selected)
-        let modDate = Date(timeIntervalSince1970: 943_920_000)
-        let items: [AFPFileInfo] = [
-            makeDemoItem(nodeID: 10, parentID: 2, name: "System Folder", isDir: true, label: 0, loc: (46, 18), offspring: 24, modDate: modDate),
-            makeDemoItem(nodeID: 11, parentID: 2, name: "Applications (Mac OS 9)", isDir: true, label: 0, loc: (204, 18), offspring: 12, modDate: modDate),
-            makeDemoItem(nodeID: 12, parentID: 2, name: "Documents", isDir: true, label: 0, loc: (364, 18), offspring: 6, modDate: modDate),
-            makeDemoItem(nodeID: 13, parentID: 2, name: "Utilities", isDir: true, label: 0, loc: (46, 108), offspring: 8, modDate: modDate),
-            makeDemoItem(nodeID: 14, parentID: 2, name: "SimpleText", isDir: false, type: "APPL", creator: "ttxt", label: 0, loc: (204, 108), dataLen: 40_960, rsrcLen: 18_432, modDate: modDate),
-            makeDemoItem(nodeID: 15, parentID: 2, name: "Disk Copy", isDir: false, type: "APPL", creator: "dCpy", label: 0, loc: (364, 108), dataLen: 426_598, rsrcLen: 645_800, modDate: modDate),
-            makeDemoItem(nodeID: 16, parentID: 2, name: "QuickTime READ ME", isDir: false, type: "TEXT", creator: "ttxt", label: 0, loc: (46, 198), dataLen: 12_288, rsrcLen: 2_048, modDate: modDate),
-            makeDemoItem(nodeID: 17, parentID: 2, name: "Sample Movie", isDir: false, type: "MooV", creator: "TVOD", label: 0, loc: (204, 198), dataLen: 1_843_200, rsrcLen: 4_096, modDate: modDate),
-            makeDemoItem(nodeID: 18, parentID: 2, name: "Sample Image", isDir: false, type: "PICT", creator: "ogle", label: 0, loc: (364, 198), dataLen: 98_304, rsrcLen: 2_048, modDate: modDate),
-        ]
-        let client = AFPClient(transport: DemoNoOpAFPTransport())
-        let session = BrowserSession(
-            client: client,
-            volumeID: 1,
-            volumeName: "Macintosh HD",
-            serverName: "PowerMac G4",
-            ownsVolume: false
-        )
-        var volInfo = AFPVolumeInfo()
-        volInfo.volumeID = 1
-        volInfo.name = "Macintosh HD"
-        volInfo.totalBytes = 4_294_967_296
-        volInfo.freeBytes = 3_435_973_836 // 3.2 GB available
-        session.volumeInfo = volInfo
-        var dirFI = FinderInfo(isDirectory: true)
-        dirFI.windowRect = (top: 60, left: 60, bottom: 396, right: 540)
-        session.directoryFinderInfo = dirFI
-        session.items = items
-        session.rebuildListRows()
-        session.viewMode = .icon
-        session.selectedNodeIDs = [15]
-        appState.browserSessions = [session]
-
-        // 4. Disk Copy Info window
-        if let diskCopy = items.first(where: { $0.nodeID == 15 }) {
-            appState.openGetInfo(item: diskCopy, session: session)
-        }
-
-        // 5. PowerMac G4 — Control window with genuine Mac OS 9.2.2 framebuffer
+        // 3. PowerMac G4 — Control window with genuine Mac OS 9.2.2 framebuffer
         let ana = appState.anaService
         ana.stopAll()
         ana.remoteWindows.removeAll()
@@ -547,12 +517,12 @@ extension ScreenshotCapture {
             appleTalkAddress: "200.142.39",
             ipAddress: "192.168.1.42",
             macAddress: "00:0A:95:20:01:42",
-            screenWidth: 1024,
-            screenHeight: 768,
+            screenWidth: 800,
+            screenHeight: 600,
             colorDepthBits: 32,
             frontmostApplication: "Finder",
             runningApplications: ["Finder", "SimpleText"],
-            mountedVolumes: ["Macintosh HD"],
+            mountedVolumes: ["PowerMac G4 HD"],
             uptimeSeconds: 18_420,
             isScreenLocked: false,
             curtainMessage: ""
@@ -570,10 +540,10 @@ extension ScreenshotCapture {
         if let anaWin = ana.remoteWindows.last,
            let decoded = TimbuktuService.loadRealCapturePNG(
                envKey: "AFTERTALK_ANA_CAPTURE_PNG",
-               fallbackRelativePath: "website/public/classic/file-sharing.png"
+               fallbackRelativePath: "website/public/classic/hero-macos9-finder.png"
            ) ?? TimbuktuService.loadRealCapturePNG(
                envKey: "AFTERTALK_ANA_CAPTURE_PNG",
-               fallbackRelativePath: "docs/test-matrix/artifacts/20261226-wave5b/ana003-after-udp-ana4-fullscreen.png"
+               fallbackRelativePath: "website/public/classic/file-sharing.png"
            ),
            var fb = try? ANAFramebuffer(width: decoded.width, height: decoded.height) {
             try? fb.replaceRGBA(decoded.rgba, width: decoded.width, height: decoded.height)
@@ -581,11 +551,66 @@ extension ScreenshotCapture {
             anaWin.frameCount = 1
         }
 
+        appState.mainWindowExpandedSize = ImVec2(644, 444)
+        appState.pendingMainWindowSizeRestore = true
         appState.setMainWindowCompact(false, persist: false)
         appState.showMainWindow = true
         appState.showSetupWizard = false
-        await waitFrames(250)
+        await waitFrames(300)
         SetWindowFocus.now(AfterTalkWindowID.main)
+    }
+
+    /// Populates the 3 AfterTalk hero windows (unified AfterTalk Chooser, Peers Activity,
+    /// and PowerMac G4 — Control) without exiting, for native Linux Wayland (Sway + grim)
+    /// Light & Dark captures alongside real GNOME Files (Nautilus) showing `Macintosh HD`.
+    static func setupWaylandHeroDemo(appState: AppState) async {
+        await configureAlignedHeroState(appState: appState)
+    }
+
+    /// Captures the exact same 3 AfterTalk hero windows as Retina Metal PNGs on macOS
+    /// (`aligned-aftertalk.png`, `aligned-peers.png`, `aligned-remote.png`) sized to the
+    /// exact logical pixel dimensions used on Linux Wayland (`644x444`, `644x360`, and
+    /// `PowerMac G4 — Control`'s natural `673`-wide frame), ready for compositing with a
+    /// real captured macOS Finder `Macintosh HD` window.
+    static func runAlignedHeroCaptureSequence(appState: AppState, outputDir: URL) async {
+        await configureAlignedHeroState(appState: appState)
+
+        #if canImport(AppKit)
+        // Lock native NSWindow sizes to match the exact Linux Sway logical pixel dimensions.
+        for win in NSApp.windows {
+            if win.title == "AfterTalk" {
+                win.setContentSize(NSSize(width: 644, height: 444))
+            } else if win.title == "Peers Activity" {
+                win.setContentSize(NSSize(width: 644, height: 360))
+            }
+        }
+        #endif
+        await waitFrames(400)
+        // Guard against any late async Bonjour/SLP callbacks from the host LAN.
+        appState.stopDiscovery()
+        appState.bonjourBrowser.seedDemo(servers: [])
+        appState.slpBrowser.seedDemo(servers: [])
+        appState.savedServerStore.seedDemo([])
+        if let g4Idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == "PowerMac G4" }) {
+            appState.selectedChooserIndex = Int32(g4Idx)
+        }
+        appState.syncChooserSelectionIDFromIndex()
+
+        SetWindowFocus.now(AfterTalkWindowID.main)
+        await waitFrames(300)
+        await snap("aligned-aftertalk.png", in: outputDir, focusedOnly: true)
+
+        SetWindowFocus.now(AfterTalkWindowID.p2pActivity)
+        await waitFrames(300)
+        await snap("aligned-peers.png", in: outputDir, focusedOnly: true)
+
+        if let anaWin = appState.anaService.remoteWindows.last {
+            SetWindowFocus.now(anaWin.windowID)
+            await waitFrames(300)
+            await snap("aligned-remote.png", in: outputDir, focusedOnly: true)
+        }
+
+        PlatformBridge.exitProcess(0)
     }
 
 }
