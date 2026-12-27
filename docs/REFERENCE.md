@@ -257,7 +257,7 @@ aft talk dialin --list-serial-ports
 
 Supported PPP flags on `aft talk arap` / `aft talk dialin`: `--protocol <auto|arap|ppp>`, `--ppp`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip|none>`, `--ppp-auth <auto|pap|chap|none>`, `--ppp-mru <bytes>`, and `--no-icmp-proxy`.
 
-In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP Only`), serial/TCP dial-in ports, PPP IPv4 subnet/DNS, user accounts, and AppleTalk network/zone in **Settings → Dial-In**, and monitor live connected ARAP & PPP dial-in Macs (protocol, assigned address, bytes in/out) and session logs in the dedicated **Dial-In Activity** window. PPP clients can reach host-local AfterTalk services directly at the virtual PPP gateway IP (for example, pointing a browser's HTTP proxy at `<gatewayIP>:<proxyPort>`, e.g. `192.168.200.1:8080`, or connecting to AFP `:548` / LPR `:515`), even offline or across Wi-Fi IP changes.
+In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP Only`), serial/TCP dial-in ports, PPP IPv4 subnet/DNS, user accounts, and AppleTalk network/zone in **Settings → Dial-In**, and monitor live connected ARAP & PPP dial-in Macs (protocol, assigned address, bytes in/out) and session logs in the dedicated **Dial-In Activity** window. PPP clients can reach host-local AfterTalk services directly at the virtual PPP gateway IP (for example, pointing a browser's HTTP proxy at `<gatewayIP>:<proxyPort>`, e.g. `192.168.200.1:1984`, or connecting to AFP `:548` / LPR `:515`), even offline or across Wi-Fi IP changes.
 
 ### Serverless P2P Trusted Peers (`aft p2p`)
 
@@ -465,7 +465,7 @@ aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 aft macip start --interface ltoudp --name "AfterTalk MacIP"
 ```
 
-In AfterTalk, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Leases…** button in the Settings header). MacIP clients can also point their browser's HTTP proxy directly at `<gatewayIP>:<proxyPort>` (for example, `192.168.199.1:8080`) — as well as host-local AFP (`:548`) and LPR (`:515`) — because the userspace NAT engine maps virtual `gatewayIP` traffic to host loopback (`127.0.0.1`).
+In AfterTalk, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Leases…** button in the Settings header). MacIP clients can also point their browser's HTTP proxy directly at `<gatewayIP>:<proxyPort>` (for example, `192.168.199.1:1984`) — as well as host-local AFP (`:548`) and LPR (`:515`) — because the userspace NAT engine maps virtual `gatewayIP` traffic to host loopback (`127.0.0.1`).
 
 ### Retro HTTP Proxy & TLS Bridge (`aft proxy`)
 
@@ -473,11 +473,11 @@ Browse modern HTTPS websites from Classic Mac browsers (Internet Explorer 4/5, N
 
 ```bash
 # Run HTTP proxy (with optional TLS bridge presets or custom forwards)
-aft proxy serve --port 8080 --transform retro --preset irc
+aft proxy serve --port 1984 --transform retro --preset irc
 
 # Run Retro HTTP proxy standalone (modes: passthrough, retro, wayback)
-aft proxy http --host 0.0.0.0 --port 8080 --transform retro --max-image-width 640
-aft proxy http --port 8080 --transform wayback --wayback-date 19991231
+aft proxy http --host 0.0.0.0 --port 1984 --transform retro --max-image-width 640
+aft proxy http --port 1984 --transform wayback --wayback-date 19991231
 
 # List built-in TLS bridge presets (irc, imaps, pop3s, smtps, smtp-starttls, nntps)
 aft proxy tls --list-presets

@@ -44,7 +44,7 @@ final class SetupWizardDefaultsTests: XCTestCase {
 
         // Retro Proxy defaults on
         XCTAssertTrue(draft.enableHTTPProxy)
-        XCTAssertEqual(draft.proxyPort, "8080")
+        XCTAssertEqual(draft.proxyPort, "1984")
         XCTAssertTrue(draft.proxyUpgradeHTTPS)
         XCTAssertFalse(draft.enableTLSBridge)
 
@@ -114,8 +114,8 @@ final class SetupWizardDefaultsTests: XCTestCase {
             "claude mcp add aftertalk -- \"/Applications/After Talk.app/Contents/MacOS/aft\" mcp"
         )
 
-        XCTAssertEqual(SetupWizardDefaults.proxyEndpoint(hostIP: "192.168.1.42", port: "8080"), "192.168.1.42:8080")
-        XCTAssertEqual(SetupWizardDefaults.proxyEndpoint(hostIP: nil, port: ""), "<this-computer-ip>:8080")
+        XCTAssertEqual(SetupWizardDefaults.proxyEndpoint(hostIP: "192.168.1.42", port: "1984"), "192.168.1.42:1984")
+        XCTAssertEqual(SetupWizardDefaults.proxyEndpoint(hostIP: nil, port: ""), "<this-computer-ip>:1984")
     }
 
     func testCLIPathResolverPriority() {

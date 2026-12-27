@@ -136,7 +136,7 @@ final class RetroProxyService {
     }
 
     /// Effective Retro HTTP Proxy TCP port for UI hints (live bound port while running,
-    /// otherwise configured port or default `8080`).
+    /// otherwise configured port or default `1984`).
     var effectiveHTTPPort: UInt16 {
         if isHTTPRunning && httpBoundPort > 0 {
             return httpBoundPort
@@ -593,7 +593,7 @@ final class RetroProxyService {
 
     func seedDemo(mode: RetroTransformMode = .retro) {
         httpBindHost = "0.0.0.0"
-        httpPort = "8080"
+        httpPort = "\(RetroProxyDefaults.httpPort)"
         if let idx = RetroTransformMode.allCases.firstIndex(of: mode) {
             transformModeIndex = Int32(idx)
         }
@@ -603,12 +603,12 @@ final class RetroProxyService {
 
         isHTTPStarting = false
         isHTTPRunning = true
-        httpBoundPort = 8080
+        httpBoundPort = RetroProxyDefaults.httpPort
         httpActiveConnections = 2
         httpTotalRequests = 48
         httpTotalBytes = 1_428_600
         httpErrorMessage = ""
-        httpStatusMessage = "Listening on 0.0.0.0:8080"
+        httpStatusMessage = "Listening on 0.0.0.0:\(RetroProxyDefaults.httpPort)"
 
         tlsRules = [
             TLSBridgePreset.ircLibera.makeRule(enabled: true),

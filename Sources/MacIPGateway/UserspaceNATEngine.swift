@@ -627,8 +627,8 @@ public actor UserspaceNATEngine {
     /// by a Classic Mac client (RFC 793 / RFC 3022 userspace NAT).
     ///
     /// When a Classic Mac connected over MacIP (KIP/DDP type 22) or PPP Dial-In (RFC 1661 /
-    /// RFC 1332) connects to the virtual `gatewayIP` (e.g., `192.168.199.1:8080` or
-    /// `192.168.200.1:8080`), this maps the host-side socket connect target to IPv4 loopback
+    /// RFC 1332) connects to the virtual `gatewayIP` (e.g., `192.168.199.1:1984` or
+    /// `192.168.200.1:1984`), this maps the host-side socket connect target to IPv4 loopback
     /// (`127.0.0.1`, RFC 1122 §3.2.1.3) while keeping `NATFlowKey.remoteIP` set to `gatewayIP`
     /// on every Mac-facing IPv4/TCP packet header and pseudo-header checksum (RFC 793 §3.1).
     /// This keeps host-local AfterTalk services (Retro Web Proxy, AFP TCP `:548`, LPR `:515`,

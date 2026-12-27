@@ -1032,7 +1032,7 @@ struct MacIPEndToEndTests {
         #expect(
             UserspaceNATEngine.resolveUDPTargetIP(
                 destinationIP: gatewayIP,
-                destinationPort: 8080,
+                destinationPort: 1984,
                 gatewayIP: gatewayIP,
                 dnsServer: dnsServer
             ) == .loopback
