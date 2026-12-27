@@ -24,13 +24,25 @@ Program Linking lets AfterTalk send Apple events to Finder and other scriptable 
 
 ## Run a script
 
-Click **Script Editor…** in Program Linking, or choose **Script Editor…** from the same menu. Choose the Mac under **Target** and type a script. AfterTalk highlights the syntax as you type.
+Click **Script Editor…** in Program Linking, or choose **Script Editor…** from the same menu. Use an `of machine` clause in your `tell` block to target a vintage Mac over AppleTalk:
 
 ```applescript title="Disks.applescript"
-tell application "Finder" to get name of every disk
+tell application "Finder" of machine "Power Mac G4"
+    get name of every disk
+end tell
 ```
 
-Click **Check Syntax**, then **Run**. The **Result** tab shows the value the Mac sent back, and **Event Log** lists each Apple event and reply. Click **Stop** to interrupt a long script, or **Open Dictionary…** to look up a command.
+On a multi-zone network, add `of zone "Engineering"` after `of machine "Power Mac G4"`. If you pick a Mac from Script Editor’s **Target** dropdown, you can omit the `of machine` clause and write `tell application "Finder"` directly.
+
+For Mac OS 9 with TCP/IP Program Linking enabled, use an `eppc://` address instead:
+
+```applescript title="Disks (TCP/IP).applescript"
+tell application "Finder" of machine "eppc://192.168.1.50"
+    get name of every disk
+end tell
+```
+
+AfterTalk highlights the syntax as you type. Click **Check Syntax**, then **Run**. The **Result** tab shows the value the Mac sent back, and **Event Log** lists each Apple event and reply. Click **Stop** to interrupt a long script, or **Open Dictionary…** to look up a command.
 
 ![AfterTalk’s Script Editor with a Finder script and its result from Mac OS 9.2.2](/AfterTalk/gui/light/script-editor.png)
 ![AfterTalk’s Script Editor with a Finder script and its result from Mac OS 9.2.2](/AfterTalk/gui/dark/script-editor.png)
@@ -44,10 +56,19 @@ A script can pass **Check Syntax** and still fail if the application doesn’t s
 Replace `en0` with the network interface connected to the Mac, and `Power Mac G4` with a computer name from the first command.
 
 ```bash
+# Discover hosts, running applications, and scripting dictionaries
 aft ppc hosts --interface en0
 aft ppc list --interface en0 "Power Mac G4"
 aft ppc dictionary --interface en0 "Power Mac G4" Finder \
   --user alex --password-stdin
+
+# Evaluate an AppleScript snippet directly against a remote Mac
+aft ppc eval --interface en0 --user alex --password-stdin \
+  'tell application "Finder" of machine "Power Mac G4" to get name of every disk'
+
+# Run a saved .applescript file using --host (AppleTalk or eppc://)
+aft ppc run Disks.applescript --host eppc://192.168.1.50 \
+  --user alex --password-stdin
 ```
 
-On Mac OS 9 with TCP/IP connections enabled, you can use the Mac’s IP address instead, as in `aft ppc list eppc://192.168.1.50:3031`. To check a script’s syntax without sending it, run `aft ppc eval --check-only` followed by the script in quotes.
+To check a script’s syntax locally without sending it, add `--check-only` to `aft ppc eval` or `aft ppc run`.

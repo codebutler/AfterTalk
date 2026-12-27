@@ -9,7 +9,7 @@ Install AfterTalk on your Mac or Linux computer, connect your vintage Mac, and t
 
 Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases):
 
-- **macOS 14 or later** — Open `AfterTalk-<version>-macOS.dmg`, drag **AfterTalk** to Applications and open it.
+- **macOS 26 or later (Apple Silicon)** — Open `AfterTalk-<version>-macOS.dmg`, drag **AfterTalk** to Applications and open it. (On macOS 15+, see [Build from source](/AfterTalk/docs/install/#build-from-source).)
 - **Debian, Ubuntu or Raspberry Pi OS** — Install `aftertalk` (desktop + CLI) or `aftertalk-cli` (headless CLI only).
 - **AppImage, Arch Linux / Omarchy, or source builds** — See [Installation & platforms](/AfterTalk/docs/install/) for every package format and build option.
 

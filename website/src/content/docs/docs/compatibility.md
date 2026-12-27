@@ -20,8 +20,7 @@ AfterTalk is verified against real vintage Mac operating systems in automated QE
 
 | Host platform | Desktop app | CLI (`aft`) | Native OS mounts | Notes |
 | --- | --- | --- | --- | --- |
-| **macOS 14 – 15** | Yes | Yes | Browse in AfterTalk | Signed & notarized `.dmg`, Apple Silicon & Intel, background Helper for physical EtherTalk |
-| **macOS 26+** | Yes | Yes | **Finder (FSKit)** | Native Finder mounts with full resource fork and FinderInfo support |
+| **macOS 26+** | Yes | Yes | **Finder (FSKit)** | Prebuilt signed & notarized `.dmg` (Apple Silicon), bundled `aft` CLI, background EtherTalk Helper, and native Finder mounts. On **macOS 15+**, `aft` and the SwiftPM desktop app can be built from source with Swift 6.2+ (without Finder FSKit). |
 | **Linux (`x86_64` & `aarch64`)** | Yes | Yes | **FUSE 3** | Native Wayland & X11, Debian 12+ / Ubuntu 22.04+ / Arch & Omarchy / AppImage, `glibc 2.36` baseline |
 | **Raspberry Pi (64-bit `arm64`)** | Yes (Pi 4 / 5) | Yes (Pi 3, 4, 5, Zero 2 W) | **FUSE 3** | Zero-GUI-dependency `aftertalk-cli` `.deb` for headless appliances; automatic OpenGL ES 3.0 fallback on Broadcom V3D |
 | **WebAssembly** | Browser module | Node.js 22+ | Host-supplied | Pure-Swift AppleTalk + AFP WASI reactor (`AfterTalkEmbed.wasm`) for web apps and browser emulators |

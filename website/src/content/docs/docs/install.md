@@ -7,13 +7,15 @@ AfterTalk publishes prebuilt, checksummed downloads on [GitHub Releases](https:/
 
 ## macOS
 
-AfterTalk requires **macOS 14 or later** (Apple Silicon or Intel). Native Finder mounting requires **macOS 26 or later**.
+The prebuilt macOS app (`AfterTalk-<version>-macOS.dmg`) requires **macOS 26 or later** (Apple Silicon) and includes the desktop app, bundled `aft` CLI, background **AfterTalk Helper**, and native Finder FSKit mounting.
 
 1. Download `AfterTalk-<version>-macOS.dmg` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases). The disk image is signed and notarized by Apple.
 2. Open the disk image, drag **AfterTalk** to your **Applications** folder, and open it from there.
 3. Follow **Setup Assistant** to install the background **AfterTalk Helper** (needed for physical Ethernet AppleTalk access and Finder mounts) and choose which services to start. You can reopen Setup Assistant later from **File → Setup Assistant…**.
 
 The `aft` command-line tool is bundled inside the app at `/Applications/AfterTalk.app/Contents/MacOS/aft`. You can add it to your shell path by clicking **Install Command…** under **System Integration** in Setup Assistant.
+
+If you are on **macOS 15**, you can build the `aft` CLI and SwiftPM desktop app from source (see [Build from source](#build-from-source) below; native Finder FSKit mounting requires macOS 26+).
 
 ## Debian, Ubuntu and Raspberry Pi OS (`.deb`)
 
@@ -78,7 +80,7 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 ## Build from source
 
-Building AfterTalk requires **Swift 6.2 or later**.
+Building AfterTalk requires **Swift 6.2 or later** (on **macOS 15 or later**, or Linux).
 
 ```bash
 git clone https://github.com/codebutler/AfterTalk.git
@@ -88,7 +90,8 @@ swift build -c release --product aft
 
 The compiled CLI is placed at `.build/release/aft`.
 
-- **macOS app with Finder support:** Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), run `xcodegen generate`, and build the `AfterTalk` scheme in `AfterTalk.xcodeproj`.
+- **macOS app with Finder support (macOS 26+):** Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), run `xcodegen generate`, and build the `AfterTalk` scheme in `AfterTalk.xcodeproj`.
+- **macOS 15+ SwiftPM build (CLI + desktop app without Finder FSKit):** Run `swift build -c release` directly.
 - **Linux desktop app:** Install the development packages for SDL3, OpenGL, `libpng`, and `fuse3`, then run `swift build -c release` to build both `aft` and the desktop app.
 
 For WebAssembly builds, see [WebAssembly](/AfterTalk/docs/embed/). Once installed, continue with [Connect vintage Macs](/AfterTalk/docs/transports/) or [Get started](/AfterTalk/docs/start/).

@@ -92,7 +92,7 @@ access at any time.
 Choose a download from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 Each release includes checksums so you can verify your download.
 
-- **macOS 14 or later** — Open the signed disk image, drag **AfterTalk.app** to
+- **macOS 26 or later (Apple Silicon)** — Open the signed disk image, drag **AfterTalk.app** to
   Applications and follow the **Setup Assistant**. Reopen it from the File menu anytime.
   The command-line tool is inside the app at `AfterTalk.app/Contents/MacOS/aft`.
 - **Debian and Raspberry Pi OS** — Choose `aftertalk` for the desktop or `aftertalk-cli`
@@ -109,7 +109,7 @@ Each release includes checksums so you can verify your download.
 
 ### Build from source
 
-Build the command-line tool on macOS 14+ or Linux with **Swift 6.2 or later**.
+Build the command-line tool on macOS 15+ or Linux with **Swift 6.2 or later**.
 
 ```sh
 git clone https://github.com/codebutler/AfterTalk.git
