@@ -40,6 +40,13 @@ enum ScreenshotCapture {
             }
             return
         }
+        if ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_HERO"] == "1" {
+            appState.hasAutoStartedDiscovery = true
+            Task { @MainActor in
+                await setupWaylandHeroDemo(appState: appState)
+            }
+            return
+        }
         if ProcessInfo.processInfo.environment["AFTERTALK_IDLE_PURITY_CHECK"] == "1" {
             appState.hasAutoStartedDiscovery = true
             Task { @MainActor in

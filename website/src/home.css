@@ -117,11 +117,11 @@ figcaption {
   justify-items: center;
   gap: 26px;
 }
-/* Both screenshots share one box so switching platforms doesn't move the page. */
+/* Both screenshots share one 16:9 box so switching platforms doesn't move the page. */
 .stack {
   position: relative;
   width: 100%;
-  aspect-ratio: 1440 / 920;
+  aspect-ratio: 16 / 9;
   display: grid;
   place-items: center;
 }
