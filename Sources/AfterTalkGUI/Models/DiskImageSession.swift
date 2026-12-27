@@ -502,7 +502,7 @@ final class DiskImageSession: Identifiable {
         do {
             let macFile = try volume.extractFile(hfsItem)
             let encoded = MacBinary.encode(macFile, version: .v3)
-            try encoded.write(to: localURL, options: .atomic)
+            try PlatformBridge.writeExportFile(data: encoded, to: localURL)
         } catch {
             onError?(error.localizedDescription)
         }
@@ -589,7 +589,7 @@ final class DiskImageSession: Identifiable {
     /// On Linux (where macOS xattrs are unavailable), emits a standard AppleDouble (`._<filename>`) sidecar
     /// file whenever a resource fork or non-zero FinderInfo is present so metadata is never silently lost.
     nonisolated static func writeClassicMacFileLocally(_ file: ClassicMacFile, to localURL: URL) throws {
-        try file.dataFork.write(to: localURL, options: .atomic)
+        try file.dataFork.writeAtomicallyIfSupported(to: localURL)
         let fiData = file.finderInfo.data
         #if os(macOS)
         if !file.resourceFork.isEmpty {
@@ -607,7 +607,7 @@ final class DiskImageSession: Identifiable {
                 finderInfo: hasFinderInfo ? fiData : nil,
                 resourceFork: file.resourceFork.isEmpty ? nil : file.resourceFork
             )
-            try adData.write(to: sidecarURL, options: .atomic)
+            try adData.writeAtomicallyIfSupported(to: sidecarURL)
         }
         #endif
         var attrs: [FileAttributeKey: Any] = [:]
@@ -632,7 +632,7 @@ final class DiskImageSession: Identifiable {
             let sidecarURL = dirURL.deletingLastPathComponent()
                 .appendingPathComponent("._\(dirURL.lastPathComponent)", isDirectory: false)
             let adData = AppleDouble.build(finderInfo: fiData, resourceFork: nil)
-            try? adData.write(to: sidecarURL, options: .atomic)
+            try? adData.writeAtomicallyIfSupported(to: sidecarURL)
             #endif
         }
         var attrs: [FileAttributeKey: Any] = [:]

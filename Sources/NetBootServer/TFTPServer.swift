@@ -11,10 +11,10 @@
 // - RFC 1123 §4.2.3.1: Sorcerer's Apprentice duplicate-ACK suppression
 // - RFC 2347 / RFC 2348 / RFC 2349: Option Extension (`OACK`, `blksize`, `tsize`, `timeout`)
 
-#if os(WASI)
-public import FoundationEssentials
-#else
+#if !os(WASI)
 public import Foundation
+#else
+import Foundation
 #endif
 import Logging
 

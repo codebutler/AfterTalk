@@ -33,11 +33,7 @@
 //   - `strm 128`: dual-fork QuickDraw spool stream (12 tagged record types: `Indx`, `Shpe`, `Text`,
 //     `Rgn `, `Poly`, `BitM`, `PixM`, `Mask`, `CTab`, `PixP`, `Stte`, `Patt`).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 public import AppleTalkCore
 import Logging
 import Utilities

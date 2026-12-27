@@ -16,11 +16,7 @@
 // - `docs/reverse-engineering/01-ana-ard.md` — `NetCommander` screen sharing
 //   (`0x23` control, `0x03` tile/rect/CLUT stream, `0x05` ARQ) and unified input (`0x20`).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Utilities
 
 // MARK: - Classic Mac ADB Virtual Keycode & Modifier Mapper

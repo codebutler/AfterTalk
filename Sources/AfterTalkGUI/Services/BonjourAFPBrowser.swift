@@ -82,7 +82,7 @@ struct BonjourAFPServer: Identifiable, Equatable, Sendable {
     /// Evaluate whether the server's advertised UAM list includes any method
     /// supported by AfterTalk over DSI/TCP (or Guest / No User Authent).
     static func evaluateUAMCompatibility(supportedUAMs: [String]) -> (compatible: Bool, reason: String?) {
-        AFPServerProber.evaluateUAMCompatibility(supportedUAMs, transportKind: .tcp)
+        PlatformBridge.evaluateTCPServerUAMCompatibility(supportedUAMs: supportedUAMs)
     }
 }
 

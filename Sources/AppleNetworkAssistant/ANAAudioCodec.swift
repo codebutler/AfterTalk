@@ -22,11 +22,7 @@
 //   - *Inside Macintosh: Sound* (Apple Computer, 1994), Ch. 2 ("Sound Manager" — `SoundHeader`, `CmpSoundHeader`, MACE 3:1 / 6:1).
 //   - Microsoft & IBM *Multimedia Programming Interface and Data Specifications 1.0* (1991) — RIFF WAVE PCM format.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - Audio Protocol Constants
 

@@ -10,6 +10,7 @@
 //   are transcoded via Apple `ImageIO`/`CoreGraphics` on macOS, with graceful
 //   passthrough fallback on Linux and WASI where native codecs are absent.
 
+#if !os(WASI)
 public import Foundation
 #if canImport(ImageIO) && canImport(CoreGraphics)
 import ImageIO
@@ -255,3 +256,4 @@ public enum RetroImageTranscoder {
     }
     #endif
 }
+#endif

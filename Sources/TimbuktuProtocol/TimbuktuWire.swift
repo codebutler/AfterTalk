@@ -12,11 +12,7 @@
 // Authoritative reverse-engineered specification:
 // `docs/reverse-engineering/11-timbuktu.md` §§3, 5, 6.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Utilities
 
 /// Big-endian wire codec for Timbuktu Pro transactions, session handshakes,

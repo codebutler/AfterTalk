@@ -23,11 +23,7 @@
 //     `FUN_10008ec8`, `FUN_1000c694`, `FUN_1000c7bc`, `FUN_10007354`, `FUN_1000cc48`
 //   - Teardown via AR2 `LD`: `FUN_10004b14`
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Logging
 public import AppleTalkCore
 public import MacIPGateway

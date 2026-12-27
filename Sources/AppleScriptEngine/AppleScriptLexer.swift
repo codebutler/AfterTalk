@@ -8,11 +8,7 @@
 //   Ch. 2 ("Identifiers, Keywords, Comments, Literals, Operators, Line Continuation ¬").
 // - *Inside Macintosh: Interapplication Communication* (1993), Ch. 8 (`'aete'` terminology).
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 public import PPCToolbox
 
 // MARK: - Lexer Token Model

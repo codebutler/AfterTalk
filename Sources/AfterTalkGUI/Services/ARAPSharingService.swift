@@ -147,16 +147,11 @@ final class ARAPSharingService {
     @State var selectedClientIndex: Int32 = -1
     @State var logEntries: [ARAPActivityLogEntry] = []
 
-    private var server: ARAPServer?
-    private var serviceTask: Task<Void, Never>?
-    private var lastClientPhases: [String: ARAPSessionPhase] = [:]
-    private var lastClientLabels: [String: String] = [:]
-    private static let maxLogEntries = 200
-
-    /// Currently running `ARAPServer` actor (if active).
-    var activeServer: ARAPServer? {
-        server
-    }
+    var platformRuntime: AnyObject?
+    var serviceTask: Task<Void, Never>?
+    var lastClientPhases: [String: ARAPSessionPhase] = [:]
+    var lastClientLabels: [String: String] = [:]
+    static let maxLogEntries = 200
 
     init() {
         loadPersistedConfig()
@@ -288,175 +283,13 @@ final class ARAPSharingService {
         autoStart = cfg.autoStart ?? false
     }
 
-    // MARK: - Start / Stop
-
-    func start(attachedRouter: AppleTalkRouter? = nil, allowEphemeralPort: Bool = false) {
-        guard !isRunning, !isStarting else { return }
-        errorMessage = ""
-
-        let mode = selectedProtocolMode
-        let trimmedSerial = serialDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard enableSerial || enableTCP else {
-            errorMessage = "Enable a serial port and/or TCP listener before starting."
-            return
-        }
-        if enableSerial && trimmedSerial.isEmpty {
-            errorMessage = "Select or enter a serial device path."
-            return
-        }
-        var effectiveTCPPort: UInt16? = nil
-        if enableTCP {
-            if let port = parsedTCPPort {
-                effectiveTCPPort = port
-            } else if allowEphemeralPort && tcpPortText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
-                effectiveTCPPort = 0
-            } else {
-                errorMessage = "Enter a valid TCP port (1–65535)."
-                return
-            }
-        }
-        let net = parsedNetwork ?? ARAPServerConfiguration.Defaults.network
-        if mode != .ppp && parsedNetwork == nil {
-            errorMessage = "Enter a valid AppleTalk network number (1–65279)."
-            return
-        }
-
-        let trimmedUser = registeredUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        var accounts: [ARAPUserAccount] = trimmedUser.isEmpty
-            ? []
-            : [ARAPUserAccount(username: trimmedUser, password: registeredPassword)]
-        accounts.append(contentsOf: additionalUsers)
-        guard allowGuest || !accounts.isEmpty else {
-            errorMessage = "Enable Guest access or specify a registered user account."
-            return
-        }
-
-        let resolvedModemMode: ATModemMode = modemModeOverride
-            ?? (physicalModemAnswer ? .physicalModemAnswer : .nullModemEmulator)
-        let serverCfg: ARAPServerConfiguration
-        do {
-            serverCfg = try ARAPServerConfiguration.build(
-                protocolMode: mode,
-                serialDevicePath: enableSerial ? trimmedSerial : nil,
-                serialBaudRate: selectedBaudRate,
-                serialHardwareFlowControl: hardwareFlowControl,
-                tcpBindHost: tcpBindHost,
-                enableTCP: enableTCP,
-                tcpPort: effectiveTCPPort,
-                modemMode: resolvedModemMode,
-                physicalModemInit: physicalModemInit,
-                network: net,
-                zone: zoneName,
-                serverName: serverName,
-                banner: banner,
-                allowGuest: allowGuest,
-                users: accounts,
-                maxConnectTimeSeconds: maxConnectTimeSeconds,
-                pppSubnetCIDR: pppSubnetCIDR,
-                pppGatewayIP: pppGatewayIP,
-                pppPoolStart: pppPoolStart,
-                pppPoolEnd: pppPoolEnd,
-                pppPrimaryDNS: pppPrimaryDNS,
-                pppSecondaryDNS: pppSecondaryDNS,
-                pppAuthMode: pppAuthMode,
-                pppMRU: pppMRU,
-                pppEnableICMPProxy: pppEnableICMPProxy
-            )
-        } catch {
-            errorMessage = error.localizedDescription
-            return
-        }
-
-        if !allowEphemeralPort {
-            autoStart = true
-        }
-        persistConfig()
-        isStarting = true
-        statusMessage = "Starting Dial-In Server..."
-
-        let arapServer = ARAPServer(
-            configuration: serverCfg,
-            router: attachedRouter,
-            onUpdate: { [weak self] snap in
-                Task { @MainActor [weak self] in
-                    self?.applySnapshot(snap)
-                }
-            }
-        )
-        self.server = arapServer
-
-        serviceTask = Task { [weak self] in
-            do {
-                try await arapServer.start()
-                let snap = await arapServer.snapshot()
-                await MainActor.run {
-                    guard let self else { return }
-                    self.isStarting = false
-                    self.isRunning = true
-                    self.applySnapshot(snap)
-                    self.appendLog(
-                        event: "Started",
-                        clientLabel: "Server",
-                        detail: self.statusMessage
-                    )
-                }
-            } catch {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.isStarting = false
-                    self.isRunning = false
-                    self.server = nil
-                    self.errorMessage = error.localizedDescription
-                    self.statusMessage = "Dial-In Server failed to start."
-                    self.appendLog(
-                        event: "Error",
-                        clientLabel: "Server",
-                        detail: error.localizedDescription,
-                        isError: true
-                    )
-                }
-            }
-        }
-    }
-
-    func stop(persistStop: Bool = true) {
-        if persistStop {
-            autoStart = false
-            persistConfig()
-        }
-        let wasRunning = isRunning || isStarting
-        serviceTask?.cancel()
-        serviceTask = nil
-        let running = server
-        server = nil
-        isStarting = false
-        isRunning = false
-        snapshot = .stopped
-        selectedClientIndex = -1
-        lastClientPhases.removeAll()
-        lastClientLabels.removeAll()
-        statusMessage = "Dial-In Server is off."
-        if wasRunning {
-            appendLog(event: "Stopped", clientLabel: "Server", detail: "Dial-In Server stopped.")
-        }
-
-        if let running {
-            Task {
-                await running.stop()
-            }
-        }
-    }
-
-    func disconnectClient(id: String, message: String = "Disconnected by administrator.") async -> Bool {
-        guard let activeServer else { return false }
-        return await activeServer.disconnectClient(id: id, message: message)
-    }
+    // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
 
     func clearLog() {
         logEntries.removeAll()
     }
 
-    private func appendLog(event: String, clientLabel: String, detail: String, isError: Bool = false) {
+    func appendLog(event: String, clientLabel: String, detail: String, isError: Bool = false) {
         logEntries.insert(
             ARAPActivityLogEntry(event: event, clientLabel: clientLabel, detail: detail, isError: isError),
             at: 0
@@ -466,7 +299,7 @@ final class ARAPSharingService {
         }
     }
 
-    private func applySnapshot(_ snap: ARAPServerSnapshot) {
+    func applySnapshot(_ snap: ARAPServerSnapshot) {
         snapshot = snap
         var parts: [String] = []
         if snap.serialActive, let dev = snap.serialDevice {

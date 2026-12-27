@@ -10,11 +10,7 @@
 //   `FUN_00003244`, `ARD Agent` `Handler_0x03`), `0x05` (`ARD Agent` `FUN_00035ea0`, `PROC_501.bin` `FUN_10002448`).
 // - Unified Mouse/Keyboard Input: `0x20` (`Remote Desktop` `FUN_00062de8`, `ARD Agent` `FUN_0001b568`).
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 import Logging
 
 extension ANASession {

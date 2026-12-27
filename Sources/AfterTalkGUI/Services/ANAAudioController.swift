@@ -28,9 +28,8 @@ final class ANAAudioController {
     @State var packetsReceived: Int = 0
     @State var statusLine: String = "Ready — choose Announce or Talk and click Start."
 
-    private var streamTask: Task<Void, Never>?
-    private var activeCapture: ANAAudioCapture?
-    private var activePlayer: ANAAudioPlayer?
+    var platformRuntime: AnyObject?
+    var streamTask: Task<Void, Never>?
 
     var selectedMode: ANAAudioMode {
         modeIndex == 1 ? .talk : .announce
@@ -203,10 +202,7 @@ final class ANAAudioController {
     func stop() {
         streamTask?.cancel()
         streamTask = nil
-        activeCapture?.stop()
-        activeCapture = nil
-        activePlayer?.stop()
-        activePlayer = nil
+        stopNativeAudioDevices()
         if isStreaming {
             isStreaming = false
             txLevel = 0
@@ -246,149 +242,4 @@ final class ANAAudioController {
         }
     }
 
-    private func runLiveMicAnnounce(
-        session: ANASession,
-        config: ANAAudioConfiguration,
-        machineName: String
-    ) async throws {
-        let capture = ANAAudioCapture(sampleRateHz: config.sampleRateHz)
-        let micStream = try capture.start()
-        activeCapture = capture
-        defer {
-            capture.stop()
-            activeCapture = nil
-        }
-
-        _ = try await session.startAudioAnnounce(config: config)
-        try await Task.sleep(for: .milliseconds(40))
-        statusLine = "Announcing live microphone to \(machineName)..."
-
-        var encState = ANAAudioCodecState()
-        do {
-            for await chunk in micStream {
-                if Task.isCancelled { break }
-                txLevel = ANAAudioCodec.computeRMSLevel(chunk)
-                let encoded = ANAAudioCodec.encode(
-                    monoFloat: chunk,
-                    compression: config.compression,
-                    state: &encState
-                )
-                if !encoded.isEmpty {
-                    try await session.sendAudioData(encoded, compression: config.compression)
-                    packetsSent += 1
-                }
-            }
-        } catch {
-            _ = try? await session.stopAudio()
-            throw error
-        }
-        _ = try? await session.stopAudio()
-        statusLine = "Announce stopped (\(packetsSent) pkts)."
-    }
-
-    private func runLiveTalk(
-        session: ANASession,
-        config: ANAAudioConfiguration,
-        source: Int32,
-        wavPath: String,
-        machineName: String
-    ) async throws {
-        let rxStream = try await session.startAudioTalk(config: config)
-        let player = ANAAudioPlayer(sampleRateHz: config.sampleRateHz)
-        let playbackReady = (try? player.start()) != nil
-        if playbackReady {
-            activePlayer = player
-        }
-        defer {
-            player.stop()
-            activePlayer = nil
-        }
-
-        statusLine = "Two-Way Talk active with \(machineName) (\(config.compression.cliName))."
-
-        let rxTask = Task { [weak self] in
-            var decState = ANAAudioCodecState()
-            for await payload in rxStream {
-                if Task.isCancelled { break }
-                let decoded = ANAAudioCodec.decodeToMonoFloat(
-                    payload,
-                    compression: config.compression,
-                    state: &decState
-                )
-                let level = ANAAudioCodec.computeRMSLevel(decoded)
-                if playbackReady {
-                    player.enqueue(decoded)
-                }
-                await MainActor.run { [weak self] in
-                    self?.packetsReceived += 1
-                    self?.rxLevel = level
-                }
-            }
-        }
-        defer { rxTask.cancel() }
-
-        do {
-            if source == 1 && !wavPath.isEmpty {
-                let raw = try Data(contentsOf: URL(fileURLWithPath: wavPath))
-                let wav = try ANAWAVCodec.decode(raw)
-                let resampled = ANAAudioCodec.resampleMono(
-                    wav.monoSamples,
-                    fromRate: wav.sampleRateHz,
-                    toRate: config.sampleRateHz
-                )
-                var encState = ANAAudioCodecState()
-                let framesPerChunk = max(1, config.maxPacketBytes / config.compression.bytesPerPacketFrame)
-                let samplesPerChunk = framesPerChunk * config.compression.samplesPerPacketFrame
-                let start = ContinuousClock.now
-                var cursor = 0
-                while cursor < resampled.count && !Task.isCancelled {
-                    let end = min(resampled.count, cursor + samplesPerChunk)
-                    let slice = Array(resampled[cursor..<end])
-                    txLevel = ANAAudioCodec.computeRMSLevel(slice)
-                    let encoded = ANAAudioCodec.encode(
-                        monoFloat: slice,
-                        compression: config.compression,
-                        state: &encState
-                    )
-                    if !encoded.isEmpty {
-                        try await session.sendAudioData(encoded, compression: config.compression)
-                        packetsSent += 1
-                    }
-                    cursor = end
-                    let wake = start + Duration.milliseconds(Int((Double(cursor) / config.sampleRateHz) * 1000.0))
-                    if wake > ContinuousClock.now {
-                        try await Task.sleep(until: wake, clock: .continuous)
-                    }
-                }
-            } else {
-                let capture = ANAAudioCapture(sampleRateHz: config.sampleRateHz)
-                let micStream = try capture.start()
-                activeCapture = capture
-                defer {
-                    capture.stop()
-                    activeCapture = nil
-                }
-                var encState = ANAAudioCodecState()
-                for await chunk in micStream {
-                    if Task.isCancelled { break }
-                    txLevel = ANAAudioCodec.computeRMSLevel(chunk)
-                    let encoded = ANAAudioCodec.encode(
-                        monoFloat: chunk,
-                        compression: config.compression,
-                        state: &encState
-                    )
-                    if !encoded.isEmpty {
-                        try await session.sendAudioData(encoded, compression: config.compression)
-                        packetsSent += 1
-                    }
-                }
-            }
-        } catch {
-            _ = try? await session.stopAudio()
-            throw error
-        }
-
-        _ = try? await session.stopAudio()
-        statusLine = "Talk ended (TX \(packetsSent) pkts, RX \(packetsReceived) pkts)."
-    }
 }

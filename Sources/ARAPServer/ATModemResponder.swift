@@ -18,11 +18,7 @@
 //   - Direct-connect / Null-Modem CCLs emit raw `OTLib$AR2` `0x01 0x1B 0x02`
 //     (`SOH ESC STX`, `OTLib_AR2.pef` `FUN_100004f4`) with zero AT commands.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - AT Modem Mode & Events
 

@@ -8,11 +8,7 @@
 // Authoritative reverse-engineered specification:
 // `docs/reverse-engineering/11-timbuktu.md` §§3–6.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import AppleTalkCore
 import Utilities
 

@@ -10,11 +10,7 @@
 // - `docs/reverse-engineering/04-ppc-eppc.md` (verified System 7.6.1 / 8.1 / 9.2.2
 //   ADSP and `eppc://` TCP 3031 framing, `'LPRT'` exact port resolution, `'timo'` reply gating).
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 public import AppleTalkCore
 public import PPCToolbox
 

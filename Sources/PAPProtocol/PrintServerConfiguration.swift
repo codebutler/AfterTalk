@@ -10,10 +10,10 @@
 // - Inside AppleTalk, Second Edition (1990), Chapter 14: Print Spooling Architecture (pp. 14-7–14-12)
 // - RFC 1179: Line Printer Daemon Protocol (LPR/LPD, TCP port 515)
 
-#if os(WASI)
-public import FoundationEssentials
-#else
+#if !os(WASI)
 public import Foundation
+#else
+import Foundation
 #endif
 
 /// Validation errors thrown while constructing a ``PrintServerServiceConfiguration``.

@@ -21,10 +21,14 @@ struct TextViewerDialog: Screen {
     @UIBuilder var body: Void {
         if session.showTextViewer {
             let title = session.textViewerFileName.isEmpty ? "Viewer" : session.textViewerFileName
+            let vpWidth = ImGui.GetMainViewport()?.pointee.Size.x ?? 1440
+            let viewerPos = PlatformBridge.initialWindowPosition(for: .textViewer, viewportWidth: vpWidth)
             Window("\(title)###textviewer_\(session.id)",
                    open: session.$showTextViewer,
                    size: ImVec2(580, 440),
-                   sizeCondition: .firstUseEver) { [self] in
+                   sizeCondition: .firstUseEver,
+                   position: viewerPos,
+                   positionCondition: .firstUseEver) { [self] in
                 OnWindowFocused { [self] in
                     appState?._focusedWindow = .textViewer(session)
                 }

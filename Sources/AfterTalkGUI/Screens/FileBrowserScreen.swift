@@ -105,7 +105,12 @@ struct FileBrowserScreen: Screen {
             let height = max(200, Float(rect.bottom - rect.top))
             return (ImVec2(width, height), ImVec2(Float(rect.left), Float(rect.top)))
         }
-        return (ImVec2(580, 360), nil)
+        let openIndex = max(0, (appState?.browserSessions.filter(\.isOpen).count ?? 1) - 1)
+        let vpWidth = ImGui.GetMainViewport()?.pointee.Size.x ?? 1440
+        return (
+            PlatformBridge.initialBrowserWindowSize(viewportWidth: vpWidth),
+            PlatformBridge.initialWindowPosition(for: .fileBrowser(openIndex: openIndex), viewportWidth: vpWidth)
+        )
     }
 
     // MARK: - Icon Grid View

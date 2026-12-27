@@ -11,11 +11,7 @@
 // 4. Double-pass DES challenge-response with the verified `keyPstr[7..14]` / `keyPstr[0..7]`
 //    overlap quirk (`FUN_1000bf8c @ 0x1000bf8c`).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Utilities
 
 /// Authentic Timbuktu Pro password hashing, scrambling, and DES challenge-response engine.

@@ -15,11 +15,7 @@
 // rect/CLUT streaming, and all core admin opcodes (`0x12`, `0x16`, `0x1E`, `0x1F`,
 // `0x26`, `0x29`, `0x2C`, `0x2D`->`0x2E`, `0x3D`, `0x41`, `0x42`, `0x0C`, `0x7D02`).
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 public import AppleTalkCore
 import Utilities
 

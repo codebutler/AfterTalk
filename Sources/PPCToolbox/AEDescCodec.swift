@@ -17,11 +17,7 @@
 // - System 7.6.1 / Mac OS 8.1 `System` -> `PACK 8` (`AevtMgr`) & `scod -16463` (Process Mgr).
 // - Mac OS 9.2.2 `System` -> `PACK 8` (`AevtMgr`) & `CarbonLib` PEF (`AEFlattenDesc`).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Utilities
 
 /// Errors thrown while encoding or decoding binary `AEDesc` / `'aevt'` wire payloads.

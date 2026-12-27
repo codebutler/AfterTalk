@@ -20,5 +20,6 @@ logs/
 *.profraw
 finder-smb-attempt.log
 .build-wasm/
+.build-wasm-gui/
 __pycache__/
 *.pyc

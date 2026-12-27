@@ -143,7 +143,7 @@ public enum MetadataWriter {
 
         let updated = transform(existing)
         do {
-            try updated.write(to: sidecar, options: .atomic)
+            try updated.writeAtomicallyIfSupported(to: sidecar)
         } catch {
             throw TransferError.metadataFailed(
                 "could not write \(sidecar.lastPathComponent): \(error.localizedDescription)")

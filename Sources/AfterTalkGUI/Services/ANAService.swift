@@ -412,8 +412,8 @@ final class ANAService {
 
                     // 2. Concurrently run unauthenticated IPv4 UDP port 3283 subnet probe (`0x15` -> `0x06`).
                     group.addTask {
-                        if let udpFound = try? await ANAClient.discoverUDPClients(timeout: .milliseconds(750)) {
-                            return (udpFound.map(\.endpoint), nil, false)
+                        if let udpFound = await PlatformBridge.discoverANAUDPClients(timeout: .milliseconds(750)) {
+                            return (udpFound, nil, false)
                         }
                         return ([], nil, false)
                     }
@@ -511,7 +511,7 @@ final class ANAService {
             var statusLabel = "Available"
             var locked = false
 
-            if let beacon = try? await ANAClient.pollStatusUDP(host: trimmedHost, port: port, timeout: .seconds(2)) {
+            if let beacon = await PlatformBridge.pollANAUDPStatus(host: trimmedHost, port: port, timeout: .seconds(2)) {
                 if !beacon.computerName.isEmpty { displayName = beacon.computerName }
                 statusLabel = beacon.activity.description
                 locked = beacon.isScreenLocked
@@ -1163,7 +1163,7 @@ final class ANAService {
                 let session: ANASession
                 switch machine.endpoint.transportAddress {
                 case .udp(let host, let port):
-                    session = try await ANAClient.connectUDP(
+                    session = try await PlatformBridge.connectANAUDP(
                         host: host,
                         port: port,
                         name: machine.endpoint.name,
@@ -1523,48 +1523,6 @@ final class ANAService {
         useHelper: Bool,
         localSocket: UInt8
     ) throws -> (io: any AppleTalkDatagramIO, openSpec: String, displayIface: String) {
-        let lower = interface.lowercased()
-        if TashTalkConstants.isTashTalkInterface(interface),
-           let devPath = TashTalkConstants.parseSpec(interface) {
-            let spec = TashTalkConstants.interfaceString(device: devPath)
-            return (TashTalkService(devicePath: devPath), spec, spec)
-        }
-        if lower == "ltoudp" || lower.hasPrefix(LToUDPConstants.interfacePrefix) {
-            let parsed = lower == "ltoudp" ? nil : LToUDPConstants.parseSpec(interface)
-            let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
-            let port = parsed?.port ?? LToUDPConstants.defaultPort
-            let spec = LToUDPConstants.interfaceString(group: group, port: port)
-            return (LToUDPService(group: group, port: port), spec, spec)
-        }
-        if lower.hasPrefix(AURPConstants.interfacePrefix),
-           let parsed = AURPConstants.parseSpec(interface) {
-            let spec = AURPConstants.interfaceString(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort
-            )
-            return (
-                AURPTunnelService(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                ),
-                spec,
-                spec
-            )
-        }
-
-        #if os(macOS)
-        let defaultIface = "en0"
-        #else
-        let defaultIface = "eth0"
-        #endif
-        let effective = interface.isEmpty ? defaultIface : interface
-        #if os(macOS)
-        if useHelper {
-            return (XPCDDPDatagramIO(socket: localSocket), effective, effective)
-        }
-        #endif
-        return (LocalAppleTalkService(), effective, effective)
+        try PlatformBridge.makeANADatagramIO(interface: interface, useHelper: useHelper, localSocket: localSocket)
     }
 }

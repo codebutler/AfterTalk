@@ -676,7 +676,7 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
     }
 }
 
-#else
+#elseif os(Linux)
 
 import Foundation
 import CSDL3

@@ -205,7 +205,7 @@ var packageTargets: [Target] = [
         name: "RetroProxy",
         dependencies: [
             .product(name: "Logging", package: "swift-log"),
-            .product(name: "SwiftSoup", package: "SwiftSoup"),
+            .product(name: "SwiftSoup", package: "SwiftSoup", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
@@ -291,7 +291,7 @@ var packageTargets: [Target] = [
             "AFPProtocol",
             "AFPServer",
             "AFPSession",
-            "AFPFuse",
+            .target(name: "AFPFuse", condition: .when(platforms: nonWASI)),
             "AfterTalkClient",
             "AppleTalkCore",
             "AppleTalkRouter",
@@ -573,7 +573,7 @@ packageDependencies.append(
     .package(url: "https://github.com/getsentry/sentry-cocoa", from: "9.38.0")
 )
 crashReportingDependencies.append(
-    .product(name: "Sentry-WithoutUIKitOrAppKit", package: "sentry-cocoa")
+    .product(name: "Sentry-WithoutUIKitOrAppKit", package: "sentry-cocoa", condition: .when(platforms: [.macOS]))
 )
 let enableGUI = true
 #elseif os(Linux)
@@ -584,11 +584,11 @@ packageTargets.append(
         publicHeadersPath: "include"
     )
 )
-crashReportingDependencies.append("CCrashSignalHandler")
-crashReportingDependencies.append(.product(name: "NIOCore", package: "swift-nio"))
-crashReportingDependencies.append(.product(name: "NIOPosix", package: "swift-nio"))
-crashReportingDependencies.append(.product(name: "NIOHTTP1", package: "swift-nio"))
-crashReportingDependencies.append(.product(name: "NIOSSL", package: "swift-nio-ssl"))
+crashReportingDependencies.append(.target(name: "CCrashSignalHandler", condition: .when(platforms: [.linux])))
+crashReportingDependencies.append(.product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: [.linux])))
+crashReportingDependencies.append(.product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: [.linux])))
+crashReportingDependencies.append(.product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: [.linux])))
+crashReportingDependencies.append(.product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: [.linux])))
 
 let sdl3PkgConfigPaths = [
     "/usr/local/lib/pkgconfig/sdl3.pc",
@@ -597,9 +597,10 @@ let sdl3PkgConfigPaths = [
     "/usr/lib/x86_64-linux-gnu/pkgconfig/sdl3.pc",
 ]
 let enableGUI = ProcessInfo.processInfo.environment["AFTERTALK_ENABLE_LINUX_GUI"] == "1"
+    || ProcessInfo.processInfo.environment["AFTERTALK_ENABLE_WASM_GUI"] == "1"
     || sdl3PkgConfigPaths.contains { FileManager.default.fileExists(atPath: $0) }
 #else
-let enableGUI = false
+let enableGUI = ProcessInfo.processInfo.environment["AFTERTALK_ENABLE_WASM_GUI"] == "1"
 #endif
 
 // Privacy-preserving cross-platform crash reporting (sentry-cocoa on macOS,
@@ -631,18 +632,20 @@ if enableGUI {
         "AFPProtocol",
         "AFPServer",
         "AFPSession",
-        "AFPFuse",
+        .target(name: "AFPFuse", condition: .when(platforms: [.linux])),
         "AfterTalkClient",
         "AfterTalkMCP",
         "AppleTalkCore",
         "AppleTalkRouter",
         "AppleTalkP2P",
         "AppleNetworkAssistant",
+        "TimbuktuProtocol",
         "ClassicMacArchives",
         "CrashReporting",
         "MacIPGateway",
         "PAPProtocol",
         "PPCToolbox",
+        "AppleScriptEngine",
         "TimeServer",
         "ARAPServer",
         "NetBootServer",
@@ -656,29 +659,58 @@ if enableGUI {
         packageDependencies.append(.package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"))
         guiDependencies.append(.product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])))
     }
+    let isWasmGUI = ProcessInfo.processInfo.environment["AFTERTALK_ENABLE_WASM_GUI"] == "1"
+    var guiExcludes: [String] = [
+        "Info.plist",
+        "Info-MAS.plist",
+        "AfterTalk.entitlements",
+        "AfterTalk.debug.entitlements",
+        "Resources/AppIcon.icon",
+        "Resources/AppIcon.icns",
+    ]
+    if isWasmGUI {
+        // Desktop-only capture harness, native MCP host backend, OS mount/NetBoot daemons,
+        // and native executable entry point are excluded cleanly at the package manifest level
+        // rather than wrapping dozens of native files in `#if !os(WASI)`.
+        guiExcludes.append(contentsOf: [
+            "main.swift",
+            "Rendering/AppResources.swift",
+            "Utilities/StatusBarController.swift",
+            "Utilities/ScreenshotCapture",
+            "AppState/AppState+MCP.swift",
+            "Screens/MCPActivityScreen.swift",
+            "Screens/Settings/SettingsMCPTab.swift",
+            "Services/MCPBridgeService.swift",
+            "Services/MCPBridgeService+Demo.swift",
+            "Services/GUIMCPBackend.swift",
+            "Services/GUIMCPBackend+GUIBridge.swift",
+            "Services/GUIMCPBackend+PacketMonitor.swift",
+            "Services/GUIMCPBackend+ServiceActions.swift",
+            "Services/GUIMCPBackend+Services.swift",
+            "Services/FSKitMountService.swift",
+            "Services/NetBootSharingService.swift",
+        ])
+    }
     packageTargets.append(
-        // GUI client (macOS Metal / Linux SDL3 + OpenGL3)
+        // GUI client (macOS Metal / Linux SDL3 + OpenGL3 / WASI WebGL2)
         .executableTarget(
             name: "AfterTalkGUI",
             dependencies: guiDependencies,
-            exclude: [
-                "Info.plist",
-                "Info-MAS.plist",
-                "AfterTalk.entitlements",
-                "AfterTalk.debug.entitlements",
-                "Resources/AppIcon.icon",
-                "Resources/AppIcon.icns",
-            ],
+            exclude: guiExcludes,
             resources: [
                 .copy("Resources/Icons"),
                 .copy("Resources/Fonts"),
             ],
             swiftSettings: [
                 .interoperabilityMode(.Cxx),
-            ],
+                .enableExperimentalFeature("Extern"),
+            ] + (ProcessInfo.processInfo.environment["AFTERTALK_WASM_LIBC_INCLUDE"].map { inc in
+                [SwiftSetting.unsafeFlags(["-Xcc", "-isystem", "-Xcc", inc], .when(platforms: [.wasi]))]
+            } ?? []),
             linkerSettings: [
                 // Work around Swift C++ interop default-arg thunk duplication on Linux x86_64 ld.gold
                 .unsafeFlags(["-Xlinker", "--allow-multiple-definition"], .when(platforms: [.linux])),
+                .unsafeFlags(["-Xclang-linker", "-mexec-model=reactor"], .when(platforms: [.wasi])),
             ]
         )
     )

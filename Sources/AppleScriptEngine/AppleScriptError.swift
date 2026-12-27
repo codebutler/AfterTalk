@@ -10,11 +10,7 @@
 // - *Inside Macintosh: Interapplication Communication* (1993), Ch. 4–6
 //   (Apple Event Manager OSErr / OSStatus reply error codes `'errn'`/`'errs'`).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 /// 1-based line and column coordinates and UTF-8 byte offset within an AppleScript source string.
 public struct AppleScriptSourceLocation: Equatable, Hashable, Sendable, CustomStringConvertible {

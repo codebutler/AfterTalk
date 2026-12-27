@@ -28,12 +28,12 @@ extension AppState {
 
     func refreshInterfaces() {
         refreshSerialDevices()
-        let found = PlatformFactory.activeEthernetInterfaces()
+        let found = PlatformBridge.activeEthernetInterfaces()
         availableInterfaces = found
         interfaceItems = NetworkInterfaceDisplay.items(for: found)
 
         if selectedInterfaceName.isEmpty || !found.contains(selectedInterfaceName) {
-            if let def = PlatformFactory.defaultEthernetInterface(), found.contains(def) {
+            if let def = PlatformBridge.defaultEthernetInterface(), found.contains(def) {
                 selectedInterfaceName = def
             } else {
                 selectedInterfaceName = found.first ?? ""

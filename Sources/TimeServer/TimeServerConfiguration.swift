@@ -10,10 +10,10 @@
 //   default local wall-clock epoch mode and standalone ATP socket `204` (`0xCC`).
 // - RFC 4330 §4 & §6 / RFC 5905 §8: SNTP UDP port `123`, stratum `1`, Reference ID `"LOCL"`.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
+#if !os(WASI)
 public import Foundation
+#else
+import Foundation
 #endif
 
 /// Validation errors thrown when constructing a ``TimeServerServiceConfiguration``.

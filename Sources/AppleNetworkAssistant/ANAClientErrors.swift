@@ -7,10 +7,10 @@
 // - 4-Tier Auth (`0x7D01` -> `0x7D00` / `0x7D02`): `Remote Desktop` `FUN_0000b08c`.
 // - Screen Sharing & ARQ: `0x23` (`Handler_0x23`), `0x03` (`FUN_00003244`), `0x05` (`FUN_00035ea0`).
 
-#if os(WASI)
-import FoundationEssentials
-#else
+#if !os(WASI)
 public import Foundation
+#else
+import Foundation
 #endif
 
 // MARK: - Client Errors

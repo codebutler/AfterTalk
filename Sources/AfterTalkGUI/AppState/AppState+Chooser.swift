@@ -266,18 +266,7 @@ extension AppState {
     }
 
     private func makeDatagramIO(forInterface iface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
-        let mode: RuntimeMode
-        #if os(macOS)
-        mode = useXPC ? .xpc : .standalone
-        #else
-        _ = useXPC
-        mode = .standalone
-        #endif
-        if let transport = try? AppleTalkDatagramOpener.resolveTransport(interface: iface),
-           let built = try? AppleTalkDatagramOpener.make(transport: transport, mode: mode, replySocket: replySocket) {
-            return built.io
-        }
-        return LocalAppleTalkService()
+        PlatformBridge.makeAppleTalkDatagramIO(interface: iface, replySocket: replySocket, useXPC: useXPC)
     }
 
     func refreshSelectedPrinterStatus() {

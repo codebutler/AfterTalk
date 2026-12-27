@@ -45,11 +45,16 @@ struct MainWindowScreen: Screen {
             max(404, state.mainWindowExpandedSize.y)
         )
 
+        let vpWidth = ImGui.GetMainViewport()?.pointee.Size.x ?? 1440
+        let initialPosition = PlatformBridge.initialWindowPosition(for: .mainChooser, viewportWidth: vpWidth)
+
         Window(
             "AfterTalk\(AfterTalkWindowID.main)",
             open: state.$showMainWindow,
             size: isCompact ? nil : targetExpandedSize,
             sizeCondition: restoreSizeNow ? .always : .firstUseEver,
+            position: initialPosition,
+            positionCondition: .firstUseEver,
             minSize: isCompact ? nil : ImVec2(minExpandedW, 404),
             maxSize: isCompact ? nil : ImVec2(1400, 960),
             isPalette: false,

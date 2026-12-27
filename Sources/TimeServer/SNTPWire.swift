@@ -16,11 +16,7 @@
 //   - §7.2–§7.3: Packet Header Format & Variables
 //   - §8: On-Wire Protocol (T1 Originate, T2 Receive, T3 Transmit, T4 Destination exchange)
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - SNTP / NTP Constants
 

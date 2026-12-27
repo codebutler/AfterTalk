@@ -10,9 +10,9 @@
 //   handshake deadlines: SMTP (RFC 3207), IMAP (RFC 2595 §3 / RFC 3501 §6.2.1),
 //   and POP3 (RFC 2595 §4 / RFC 1939).
 
+#if !os(WASI)
 public import Foundation
 import Logging
-#if !os(WASI)
 import NIOCore
 import NIOPosix
 import NIOSSL
@@ -21,11 +21,8 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #endif
-#endif
 
 private let tlsBridgeLogger = Logger(label: "com.codebutler.aftertalk.retroproxy.tls")
-
-#if !os(WASI)
 
 /// Actor-isolated SwiftNIO multi-port TCP-to-TLS bridge managing one listening socket
 /// per enabled ``TLSBridgeForwardRule``.

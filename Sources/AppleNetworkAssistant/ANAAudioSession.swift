@@ -14,11 +14,7 @@
 //   - `FUN_00004bf2 @ 0x4bf2`: `0x0033` receive filter (`FUN_0000614e`) & 8-slot `SndChannel` ring.
 //   - `FUN_00005cee @ 0x5cee`: `0x0033` transmit chunker (`<= 512` B per packet).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Logging
 
 // MARK: - Audio Session Mode, Configuration & Telemetry

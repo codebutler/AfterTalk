@@ -13,11 +13,7 @@
 //   Mac OS 9.2.2 `AppleScript` `'aeut'` resource ID `0` (31,646 B) verified in
 //   `docs/reverse-engineering/04-ppc-eppc.md` §3.4.
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 public import PPCToolbox
 
 /// A resolved Apple Event verb definition (event class, event ID, parameter keyword map,

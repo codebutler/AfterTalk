@@ -21,11 +21,7 @@
 // - Later Apple LaserWriter 8.6+ / OS X LPR streaming clients may also send byte count `0`
 //   (`0x03 0 <name>\n`) and signal completion via TCP write half-close (EOF).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Utilities
 
 // MARK: - Constants

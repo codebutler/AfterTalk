@@ -26,11 +26,7 @@
 //   - *Inside Macintosh: Macintosh Toolbox Essentials* (1992): Ch. 2 (`EventRecord`, `GetKeys` 128-bit `KeyMap`,
 //     Fig. 2-10 ADB virtual keycodes, Table 2-2 `EventModifiers`)
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 public import AppleTalkCore
 import Utilities
 

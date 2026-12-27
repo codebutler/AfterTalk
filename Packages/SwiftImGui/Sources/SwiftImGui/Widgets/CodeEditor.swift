@@ -11,6 +11,8 @@ import CImGui
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(WASILibc)
+import WASILibc
 #endif
 
 /// A single styled UTF-8 byte span produced by a syntax highlighter for ``SyntaxHighlightedCodeEditor``.

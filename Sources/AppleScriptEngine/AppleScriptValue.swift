@@ -10,11 +10,7 @@
 //   Ch. 3 ("Values and Constants"), Ch. 4 ("Operators and Coercions").
 // - *Inside Macintosh: Interapplication Communication* (1993), Ch. 3 (`AEDesc` types).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 public import PPCToolbox
 
 /// A runtime AppleScript value, bridging local interpreter data structures and

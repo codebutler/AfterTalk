@@ -42,82 +42,44 @@ enum AppFonts {
     /// onConfigure closure so the ImGui context is ready.
     static func load(dpiScale: Float) {
         // Charcoal 16px (system font), 15px (compact Control-Strip toolbar), & 13px (small labels)
-        if let url = AppResources.bundle.url(forResource: "Charcoal", withExtension: "ttf", subdirectory: "Fonts") {
-            charcoal = CImGui_LoadFontFromFile(url.path, 16.0 * dpiScale)
-            charcoalToolbar = CImGui_LoadFontFromFile(url.path, 15.0 * dpiScale)
-            charcoalSmall = CImGui_LoadFontFromFile(url.path, 13.0 * dpiScale)
-        }
+        charcoal = PlatformBridge.loadBundledFont(named: "Charcoal", ext: "ttf", pixelSize: 16.0 * dpiScale)
+        charcoalToolbar = PlatformBridge.loadBundledFont(named: "Charcoal", ext: "ttf", pixelSize: 15.0 * dpiScale)
+        charcoalSmall = PlatformBridge.loadBundledFont(named: "Charcoal", ext: "ttf", pixelSize: 13.0 * dpiScale)
+
         // Geneva 12px (captions/icon labels), 13px (tables), & 15px (Chooser icon captions) — rasterized at native DPI.
-        if let url = AppResources.bundle.url(forResource: "Geneva", withExtension: "ttf", subdirectory: "Fonts") {
-            geneva = CImGui_LoadFontFromFile(url.path, 12.0 * dpiScale)
-            genevaList = CImGui_LoadFontFromFile(url.path, 13.0 * dpiScale)
-            genevaMedium = CImGui_LoadFontFromFile(url.path, 15.0 * dpiScale)
-        }
-        // Classic Mac Monaco / Menlo / SF Mono (macOS) or DejaVu/Liberation Mono (Linux)
-        let monoCandidates = [
-            "/System/Library/Fonts/Monaco.ttf",
-            "/System/Library/Fonts/Menlo.ttc",
-            "/System/Library/Fonts/SFNSMono.ttf",
-            "/System/Library/Fonts/Courier.ttc",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-        ]
-        for path in monoCandidates where FileManager.default.fileExists(atPath: path) {
-            if let loaded = CImGui_LoadFontFromFile(path, 12.0 * dpiScale) {
-                monospace = loaded
-                // Classic Monaco.ttf omits several Unicode arrows (e.g. U+2190 '←') and symbols;
-                // merge Menlo.ttc as a fallback so Monaco renders all Classic glyphs while missing
-                // Unicode arrows/operators fall back cleanly instead of showing '?'.
-                if path == "/System/Library/Fonts/Monaco.ttf"
-                    && FileManager.default.fileExists(atPath: "/System/Library/Fonts/Menlo.ttc") {
-                    _ = CImGui_MergeFontFromFile("/System/Library/Fonts/Menlo.ttc", 12.0 * dpiScale)
-                }
-                break
-            }
-        }
+        geneva = PlatformBridge.loadBundledFont(named: "Geneva", ext: "ttf", pixelSize: 12.0 * dpiScale)
+        genevaList = PlatformBridge.loadBundledFont(named: "Geneva", ext: "ttf", pixelSize: 13.0 * dpiScale)
+        genevaMedium = PlatformBridge.loadBundledFont(named: "Geneva", ext: "ttf", pixelSize: 15.0 * dpiScale)
+
+        // Classic Mac Monaco / Menlo / SF Mono (macOS), DejaVu/Liberation Mono (Linux), or built-in vector mono (WASI)
+        monospace = PlatformBridge.loadSystemMonospaceFont(pixelSize: 12.0 * dpiScale)
+
         // Serif font for SimpleText Times / New York / Palatino runs
-        let serifCandidates = [
+        serif = PlatformBridge.loadOptionalFont(fromPaths: [
             "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
             "/System/Library/Fonts/Supplemental/Georgia.ttf",
             "/System/Library/Fonts/NewYork.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
             "/usr/share/fonts/TTF/DejaVuSerif.ttf",
-        ]
-        for path in serifCandidates where FileManager.default.fileExists(atPath: path) {
-            if let loaded = CImGui_LoadFontFromFile(path, 16.0 * dpiScale) {
-                serif = loaded
-                break
-            }
-        }
+        ], pixelSize: 16.0 * dpiScale)
+
         // Sans-serif italic for SimpleText italic runs
-        let italicCandidates = [
+        italic = PlatformBridge.loadOptionalFont(fromPaths: [
             "/System/Library/Fonts/Supplemental/Arial Italic.ttf",
             "/System/Library/Fonts/Supplemental/Verdana Italic.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
             "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf",
-        ]
-        for path in italicCandidates where FileManager.default.fileExists(atPath: path) {
-            if let loaded = CImGui_LoadFontFromFile(path, 16.0 * dpiScale) {
-                italic = loaded
-                break
-            }
-        }
+        ], pixelSize: 16.0 * dpiScale)
+
         // Serif italic for SimpleText Times / New York italic runs
-        let serifItalicCandidates = [
+        serifItalic = PlatformBridge.loadOptionalFont(fromPaths: [
             "/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf",
             "/System/Library/Fonts/Supplemental/Georgia Italic.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
             "/usr/share/fonts/TTF/DejaVuSerif-Italic.ttf",
-        ]
-        for path in serifItalicCandidates where FileManager.default.fileExists(atPath: path) {
-            if let loaded = CImGui_LoadFontFromFile(path, 16.0 * dpiScale) {
-                serifItalic = loaded
-                break
-            }
-        }
+        ], pixelSize: 16.0 * dpiScale)
     }
 }
