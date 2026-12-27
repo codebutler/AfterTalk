@@ -852,7 +852,7 @@ swift test
 
 ### Test Matrix & Classic Mac QEMU Lab
 
-AfterTalk maintains a declarative 16-subsystem test catalog ([`docs/test-matrix/catalog.json`](test-matrix/catalog.json)), a static zero-dependency status dashboard ([`docs/test-matrix/index.html`](test-matrix/index.html)), and a pure-Python multi-VM QEMU lab harness ([`scripts/vm-lab/aft-vm-lab`](../scripts/vm-lab/aft-vm-lab)) targeting System 7.5.5, System 7.6.1 & Mac OS 8.1 (`q800` m68k), Mac OS 9.2.2 (`mac99` PPC), macOS, Linux, and WASI. See [`docs/Testing/VM_LAB_SETUP.md`](Testing/VM_LAB_SETUP.md) for golden-image preparation and usage.
+AfterTalk maintains a declarative 17-subsystem test catalog ([`docs/test-matrix/catalog.json`](test-matrix/catalog.json)), a static zero-dependency status dashboard ([`docs/test-matrix/index.html`](test-matrix/index.html)), and a pure-Python multi-VM lab harness ([`scripts/vm-lab/aft-vm-lab`](../scripts/vm-lab/aft-vm-lab)) targeting 10 platforms: modern hosts (macOS, Linux), System 6.0.8 (`Snow`/`Mini vMac` over LToUDP), System 7.5.5, System 7.6.1 & Mac OS 8.1 (`q800` m68k), Mac OS 9.2.2 & Mac OS X 10.4 Tiger (`mac99` PPC), stretch target Apple IIgs GS/OS 6.0.1 (`GSport`/`KEGS` over LToUDP), and WebAssembly (WASI). See [`docs/Testing/VM_LAB_SETUP.md`](Testing/VM_LAB_SETUP.md) or run `./scripts/vm-lab/aft-vm-lab setup-guide` for golden-image preparation and usage.
 
 ```bash
 # View the interactive Test Matrix dashboard locally

@@ -14,7 +14,7 @@
         <div>
           <h1 id="matrix-title">AfterTalk Exhaustive Test Matrix</h1>
           <p class="subtitle" id="matrix-subtitle">
-            16 Subsystems &middot; Modern Hosts, Phase 1 m68k (q800), Phase 2 PPC (mac99) &amp; WASI
+            17 Subsystems &middot; Hosts, System 6.0.8, Phase 1 m68k (q800), Mac OS 9.2.2 &amp; OS X 10.4 (mac99), Apple IIgs &amp; WASI
           </p>
         </div>
       </div>
@@ -77,14 +77,16 @@
         </div>
 
         <select id="area-filter" aria-label="Filter by subsystem">
-          <option value="all">All 16 Subsystems</option>
+          <option value="all">All 17 Subsystems</option>
         </select>
 
         <select id="target-filter" aria-label="Filter by target OS">
-          <option value="all">All Targets</option>
+          <option value="all">All Targets (10)</option>
           <option value="phase1-m68k">Phase 1 m68k (7.5.5, 7.6.1 &amp; 8.1)</option>
-          <option value="phase1-all">Phase 1 Full (Hosts + m68k + WASM)</option>
           <option value="phase2-ppc">Phase 2 PPC (9.2.2)</option>
+          <option value="phase3-new">Phase 3 Targets (6.0.8, 10.4 Tiger &amp; IIgs)</option>
+          <option value="ltoudp">LocalTalk / LToUDP (6.0.8 &amp; IIgs)</option>
+          <option value="phase1-all">Phase 1 Full (Hosts + m68k + WASM)</option>
         </select>
 
         <select id="status-filter" aria-label="Filter by cell status">
@@ -101,6 +103,7 @@
         <div class="pill-group" role="group" aria-label="Quick filters">
           <button type="button" class="pill-btn active" data-quick="all">All</button>
           <button type="button" class="pill-btn" data-quick="phase1-m68k">Phase 1 m68k (q800)</button>
+          <button type="button" class="pill-btn" data-quick="phase3-new">Phase 3 (6.0.8 / 10.4 / IIgs)</button>
           <button type="button" class="pill-btn" data-quick="failures">Failures Only</button>
           <button type="button" class="pill-btn" data-quick="untested">Untested</button>
           <button type="button" class="pill-btn" data-quick="planned">Planned</button>

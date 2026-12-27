@@ -27,7 +27,12 @@ from results_store import (
     utc_now_iso,
 )
 from vm_profiles import (
+    LTOUDP_MULTICAST_GROUP,
+    LTOUDP_PORT,
     PHASE1_VMS,
+    build_disk_clone_argv,
+    build_emulator_argv,
+    build_gsport_config,
     build_overlay_argv,
     build_qemu_argv,
     default_macemu_dir,
@@ -39,6 +44,7 @@ from vm_profiles import (
     get_profile,
     load_manifest,
     needs_sudo_for_network,
+    resolve_emulator_binary,
     wrap_socket_vmnet_argv,
 )
 
@@ -126,9 +132,12 @@ def _pcap_path_for_segment(base_pcap: Optional[Path], segment: str, multi_segmen
 
 
 def _segments_for_plans(vm_ids: List[str], topology: str) -> List[str]:
+    qemu_ids = [vm_id for vm_id in vm_ids if get_profile(vm_id).is_qemu]
+    if not qemu_ids:
+        return []
     if topology == "multi-zone":
         segments: List[str] = []
-        for vm_id in vm_ids:
+        for vm_id in qemu_ids:
             seg = get_profile(vm_id).zone_segment
             if seg not in segments:
                 segments.append(seg)
@@ -236,13 +245,93 @@ def plan_vm_launch(
         for idx, seg in enumerate(segments):
             hub_ports.setdefault(seg, 15000 + idx)
         for idx, vm_id in enumerate(vm_ids):
-            canonical = get_profile(vm_id).id
-            vm_ports.setdefault(canonical, 15100 + idx)
+            prof = get_profile(vm_id)
+            if prof.is_qemu:
+                vm_ports.setdefault(prof.id, 15100 + idx)
 
     plans: List[Dict[str, Any]] = []
     for vm_id in vm_ids:
         profile = get_profile(vm_id)
         ventry = manifest_vms.get(profile.id, {})
+        vm_run_dir = rdir / profile.id
+
+        # Non-QEMU vintage LToUDP emulators (System 6.0.8 via Snow/Mini vMac, Apple IIgs via GSport/KEGS).
+        # Never mutate golden images: always clone the disk into runtime_dir before launch.
+        if not profile.is_qemu:
+            if netboot:
+                raise ValueError(
+                    f"Classic Mac NetBoot 2.0 (--netboot) requires a New World PowerPC mac99 profile, "
+                    f"not '{profile.id}' ({profile.emulator})."
+                )
+            default_disk_name = profile.disk_candidates[0] if profile.disk_candidates else "disk.img"
+            base_disk = Path(ventry.get("disk", vdir / profile.id / default_disk_name))
+            rom_str = ventry.get("rom")
+            default_rom_name = profile.rom_candidates[0] if profile.rom_candidates else "rom.bin"
+            rom_path = Path(rom_str) if (profile.needs_rom and rom_str) else (vdir / profile.id / default_rom_name if profile.needs_rom else None)
+
+            disk_suffix = base_disk.suffix or ".img"
+            runtime_disk = vm_run_dir / f"{profile.id}-disk{disk_suffix}"
+            config_file = (vm_run_dir / f"{profile.id}-config.txt") if profile.id == "a2gs" else None
+            pid_file = vm_run_dir / f"{profile.id}.pid"
+            log_file = vm_run_dir / f"{profile.id}.log"
+
+            emulator_bin = resolve_emulator_binary(profile)
+            overlay_argv = build_disk_clone_argv(base_disk, runtime_disk, host_platform=host_platform)
+            emu_argv = build_emulator_argv(
+                profile,
+                runtime_disk=runtime_disk,
+                rom_path=rom_path,
+                config_path=config_file,
+                headed=headed,
+                emulator_bin=emulator_bin,
+            )
+            ltoudp_endpoint = f"ltoudp://{LTOUDP_MULTICAST_GROUP}:{LTOUDP_PORT}"
+            plans.append(
+                {
+                    "id": profile.id,
+                    "label": profile.label,
+                    "phase": profile.phase,
+                    "arch": profile.arch,
+                    "emulator": profile.emulator,
+                    "transport": profile.transport,
+                    "mac": profile.mac,
+                    "vncDisplay": None,
+                    "vncPort": None,
+                    "topology": "ltoudp",
+                    "userNet": False,
+                    "rootlessL2": False,
+                    "socketVmnet": False,
+                    "socketVmnetPath": None,
+                    "socketVmnetClient": None,
+                    "netboot": False,
+                    "netbootIso": None,
+                    "l2Segment": None,
+                    "l2HubPort": None,
+                    "l2VmPort": None,
+                    "l2Interface": None,
+                    "ltoudpEndpoint": ltoudp_endpoint,
+                    "needsSudo": False,
+                    "zoneSegment": profile.zone_segment,
+                    "coldBoot": True,
+                    "backingFormat": "raw",
+                    "source": ventry.get("source", "missing"),
+                    "baseDisk": str(base_disk),
+                    "overlayDisk": str(runtime_disk),
+                    "rom": str(rom_path) if rom_path else None,
+                    "basePram": None,
+                    "pramCopy": None,
+                    "declrom": None,
+                    "sharedDir": None,
+                    "configFile": str(config_file) if config_file else None,
+                    "qmpSocket": None,
+                    "pidFile": str(pid_file),
+                    "logFile": str(log_file),
+                    "overlayArgv": overlay_argv,
+                    "qemuArgv": emu_argv,
+                    "launchArgv": list(emu_argv),
+                }
+            )
+            continue
 
         base_disk = None if netboot else Path(ventry.get("disk", vdir / profile.id / "disk.qcow2"))
         rom_str = ventry.get("rom")
@@ -254,7 +343,6 @@ def plan_vm_launch(
         shared_str = ventry.get("sharedDir")
         shared_dir = Path(shared_str) if shared_str else None
 
-        vm_run_dir = rdir / profile.id
         overlay_disk = None if netboot else (vm_run_dir / f"{profile.id}-overlay.qcow2")
         pram_copy = vm_run_dir / f"{profile.id}-pram.img" if profile.needs_pram else None
         qmp_socket = vm_run_dir / f"{profile.id}.qmp"
@@ -329,6 +417,8 @@ def plan_vm_launch(
                 "label": profile.label,
                 "phase": profile.phase,
                 "arch": profile.arch,
+                "emulator": profile.emulator,
+                "transport": profile.transport,
                 "mac": profile.mac,
                 "vncDisplay": profile.vnc_display,
                 "vncPort": profile.vnc_port,
@@ -344,6 +434,7 @@ def plan_vm_launch(
                 "l2HubPort": l2_hub_port,
                 "l2VmPort": l2_vm_port,
                 "l2Interface": l2_interface,
+                "ltoudpEndpoint": None,
                 "needsSudo": requires_sudo,
                 "zoneSegment": profile.zone_segment,
                 "coldBoot": cold_boot or netboot or backing_fmt != "qcow2",
@@ -356,6 +447,7 @@ def plan_vm_launch(
                 "pramCopy": str(pram_copy) if pram_copy else None,
                 "declrom": str(declrom_path) if declrom_path else None,
                 "sharedDir": str(shared_dir) if shared_dir else None,
+                "configFile": None,
                 "qmpSocket": str(qmp_socket),
                 "pidFile": str(pid_file),
                 "logFile": str(log_file),
@@ -496,36 +588,37 @@ def lab_up(
     hub_plans: List[Dict[str, Any]] = []
     if effective_rootless:
         segments = _segments_for_plans(vm_ids, topology)
-        canonical_ids = [get_profile(v).id for v in vm_ids]
-        if dry_run:
-            for idx, seg in enumerate(segments):
-                l2_hub_ports[seg] = 15000 + idx
-            for idx, cid in enumerate(canonical_ids):
-                l2_vm_ports[cid] = 15100 + idx
-        else:
-            allocated = _allocate_ephemeral_udp_ports(len(segments) + len(canonical_ids))
-            for seg, port in zip(segments, allocated[: len(segments)]):
-                l2_hub_ports[seg] = port
-            for cid, port in zip(canonical_ids, allocated[len(segments) :]):
-                l2_vm_ports[cid] = port
+        canonical_ids = [get_profile(v).id for v in vm_ids if get_profile(v).is_qemu]
+        if segments:
+            if dry_run:
+                for idx, seg in enumerate(segments):
+                    l2_hub_ports[seg] = 15000 + idx
+                for idx, cid in enumerate(canonical_ids):
+                    l2_vm_ports[cid] = 15100 + idx
+            else:
+                allocated = _allocate_ephemeral_udp_ports(len(segments) + len(canonical_ids))
+                for seg, port in zip(segments, allocated[: len(segments)]):
+                    l2_hub_ports[seg] = port
+                for cid, port in zip(canonical_ids, allocated[len(segments) :]):
+                    l2_vm_ports[cid] = port
 
-        peers_by_segment: Dict[str, List[int]] = {seg: [] for seg in segments}
-        for cid in canonical_ids:
-            seg = get_profile(cid).zone_segment if topology == "multi-zone" else "shared"
-            peers_by_segment[seg].append(l2_vm_ports[cid])
+            peers_by_segment: Dict[str, List[int]] = {seg: [] for seg in segments}
+            for cid in canonical_ids:
+                seg = get_profile(cid).zone_segment if topology == "multi-zone" else "shared"
+                peers_by_segment[seg].append(l2_vm_ports[cid])
 
-        multi_seg = len(segments) > 1
-        for seg in segments:
-            seg_pcap = _pcap_path_for_segment(pcap, seg, multi_seg)
-            hub_plans.append(
-                _build_hub_plan(
-                    segment=seg,
-                    hub_port=l2_hub_ports[seg],
-                    peer_ports=peers_by_segment[seg],
-                    runtime_dir=rdir,
-                    pcap_path=seg_pcap,
+            multi_seg = len(segments) > 1
+            for seg in segments:
+                seg_pcap = _pcap_path_for_segment(pcap, seg, multi_seg)
+                hub_plans.append(
+                    _build_hub_plan(
+                        segment=seg,
+                        hub_port=l2_hub_ports[seg],
+                        peer_ports=peers_by_segment[seg],
+                        runtime_dir=rdir,
+                        pcap_path=seg_pcap,
+                    )
                 )
-            )
 
     plans = plan_vm_launch(
         vm_ids,
@@ -575,14 +668,16 @@ def lab_up(
     # Verify prerequisites before launching any VM so partial boots don't happen
     missing: List[str] = []
     needs_qemu_img = False
-    if effective_socket_vmnet:
+    if effective_socket_vmnet and any(p.get("emulator", "qemu") == "qemu" for p in plans):
         if not resolved_vmnet_client.is_file():
             missing.append(f"socket_vmnet_client not found: {resolved_vmnet_client}")
         if not resolved_vmnet_path.exists():
             missing.append(f"socket_vmnet Unix socket not found: {resolved_vmnet_path}")
     for plan in plans:
+        is_qemu = plan.get("emulator", "qemu") == "qemu"
         if not plan["netboot"]:
-            needs_qemu_img = True
+            if is_qemu:
+                needs_qemu_img = True
             if not plan["baseDisk"] or not Path(plan["baseDisk"]).is_file():
                 missing.append(f"{plan['id']}: missing golden disk {plan['baseDisk']}")
         elif plan.get("netbootIso") and not Path(plan["netbootIso"]).is_file():
@@ -591,9 +686,9 @@ def lab_up(
             missing.append(f"{plan['id']}: missing ROM {plan['rom']}")
         if plan["declrom"] and not Path(plan["declrom"]).is_file():
             missing.append(f"{plan['id']}: missing ClassicVirtIO declrom {plan['declrom']}")
-        qemu_bin = plan["qemuArgv"][0]
-        if shutil.which(qemu_bin) is None:
-            missing.append(f"{plan['id']}: {qemu_bin} not found in PATH")
+        emu_bin = plan["qemuArgv"][0]
+        if not (Path(emu_bin).is_file() or shutil.which(emu_bin)):
+            missing.append(f"{plan['id']}: {emu_bin} not found in PATH")
     if needs_qemu_img and shutil.which("qemu-img") is None:
         missing.append("qemu-img not found in PATH")
     if missing:
@@ -621,15 +716,20 @@ def lab_up(
 
     for plan in plans:
         vm_id = plan["id"]
-        vm_run_dir = Path(plan["qmpSocket"]).parent
+        is_qemu = plan.get("emulator", "qemu") == "qemu"
+        vm_run_dir = Path(plan["pidFile"]).parent
         vm_run_dir.mkdir(parents=True, exist_ok=True)
         if plan["sharedDir"]:
             Path(plan["sharedDir"]).mkdir(parents=True, exist_ok=True)
 
-        # Clean stale overlay/socket from any prior crashed run
-        stale_candidates = [plan["qmpSocket"], plan["pidFile"]]
+        # Clean stale overlay/socket/config from any prior crashed run
+        stale_candidates = [plan["pidFile"]]
+        if plan["qmpSocket"]:
+            stale_candidates.append(plan["qmpSocket"])
         if plan["overlayDisk"]:
             stale_candidates.append(plan["overlayDisk"])
+        if plan.get("configFile"):
+            stale_candidates.append(plan["configFile"])
         for stale in stale_candidates:
             p = Path(stale)
             if p.exists():
@@ -638,9 +738,21 @@ def lab_up(
                 except PermissionError:
                     subprocess.run(["sudo", "rm", "-f", str(p)], check=False)
 
-        # Create throwaway CoW overlay backed by immutable golden image (skipped in diskless --netboot mode)
+        # Create throwaway CoW overlay (QEMU) or cloned runtime disk (Snow/Mini vMac/GSport)
         if plan["overlayArgv"]:
-            subprocess.run(plan["overlayArgv"], check=True, capture_output=True, text=True)
+            if is_qemu:
+                subprocess.run(plan["overlayArgv"], check=True, capture_output=True, text=True)
+            else:
+                clone_proc = subprocess.run(plan["overlayArgv"], check=False, capture_output=True, text=True)
+                if clone_proc.returncode != 0:
+                    shutil.copy2(plan["baseDisk"], plan["overlayDisk"])
+
+        # Generate throwaway GSport / KEGS config pointing to cloned runtime disk
+        if plan.get("configFile") and plan.get("rom") and plan.get("overlayDisk"):
+            Path(plan["configFile"]).write_text(
+                build_gsport_config(Path(plan["rom"]), Path(plan["overlayDisk"])),
+                encoding="utf-8",
+            )
 
         # Copy PRAM (or create zeroed 256-byte PRAM if golden PRAM absent)
         if plan["pramCopy"]:
@@ -672,10 +784,33 @@ def lab_up(
         log_fh.close()
 
         serial_pty: Optional[str] = None
-        qmp_sock = Path(plan["qmpSocket"])
         pid_file = Path(plan["pidFile"])
-        deadline = time.monotonic() + 12.0
-        while time.monotonic() < deadline:
+        if is_qemu and plan["qmpSocket"]:
+            qmp_sock = Path(plan["qmpSocket"])
+            deadline = time.monotonic() + 12.0
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    log_tail = ""
+                    try:
+                        log_tail = Path(plan["logFile"]).read_text(encoding="utf-8", errors="replace").strip()
+                    except OSError:
+                        pass
+                    raise RuntimeError(
+                        f"QEMU exited early for VM '{vm_id}' (rc={proc.returncode})"
+                        + (f": {log_tail}" if log_tail else "")
+                    )
+                if qmp_sock.exists():
+                    _ensure_qmp_socket_accessible(qmp_sock, used_sudo=use_sudo)
+                    try:
+                        with QMPClient(qmp_sock, timeout=2.0) as client:
+                            serial_pty = client.get_serial_pty("serial0")
+                        break
+                    except (OSError, QMPError):
+                        pass
+                time.sleep(0.2)
+        else:
+            # Non-QEMU emulator: verify process did not immediately crash and record its PID.
+            time.sleep(0.3)
             if proc.poll() is not None:
                 log_tail = ""
                 try:
@@ -683,18 +818,10 @@ def lab_up(
                 except OSError:
                     pass
                 raise RuntimeError(
-                    f"QEMU exited early for VM '{vm_id}' (rc={proc.returncode})"
+                    f"Emulator exited early for VM '{vm_id}' (rc={proc.returncode})"
                     + (f": {log_tail}" if log_tail else "")
                 )
-            if qmp_sock.exists():
-                _ensure_qmp_socket_accessible(qmp_sock, used_sudo=use_sudo)
-                try:
-                    with QMPClient(qmp_sock, timeout=2.0) as client:
-                        serial_pty = client.get_serial_pty("serial0")
-                    break
-                except (OSError, QMPError):
-                    pass
-            time.sleep(0.2)
+            pid_file.write_text(f"{proc.pid}\n", encoding="utf-8")
 
         actual_pid = proc.pid
         if pid_file.is_file():
@@ -754,15 +881,19 @@ def lab_status(
                     serial_pty = serial_pty or client.get_serial_pty("serial0")
             except (OSError, QMPError):
                 qmp_status = "unreachable"
+        elif alive and not info.get("qmpSocket"):
+            qmp_status = "running (non-QEMU)"
         entries.append(
             {
                 "id": vm_id,
                 "label": info.get("label", vm_id),
+                "emulator": info.get("emulator", "qemu"),
+                "transport": info.get("transport", "ethernet"),
                 "pid": pid,
                 "alive": alive,
                 "qmpStatus": qmp_status,
                 "mac": info.get("mac"),
-                "vnc": f"127.0.0.1:{info.get('vncPort')}",
+                "vnc": f"127.0.0.1:{info.get('vncPort')}" if info.get("vncPort") else None,
                 "topology": info.get("topology"),
                 "userNet": info.get("userNet", False),
                 "rootlessL2": info.get("rootlessL2", False),
@@ -770,6 +901,7 @@ def lab_status(
                 "socketVmnetPath": info.get("socketVmnetPath"),
                 "netboot": info.get("netboot", False),
                 "l2Interface": info.get("l2Interface"),
+                "ltoudpEndpoint": info.get("ltoudpEndpoint"),
                 "serialPty": serial_pty,
                 "sharedDir": info.get("sharedDir"),
                 "qmpSocket": info.get("qmpSocket"),
@@ -835,7 +967,7 @@ def lab_down(
                     pass
 
         # Remove ONLY throwaway runtime artifacts (never golden base images or ~/macemu/ files)
-        for key in ("overlayDisk", "pramCopy", "qmpSocket", "pidFile"):
+        for key in ("overlayDisk", "pramCopy", "configFile", "qmpSocket", "pidFile"):
             p_str = info.get(key)
             if p_str:
                 p = Path(p_str)
