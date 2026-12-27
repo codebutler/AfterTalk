@@ -27,15 +27,21 @@ extension SettingsScreen {
         if snap.isRunning {
             title = "Peer Sharing is on."
             let vis = snap.visibility.displayLabel
-            subtitle = "ID \(snap.fingerprint) · \(vis) · \(PlatinumForm.plural(snap.onlineTrustedCount, "peer")) online · \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
+            subtitle = p2p.statusFeedback.isEmpty
+                ? "ID \(snap.fingerprint) · \(vis) · \(PlatinumForm.plural(snap.onlineTrustedCount, "peer")) online · \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
+                : p2p.statusFeedback
             control = .running { [self] in p2p.stop() }
         } else if p2p.isStarting {
             title = "Starting Peer Sharing..."
-            subtitle = "ID \(snap.fingerprint) · Connecting to signaling relays..."
+            subtitle = p2p.statusFeedback.isEmpty
+                ? "ID \(snap.fingerprint) · Connecting to signaling relays..."
+                : p2p.statusFeedback
             control = .starting { [self] in p2p.stop() }
         } else {
             title = "Peer Sharing is off."
-            subtitle = "ID \(snap.fingerprint) · Connect with Trusted Peers over the Internet."
+            subtitle = p2p.statusFeedback.isEmpty
+                ? "ID \(snap.fingerprint) · Connect with Trusted Peers over the Internet."
+                : p2p.statusFeedback
             control = .stopped(canStart: true) { [self] in p2p.start() }
         }
 
@@ -61,10 +67,9 @@ extension SettingsScreen {
 
         // 1. Peers management tabs (Trusted / Requests / Directory) stretched to fill available height
         let availY = UI.contentRegionAvail.y
-        let feedbackReserve: Float = p2p.statusFeedback.isEmpty ? 0 : 22
         let errorReserve: Float = p2p.errorMessage.isEmpty ? 0 : 24
         // Action button bar (~34) + Identity & Network group box (~118) + spacing (~16)
-        let bottomReserve: Float = 168 + feedbackReserve + errorReserve
+        let bottomReserve: Float = 168 + errorReserve
         let tabHeight = max(210, (availY - bottomReserve).rounded(.down))
 
         PlatinumTabView(
@@ -88,7 +93,8 @@ extension SettingsScreen {
 
         // Peer quick-action bar
         let actionOriginX = UI.cursorPos.x
-        Button("Copy My Peer Code", size: ImVec2(148, 0)) { [self] in
+        let copyPeerCodeLabel = p2p.peerCodeCopied ? "Copied!###copy_peer_code" : "Copy My Peer Code###copy_peer_code"
+        Button(copyPeerCodeLabel, size: ImVec2(148, 0)) { [self] in
             p2p.copyMyPeerCode()
         }
         SameLine(spacing: 8)
@@ -121,11 +127,6 @@ extension SettingsScreen {
                     }
                 }
             }
-        }
-
-        if !p2p.statusFeedback.isEmpty {
-            Spacing()
-            Caption(p2p.statusFeedback, wrapped: true)
         }
 
         Spacing()

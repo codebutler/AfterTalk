@@ -115,7 +115,8 @@ extension SettingsScreen {
                 flags: ImGuiInputTextFlags(ImGuiInputTextFlags_ReadOnly.rawValue)
             )
             SameLine(spacing: 8)
-            Button("Copy Path", size: ImVec2(copyBtnW, 0)) {
+            let copyPathLabel = mcp.socketPathCopied ? "Copied!###copy_mcp_socket" : "Copy Path###copy_mcp_socket"
+            Button(copyPathLabel, size: ImVec2(copyBtnW, 0)) {
                 mcp.copySocketPath()
             }
 
@@ -301,12 +302,9 @@ extension SettingsScreen {
             let revokeW: Float = 74
             let buttonsW = approveW + denyW + revokeW + 16
 
-            Button("Copy MCP Config JSON", size: ImVec2(174, 0)) {
+            let copyConfigLabel = mcp.configCopied ? "Copied!###copy_mcp_config" : "Copy MCP Config JSON###copy_mcp_config"
+            Button(copyConfigLabel, size: ImVec2(174, 0)) {
                 mcp.copyClientConfigJSON()
-            }
-            if !mcp.copyFeedback.isEmpty {
-                SameLine(spacing: 10)
-                Caption(mcp.copyFeedback).alignTextToFramePadding()
             }
 
             SameLine(spacing: 0)

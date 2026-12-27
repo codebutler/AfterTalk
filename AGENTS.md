@@ -585,6 +585,7 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 - **NEVER** use `imgui_` helper functions — use `TextDisabled`, `TextWrapped` components
 - **NEVER** call `.render()` on a UIComponent — if you think you need it, you're in the wrong context
 - **NEVER** make a component a free function to avoid `.render()` — always use a struct conforming to `UIComponent` or `Screen`
+- **NEVER** conditionally insert transient status/feedback text rows into forms or Settings tabs (causes layout shift); use fixed-width in-place button confirmation (e.g. `"Copied!###id"`) or the existing pane header subtitle
 - All screens and dialogs should conform to `Screen` protocol
 - Layout is explicit single-pass ImGui: items stack vertically by default; use `SameLine(spacing:)` (or `FormGrid` / `DialogButtonBar`) for horizontal placement
 - Attach window geometry (`size:`, `position:`, `minSize:`, `maxSize:`, `contentSize:`) directly on `Window(...)` / `PopupModal(...)`
