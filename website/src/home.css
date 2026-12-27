@@ -54,10 +54,9 @@ header {
     border-color 0.22s ease;
 }
 header.scrolled {
-  background: var(--paper);
-  background: color-mix(in srgb, var(--paper) 88%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: var(--header-glass);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
   border-bottom-color: var(--line);
 }
 @media (prefers-reduced-motion: reduce) {

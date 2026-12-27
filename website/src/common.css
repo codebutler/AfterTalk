@@ -13,6 +13,7 @@
 :root {
   color-scheme: light;
   --paper: #faf9f4;
+  --header-glass: rgba(250, 249, 244, 0.72);
   --ink: #19191e;
   --text: #393940;
   --quiet: #62636c;
@@ -55,6 +56,7 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
   --paper: #17181d;
+  --header-glass: rgba(23, 24, 29, 0.72);
   --ink: #f9f7ef;
   --text: #dedee3;
   --quiet: #b2b2bf;
@@ -94,6 +96,7 @@
   :root:not([data-theme='light']) {
     color-scheme: dark;
     --paper: #17181d;
+  --header-glass: rgba(23, 24, 29, 0.72);
     --ink: #f9f7ef;
     --text: #dedee3;
     --quiet: #b2b2bf;
