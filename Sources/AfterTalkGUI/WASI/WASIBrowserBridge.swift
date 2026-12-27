@@ -60,6 +60,15 @@ func wasi_gui_storage_set(
     _ valLen: Int32
 )
 
+/// Transmits one raw IEEE 802.3 / Ethernet II frame (without FCS, 14–1514 bytes)
+/// from AfterTalk's virtual EtherTalk Phase 2 NIC onto the browser's JS L2 learning
+/// Ethernet switch (*Inside AppleTalk, 2nd Ed.* Ch. 3, pp. 3-3–3-12).
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_eth_tx")
+func aftertalk_eth_tx(
+    _ framePtr: UnsafeRawPointer?,
+    _ frameLen: Int32
+)
+
 // MARK: - Browser Asset & Runtime Registry
 
 /// Holds browser-loaded font TTF bytes, pre-decoded 32x32/16x16 Classic Mac RGBA icons,
@@ -173,8 +182,12 @@ private struct BrowserDesktopScene: Scene {
     let appState: AppState
 
     func render() {
-        // Render authentic Classic Mac OS 9 Platinum top menu bar inside the browser canvas
-        renderPlatinumMenuBar()
+        // Render authentic Classic Mac OS 9 Platinum top menu bar in standalone browser mode;
+        // in desktop virtual LAN overlay mode the browser desktop taskbar & system tray own
+        // the shell chrome so every AfterTalk window floats directly on the desktop.
+        if !WASIVirtualEnvironment.isVirtualLANMode {
+            renderPlatinumMenuBar()
+        }
 
         // Drain any files dragged & dropped onto the browser canvas
         if !WASIAssetRegistry.pendingDroppedFiles.isEmpty {
@@ -436,6 +449,7 @@ private struct BrowserDesktopScene: Scene {
 nonisolated(unsafe) private var g_runtimeReady = false
 nonisolated(unsafe) private var g_appState: AppState?
 nonisolated(unsafe) private var g_application: Application?
+nonisolated(unsafe) private var g_statusBar: StatusBarController?
 
 private func utf8String(_ ptr: UnsafeRawPointer?, _ len: Int32) -> String {
     guard let ptr, len > 0 else { return "" }
@@ -512,7 +526,9 @@ func wasi_gui_init(
         appState.showSetupWizard = false
         appState.showMainWindow = true
         appState.isMainWindowCompact = false
-        if let savedMode = WASIAssetRegistry.readStorage("aftertalk.appearance"),
+        if WASIVirtualEnvironment.isVirtualLANMode {
+            appState.appearanceMode = AppearanceMode.system.rawValue
+        } else if let savedMode = WASIAssetRegistry.readStorage("aftertalk.appearance"),
            let rawInt = Int32(savedMode),
            let mode = AppearanceMode(rawValue: rawInt) {
             appState.appearanceMode = mode.rawValue
@@ -538,11 +554,47 @@ func wasi_gui_init(
                 AppFonts.load(dpiScale: scale)
                 appState.applyCurrentScheme()
                 appState.applyCurrentAppearance()
+            },
+            onWillTerminate: {
+                // In the browser, "Quit AfterTalk" cleanly hides AfterTalk's floating
+                // windows rather than aborting the WASM runtime so the tray icon stays live.
+                appState.showMainWindow = false
+                appState.showSettings = false
+                appState.showCustomizeToolbar = false
+                appState.showSetupWizard = false
+                appState.showAbout = false
+                appState.showWidgetGallery = false
+                appState.showMountedVolumes = false
+                appState.showAppleTalkTools = false
+                appState.showProgramLinking = false
+                appState.showScriptEditor = false
+                appState.showHelperMonitor = false
+                appState.showP2PActivity = false
+                appState.showAppleShareActivity = false
+                appState.showPrinters = false
+                appState.showRouterActivity = false
+                appState.showRetroProxyLog = false
+                appState.showNetBootActivity = false
+                appState.showARAPActivity = false
+                appState.showMCPActivity = false
+                appState.showServerAddressModal = false
+                for session in appState.browserSessions {
+                    session.isOpen = false
+                }
+                for disk in appState.diskImageSessions {
+                    disk.isOpen = false
+                }
             }
         )
 
         // Boot the live in-process Classic Mac AppleTalk + AFP 2.2 virtual network and open Macintosh HD!
         WASIVirtualEnvironment.shared.boot(appState: appState)
+
+        // Start the cross-platform `StatusBarController` backed by WASI `SystemTray`
+        // so the browser taskbar tray icon renders the exact live AfterTalk menu.
+        let statusBar = StatusBarController(appState: appState)
+        statusBar.start()
+        g_statusBar = statusBar
     }
 
     _ = WASIReactorExecutor.shared.poll(budget: 4_000)
@@ -669,6 +721,160 @@ func wasi_gui_drop_file(
     guard !name.isEmpty, let dataPtr, dataLen >= 0 else { return }
     let data = dataLen > 0 ? Data(bytes: dataPtr, count: Int(dataLen)) : Data()
     WASIAssetRegistry.pendingDroppedFiles.append((name: name, data: data))
+}
+
+// MARK: - Virtual EtherTalk Phase 2 L2 Bridge Exports
+
+/// Selects whether AfterTalk boots in standalone demo mode (`0`, auto-opening `Macintosh HD`
+/// alongside Chooser) or shared browser virtual LAN mode (`1`, hosting the `"AfterTalk"` AFP
+/// server over EtherTalk Phase 2 and keeping the Chooser front-and-center for live Classic Macs).
+/// Call before `wasi_gui_init`.
+@_expose(wasm, "wasi_gui_set_lan_mode")
+@_cdecl("wasi_gui_set_lan_mode")
+func wasi_gui_set_lan_mode(_ enabled: Int32) {
+    WASIVirtualEnvironment.isVirtualLANMode = (enabled != 0)
+}
+
+/// Copies AfterTalk's 6-byte synthetic locally administered Ethernet MAC (`02:af:7a:00:00:01`)
+/// into `outPtr` and returns `6`.
+@_expose(wasm, "aftertalk_eth_mac")
+@_cdecl("aftertalk_eth_mac")
+func aftertalk_eth_mac(_ outPtr: UnsafeMutableRawPointer?) -> Int32 {
+    guard let outPtr else { return 0 }
+    let mac = WASIVirtualEnvironment.virtualMAC
+    mac.withUnsafeBytes { src in
+        guard let base = src.baseAddress else { return }
+        outPtr.copyMemory(from: base, byteCount: mac.count)
+    }
+    return Int32(mac.count)
+}
+
+/// Delivers one raw IEEE 802.3 / Ethernet II frame (without FCS, 14–1514 bytes) from the
+/// browser's JS L2 learning switch into AfterTalk's `QueuedFrameDevice` (`RawFrameDevice`)
+/// and pumps pending Swift concurrency tasks so AARP, NBP, AEP, and ASP/AFP replies leave promptly.
+@_expose(wasm, "aftertalk_eth_rx")
+@_cdecl("aftertalk_eth_rx")
+func aftertalk_eth_rx(_ framePtr: UnsafeRawPointer?, _ frameLen: Int32) {
+    guard g_runtimeReady, let framePtr, frameLen >= 14, frameLen <= 1518 else { return }
+    let frame = Data(bytes: framePtr, count: Int(frameLen))
+    WASIVirtualEnvironment.receiveEthernetFrame(frame)
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+/// Requests an immediate NBP `=:=@*` discovery pass across the virtual EtherTalk Phase 2 LAN.
+@_expose(wasm, "aftertalk_trigger_nbp_refresh")
+@_cdecl("aftertalk_trigger_nbp_refresh")
+func aftertalk_trigger_nbp_refresh() {
+    guard g_runtimeReady else { return }
+    MainActor.assumeIsolated {
+        WASIVirtualEnvironment.shared.triggerNBPRefresh()
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+/// Writes a UTF-8 JSON diagnostic snapshot of AfterTalk's live virtual EtherTalk Phase 2 node,
+/// frame counters, hosted AFP server, and NBP-discovered devices into `outPtr`.
+/// Returns the byte count written, or `-1` if uninitialized or `outCap` is insufficient.
+@_expose(wasm, "aftertalk_demo_status_json")
+@_cdecl("aftertalk_demo_status_json")
+func aftertalk_demo_status_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: Int32) -> Int32 {
+    guard g_runtimeReady, let outPtr, outCap > 0 else { return -1 }
+    let json: String = MainActor.assumeIsolated {
+        WASIVirtualEnvironment.shared.statusJSON(appState: g_appState)
+    }
+    let bytes = Array(json.utf8)
+    guard bytes.count <= Int(outCap) else { return -1 }
+    bytes.withUnsafeBytes { src in
+        guard let base = src.baseAddress else { return }
+        outPtr.copyMemory(from: base, byteCount: bytes.count)
+    }
+    return Int32(bytes.count)
+}
+
+/// Fast pointer hit-test against visible AfterTalk floating windows, popups, and active drags.
+/// Returns `1` if `(x, y)` (logical viewport coordinates) hits an AfterTalk window/widget,
+/// or `0` if it falls on transparent desktop space so the host can pass pointer events through.
+@_expose(wasm, "aftertalk_hit_test")
+@_cdecl("aftertalk_hit_test")
+func aftertalk_hit_test(_ x: Float, _ y: Float) -> Int32 {
+    guard g_runtimeReady else { return 0 }
+    return CImGui_WASI_HitTest(x, y) ? 1 : 0
+}
+
+/// Re-opens and focuses AfterTalk's Chooser window (called when double-clicking the AfterTalk
+/// desktop icon in transparent desktop overlay mode).
+@_expose(wasm, "aftertalk_open_chooser")
+@_cdecl("aftertalk_open_chooser")
+func aftertalk_open_chooser() {
+    guard g_runtimeReady else { return }
+    MainActor.assumeIsolated {
+        g_appState?.openChooserWindow()
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+/// Writes visible top-level AfterTalk window bounding boxes as a JSON array of
+/// `[x, y, width, height]` objects into `outPtr` for diagnostics and E2E verification.
+@_expose(wasm, "aftertalk_window_rects_json")
+@_cdecl("aftertalk_window_rects_json")
+func aftertalk_window_rects_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: Int32) -> Int32 {
+    guard g_runtimeReady, let outPtr, outCap > 0 else { return -1 }
+    let maxRects = 32
+    var buf = [Float](repeating: 0, count: maxRects * 4)
+    let count = buf.withUnsafeMutableBufferPointer { ptr in
+        Int(CImGui_WASI_GetWindowRects(ptr.baseAddress, Int32(maxRects)))
+    }
+    var parts: [String] = []
+    parts.reserveCapacity(count)
+    for i in 0..<count {
+        let x = Int(buf[i * 4 + 0].rounded())
+        let y = Int(buf[i * 4 + 1].rounded())
+        let w = Int(buf[i * 4 + 2].rounded())
+        let h = Int(buf[i * 4 + 3].rounded())
+        parts.append("{\"x\":\(x),\"y\":\(y),\"w\":\(w),\"h\":\(h)}")
+    }
+    let json = "[" + parts.joined(separator: ",") + "]"
+    let bytes = Array(json.utf8)
+    guard bytes.count <= Int(outCap) else { return -1 }
+    bytes.withUnsafeBytes { src in
+        guard let base = src.baseAddress else { return }
+        outPtr.copyMemory(from: base, byteCount: bytes.count)
+    }
+    return Int32(bytes.count)
+}
+
+// MARK: - WASI SystemTray Bridge (`StatusBarController` <-> Browser Taskbar Tray)
+
+/// Evaluates the active `SystemTray` (`StatusBarController`) menu builder on `@MainActor`,
+/// records clickable item closures under sequential integer IDs, and writes the JSON menu
+/// snapshot (`{ tooltip, items }`) into `outPtr`. Returns bytes written, or `-1` on error.
+@_expose(wasm, "wasi_tray_get_menu_json")
+@_cdecl("wasi_tray_get_menu_json")
+func wasi_tray_get_menu_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: Int32) -> Int32 {
+    guard g_runtimeReady, let outPtr, outCap > 0 else { return -1 }
+    let json = MainActor.assumeIsolated {
+        SystemTray.snapshotActiveMenuJSON()
+    }
+    let bytes = Array(json.utf8)
+    guard bytes.count <= Int(outCap) else { return -1 }
+    bytes.withUnsafeBytes { src in
+        guard let base = src.baseAddress else { return }
+        outPtr.copyMemory(from: base, byteCount: bytes.count)
+    }
+    return Int32(bytes.count)
+}
+
+/// Invokes a clickable menu item from the most recent `wasi_tray_get_menu_json` snapshot
+/// on `@MainActor` and pumps the Swift cooperative reactor. Returns `1` if invoked, `0` otherwise.
+@_expose(wasm, "wasi_tray_invoke_item")
+@_cdecl("wasi_tray_invoke_item")
+func wasi_tray_invoke_item(_ id: Int32) -> Int32 {
+    guard g_runtimeReady else { return 0 }
+    let invoked = MainActor.assumeIsolated {
+        SystemTray.invokeAction(id: id)
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    return invoked ? 1 : 0
 }
 
 #endif

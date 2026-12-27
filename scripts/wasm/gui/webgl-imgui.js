@@ -38,10 +38,11 @@ const DRAW_LIST_DESC_BYTES = 24;
 const DRAW_CMD_BYTES = 36;
 
 export class WebGL2ImGuiRenderer {
-  constructor(canvas) {
+  constructor(canvas, options = {}) {
     this.canvas = canvas;
+    this.transparent = Boolean(options.transparent);
     const gl = canvas.getContext('webgl2', {
-      alpha: false,
+      alpha: this.transparent,
       antialias: false,
       depth: false,
       stencil: false,
@@ -196,10 +197,14 @@ export class WebGL2ImGuiRenderer {
 
     gl.viewport(0, 0, fbWidth, fbHeight);
     gl.disable(gl.SCISSOR_TEST);
-    // Authentic Mac OS 9 Platinum desktop backdrop (Light: classic indigo #666699, Dark: #20202E)
-    if (isDarkMode) {
+    if (this.transparent) {
+      // Transparent full-viewport desktop overlay: individual AfterTalk windows float directly on desktop
+      gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    } else if (isDarkMode) {
+      // Authentic Mac OS 9 Platinum desktop backdrop (Dark: #20202E)
       gl.clearColor(32 / 255, 32 / 255, 46 / 255, 1.0);
     } else {
+      // Authentic Mac OS 9 Platinum desktop backdrop (Light: classic indigo #666699)
       gl.clearColor(102 / 255, 102 / 255, 153 / 255, 1.0);
     }
     gl.clear(gl.COLOR_BUFFER_BIT);

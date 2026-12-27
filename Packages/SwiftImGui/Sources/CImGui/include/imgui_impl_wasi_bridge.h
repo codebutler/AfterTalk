@@ -65,6 +65,8 @@ void CImGui_WASI_AddModifiers(bool ctrl, bool shift, bool alt, bool superMod);
 void CImGui_WASI_AddTextUTF8(const char* utf8, int len);
 void CImGui_WASI_SetClipboardCache(const char* utf8, int len);
 void CImGui_WASI_SetFocused(bool focused);
+bool CImGui_WASI_HitTest(float x, float y);
+int CImGui_WASI_GetWindowRects(float* outXYWH, int maxRects);
 
 #ifdef __cplusplus
 }

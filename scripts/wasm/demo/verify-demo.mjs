@@ -1,0 +1,894 @@
+#!/usr/bin/env node
+// verify-demo.mjs
+// Automated headless Chromium (CDP) end-to-end verification for the AfterTalk
+// browser virtual AppleTalk LAN demo (`AfterTalkGUI.wasm` + live Basilisk II
+// System 7.5.5 over the pure-JS L2 learning Ethernet switch).
+//
+// Zero external npm dependencies (Node 22+ built-in WebSocket + http + child_process).
+//
+// Usage:
+//   node scripts/wasm/demo/verify-demo.mjs [dist-dir] [shots-dir]
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+
+const distDir = path.resolve(process.argv[2] || '.build-wasm-demo/dist');
+const shotsDir = path.resolve(process.argv[3] || '/tmp/aftertalk-wasm-demo-shots');
+fs.mkdirSync(shotsDir, { recursive: true });
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.png': 'image/png',
+  '.ttf': 'font/ttf',
+  '.rom': 'application/octet-stream',
+  '.dsk': 'application/octet-stream',
+  '.img': 'application/octet-stream',
+};
+
+function findChrome() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  if (fs.existsSync('/ms-playwright')) {
+    for (const entry of fs.readdirSync('/ms-playwright')) {
+      if (entry.startsWith('chromium-')) {
+        const p = path.join('/ms-playwright', entry, 'chrome-linux', 'chrome');
+        if (fs.existsSync(p)) return p;
+      }
+    }
+  }
+  throw new Error('Could not find Chromium/Chrome binary; set CHROME_PATH');
+}
+
+function startIsolatedServer(rootDir) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+      const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+      const full = path.resolve(rootDir, rel);
+      if (!full.startsWith(rootDir) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+      const stat = fs.statSync(full);
+      const ext = path.extname(full).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Content-Length': String(stat.size),
+        'Cache-Control': 'no-store',
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Cross-Origin-Embedder-Policy': 'require-corp',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+      });
+      fs.createReadStream(full).pipe(res);
+    });
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ server, port: server.address().port });
+    });
+  });
+}
+
+class CDPClient {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl);
+    this.nextId = 1;
+    this.pending = new Map();
+    this.handlers = new Map();
+    this.ready = new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve);
+      this.ws.addEventListener('error', reject);
+    });
+    this.ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : ev.data.toString());
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(`CDP ${msg.error.code}: ${msg.error.message}`));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        const list = this.handlers.get(msg.method);
+        if (list) for (const fn of list) fn(msg.params);
+      }
+    });
+  }
+  on(method, fn) {
+    if (!this.handlers.has(method)) this.handlers.set(method, []);
+    this.handlers.get(method).push(fn);
+  }
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  async eval(expression) {
+    const res = await this.send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(`JS exception: ${res.exceptionDetails.text} ${res.exceptionDetails.exception?.description || ''}`);
+    }
+    return res.result?.value;
+  }
+  async screenshot(filePath) {
+    const { data } = await this.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(filePath, Buffer.from(data, 'base64'));
+  }
+  async doubleClick(x, y) {
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 0 });
+    await sleep(40);
+    for (let c = 1; c <= 2; c++) {
+      await this.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: c,
+      });
+      await sleep(35);
+      await this.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: c,
+      });
+      await sleep(50);
+    }
+  }
+  close() {
+    try { this.ws.close(); } catch {}
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitFrames(cdp, count = 8) {
+  await cdp.eval(`new Promise(r => {
+    let n = ${count};
+    function tick() { if (--n <= 0) r(); else requestAnimationFrame(tick); }
+    requestAnimationFrame(tick);
+  })`);
+}
+
+async function main() {
+  const chromePath = findChrome();
+  const { server, port } = await startIsolatedServer(distDir);
+  const url = `http://127.0.0.1:${port}/`;
+  console.log(`==> Serving ${distDir} at ${url} (COOP/COEP enabled)`);
+  console.log(`==> Launching headless Chromium: ${chromePath}`);
+
+  const chrome = spawn(chromePath, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage',
+    '--disable-gpu-sandbox',
+    '--use-gl=angle',
+    '--use-angle=swiftshader',
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+    '--window-size=1440,900',
+    '--remote-debugging-port=0',
+    'about:blank',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+
+  let wsBrowserUrl = null;
+  let chromeStderr = '';
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for Chrome:\n${chromeStderr}`)), 20000);
+    chrome.stderr.on('data', (chunk) => {
+      const text = chunk.toString();
+      chromeStderr += text;
+      const m = text.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (m && !wsBrowserUrl) {
+        wsBrowserUrl = m[1];
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    chrome.on('exit', (code) => {
+      if (!wsBrowserUrl) {
+        clearTimeout(timer);
+        reject(new Error(`Chrome exited early (${code}):\n${chromeStderr}`));
+      }
+    });
+  });
+
+  const debugPort = new URL(wsBrowserUrl).port;
+  const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
+  const pageTarget = targets.find((t) => t.type === 'page');
+  if (!pageTarget) throw new Error('No page target found in Chrome');
+
+  const cdp = new CDPClient(pageTarget.webSocketDebuggerUrl);
+  await cdp.ready;
+
+  const consoleErrors = [];
+  const consoleLogs = [];
+  const pageExceptions = [];
+  const failedRequests = [];
+
+  cdp.on('Runtime.consoleAPICalled', (p) => {
+    const text = (p.args || []).map((a) => a.value ?? a.description ?? a.type).join(' ');
+    consoleLogs.push(`[${p.type}] ${text}`);
+    if (p.type === 'error') consoleErrors.push(text);
+  });
+  cdp.on('Runtime.exceptionThrown', (p) => {
+    const text = p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || JSON.stringify(p);
+    pageExceptions.push(text);
+  });
+  cdp.on('Network.loadingFailed', (p) => {
+    failedRequests.push(`${p.errorText} (${p.type})`);
+  });
+
+  try {
+    await cdp.send('Runtime.enable');
+    await cdp.send('Page.enable');
+    await cdp.send('Network.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    async function setColorScheme(scheme) {
+      await cdp.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-color-scheme', value: scheme }],
+      });
+    }
+    await setColorScheme('light');
+
+    await cdp.send('Page.navigate', { url });
+
+    // 1. Wait for AfterTalkGUI.wasm to boot and acquire its EtherTalk Phase 2 address
+    const t0 = Date.now();
+    let atStatus = null;
+    while (Date.now() - t0 < 60000) {
+      const probe = await cdp.eval(`
+        (function() {
+          const title = document.getElementById('boot-title');
+          const status = document.getElementById('boot-status');
+          if (title && title.textContent.includes('Failed')) {
+            return { error: status ? status.textContent.trim() : title.textContent.trim() };
+          }
+          if (!window.afterTalkDemo || !window.afterTalkDemo.isReady) return null;
+          return {
+            ready: true,
+            coi: window.afterTalkDemo.crossOriginIsolated,
+            stats: window.afterTalkDemo.getAfterTalkStats(),
+            status: window.afterTalkDemo.getAfterTalkStatus(),
+          };
+        })()
+      `);
+      if (probe?.error) throw new Error(`Demo splash error: ${probe.error}`);
+      if (probe?.ready && probe.status?.nodeAddress && probe.status?.serverRunning && probe.stats?.frameCount >= 20) {
+        atStatus = probe;
+        break;
+      }
+      await sleep(250);
+    }
+    if (!atStatus) {
+      throw new Error(`Timed out waiting for AfterTalk EtherTalk node.\nConsole:\n${consoleLogs.join('\n')}`);
+    }
+    console.log('==> AfterTalk booted:', JSON.stringify(atStatus.status));
+    if (!atStatus.coi) throw new Error('Expected crossOriginIsolated === true');
+
+    // Verify desktop layout (no top bar, bottom taskbar + system tray, transparent overlay hit-test, self-filter)
+    const overlayCheck = await cdp.eval(`
+      (function() {
+        const rects = window.afterTalkDemo.getAfterTalkWindowRects();
+        const r0 = rects[0];
+        const hitInside = r0 ? window.afterTalkDemo.afterTalkHitTest(r0.x + 40, r0.y + 40) : false;
+        const hitEmpty = window.afterTalkDemo.afterTalkHitTest(1100, 400);
+        const status = window.afterTalkDemo.getAfterTalkStatus();
+        const stageRect = document.getElementById('desktop-stage')?.getBoundingClientRect();
+        const taskbarRect = document.getElementById('taskbar')?.getBoundingClientRect();
+        return {
+          hasTopBar: Boolean(document.getElementById('top-bar')),
+          hasThemeToggle: Boolean(document.getElementById('theme-toggle-btn')),
+          hasTaskbar: Boolean(taskbarRect && taskbarRect.height >= 34),
+          hasTrayBtn: Boolean(document.getElementById('tray-aftertalk-btn')),
+          clockText: document.getElementById('tray-clock')?.textContent?.trim() || '',
+          stageTop: stageRect ? Math.round(stageRect.top) : -1,
+          theme: window.afterTalkDemo.getTheme(),
+          rects,
+          hitInside,
+          hitEmpty,
+          discoveredServers: status?.discoveredServers || [],
+        };
+      })()
+    `);
+    console.log('==> Overlay, taskbar & self-filter check:', JSON.stringify(overlayCheck));
+    if (overlayCheck.hasTopBar) throw new Error('Expected #top-bar to be removed');
+    if (overlayCheck.hasThemeToggle) throw new Error('Expected manual #theme-toggle-btn to be removed');
+    if (!overlayCheck.hasTaskbar) throw new Error('Expected bottom #taskbar to be present');
+    if (!overlayCheck.hasTrayBtn) throw new Error('Expected #tray-aftertalk-btn in system tray');
+    if (overlayCheck.stageTop !== 0) throw new Error(`Expected #desktop-stage top === 0, got ${overlayCheck.stageTop}`);
+    if (!overlayCheck.clockText || overlayCheck.clockText === '--:--') throw new Error('Expected live taskbar clock');
+    if (!overlayCheck.hitInside) throw new Error('Expected afterTalkHitTest inside Chooser to be true');
+    if (overlayCheck.hitEmpty) throw new Error('Expected afterTalkHitTest on empty desktop to be false');
+    if (overlayCheck.discoveredServers.some((s) => s.object === 'AfterTalk')) {
+      throw new Error('AfterTalk must NOT list its own server in its own AppleShare Chooser list');
+    }
+
+    await setColorScheme('light');
+    await waitFrames(cdp, 12);
+    await cdp.screenshot(path.join(shotsDir, '01-desktop-initial-light.png'));
+    console.log('==> Captured 01-desktop-initial-light.png');
+
+    // 2. Double-click the System 7.5.5 desktop icon to boot real Basilisk II Classic Mac!
+    const iconRect = await cdp.eval(`
+      (function() {
+        const el = document.querySelector('[data-icon-id="system-7.5.5"]');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()
+    `);
+    if (!iconRect) throw new Error('System 7.5.5 desktop icon not found');
+    console.log(`==> Double-clicking System 7.5.5 icon at (${Math.round(iconRect.x)}, ${Math.round(iconRect.y)})...`);
+    await cdp.doubleClick(iconRect.x, iconRect.y);
+
+    // 3. Wait for System 7.5.5 to finish booting & exchange live EtherTalk frames with AfterTalk!
+    const bootStart = Date.now();
+    let machineInfo = null;
+    let swSnap = null;
+    let capturedBootShot = false;
+    while (Date.now() - bootStart < 90000) {
+      const state = await cdp.eval(`
+        (function() {
+          const m = window.afterTalkDemo.getMachine('system-7.5.5');
+          const sw = window.afterTalkDemo.getSwitchSnapshot();
+          const st = window.afterTalkDemo.getAfterTalkStatus();
+          return { m, sw, st };
+        })()
+      `);
+      machineInfo = state.m;
+      swSnap = state.sw;
+      if (machineInfo?.state === 'error') {
+        throw new Error(`System 7.5.5 failed to boot: ${machineInfo.error}`);
+      }
+      const sysTx = swSnap.stats.perPortTx['system-7.5.5'] || 0;
+      const sysRx = swSnap.stats.perPortRx['system-7.5.5'] || 0;
+      const atTx = swSnap.stats.perPortTx['aftertalk'] || 0;
+      const atRx = swSnap.stats.perPortRx['aftertalk'] || 0;
+
+      if (!capturedBootShot && machineInfo?.stats?.blitCount >= 25) {
+        capturedBootShot = true;
+        await cdp.screenshot(path.join(shotsDir, '02-system755-booting.png'));
+        console.log('==> Captured 02-system755-booting.png');
+      }
+
+      if (sysTx > 0 && sysRx > 0 && atTx > 0 && atRx > 0 && machineInfo?.stats?.blitCount >= 80) {
+        // Trigger an immediate NBP discovery pass and wait a couple seconds for Finder desktop & NBP replies
+        await cdp.eval(`window.afterTalkDemo.triggerNBPRefresh()`);
+        await sleep(3000);
+        break;
+      }
+      await sleep(500);
+    }
+
+    // Wait a little extra so Finder desktop finishes drawing cleanly
+    await sleep(4000);
+    await cdp.eval(`window.afterTalkDemo.triggerNBPRefresh()`);
+    await sleep(2000);
+
+    const finalState = await cdp.eval(`
+      ({
+        machine: window.afterTalkDemo.getMachine('system-7.5.5'),
+        sw: window.afterTalkDemo.getSwitchSnapshot(),
+        aftertalk: window.afterTalkDemo.getAfterTalkStatus(),
+        atStats: window.afterTalkDemo.getAfterTalkStats(),
+      })
+    `);
+
+    console.log('==> Final L2 Switch Snapshot:', JSON.stringify({
+      ports: finalState.sw.ports,
+      macTable: finalState.sw.macTable,
+      stats: finalState.sw.stats,
+    }, null, 2));
+    console.log('==> Recent L2 Frames (last 20):');
+    for (const f of finalState.sw.recentFrames.slice(-20)) {
+      console.log(`    [${f.t}ms] ${f.fromPortId} -> [${f.toPortIds.join(',')}] ${f.srcMac} -> ${f.dstMac} (${f.byteLength}B) ${f.kind} ddp=${f.ddpType} nbp=${f.nbpFunc} aarp=${f.aarpFunc}`);
+    }
+    console.log('==> Final AfterTalk Status:', JSON.stringify(finalState.aftertalk, null, 2));
+    console.log('==> Final System 7.5.5 Stats:', JSON.stringify(finalState.machine?.stats));
+
+    // Focus AfterTalk briefly and capture Light & Dark side-by-side desktop screenshots
+    // driven automatically by prefers-color-scheme!
+    await setColorScheme('light');
+    await waitFrames(cdp, 12);
+    await cdp.screenshot(path.join(shotsDir, '03-both-running-light.png'));
+    console.log('==> Captured 03-both-running-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 12);
+    const darkSyncCheck = await cdp.eval(`({
+      theme: window.afterTalkDemo.getTheme(),
+      isDarkMode: window.afterTalkDemo.getAfterTalkStats()?.isDarkMode,
+    })`);
+    console.log('==> Auto prefers-color-scheme dark check:', JSON.stringify(darkSyncCheck));
+    if (darkSyncCheck.theme !== 'dark' || darkSyncCheck.isDarkMode !== true) {
+      throw new Error(`Expected automatic dark theme sync, got ${JSON.stringify(darkSyncCheck)}`);
+    }
+    await cdp.screenshot(path.join(shotsDir, '04-both-running-dark.png'));
+    console.log('==> Captured 04-both-running-dark.png');
+
+    // Interactive Classic Mac Apple Menu -> Chooser -> AppleShare live EtherTalk NBP + AFP test!
+    await setColorScheme('light');
+    await waitFrames(cdp, 8);
+
+    // Helper: click/drag inside the System 7.5.5 guest canvas (640x480 logical Mac coords)
+    async function macDrag(x1, y1, x2, y2, holdMs = 350) {
+      await cdp.eval(`
+        (async () => {
+          const m = window.afterTalkDemo.getMachine('system-7.5.5');
+          m.sendMouseMove(${x1}, ${y1});
+          await new Promise(r => setTimeout(r, 80));
+          m.sendMouseButton(true, ${x1}, ${y1});
+          await new Promise(r => setTimeout(r, ${holdMs}));
+          m.sendMouseMove(${x2}, ${y2});
+          await new Promise(r => setTimeout(r, 250));
+          m.sendMouseButton(false, ${x2}, ${y2});
+        })()
+      `);
+    }
+    async function macClick(x, y, count = 1) {
+      await cdp.eval(`
+        (async () => {
+          const m = window.afterTalkDemo.getMachine('system-7.5.5');
+          for (let i = 0; i < ${count}; i++) {
+            m.sendMouseMove(${x}, ${y});
+            await new Promise(r => setTimeout(r, 60));
+            m.sendMouseButton(true, ${x}, ${y});
+            await new Promise(r => setTimeout(r, 70));
+            m.sendMouseButton(false, ${x}, ${y});
+            await new Promise(r => setTimeout(r, 90));
+          }
+        })()
+      `);
+    }
+
+    // Focus System 7.5.5 window, wait briefly for Startup Items ("Infinite HD") to finish opening,
+    // then pull down Apple Menu -> Chooser
+    await cdp.eval(`window.afterTalkDemo.focusWindow('machine-system-7.5.5')`);
+    await sleep(3000);
+    console.log('==> Opening Apple Menu -> Chooser inside System 7.5.5...');
+    await macDrag(18, 10, 48, 106, 400);
+    await sleep(2200);
+    await cdp.screenshot(path.join(shotsDir, '05-sys755-chooser-open.png'));
+    console.log('==> Captured 05-sys755-chooser-open.png');
+
+    // Click AppleShare icon in Chooser (guest x=150, y=104).
+    // If AppleTalk was Inactive, pressing Enter on "AppleShare requires AppleTalk" turns it Active!
+    console.log('==> Clicking AppleShare in System 7.5.5 Chooser...');
+    await macClick(150, 104, 1);
+    await sleep(1200);
+    await cdp.eval(`
+      (async () => {
+        const m = window.afterTalkDemo.getMachine('system-7.5.5');
+        m.sendKey('Enter', true);
+        await new Promise(r => setTimeout(r, 80));
+        m.sendKey('Enter', false);
+      })()
+    `);
+    await sleep(3500);
+    await cdp.screenshot(path.join(shotsDir, '06-sys755-chooser-appleshare.png'));
+    console.log('==> Captured 06-sys755-chooser-appleshare.png');
+
+    // Now select "AfterTalk" in System 7.5.5's Chooser list (guest x=380, y=110) and double-click it
+    // to connect via Guest over real EtherTalk Phase 2 -> ASP -> AFP 2.2!
+    console.log('==> Connecting from System 7.5.5 Chooser to AfterTalk AFP server...');
+    await macClick(380, 110, 2);
+    await sleep(2000);
+    await cdp.screenshot(path.join(shotsDir, '07-sys755-afp-login.png'));
+    console.log('==> Captured 07-sys755-afp-login.png');
+
+    // Press Enter on Login dialog (Guest is default) -> Volume select dialog -> Enter to mount "AfterTalk Shared"!
+    await cdp.eval(`
+      (async () => {
+        const m = window.afterTalkDemo.getMachine('system-7.5.5');
+        m.sendKey('Enter', true);
+        await new Promise(r => setTimeout(r, 80));
+        m.sendKey('Enter', false);
+      })()
+    `);
+    await sleep(2200);
+    await cdp.screenshot(path.join(shotsDir, '08-sys755-volume-picker.png'));
+    console.log('==> Captured 08-sys755-volume-picker.png');
+
+    await cdp.eval(`
+      (async () => {
+        const m = window.afterTalkDemo.getMachine('system-7.5.5');
+        m.sendKey('Enter', true);
+        await new Promise(r => setTimeout(r, 80));
+        m.sendKey('Enter', false);
+      })()
+    `);
+    await sleep(2500);
+    async function macKey(code, modifiers = []) {
+      await cdp.eval(`
+        (async () => {
+          const m = window.afterTalkDemo.getMachine('system-7.5.5');
+          const mods = ${JSON.stringify(modifiers)};
+          for (const mod of mods) {
+            m.sendKey(mod, true);
+            await new Promise(r => setTimeout(r, 40));
+          }
+          m.sendKey(${JSON.stringify(code)}, true);
+          await new Promise(r => setTimeout(r, 60));
+          m.sendKey(${JSON.stringify(code)}, false);
+          await new Promise(r => setTimeout(r, 40));
+          for (const mod of mods.slice().reverse()) {
+            m.sendKey(mod, false);
+            await new Promise(r => setTimeout(r, 40));
+          }
+        })()
+      `);
+    }
+    async function macType(text) {
+      const charMap = {
+        ' ': ['Space', false],
+        '0': ['Digit0', false], '1': ['Digit1', false], '2': ['Digit2', false],
+        '3': ['Digit3', false], '4': ['Digit4', false], '5': ['Digit5', false],
+        '6': ['Digit6', false], '7': ['Digit7', false], '8': ['Digit8', false],
+        '9': ['Digit9', false],
+      };
+      for (const ch of text) {
+        if (ch >= 'a' && ch <= 'z') {
+          await macKey(`Key${ch.toUpperCase()}`);
+        } else if (ch >= 'A' && ch <= 'Z') {
+          await macKey(`Key${ch}`, ['ShiftLeft']);
+        } else if (charMap[ch]) {
+          await macKey(charMap[ch][0], charMap[ch][1] ? ['ShiftLeft'] : []);
+        }
+        await sleep(30);
+      }
+    }
+
+    // Close Chooser window (click its close box at x=98, y=73) so we see AfterTalk Shared mounted on Desktop!
+    await macClick(98, 73, 1);
+    await sleep(1200);
+    await cdp.screenshot(path.join(shotsDir, '09-sys755-mounted-desktop.png'));
+    console.log('==> Captured 09-sys755-mounted-desktop.png');
+
+    // Step B: Turn on Personal File Sharing in System 7.5.5 ("Quadra 650")!
+    // Open Control Panels from Apple Menu (item y=124), select "Sharing Setup", and open it (Cmd+O).
+    console.log('==> Opening Control Panels -> Sharing Setup inside System 7.5.5...');
+    await macDrag(18, 10, 48, 124, 350);
+    await sleep(1800);
+    await macType('sha');
+    await sleep(350);
+    await macKey('KeyO', ['MetaLeft']);
+    await sleep(2200);
+    await cdp.screenshot(path.join(shotsDir, '09b-sharing-setup.png'));
+    console.log('==> Captured 09b-sharing-setup.png');
+
+    // Fill Owner Name ("Eric"), Tab, Owner Password ("classic" -> avoids empty-password alert!),
+    // Tab, Macintosh Name ("Quadra 650")
+    await macType('Eric');
+    await sleep(150);
+    await macKey('Tab');
+    await sleep(150);
+    await macType('classic');
+    await sleep(150);
+    await macKey('Tab');
+    await sleep(150);
+    await macType('Quadra 650');
+    await sleep(300);
+
+    // Click "Start" under File Sharing (guest x=210, y=206)!
+    console.log('==> Clicking Start under File Sharing in System 7.5.5 Sharing Setup...');
+    await macClick(210, 206, 1);
+    await sleep(8000);
+    await cdp.screenshot(path.join(shotsDir, '09c-sharing-started.png'));
+    console.log('==> Captured 09c-sharing-started.png');
+
+    // Close Sharing Setup (Cmd+W), then close Control Panels (Cmd+W) so System 7.5.5 desktop is clean
+    await macKey('KeyW', ['MetaLeft']);
+    await sleep(600);
+    await macKey('KeyW', ['MetaLeft']);
+    await sleep(600);
+
+    // Trigger AfterTalk NBP refresh and wait until Quadra 650 appears in AfterTalk's Chooser!
+    await cdp.eval(`window.afterTalkDemo.triggerNBPRefresh()`);
+    const qWaitStart = Date.now();
+    let sawQuadraAFP = false;
+    while (Date.now() - qWaitStart < 15000) {
+      const st = await cdp.eval(`window.afterTalkDemo.getAfterTalkStatus()`);
+      if (st?.discoveredServers?.some((s) => s.object === 'Quadra 650' && s.type === 'AFPServer')) {
+        sawQuadraAFP = true;
+        break;
+      }
+      await sleep(500);
+    }
+    if (!sawQuadraAFP) {
+      throw new Error('AfterTalk Chooser did not discover Quadra 650 AFPServer!');
+    }
+    console.log('==> Confirmed Quadra 650:AFPServer@* live in AfterTalk Chooser!');
+
+    // Step C: Double-click "Quadra 650" directly in AfterTalk's floating Chooser window
+    // (real browser mouse events proving transparent overlay hit-test + z-order raise!).
+    // Desktop stage starts at page y = 0 (no top bar).
+    console.log('==> Double-clicking Quadra 650 in AfterTalk floating Chooser window...');
+    await cdp.doubleClick(260, 152);
+    await waitFrames(cdp, 25);
+    await sleep(600);
+    await cdp.screenshot(path.join(shotsDir, '10a-aftertalk-login-modal.png'));
+    console.log('==> Captured 10a-aftertalk-login-modal.png');
+
+    // Type Registered User credentials ("Eric" / "classic") into AfterTalk's Connect to Server modal
+    // and press Enter to authenticate over live ASP/AFP 2.1 to System 7.5.5 (Quadra 650)!
+    async function browserType(text) {
+      for (const ch of text) {
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', text: ch, unmodifiedText: ch, key: ch });
+        await sleep(25);
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch });
+        await sleep(25);
+      }
+    }
+    async function browserKey(key, code, vk) {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk });
+      await sleep(40);
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk });
+      await sleep(60);
+    }
+
+    console.log('==> Logging into Quadra 650 as Eric over live ASP/AFP 2.1...');
+    await browserType('Eric');
+    await browserKey('Tab', 'Tab', 9);
+    await browserType('classic');
+    await waitFrames(cdp, 8);
+    await browserKey('Enter', 'Enter', 13);
+    await sleep(2500);
+    await waitFrames(cdp, 20);
+    await cdp.screenshot(path.join(shotsDir, '10b-aftertalk-volume-picker.png'));
+    console.log('==> Captured 10b-aftertalk-volume-picker.png');
+
+    // Press Enter on AfterTalk's Volume Selector modal to mount Quadra 650's "Macintosh HD"
+    // in an independent floating AfterTalk File Browser window right on the browser desktop!
+    await browserKey('Enter', 'Enter', 13);
+    const mountWaitStart = Date.now();
+    let mountedQuadraVol = false;
+    while (Date.now() - mountWaitStart < 15000) {
+      const st = await cdp.eval(`window.afterTalkDemo.getAfterTalkStatus()`);
+      if (st?.browserSessions?.length > 0) {
+        mountedQuadraVol = true;
+        break;
+      }
+      await sleep(400);
+    }
+    await waitFrames(cdp, 30);
+    if (!mountedQuadraVol) {
+      throw new Error('AfterTalk did not open floating File Browser window for Quadra 650 volume!');
+    }
+    console.log('==> Confirmed floating AfterTalk File Browser mounted Quadra 650 Macintosh HD!');
+
+    // Verify z-order toggling: clicking System 7.5.5 brings it above AfterTalk; clicking AfterTalk brings it back!
+    async function browserClick(x, y) {
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 0 });
+      await sleep(40);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+      await sleep(40);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+      await sleep(120);
+    }
+    async function browserDrag(x1, y1, x2, y2, steps = 10) {
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1, buttons: 0 });
+      await sleep(50);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', buttons: 1, clickCount: 1 });
+      await sleep(50);
+      for (let i = 1; i <= steps; i++) {
+        const x = Math.round(x1 + ((x2 - x1) * i) / steps);
+        const y = Math.round(y1 + ((y2 - y1) * i) / steps);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 1 });
+        await sleep(20);
+      }
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', buttons: 0, clickCount: 1 });
+      await sleep(150);
+    }
+
+    // Drag the newly opened floating "Macintosh HD" File Browser window cleanly below Chooser
+    // on the browser desktop (stage starts at y = 0, bottom taskbar at y = 864), and widen it
+    // slightly so all live System 7.5.5 files are clearly visible beside Chooser & System 7.5.5!
+    const preDragRects = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    const fbRect = preDragRects.find((r) => r.w < 600) || preDragRects[0];
+    if (fbRect) {
+      const fromX = fbRect.x + Math.round(fbRect.w / 2);
+      const fromY = fbRect.y + 10;
+      const toX = 18 + Math.round(fbRect.w / 2);
+      const toY = 496 + 10;
+      console.log(`==> Dragging floating Macintosh HD window from (${fromX},${fromY}) to (${toX},${toY})...`);
+      await browserDrag(fromX, fromY, toX, toY, 12);
+      await waitFrames(cdp, 12);
+
+      // Resize Macintosh HD bottom-right corner wider & taller (to ~656x350) cleanly above taskbar
+      const postDragRects = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+      const movedFb = postDragRects.find((r) => r.y >= 450) || postDragRects[0];
+      if (movedFb) {
+        const cornerX = movedFb.x + movedFb.w - 6;
+        const cornerY = movedFb.y + movedFb.h - 6;
+        await browserDrag(cornerX, cornerY, 18 + 656, 496 + 348, 10);
+        await waitFrames(cdp, 12);
+      }
+    }
+
+    // Click System 7.5.5 titlebar (page y=28) -> brings System 7.5.5 in front of AfterTalk!
+    await browserClick(1020, 28);
+    const zSys = await cdp.eval(`({
+      sysZ: Number(document.getElementById('window-system-7.5.5')?.style.zIndex || 0),
+      atZ: Number(document.getElementById('aftertalk-canvas')?.style.zIndex || 0),
+    })`);
+    console.log('==> After clicking System 7.5.5 titlebar, z-indexes:', JSON.stringify(zSys));
+    if (zSys.sysZ <= zSys.atZ) throw new Error(`Expected System 7.5.5 zIndex (${zSys.sysZ}) > AfterTalk (${zSys.atZ})`);
+
+    // Click exposed AfterTalk floating File Browser titlebar (page x=200, y=514) -> brings AfterTalk in front!
+    await browserClick(200, 514);
+    const zAt = await cdp.eval(`({
+      sysZ: Number(document.getElementById('window-system-7.5.5')?.style.zIndex || 0),
+      atZ: Number(document.getElementById('aftertalk-canvas')?.style.zIndex || 0),
+    })`);
+    console.log('==> After clicking AfterTalk window, z-indexes:', JSON.stringify(zAt));
+    if (zAt.atZ <= zAt.sysZ) throw new Error(`Expected AfterTalk zIndex (${zAt.atZ}) > System 7.5.5 (${zAt.sysZ})`);
+
+    // Capture FINAL bidirectional Light & Dark Platinum hero screenshots via OS color-scheme emulation!
+    await setColorScheme('light');
+    await waitFrames(cdp, 15);
+    await cdp.screenshot(path.join(shotsDir, '11-bidirectional-light.png'));
+    console.log('==> Captured 11-bidirectional-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 15);
+    await cdp.screenshot(path.join(shotsDir, '12-bidirectional-dark.png'));
+    console.log('==> Captured 12-bidirectional-dark.png');
+
+    // Step D: Click the persistent AfterTalk system tray icon in the bottom taskbar to verify
+    // the live WASI `SwiftImGui.SystemTray` (`StatusBarController`) popup menu + item invocation!
+    const trayBtnPos = await cdp.eval(`
+      (function() {
+        const el = document.getElementById('tray-aftertalk-btn');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()
+    `);
+    if (!trayBtnPos) throw new Error('#tray-aftertalk-btn not found');
+
+    await setColorScheme('light');
+    await waitFrames(cdp, 12);
+    console.log(`==> Clicking persistent AfterTalk tray icon at (${trayBtnPos.x}, ${trayBtnPos.y})...`);
+    await browserClick(trayBtnPos.x, trayBtnPos.y);
+    await sleep(150);
+
+    const trayMenuInfo = await cdp.eval(`
+      (function() {
+        const menu = document.getElementById('tray-menu');
+        const visible = Boolean(menu && !menu.classList.contains('hidden'));
+        const items = Array.from(menu?.querySelectorAll('.tray-menu-item, .tray-menu-header') || []).map((el) => ({
+          role: el.classList.contains('tray-menu-header') ? 'header' : 'item',
+          title: el.textContent.trim(),
+          id: Number(el.dataset.trayItemId || 0),
+          disabled: Boolean(el.disabled),
+        }));
+        const settingsEl = menu?.querySelector('[data-tray-title="Settings..."]');
+        const settingsRect = settingsEl ? settingsEl.getBoundingClientRect() : null;
+        return {
+          visible,
+          items,
+          settingsCenter: settingsRect ? {
+            x: Math.round(settingsRect.left + settingsRect.width / 2),
+            y: Math.round(settingsRect.top + settingsRect.height / 2),
+          } : null,
+        };
+      })()
+    `);
+    console.log('==> Live WASI StatusBarController tray menu:', JSON.stringify(trayMenuInfo));
+    if (!trayMenuInfo.visible) throw new Error('Expected #tray-menu to open when clicking #tray-aftertalk-btn');
+    const trayTitles = trayMenuInfo.items.map((i) => i.title);
+    for (const required of ['Chooser...', 'Network Inspector...', 'Settings...', 'Quit AfterTalk']) {
+      if (!trayTitles.some((t) => t.includes(required))) {
+        throw new Error(`Expected live StatusBarController tray menu item "${required}", got: ${JSON.stringify(trayTitles)}`);
+      }
+    }
+    await cdp.screenshot(path.join(shotsDir, '13-tray-menu-light.png'));
+    console.log('==> Captured 13-tray-menu-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 10);
+    await cdp.screenshot(path.join(shotsDir, '14-tray-menu-dark.png'));
+    console.log('==> Captured 14-tray-menu-dark.png');
+
+    // Invoke real Swift `StatusBarController` item ("Settings...") by clicking it in the upward popup menu!
+    await setColorScheme('light');
+    await waitFrames(cdp, 6);
+    const rectsBeforeSettings = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    if (!trayMenuInfo.settingsCenter) throw new Error('Settings... item not found in tray menu');
+    console.log(`==> Clicking "Settings..." in live StatusBarController tray menu at (${trayMenuInfo.settingsCenter.x}, ${trayMenuInfo.settingsCenter.y})...`);
+    await browserClick(trayMenuInfo.settingsCenter.x, trayMenuInfo.settingsCenter.y);
+    await waitFrames(cdp, 20);
+    const rectsAfterSettings = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    console.log('==> Window rects before/after clicking Settings... in tray menu:', rectsBeforeSettings.length, '->', rectsAfterSettings.length);
+    if (rectsAfterSettings.length <= rectsBeforeSettings.length) {
+      throw new Error(`Expected clicking "Settings..." in tray menu to open a new floating window (${rectsBeforeSettings.length} -> ${rectsAfterSettings.length})`);
+    }
+    await cdp.screenshot(path.join(shotsDir, '15-tray-settings-opened.png'));
+    console.log('==> Captured 15-tray-settings-opened.png');
+
+    const afterChooser = await cdp.eval(`({
+      sw: window.afterTalkDemo.getSwitchSnapshot(),
+      aftertalk: window.afterTalkDemo.getAfterTalkStatus(),
+      rects: window.afterTalkDemo.getAfterTalkWindowRects(),
+    })`);
+    console.log('==> Final Bidirectional L2 Switch Stats:', JSON.stringify(afterChooser.sw.stats));
+    console.log('==> Final Bidirectional AfterTalk Status:', JSON.stringify(afterChooser.aftertalk, null, 2));
+    console.log('==> Final Floating AfterTalk Window Rects:', JSON.stringify(afterChooser.rects));
+
+    // Cleanly stop System 7.5.5
+    await cdp.eval(`window.afterTalkDemo.stopMachine('system-7.5.5')`);
+    await sleep(300);
+    console.log('==> Recent frames after Chooser & AFP mount:');
+    for (const f of afterChooser.sw.recentFrames.slice(-25)) {
+      console.log(`    [${f.t}ms] ${f.fromPortId} -> [${f.toPortIds.join(',')}] ${f.srcMac} -> ${f.dstMac} (${f.byteLength}B) ${f.kind} ddp=${f.ddpType} nbp=${f.nbpFunc} aarp=${f.aarpFunc}`);
+    }
+
+    if (consoleLogs.length > 0) {
+      console.log('==> Browser console output:');
+      for (const line of consoleLogs.slice(-30)) console.log('   ', line);
+    }
+
+    const failures = [];
+    if (consoleErrors.length > 0) failures.push(`Console errors (${consoleErrors.length}): ${consoleErrors.join('; ')}`);
+    if (pageExceptions.length > 0) failures.push(`Uncaught page exceptions (${pageExceptions.length}): ${pageExceptions.join('; ')}`);
+    if (failedRequests.length > 0) failures.push(`Failed network requests (${failedRequests.length}): ${failedRequests.join('; ')}`);
+    if (finalState.atStats.glErrors !== 0) failures.push(`WebGL errors: ${finalState.atStats.glErrors}`);
+    if ((finalState.sw.stats.perPortTx['aftertalk'] || 0) === 0) failures.push('AfterTalk transmitted 0 Ethernet frames');
+    if ((finalState.sw.stats.perPortRx['aftertalk'] || 0) === 0) failures.push('AfterTalk received 0 Ethernet frames');
+    if ((finalState.sw.stats.perPortTx['system-7.5.5'] || 0) === 0) failures.push('System 7.5.5 transmitted 0 Ethernet frames');
+    if ((finalState.sw.stats.perPortRx['system-7.5.5'] || 0) === 0) failures.push('System 7.5.5 received 0 Ethernet frames');
+    if (finalState.sw.stats.aarpFrames === 0) failures.push('Observed 0 AARP frames on L2 switch');
+    if (finalState.sw.stats.ddpFrames === 0) failures.push('Observed 0 EtherTalk DDP frames on L2 switch');
+    if (finalState.sw.stats.nbpFrames === 0) failures.push('Observed 0 NBP frames on L2 switch');
+    if (afterChooser.sw.stats.unicastFrames === 0) failures.push('Observed 0 unicast frames after Chooser/AFP exchange');
+    if (afterChooser.sw.stats.atpFrames === 0) failures.push('Observed 0 ATP/ASP/AFP frames after mounting AfterTalk Shared');
+    const sawClassicMacNBP = (afterChooser.aftertalk?.discoveredServers || []).some(
+      (s) => s.object === 'Quadra 650' && s.type === 'AFPServer',
+    );
+    if (!sawClassicMacNBP) failures.push('AfterTalk did not discover live Quadra 650 AFPServer on virtual LAN');
+    if ((afterChooser.aftertalk?.discoveredServers || []).some((s) => s.object === 'AfterTalk')) {
+      failures.push('AfterTalk listed its own AFPServer in its Chooser list');
+    }
+    if ((afterChooser.aftertalk?.browserSessions || []).length === 0) {
+      failures.push('AfterTalk did not keep Quadra 650 File Browser window open');
+    }
+    if ((afterChooser.rects || []).length < 2) {
+      failures.push(`Expected >= 2 independent floating AfterTalk windows (Chooser + File Browser), got ${(afterChooser.rects || []).length}`);
+    }
+
+    if (failures.length > 0) {
+      throw new Error('Demo verification FAILED:\n - ' + failures.join('\n - '));
+    }
+
+    console.log('==> SUCCESS: Live bidirectional EtherTalk Phase 2 verified between AfterTalkGUI.wasm and System 7.5.5!');
+  } finally {
+    cdp.close();
+    chrome.kill('SIGTERM');
+    server.close();
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

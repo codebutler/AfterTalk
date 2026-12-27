@@ -15,7 +15,7 @@ extension PlatformBridge {
     // MARK: - Capabilities
 
     nonisolated static var isBrowserHosted: Bool { true }
-    nonisolated static var supportsLocalNetworkDiscovery: Bool { false }
+    nonisolated static var supportsLocalNetworkDiscovery: Bool { true }
     nonisolated static var supportsMCP: Bool { false }
     nonisolated static var skipsSetupWizardByDefault: Bool { true }
     nonisolated static var supportsDesktopServices: Bool { false }
@@ -23,25 +23,43 @@ extension PlatformBridge {
     // MARK: - Single-Canvas Desktop Window Placement & Bundled Browser Assets
 
     static func initialWindowPosition(for role: DesktopWindowRole, viewportWidth: Float) -> ImVec2? {
+        if WASIVirtualEnvironment.isVirtualLANMode {
+            // In full-viewport transparent overlay mode, place AfterTalk's floating windows
+            // cleanly on the left half of the desktop alongside the Classic Mac window on the right.
+            switch role {
+            case .mainChooser:
+                return ImVec2(18, 18)
+            case .fileBrowser(let openIndex):
+                let cascade = Float(max(0, openIndex)) * 24
+                return ImVec2(18 + cascade, 496 + cascade)
+            case .textViewer:
+                return ImVec2(64, 68)
+            case .resourceViewer:
+                return ImVec2(120, 96)
+            }
+        }
         switch role {
         case .mainChooser:
-            return ImVec2(28, 44)
+            return viewportWidth >= 1000 ? ImVec2(28, 44) : ImVec2(14, 30)
         case .fileBrowser(let openIndex):
             let cascade = Float(max(0, openIndex)) * 28
             if viewportWidth >= 1260 {
                 let x = min(viewportWidth - 620, 700 + cascade)
                 return ImVec2(x, 44 + cascade)
             }
-            return ImVec2(96 + cascade, 84 + cascade)
+            return ImVec2(36 + cascade, 52 + cascade)
         case .textViewer:
-            return ImVec2(140, 120)
+            return ImVec2(64, 68)
         case .resourceViewer:
-            return ImVec2(320, 180)
+            return ImVec2(120, 96)
         }
     }
 
     static func initialBrowserWindowSize(viewportWidth: Float) -> ImVec2 {
-        viewportWidth >= 1260 ? ImVec2(680, 456) : ImVec2(580, 380)
+        if WASIVirtualEnvironment.isVirtualLANMode {
+            return ImVec2(660, 350)
+        }
+        return viewportWidth >= 1260 ? ImVec2(680, 456) : ImVec2(580, 380)
     }
 
     static func loadBundledFont(named name: String, ext: String, pixelSize: Float) -> UnsafeMutablePointer<ImFont>? {
@@ -87,8 +105,8 @@ extension PlatformBridge {
     }
 
     static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
-        _ = (interface, replySocket, useXPC)
-        return LocalAppleTalkService()
+        _ = (interface, useXPC)
+        return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
     }
 
     static func makeAFPTransport(
@@ -105,7 +123,7 @@ extension PlatformBridge {
             serverSLS: AppleTalkAddress(network: 65280, node: 42, socket: 250),
             localNode: 0,
             ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                LocalAppleTalkService()
+                WASIVirtualEnvironment.makeNodeDatagramIO()
             }
         )
     }

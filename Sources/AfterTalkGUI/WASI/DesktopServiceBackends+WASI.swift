@@ -40,8 +40,8 @@ extension PlatformBridge {
         replySocket: UInt8,
         useXPC: Bool
     ) -> (any AppleTalkDatagramIO)? {
-        _ = (interface, replySocket, useXPC)
-        return nil
+        _ = (interface, useXPC)
+        return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
     }
 
     nonisolated static func makeAppleTalkToolDatagramIO(
@@ -49,8 +49,8 @@ extension PlatformBridge {
         socket: UInt8,
         preferredNode: UInt8? = nil
     ) -> any AppleTalkDatagramIO {
-        _ = (spec, socket, preferredNode)
-        return LocalAppleTalkService()
+        _ = (spec, preferredNode)
+        return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: socket)
     }
 
     nonisolated static func openRemoteAppleScriptDatagramIO(
@@ -104,9 +104,9 @@ extension PlatformBridge {
         useHelper: Bool,
         localSocket: UInt8
     ) throws -> (io: any AppleTalkDatagramIO, openSpec: String, displayIface: String) {
-        _ = (useHelper, localSocket)
+        _ = useHelper
         let effective = interface.isEmpty ? "wasm0" : interface
-        return (LocalAppleTalkService(), effective, effective)
+        return (WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: localSocket), effective, effective)
     }
 
     nonisolated static func listEPPCPorts(host: String, port: UInt16) async throws -> [PortInfoRec] {
@@ -340,13 +340,97 @@ extension FileSharingService {
 // MARK: - NBPBrowseService WASI Backend
 
 extension NBPBrowseService {
+    /// Runs live EtherTalk Phase 2 NBP (`=:=@*`) discovery over AfterTalk's real
+    /// `AppleTalkNode` (`QueuedFrameDevice`) bridged into the browser's JS L2 switch
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 7, pp. 7-9–7-16).
     func runInterfaceWorker(
         interface: String,
         accessMode: NetworkAccessMode,
         helperWorking: Bool,
         generation gen: UInt64
     ) async {
-        _ = (interface, accessMode, helperWorking, gen)
+        _ = (accessMode, helperWorking)
+        // Only the virtual EtherTalk Phase 2 interface (`wasm0`) is backed by the browser's
+        // JS L2 learning switch; skip desktop-only transports such as `ltoudp://` cleanly.
+        guard interface == "wasm0" else {
+            setStatus(interface: interface, state: .failed("Desktop app required"), generation: gen)
+            return
+        }
+        let node = WASIVirtualEnvironment.node
+        do {
+            _ = try await node.start()
+            guard !Task.isCancelled && generation == gen else { return }
+            setStatus(interface: interface, state: .browsing, generation: gen)
+
+            // Fast initial discovery cadence when the browser LAN boots, then steady 2.5s polls
+            // so newly booted Classic Mac emulators appear in Chooser right away.
+            let schedule: [Duration] = [.milliseconds(600), .seconds(1), .seconds(2), .milliseconds(2500)]
+            var step = 0
+            var lastRefreshToken = WASIVirtualEnvironment.shared.nbpRefreshToken
+
+            while !Task.isCancelled && generation == gen {
+                // Broadcast NBP LkUp (`=:=@*`) on EtherTalk multicast `09:00:07:ff:ff:ff`
+                // and collect both intranode registrations and every remote Classic Mac reply.
+                let tuples = (try? await node.lookup(
+                    object: "=",
+                    type: "=",
+                    zone: "*",
+                    timeout: .milliseconds(900),
+                    interval: .milliseconds(450),
+                    limit: 128
+                )) ?? []
+                guard !Task.isCancelled && generation == gen else { break }
+
+                let now = Date()
+                let selfAddr = node.address
+                var dirty = false
+                for tuple in tuples {
+                    // In shared virtual LAN demo mode, hide AfterTalk's own locally hosted
+                    // AFPServer from its own Chooser AppleShare list (remote Classic Macs on
+                    // the virtual L2 switch still discover and mount AfterTalk via NBP).
+                    if WASIVirtualEnvironment.isVirtualLANMode,
+                       let selfAddr,
+                       tuple.network == selfAddr.network && tuple.node == selfAddr.node {
+                        continue
+                    }
+                    let entity = DiscoveredServer(
+                        object: tuple.object,
+                        type: tuple.type,
+                        zone: tuple.zone,
+                        network: tuple.network,
+                        node: tuple.node,
+                        socket: tuple.socket,
+                        interface: interface,
+                        lastSeen: now,
+                        isUnavailable: false
+                    )
+                    entriesByInterface[interface, default: [:]][entity.id] = entity
+                    dirty = true
+                }
+                let expired = pruneStaleEntries(for: interface, now: now)
+                if dirty || expired {
+                    recomputePublished()
+                }
+
+                let wait = schedule[min(step, schedule.count - 1)]
+                step += 1
+                let deadline = ContinuousClock.now + wait
+                while ContinuousClock.now < deadline && !Task.isCancelled && generation == gen {
+                    if WASIVirtualEnvironment.shared.nbpRefreshToken != lastRefreshToken {
+                        lastRefreshToken = WASIVirtualEnvironment.shared.nbpRefreshToken
+                        step = 0
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+            }
+        } catch is CancellationError {
+            // Normal stop
+        } catch {
+            if generation == gen {
+                setStatus(interface: interface, state: .failed(error.localizedDescription), generation: gen)
+            }
+        }
     }
 }
 
