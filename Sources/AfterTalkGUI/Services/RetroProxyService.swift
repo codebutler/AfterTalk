@@ -135,6 +135,15 @@ final class RetroProxyService {
         return value
     }
 
+    /// Effective Retro HTTP Proxy TCP port for UI hints (live bound port while running,
+    /// otherwise configured port or default `8080`).
+    var effectiveHTTPPort: UInt16 {
+        if isHTTPRunning && httpBoundPort > 0 {
+            return httpBoundPort
+        }
+        return parsedHTTPPort ?? RetroProxyDefaults.httpPort
+    }
+
     var isWaybackDateValid: Bool {
         WaybackURLRewriter.isValidDatePin(waybackDate)
     }

@@ -621,6 +621,61 @@ public actor UserspaceNATEngine {
         }
     }
 
+    // MARK: - Virtual Gateway-to-Loopback Target Resolution
+
+    /// Resolves the host-side IPv4 connect target for an outbound TCP connection initiated
+    /// by a Classic Mac client (RFC 793 / RFC 3022 userspace NAT).
+    ///
+    /// When a Classic Mac connected over MacIP (KIP/DDP type 22) or PPP Dial-In (RFC 1661 /
+    /// RFC 1332) connects to the virtual `gatewayIP` (e.g., `192.168.199.1:8080` or
+    /// `192.168.200.1:8080`), this maps the host-side socket connect target to IPv4 loopback
+    /// (`127.0.0.1`, RFC 1122 §3.2.1.3) while keeping `NATFlowKey.remoteIP` set to `gatewayIP`
+    /// on every Mac-facing IPv4/TCP packet header and pseudo-header checksum (RFC 793 §3.1).
+    /// This keeps host-local AfterTalk services (Retro Web Proxy, AFP TCP `:548`, LPR `:515`,
+    /// TLS Bridge) reachable at a stable address even when the host is offline or its LAN/Wi-Fi
+    /// IP changes.
+    ///
+    /// - Parameters:
+    ///   - remoteIP: Destination IPv4 address from the Classic Mac's inbound IPv4 header.
+    ///   - gatewayIP: Virtual gateway IPv4 address configured on this NAT engine.
+    /// - Returns: `IPv4Address.loopback` (`127.0.0.1`) when `remoteIP == gatewayIP`; otherwise `remoteIP`.
+    public static func resolveTCPTargetIP(
+        remoteIP: IPv4Address,
+        gatewayIP: IPv4Address
+    ) -> IPv4Address {
+        // Redirect virtual gateway TCP connections to host loopback (RFC 1122 §3.2.1.3)
+        // so host-local services bound to 0.0.0.0 or 127.0.0.1 answer without needing a routable LAN IP.
+        remoteIP == gatewayIP ? .loopback : remoteIP
+    }
+
+    /// Resolves the host-side IPv4 destination for an outbound UDP datagram sent by a
+    /// Classic Mac client (RFC 768 / RFC 3022 userspace NAT).
+    ///
+    /// Preserves transparent DNS forwarding (RFC 1035 §4.2.1): datagrams addressed to
+    /// `gatewayIP:53` forward to the configured upstream `dnsServer`. All other UDP ports
+    /// addressed to `gatewayIP` (such as RFC 4330 SNTP/NTP on port `123` or other host-local
+    /// UDP services) map to IPv4 loopback (`127.0.0.1`, RFC 1122 §3.2.1.3), while preserving
+    /// `NATFlowKey.remoteIP` (`gatewayIP`) on reply headers sent back to the Classic Mac.
+    ///
+    /// - Parameters:
+    ///   - destinationIP: Destination IPv4 address from the Classic Mac's inbound IPv4 header.
+    ///   - destinationPort: Destination UDP port from the Classic Mac's inbound UDP header.
+    ///   - gatewayIP: Virtual gateway IPv4 address configured on this NAT engine.
+    ///   - dnsServer: Upstream DNS resolver IPv4 address for transparent `gatewayIP:53` forwarding.
+    /// - Returns: `dnsServer` for `gatewayIP:53`, `IPv4Address.loopback` for other `gatewayIP`
+    ///   ports, or `destinationIP` unchanged for all external hosts.
+    public static func resolveUDPTargetIP(
+        destinationIP: IPv4Address,
+        destinationPort: UInt16,
+        gatewayIP: IPv4Address,
+        dnsServer: IPv4Address
+    ) -> IPv4Address {
+        guard destinationIP == gatewayIP else { return destinationIP }
+        // Preserve transparent DNS forwarding (RFC 1035) on gatewayIP:53; map all other
+        // gatewayIP UDP ports to host loopback (RFC 1122 §3.2.1.3) for host-local services.
+        return destinationPort == 53 ? dnsServer : .loopback
+    }
+
     // MARK: - UDP NAT
 
     private func handleUDP(_ packet: IPv4Packet) async {
@@ -640,8 +695,15 @@ public actor UserspaceNATEngine {
             remotePort: udp.destinationPort
         )
 
-        // If client sent DNS query to gatewayIP:53, transparently forward to configured upstream DNS server.
-        let targetIP = (packet.destination == gatewayIP && udp.destinationPort == 53) ? dnsServer : packet.destination
+        // Forward gatewayIP:53 to upstream DNS (RFC 1035), and map non-53 gatewayIP UDP
+        // ports to 127.0.0.1 (RFC 1122 §3.2.1.3) while keeping `key.remoteIP == gatewayIP`
+        // intact for Mac-facing reply IPv4/UDP headers.
+        let targetIP = Self.resolveUDPTargetIP(
+            destinationIP: packet.destination,
+            destinationPort: udp.destinationPort,
+            gatewayIP: gatewayIP,
+            dnsServer: dnsServer
+        )
         let targetPort = udp.destinationPort
 
         let flow: UDPFlow
@@ -946,12 +1008,16 @@ public actor UserspaceNATEngine {
                 ch.pipeline.addHandler(handler)
             }
 
+        // Map virtual gatewayIP TCP connections to host loopback (127.0.0.1, RFC 1122 §3.2.1.3)
+        // while preserving `key.remoteIP` (`gatewayIP`) on all Mac-facing IPv4/TCP headers.
+        let targetIP = Self.resolveTCPTargetIP(remoteIP: key.remoteIP, gatewayIP: gatewayIP)
+
         Task { [weak self] in
             do {
-                let channel = try await bootstrap.connect(host: key.remoteIP.description, port: Int(key.remotePort)).get()
+                let channel = try await bootstrap.connect(host: targetIP.description, port: Int(key.remotePort)).get()
                 await self?.handleTCPHostConnected(key: key, channel: channel)
             } catch {
-                natLogger.debug("NAT TCP connect to \(key.remoteIP):\(key.remotePort) failed: \(error)")
+                natLogger.debug("NAT TCP connect to \(targetIP):\(key.remotePort) (for \(key.remoteIP):\(key.remotePort)) failed: \(error)")
                 await self?.handleTCPHostConnectFailed(key: key)
             }
         }

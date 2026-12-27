@@ -616,6 +616,33 @@ private final class LoopbackTCPEchoHandler: ChannelInboundHandler, @unchecked Se
     }
 }
 
+private final class LoopbackHTTPProxyStubHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    private var received = Data()
+    private var responded = false
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var buf = unwrapInboundIn(data)
+        if let bytes = buf.readBytes(length: buf.readableBytes) {
+            received.append(contentsOf: bytes)
+        }
+        guard !responded, received.range(of: Data("\r\n\r\n".utf8)) != nil else {
+            return
+        }
+        responded = true
+        let body = "Hello from host-local Retro Proxy!"
+        let response = "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+        var out = context.channel.allocator.buffer(capacity: response.utf8.count)
+        out.writeString(response)
+        let channel = context.channel
+        context.writeAndFlush(wrapOutboundOut(out)).whenComplete { _ in
+            channel.close(promise: nil)
+        }
+    }
+}
+
 @Suite("MacIP End-to-End Userspace NAT Loopback Tests")
 struct MacIPEndToEndTests {
 
@@ -973,5 +1000,210 @@ struct MacIPEndToEndTests {
         try await Task.sleep(for: .milliseconds(25))
         let elapsed = ContinuousClock.now - start
         #expect(elapsed < .milliseconds(750))
+    }
+
+    @Test("UserspaceNATEngine gatewayIP target resolution: TCP -> 127.0.0.1, UDP:53 -> dnsServer, UDP non-53 -> 127.0.0.1")
+    func testGatewayIPTargetResolutionRules() {
+        let gatewayIP = IPv4Address(192, 168, 223, 1)
+        let dnsServer = IPv4Address(9, 9, 9, 9)
+        let externalIP = IPv4Address(93, 184, 216, 34)
+
+        // TCP: virtual gatewayIP maps to host loopback for all host-local services; external IPs stay untouched.
+        #expect(UserspaceNATEngine.resolveTCPTargetIP(remoteIP: gatewayIP, gatewayIP: gatewayIP) == .loopback)
+        #expect(UserspaceNATEngine.resolveTCPTargetIP(remoteIP: externalIP, gatewayIP: gatewayIP) == externalIP)
+
+        // UDP: gatewayIP:53 preserves transparent forwarding to dnsServer; non-53 gatewayIP maps to 127.0.0.1.
+        #expect(
+            UserspaceNATEngine.resolveUDPTargetIP(
+                destinationIP: gatewayIP,
+                destinationPort: 53,
+                gatewayIP: gatewayIP,
+                dnsServer: dnsServer
+            ) == dnsServer
+        )
+        #expect(
+            UserspaceNATEngine.resolveUDPTargetIP(
+                destinationIP: gatewayIP,
+                destinationPort: 123,
+                gatewayIP: gatewayIP,
+                dnsServer: dnsServer
+            ) == .loopback
+        )
+        #expect(
+            UserspaceNATEngine.resolveUDPTargetIP(
+                destinationIP: gatewayIP,
+                destinationPort: 8080,
+                gatewayIP: gatewayIP,
+                dnsServer: dnsServer
+            ) == .loopback
+        )
+        // External UDP destinations (both port 53 and non-53) remain unchanged.
+        #expect(
+            UserspaceNATEngine.resolveUDPTargetIP(
+                destinationIP: externalIP,
+                destinationPort: 53,
+                gatewayIP: gatewayIP,
+                dnsServer: dnsServer
+            ) == externalIP
+        )
+        #expect(
+            UserspaceNATEngine.resolveUDPTargetIP(
+                destinationIP: externalIP,
+                destinationPort: 123,
+                gatewayIP: gatewayIP,
+                dnsServer: dnsServer
+            ) == externalIP
+        )
+    }
+
+    @Test("UserspaceNATEngine routes gatewayIP TCP HTTP and non-53 UDP traffic to 127.0.0.1 while preserving gatewayIP source headers")
+    func testGatewayIPLoopbackHTTPAndUDPEndToEnd() async throws {
+        let serverGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let httpChannel = try await ServerBootstrap(group: serverGroup)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { ch in
+                ch.pipeline.addHandler(LoopbackHTTPProxyStubHandler())
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+        let httpPort = UInt16(httpChannel.localAddress!.port!)
+
+        let udpChannel = try await DatagramBootstrap(group: serverGroup)
+            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .channelInitializer { ch in
+                ch.pipeline.addHandler(LoopbackUDPEchoHandler())
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+        let udpPort = UInt16(udpChannel.localAddress!.port!)
+
+        let (packetStream, packetCont) = AsyncStream<Data>.makeStream()
+        var packetIter = packetStream.makeAsyncIterator()
+
+        let gatewayIP = IPv4Address(192, 168, 223, 1)
+        let clientIP = IPv4Address(192, 168, 223, 10)
+        let nat = UserspaceNATEngine(
+            gatewayIP: gatewayIP,
+            dnsServer: IPv4Address(1, 1, 1, 1),
+            enableICMPProxy: false,
+            emitIPv4: { data in
+                packetCont.yield(data)
+            }
+        )
+        await nat.start()
+        defer {
+            packetCont.finish()
+            Task {
+                await nat.stop()
+                try? await httpChannel.close().get()
+                try? await udpChannel.close().get()
+                try? await serverGroup.shutdownGracefully()
+            }
+        }
+
+        // 1. TCP: Classic Mac sends SYN + HTTP proxy request to gatewayIP:<httpPort> (NOT 127.0.0.1!).
+        let clientPort: UInt16 = 50_123
+        var clientSeq: UInt32 = 20_000
+
+        func sendTCP(flags: TCPFlags, ack: UInt32, options: Data = Data(), payload: Data = Data()) async {
+            let tcp = TCPPacket(
+                sourcePort: clientPort,
+                destinationPort: httpPort,
+                sequenceNumber: clientSeq,
+                acknowledgmentNumber: ack,
+                flags: flags,
+                windowSize: 16_384,
+                options: options,
+                payload: payload
+            )
+            let ip = IPv4Packet(
+                identification: UInt16.random(in: 1...60_000),
+                ttl: 64,
+                protocolNumber: IPProtocol.tcp.rawValue,
+                source: clientIP,
+                destination: gatewayIP,
+                payload: tcp.serialize(sourceIP: clientIP, destinationIP: gatewayIP)
+            )
+            await nat.handleInboundPacket(ip)
+        }
+
+        await sendTCP(flags: [.syn], ack: 0, options: TCPPacket.mssOptionData(1460))
+        clientSeq &+= 1
+
+        let synAckRaw = try #require(await packetIter.next())
+        let synAckIP = try #require(IPv4Packet.parse(synAckRaw, validateChecksum: true))
+        #expect(synAckIP.source == gatewayIP)
+        #expect(synAckIP.destination == clientIP)
+        let synAckTCP = try #require(TCPPacket.parse(synAckIP.payload, sourceIP: gatewayIP, destinationIP: clientIP, validateChecksum: true))
+        #expect(synAckTCP.flags.contains(.syn))
+        #expect(synAckTCP.flags.contains(.ack))
+        #expect(synAckTCP.sourcePort == httpPort)
+        #expect(synAckTCP.destinationPort == clientPort)
+        #expect(synAckTCP.acknowledgmentNumber == clientSeq)
+
+        var serverExpectedSeq = synAckTCP.sequenceNumber &+ 1
+
+        // Complete 3-way handshake + send HTTP/1.0 proxy request to gatewayIP:<httpPort>.
+        let httpReq = Data("GET http://example.retro/hello HTTP/1.0\r\nHost: example.retro\r\n\r\n".utf8)
+        await sendTCP(flags: [.ack, .psh], ack: serverExpectedSeq, payload: httpReq)
+        clientSeq &+= UInt32(httpReq.count)
+
+        var httpResponseBytes = Data()
+        var sawFIN = false
+        for _ in 0..<12 {
+            guard let raw = await packetIter.next() else { break }
+            let ip = try #require(IPv4Packet.parse(raw, validateChecksum: true))
+            #expect(ip.source == gatewayIP)
+            #expect(ip.destination == clientIP)
+            let seg = try #require(TCPPacket.parse(ip.payload, sourceIP: gatewayIP, destinationIP: clientIP, validateChecksum: true))
+            #expect(seg.sourcePort == httpPort)
+            #expect(seg.destinationPort == clientPort)
+            if !seg.payload.isEmpty && seg.sequenceNumber == serverExpectedSeq {
+                httpResponseBytes.append(seg.payload)
+                serverExpectedSeq &+= UInt32(seg.payload.count)
+                await sendTCP(flags: [.ack], ack: serverExpectedSeq)
+            }
+            if seg.flags.contains(.fin) {
+                serverExpectedSeq &+= 1
+                await sendTCP(flags: [.fin, .ack], ack: serverExpectedSeq)
+                sawFIN = true
+                break
+            }
+        }
+        let httpResponseText = String(decoding: httpResponseBytes, as: UTF8.self)
+        #expect(httpResponseText.contains("HTTP/1.0 200 OK"))
+        #expect(httpResponseText.contains("Hello from host-local Retro Proxy!"))
+        #expect(sawFIN)
+
+        // 2. UDP: Classic Mac sends non-53 UDP datagram to gatewayIP:<udpPort> -> maps to 127.0.0.1:<udpPort>,
+        //    reply returns to Classic Mac with source IP == gatewayIP.
+        let udpPayload = Data("NTP-or-host-UDP".utf8)
+        let udpReq = UDPPacket(sourcePort: 51_234, destinationPort: udpPort, payload: udpPayload)
+        let udpIP = IPv4Packet(
+            identification: 77,
+            ttl: 64,
+            protocolNumber: IPProtocol.udp.rawValue,
+            source: clientIP,
+            destination: gatewayIP,
+            payload: udpReq.serialize(sourceIP: clientIP, destinationIP: gatewayIP)
+        )
+        await nat.handleInboundPacket(udpIP)
+
+        var udpReplyPacket: IPv4Packet?
+        for _ in 0..<6 {
+            guard let raw = await packetIter.next() else { break }
+            if let ip = IPv4Packet.parse(raw, validateChecksum: true),
+               ip.protocolNumber == IPProtocol.udp.rawValue {
+                udpReplyPacket = ip
+                break
+            }
+        }
+        let udpRespIP = try #require(udpReplyPacket)
+        #expect(udpRespIP.source == gatewayIP)
+        #expect(udpRespIP.destination == clientIP)
+        let udpResp = try #require(UDPPacket.parse(udpRespIP.payload, sourceIP: gatewayIP, destinationIP: clientIP, validateChecksum: true))
+        #expect(udpResp.sourcePort == udpPort)
+        #expect(udpResp.destinationPort == 51_234)
+        #expect(udpResp.payload == Data("ECHO:NTP-or-host-UDP".utf8))
     }
 }

@@ -37,7 +37,10 @@ extension SettingsScreen {
         if macip.isRunning {
             title = "MacIP Gateway is on."
             let totalBytes = Int64(min(macip.totalBytesRx &+ macip.totalBytesTx, UInt64(Int64.max)))
-            subtitle = "Gateway \(macip.gatewayIPDisplay) · \(PlatinumForm.plural(macip.leases.count, "lease")) · \(PlatinumForm.plural(macip.activeConnections, "connection")) · \(Formatters.formatSize(totalBytes))"
+            let proxySegment = proxy.isHTTPRunning
+                ? " · Proxy \(macip.gatewayIPDisplay):\(proxy.effectiveHTTPPort)"
+                : ""
+            subtitle = "Gateway \(macip.gatewayIPDisplay)\(proxySegment) · \(PlatinumForm.plural(macip.leases.count, "lease")) · \(PlatinumForm.plural(macip.activeConnections, "connection")) · \(Formatters.formatSize(totalBytes))"
             control = .running { [self] in macip.stop() }
         } else if macip.isStarting {
             title = "Starting MacIP Gateway..."
@@ -125,16 +128,29 @@ extension SettingsScreen {
                     set: { macip.dnsServer = $0; macip.persistConfig() }
                 )
 
+                let gwIP = macip.gatewayIPDisplay
+                let proxyPort = proxy.effectiveHTTPPort
+                let gatewayTooltip = "Host-local AfterTalk services (Retro Proxy \(gwIP):\(proxyPort), AFP \(gwIP):548, LPR \(gwIP):515) are always reachable at gateway IP \(gwIP)."
+
                 Text("Subnet:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(subnetW)
                 InputText("##macip_subnet", text: subnetBinding)
+                    .tooltip(gatewayTooltip, allowWhenDisabled: true)
                 SameLine(spacing: gap)
                 Text("DNS:").alignTextToFramePadding()
                 SameLine(spacing: 6)
                 SetNextItemWidth(dnsW)
                 InputText("##macip_dns", text: dnsBinding)
             }
+
+            Spacing()
+            let gwIP = macip.gatewayIPDisplay
+            let proxyPort = proxy.effectiveHTTPPort
+            let hostServicesCaption = proxy.isHTTPRunning
+                ? "Gateway \(gwIP) routes to this host · Retro Proxy active at \(gwIP):\(proxyPort) (AFP :548, LPR :515)."
+                : "Gateway \(gwIP) routes to this host (Retro Proxy \(gwIP):\(proxyPort), AFP :548, LPR :515)."
+            Caption(hostServicesCaption)
 
             if macip.isRunning {
                 Spacing()

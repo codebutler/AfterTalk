@@ -279,10 +279,15 @@ extension SettingsScreen {
                     let dnsW = (remainingW * 0.30).rounded(.down)
                     let secW = max(72, remainingW - subnetW - dnsW)
 
+                    let pppGW = arap.pppGatewayIPDisplay
+                    let proxyPort = proxy.effectiveHTTPPort
+                    let pppGatewayTooltip = "Host-local AfterTalk services (Retro Proxy \(pppGW):\(proxyPort), AFP \(pppGW):548, LPR \(pppGW):515) are always reachable at PPP gateway \(pppGW)."
+
                     Text("PPP Subnet:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
                     SetNextItemWidth(subnetW)
                     InputText("##arap_ppp_subnet", text: subnetBinding)
+                        .tooltip(pppGatewayTooltip, allowWhenDisabled: true)
                     SameLine(spacing: 10)
                     Text("DNS:").alignTextToFramePadding()
                     SameLine(spacing: 6)
@@ -335,6 +340,16 @@ extension SettingsScreen {
                     text: passBinding,
                     flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue)
                 )
+            }
+
+            Spacing()
+            BeginDisabled(mode == .arap) {
+                let pppGW = arap.pppGatewayIPDisplay
+                let proxyPort = proxy.effectiveHTTPPort
+                let pppHostCaption = proxy.isHTTPRunning
+                    ? "PPP gateway \(pppGW) routes to this host · Retro Proxy active at \(pppGW):\(proxyPort) (AFP :548, LPR :515)."
+                    : "PPP gateway \(pppGW) routes to this host (Retro Proxy \(pppGW):\(proxyPort), AFP :548, LPR :515)."
+                Caption(pppHostCaption)
             }
         }
 
