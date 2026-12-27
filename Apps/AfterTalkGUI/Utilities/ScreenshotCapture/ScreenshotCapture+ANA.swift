@@ -25,6 +25,8 @@ extension ScreenshotCapture {
 
         let ana = appState.anaService
         ana.seedDemoLab()
+        let tb = appState.timbuktuService
+        tb.seedDemoHosts()
 
         // Seed realistic Program Linking (PPCToolBox) hosts alongside ANA/ARD demo machines
         // to exercise dual-protocol deduplication (Lab PowerMac G3, iMac DV 400) plus a
@@ -47,6 +49,14 @@ extension ScreenshotCapture {
                     address: AppleTalkAddress(network: 100, node: 34, socket: 249)
                 ),
                 interface: "en0"
+            ),
+            PPCHostEntry(
+                host: PPCHost(
+                    name: "Quadra 700",
+                    zone: "Computer Lab",
+                    address: AppleTalkAddress(network: 100, node: 68, socket: 249)
+                ),
+                interface: "vmenet0"
             ),
             PPCHostEntry(
                 host: PPCHost(
@@ -155,6 +165,17 @@ extension ScreenshotCapture {
 
         ana.remoteWindows.removeAll()
         ana.stopAll()
+
+        // 7. Dedicated Platinum Timbuktu Remote Screen Control window (System 7.5.5 Quadra 700)
+        if let q700 = tb.hosts.first(where: { $0.endpoint.name == "Quadra 700" }) {
+            tb.openDemoRemoteScreen(for: q700, controlMode: true)
+            await waitFrames(400)
+            await snap("timbuktu-remote-control.png", in: outputDir, focusedOnly: true)
+        }
+        tb.remoteWindows.removeAll()
+        tb.stopAll()
+        tb.isDemoMode = false
+        tb.hosts = []
         ppc.isDemoMode = false
         ppc.hosts = []
         await waitFrames(150)

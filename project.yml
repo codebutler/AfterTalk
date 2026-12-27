@@ -144,6 +144,7 @@ targets:
           - "-lAppleTalkRouter"
           - "-lAppleTalkP2P"
           - "-lAppleNetworkAssistant"
+          - "-lTimbuktuProtocol"
           - "-lClassicMacArchives"
           - "-lMacIPGateway"
           - "-lPAPProtocol"
@@ -170,6 +171,7 @@ targets:
       - target: AppleTalkRouter
       - target: AppleTalkP2P
       - target: AppleNetworkAssistant
+      - target: TimbuktuProtocol
       - target: ClassicMacArchives
       - target: MacIPGateway
       - target: PAPProtocol
@@ -340,6 +342,7 @@ targets:
       - target: AFPFuse
       - target: AfterTalkClient
       - target: AppleNetworkAssistant
+      - target: TimbuktuProtocol
       - target: AppleTalkCore
       - target: AppleTalkP2P
       - target: AppleTalkRouter
@@ -457,6 +460,27 @@ targets:
       - target: Utilities
       - package: swift-log
         product: Logging
+
+  TimbuktuProtocol:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/TimbuktuProtocol
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: TimbuktuProtocol
+        DEFINES_MODULE: YES
+    dependencies:
+      - target: AppleTalkCore
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
 
   AppleTalkRouter:
     type: library.static
@@ -778,6 +802,7 @@ schemes:
         AFPFuse: all
         AfterTalkMCP: all
         AppleNetworkAssistant: all
+        TimbuktuProtocol: all
         AppleTalkRouter: all
         AppleTalkP2P: all
         ClassicMacArchives: all

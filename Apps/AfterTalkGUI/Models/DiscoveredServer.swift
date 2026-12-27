@@ -163,7 +163,7 @@ struct AppleTalkDeviceNode: Identifiable, Equatable {
             return "Color StyleWriter"
         case "PPCToolBox": return "Program Linking"
         case "TimeLord": return "Time Server"
-        case "Timbuktu": return "Timbuktu"
+        case "Timbuktu", "Timbuktu Host", "Timbuktu Host Windows": return "Timbuktu"
         default: return raw
         }
     }

@@ -1,0 +1,2626 @@
+// TimbuktuQDPDecoder.swift
+// TimbuktuProtocol
+//
+// Pure-Swift, WASI-compatible decoder (and loopback encoder) for Farallon / Netopia Timbuktu Pro's
+// QuickDraw Compression / Playback (`QDC` / `QDP`) framebuffer stream.
+//
+// Verified byte-for-byte against BOTH sides:
+// - Host encoder: `pef_0_QDC.ppc.pef` (`SHA-256: bed3e39e03192e18e3dda59bee4d6ff4a44db48dde242a5fffaa10a40a31f9c8`)
+// - Client decoder: `ScreenShare_Client_DropIn.pef` (`SHA-256: a12fa3571a93850f34192762a3f47e3402050acb48ee2f3654fb9a47325830d2`)
+// - Spec: `Documentation/ReverseEngineering/11-timbuktu.md` §5.2.
+//
+// Includes:
+// - Unframed preamble (`0x07` B&W, `0x3B <depth>` color, `0x78` version + `PUP_Cache` geometry)
+// - High-bit stream control messages (`0x80`, `0x81`, `0x82`, `0x83`, `0xFE`)
+// - Framed chunk layer (`0x71..0x77` with 3-byte `[op][len:u16 BE]` header)
+// - `CoordCoder` (`CompactU16`, `DeltaCoord`, `DeltaPoint`, `DeltaRect` with 128-entry hash tables)
+// - Exact lockstep `PUP_SmallCache` (48 KiB / 256 slots) & `PUP_BigCache` (1 MiB / 4096 slots,
+//   including the verified 25%-eviction quirk at `0x1002fe7c..0x1002fedc`)
+// - 64-entry scanline repeat ring buffer, 8/16/24-bit RLE, and `0x33` 8/16/24-bit differential codec
+//   (including the verified 3-wire-byte RGB format for 32-bit mode and `qdpVer >= 11` leading `0x00`)
+// - All 128 `0x77` inner opcodes, 7-slot GrafPort state, 7-deep SaveBits stack, CLUT (`0x3A`),
+//   RGBA8888 rendering, and pure-Swift PNG encoding (ISO/IEC 15948).
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+
+// MARK: - Control Messages Multiplexed on the ScreenShare Stream
+
+/// Non-QDP session control message (`0x80..0xFE`) received on the Host → Client ScreenShare stream
+/// (`ScreenShare_Client_DropIn.pef` `FUN_1001c428 @ 0x1001c428`,
+/// `pef_2_Host.ScreenSharingHost.ppc.pef @ 0x10003920..0x10004eb4`).
+public enum TimbuktuStreamControlMessage: Sendable, Equatable {
+    /// `0x80` (11 B): Host mode grant (Control vs Observe) and cursor position.
+    case modeChanged(isControl: Bool, cursorX: Int, cursorY: Int)
+    /// `0x81` (`10 + nameLen` B): Host `'FOND'` font table entry (`isSentinel == true` when `sizeMask == 0`).
+    case hostFont(fontID: Int16, sizeMask0: UInt16, sizeMask1: UInt16, sizeMask2: UInt16, name: String, isSentinel: Bool)
+    /// `0x82` (5 B): Host capability bitmask (`0x01000000` compact keys, `0x04000000` clipboard, `0x08000000` drag).
+    case hostCapabilities(UInt32)
+    /// `0x83` (5 B): In-band host cursor position update (`ver >= 9`).
+    case cursorMoved(x: Int, y: Int)
+    /// `0xFE` (1 B): Graceful host disconnect (sent to non-Mac clients).
+    case hostDisconnect
+}
+
+// MARK: - Synchronized `PUP_Cache` (Small & Big LRU Heap)
+
+/// Exact lockstep implementation of Timbuktu's `PUP_SmallCache` and `PUP_BigCache` LRU slot heaps
+/// (`ScreenShare_Client_DropIn.pef @ 0x1002f180..0x10030668`, `pef_0_QDC.ppc.pef @ 0x100151c8..0x100165f0`).
+///
+/// The host encoder and client decoder maintain identical heaps; every cache-miss blob (`1...32767` B)
+/// is inserted with exact block alignment, overhead, split threshold, coalescing, compaction,
+/// and LRU eviction order so slot IDs remain 100% synchronized across long sessions.
+public struct TimbuktuPUPCache: Sendable {
+    private struct Block: Sendable {
+        var blockSize: Int
+        /// `-1` = sentinel, `0` = free, `1..<maxSlots` = active slot ID.
+        var slotID: Int
+        var lruStamp: Int32
+        var dataLen: Int
+        var payload: [UInt8]
+    }
+
+    public let isBig: Bool
+    public let totalBytes: Int
+    public let maxSlots: Int
+    private let overhead: Int
+    private let splitMinExtra: Int
+
+    /// Active slot IDs `1...(maxSlots - 1)` mapped to heap byte offset (`0` = unused).
+    private var slotTable: [Int]
+    /// Contiguous heap blocks indexed by byte offset.
+    private var blocks: [Int: Block]
+    private var lruClock: Int32 = 0
+    private var freePayloadBytes: Int
+    private var freeBlockCount: Int = 1
+    private var firstFreeOffset: Int
+
+    /// True if cache-hit IDs are encoded as a single `UInt8` (`maxSlots <= 256`);
+    /// false if encoded as `CompactU16` (`FUN_1002f218`).
+    public var usesSingleByteID: Bool {
+        maxSlots <= 256
+    }
+
+    public init(cacheBytes: Int, maxSlots: Int) {
+        if cacheBytes > 0 && maxSlots > 0 {
+            self.isBig = true
+            self.totalBytes = cacheBytes
+            self.maxSlots = maxSlots
+            self.overhead = 24
+            self.splitMinExtra = 28
+        } else {
+            self.isBig = false
+            self.totalBytes = 0xC000 // 48 KiB
+            self.maxSlots = 0x100    // 256 slots (IDs 1..255)
+            self.overhead = 12
+            self.splitMinExtra = 16
+        }
+        let usable = max(self.overhead, self.totalBytes - 3 * self.overhead)
+        self.freePayloadBytes = usable
+        self.firstFreeOffset = self.overhead
+        self.slotTable = [Int](repeating: 0, count: self.maxSlots)
+        self.blocks = [:]
+
+        // Head sentinel at offset 0
+        self.blocks[0] = Block(
+            blockSize: self.overhead,
+            slotID: -1,
+            lruStamp: 0x7FFF_FFFF,
+            dataLen: 0,
+            payload: []
+        )
+        // Initial single free block spanning [overhead ..< totalBytes - overhead]
+        let freeSize = self.totalBytes - 2 * self.overhead
+        self.blocks[self.overhead] = Block(
+            blockSize: freeSize,
+            slotID: 0,
+            lruStamp: 0x7FFF_FFFF,
+            dataLen: freeSize - self.overhead,
+            payload: []
+        )
+        // Tail sentinel at offset (totalBytes - overhead)
+        self.blocks[self.totalBytes - self.overhead] = Block(
+            blockSize: self.overhead,
+            slotID: -1,
+            lruStamp: 0,
+            dataLen: self.isBig ? 0x7FFF_FFFF : 0xFFFF,
+            payload: []
+        )
+    }
+
+    /// Retrieves cached bytes for `slotID` (`1..<maxSlots`) and refreshes its LRU timestamp
+    /// (`FUN_1002f6d4` / `FUN_1002ffec`).
+    public mutating func get(slotID: Int) -> [UInt8]? {
+        guard slotID >= 1, slotID < maxSlots else { return nil }
+        let off = slotTable[slotID - 1]
+        guard off > 0, var blk = blocks[off], blk.slotID == slotID else { return nil }
+        lruClock &+= 1
+        blk.lruStamp = lruClock
+        blocks[off] = blk
+        return blk.payload
+    }
+
+    /// Inserts `data` into the cache using the exact slot-assignment, eviction, compaction,
+    /// and block-splitting algorithm of `FUN_1002f4ec` (`PUP_SmallCache`) / `FUN_1002fde0` (`PUP_BigCache`).
+    @discardableResult
+    public mutating func insert(_ data: [UInt8]) -> Int {
+        let len = data.count
+        guard len > 0, len <= totalBytes - 3 * overhead else { return 0 }
+
+        // 1. Lowest unused 1-based slot ID (`1 ..< maxSlots`)
+        var id = 1
+        while id < maxSlots && slotTable[id - 1] != 0 {
+            id += 1
+        }
+        if id >= maxSlots {
+            let victim = findLRUOffset()
+            guard victim > 0, let vblk = blocks[victim] else { return 0 }
+            id = vblk.slotID
+            freeBlock(at: victim)
+        }
+
+        // 2. Ensure at least one free block exists
+        if freeBlockCount == 0 {
+            let victim = findLRUOffset()
+            guard victim > 0 else { return 0 }
+            freeBlock(at: victim)
+        }
+
+        // 3. Evict LRU blocks until enough compactable free space is available
+        //    compactable = freePayloadBytes + (freeBlockCount - 1) * overhead
+        if isBig {
+            // Verified PUP_BigCache quirk (`0x1002fe7c..0x1002fedc`):
+            // when compactable < len, evict until compactable >= totalBytes / 4 (25% of heap)!
+            if compactableFreeBytes() < len {
+                let target = max(len, totalBytes / 4)
+                while compactableFreeBytes() < target {
+                    let victim = findLRUOffset()
+                    if victim == 0 { break }
+                    freeBlock(at: victim)
+                }
+            }
+        } else {
+            // PUP_SmallCache (`0x1002f58c..0x1002f5c0`): evict only until compactable >= len
+            while compactableFreeBytes() < len {
+                let victim = findLRUOffset()
+                if victim == 0 { break }
+                freeBlock(at: victim)
+            }
+        }
+
+        // 4. First-fit search starting from firstFreeOffset; compact if no single free block fits
+        var off = firstFreeOffset > 0 ? firstFreeOffset : overhead
+        while let blk = blocks[off] {
+            if blk.slotID < 0 { break }
+            if blk.slotID == 0 && blk.dataLen >= len { break }
+            off += blk.blockSize
+        }
+        if blocks[off]?.slotID ?? -1 < 0 {
+            off = compact()
+        }
+
+        guard var blk = blocks[off], blk.slotID == 0, blk.dataLen >= len else {
+            return 0
+        }
+
+        // 5. Place and optionally split (`FUN_1002f730` / `FUN_10030044`)
+        freePayloadBytes -= blk.dataLen
+        freeBlockCount -= 1
+        if firstFreeOffset == off {
+            firstFreeOffset = 0
+        }
+
+        // Split ONLY when blk.dataLen > len + splitMinExtra (strictly greater!)
+        if blk.dataLen > len + splitMinExtra {
+            let allocSize = (len + overhead + 3) & ~3
+            let remOff = off + allocSize
+            let remSize = blk.blockSize - allocSize
+            blocks[remOff] = Block(
+                blockSize: remSize,
+                slotID: 0,
+                lruStamp: 0x7FFF_FFFF,
+                dataLen: remSize - overhead,
+                payload: []
+            )
+            freePayloadBytes += remSize - overhead
+            freeBlockCount += 1
+            if firstFreeOffset == 0 || remOff < firstFreeOffset {
+                firstFreeOffset = remOff
+            }
+            blk.blockSize = allocSize
+        }
+
+        blk.slotID = id
+        lruClock &+= 1
+        blk.lruStamp = lruClock
+        blk.dataLen = len
+        blk.payload = data
+        blocks[off] = blk
+        slotTable[id - 1] = off
+
+        if firstFreeOffset == 0 && freeBlockCount > 0 {
+            var scan = overhead
+            while let sblk = blocks[scan] {
+                if sblk.slotID == 0 {
+                    firstFreeOffset = scan
+                    break
+                }
+                if sblk.slotID < 0 { break }
+                scan += sblk.blockSize
+            }
+        }
+        return id
+    }
+
+    private func compactableFreeBytes() -> Int {
+        freePayloadBytes + max(0, freeBlockCount - 1) * overhead
+    }
+
+    private func findLRUOffset() -> Int {
+        var minLRU: Int32 = 0x7FFF_FFFF
+        var best = 0
+        var off = overhead
+        while let blk = blocks[off] {
+            if blk.lruStamp < minLRU {
+                if blk.slotID < 0 {
+                    return best
+                }
+                best = off
+                minLRU = blk.lruStamp
+            }
+            off += blk.blockSize
+        }
+        return best
+    }
+
+    private mutating func freeBlock(at off: Int) {
+        guard var blk = blocks[off], blk.slotID > 0 else { return }
+        slotTable[blk.slotID - 1] = 0
+        blk.slotID = 0
+        blk.lruStamp = 0x7FFF_FFFF
+        blk.dataLen = blk.blockSize - overhead
+        blk.payload = []
+        blocks[off] = blk
+
+        freePayloadBytes += blk.dataLen
+        freeBlockCount += 1
+        if firstFreeOffset == 0 || off < firstFreeOffset {
+            firstFreeOffset = off
+        }
+
+        coalesceWithNext(at: off)
+        // Find previous block offset and coalesce if also free
+        var scan = overhead
+        var prev = 0
+        while scan < off, let sblk = blocks[scan] {
+            prev = scan
+            scan += sblk.blockSize
+        }
+        if prev >= overhead {
+            coalesceWithNext(at: prev)
+        }
+    }
+
+    private mutating func coalesceWithNext(at off: Int) {
+        guard var blk = blocks[off], blk.slotID == 0 else { return }
+        let nextOff = off + blk.blockSize
+        guard let next = blocks[nextOff], next.slotID == 0 else { return }
+        blocks.removeValue(forKey: nextOff)
+        freePayloadBytes += overhead
+        freeBlockCount -= 1
+        blk.blockSize += next.blockSize
+        blk.dataLen = blk.blockSize - overhead
+        blocks[off] = blk
+        if firstFreeOffset == nextOff {
+            firstFreeOffset = off
+        }
+    }
+
+    /// Slides all active blocks after `firstFreeOffset` down to pack free space into a single
+    /// contiguous free block at the end (`FUN_1002fa20` / `FUN_1003033c`).
+    private mutating func compact() -> Int {
+        var activeBlocks: [Block] = []
+        var off = overhead
+        while let blk = blocks[off] {
+            if blk.slotID < 0 { break }
+            if blk.slotID > 0 {
+                activeBlocks.append(blk)
+            }
+            off += blk.blockSize
+        }
+
+        let tailOff = totalBytes - overhead
+        let tailSentinel = blocks[tailOff]!
+        let headSentinel = blocks[0]!
+        blocks.removeAll(keepingCapacity: true)
+        blocks[0] = headSentinel
+
+        var writeOff = overhead
+        for blk in activeBlocks {
+            blocks[writeOff] = blk
+            slotTable[blk.slotID - 1] = writeOff
+            writeOff += blk.blockSize
+        }
+
+        let freeSize = tailOff - writeOff
+        blocks[writeOff] = Block(
+            blockSize: freeSize,
+            slotID: 0,
+            lruStamp: 0x7FFF_FFFF,
+            dataLen: freeSize - overhead,
+            payload: []
+        )
+        blocks[tailOff] = tailSentinel
+        freePayloadBytes = freeSize - overhead
+        freeBlockCount = 1
+        firstFreeOffset = writeOff
+        return writeOff
+    }
+}
+
+// MARK: - Delta Coordinate Codec (`CoordCoder`, `0x1002eb9c..0x1002f078`)
+
+/// Stateful delta & 128-entry hash-table coordinate decoder matching `ScreenShare_Client_DropIn.pef`
+/// (`FUN_1002eb9c`, `FUN_1002ebd0`, `FUN_1002ed48`, `FUN_1002ee6c`) and `pef_0_QDC.ppc.pef`.
+public struct TimbuktuCoordCoder: Sendable {
+    public struct Point: Sendable, Equatable {
+        public var v: Int16 // y
+        public var h: Int16 // x
+        public init(v: Int16 = 0, h: Int16 = 0) { self.v = v; self.h = h }
+    }
+
+    public struct Rect: Sendable, Equatable {
+        public var top: Int16
+        public var left: Int16
+        public var bottom: Int16
+        public var right: Int16
+        public var width: Int { max(0, Int(right) - Int(left)) }
+        public var height: Int { max(0, Int(bottom) - Int(top)) }
+        public init(top: Int16 = 0, left: Int16 = 0, bottom: Int16 = 0, right: Int16 = 0) {
+            self.top = top; self.left = left; self.bottom = bottom; self.right = right
+        }
+    }
+
+    private var prevX: Int16 = 0
+    private var tableX = [Int16](repeating: 0, count: 128)
+    private var prevY: Int16 = 0
+    private var tableY = [Int16](repeating: 0, count: 128)
+
+    private var prevPtV: Int16 = 0
+    private var prevPtH: Int16 = 0
+    private var tablePt = [(dv: Int16, dh: Int16)](repeating: (0, 0), count: 128)
+
+    private var prevRectTop: Int16 = 0
+    private var prevRectLeft: Int16 = 0
+    private var prevRectH: Int16 = 0
+    private var prevRectW: Int16 = 0
+    private var tableRect = [(dt: Int16, dl: Int16, dh: Int16, dw: Int16)](repeating: (0, 0, 0, 0), count: 128)
+
+    public init() {}
+
+    public mutating func reset() {
+        self = TimbuktuCoordCoder()
+    }
+
+    /// Reads `CompactU16` (`FUN_1002eb9c`): `0x00..0xFE` as 1 byte, `0xFF + u16 BE` as 3 bytes.
+    public static func readCompactU16(_ buf: [UInt8], cursor: inout Int) throws -> UInt16 {
+        guard cursor < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated CompactU16") }
+        let first = buf[cursor]
+        cursor += 1
+        if first != 0xFF {
+            return UInt16(first)
+        }
+        guard cursor + 2 <= buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated CompactU16 (3B)") }
+        let val = (UInt16(buf[cursor]) << 8) | UInt16(buf[cursor + 1])
+        cursor += 2
+        return val
+    }
+
+    /// Reads `DeltaX` (`FUN_1002ecd8` → `FUN_1002ebd0`).
+    public mutating func readDeltaX(_ buf: [UInt8], cursor: inout Int) throws -> Int16 {
+        let d = try Self.readDelta16(buf, cursor: &cursor, table: &tableX)
+        prevX = prevX &+ d
+        return prevX
+    }
+
+    /// Reads `DeltaY` (`FUN_1002ed10` → `FUN_1002ebd0`).
+    public mutating func readDeltaY(_ buf: [UInt8], cursor: inout Int) throws -> Int16 {
+        let d = try Self.readDelta16(buf, cursor: &cursor, table: &tableY)
+        prevY = prevY &+ d
+        return prevY
+    }
+
+    private static func readDelta16(_ buf: [UInt8], cursor: inout Int, table: inout [Int16]) throws -> Int16 {
+        guard cursor < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated DeltaCoord") }
+        let f = buf[cursor]
+        cursor += 1
+        if (f & 0x80) != 0 {
+            return table[Int(f & 0x7F)]
+        }
+        var hi: UInt16 = 0
+        var lo: UInt16 = 0
+        if (f & 0x01) != 0 {
+            guard cursor < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated DeltaCoord hi") }
+            hi = UInt16(buf[cursor]); cursor += 1
+        }
+        if (f & 0x02) != 0 {
+            guard cursor < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated DeltaCoord lo") }
+            lo = UInt16(buf[cursor]); cursor += 1
+        }
+        var mag = (hi << 8) | lo
+        if (f & 0x04) != 0 { mag |= 0x0100 }
+        if (f & 0x08) != 0 { mag |= 0x0200 }
+        if (f & 0x10) != 0 { mag |= 0x0400 }
+        if (f & 0x20) != 0 { mag |= 0x0800 }
+        let signedMag = Int16(bitPattern: mag)
+        let d: Int16 = (f & 0x40) != 0 ? (0 &- signedMag) : signedMag
+        table[Int(UInt16(bitPattern: d) & 0x7F)] = d
+        return d
+    }
+
+    /// Reads `DeltaPoint` (`FUN_1002ed48`) in QuickDraw `(v, h)` order.
+    public mutating func readDeltaPoint(_ buf: [UInt8], cursor: inout Int) throws -> Point {
+        guard cursor < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated DeltaPoint") }
+        let f = buf[cursor]
+        cursor += 1
+        let dv: Int16
+        let dh: Int16
+        if (f & 0x80) != 0 {
+            let e = tablePt[Int(f & 0x7F)]
+            dv = e.dv; dh = e.dh
+        } else {
+            var b = [UInt8](repeating: 0, count: 4)
+            for i in 0..<4 {
+                if (f & UInt8(1 << i)) != 0 {
+                    guard cursor < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated DeltaPoint bytes") }
+                    b[i] = buf[cursor]; cursor += 1
+                }
+            }
+            let magV = (UInt16(b[0]) << 8) | UInt16(b[1])
+            var magH = (UInt16(b[2]) << 8) | UInt16(b[3])
+            if (f & 0x10) != 0 { magH |= 0x0100 }
+            let sv = Int16(bitPattern: magV)
+            let sh = Int16(bitPattern: magH)
+            dv = (f & 0x40) != 0 ? (0 &- sv) : sv
+            dh = (f & 0x20) != 0 ? (0 &- sh) : sh
+            let idx = (Int(UInt16(bitPattern: dh) & 0x0F) << 3) | Int(UInt16(bitPattern: dv) & 0x07)
+            tablePt[idx] = (dv, dh)
+        }
+        prevPtV = prevPtV &+ dv
+        prevPtH = prevPtH &+ dh
+        return Point(v: prevPtV, h: prevPtH)
+    }
+
+    /// Reads `DeltaRect` (`FUN_1002ee6c`): updates `(top, left, height, width)` and returns `(top, left, bottom, right)`.
+    public mutating func readDeltaRect(_ buf: [UInt8], cursor: inout Int) throws -> Rect {
+        guard cursor < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated DeltaRect") }
+        let f0 = buf[cursor]
+        cursor += 1
+        let dt: Int16
+        let dl: Int16
+        let dh: Int16
+        let dw: Int16
+        if (f0 & 0x80) != 0 {
+            let e = tableRect[Int(f0 & 0x7F)]
+            dt = e.dt; dl = e.dl; dh = e.dh; dw = e.dw
+        } else {
+            guard cursor < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated DeltaRect f1") }
+            let f1 = buf[cursor]
+            cursor += 1
+            var b = [UInt8](repeating: 0, count: 8)
+            for i in 0..<8 {
+                if (f1 & UInt8(1 << i)) != 0 {
+                    guard cursor < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated DeltaRect bytes") }
+                    b[i] = buf[cursor]; cursor += 1
+                }
+            }
+            var magT = (UInt16(b[0]) << 8) | UInt16(b[1])
+            var magL = (UInt16(b[2]) << 8) | UInt16(b[3])
+            let magH = (UInt16(b[4]) << 8) | UInt16(b[5])
+            var magW = (UInt16(b[6]) << 8) | UInt16(b[7])
+            if (f0 & 0x02) != 0 { magT |= 0x0100 }
+            if (f0 & 0x04) != 0 { magL |= 0x0100 }
+            if (f0 & 0x01) != 0 { magW |= 0x0100 }
+            let st = Int16(bitPattern: magT)
+            let sl = Int16(bitPattern: magL)
+            let sh = Int16(bitPattern: magH)
+            let sw = Int16(bitPattern: magW)
+            dt = (f0 & 0x20) != 0 ? (0 &- st) : st
+            dl = (f0 & 0x40) != 0 ? (0 &- sl) : sl
+            dh = (f0 & 0x08) != 0 ? (0 &- sh) : sh
+            dw = (f0 & 0x10) != 0 ? (0 &- sw) : sw
+            let idx = (Int(UInt16(bitPattern: dl) & 3) << 5)
+                | (Int(UInt16(bitPattern: dt) & 3) << 3)
+                | (Int(UInt16(bitPattern: dw) & 3) << 1)
+                | Int(UInt16(bitPattern: dh) & 1)
+            tableRect[idx] = (dt, dl, dh, dw)
+        }
+        prevRectTop = prevRectTop &+ dt
+        prevRectLeft = prevRectLeft &+ dl
+        prevRectH = prevRectH &+ dh
+        prevRectW = prevRectW &+ dw
+        return Rect(
+            top: prevRectTop,
+            left: prevRectLeft,
+            bottom: prevRectTop &+ prevRectH,
+            right: prevRectLeft &+ prevRectW
+        )
+    }
+}
+
+// MARK: - Complete QDP Stream Decoder & RGBA8888 Compositor
+
+/// Stateful streaming decoder for Timbuktu Pro's `QDC` / `QDP` QuickDraw Compression stream
+/// and multiplexed `0x80..0xFE` session control messages.
+///
+/// Feed arbitrary chunks of bytes received from ADSP or TCP into ``feed(_:)``; the decoder
+/// handles partial frames across packet boundaries, maintains the native-depth backing store
+/// (`1`, `2`, `4`, `8`, `16`, or `32` bpp) + 256-entry CLUT + 7-slot GrafPort cache + 7-deep
+/// SaveBits stack + synchronized `PUP_Cache`, and produces crisp RGBA8888 frames and PNGs.
+public final class TimbuktuQDPDecoder: @unchecked Sendable {
+    private enum StreamState {
+        case unframedInit
+        case framedChunks
+    }
+
+    private struct PortState {
+        var origin = TimbuktuCoordCoder.Point(v: 0, h: 0)
+        var clipRect: TimbuktuCoordCoder.Rect? = nil
+        var visRect: TimbuktuCoordCoder.Rect? = nil
+        var fgColor: UInt32 = 0x0000_0000 // black
+        var bgColor: UInt32 = 0x00FF_FFFF // white
+        var hiliteColor: UInt32 = 0x0000_0001
+        var hiliteOneShot = false
+        var penMode: UInt8 = 8 // patCopy
+        var penSize = TimbuktuCoordCoder.Point(v: 1, h: 1)
+        var penLoc = TimbuktuCoordCoder.Point(v: 0, h: 0)
+        var patAlign = TimbuktuCoordCoder.Point(v: 0, h: 0)
+        var fillPat: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]       // white
+        var penPat: [UInt8]  = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF] // black
+        var backPat: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]       // white
+        var fillPixPat: PixPatData? = nil
+        var penPixPat: PixPatData? = nil
+        var backPixPat: PixPatData? = nil
+    }
+
+    private struct PixPatData {
+        let width: Int
+        let height: Int
+        let pixels: [UInt32]
+    }
+
+    private struct RegionData {
+        let bbox: TimbuktuCoordCoder.Rect
+        /// Sorted scanline transition rows `(y, sortedXTransitions)` for non-rectangular regions;
+        /// empty when the region is simply `bbox`.
+        let rows: [(y: Int, xs: [Int])]
+    }
+
+    private struct SavedBits {
+        let rect: TimbuktuCoordCoder.Rect
+        let pixels: [UInt32]
+    }
+
+    private struct StagedBitmap {
+        let bpp: Int
+        let bytesPerRow: Int
+        let totalRows: Int
+        var rowsLoaded: Int
+        var data: [UInt8]
+    }
+
+    /// Standard QuickDraw 8×8 patterns (`0=dkGray, 1=ltGray, 2=gray, 3=black, 4=white`).
+    private static let stdPatterns: [[UInt8]] = [
+        [0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD], // 0: dkGray
+        [0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22], // 1: ltGray
+        [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55], // 2: gray
+        [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], // 3: black
+        [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // 4: white
+    ]
+
+    // Framebuffer state
+    public private(set) var width: Int
+    public private(set) var height: Int
+    public private(set) var pixelDepth: Int
+    public private(set) var qdpVersion: UInt16 = 0
+    public private(set) var sequenceNumber: UInt64 = 0
+    public private(set) var cursorX: Int = 0
+    public private(set) var cursorY: Int = 0
+    public private(set) var cursor: TimbuktuCursor?
+
+    /// Native pixel backing store (`width * height` entries):
+    /// - `bpp <= 8`: CLUT index `0..255` (1bpp: `0` = white, `1` = black)
+    /// - `bpp == 16`: RGB555 `0RRRRRGGGGGBBBBB`
+    /// - `bpp == 32`: `0x00RRGGBB`
+    private var nativePixels: [UInt32]
+    /// 256-entry CLUT storing `(r, g, b)` 8-bit channels for `bpp <= 8`.
+    private var clut: [(r: UInt8, g: UInt8, b: UInt8)]
+
+    // Stream & QDP parser state
+    private var buffer = [UInt8]()
+    private var readOffset = 0
+    private var state: StreamState = .unframedInit
+    private var coords = TimbuktuCoordCoder()
+    private var pupCache = TimbuktuPUPCache(cacheBytes: 0, maxSlots: 0)
+    private var ports: [PortState] = (0..<7).map { _ in PortState() }
+    private var activePortIndex = 0
+    private var saveStack: [SavedBits] = []
+    private var stagedBitmap: StagedBitmap?
+    private var stagedRegion: RegionData?
+
+    public init(initialWidth: Int = 640, initialHeight: Int = 480, initialDepth: Int = 8) {
+        self.width = max(1, initialWidth)
+        self.height = max(1, initialHeight)
+        self.pixelDepth = Self.sanitizeDepth(initialDepth)
+        self.nativePixels = [UInt32](repeating: 0, count: self.width * self.height)
+        self.clut = Self.defaultMacCLUT(forDepth: self.pixelDepth)
+    }
+
+    /// Feeds raw bytes from the Timbuktu ScreenShare stream into the decoder.
+    ///
+    /// Returns any multiplexed control messages (`0x80..0xFE`) encountered and whether at least
+    /// one visual update was applied to the framebuffer.
+    @discardableResult
+    public func feed(_ chunk: Data) throws -> (controls: [TimbuktuStreamControlMessage], updated: Bool) {
+        guard !chunk.isEmpty else { return ([], false) }
+        buffer.append(contentsOf: chunk)
+
+        var controls: [TimbuktuStreamControlMessage] = []
+        var updated = false
+
+        parseLoop: while readOffset < buffer.count {
+            let lead = buffer[readOffset]
+
+            // High-bit bytes (0x80..0xFF) are multiplexed session control messages
+            // (`ScreenShare_Client_DropIn.pef` `FUN_1001c854` -> `FUN_1001c428`).
+            if lead >= 0x80 {
+                guard let msg = try parseControlMessage() else {
+                    break parseLoop // need more bytes
+                }
+                controls.append(msg)
+                continue
+            }
+
+            switch state {
+            case .unframedInit:
+                // State 0 (`FUN_1002ae20`): 0x07 (1B), 0x3B <depth> (2B), or 0x78 <ver> [cache]
+                if lead == 0x07 {
+                    readOffset += 1
+                    switchDepth(1)
+                    updated = true
+                } else if lead == 0x3B {
+                    guard availableBytes >= 2 else { break parseLoop }
+                    let depth = Int(buffer[readOffset + 1])
+                    readOffset += 2
+                    switchDepth(depth)
+                    updated = true
+                } else if lead == 0x78 {
+                    guard availableBytes >= 3 else { break parseLoop }
+                    let ver = (UInt16(buffer[readOffset + 1]) << 8) | UInt16(buffer[readOffset + 2])
+                    if ver >= 10 {
+                        guard availableBytes >= 9 else { break parseLoop }
+                        let cacheBytes = (Int(buffer[readOffset + 3]) << 24)
+                            | (Int(buffer[readOffset + 4]) << 16)
+                            | (Int(buffer[readOffset + 5]) << 8)
+                            | Int(buffer[readOffset + 6])
+                        let maxSlots = (Int(buffer[readOffset + 7]) << 8) | Int(buffer[readOffset + 8])
+                        readOffset += 9
+                        qdpVersion = ver
+                        coords.reset()
+                        pupCache = TimbuktuPUPCache(cacheBytes: cacheBytes, maxSlots: maxSlots)
+                    } else {
+                        readOffset += 3
+                        qdpVersion = ver
+                        coords.reset()
+                        pupCache = TimbuktuPUPCache(cacheBytes: 0, maxSlots: 0)
+                    }
+                    resetPorts()
+                    state = .framedChunks
+                } else {
+                    throw TimbuktuError.qdpDecodeFailed(
+                        String(format: "Unexpected unframed QDP byte 0x%02X", lead)
+                    )
+                }
+
+            case .framedChunks:
+                // State 2 (`FUN_1002df2c`): 0x07/0x3B drop back to unframedInit; 0x71..0x77 framed.
+                if lead == 0x07 || lead == 0x3B {
+                    state = .unframedInit
+                    continue
+                }
+                if lead == 0x78 {
+                    state = .unframedInit
+                    continue
+                }
+                guard lead >= 0x71 && lead <= 0x77 else {
+                    throw TimbuktuError.qdpDecodeFailed(
+                        String(format: "Unexpected framed QDP chunk opcode 0x%02X", lead)
+                    )
+                }
+                guard availableBytes >= 3 else { break parseLoop }
+                let payloadLen = (Int(buffer[readOffset + 1]) << 8) | Int(buffer[readOffset + 2])
+                guard availableBytes >= 3 + payloadLen else { break parseLoop }
+                let payload = Array(buffer[(readOffset + 3)..<(readOffset + 3 + payloadLen)])
+                readOffset += 3 + payloadLen
+
+                if try handleFramedChunk(opcode: lead, payload: payload) {
+                    updated = true
+                }
+            }
+        }
+
+        // Compact consumed prefix to avoid unbounded growth
+        if readOffset > 0 {
+            if readOffset >= buffer.count {
+                buffer.removeAll(keepingCapacity: true)
+                readOffset = 0
+            } else if readOffset > 4096 {
+                buffer.removeFirst(readOffset)
+                readOffset = 0
+            }
+        }
+
+        if updated {
+            sequenceNumber &+= 1
+        }
+        return (controls, updated)
+    }
+
+    /// Renders the current native framebuffer to an RGBA8888 ``TimbuktuFrame`` snapshot.
+    public func snapshot() -> TimbuktuFrame {
+        let count = width * height
+        var rgba = Data(count: count * 4)
+        rgba.withUnsafeMutableBytes { rawBuf in
+            guard let dst = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            switch pixelDepth {
+            case 1:
+                // Classic Mac 1bpp: 0 = white, 1 = black
+                for i in 0..<count {
+                    let c: UInt8 = (nativePixels[i] & 1) == 0 ? 0xFF : 0x00
+                    let o = i * 4
+                    dst[o] = c; dst[o + 1] = c; dst[o + 2] = c; dst[o + 3] = 0xFF
+                }
+            case 2, 4, 8:
+                for i in 0..<count {
+                    let entry = clut[Int(nativePixels[i] & 0xFF)]
+                    let o = i * 4
+                    dst[o] = entry.r; dst[o + 1] = entry.g; dst[o + 2] = entry.b; dst[o + 3] = 0xFF
+                }
+            case 16:
+                // RGB555: 0RRRRRGGGGGBBBBB; 5->8 expansion (c5 << 3) | (c5 >> 2)
+                for i in 0..<count {
+                    let px = nativePixels[i]
+                    let r5 = UInt8((px >> 10) & 0x1F)
+                    let g5 = UInt8((px >> 5) & 0x1F)
+                    let b5 = UInt8(px & 0x1F)
+                    let o = i * 4
+                    dst[o]     = (r5 << 3) | (r5 >> 2)
+                    dst[o + 1] = (g5 << 3) | (g5 >> 2)
+                    dst[o + 2] = (b5 << 3) | (b5 >> 2)
+                    dst[o + 3] = 0xFF
+                }
+            default:
+                // 32bpp: 0x00RRGGBB
+                for i in 0..<count {
+                    let px = nativePixels[i]
+                    let o = i * 4
+                    dst[o]     = UInt8((px >> 16) & 0xFF)
+                    dst[o + 1] = UInt8((px >> 8) & 0xFF)
+                    dst[o + 2] = UInt8(px & 0xFF)
+                    dst[o + 3] = 0xFF
+                }
+            }
+        }
+        return TimbuktuFrame(
+            width: width,
+            height: height,
+            pixelDepth: pixelDepth,
+            rgba: rgba,
+            sequenceNumber: sequenceNumber,
+            cursorX: cursorX,
+            cursorY: cursorY,
+            cursor: cursor
+        )
+    }
+
+    // MARK: - Multiplexed Control Messages (`0x80..0xFE`)
+
+    private var availableBytes: Int { buffer.count - readOffset }
+
+    private func parseControlMessage() throws -> TimbuktuStreamControlMessage? {
+        let op = buffer[readOffset]
+        switch op {
+        case 0x80:
+            // 11 bytes: [0x80][clientId:4][isControl:u8][pad:u8][v:i16 BE][h:i16 BE]
+            guard availableBytes >= 11 else { return nil }
+            let isControl = buffer[readOffset + 5] != 0
+            let v = Int(Int16(bitPattern: (UInt16(buffer[readOffset + 7]) << 8) | UInt16(buffer[readOffset + 8])))
+            let h = Int(Int16(bitPattern: (UInt16(buffer[readOffset + 9]) << 8) | UInt16(buffer[readOffset + 10])))
+            readOffset += 11
+            cursorX = h
+            cursorY = v
+            return .modeChanged(isControl: isControl, cursorX: h, cursorY: v)
+
+        case 0x81:
+            // 10 + nameLen bytes: [0x81][fontID:i16][mask0:u16][mask1:u16][mask2:u16][nameLen:u8][name]
+            guard availableBytes >= 10 else { return nil }
+            let nameLen = Int(buffer[readOffset + 9])
+            guard availableBytes >= 10 + nameLen else { return nil }
+            let fontID = Int16(bitPattern: (UInt16(buffer[readOffset + 1]) << 8) | UInt16(buffer[readOffset + 2]))
+            let m0 = (UInt16(buffer[readOffset + 3]) << 8) | UInt16(buffer[readOffset + 4])
+            let m1 = (UInt16(buffer[readOffset + 5]) << 8) | UInt16(buffer[readOffset + 6])
+            let m2 = (UInt16(buffer[readOffset + 7]) << 8) | UInt16(buffer[readOffset + 8])
+            let nameBytes = Data(buffer[(readOffset + 10)..<(readOffset + 10 + nameLen)])
+            let name = String(bytes: nameBytes, encoding: .macOSRoman) ?? ""
+            readOffset += 10 + nameLen
+            let isSentinel = (m0 == 0 && m1 == 0 && m2 == 0)
+            return .hostFont(fontID: fontID, sizeMask0: m0, sizeMask1: m1, sizeMask2: m2, name: name, isSentinel: isSentinel)
+
+        case 0x82:
+            // 5 bytes: [0x82][caps:u32 BE]
+            guard availableBytes >= 5 else { return nil }
+            let caps = (UInt32(buffer[readOffset + 1]) << 24)
+                | (UInt32(buffer[readOffset + 2]) << 16)
+                | (UInt32(buffer[readOffset + 3]) << 8)
+                | UInt32(buffer[readOffset + 4])
+            readOffset += 5
+            return .hostCapabilities(caps)
+
+        case 0x83:
+            // 5 bytes: [0x83][v:i16 BE][h:i16 BE]
+            guard availableBytes >= 5 else { return nil }
+            let v = Int(Int16(bitPattern: (UInt16(buffer[readOffset + 1]) << 8) | UInt16(buffer[readOffset + 2])))
+            let h = Int(Int16(bitPattern: (UInt16(buffer[readOffset + 3]) << 8) | UInt16(buffer[readOffset + 4])))
+            readOffset += 5
+            cursorX = h
+            cursorY = v
+            return .cursorMoved(x: h, y: v)
+
+        case 0xFE:
+            readOffset += 1
+            return .hostDisconnect
+
+        default:
+            throw TimbuktuError.qdpDecodeFailed(
+                String(format: "Unknown high-bit Timbuktu stream opcode 0x%02X", op)
+            )
+        }
+    }
+
+    // MARK: - Framed Chunks (`0x71..0x77`)
+
+    private func handleFramedChunk(opcode: UInt8, payload: [UInt8]) throws -> Bool {
+        var c = 0
+        switch opcode {
+        case 0x71:
+            // Start staged bitmap: [rowsInChunk:i16][bpp:u8][pad:u8][bytesPerRow:i16][totalRows:i16][PUP bitmap]
+            guard payload.count >= 8 else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x71 chunk") }
+            let rowsInChunk = Int(readI16(payload, at: 0))
+            let bpp = Int(payload[2])
+            let bytesPerRow = Int(readI16(payload, at: 4))
+            let totalRows = Int(readI16(payload, at: 6))
+            c = 8
+            var bmp = StagedBitmap(
+                bpp: bpp,
+                bytesPerRow: bytesPerRow,
+                totalRows: totalRows,
+                rowsLoaded: 0,
+                data: [UInt8](repeating: 0, count: max(0, bytesPerRow * totalRows))
+            )
+            let decoded = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bytesPerRow, height: rowsInChunk, bpp: bpp)
+            let copyCount = min(decoded.count, bmp.data.count)
+            for i in 0..<copyCount { bmp.data[i] = decoded[i] }
+            bmp.rowsLoaded = rowsInChunk
+            stagedBitmap = bmp
+            return false
+
+        case 0x72:
+            // Continue staged bitmap: [rowsInChunk:i16][PUP bitmap]
+            guard payload.count >= 2, var bmp = stagedBitmap else {
+                throw TimbuktuError.qdpDecodeFailed("Invalid 0x72 continuation chunk")
+            }
+            let rowsInChunk = Int(readI16(payload, at: 0))
+            c = 2
+            let decoded = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bmp.bytesPerRow, height: rowsInChunk, bpp: bmp.bpp)
+            let dstStart = bmp.rowsLoaded * bmp.bytesPerRow
+            let copyCount = min(decoded.count, max(0, bmp.data.count - dstStart))
+            for i in 0..<copyCount { bmp.data[dstStart + i] = decoded[i] }
+            bmp.rowsLoaded += rowsInChunk
+            stagedBitmap = bmp
+            return false
+
+        case 0x73:
+            // Start staged region: [CompactU16 rgnSize][DeltaRect bbox][DeltaY/DeltaX...]
+            let rgnSz = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c)
+            let bbox = try coords.readDeltaRect(payload, cursor: &c)
+            let rows = (rgnSz > 10) ? try decodeDeltaRegionScanlines(payload, cursor: &c) : []
+            stagedRegion = RegionData(bbox: bbox, rows: rows)
+            return false
+
+        case 0x74:
+            // Continue staged region
+            let moreRows = try decodeDeltaRegionScanlines(payload, cursor: &c)
+            if let existing = stagedRegion {
+                stagedRegion = RegionData(bbox: existing.bbox, rows: existing.rows + moreRows)
+            }
+            return false
+
+        case 0x75:
+            // Start staged polygon
+            _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c)
+            _ = try coords.readDeltaRect(payload, cursor: &c)
+            while c < payload.count { _ = try coords.readDeltaPoint(payload, cursor: &c) }
+            return false
+
+        case 0x76:
+            // Continue staged polygon
+            while c < payload.count { _ = try coords.readDeltaPoint(payload, cursor: &c) }
+            return false
+
+        case 0x77:
+            return try executeCommandBatch(payload)
+
+        default:
+            return false
+        }
+    }
+
+    // MARK: - `0x77` Command Batch Execution (`FUN_1002c240`, Jump Table `0x1005972c`)
+
+    private func executeCommandBatch(_ payload: [UInt8]) throws -> Bool {
+        var c = 0
+        var drew = false
+
+        while c < payload.count {
+            let op = payload[c]
+            c += 1
+
+            switch op {
+            case 0x01:
+                // SysBeep(CompactU16 duration)
+                _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c)
+
+            case 0x02:
+                // 1-bit Cursor (PUP_Cache: 0x00 + data[32] + mask[32] + hotH + hotV = 67 B)
+                let blob = try readPUPBlob(payload, cursor: &c) { buf, pos in
+                    guard pos + 67 <= buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x02 cursor") }
+                    pos += 67
+                }
+                if blob.count >= 67 {
+                    cursor = TimbuktuCursor(
+                        imageData: Data(blob[1..<33]),
+                        maskData: Data(blob[33..<65]),
+                        hotX: Int(blob[65]),
+                        hotY: Int(blob[66]),
+                        isHidden: false
+                    )
+                }
+
+            case 0x03:
+                // Reset cursor to arrow & show
+                if let cur = cursor {
+                    cursor = TimbuktuCursor(imageData: cur.imageData, maskData: cur.maskData, hotX: cur.hotX, hotY: cur.hotY, isHidden: false)
+                }
+
+            case 0x04:
+                // Hide cursor
+                if let cur = cursor {
+                    cursor = TimbuktuCursor(imageData: cur.imageData, maskData: cur.maskData, hotX: cur.hotX, hotY: cur.hotY, isHidden: true)
+                }
+
+            case 0x05, 0x15, 0x16, 0x33:
+                try handlePixelBlockOpcode(op, payload, cursor: &c)
+                drew = true
+
+            case 0x06:
+                // Color Cursor (two PUP_Cache blobs: header + 16×16 bitmap)
+                var crsrBpp = 1
+                _ = try readPUPBlob(payload, cursor: &c) { buf, pos in
+                    guard pos + 36 <= buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x06 color cursor hdr") }
+                    crsrBpp = Int(buf[pos + 35])
+                    pos += 36
+                    if crsrBpp <= 8 {
+                        _ = try self.readLocalPalette(buf, cursor: &pos)
+                    }
+                }
+                let bpr = (16 * max(1, crsrBpp) + 7) >> 3
+                _ = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bpr, height: 16, bpp: max(1, crsrBpp))
+
+            case 0x08:
+                ports[activePortIndex].clipRect = try readRegion(payload, cursor: &c)?.bbox
+
+            case 0x09:
+                ports[activePortIndex].visRect = try readRegion(payload, cursor: &c)?.bbox
+
+            case 0x0A:
+                let oldOrigin = ports[activePortIndex].origin
+                let newOrigin = try coords.readDeltaPoint(payload, cursor: &c)
+                if newOrigin != oldOrigin, let vis = ports[activePortIndex].visRect {
+                    let dv = newOrigin.v &- oldOrigin.v
+                    let dh = newOrigin.h &- oldOrigin.h
+                    ports[activePortIndex].visRect = TimbuktuCoordCoder.Rect(
+                        top: vis.top &+ dv,
+                        left: vis.left &+ dh,
+                        bottom: vis.bottom &+ dv,
+                        right: vis.right &+ dh
+                    )
+                }
+                ports[activePortIndex].origin = newOrigin
+
+            case 0x0C:
+                ports[activePortIndex].fgColor = whitePixelValue()
+            case 0x0D:
+                ports[activePortIndex].fgColor = blackPixelValue()
+            case 0x0E:
+                ports[activePortIndex].bgColor = whitePixelValue()
+            case 0x0F:
+                ports[activePortIndex].bgColor = blackPixelValue()
+
+            case 0x10:
+                ports[activePortIndex].penSize = try coords.readDeltaPoint(payload, cursor: &c)
+
+            case 0x11:
+                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x11 penMode") }
+                ports[activePortIndex].penMode = payload[c]; c += 1
+
+            case 0x12:
+                ports[activePortIndex].patAlign = try coords.readDeltaPoint(payload, cursor: &c)
+
+            case 0x13, 0x14:
+                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x13/0x14 flag") }
+                c += 1
+
+            case 0x17:
+                ports[activePortIndex].fgColor = try readScreenColor(payload, cursor: &c)
+            case 0x18:
+                ports[activePortIndex].bgColor = try readScreenColor(payload, cursor: &c)
+
+            case 0x19:
+                ports[activePortIndex].fillPat = try read8BytePattern(payload, cursor: &c)
+                ports[activePortIndex].fillPixPat = nil
+            case 0x1A...0x1E:
+                ports[activePortIndex].fillPat = Self.stdPatterns[Int(op - 0x1A)]
+                ports[activePortIndex].fillPixPat = nil
+            case 0x1F:
+                ports[activePortIndex].penPat = try read8BytePattern(payload, cursor: &c)
+                ports[activePortIndex].penPixPat = nil
+            case 0x20...0x24:
+                ports[activePortIndex].penPat = Self.stdPatterns[Int(op - 0x20)]
+                ports[activePortIndex].penPixPat = nil
+            case 0x25:
+                ports[activePortIndex].backPat = try read8BytePattern(payload, cursor: &c)
+                ports[activePortIndex].backPixPat = nil
+            case 0x26...0x2A:
+                ports[activePortIndex].backPat = Self.stdPatterns[Int(op - 0x26)]
+                ports[activePortIndex].backPixPat = nil
+
+            case 0x2B, 0x2E, 0x31, 0x32:
+                // 0x2B txFont, 0x2E txSize, 0x31 chExtra, 0x32 pnLocHFrac (CompactU16; FUN_1002c9d4/ca58/caa4/cad0)
+                _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c)
+            case 0x2C, 0x2D:
+                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated txFace/txMode") }
+                c += 1
+            case 0x2F:
+                guard c + 4 <= payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated spExtra") }
+                c += 4
+
+            case 0x30:
+                // MoveTo(DeltaPoint) (`FUN_1002d7d0`)
+                ports[activePortIndex].penLoc = try coords.readDeltaPoint(payload, cursor: &c)
+
+            case 0x34:
+                // MoveTo(DeltaPoint) + DrawChar(1 B) (`FUN_1002d904`)
+                ports[activePortIndex].penLoc = try coords.readDeltaPoint(payload, cursor: &c)
+                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x34 char") }
+                c += 1
+
+            case 0x35:
+                // MoveTo(DeltaPoint) + DrawText(PUP_Cache) (`FUN_1002d95c`)
+                ports[activePortIndex].penLoc = try coords.readDeltaPoint(payload, cursor: &c)
+                _ = try readCachedText(payload, cursor: &c)
+
+            case 0x36:
+                // MoveTo(p0) + LineTo(p1) (`FUN_1002d864`)
+                let p0 = try coords.readDeltaPoint(payload, cursor: &c)
+                let p1 = try coords.readDeltaPoint(payload, cursor: &c)
+                drawLine(from: p0, to: p1)
+                ports[activePortIndex].penLoc = p1
+                drew = true
+
+            case 0x37:
+                ports[activePortIndex].hiliteColor = try readScreenColor(payload, cursor: &c)
+
+            case 0x38:
+                ports[activePortIndex].hiliteOneShot = true
+
+            case 0x39:
+                // Set Screen Dimensions: DeltaPoint(v = height, h = width)
+                let dims = try coords.readDeltaPoint(payload, cursor: &c)
+                let newW = max(1, Int(dims.h))
+                let newH = max(1, Int(dims.v))
+                if newW != width || newH != height {
+                    width = newW
+                    height = newH
+                    nativePixels = [UInt32](repeating: whitePixelValue(), count: width * height)
+                }
+                drew = true
+
+            case 0x3A:
+                // CLUT update: repeated (idx:i16 BE, R:u16 BE, G:u16 BE, B:u16 BE) until negative byte (2B sentinel)
+                while c < payload.count {
+                    let b0 = Int8(bitPattern: payload[c])
+                    if b0 < 0 {
+                        c = min(payload.count, c + 2)
+                        break
+                    }
+                    guard c + 8 <= payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x3A CLUT entry") }
+                    let idx = Int(readI16(payload, at: c))
+                    let r16 = (UInt16(payload[c + 2]) << 8) | UInt16(payload[c + 3])
+                    let g16 = (UInt16(payload[c + 4]) << 8) | UInt16(payload[c + 5])
+                    let b16 = (UInt16(payload[c + 6]) << 8) | UInt16(payload[c + 7])
+                    c += 8
+                    if idx >= 0 && idx < 256 {
+                        clut[idx] = (UInt8(r16 >> 8), UInt8(g16 >> 8), UInt8(b16 >> 8))
+                    }
+                }
+                drew = true
+
+            case 0x3E:
+                try handleCopyBits(payload, cursor: &c)
+                drew = true
+
+            case 0x40:
+                let p1 = try coords.readDeltaPoint(payload, cursor: &c)
+                drawLine(from: ports[activePortIndex].penLoc, to: p1)
+                ports[activePortIndex].penLoc = p1
+                drew = true
+
+            case 0x41:
+                // Screen-to-screen CopyBits: [mode:u8][DeltaRect src][DeltaRect dst]
+                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x41 mode") }
+                _ = payload[c]; c += 1
+                let srcRect = try coords.readDeltaRect(payload, cursor: &c)
+                let dstRect = try coords.readDeltaRect(payload, cursor: &c)
+                blitScreenRect(from: srcRect, to: dstRect)
+                drew = true
+
+            case 0x42:
+                // ScrollRect: [DeltaRect r][CompactU16 dh][CompactU16 dv]
+                let r = try coords.readDeltaRect(payload, cursor: &c)
+                let dh = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
+                let dv = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
+                scrollRect(r, dh: Int(dh), dv: Int(dv))
+                drew = true
+
+            case 0x43:
+                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x43 char") }
+                c += 1
+
+            case 0x44:
+                _ = try readCachedText(payload, cursor: &c)
+
+            case 0x45...0x49:
+                let r = try coords.readDeltaRect(payload, cursor: &c)
+                applyShapeVerb(Int(op - 0x45), rect: r)
+                drew = true
+
+            case 0x4A...0x4E:
+                if let rgn = try readRegion(payload, cursor: &c) {
+                    applyRegionVerb(Int(op - 0x4A), region: rgn)
+                    drew = true
+                }
+
+            case 0x4F...0x53:
+                _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // ovalWidth
+                _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // ovalHeight
+                let r = try coords.readDeltaRect(payload, cursor: &c)
+                applyShapeVerb(Int(op - 0x4F), rect: r)
+                drew = true
+
+            case 0x54...0x58:
+                let r = try coords.readDeltaRect(payload, cursor: &c)
+                applyShapeVerb(Int(op - 0x54), rect: r)
+                drew = true
+
+            case 0x59...0x5D:
+                _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // startAngle
+                _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c) // arcAngle
+                let r = try coords.readDeltaRect(payload, cursor: &c)
+                applyShapeVerb(Int(op - 0x59), rect: r)
+                drew = true
+
+            case 0x5E...0x62:
+                if let r = try readPoly(payload, cursor: &c) {
+                    applyShapeVerb(Int(op - 0x5E), rect: r)
+                    drew = true
+                }
+
+            case 0x63:
+                ports[activePortIndex].clipRect = try coords.readDeltaRect(payload, cursor: &c)
+
+            case 0x64:
+                ports[activePortIndex].visRect = try coords.readDeltaRect(payload, cursor: &c)
+
+            case 0x65:
+                // SaveBits Push (max depth 7)
+                let r = try coords.readDeltaRect(payload, cursor: &c)
+                let saved = captureRect(r)
+                if saveStack.count >= 7 { saveStack.removeFirst() }
+                saveStack.append(SavedBits(rect: r, pixels: saved))
+
+            case 0x66:
+                // SaveBits Restore & Pop
+                if let top = saveStack.popLast() {
+                    restoreRect(top.rect, pixels: top.pixels)
+                    drew = true
+                }
+
+            case 0x67:
+                // SaveBits Discard & Pop
+                _ = saveStack.popLast()
+
+            case 0x68:
+                ports[activePortIndex].fillPixPat = try decodePixPat(payload, cursor: &c)
+            case 0x69:
+                ports[activePortIndex].penPixPat = try decodePixPat(payload, cursor: &c)
+            case 0x6A:
+                ports[activePortIndex].backPixPat = try decodePixPat(payload, cursor: &c)
+
+            case 0x70:
+                try handleCopyMask(payload, cursor: &c)
+                drew = true
+
+            case 0x79...0x7F:
+                activePortIndex = Int(op - 0x79)
+
+            default:
+                throw TimbuktuError.qdpDecodeFailed(
+                    String(format: "Unsupported QDP 0x77 inner opcode 0x%02X at offset %d", op, c - 1)
+                )
+            }
+        }
+        return drew
+    }
+
+    // MARK: - Direct Framebuffer Pixel-Block Opcodes (`0x05`, `0x15`, `0x16`, `0x33`)
+
+    private func handlePixelBlockOpcode(_ op: UInt8, _ payload: [UInt8], cursor c: inout Int) throws {
+        let r = try coords.readDeltaRect(payload, cursor: &c)
+        let w = r.width
+        let h = r.height
+
+        switch op {
+        case 0x15:
+            // Native-depth compressed pixel block
+            let bpr = bytesPerRow(width: w, bpp: pixelDepth)
+            let raw = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bpr, height: h, bpp: pixelDepth)
+            blitNativeBytes(raw, bytesPerRow: bpr, bpp: pixelDepth, to: r)
+
+        case 0x05:
+            // 2-color 1bpp bitmap (`FUN_1002b74c @ 0x1002b8fc`): NO inline palette header at any
+            // depth (verified live on System 7.5.5 32-bit QDP stream chunks 2..58: `05 80 09` is
+            // 3 bytes total!). Bit 0 = current GrafPort bgColor, bit 1 = fgColor (QuickDraw rule).
+            let pal: [UInt32]
+            if pixelDepth == 1 {
+                pal = [0, 1]
+            } else {
+                let port = ports[activePortIndex]
+                pal = [port.bgColor, port.fgColor]
+            }
+            let packedBPR = (w + 7) >> 3
+            let raw = try decodeCachedIndexedBitmap(payload, cursor: &c, packedBPR: packedBPR, height: h)
+            blitIndexedBytes(raw, packedBPR: packedBPR, indexBits: 1, palette: pal, to: r)
+
+        case 0x16:
+            // Paletted rect OR solid fill (countMinus1 == 0)
+            guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x16 count") }
+            let numColors = Int(payload[c]) + 1
+            c += 1
+            var pal = [UInt32]()
+            pal.reserveCapacity(numColors)
+            for _ in 0..<numColors {
+                pal.append(try readScreenColor(payload, cursor: &c))
+            }
+            if numColors == 1 {
+                fillRect(r, with: pal[0])
+            } else {
+                let idxBits: Int
+                if numColors <= 2 { idxBits = 1 }
+                else if numColors <= 4 { idxBits = 2 }
+                else if numColors <= 16 { idxBits = 4 }
+                else { idxBits = 8 }
+                let packedBPR = (w * idxBits + 7) >> 3
+                let raw = try decodeCachedIndexedBitmap(payload, cursor: &c, packedBPR: packedBPR, height: h)
+                blitIndexedBytes(raw, packedBPR: packedBPR, indexBits: idxBits, palette: pal, to: r)
+            }
+
+        case 0x33:
+            // Differential scanline update against existing framebuffer contents!
+            let bpr = bytesPerRow(width: w, bpp: pixelDepth)
+            if qdpVersion >= 11 {
+                // Verified quirk (`ScreenShare_Client_DropIn.pef` `FUN_10025544`):
+                // `0x33` uses `PUP_Cache` with an explicit leading `0x00` cache-miss byte
+                // BEFORE row 0's scanline ring tag!
+                let blob = try readPUPBlob(payload, cursor: &c) { buf, pos in
+                    guard pos < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x33 v11 miss") }
+                    pos += 1 // skip explicit leading 0x00 miss prefix
+                    try self.applyDiffBitmap(buf, cursor: &pos, rect: r, bytesPerRow: bpr, mutateFramebuffer: false)
+                }
+                var inner = 1 // skip leading 0x00
+                try applyDiffBitmap(blob, cursor: &inner, rect: r, bytesPerRow: bpr, mutateFramebuffer: true)
+            } else {
+                try applyDiffBitmap(payload, cursor: &c, rect: r, bytesPerRow: bpr, mutateFramebuffer: true)
+            }
+
+        default:
+            break
+        }
+    }
+
+    // MARK: - CopyBits (`0x3E`) & CopyMask (`0x70`)
+
+    private func handleCopyBits(_ payload: [UInt8], cursor c: inout Int) throws {
+        let localDstRect = try coords.readDeltaRect(payload, cursor: &c)
+        let dstRect = localToGlobal(localDstRect)
+        guard c + 2 <= payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x3E flags") }
+        let flags = (UInt16(payload[c]) << 8) | UInt16(payload[c + 1])
+        c += 2
+        let srcBpp = Int((flags >> 1) & 0x3F)
+        let leftBitOff = Int((flags >> 7) & 0x07)
+        let srcMode = Int((flags >> 10) & 0x3F)
+        let effBpp = srcBpp == 0 ? 1 : srcBpp
+
+        var localPal: [UInt32]? = nil
+        if srcBpp >= 1 && srcBpp <= 8 {
+            localPal = try readLocalPalette(payload, cursor: &c)
+        }
+
+        let bpr: Int
+        let rawBytes: [UInt8]
+        if let staged = stagedBitmap {
+            bpr = staged.bytesPerRow
+            rawBytes = staged.data
+            stagedBitmap = nil
+        } else {
+            bpr = bytesPerRow(width: dstRect.width + leftBitOff, bpp: effBpp)
+            rawBytes = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bpr, height: dstRect.height, bpp: effBpp)
+        }
+
+        let clip = globalClipBounds()
+        if srcBpp == 0 {
+            // 1-bit using active port ForeColor (1) / BackColor (0); srcOr (1) skips 0-bits
+            let p = ports[activePortIndex]
+            let transparentZero = (srcMode == 1 || srcMode == 36)
+            blitIndexedBytes(
+                rawBytes,
+                packedBPR: bpr,
+                indexBits: 1,
+                palette: [p.bgColor, p.fgColor],
+                to: dstRect,
+                leftBitOffset: leftBitOff,
+                clip: clip,
+                transparentZero: transparentZero
+            )
+        } else if let pal = localPal {
+            blitIndexedBytes(rawBytes, packedBPR: bpr, indexBits: effBpp, palette: pal, to: dstRect, leftBitOffset: leftBitOff, clip: clip)
+        } else {
+            blitNativeBytes(rawBytes, bytesPerRow: bpr, bpp: effBpp, to: dstRect, clip: clip)
+        }
+    }
+
+    private func handleCopyMask(_ payload: [UInt8], cursor c: inout Int) throws {
+        let localDstRect = try coords.readDeltaRect(payload, cursor: &c)
+        let dstRect = localToGlobal(localDstRect)
+        guard c + 2 <= payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x70 flags") }
+        let flags = (UInt16(payload[c]) << 8) | UInt16(payload[c + 1])
+        c += 2
+        let srcBpp = Int((flags >> 4) & 0x3F)
+        let maskOff = Int((flags >> 10) & 0x07)
+        let srcOff = Int((flags >> 13) & 0x07)
+        let effBpp = srcBpp == 0 ? 1 : srcBpp
+
+        var localPal: [UInt32]? = nil
+        if srcBpp >= 1 && srcBpp <= 8 {
+            localPal = try readLocalPalette(payload, cursor: &c)
+        }
+
+        let srcBPR: Int
+        let srcBytes: [UInt8]
+        if let staged = stagedBitmap {
+            srcBPR = staged.bytesPerRow
+            srcBytes = staged.data
+            stagedBitmap = nil
+        } else {
+            srcBPR = bytesPerRow(width: dstRect.width + srcOff, bpp: effBpp)
+            srcBytes = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: srcBPR, height: dstRect.height, bpp: effBpp)
+        }
+
+        let maskBPR = (dstRect.width + maskOff + 7) >> 3
+        let maskBytes = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: maskBPR, height: dstRect.height, bpp: 1)
+
+        // Blit pixels where mask bit == 1, respecting global port clip
+        let clip = globalClipBounds()
+        let pal: [UInt32]? = srcBpp == 0 ? [ports[activePortIndex].bgColor, ports[activePortIndex].fgColor] : localPal
+        let w = dstRect.width
+        let h = dstRect.height
+        for row in 0..<h {
+            let py = Int(dstRect.top) + row
+            guard py >= clip.minY && py < clip.maxY else { continue }
+            for col in 0..<w {
+                let px = Int(dstRect.left) + col
+                guard px >= clip.minX && px < clip.maxX else { continue }
+                let mBitIdx = col + maskOff
+                let mByte = maskBytes[row * maskBPR + (mBitIdx >> 3)]
+                guard ((mByte >> (7 - (mBitIdx & 7))) & 1) != 0 else { continue }
+
+                if let pal {
+                    let idx = extractPackedIndex(srcBytes, rowOffset: row * srcBPR, pixelIndex: col + srcOff, bitsPerPixel: effBpp)
+                    nativePixels[py * width + px] = idx < pal.count ? pal[idx] : 0
+                } else {
+                    nativePixels[py * width + px] = extractNativePixel(srcBytes, rowOffset: row * srcBPR, col: col, bpp: effBpp)
+                }
+            }
+        }
+    }
+
+    // MARK: - `PUP_Cache` + Scanline Ring + RLE / Diff Low-Level Decoders
+
+    /// Reads a `PUP_Cache`-wrapped blob: on miss (`*p == 0x00`), invokes `scanMiss` to measure
+    /// the inline blob and inserts `buf[start..<end]` if `1 <= len <= 32767`; on hit, returns cached bytes.
+    private func readPUPBlob(
+        _ buf: [UInt8],
+        cursor c: inout Int,
+        scanMiss: ([UInt8], inout Int) throws -> Void
+    ) throws -> [UInt8] {
+        guard c < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated PUP_Cache blob") }
+        if buf[c] == 0x00 {
+            let start = c
+            try scanMiss(buf, &c)
+            let raw = Array(buf[start..<c])
+            // FUN_1002531c: only insert if signed Int16(raw.count) > 0 (i.e. 1...32767 bytes)
+            let len16 = Int16(truncatingIfNeeded: raw.count)
+            if len16 > 0 {
+                pupCache.insert(raw)
+            }
+            return raw
+        } else {
+            let slotID: Int
+            if pupCache.usesSingleByteID {
+                slotID = Int(buf[c]); c += 1
+            } else {
+                slotID = Int(try TimbuktuCoordCoder.readCompactU16(buf, cursor: &c))
+            }
+            guard let cached = pupCache.get(slotID: slotID) else {
+                throw TimbuktuError.qdpDecodeFailed("PUP_Cache miss for slotID \(slotID)")
+            }
+            return cached
+        }
+    }
+
+    /// Decodes a `PUP_Cache`-wrapped native-depth bitmap (`FUN_10025508` -> `FUN_1002541c`).
+    private func decodeCachedNativeBitmap(
+        _ buf: [UInt8],
+        cursor c: inout Int,
+        bytesPerRow: Int,
+        height: Int,
+        bpp: Int
+    ) throws -> [UInt8] {
+        guard bytesPerRow > 0 && height > 0 else { return [] }
+        var decoded = [UInt8](repeating: 0, count: bytesPerRow * height)
+        var wasMiss = false
+        let blob = try readPUPBlob(buf, cursor: &c) { src, pos in
+            wasMiss = true
+            try Self.decodeNativeBitmapUnwrapped(src, cursor: &pos, dst: &decoded, bytesPerRow: bytesPerRow, height: height, bpp: bpp)
+        }
+        if !wasMiss {
+            // Cache hit: decode the cached blob now.
+            var inner = 0
+            try Self.decodeNativeBitmapUnwrapped(blob, cursor: &inner, dst: &decoded, bytesPerRow: bytesPerRow, height: height, bpp: bpp)
+        }
+        return decoded
+    }
+
+    /// Decodes a `PUP_Cache`-wrapped packed-index bitmap (`0x05` / `0x16`, `FUN_10025aec`).
+    private func decodeCachedIndexedBitmap(
+        _ buf: [UInt8],
+        cursor c: inout Int,
+        packedBPR: Int,
+        height: Int
+    ) throws -> [UInt8] {
+        try decodeCachedNativeBitmap(buf, cursor: &c, bytesPerRow: packedBPR, height: height, bpp: 8)
+    }
+
+    private static func decodeNativeBitmapUnwrapped(
+        _ src: [UInt8],
+        cursor c: inout Int,
+        dst: inout [UInt8],
+        bytesPerRow: Int,
+        height: Int,
+        bpp: Int
+    ) throws {
+        if bytesPerRow == 1 {
+            // FUN_10024668: leading 0x00 prefix + `height` raw bytes (NO ring buffer, NO RLE)
+            guard c + 1 + height <= src.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 1B-wide bitmap") }
+            c += 1 // skip 0x00
+            for row in 0..<height {
+                dst[row] = src[c]; c += 1
+            }
+            return
+        }
+
+        // 64-entry scanline repeat ring buffer (`FUN_10025234`)
+        var ring = [Int](repeating: 0, count: 64)
+        var ringIdx = 0
+        for row in 0..<height {
+            guard c < src.count else { throw TimbuktuError.qdpDecodeFailed("Truncated scanline ring tag") }
+            let tag = src[c]; c += 1
+            let dstRow = row * bytesPerRow
+            if tag == 0 {
+                ringIdx = (ringIdx + 1) & 0x3F
+                ring[ringIdx] = c
+                try decodeOneScanline(src, cursor: &c, dst: &dst, dstOffset: dstRow, bytesPerRow: bytesPerRow, bpp: bpp)
+            } else {
+                var savedPos = ring[(ringIdx - (Int(tag) - 1)) & 0x3F]
+                try decodeOneScanline(src, cursor: &savedPos, dst: &dst, dstOffset: dstRow, bytesPerRow: bytesPerRow, bpp: bpp)
+            }
+        }
+    }
+
+    private static func decodeOneScanline(
+        _ src: [UInt8],
+        cursor c: inout Int,
+        dst: inout [UInt8],
+        dstOffset: Int,
+        bytesPerRow: Int,
+        bpp: Int
+    ) throws {
+        if bytesPerRow == 2 {
+            // FUN_100246bc: 2 raw bytes, no RLE
+            guard c + 2 <= src.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 2B row") }
+            dst[dstOffset] = src[c]
+            dst[dstOffset + 1] = src[c + 1]
+            c += 2
+            return
+        }
+        if bpp == 32 && bytesPerRow == 4 {
+            // FUN_100246d8: 1-pixel-wide 32bpp -> 3 raw wire RGB bytes -> [0x00, R, G, B]
+            guard c + 3 <= src.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 1px 32bpp row") }
+            dst[dstOffset] = 0
+            dst[dstOffset + 1] = src[c]
+            dst[dstOffset + 2] = src[c + 1]
+            dst[dstOffset + 3] = src[c + 2]
+            c += 3
+            return
+        }
+
+        // Intra-scanline RLE (`FUN_10024844` 8-bit, `FUN_100248d0` 16-bit, `FUN_10024964` 32-bit)
+        var rem = bytesPerRow
+        var out = dstOffset
+        while rem > 0 {
+            guard c < src.count else { throw TimbuktuError.qdpDecodeFailed("Truncated RLE ctrl byte") }
+            let ctrl = Int8(bitPattern: src[c]); c += 1
+            if ctrl < 0 {
+                let count = -Int(ctrl)
+                switch bpp {
+                case 16:
+                    guard c + count * 2 <= src.count, rem >= count * 2 else { throw TimbuktuError.qdpDecodeFailed("RLE16 literal overflow") }
+                    for _ in 0..<count {
+                        dst[out] = src[c]; dst[out + 1] = src[c + 1]
+                        c += 2; out += 2
+                    }
+                    rem -= count * 2
+                case 32:
+                    // Verified `FUN_10024964`: 3 wire bytes (R, G, B) -> 4 dst bytes (0, R, G, B)
+                    guard c + count * 3 <= src.count, rem >= count * 4 else { throw TimbuktuError.qdpDecodeFailed("RLE32 literal overflow") }
+                    for _ in 0..<count {
+                        dst[out] = 0; dst[out + 1] = src[c]; dst[out + 2] = src[c + 1]; dst[out + 3] = src[c + 2]
+                        c += 3; out += 4
+                    }
+                    rem -= count * 4
+                default:
+                    guard c + count <= src.count, rem >= count else { throw TimbuktuError.qdpDecodeFailed("RLE8 literal overflow") }
+                    for _ in 0..<count {
+                        dst[out] = src[c]; c += 1; out += 1
+                    }
+                    rem -= count
+                }
+            } else {
+                let count = (ctrl == 0) ? 128 : Int(ctrl)
+                switch bpp {
+                case 16:
+                    guard c + 2 <= src.count, rem >= count * 2 else { throw TimbuktuError.qdpDecodeFailed("RLE16 repeat overflow") }
+                    let b0 = src[c], b1 = src[c + 1]; c += 2
+                    for _ in 0..<count {
+                        dst[out] = b0; dst[out + 1] = b1; out += 2
+                    }
+                    rem -= count * 2
+                case 32:
+                    // Verified `addi r3, r3, 3` at `0x100249a8`!
+                    guard c + 3 <= src.count, rem >= count * 4 else { throw TimbuktuError.qdpDecodeFailed("RLE32 repeat overflow") }
+                    let r = src[c], g = src[c + 1], b = src[c + 2]; c += 3
+                    for _ in 0..<count {
+                        dst[out] = 0; dst[out + 1] = r; dst[out + 2] = g; dst[out + 3] = b; out += 4
+                    }
+                    rem -= count * 4
+                default:
+                    guard c < src.count, rem >= count else { throw TimbuktuError.qdpDecodeFailed("RLE8 repeat overflow") }
+                    let v = src[c]; c += 1
+                    for _ in 0..<count {
+                        dst[out] = v; out += 1
+                    }
+                    rem -= count
+                }
+            }
+        }
+    }
+
+    /// Applies (or scans) a `0x33` differential scanline bitmap (`FUN_10024a18` / `4ab4` / `4b58`).
+    private func applyDiffBitmap(
+        _ src: [UInt8],
+        cursor c: inout Int,
+        rect: TimbuktuCoordCoder.Rect,
+        bytesPerRow: Int,
+        mutateFramebuffer: Bool
+    ) throws {
+        let h = rect.height
+        guard bytesPerRow > 0 && h > 0 else { return }
+
+        var ring = [Int](repeating: 0, count: 64)
+        var ringIdx = 0
+        for row in 0..<h {
+            guard c < src.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x33 ring tag") }
+            let tag = src[c]; c += 1
+            let py = Int(rect.top) + row
+            if tag == 0 {
+                ringIdx = (ringIdx + 1) & 0x3F
+                ring[ringIdx] = c
+                try applyDiffLine(src, cursor: &c, py: py, leftX: Int(rect.left), bytesPerRow: bytesPerRow, mutate: mutateFramebuffer)
+            } else {
+                var saved = ring[(ringIdx - (Int(tag) - 1)) & 0x3F]
+                try applyDiffLine(src, cursor: &saved, py: py, leftX: Int(rect.left), bytesPerRow: bytesPerRow, mutate: mutateFramebuffer)
+            }
+        }
+    }
+
+    private func applyDiffLine(
+        _ src: [UInt8],
+        cursor c: inout Int,
+        py: Int,
+        leftX: Int,
+        bytesPerRow: Int,
+        mutate: Bool
+    ) throws {
+        var rem = bytesPerRow
+        var bytePos = 0
+        let validRow = mutate && py >= 0 && py < height
+
+        while rem > 0 {
+            guard c < src.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x33 diff ctrl") }
+            let ctrl = Int8(bitPattern: src[c]); c += 1
+            if ctrl >= 0 {
+                // Skip unchanged units
+                let count = (ctrl == 0) ? 128 : Int(ctrl)
+                let step = count * diffDstBytesPerUnit()
+                bytePos += step
+                rem -= step
+            } else {
+                let m = -Int(ctrl)
+                let isLiteral = m <= 64
+                let count = isLiteral ? m : (m - 64)
+                switch pixelDepth {
+                case 16:
+                    if isLiteral {
+                        guard c + count * 2 <= src.count else { throw TimbuktuError.qdpDecodeFailed("Diff16 lit overflow") }
+                        for _ in 0..<count {
+                            let val = (UInt32(src[c]) << 8) | UInt32(src[c + 1]); c += 2
+                            let px = leftX + (bytePos >> 1)
+                            if validRow && px >= 0 && px < width { nativePixels[py * width + px] = val }
+                            bytePos += 2
+                        }
+                    } else {
+                        guard c + 2 <= src.count else { throw TimbuktuError.qdpDecodeFailed("Diff16 rep overflow") }
+                        let val = (UInt32(src[c]) << 8) | UInt32(src[c + 1]); c += 2
+                        for _ in 0..<count {
+                            let px = leftX + (bytePos >> 1)
+                            if validRow && px >= 0 && px < width { nativePixels[py * width + px] = val }
+                            bytePos += 2
+                        }
+                    }
+                    rem -= count * 2
+
+                case 32:
+                    // Verified `addi r3, r3, 3` at `0x10024bb4`!
+                    if isLiteral {
+                        guard c + count * 3 <= src.count else { throw TimbuktuError.qdpDecodeFailed("Diff32 lit overflow") }
+                        for _ in 0..<count {
+                            let val = (UInt32(src[c]) << 16) | (UInt32(src[c + 1]) << 8) | UInt32(src[c + 2]); c += 3
+                            let px = leftX + (bytePos >> 2)
+                            if validRow && px >= 0 && px < width { nativePixels[py * width + px] = val }
+                            bytePos += 4
+                        }
+                    } else {
+                        guard c + 3 <= src.count else { throw TimbuktuError.qdpDecodeFailed("Diff32 rep overflow") }
+                        let val = (UInt32(src[c]) << 16) | (UInt32(src[c + 1]) << 8) | UInt32(src[c + 2]); c += 3
+                        for _ in 0..<count {
+                            let px = leftX + (bytePos >> 2)
+                            if validRow && px >= 0 && px < width { nativePixels[py * width + px] = val }
+                            bytePos += 4
+                        }
+                    }
+                    rem -= count * 4
+
+                default:
+                    // 1, 2, 4, 8 bpp: unit = 1 packed byte
+                    if isLiteral {
+                        guard c + count <= src.count else { throw TimbuktuError.qdpDecodeFailed("Diff8 lit overflow") }
+                        for _ in 0..<count {
+                            let byteVal = src[c]; c += 1
+                            if validRow { writePackedByte(byteVal, atByteOffset: bytePos, py: py, leftX: leftX) }
+                            bytePos += 1
+                        }
+                    } else {
+                        guard c < src.count else { throw TimbuktuError.qdpDecodeFailed("Diff8 rep overflow") }
+                        let byteVal = src[c]; c += 1
+                        for _ in 0..<count {
+                            if validRow { writePackedByte(byteVal, atByteOffset: bytePos, py: py, leftX: leftX) }
+                            bytePos += 1
+                        }
+                    }
+                    rem -= count
+                }
+            }
+        }
+    }
+
+    private func diffDstBytesPerUnit() -> Int {
+        switch pixelDepth {
+        case 16: return 2
+        case 32: return 4
+        default: return 1
+        }
+    }
+
+    private func writePackedByte(_ byteVal: UInt8, atByteOffset bytePos: Int, py: Int, leftX: Int) {
+        let pxPerByte = 8 / pixelDepth
+        let mask = UInt8((1 << pixelDepth) - 1)
+        let baseX = leftX + bytePos * pxPerByte
+        for sub in 0..<pxPerByte {
+            let px = baseX + sub
+            guard px >= 0 && px < width else { continue }
+            let shift = 8 - (sub + 1) * pixelDepth
+            nativePixels[py * width + px] = UInt32((byteVal >> shift) & mask)
+        }
+    }
+
+    // MARK: - Auxiliary QDP Readers (Color, Palette, Pattern, Region, Poly, Text, PixPat)
+
+    private func readScreenColor(_ buf: [UInt8], cursor c: inout Int) throws -> UInt32 {
+        switch pixelDepth {
+        case 16:
+            guard c + 2 <= buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 16-bit color") }
+            let v = (UInt32(buf[c]) << 8) | UInt32(buf[c + 1]); c += 2
+            return v
+        case 32:
+            guard c + 3 <= buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 24-bit color") }
+            let v = (UInt32(buf[c]) << 16) | (UInt32(buf[c + 1]) << 8) | UInt32(buf[c + 2]); c += 3
+            return v
+        default:
+            guard c < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 8-bit color") }
+            let v = UInt32(buf[c]); c += 1
+            return v
+        }
+    }
+
+    private func readLocalPalette(_ buf: [UInt8], cursor c: inout Int) throws -> [UInt32] {
+        guard c < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated LocalPalette count") }
+        let count = Int(buf[c]) + 1
+        c += 1
+        var out = [UInt32]()
+        out.reserveCapacity(count)
+        for _ in 0..<count {
+            out.append(try readScreenColor(buf, cursor: &c))
+        }
+        return out
+    }
+
+    private func read8BytePattern(_ buf: [UInt8], cursor c: inout Int) throws -> [UInt8] {
+        let blob = try readPUPBlob(buf, cursor: &c) { b, pos in
+            guard pos + 9 <= b.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 8B pattern") }
+            pos += 9
+        }
+        return blob.count >= 9 ? Array(blob[1..<9]) : Self.stdPatterns[3]
+    }
+
+    private func readRegion(_ buf: [UInt8], cursor c: inout Int) throws -> RegionData? {
+        let rgnSize = try TimbuktuCoordCoder.readCompactU16(buf, cursor: &c)
+        if rgnSize == 0 { return nil }
+        if rgnSize == 0xFFFF { return stagedRegion }
+        let bbox = try coords.readDeltaRect(buf, cursor: &c)
+        var rows: [(y: Int, xs: [Int])] = []
+        if rgnSize > 10 {
+            rows = try decodeDeltaRegionScanlines(buf, cursor: &c)
+        }
+        return RegionData(bbox: bbox, rows: rows)
+    }
+
+    private func decodeDeltaRegionScanlines(_ buf: [UInt8], cursor c: inout Int) throws -> [(y: Int, xs: [Int])] {
+        var rows: [(y: Int, xs: [Int])] = []
+        while c < buf.count {
+            let y = try coords.readDeltaY(buf, cursor: &c)
+            if y == 0x7FFF { break }
+            var xs: [Int] = []
+            while c < buf.count {
+                let x = try coords.readDeltaX(buf, cursor: &c)
+                if x == 0x7FFF { break }
+                xs.append(Int(x))
+            }
+            rows.append((y: Int(y), xs: xs))
+        }
+        return rows
+    }
+
+    private func readPoly(_ buf: [UInt8], cursor c: inout Int) throws -> TimbuktuCoordCoder.Rect? {
+        let polySize = try TimbuktuCoordCoder.readCompactU16(buf, cursor: &c)
+        if polySize == 0xFFFF || polySize < 10 { return nil }
+        let bbox = try coords.readDeltaRect(buf, cursor: &c)
+        let numPts = (Int(polySize) - 10) / 4
+        for _ in 0..<numPts {
+            _ = try coords.readDeltaPoint(buf, cursor: &c)
+        }
+        return bbox
+    }
+
+    private func readCachedText(_ buf: [UInt8], cursor c: inout Int) throws -> [UInt8] {
+        guard c < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated cached text") }
+        if buf[c] == 0x00 {
+            c += 1
+            let textLen = Int(try TimbuktuCoordCoder.readCompactU16(buf, cursor: &c))
+            guard c + textLen <= buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated text bytes") }
+            let text = Array(buf[c..<(c + textLen)])
+            c += textLen
+            if !text.isEmpty {
+                pupCache.insert(text)
+            }
+            return text
+        } else {
+            let slotID: Int
+            if pupCache.usesSingleByteID {
+                slotID = Int(buf[c]); c += 1
+            } else {
+                slotID = Int(try TimbuktuCoordCoder.readCompactU16(buf, cursor: &c))
+            }
+            return pupCache.get(slotID: slotID) ?? []
+        }
+    }
+
+    private func decodePixPat(_ buf: [UInt8], cursor c: inout Int) throws -> PixPatData? {
+        let w = Int(try TimbuktuCoordCoder.readCompactU16(buf, cursor: &c))
+        let h = Int(try TimbuktuCoordCoder.readCompactU16(buf, cursor: &c))
+        guard c < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated PixPat bpp") }
+        let patBpp = max(1, Int(buf[c])); c += 1
+        var localPal: [UInt32]? = nil
+        if patBpp <= 8 {
+            localPal = try readLocalPalette(buf, cursor: &c)
+        }
+        let bpr: Int
+        let rawBytes: [UInt8]
+        if let staged = stagedBitmap {
+            bpr = staged.bytesPerRow
+            rawBytes = staged.data
+            stagedBitmap = nil
+        } else {
+            bpr = bytesPerRow(width: w, bpp: patBpp)
+            rawBytes = try decodeCachedNativeBitmap(buf, cursor: &c, bytesPerRow: bpr, height: h, bpp: patBpp)
+        }
+        guard w > 0 && h > 0 else { return nil }
+        var pixels = [UInt32](repeating: 0, count: w * h)
+        for row in 0..<h {
+            let rowOff = row * bpr
+            for col in 0..<w {
+                if let pal = localPal {
+                    let idx = extractPackedIndex(rawBytes, rowOffset: rowOff, pixelIndex: col, bitsPerPixel: patBpp)
+                    pixels[row * w + col] = idx < pal.count ? pal[idx] : 0
+                } else {
+                    pixels[row * w + col] = extractNativePixel(rawBytes, rowOffset: rowOff, col: col, bpp: patBpp)
+                }
+            }
+        }
+        return PixPatData(width: w, height: h, pixels: pixels)
+    }
+
+    // MARK: - Framebuffer Blit & Drawing Helpers
+
+    private func switchDepth(_ depth: Int) {
+        pixelDepth = Self.sanitizeDepth(depth)
+        clut = Self.defaultMacCLUT(forDepth: pixelDepth)
+        nativePixels = [UInt32](repeating: whitePixelValue(), count: width * height)
+        resetPorts()
+    }
+
+    private func resetPorts() {
+        ports = (0..<7).map { _ in
+            var p = PortState()
+            p.fgColor = blackPixelValue()
+            p.bgColor = whitePixelValue()
+            return p
+        }
+        activePortIndex = 0
+        saveStack.removeAll()
+        stagedBitmap = nil
+        stagedRegion = nil
+    }
+
+    /// Converts a local GrafPort rectangle to global screen coordinates by subtracting `port.origin`
+    /// (`ScreenShare_Client_DropIn.pef` `FUN_10028358 @ 0x10028358`: `portPixMap->bounds.topLeft = port.origin`).
+    private func localToGlobal(_ rect: TimbuktuCoordCoder.Rect) -> TimbuktuCoordCoder.Rect {
+        let o = ports[activePortIndex].origin
+        return TimbuktuCoordCoder.Rect(
+            top: rect.top &- o.v,
+            left: rect.left &- o.h,
+            bottom: rect.bottom &- o.v,
+            right: rect.right &- o.h
+        )
+    }
+
+    private func localToGlobal(_ pt: TimbuktuCoordCoder.Point) -> TimbuktuCoordCoder.Point {
+        let o = ports[activePortIndex].origin
+        return TimbuktuCoordCoder.Point(v: pt.v &- o.v, h: pt.h &- o.h)
+    }
+
+    /// Intersects the framebuffer bounds with the active port's `clipRect` and `visRect`
+    /// (transformed to global coordinates).
+    private func globalClipBounds() -> (minX: Int, minY: Int, maxX: Int, maxY: Int) {
+        var minX = 0, minY = 0, maxX = width, maxY = height
+        let p = ports[activePortIndex]
+        if let clip = p.clipRect {
+            let g = localToGlobal(clip)
+            minX = max(minX, Int(g.left))
+            minY = max(minY, Int(g.top))
+            maxX = min(maxX, Int(g.right))
+            maxY = min(maxY, Int(g.bottom))
+        }
+        if let vis = p.visRect {
+            let g = localToGlobal(vis)
+            minX = max(minX, Int(g.left))
+            minY = max(minY, Int(g.top))
+            maxX = min(maxX, Int(g.right))
+            maxY = min(maxY, Int(g.bottom))
+        }
+        return (minX, minY, maxX, maxY)
+    }
+
+    private func whitePixelValue() -> UInt32 {
+        switch pixelDepth {
+        case 16: return 0x7FFF
+        case 32: return 0x00FF_FFFF
+        default: return 0
+        }
+    }
+
+    private func blackPixelValue() -> UInt32 {
+        switch pixelDepth {
+        case 1: return 1
+        case 2: return 3
+        case 4: return 15
+        case 8: return 255
+        case 16, 32: return 0
+        default: return 0
+        }
+    }
+
+    private func bytesPerRow(width: Int, bpp: Int) -> Int {
+        switch bpp {
+        case 16: return width * 2
+        case 32: return width * 4
+        default: return (width * bpp + 7) >> 3
+        }
+    }
+
+    private func fillRect(_ rect: TimbuktuCoordCoder.Rect, with pixel: UInt32) {
+        let x0 = max(0, Int(rect.left))
+        let y0 = max(0, Int(rect.top))
+        let x1 = min(width, Int(rect.right))
+        let y1 = min(height, Int(rect.bottom))
+        guard x0 < x1 && y0 < y1 else { return }
+        for y in y0..<y1 {
+            let rowStart = y * width
+            for x in x0..<x1 {
+                nativePixels[rowStart + x] = pixel
+            }
+        }
+    }
+
+    private func blitNativeBytes(
+        _ bytes: [UInt8],
+        bytesPerRow bpr: Int,
+        bpp: Int,
+        to rect: TimbuktuCoordCoder.Rect,
+        clip: (minX: Int, minY: Int, maxX: Int, maxY: Int)? = nil
+    ) {
+        let cMinX = clip?.minX ?? 0
+        let cMinY = clip?.minY ?? 0
+        let cMaxX = clip?.maxX ?? width
+        let cMaxY = clip?.maxY ?? height
+        let w = rect.width
+        let h = rect.height
+        for row in 0..<h {
+            let py = Int(rect.top) + row
+            guard py >= cMinY && py < cMaxY else { continue }
+            let rowOff = row * bpr
+            let fbRow = py * width
+            for col in 0..<w {
+                let px = Int(rect.left) + col
+                guard px >= cMinX && px < cMaxX else { continue }
+                nativePixels[fbRow + px] = extractNativePixel(bytes, rowOffset: rowOff, col: col, bpp: bpp)
+            }
+        }
+    }
+
+    private func blitIndexedBytes(
+        _ bytes: [UInt8],
+        packedBPR: Int,
+        indexBits: Int,
+        palette: [UInt32],
+        to rect: TimbuktuCoordCoder.Rect,
+        leftBitOffset: Int = 0,
+        clip: (minX: Int, minY: Int, maxX: Int, maxY: Int)? = nil,
+        transparentZero: Bool = false
+    ) {
+        let cMinX = clip?.minX ?? 0
+        let cMinY = clip?.minY ?? 0
+        let cMaxX = clip?.maxX ?? width
+        let cMaxY = clip?.maxY ?? height
+        let w = rect.width
+        let h = rect.height
+        for row in 0..<h {
+            let py = Int(rect.top) + row
+            guard py >= cMinY && py < cMaxY else { continue }
+            let rowOff = row * packedBPR
+            let fbRow = py * width
+            for col in 0..<w {
+                let px = Int(rect.left) + col
+                guard px >= cMinX && px < cMaxX else { continue }
+                let idx = extractPackedIndex(bytes, rowOffset: rowOff, pixelIndex: col + leftBitOffset, bitsPerPixel: indexBits)
+                if transparentZero && idx == 0 { continue }
+                nativePixels[fbRow + px] = idx < palette.count ? palette[idx] : 0
+            }
+        }
+    }
+
+    private func extractPackedIndex(_ bytes: [UInt8], rowOffset: Int, pixelIndex: Int, bitsPerPixel: Int) -> Int {
+        if bitsPerPixel == 8 {
+            let off = rowOffset + pixelIndex
+            return off < bytes.count ? Int(bytes[off]) : 0
+        }
+        let bitPos = pixelIndex * bitsPerPixel
+        let off = rowOffset + (bitPos >> 3)
+        guard off < bytes.count else { return 0 }
+        let shift = 8 - bitsPerPixel - (bitPos & 7)
+        let mask = UInt8((1 << bitsPerPixel) - 1)
+        return Int((bytes[off] >> shift) & mask)
+    }
+
+    private func extractNativePixel(_ bytes: [UInt8], rowOffset: Int, col: Int, bpp: Int) -> UInt32 {
+        switch bpp {
+        case 16:
+            let o = rowOffset + col * 2
+            guard o + 1 < bytes.count else { return 0 }
+            return (UInt32(bytes[o]) << 8) | UInt32(bytes[o + 1])
+        case 32:
+            let o = rowOffset + col * 4
+            guard o + 3 < bytes.count else { return 0 }
+            return (UInt32(bytes[o + 1]) << 16) | (UInt32(bytes[o + 2]) << 8) | UInt32(bytes[o + 3])
+        default:
+            return UInt32(extractPackedIndex(bytes, rowOffset: rowOffset, pixelIndex: col, bitsPerPixel: bpp))
+        }
+    }
+
+    private func blitScreenRect(from localSrc: TimbuktuCoordCoder.Rect, to localDst: TimbuktuCoordCoder.Rect) {
+        let src = localToGlobal(localSrc)
+        let dst = localToGlobal(localDst)
+        let w = min(src.width, dst.width)
+        let h = min(src.height, dst.height)
+        guard w > 0 && h > 0 else { return }
+        var temp = [UInt32](repeating: 0, count: w * h)
+        for row in 0..<h {
+            let sy = Int(src.top) + row
+            guard sy >= 0 && sy < height else { continue }
+            for col in 0..<w {
+                let sx = Int(src.left) + col
+                if sx >= 0 && sx < width {
+                    temp[row * w + col] = nativePixels[sy * width + sx]
+                }
+            }
+        }
+        let clip = globalClipBounds()
+        for row in 0..<h {
+            let dy = Int(dst.top) + row
+            guard dy >= clip.minY && dy < clip.maxY else { continue }
+            for col in 0..<w {
+                let dx = Int(dst.left) + col
+                if dx >= clip.minX && dx < clip.maxX {
+                    nativePixels[dy * width + dx] = temp[row * w + col]
+                }
+            }
+        }
+    }
+
+    private func scrollRect(_ r: TimbuktuCoordCoder.Rect, dh: Int, dv: Int) {
+        let dst = TimbuktuCoordCoder.Rect(
+            top: Int16(clamping: Int(r.top) + dv),
+            left: Int16(clamping: Int(r.left) + dh),
+            bottom: Int16(clamping: Int(r.bottom) + dv),
+            right: Int16(clamping: Int(r.right) + dh)
+        )
+        blitScreenRect(from: r, to: dst)
+    }
+
+    private func captureRect(_ r: TimbuktuCoordCoder.Rect) -> [UInt32] {
+        let w = r.width
+        let h = r.height
+        guard w > 0 && h > 0 else { return [] }
+        var out = [UInt32](repeating: 0, count: w * h)
+        for row in 0..<h {
+            let py = Int(r.top) + row
+            guard py >= 0 && py < height else { continue }
+            for col in 0..<w {
+                let px = Int(r.left) + col
+                if px >= 0 && px < width {
+                    out[row * w + col] = nativePixels[py * width + px]
+                }
+            }
+        }
+        return out
+    }
+
+    private func restoreRect(_ r: TimbuktuCoordCoder.Rect, pixels: [UInt32]) {
+        let w = r.width
+        let h = r.height
+        guard w > 0 && h > 0, pixels.count >= w * h else { return }
+        for row in 0..<h {
+            let py = Int(r.top) + row
+            guard py >= 0 && py < height else { continue }
+            for col in 0..<w {
+                let px = Int(r.left) + col
+                if px >= 0 && px < width {
+                    nativePixels[py * width + px] = pixels[row * w + col]
+                }
+            }
+        }
+    }
+
+    private func applyShapeVerb(_ verb: Int, rect localRect: TimbuktuCoordCoder.Rect) {
+        let rect = localToGlobal(localRect)
+        let p = ports[activePortIndex]
+        switch verb {
+        case 0: // Frame
+            let pw = max(1, Int(p.penSize.h))
+            let ph = max(1, Int(p.penSize.v))
+            fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.left, bottom: rect.top &+ Int16(ph), right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
+            fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.bottom &- Int16(ph), left: rect.left, bottom: rect.bottom, right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
+            fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.left &+ Int16(pw)), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
+            fillPatternRect(TimbuktuCoordCoder.Rect(top: rect.top, left: rect.right &- Int16(pw), bottom: rect.bottom, right: rect.right), pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
+        case 1: // Paint
+            fillPatternRect(rect, pat: p.penPat, pixPat: p.penPixPat, fg: p.fgColor, bg: p.bgColor)
+        case 2: // Erase
+            fillPatternRect(rect, pat: p.backPat, pixPat: p.backPixPat, fg: p.fgColor, bg: p.bgColor)
+        case 3: // Invert
+            let clip = globalClipBounds()
+            let x0 = max(clip.minX, Int(rect.left)), y0 = max(clip.minY, Int(rect.top))
+            let x1 = min(clip.maxX, Int(rect.right)), y1 = min(clip.maxY, Int(rect.bottom))
+            if x0 < x1 && y0 < y1 {
+                let mask: UInt32 = (pixelDepth == 16) ? 0x7FFF : (pixelDepth == 32 ? 0x00FF_FFFF : UInt32((1 << pixelDepth) - 1))
+                for y in y0..<y1 {
+                    for x in x0..<x1 {
+                        nativePixels[y * width + x] ^= mask
+                    }
+                }
+            }
+            ports[activePortIndex].hiliteOneShot = false
+        case 4: // Fill
+            fillPatternRect(rect, pat: p.fillPat, pixPat: p.fillPixPat, fg: p.fgColor, bg: p.bgColor)
+        default:
+            break
+        }
+    }
+
+    /// Evaluates a QuickDraw Region (including non-rectangular XOR inversion scanline rows per
+    /// *Inside Macintosh: Imaging with QuickDraw*, Ch. 2 "Regions") and paints each horizontal span.
+    private func applyRegionVerb(_ verb: Int, region: RegionData) {
+        if region.rows.isEmpty {
+            applyShapeVerb(verb, rect: region.bbox)
+            return
+        }
+        let p = ports[activePortIndex]
+        let o = p.origin
+        let clip = globalClipBounds()
+        let (pat, pixPat): ([UInt8], PixPatData?)
+        switch verb {
+        case 1, 0: (pat, pixPat) = (p.penPat, p.penPixPat)
+        case 2:    (pat, pixPat) = (p.backPat, p.backPixPat)
+        case 4:    (pat, pixPat) = (p.fillPat, p.fillPixPat)
+        default:   (pat, pixPat) = (p.penPat, p.penPixPat)
+        }
+        let isInvert = (verb == 3)
+        let mask: UInt32 = (pixelDepth == 16) ? 0x7FFF : (pixelDepth == 32 ? 0x00FF_FFFF : UInt32((1 << pixelDepth) - 1))
+
+        // QuickDraw region scanlines maintain a sorted toggle list of active X boundaries.
+        var activeXs: [Int] = []
+        for idx in 0..<region.rows.count {
+            let entry = region.rows[idx]
+            // XOR-toggle each X coordinate in entry.xs into activeXs.
+            for x in entry.xs {
+                if let existing = activeXs.firstIndex(of: x) {
+                    activeXs.remove(at: existing)
+                } else {
+                    activeXs.append(x)
+                }
+            }
+            activeXs.sort()
+            let nextY = (idx + 1 < region.rows.count) ? region.rows[idx + 1].y : Int(region.bbox.bottom)
+            let gY0 = max(clip.minY, entry.y - Int(o.v))
+            let gY1 = min(clip.maxY, nextY - Int(o.v))
+            guard gY0 < gY1 else { continue }
+
+            var pairIdx = 0
+            while pairIdx + 1 < activeXs.count {
+                let gX0 = max(clip.minX, activeXs[pairIdx] - Int(o.h))
+                let gX1 = min(clip.maxX, activeXs[pairIdx + 1] - Int(o.h))
+                pairIdx += 2
+                guard gX0 < gX1 else { continue }
+                if isInvert {
+                    for y in gY0..<gY1 {
+                        let fbRow = y * width
+                        for x in gX0..<gX1 { nativePixels[fbRow + x] ^= mask }
+                    }
+                } else {
+                    fillPatternSpan(x0: gX0, x1: gX1, y0: gY0, y1: gY1, pat: pat, pixPat: pixPat, fg: p.fgColor, bg: p.bgColor)
+                }
+            }
+        }
+        if isInvert {
+            ports[activePortIndex].hiliteOneShot = false
+        }
+    }
+
+    private func fillPatternRect(
+        _ rect: TimbuktuCoordCoder.Rect,
+        pat: [UInt8],
+        pixPat: PixPatData? = nil,
+        fg: UInt32,
+        bg: UInt32
+    ) {
+        let clip = globalClipBounds()
+        let x0 = max(clip.minX, Int(rect.left)), y0 = max(clip.minY, Int(rect.top))
+        let x1 = min(clip.maxX, Int(rect.right)), y1 = min(clip.maxY, Int(rect.bottom))
+        guard x0 < x1 && y0 < y1 else { return }
+        fillPatternSpan(x0: x0, x1: x1, y0: y0, y1: y1, pat: pat, pixPat: pixPat, fg: fg, bg: bg)
+    }
+
+    private func fillPatternSpan(
+        x0: Int,
+        x1: Int,
+        y0: Int,
+        y1: Int,
+        pat: [UInt8],
+        pixPat: PixPatData?,
+        fg: UInt32,
+        bg: UInt32
+    ) {
+        if let pp = pixPat, pp.width > 0, pp.height > 0 {
+            let pw = pp.width
+            let ph = pp.height
+            let alignH = Int(ports[activePortIndex].patAlign.h)
+            let alignV = Int(ports[activePortIndex].patAlign.v)
+            for y in y0..<y1 {
+                let py = ((y + alignV) % ph + ph) % ph
+                let pRow = py * pw
+                let fbRow = y * width
+                for x in x0..<x1 {
+                    let px = ((x + alignH) % pw + pw) % pw
+                    nativePixels[fbRow + x] = pp.pixels[pRow + px]
+                }
+            }
+            return
+        }
+        let penMode = ports[activePortIndex].penMode & 0x07
+        let isXor = (penMode == 2) // QuickDraw patXor (10 & 7 == 2) or srcXor (2)
+        let isOr  = (penMode == 1) // QuickDraw patOr (9 & 7 == 1)
+        let xorMask: UInt32 = (pixelDepth == 16) ? 0x7FFF : (pixelDepth == 32 ? 0x00FF_FFFF : UInt32((1 << pixelDepth) - 1))
+        for y in y0..<y1 {
+            let patByte = pat[y & 7]
+            let fbRow = y * width
+            for x in x0..<x1 {
+                let bit = (patByte >> (7 - (x & 7))) & 1
+                if isXor {
+                    if bit != 0 { nativePixels[fbRow + x] ^= xorMask }
+                } else if isOr {
+                    if bit != 0 { nativePixels[fbRow + x] = fg }
+                } else {
+                    nativePixels[fbRow + x] = (bit != 0) ? fg : bg
+                }
+            }
+        }
+    }
+
+    private func drawLine(from localP0: TimbuktuCoordCoder.Point, to localP1: TimbuktuCoordCoder.Point) {
+        let p = ports[activePortIndex]
+        let p0 = localToGlobal(localP0)
+        let p1 = localToGlobal(localP1)
+        let clip = globalClipBounds()
+        var x0 = Int(p0.h), y0 = Int(p0.v)
+        let x1 = Int(p1.h), y1 = Int(p1.v)
+        let dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1
+        let dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1
+        var err = dx + dy
+        while true {
+            if x0 >= clip.minX && x0 < clip.maxX && y0 >= clip.minY && y0 < clip.maxY {
+                nativePixels[y0 * width + x0] = p.fgColor
+            }
+            if x0 == x1 && y0 == y1 { break }
+            let e2 = 2 * err
+            if e2 >= dy { err += dy; x0 += sx }
+            if e2 <= dx { err += dx; y0 += sy }
+        }
+    }
+
+    private func readI16(_ buf: [UInt8], at off: Int) -> Int16 {
+        Int16(bitPattern: (UInt16(buf[off]) << 8) | UInt16(buf[off + 1]))
+    }
+
+    private static func sanitizeDepth(_ d: Int) -> Int {
+        switch d {
+        case 1, 2, 4, 8, 16, 32: return d
+        case 24: return 32
+        default: return 8
+        }
+    }
+
+    /// Standard Classic Mac OS default CLUT (1/2/4-bit grayscale ramp; 8-bit Apple 6×6×6 color cube + grayscale).
+    private static func defaultMacCLUT(forDepth depth: Int) -> [(r: UInt8, g: UInt8, b: UInt8)] {
+        var table = [(r: UInt8, g: UInt8, b: UInt8)](repeating: (0, 0, 0), count: 256)
+        switch depth {
+        case 1:
+            table[0] = (0xFF, 0xFF, 0xFF)
+            table[1] = (0x00, 0x00, 0x00)
+        case 2:
+            let vals: [UInt8] = [0xFF, 0xAA, 0x55, 0x00]
+            for i in 0..<4 { table[i] = (vals[i], vals[i], vals[i]) }
+        case 4:
+            for i in 0..<16 {
+                let v = UInt8(255 - i * 17)
+                table[i] = (v, v, v)
+            }
+        default:
+            // Standard Mac OS 8-bit system CLUT (`clut 8`): 6×6×6 cube indices 0..215, 0=white, 255=black
+            var idx = 0
+            for r in stride(from: 5, through: 0, by: -1) {
+                for g in stride(from: 5, through: 0, by: -1) {
+                    for b in stride(from: 5, through: 0, by: -1) {
+                        table[idx] = (UInt8(r * 51), UInt8(g * 51), UInt8(b * 51))
+                        idx += 1
+                    }
+                }
+            }
+            for i in 216..<256 {
+                let v = UInt8(255 - ((i - 216) * 255 / 39))
+                table[i] = (v, v, v)
+            }
+            table[0] = (0xFF, 0xFF, 0xFF)
+            table[255] = (0x00, 0x00, 0x00)
+        }
+        return table
+    }
+}
+
+// MARK: - Pure-Swift QDP Stream Encoder (For Deterministic Tests & Mock Host)
+
+/// Minimal authentic QDP stream encoder for emitting valid Timbuktu QDP preambles, CLUT updates,
+/// screen resize (`0x39`), solid fills (`0x16`), and native RLE pixel rects (`0x15`) in unit tests
+/// and mock hosts.
+public enum TimbuktuQDPEncoder {
+
+    /// Encodes the unframed QDP preamble (`0x07` or `0x3B <depth>`, followed by `0x78` version/cache)
+    /// and an initial `0x77` command batch containing `0x39` (screen dimensions).
+    public static func encodeStreamHeader(
+        width: Int,
+        height: Int,
+        depth: Int,
+        qdpVersion: UInt16 = TimbuktuConstants.maxScreenShareVersion
+    ) -> Data {
+        var out = [UInt8]()
+        if depth == 1 {
+            out.append(0x07)
+        } else {
+            out.append(0x3B)
+            out.append(UInt8(depth))
+        }
+        out.append(0x78)
+        out.append(UInt8((qdpVersion >> 8) & 0xFF))
+        out.append(UInt8(qdpVersion & 0xFF))
+        if qdpVersion >= 10 {
+            // PUP_BigCache: 1 MiB (0x00100000), 4096 slots (0x1000)
+            out.append(contentsOf: [0x00, 0x10, 0x00, 0x00, 0x10, 0x00])
+        }
+
+        // First framed 0x77 batch: 0x39 <DeltaPoint(v=height, h=width)>
+        var batch: [UInt8] = [0x39]
+        batch.append(contentsOf: encodeAbsoluteDeltaPoint(v: Int16(height), h: Int16(width)))
+        out.append(contentsOf: wrapChunk(opcode: 0x77, payload: batch))
+        return Data(out)
+    }
+
+    /// Wraps a QDP inner command payload in a 3-byte `[opcode:u8][len:u16 BE]` chunk frame (`0x77`).
+    public static func wrapChunk(opcode: UInt8 = 0x77, payload: [UInt8]) -> [UInt8] {
+        var out = [UInt8]()
+        out.reserveCapacity(3 + payload.count)
+        out.append(opcode)
+        out.append(UInt8((payload.count >> 8) & 0xFF))
+        out.append(UInt8(payload.count & 0xFF))
+        out.append(contentsOf: payload)
+        return out
+    }
+
+    /// Encodes a fresh `DeltaPoint(dv, dh)` from `(0, 0)` (bit 7 = 0, full 4 bytes present).
+    public static func encodeAbsoluteDeltaPoint(v: Int16, h: Int16) -> [UInt8] {
+        let negV = v < 0
+        let negH = h < 0
+        let magV = UInt16(abs(Int(v)))
+        let magH = UInt16(abs(Int(h)))
+        var f: UInt8 = 0x0F // all 4 bytes present
+        if negV { f |= 0x40 }
+        if negH { f |= 0x20 }
+        return [
+            f,
+            UInt8((magV >> 8) & 0xFF), UInt8(magV & 0xFF),
+            UInt8((magH >> 8) & 0xFF), UInt8(magH & 0xFF),
+        ]
+    }
+
+    /// Encodes a `DeltaRect` delta `(dt, dl, dh, dw)` with all 8 magnitude bytes explicit.
+    public static func encodeDeltaRect(dt: Int16, dl: Int16, dh: Int16, dw: Int16) -> [UInt8] {
+        var f0: UInt8 = 0
+        if dt < 0 { f0 |= 0x20 }
+        if dl < 0 { f0 |= 0x40 }
+        if dh < 0 { f0 |= 0x08 }
+        if dw < 0 { f0 |= 0x10 }
+        let mt = UInt16(abs(Int(dt)))
+        let ml = UInt16(abs(Int(dl)))
+        let mh = UInt16(abs(Int(dh)))
+        let mw = UInt16(abs(Int(dw)))
+        return [
+            f0, 0xFF,
+            UInt8((mt >> 8) & 0xFF), UInt8(mt & 0xFF),
+            UInt8((ml >> 8) & 0xFF), UInt8(ml & 0xFF),
+            UInt8((mh >> 8) & 0xFF), UInt8(mh & 0xFF),
+            UInt8((mw >> 8) & 0xFF), UInt8(mw & 0xFF),
+        ]
+    }
+
+    /// Encodes an 8-bit RLE scanline (`FUN_1001416c`: `ctrl < 0` literal `-ctrl`, `ctrl >= 0` repeat).
+    public static func encodeRLE8Scanline(_ bytes: [UInt8]) -> [UInt8] {
+        var out = [UInt8]()
+        var i = 0
+        while i < bytes.count {
+            // Check repeat run >= 3
+            var run = 1
+            while i + run < bytes.count && run < 128 && bytes[i + run] == bytes[i] {
+                run += 1
+            }
+            if run >= 3 {
+                out.append(run == 128 ? 0x00 : UInt8(run))
+                out.append(bytes[i])
+                i += run
+            } else {
+                let litStart = i
+                while i < bytes.count && (i - litStart) < 128 {
+                    if i + 2 < bytes.count && bytes[i] == bytes[i + 1] && bytes[i] == bytes[i + 2] {
+                        break
+                    }
+                    i += 1
+                }
+                let litLen = i - litStart
+                out.append(UInt8(bitPattern: Int8(-litLen)))
+                out.append(contentsOf: bytes[litStart..<i])
+            }
+        }
+        return out
+    }
+}
+
+// MARK: - Pure-Swift RGBA8888 -> PNG Encoder (WASI-Safe, ISO/IEC 15948)
+
+extension TimbuktuFrame {
+    /// Encodes this RGBA8888 framebuffer as a valid 8-bit RGBA PNG (ISO/IEC 15948 / RFC 2083)
+    /// using pure-Swift RFC 1950/1951 stored zlib blocks so screenshot export works identically
+    /// on macOS, Linux, and WASI without CoreGraphics/AppKit dependencies.
+    public func toPNG() -> Data {
+        var out = Data()
+        // 8-byte PNG signature
+        out.append(contentsOf: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+        // IHDR: width, height, bitDepth=8, colorType=6 (RGBA), comp=0, filter=0, interlace=0
+        var ihdr = [UInt8](repeating: 0, count: 13)
+        TimbuktuWire.writeU32BE(UInt32(width), into: &ihdr, at: 0)
+        TimbuktuWire.writeU32BE(UInt32(height), into: &ihdr, at: 4)
+        ihdr[8] = 8
+        ihdr[9] = 6
+        appendPNGChunk(type: "IHDR", payload: Data(ihdr), to: &out)
+
+        // Raw scanlines: 1 filter byte (0x00 = None) + width * 4 RGBA bytes per row
+        let rowStride = width * 4
+        var raw = Data(capacity: height * (1 + rowStride))
+        for y in 0..<height {
+            raw.append(0x00)
+            let start = rgba.startIndex + y * rowStride
+            let end = min(rgba.endIndex, start + rowStride)
+            if start < end {
+                raw.append(rgba[start..<end])
+            }
+        }
+
+        // RFC 1950 zlib stream with RFC 1951 stored deflate blocks (max 65535 B/block)
+        var zlib = Data()
+        zlib.append(contentsOf: [0x78, 0x01]) // CMF=8/32K, FLG=01 (valid FCHECK)
+        var pos = 0
+        while pos < raw.count {
+            let chunkLen = min(65535, raw.count - pos)
+            let isFinal = (pos + chunkLen) >= raw.count
+            zlib.append(isFinal ? 0x01 : 0x00)
+            let len16 = UInt16(chunkLen)
+            let nlen16 = ~len16
+            zlib.append(UInt8(len16 & 0xFF))
+            zlib.append(UInt8((len16 >> 8) & 0xFF))
+            zlib.append(UInt8(nlen16 & 0xFF))
+            zlib.append(UInt8((nlen16 >> 8) & 0xFF))
+            zlib.append(raw[pos..<(pos + chunkLen)])
+            pos += chunkLen
+        }
+        let adler = Self.adler32(raw)
+        var adlerBytes = [UInt8](repeating: 0, count: 4)
+        TimbuktuWire.writeU32BE(adler, into: &adlerBytes, at: 0)
+        zlib.append(contentsOf: adlerBytes)
+
+        appendPNGChunk(type: "IDAT", payload: zlib, to: &out)
+        appendPNGChunk(type: "IEND", payload: Data(), to: &out)
+        return out
+    }
+
+    private func appendPNGChunk(type: String, payload: Data, to out: inout Data) {
+        let typeBytes = Array(type.utf8)
+        var lenBytes = [UInt8](repeating: 0, count: 4)
+        TimbuktuWire.writeU32BE(UInt32(payload.count), into: &lenBytes, at: 0)
+        out.append(contentsOf: lenBytes)
+        out.append(contentsOf: typeBytes)
+        out.append(payload)
+        var crcData = Data(typeBytes)
+        crcData.append(payload)
+        var crcBytes = [UInt8](repeating: 0, count: 4)
+        TimbuktuWire.writeU32BE(Self.crc32(crcData), into: &crcBytes, at: 0)
+        out.append(contentsOf: crcBytes)
+    }
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for b in data {
+            crc ^= UInt32(b)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? ((crc >> 1) ^ 0xEDB8_8320) : (crc >> 1)
+            }
+        }
+        return ~crc
+    }
+
+    private static func adler32(_ data: Data) -> UInt32 {
+        var s1: UInt32 = 1
+        var s2: UInt32 = 0
+        for b in data {
+            s1 = (s1 + UInt32(b)) % 65521
+            s2 = (s2 + s1) % 65521
+        }
+        return (s2 << 16) | s1
+    }
+}

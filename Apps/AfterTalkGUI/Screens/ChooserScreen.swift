@@ -41,6 +41,7 @@ struct ChooserScreen: Screen {
     ]
 
     private var ana: ANAService { state.anaService }
+    private var tb: TimbuktuService { state.timbuktuService }
 
     // Left column fits the 2-column classic Chooser icon grid even with a vertical scrollbar.
     private let leftWidth: Float = 192
@@ -137,9 +138,10 @@ struct ChooserScreen: Screen {
 
             renderFooter(rows: rows)
 
-            // Network Assistant actions popup menu & Classic Mac OS 9 modals
+            // Network Assistant & Timbuktu actions popup menu & Classic Mac OS 9 modals
             renderANAActionsPopup()
             ANAActionModals(appState: state)
+            TimbuktuActionModals(appState: state)
         }
     }
 
@@ -748,6 +750,12 @@ struct ChooserScreen: Screen {
             let locked = ana.isScreenLocked ? " [Screen Locked]" : ""
             lines.append("ANA / ARD: \(summary) · \(ana.addressString) (\(iface))\(locked)")
         }
+        if let tbEP = host.timbuktuEndpoint {
+            let transport = tbEP.isIP
+                ? "TCP/IP (UDP \(tbEP.port ?? 407))"
+                : (tbEP.interface.isEmpty ? "AppleTalk ATP/ADSP" : NetworkInterfaceDisplay.shortLabel(for: tbEP.interface))
+            lines.append("Timbuktu: \(tbEP.addressString) (\(transport)) · \(tbEP.statusText)")
+        }
         if let ppc = host.programLinkingEndpoint {
             let transport = ppc.isEPPCTCP
                 ? "TCP/IP eppc://"
@@ -762,12 +770,39 @@ struct ChooserScreen: Screen {
 
     @UIBuilder private func renderRemoteControlContextMenuItems(for host: RemoteControlHost) -> Void {
         let machine = state.anaMachine(for: host)
+        let tbEntry = state.timbuktuHost(for: host)
         if let machine {
             MenuItem("Observe...") { [self] in
                 ana.openRemoteScreen(for: machine, controlMode: false, useHelper: useHelper(for: machine))
             }
             MenuItem("Control...") { [self] in
                 ana.openRemoteScreen(for: machine, controlMode: true, useHelper: useHelper(for: machine))
+            }
+        } else if let tbEntry {
+            MenuItem("Observe (Timbuktu)...") { [self] in
+                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: false)
+            }
+            MenuItem("Control (Timbuktu)...") { [self] in
+                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
+            }
+            MenuItem("Send FlashNote...") { [self] in
+                tb.flashNoteHostID = tbEntry.id
+                tb.flashNoteDraft = ""
+                tb.showFlashNoteModal = true
+            }
+        }
+        if machine != nil, let tbEntry {
+            Separator()
+            MenuItem("Observe via Timbuktu...") { [self] in
+                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: false)
+            }
+            MenuItem("Control via Timbuktu...") { [self] in
+                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
+            }
+            MenuItem("Send FlashNote...") { [self] in
+                tb.flashNoteHostID = tbEntry.id
+                tb.flashNoteDraft = ""
+                tb.showFlashNoteModal = true
             }
         }
         if let ppcEP = host.programLinkingEndpoint {
@@ -830,6 +865,17 @@ struct ChooserScreen: Screen {
         Popup("##chooser_ana_actions") { [self] in
             if let host = state.selectedRemoteControlHost {
                 let machine = state.anaMachine(for: host)
+                let tbEntry = state.timbuktuHost(for: host)
+                if let tbEntry {
+                    MenuItem("Send FlashNote...") { [self] in
+                        tb.flashNoteHostID = tbEntry.id
+                        tb.flashNoteDraft = ""
+                        tb.showFlashNoteModal = true
+                    }
+                    if machine != nil || host.programLinkingEndpoint != nil {
+                        Separator()
+                    }
+                }
                 if let ppcEP = host.programLinkingEndpoint {
                     MenuItem("Program Linking...") { [self] in
                         state.openProgramLinkingWindow(for: ppcEP)
@@ -884,7 +930,9 @@ struct ChooserScreen: Screen {
         case .remoteControl:
             let selected = state.selectedRemoteControlHost
             let selectedANA = state.anaMachine(for: selected)
-            let hasANA = (selectedANA != nil)
+            let selectedTB = state.timbuktuHost(for: selected)
+            let hasScreenControl = (selectedANA != nil || selectedTB != nil)
+            let hasActions = (selectedANA != nil || selectedTB != nil || selected?.programLinkingEndpoint != nil)
             let leadingButtons: [DialogButton] = [
                 DialogButton("Add IP...", minWidth: 82) { [self] in
                     ana.connectIPProtocol = 0
@@ -914,17 +962,21 @@ struct ChooserScreen: Screen {
                 DialogButtonBar(
                     leading: leadingButtons,
                     trailing: [
-                        DialogButton("Actions...", minWidth: 84, enabled: hasANA) {
+                        DialogButton("Actions...", minWidth: 84, enabled: hasActions) {
                             OpenPopup.now("##chooser_ana_actions")
                         },
-                        DialogButton("Control...", minWidth: 82, enabled: hasANA) { [self] in
+                        DialogButton("Control...", minWidth: 82, enabled: hasScreenControl) { [self] in
                             if let m = selectedANA {
                                 ana.openRemoteScreen(for: m, controlMode: true, useHelper: useHelper(for: m))
+                            } else if let tbEntry = selectedTB {
+                                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
                             }
                         },
-                        DialogButton("Observe...", minWidth: 86, enabled: hasANA, isDefault: hasANA) { [self] in
+                        DialogButton("Observe...", minWidth: 86, enabled: hasScreenControl, isDefault: hasScreenControl) { [self] in
                             if let m = selectedANA {
                                 ana.openRemoteScreen(for: m, controlMode: false, useHelper: useHelper(for: m))
+                            } else if let tbEntry = selectedTB {
+                                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: false)
                             }
                         },
                     ],
@@ -1037,6 +1089,8 @@ struct ChooserScreen: Screen {
     private func handlePrimaryRemoteControlAction(for host: RemoteControlHost) {
         if let machine = state.anaMachine(for: host) {
             ana.openRemoteScreen(for: machine, controlMode: false, useHelper: useHelper(for: machine))
+        } else if let tbEntry = state.timbuktuHost(for: host) {
+            tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: false)
         } else if let ppcEP = host.programLinkingEndpoint {
             state.openProgramLinkingWindow(for: ppcEP)
         }

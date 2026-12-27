@@ -94,37 +94,43 @@ struct ANAActionModals: Screen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal("Add Computer by IP###ana_connect_ip_modal", flags: modalFlags) { [self] in
-            let modalW: Float = 396
+            let modalW: Float = 436
             let protocolBinding = Binding<Int32>(
                 get: { ana.connectIPProtocol },
                 set: { newValue in
                     guard ana.connectIPProtocol != newValue else { return }
                     ana.connectIPProtocol = newValue
                     let trimmedPort = ana.connectIPPortDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if newValue == 1 && (trimmedPort.isEmpty || trimmedPort == "3283") {
-                        ana.connectIPPortDraft = "3031"
-                    } else if newValue == 0 && (trimmedPort.isEmpty || trimmedPort == "3031") {
-                        ana.connectIPPortDraft = "3283"
+                    let isDefaultPort = trimmedPort.isEmpty || trimmedPort == "3283" || trimmedPort == "3031" || trimmedPort == "407"
+                    if isDefaultPort {
+                        switch newValue {
+                        case 1: ana.connectIPPortDraft = "3031"
+                        case 2: ana.connectIPPortDraft = "407"
+                        default: ana.connectIPPortDraft = "3283"
+                        }
                     }
                 }
             )
             let isEPPC = (ana.connectIPProtocol == 1)
+            let isTimbuktu = (ana.connectIPProtocol == 2)
 
             Text("Add a Classic Mac workstation by IP address or hostname:")
             Spacing()
 
             Text("Protocol:").alignTextToFramePadding()
             SameLine(offsetFromStartX: 76)
-            RadioButtonInt("ANA / ARD (UDP)", value: protocolBinding, buttonValue: 0)
-            SameLine(spacing: 12)
-            RadioButtonInt("Program Linking (eppc://)", value: protocolBinding, buttonValue: 1)
+            RadioButtonInt("ANA / ARD", value: protocolBinding, buttonValue: 0)
+            SameLine(spacing: 10)
+            RadioButtonInt("Timbuktu", value: protocolBinding, buttonValue: 2)
+            SameLine(spacing: 10)
+            RadioButtonInt("Program Linking", value: protocolBinding, buttonValue: 1)
 
             Text("Address:").alignTextToFramePadding()
             SameLine(offsetFromStartX: 76)
             SetNextItemWidth(modalW - 76)
             InputTextWithHint(
                 "##ana_ip_host",
-                hint: isEPPC ? "192.168.1.50 or eppc://192.168.1.50" : "192.168.1.50",
+                hint: isEPPC ? "192.168.1.50 or eppc://192.168.1.50" : (isTimbuktu ? "192.168.1.50 or timbuktu://192.168.1.50" : "192.168.1.50"),
                 text: ana.$connectIPHostDraft
             )
 
@@ -143,15 +149,18 @@ struct ANAActionModals: Screen {
             SameLine(spacing: 8)
             BeginDisabled(ana.connectIPHostDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { [self] in
                 Button("Add", size: ImVec2(btnW, 0)) { [self] in
+                    let selProto: RemoteControlProtocol = isEPPC ? .programLinking : (isTimbuktu ? .timbuktu : .anaARD)
                     let parsed = RemoteControlHost.parseAddressInput(
                         ana.connectIPHostDraft,
                         portText: ana.connectIPPortDraft,
-                        selectedProtocol: isEPPC ? .programLinking : .anaARD
+                        selectedProtocol: selProto
                     )
                     if !parsed.host.isEmpty {
                         switch parsed.resolvedProtocol {
                         case .anaARD:
                             ana.addUDPWorkstation(host: parsed.host, portString: "\(parsed.port)")
+                        case .timbuktu:
+                            appState.addRemoteControlTimbuktuHost(host: parsed.host, port: parsed.port)
                         case .programLinking:
                             appState.addRemoteControlEPPCHost(host: parsed.host, port: parsed.port)
                         }

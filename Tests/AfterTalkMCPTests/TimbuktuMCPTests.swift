@@ -1,0 +1,117 @@
+// TimbuktuMCPTests.swift
+// AfterTalkMCPTests
+//
+// Verifies Timbuktu Pro MCP tool registration (`timbuktu_discover`, `timbuktu_info`,
+// `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`), read-only gating,
+// and end-to-end MCP encoding/input dispatch against `TimbuktuMockHost`.
+
+#if !os(WASI)
+import Foundation
+import Testing
+import MCP
+import TimbuktuProtocol
+@testable import AfterTalkMCP
+
+@Suite("Timbuktu MCP Tests")
+struct TimbuktuMCPTests {
+
+    @Test("Remote MCP profile registers all 5 Timbuktu tools with proper read-only gating")
+    func testTimbuktuToolRegistrationAndReadOnly() async throws {
+        let rwConfig = MCPConfiguration(
+            mode: .standalone,
+            enabledProfiles: [.remote],
+            readOnly: false
+        )
+        let rwBackend = StandaloneMCPBackend(configuration: rwConfig)
+        let (rwServer, rwEvents) = await MCPServerFactory.makeServer(backend: rwBackend)
+        let (rwClientTx, rwServerTx) = InMemoryTransport.makePair()
+        try await rwServer.start(transport: rwServerTx)
+        let rwClient = Client(name: "TimbuktuRWTest", version: "1.0.0")
+        _ = try await rwClient.connect(transport: rwClientTx)
+
+        let rwTools = Set(try await rwClient.listTools().tools.map(\.name))
+        #expect(rwTools.contains("timbuktu_discover"))
+        #expect(rwTools.contains("timbuktu_info"))
+        #expect(rwTools.contains("timbuktu_screenshot"))
+        #expect(rwTools.contains("timbuktu_input"))
+        #expect(rwTools.contains("timbuktu_flashnote"))
+
+        await rwClient.disconnect()
+        await rwServer.stop()
+        rwEvents.cancel()
+
+        // Read-only server must reject mutating Timbuktu tools (timbuktu_input, timbuktu_flashnote).
+        let roConfig = MCPConfiguration(
+            mode: .standalone,
+            enabledProfiles: [.remote],
+            readOnly: true
+        )
+        let roBackend = StandaloneMCPBackend(configuration: roConfig)
+        let (roServer, roEvents) = await MCPServerFactory.makeServer(backend: roBackend)
+        let (roClientTx, roServerTx) = InMemoryTransport.makePair()
+        try await roServer.start(transport: roServerTx)
+        let roClient = Client(name: "TimbuktuROTest", version: "1.0.0")
+        _ = try await roClient.connect(transport: roClientTx)
+
+        let inputRes = try await roClient.callTool(
+            name: "timbuktu_input",
+            arguments: ["target": .string("100.61.251"), "action": .string("click"), "x": .int(10), "y": .int(10)]
+        )
+        #expect(inputRes.isError == true)
+
+        let flashRes = try await roClient.callTool(
+            name: "timbuktu_flashnote",
+            arguments: ["target": .string("100.61.251"), "message": .string("hello")]
+        )
+        #expect(flashRes.isError == true)
+
+        await roClient.disconnect()
+        await roServer.stop()
+        roEvents.cancel()
+    }
+
+    @Test("StandaloneMCPBackend Timbuktu helpers encode info, capture PNG, and dispatch Control input")
+    func testTimbuktuMCPHelpersAgainstMockHost() async throws {
+        var cfg = TimbuktuMockHost.Configuration()
+        cfg.hostName = "Quadra 800"
+        cfg.machineInfo = "Macintosh Quadra 800 (System 7.5.5)"
+        cfg.registeredUsers = ["testuser": "afttest1"]
+        cfg.screenWidth = 24
+        cfg.screenHeight = 16
+        let host = TimbuktuMockHost(configuration: cfg)
+
+        let info = try await TimbuktuClient.queryHostInfo(provider: host, service: .observe)
+        let encodedInfo = StandaloneMCPBackend.encodeTimbuktuHostInfo(info, target: host.endpointDescription)
+        #expect(encodedInfo.objectValue?["host_name"]?.stringValue == "Quadra 800")
+        #expect(encodedInfo.objectValue?["auth_method"]?.stringValue == "des")
+        #expect(encodedInfo.objectValue?["guest_allowed"]?.boolValue == true)
+
+        let frame = try await TimbuktuClient.captureScreenshot(
+            provider: host,
+            credentials: .registeredUser(username: "testuser", password: "afttest1"),
+            settleDuration: .milliseconds(20)
+        )
+        let (frameVal, png) = StandaloneMCPBackend.encodeTimbuktuFrame(frame, target: host.endpointDescription)
+        #expect(frameVal.objectValue?["width"]?.intValue == 24)
+        #expect(frameVal.objectValue?["height"]?.intValue == 16)
+        #expect(png.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+
+        let (inputVal, afterPNG) = try await StandaloneMCPBackend.executeTimbuktuInput(
+            provider: host,
+            action: "click",
+            x: 12,
+            y: 8,
+            text: nil,
+            modifiers: ["command"],
+            captureScreenshot: true,
+            settleMilliseconds: 50,
+            credentials: .guest,
+            timeout: .seconds(5)
+        )
+        #expect(inputVal.objectValue?["ok"]?.boolValue == true)
+        #expect(inputVal.objectValue?["action"]?.stringValue == "click")
+        #expect(afterPNG != nil)
+        #expect(afterPNG?.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+    }
+}
+#endif
