@@ -87,7 +87,7 @@ The prebuilt macOS app (`AfterTalk-<version>-macOS.dmg`) requires **macOS 26 or 
 2. Open the disk image, drag **AfterTalk** to your **Applications** folder, and open it from there.
 3. Follow **Setup Assistant** to install the background **AfterTalk Helper** (needed for physical Ethernet AppleTalk access and Finder mounts) and choose which services to start. You can reopen Setup Assistant later from **File → Setup Assistant…**.
 
-The `aft` command-line tool is bundled inside the app at `/Applications/AfterTalk.app/Contents/MacOS/aft`. You can add it to your shell path by clicking **Install Command…** under **System Integration** in Setup Assistant.
+The `aft` command-line tool is bundled inside the app at `/Applications/AfterTalk.app/Contents/MacOS/aft`. You can install a `/usr/local/bin/aft` symlink onto your `PATH` with one click by opening **File → Setup Assistant…** and clicking **Install Command…** under **System Integration**.
 
 If you are on **macOS 15**, you can build the `aft` CLI and SwiftPM desktop app from source (see [Build from source](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/#build-from-source) below; native Finder FSKit mounting requires macOS 26+).
 
@@ -1277,8 +1277,8 @@ https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/
 
 ## Install and verify
 
-- **macOS:** Open **File → Setup Assistant…** in AfterTalk and click **Install Command…** under **System Integration**, or run `/Applications/AfterTalk.app/Contents/MacOS/aft` directly.
-- **Linux & Raspberry Pi:** Both `aftertalk` (desktop + CLI) and `aftertalk-cli` (headless CLI only) include `aft`. See [Installation & platforms](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/).
+- **macOS:** Open **File → Setup Assistant…** in AfterTalk and click **Install Command…** under **System Integration** to create a `/usr/local/bin/aft` symlink on your `PATH`, or run `/Applications/AfterTalk.app/Contents/MacOS/aft` directly.
+- **Linux & Raspberry Pi:** Both `aftertalk` (desktop + CLI) and `aftertalk-cli` (headless CLI only) include `aft`. See [Installation](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/install/).
 
 Verify your installation and view subcommand help anytime:
 
@@ -1736,7 +1736,7 @@ To require the desktop app’s approval and access policies (failing instead of 
 
 *Agent Setup Instructions in AfterTalk*
 
-> **macOS path note:** If `aft` is not on your `PATH` (or for GUI apps like Claude Desktop, Cursor, and VS Code that don’t inherit your shell `PATH`), replace `aft` with `/Applications/AfterTalk.app/Contents/MacOS/aft` — or click **Agent Instructions…** in **Settings → MCP** to copy snippets pre-filled with your exact path.
+> **macOS path note:** To put `aft` on your `PATH` (`/usr/local/bin/aft`) with one click, open **File → Setup Assistant…** and click **Install Command…** under **System Integration**. If `aft` is still not found (for example in GUI apps like Claude Desktop, Cursor, or VS Code that don’t inherit your shell `PATH`), replace `aft` with `/Applications/AfterTalk.app/Contents/MacOS/aft` — or click **Agent Instructions…** in **Settings → MCP** to copy snippets pre-filled with your exact executable path.
 
 ## Setup by AI assistant
 
