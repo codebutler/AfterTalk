@@ -286,6 +286,8 @@ xcodebuild \
   -scheme AfterTalk \
   -configuration Release \
   -derivedDataPath "$DERIVED_DATA" \
+  -skipMacroValidation \
+  -skipPackagePluginValidation \
   ARCHS="${XCODE_ARCHS}" \
   ONLY_ACTIVE_ARCH=NO \
   DEVELOPMENT_TEAM="${TEAM_ID}" \
