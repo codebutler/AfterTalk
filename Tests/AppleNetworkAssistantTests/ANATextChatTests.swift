@@ -44,6 +44,23 @@ private final class ANAChatTestSwitch: @unchecked Sendable {
 @Suite("ANA Text Chat Wire Codec & Session", .timeLimit(.minutes(1)))
 struct ANATextChatTests {
 
+    /// Poll an async condition until it becomes true or `timeout` elapses, avoiding fixed-sleep
+    /// timing flakes under heavy parallel CI load.
+    private func waitUntil(
+        timeout: Duration = .seconds(3),
+        pollInterval: Duration = .milliseconds(15),
+        condition: @Sendable () async -> Bool
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await condition() {
+                return true
+            }
+            try? await Task.sleep(for: pollInterval)
+        }
+        return await condition()
+    }
+
     // MARK: - Wire Codec Tests
 
     @Test func encodeDecodeOpenPacketExactLayout() throws {
@@ -206,20 +223,44 @@ struct ANATextChatTests {
         let sent2 = try await chat.sendMessage("Testing Café “Mac OS 9”!")
         #expect(sent2.count == 1)
 
-        // Wait briefly for UDP delivery
-        try await Task.sleep(for: .milliseconds(50))
+        // Wait for UDP delivery to the mock agent (bounded poll instead of fixed sleep for CI stability)
+        let sawSecondLine = await waitUntil {
+            await agent.currentChatAdminLine() == "Testing Café “Mac OS 9”!"
+        }
+        #expect(sawSecondLine)
         #expect(await agent.currentChatAdminLine() == "Testing Café “Mac OS 9”!")
 
         // Commit the second message cleanly before testing live draft / clear / commit flow
         _ = try await chat.commitLocalLine()
+        let secondCommitted = await waitUntil {
+            await agent.snapshotLog().chatLines.contains("Testing Café “Mac OS 9”!")
+        }
+        #expect(secondCommitted)
+
         try await chat.updateLocalDraft("Draft...")
-        try await Task.sleep(for: .milliseconds(30))
+        let sawDraft = await waitUntil {
+            await agent.currentChatAdminLine() == "Draft..."
+        }
+        #expect(sawDraft)
         #expect(await agent.currentChatAdminLine() == "Draft...")
+
         try await chat.updateLocalDraft("")
-        try await Task.sleep(for: .milliseconds(30))
+        let clearedDraft = await waitUntil {
+            await agent.currentChatAdminLine() == ""
+        }
+        #expect(clearedDraft)
         #expect(await agent.currentChatAdminLine() == "")
+
         try await chat.updateLocalDraft("Final line")
+        let sawFinalDraft = await waitUntil {
+            await agent.currentChatAdminLine() == "Final line"
+        }
+        #expect(sawFinalDraft)
         _ = try await chat.commitLocalLine()
+        let finalCommitted = await waitUntil {
+            await agent.snapshotLog().chatLines.contains("Final line")
+        }
+        #expect(finalCommitted)
 
         // Simulate Classic Mac user typing, erasing (clearLine should NOT commit!), then typing & hitting Next Line!
         await agent.simulatePeerChatTyping("Typo")
@@ -228,8 +269,16 @@ struct ANATextChatTests {
         await agent.simulatePeerChatTyping("Yes! AppleTalk + ANA 4.0 looks awesome!")
         await agent.simulatePeerChatNextLine()
 
-        // Wait for at least one automatic `sub=4` keepalive round-trip (`keepaliveInterval = 120ms`)
-        try await Task.sleep(for: .milliseconds(250))
+        // Wait for the committed remote reply and at least one automatic `sub=4` keepalive round-trip (`keepaliveInterval = 120ms`)
+        let sawRemoteAndKeepalive = await waitUntil {
+            let rxKA = await chat.receivedKeepaliveCount
+            let agentKA = await agent.snapshotLog().chatKeepaliveCount
+            let hasRemote = await chat.messages.contains {
+                $0.sender == .remote && $0.text == "Yes! AppleTalk + ANA 4.0 looks awesome!"
+            }
+            return rxKA >= 1 && agentKA >= 1 && hasRemote
+        }
+        #expect(sawRemoteAndKeepalive)
 
         // Clean close (idempotent)
         await chat.close()

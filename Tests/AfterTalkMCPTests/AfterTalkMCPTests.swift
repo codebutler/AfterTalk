@@ -1240,13 +1240,20 @@ struct AfterTalkMCPTests {
 
         // 2. Simulate live typing on workstation and verify action='read' reports peer_typing
         await agent.simulatePeerChatTyping("Typing a follow-up...")
-        try await Task.sleep(for: .milliseconds(50))
-        let readTypingRes = try await client.callTool(name: "ana_chat", arguments: [
-            "action": .string("read"),
-            "ana_session_id": .string("ana_1"),
-        ])
-        #expect(readTypingRes.isError != true)
-        let readTypingText = Self.firstText(readTypingRes.content)
+        var readTypingText = ""
+        let typingDeadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < typingDeadline {
+            let readTypingRes = try await client.callTool(name: "ana_chat", arguments: [
+                "action": .string("read"),
+                "ana_session_id": .string("ana_1"),
+            ])
+            #expect(readTypingRes.isError != true)
+            readTypingText = Self.firstText(readTypingRes.content)
+            if readTypingText.contains("\"peer_typing\" : \"Typing a follow-up...\"") {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(readTypingText.contains("\"peer_typing\" : \"Typing a follow-up...\""))
 
         // 3. Commit live line on workstation and send another admin line
