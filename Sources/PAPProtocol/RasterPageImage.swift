@@ -134,7 +134,7 @@ public struct RasterPage: Equatable, Sendable {
         }
         #endif
         if background != .white {
-            buffer.withUnsafeMutableBufferPointer { dst in
+            unsafe withMutableBufferPointerCompat(&buffer) { dst in
                 guard let base = dst.baseAddress else { return }
                 var i = 0
                 while i < byteCount {
@@ -282,7 +282,7 @@ public struct RasterPage: Equatable, Sendable {
         // per-pixel `setPixel` calls in Debug builds.
         func makeBandRow(inner: RasterColor, perfOn: Bool) -> [UInt8] {
             var row = [UInt8](repeating: 255, count: rowByteCount)
-            row.withUnsafeMutableBufferPointer { buf in
+            unsafe withMutableBufferPointerCompat(&row) { buf in
                 guard let base = buf.baseAddress else { return }
                 let clampedLeft = min(leftStripX, width)
                 let clampedRight = min(rightStripX, width)
@@ -329,7 +329,7 @@ public struct RasterPage: Equatable, Sendable {
         let ruleRowPlain = makeBandRow(inner: ruleColor, perfOn: false)
         let ruleRowPerf = makeBandRow(inner: ruleColor, perfOn: true)
 
-        rgba.withUnsafeMutableBufferPointer { dstBuf in
+        unsafe withMutableBufferPointerCompat(&rgba) { dstBuf in
             guard let dstBase = dstBuf.baseAddress else { return }
             for y in 0..<height {
                 let bandIndex = y / bandHeight
@@ -346,7 +346,7 @@ public struct RasterPage: Equatable, Sendable {
                 } else {
                     srcRow = perfOn ? whiteRowPerf : whiteRowPlain
                 }
-                srcRow.withUnsafeBufferPointer { srcBuf in
+                unsafe withBufferPointerCompat(srcRow) { srcBuf in
                     guard let srcBase = srcBuf.baseAddress else { return }
                     unsafe dstBase.advanced(by: y * rowByteCount).update(from: srcBase, count: rowByteCount)
                 }
@@ -624,7 +624,7 @@ public enum RasterPageEncoder {
             // using contiguous buffer pointers to avoid millions of `Array.append` calls in Debug builds.
             let pixelCount = page.width * page.height
             let rgb = unsafe [UInt8](unsafeUninitializedCapacity: pixelCount * 3) { dstBuf, initializedCount in
-                page.rgba.withUnsafeBufferPointer { srcBuf in
+                unsafe withBufferPointerCompat(page.rgba) { srcBuf in
                     guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else {
                         initializedCount = 0
                         return
@@ -705,7 +705,7 @@ public enum RasterPageEncoder {
             let bound = Int(compressBound(uLong(bytes.count)))
             var destLen = uLongf(bound)
             var out = Data(count: bound)
-            let status: Int32 = bytes.withUnsafeBufferPointer { srcBuf in
+            let status: Int32 = unsafe withBufferPointerCompat(bytes) { srcBuf in
                 unsafe out.withUnsafeMutableBytes { dstRaw in
                     guard let srcPtr = srcBuf.baseAddress,
                           let dstPtr = unsafe dstRaw.bindMemory(to: Bytef.self).baseAddress else {
@@ -1011,4 +1011,38 @@ public enum RasterPageEncoder {
         if s.count >= 10 { return s }
         return String(repeating: "0", count: 10 - s.count) + s
     }
+}
+
+/// Cross-Swift-version (6.2/6.3 & 6.4+) strict-memory-safety wrapper for `Array.withUnsafeBufferPointer`.
+@unsafe
+private func withBufferPointerCompat<T, R>(
+    _ array: [T],
+    _ body: (UnsafeBufferPointer<T>) throws -> R
+) rethrows -> R {
+    #if compiler(>=6.4)
+    return try array.withUnsafeBufferPointer { buf in
+        try unsafe body(buf)
+    }
+    #else
+    return try unsafe array.withUnsafeBufferPointer { buf in
+        try unsafe body(buf)
+    }
+    #endif
+}
+
+/// Cross-Swift-version (6.2/6.3 & 6.4+) strict-memory-safety wrapper for `Array.withUnsafeMutableBufferPointer`.
+@unsafe
+private func withMutableBufferPointerCompat<T, R>(
+    _ array: inout [T],
+    _ body: (UnsafeMutableBufferPointer<T>) throws -> R
+) rethrows -> R {
+    #if compiler(>=6.4)
+    return try array.withUnsafeMutableBufferPointer { buf in
+        try unsafe body(buf)
+    }
+    #else
+    return try unsafe array.withUnsafeMutableBufferPointer { buf in
+        try unsafe body(buf)
+    }
+    #endif
 }

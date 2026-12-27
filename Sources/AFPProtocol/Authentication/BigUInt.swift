@@ -326,10 +326,10 @@ public struct BigUInt: Sendable, Equatable, Comparable {
 
         #if canImport(CBigIntMath)
         var outLimbs = [UInt64](repeating: 0, count: n)
-        let ok: Int32 = base.limbs.withUnsafeBufferPointer { baseBuf in
-            exponent.limbs.withUnsafeBufferPointer { expBuf in
-                m.withUnsafeBufferPointer { modBuf in
-                    outLimbs.withUnsafeMutableBufferPointer { outBuf in
+        let ok: Int32 = unsafe withBufferPointerCompat(base.limbs) { baseBuf in
+            unsafe withBufferPointerCompat(exponent.limbs) { expBuf in
+                unsafe withBufferPointerCompat(m) { modBuf in
+                    unsafe withMutableBufferPointerCompat(&outLimbs) { outBuf in
                         unsafe aftertalk_montgomery_pow_u64(
                             baseBuf.baseAddress,
                             baseBuf.count,
@@ -452,3 +452,39 @@ public struct BigUInt: Sendable, Equatable, Comparable {
         return BigUInt(limbs: finalLimbs)
     }
 }
+
+#if canImport(CBigIntMath)
+/// Cross-Swift-version (6.2/6.3 & 6.4+) strict-memory-safety wrapper for `Array.withUnsafeBufferPointer`.
+@unsafe
+private func withBufferPointerCompat<T, R>(
+    _ array: [T],
+    _ body: (UnsafeBufferPointer<T>) throws -> R
+) rethrows -> R {
+    #if compiler(>=6.4)
+    return try array.withUnsafeBufferPointer { buf in
+        try unsafe body(buf)
+    }
+    #else
+    return try unsafe array.withUnsafeBufferPointer { buf in
+        try unsafe body(buf)
+    }
+    #endif
+}
+
+/// Cross-Swift-version (6.2/6.3 & 6.4+) strict-memory-safety wrapper for `Array.withUnsafeMutableBufferPointer`.
+@unsafe
+private func withMutableBufferPointerCompat<T, R>(
+    _ array: inout [T],
+    _ body: (UnsafeMutableBufferPointer<T>) throws -> R
+) rethrows -> R {
+    #if compiler(>=6.4)
+    return try array.withUnsafeMutableBufferPointer { buf in
+        try unsafe body(buf)
+    }
+    #else
+    return try unsafe array.withUnsafeMutableBufferPointer { buf in
+        try unsafe body(buf)
+    }
+    #endif
+}
+#endif

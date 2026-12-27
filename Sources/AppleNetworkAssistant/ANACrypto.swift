@@ -462,10 +462,10 @@ public enum ANACrypto {
                 let n64 = mod64.count
                 var out64 = [UInt64](repeating: 0, count: n64)
 
-                let ok: Int32 = base64.withUnsafeBufferPointer { baseBuf in
-                    exp64.withUnsafeBufferPointer { expBuf in
-                        mod64.withUnsafeBufferPointer { modBuf in
-                            out64.withUnsafeMutableBufferPointer { outBuf in
+                let ok: Int32 = unsafe ANACrypto.withBufferPointerCompat(base64) { baseBuf in
+                    unsafe ANACrypto.withBufferPointerCompat(exp64) { expBuf in
+                        unsafe ANACrypto.withBufferPointerCompat(mod64) { modBuf in
+                            unsafe ANACrypto.withMutableBufferPointerCompat(&out64) { outBuf in
                                 unsafe aftertalk_montgomery_pow_u64(
                                     baseBuf.baseAddress,
                                     baseBuf.count,
@@ -600,6 +600,42 @@ public enum ANACrypto {
             }
         }
     }
+
+    #if canImport(CBigIntMath)
+    /// Cross-Swift-version (6.2/6.3 & 6.4+) strict-memory-safety wrapper for `Array.withUnsafeBufferPointer`.
+    @unsafe
+    private static func withBufferPointerCompat<T, R>(
+        _ array: [T],
+        _ body: (UnsafeBufferPointer<T>) throws -> R
+    ) rethrows -> R {
+        #if compiler(>=6.4)
+        return try array.withUnsafeBufferPointer { buf in
+            try unsafe body(buf)
+        }
+        #else
+        return try unsafe array.withUnsafeBufferPointer { buf in
+            try unsafe body(buf)
+        }
+        #endif
+    }
+
+    /// Cross-Swift-version (6.2/6.3 & 6.4+) strict-memory-safety wrapper for `Array.withUnsafeMutableBufferPointer`.
+    @unsafe
+    private static func withMutableBufferPointerCompat<T, R>(
+        _ array: inout [T],
+        _ body: (UnsafeMutableBufferPointer<T>) throws -> R
+    ) rethrows -> R {
+        #if compiler(>=6.4)
+        return try array.withUnsafeMutableBufferPointer { buf in
+            try unsafe body(buf)
+        }
+        #else
+        return try unsafe array.withUnsafeMutableBufferPointer { buf in
+            try unsafe body(buf)
+        }
+        #endif
+    }
+    #endif
 
     // MARK: - Pure-Swift MD5 (RFC 1321)
 
