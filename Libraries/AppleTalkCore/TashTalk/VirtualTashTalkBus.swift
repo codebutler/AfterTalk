@@ -13,9 +13,9 @@
 //     enabled in its configured 256-bit node-ID bitmap.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Simulated shared LocalTalk wire connecting multiple `VirtualTashTalkPort` adapters.

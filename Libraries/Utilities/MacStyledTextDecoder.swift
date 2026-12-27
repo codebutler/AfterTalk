@@ -15,9 +15,9 @@
 //   - Chapter 4 "Color QuickDraw": 48-bit RGBColor record
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Classic QuickDraw text face bitmask stored in `ScrpSTElement.scrpFace`.

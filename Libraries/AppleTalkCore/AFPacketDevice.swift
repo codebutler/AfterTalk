@@ -1,5 +1,5 @@
 #if os(Linux)
-import Foundation
+public import Foundation
 import Glibc
 import Logging
 import NIOConcurrencyHelpers
@@ -119,7 +119,7 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
 
         // Read up to maxFramesPerRead frames until EAGAIN to avoid starvation under heavy traffic
         for _ in 0..<maxFramesPerRead {
-            let bytesRead = Glibc.read(currentFD, &buffer, bufferSize)
+            let bytesRead = unsafe Glibc.read(currentFD, &buffer, bufferSize)
 
             if bytesRead < 0 {
                 let err = errno
@@ -157,18 +157,18 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         // Copy destination MAC from frame (first 6 bytes, slice-safe via startIndex)
         if frame.count >= 6 {
             let start = frame.startIndex
-            withUnsafeMutableBytes(of: &addr.sll_addr) { ptr in
+            unsafe withUnsafeMutableBytes(of: &addr.sll_addr) { ptr in
                 for i in 0..<6 {
-                    ptr[i] = frame[start + i]
+                    unsafe ptr[i] = frame[start + i]
                 }
             }
         }
 
-        let written = frame.withUnsafeBytes { ptr -> Int in
+        let written = unsafe frame.withUnsafeBytes { ptr -> Int in
             guard let base = ptr.baseAddress else { return -1 }
-            return withUnsafePointer(to: &addr) { addrPtr in
-                addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    sendto(currentFD, base, frame.count, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_ll>.size))
+            return unsafe withUnsafePointer(to: &addr) { addrPtr in
+                unsafe addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    unsafe sendto(currentFD, base, frame.count, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_ll>.size))
                 }
             }
         }
@@ -181,7 +181,7 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
     // MARK: - Private Configuration
 
     private func getInterfaceIndex(_ name: String) throws -> Int32 {
-        let idx = name.withCString { if_nametoindex($0) }
+        let idx = unsafe name.withCString { unsafe if_nametoindex($0) }
         guard idx != 0, let signedIdx = Int32(exactly: idx) else {
             throw AFPacketError.interfaceNotFound(name)
         }
@@ -194,9 +194,9 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         addr.sll_protocol = UInt16(hostToNetworkShort(UInt16(ETH_P_ALL)))
         addr.sll_ifindex = interfaceIndex
 
-        let result = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_ll>.size))
+        let result = unsafe withUnsafePointer(to: &addr) { ptr in
+            unsafe ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                unsafe bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_ll>.size))
             }
         }
 
@@ -220,7 +220,7 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         mreq.mr_ifindex = interfaceIndex
         mreq.mr_type = UInt16(PACKET_MR_PROMISC)
 
-        let result = setsockopt(
+        let result = unsafe setsockopt(
             fd,
             SOL_PACKET,
             PACKET_ADD_MEMBERSHIP,
@@ -261,9 +261,9 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
 
         var prog = sock_fprog()
         prog.len = UInt16(filter.count)
-        let result = filter.withUnsafeMutableBufferPointer { bufferPtr -> Int32 in
-            prog.filter = bufferPtr.baseAddress
-            return setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER, &prog, socklen_t(MemoryLayout<sock_fprog>.size))
+        let result = unsafe filter.withUnsafeMutableBufferPointer { bufferPtr -> Int32 in
+            unsafe prog.filter = bufferPtr.baseAddress
+            return unsafe setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER, &prog, socklen_t(MemoryLayout<sock_fprog>.size))
         }
 
         if result < 0 {
@@ -313,6 +313,7 @@ private struct sock_filter {
 }
 
 /// sock_fprog structure for attaching BPF filter
+@safe
 private struct sock_fprog {
     var len: UInt16 = 0
     var filter: UnsafeMutablePointer<sock_filter>?

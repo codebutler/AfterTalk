@@ -17,11 +17,11 @@
 // 12      4     Reserved    (UInt32 BE: must be 0x00000000)
 // ```
 
-import BinaryParsing
+public import BinaryParsing
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Parsed 16-byte Data Stream Interface (DSI) packet header used for AFP-over-TCP (TCP port 548)

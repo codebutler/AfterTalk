@@ -3,11 +3,11 @@
 //
 // HFS Type and Creator code handling for Classic Mac OS file metadata
 
-import BinaryParsing
+public import BinaryParsing
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Represents a 4-character Type or Creator code from Classic Mac OS

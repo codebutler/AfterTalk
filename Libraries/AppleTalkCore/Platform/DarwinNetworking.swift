@@ -12,11 +12,7 @@ public enum DarwinPlatformServices: PlatformServices {
 
     public static var xpcAvailable: Bool { true }
 
-    // MARK: - Terminal
-
-    public static func disableTerminalEcho(_ settings: inout termios) {
-        settings.c_lflag &= ~UInt(ECHO | ICANON)
-    }
+    internal static var terminalEchoAndCanonicalMask: UInt { UInt(ECHO | ICANON) }
 
     // MARK: - Device Creation
 
@@ -38,19 +34,20 @@ public enum DarwinPlatformServices: PlatformServices {
     /// Uses getifaddrs() and AF_LINK socket family with sockaddr_dl.
     public static func macAddress(for interface: String) throws -> [UInt8] {
         var ifaddrsPointer: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddrsPointer) == 0, let first = ifaddrsPointer else {
+        guard unsafe getifaddrs(&ifaddrsPointer) == 0, let first = unsafe ifaddrsPointer else {
             throw PlatformNetworkingError.failedToQueryInterfaces
         }
-        defer { freeifaddrs(ifaddrsPointer) }
+        defer { unsafe freeifaddrs(ifaddrsPointer) }
 
-        var current = first
+        var current = unsafe first
         while true {
-            let name = String(cString: current.pointee.ifa_name)
+            let name = unsafe String(cString: current.pointee.ifa_name)
             if name == interface,
-               let addr = current.pointee.ifa_addr,
-               addr.pointee.sa_family == UInt8(AF_LINK) {
+               let addr = unsafe current.pointee.ifa_addr,
+               unsafe addr.pointee.sa_family == UInt8(AF_LINK) {
                 let rawAddr = UnsafeRawPointer(addr)
-                let sdl = rawAddr.load(as: sockaddr_dl.self)
+                // `getifaddrs` returns `sockaddr *` (1-byte aligned in C); use unaligned load.
+                let sdl = unsafe rawAddr.loadUnaligned(as: sockaddr_dl.self)
                 let length = Int(sdl.sdl_alen)
                 guard length == 6 else {
                     throw PlatformNetworkingError.invalidMACLength(length)
@@ -63,13 +60,13 @@ public enum DarwinPlatformServices: PlatformServices {
                 guard addressStart >= dataOffset, addressStart + length <= totalLen else {
                     throw PlatformNetworkingError.invalidMACLength(length)
                 }
-                let base = rawAddr.assumingMemoryBound(to: UInt8.self)
+                let base = unsafe rawAddr.assumingMemoryBound(to: UInt8.self)
                 return (0..<length).map { index in
-                    base[addressStart + index]
+                    unsafe base[addressStart + index]
                 }
             }
-            guard let next = current.pointee.ifa_next else { break }
-            current = next
+            guard let next = unsafe current.pointee.ifa_next else { break }
+            unsafe current = next
         }
         throw PlatformNetworkingError.interfaceNotFound(interface)
     }
@@ -95,24 +92,24 @@ public enum DarwinPlatformServices: PlatformServices {
     /// (excluding cable-less Thunderbolt-bridge members), while always keeping UP+RUNNING `vmenet*`.
     public static func activeEthernetInterfaces() -> [String] {
         var ifaddrsPointer: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddrsPointer) == 0, let first = ifaddrsPointer else {
+        guard unsafe getifaddrs(&ifaddrsPointer) == 0, let first = unsafe ifaddrsPointer else {
             return []
         }
-        defer { freeifaddrs(ifaddrsPointer) }
+        defer { unsafe freeifaddrs(ifaddrsPointer) }
 
         let knownTypes = scInterfaceTypes()
         var interfaces: Set<String> = []
-        var current: UnsafeMutablePointer<ifaddrs>? = first
-        while let ifaddr = current {
-            let flags = ifaddr.pointee.ifa_flags
+        var current: UnsafeMutablePointer<ifaddrs>? = unsafe first
+        while let ifaddr = unsafe current {
+            let flags = unsafe ifaddr.pointee.ifa_flags
             let isUp = (flags & UInt32(IFF_UP)) != 0
             let isRunning = (flags & UInt32(IFF_RUNNING)) != 0
             let isLoopback = (flags & UInt32(IFF_LOOPBACK)) != 0
 
             if isUp && isRunning && !isLoopback {
-                let name = String(cString: ifaddr.pointee.ifa_name)
-                if let addr = ifaddr.pointee.ifa_addr,
-                   addr.pointee.sa_family == UInt8(AF_LINK) {
+                let name = unsafe String(cString: ifaddr.pointee.ifa_name)
+                if let addr = unsafe ifaddr.pointee.ifa_addr,
+                   unsafe addr.pointee.sa_family == UInt8(AF_LINK) {
                     if name.hasPrefix("vmenet") {
                         interfaces.insert(name)
                     } else if name.hasPrefix("en") {
@@ -122,7 +119,7 @@ public enum DarwinPlatformServices: PlatformServices {
                     }
                 }
             }
-            current = ifaddr.pointee.ifa_next
+            unsafe current = ifaddr.pointee.ifa_next
         }
         return interfaces.sorted()
     }
@@ -157,25 +154,26 @@ public enum DarwinPlatformServices: PlatformServices {
         guard sock >= 0 else { return true }
         defer { Darwin.close(sock) }
 
-        var ifmr = ifmediareq()
+        var ifmr = unsafe ifmediareq()
         name.withCString { cName in
-            withUnsafeMutableBytes(of: &ifmr.ifm_name) { buf in
+            unsafe withUnsafeMutableBytes(of: &ifmr.ifm_name) { buf in
                 let maxLen = buf.count - 1
                 var i = 0
-                while i < maxLen && cName[i] != 0 {
-                    buf[i] = UInt8(bitPattern: cName[i])
+                while i < maxLen && (unsafe cName[i]) != 0 {
+                    unsafe buf[i] = UInt8(bitPattern: cName[i])
                     i += 1
                 }
-                buf[i] = 0
+                unsafe buf[i] = 0
             }
         }
         // SIOCGIFMEDIA = _IOWR('i', 56, struct ifmediareq) = 0xC02C6938 on 64-bit Darwin
         let siocgifmedia: UInt = 0xC02C6938
-        if Darwin.ioctl(sock, siocgifmedia, &ifmr) == 0 {
+        if unsafe Darwin.ioctl(sock, siocgifmedia, &ifmr) == 0 {
             let ifmAvalid: Int32 = 0x00000001
             let ifmActive: Int32 = 0x00000002
-            if (ifmr.ifm_status & ifmAvalid) != 0 {
-                return (ifmr.ifm_status & ifmActive) != 0
+            let status = unsafe ifmr.ifm_status
+            if (status & ifmAvalid) != 0 {
+                return (status & ifmActive) != 0
             }
         }
         return true
@@ -201,19 +199,19 @@ public final class DarwinNetworkInterfaceMonitor: @unchecked Sendable {
     public func start() {
         queue.async { [weak self] in
             guard let self, self.store == nil else { return }
-            var context = SCDynamicStoreContext(
+            var context = unsafe SCDynamicStoreContext(
                 version: 0,
                 info: Unmanaged.passUnretained(self).toOpaque(),
                 retain: nil,
                 release: nil,
                 copyDescription: nil
             )
-            guard let scStore = SCDynamicStoreCreate(
+            guard let scStore = unsafe SCDynamicStoreCreate(
                 nil,
                 "AfterTalk.NetworkInterfaceMonitor" as CFString,
                 { _, _, info in
-                    guard let info else { return }
-                    let monitor = Unmanaged<DarwinNetworkInterfaceMonitor>.fromOpaque(info).takeUnretainedValue()
+                    guard let info = unsafe info else { return }
+                    let monitor = unsafe Unmanaged<DarwinNetworkInterfaceMonitor>.fromOpaque(info).takeUnretainedValue()
                     monitor.scheduleNotification()
                 },
                 &context

@@ -5,17 +5,17 @@
 
 import AppleTalkCore
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 import WASILibc  // errno constants
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// AFP protocol errors
 public enum AFPError: Error, LocalizedError {
     // Connection/protocol errors
     case notConnected
-    case connectionFailed(underlying: Error)
+    case connectionFailed(underlying: any Error)
     case protocolError(String)
     case unsupportedVersion(String)
     case unsupportedUAM(String)

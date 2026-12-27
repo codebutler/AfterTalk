@@ -8,7 +8,7 @@
 
 #if !os(WASI)
 
-import Foundation
+public import Foundation
 import NIOCore
 import NIOPosix
 import AFPProtocol
@@ -46,30 +46,7 @@ public enum DSIServerError: Error, LocalizedError, Sendable {
 /// network address advertisement (AFP 2.2 tag `0x01` / `0x02`).
 public enum DSINetworkAddressHelper {
     public static func localIPv4Addresses() -> [String] {
-        var addrs: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&addrs) == 0, let first = addrs else { return [] }
-        defer { freeifaddrs(addrs) }
-
-        var results: [String] = []
-        var seen = Set<String>()
-        var ptr: UnsafeMutablePointer<ifaddrs>? = first
-        while let current = ptr {
-            defer { ptr = current.pointee.ifa_next }
-            let flags = Int(current.pointee.ifa_flags)
-            guard (flags & Int(IFF_UP)) != 0, (flags & Int(IFF_LOOPBACK)) == 0 else { continue }
-            guard let sa = current.pointee.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET) else {
-                continue
-            }
-            var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
-            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-            if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
-                let ip = String(decoding: buf.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:)), as: UTF8.self)
-                if !ip.hasPrefix("169.254.") && seen.insert(ip).inserted {
-                    results.append(ip)
-                }
-            }
-        }
-        return results
+        SLPNetworkInterfaceHelper.localIPv4Addresses()
     }
 
     /// Parse a dotted-quad IPv4 string into its 4 raw octets.
@@ -96,7 +73,7 @@ final class DSIBonjourAdvertiser: NSObject, NetServiceDelegate, @unchecked Senda
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             let svc = NetService(domain: "local.", type: "_afpovertcp._tcp.", name: name, port: Int32(port))
-            svc.delegate = self
+            unsafe svc.delegate = self
             svc.schedule(in: .main, forMode: .common)
             svc.publish()
             self.lock.withLock {
@@ -441,7 +418,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         logger.debug("DSI channel error: \(error)")
         context.close(promise: nil)
     }
@@ -604,7 +581,7 @@ actor DSIServerSessionImpl: AFPServerSession {
 
     private var pending: [QueuedRequest] = []
     private var currentRequest: QueuedRequest?
-    private var commandWaiter: CheckedContinuation<AFPIncomingCommand, Error>?
+    private var commandWaiter: CheckedContinuation<AFPIncomingCommand, any Error>?
 
     private var isClosed = false
     private var endReason: AFPServerSessionEndReason = .clientClosed

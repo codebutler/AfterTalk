@@ -51,7 +51,7 @@ final class Gate: @unchecked Sendable {
 /// A fork whose close waits for a gate (a host slow to answer, or one that
 /// never does), then records it.
 struct GatedFork: ForkHandle {
-    let inner: ForkHandle
+    let inner: any ForkHandle
     let gate: Gate
     let log: ForkLog
     let name: String
@@ -79,7 +79,7 @@ struct GatedVolume: AFPServerVolume {
     func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 { try await inner.createDirectory(directoryID: directoryID, name: name) }
     func delete(directoryID: UInt32, path: String) async throws { try await inner.delete(directoryID: directoryID, path: path) }
     func rename(directoryID: UInt32, oldPath: String, newName: String) async throws { try await inner.rename(directoryID: directoryID, oldPath: oldPath, newName: newName) }
-    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
+    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
         GatedFork(inner: try await inner.openFork(directoryID: directoryID, path: path, resourceFork: resourceFork, accessMode: accessMode),
                   gate: gate, log: log, name: path)
     }

@@ -4,13 +4,13 @@
 // Factory for creating AFP transports based on configuration.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AFPProtocol
-import AppleTalkCore
-import Shared
+public import AFPProtocol
+public import AppleTalkCore
+public import Shared
 import Utilities
 import Logging
 
@@ -27,7 +27,7 @@ public struct TransportFactory {
     public static func createTransport(
         for config: NetworkTransport,
         serverAddress: AppleTalkAddress? = nil
-    ) async throws -> AFPTransport {
+    ) async throws -> any AFPTransport {
         switch config {
         case .tcp(let host, let port):
             return try await createDSITransport(host: host, port: port)
@@ -67,7 +67,7 @@ public struct TransportFactory {
     public static func createDSITransport(
         host: String,
         port: UInt16 = 548
-    ) async throws -> AFPTransport {
+    ) async throws -> any AFPTransport {
         logger.debug("Creating DSI transport to \(host):\(port)")
         return DSITransport(host: host, port: port)
     }
@@ -77,7 +77,7 @@ public struct TransportFactory {
     public static func createAppleTalkTransport(
         interface: String,
         serverAddress: AppleTalkAddress
-    ) async throws -> AFPTransport {
+    ) async throws -> any AFPTransport {
         logger.debug("Creating AppleTalk transport to \(serverAddress.network).\(serverAddress.node) on \(interface)")
 
         return AppleTalkTransport(
@@ -94,7 +94,7 @@ public struct TransportFactory {
         group: String = LToUDPConstants.defaultMulticastGroup,
         port: UInt16 = LToUDPConstants.defaultPort,
         serverAddress: AppleTalkAddress
-    ) -> AFPTransport {
+    ) -> any AFPTransport {
         logger.debug("Creating LToUDP transport to \(serverAddress.network).\(serverAddress.node) on \(group):\(port)")
         let spec = LToUDPConstants.interfaceString(group: group, port: port)
         return AppleTalkTransport(
@@ -112,7 +112,7 @@ public struct TransportFactory {
         peerPort: UInt16 = AURPConstants.defaultPort,
         localPort: UInt16 = AURPConstants.defaultPort,
         serverAddress: AppleTalkAddress
-    ) -> AFPTransport {
+    ) -> any AFPTransport {
         logger.debug("Creating AURP transport to \(serverAddress.network).\(serverAddress.node) via \(peerHost):\(peerPort)")
         let spec = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
         return AppleTalkTransport(
@@ -128,7 +128,7 @@ public struct TransportFactory {
     public static func createTashTalkTransport(
         device: String,
         serverAddress: AppleTalkAddress
-    ) -> AFPTransport {
+    ) -> any AFPTransport {
         logger.debug("Creating TashTalk transport to \(serverAddress.network).\(serverAddress.node) on \(device)")
         let spec = TashTalkConstants.interfaceString(device: device)
         return AppleTalkTransport(

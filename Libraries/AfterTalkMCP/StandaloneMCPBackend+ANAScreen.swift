@@ -5,8 +5,8 @@
 // mouse & keyboard input injection (`ana_input`) for Apple Network Assistant / ARD.
 
 #if !os(WASI)
-import Foundation
-import MCP
+public import Foundation
+public import MCP
 import AppleNetworkAssistant
 
 extension StandaloneMCPBackend {

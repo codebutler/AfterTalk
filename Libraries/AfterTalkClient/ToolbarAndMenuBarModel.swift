@@ -5,7 +5,7 @@
 // (service buttons, default pins, Setup Assistant pinning, auto-show-while-active)
 // and the flat section-header menu bar builder.
 
-import Foundation
+public import Foundation
 
 /// All 10 toggleable AfterTalk background services represented 1:1 on the
 /// floating toolbar and in the menu bar's Services section.

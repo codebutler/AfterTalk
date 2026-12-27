@@ -18,7 +18,7 @@ extension AFPSessionHandler {
     // MARK: - Volume Access Helpers
 
     /// Effective per-session access level for `volume` (honors P2P peer ACLs, local user ACLs, and guest rules).
-    func effectiveAccess(for volume: AFPServerVolume) -> AFPShareAccessLevel {
+    func effectiveAccess(for volume: any AFPServerVolume) -> AFPShareAccessLevel {
         let origin = resolvedSessionOrigin
         if let dynamic = config.dynamicAccessResolver?(volume.volumeID, origin, username, isGuest) {
             return (dynamic == .readWrite && volume.isReadOnly) ? .readOnly : dynamic
@@ -33,7 +33,7 @@ extension AFPSessionHandler {
 
     /// Whether this session may change `volume`: not on a read-only volume,
     /// nor where per-peer/per-user/guest access marks the volume read-only.
-    func isReadOnly(_ volume: AFPServerVolume) -> Bool {
+    func isReadOnly(_ volume: any AFPServerVolume) -> Bool {
         volume.isReadOnly || effectiveAccess(for: volume) != .readWrite
     }
 
@@ -183,7 +183,7 @@ extension AFPSessionHandler {
     /// zero sizes): with the backend's AFP result code when listed in `allowed` (`FPOpenVol`:
     /// `AccessDenied`, p. 13-121), otherwise `MiscErr` (p. 13-46).
     private func buildVolumeParamsResponse(
-        volume: AFPServerVolume,
+        volume: any AFPServerVolume,
         bitmap: UInt16,
         allowed: Set<AFPServerResultCode>,
         isOpenVol: Bool

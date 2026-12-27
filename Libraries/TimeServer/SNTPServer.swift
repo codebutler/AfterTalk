@@ -7,9 +7,9 @@
 // extra client software.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Logging
 
@@ -226,7 +226,7 @@ private final class SNTPDatagramHandler: ChannelInboundHandler, @unchecked Senda
         onHandled(remoteDesc, request.version, true, nil, transmitTime)
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         sntpLogger.debug("SNTP UDP channel error: \(error)")
     }
 
@@ -255,7 +255,7 @@ public actor SNTPServer {
     private let onEvent: (@Sendable (SNTPServerEvent) async -> Void)?
 
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
-    private var channel: Channel?
+    private var channel: (any Channel)?
     private var boundPortValue: UInt16?
     private var isRunning = false
     private var startedAt: Date?
@@ -405,7 +405,7 @@ public actor SNTPServer {
     }
 
     /// Classify POSIX `IOError` bind failures into structured ``SNTPServerError`` cases.
-    private static func classifyBindError(_ error: Error, port: UInt16) -> SNTPServerError {
+    private static func classifyBindError(_ error: any Error, port: UInt16) -> SNTPServerError {
         if let ioErr = error as? IOError {
             if ioErr.errnoCode == EACCES || ioErr.errnoCode == EPERM {
                 return .permissionDenied(port: port)
@@ -456,13 +456,13 @@ public struct SNTPQueryResult: Sendable, Equatable {
 /// Thread-safe one-shot bridge resuming a Swift `CheckedContinuation` from the NIO event loop.
 private final class SNTPClientReplyBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<Data, Error>?
+    private var continuation: CheckedContinuation<Data, any Error>?
 
-    init(_ continuation: CheckedContinuation<Data, Error>) {
+    init(_ continuation: CheckedContinuation<Data, any Error>) {
         self.continuation = continuation
     }
 
-    func finish(with result: Result<Data, Error>) {
+    func finish(with result: Result<Data, any Error>) {
         lock.lock()
         let cont = continuation
         continuation = nil
@@ -488,7 +488,7 @@ private final class SNTPClientHandler: ChannelInboundHandler, @unchecked Sendabl
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         box.finish(with: .failure(error))
     }
 }

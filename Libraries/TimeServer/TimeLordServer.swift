@@ -16,11 +16,11 @@
 //   (`Documentation/ReverseEngineering/02-timelord-interpoll-macip.md` §2)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 
 private let timeLordLogger = Logger(label: "com.codebutler.aftertalk.timelord")
@@ -191,7 +191,7 @@ public struct TimeLordServerSnapshot: Sendable, Equatable {
 public actor TimeLordServer {
     private enum Mode {
         case node(AppleTalkNode)
-        case standalone(io: AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
+        case standalone(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
     }
 
     /// ATP RspCB lookup key per *Inside AppleTalk*, Ch. 9 p. 9-24 (requester socket address + TID).
@@ -216,7 +216,7 @@ public actor TimeLordServer {
     private let timeZone: TimeZone
     private let onEvent: (@Sendable (TimeLordServerEvent) async -> Void)?
 
-    private var serverIO: AppleTalkDatagramIO?
+    private var serverIO: (any AppleTalkDatagramIO)?
     private var serverAddress: AppleTalkAddress?
     private var interfaceName: String = ""
     private var learnedLocalZone: String?
@@ -251,7 +251,7 @@ public actor TimeLordServer {
     /// Create a standalone TimeLord server running directly over any `AppleTalkDatagramIO`
     /// (handling its own address acquisition and NBP `LkUp`/`FwdReq` responses on socket 2).
     public init(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         interface: String,
         localAddress: AppleTalkAddress? = nil,
         ownsIO: Bool = true,
@@ -634,7 +634,7 @@ public actor TimeLordServer {
         replyingTo linkSource: [UInt8]?
     ) async {
         guard let srvAddr = serverAddress, let io = serverIO else { return }
-        if let direct = io as? AppleTalkDirectReplying, let mac = linkSource {
+        if let direct = io as? any AppleTalkDirectReplying, let mac = linkSource {
             try? await direct.sendDDPReplies(
                 destination: destination,
                 protocolType: DDPConstants.protocolATP,
@@ -707,7 +707,7 @@ public enum TimeLordClient {
     /// Send a `TL_GETTIME` ATP `TReq` to `serverAddress`, retrying every 1 second until a matching
     /// `TResp` arrives or `timeout` elapses. Sends `TRel` automatically when `xo == true`.
     public static func query(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         localSocket: UInt8,
         serverAddress: AppleTalkAddress,
         transactionID: UInt16 = UInt16.random(in: 1...65535),

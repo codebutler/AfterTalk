@@ -6,11 +6,11 @@
 // physical serial adapters or OS sockets.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 
 /// Lightweight WASI-safe mutual exclusion lock for `VirtualSerialEndpoint`.
 private final class VirtualSerialLock: @unchecked Sendable {

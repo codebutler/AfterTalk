@@ -14,9 +14,9 @@
 //   for RIFF WAVE PCM serialization.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Sound Manager sampled-sound header encoding option (`encode` byte at offset `+20` of

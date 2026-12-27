@@ -243,3 +243,4 @@ extension StandaloneMCPBackend {
     }
 }
 #endif
+import AppleTalkCore

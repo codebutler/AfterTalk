@@ -12,11 +12,11 @@
 //   & AFP 2.1 Specification, Desktop Database calls (FPOpenDT, FPGetIconInfo, FPCloseDT).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AFPProtocol
+public import AFPProtocol
 import Utilities
 
 // MARK: - Resource Fork Inspection Models

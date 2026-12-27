@@ -14,12 +14,12 @@
 
 #if !os(WASI)
 
-import Foundation
+public import Foundation
 import Logging
 import NIOCore
 import NIOPosix
-import AppleTalkCore
-import AppleTalkRouter
+public import AppleTalkCore
+public import AppleTalkRouter
 
 private let serverLogger = Logger(label: "com.codebutler.aftertalk.arap.server")
 

@@ -11,6 +11,7 @@ import AfterTalkClient
 import SwiftImGui
 import AFPServer
 import AppleTalkCore
+import RetroProxy
 
 extension ScreenshotCapture {
     static func runToolbarCaptureSequence(appState: AppState, outputDir: URL) async {

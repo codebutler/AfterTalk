@@ -7,7 +7,7 @@
 
 #if !os(WASI)
 import Foundation
-import MCP
+public import MCP
 import AppleTalkCore
 import AFPServer
 import AppleTalkRouter
@@ -105,7 +105,7 @@ extension StandaloneMCPBackend {
                 cfg,
                 defaultInterface: configuration.defaultInterface
             )
-            let volumes: [AFPServerVolume] = parsed.volumes.enumerated().map { idx, vol in
+            let volumes: [any AFPServerVolume] = parsed.volumes.enumerated().map { idx, vol in
                 LocalFilesystemVolume(
                     name: vol.name,
                     volumeID: UInt16(idx + 1),
@@ -614,3 +614,4 @@ extension StandaloneMCPBackend {
     }
 }
 #endif
+import AFPSession

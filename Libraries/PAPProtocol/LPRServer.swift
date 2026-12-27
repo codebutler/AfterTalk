@@ -19,10 +19,11 @@
 
 #if !os(WASI)
 
-import Foundation
+public import Foundation
 import NIOCore
 import NIOPosix
 import Logging
+import AppleTalkCore
 
 #if canImport(Darwin)
 import Darwin
@@ -112,33 +113,7 @@ public enum LPRNetworkHelper {
     /// Enumerates `getifaddrs(3)` entries where `IFF_UP` is set, `IFF_LOOPBACK` is clear,
     /// `sa_family == AF_INET`, and the address is not IPv4 link-local (`169.254.0.0/16`, RFC 3927).
     public static func localIPv4Addresses() -> [String] {
-        var addrs: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&addrs) == 0, let first = addrs else { return [] }
-        defer { freeifaddrs(addrs) }
-
-        var results: [String] = []
-        var seen = Set<String>()
-        var ptr: UnsafeMutablePointer<ifaddrs>? = first
-        while let current = ptr {
-            defer { ptr = current.pointee.ifa_next }
-            let flags = Int(current.pointee.ifa_flags)
-            // Skip downed interfaces and loopback (127.0.0.1 is unreachable from remote Classic Macs).
-            guard (flags & Int(IFF_UP)) != 0, (flags & Int(IFF_LOOPBACK)) == 0 else { continue }
-            guard let sa = current.pointee.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET) else {
-                continue
-            }
-            var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
-            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-            if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
-                let utf8Bytes = buf.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:))
-                let ip = String(decoding: utf8Bytes, as: UTF8.self)
-                // Filter RFC 3927 APIPA link-local addresses (169.254.0.0/16) and duplicates.
-                if !ip.hasPrefix("169.254.") && seen.insert(ip).inserted {
-                    results.append(ip)
-                }
-            }
-        }
-        return results
+        SLPNetworkInterfaceHelper.localIPv4Addresses()
     }
 }
 
@@ -293,7 +268,7 @@ public actor LPRServer {
     }
 
     /// Map low-level NIO `IOError` / POSIX `errno` bind failures to structured ``LPRServerError`` cases.
-    private static func classifyBindError(_ error: Error, host: String, port: UInt16) -> LPRServerError {
+    private static func classifyBindError(_ error: any Error, host: String, port: UInt16) -> LPRServerError {
         if let ioError = error as? IOError {
             // RFC 1179 §3.1 port 515 is in the privileged range (< 1024); classify EACCES/EPERM specifically.
             if (ioError.errnoCode == EACCES || ioError.errnoCode == EPERM) && port > 0 && port < 1024 {
@@ -384,7 +359,7 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
         Task { await srv.unregisterChannel(ch) }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         cancelShortfallTimer()
         lprServerLogger.debug("LPR connection error from \(peerAddress): \(error)")
         context.close(promise: nil)

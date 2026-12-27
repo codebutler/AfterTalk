@@ -1,7 +1,7 @@
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// A frame device fed by its owner instead of a file descriptor: a port on
@@ -13,7 +13,7 @@ import Foundation
 /// it is cancelled, so an idle station costs nothing between frames.
 public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
     private struct Waiter {
-        let continuation: UnsafeContinuation<Bool, any Error>
+        let continuation: CheckedContinuation<Bool, any Error>
         let timer: Task<Void, Never>?
     }
 
@@ -93,7 +93,7 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
             return nextWaiterID
         }
         return try await withTaskCancellationHandler {
-            try await withUnsafeThrowingContinuation { (continuation: UnsafeContinuation<Bool, any Error>) in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, any Error>) in
                 let outcome: FrameWaitOutcome = lock.withLock {
                     if closed { return .closed }
                     if !queue.isEmpty { return .ready }

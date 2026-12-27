@@ -29,9 +29,9 @@
 //     each 8-pin slice), plus backward-compatible ImageWriter II commands and 4-color CMYK ribbon (`ESC K`).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - ImageWriter Model, Pitch, Ribbon & Options

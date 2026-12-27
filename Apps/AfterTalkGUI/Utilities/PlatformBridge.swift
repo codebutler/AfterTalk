@@ -483,9 +483,9 @@ enum PlatformBridge {
         #if os(macOS)
         final class AppearanceObserverToken: NSObject {
             var kvo: NSKeyValueObservation?
-            var distributedThemeObserver: NSObjectProtocol?
-            var distributedColorObserver: NSObjectProtocol?
-            var systemColorsObserver: NSObjectProtocol?
+            var distributedThemeObserver: (any NSObjectProtocol)?
+            var distributedColorObserver: (any NSObjectProtocol)?
+            var systemColorsObserver: (any NSObjectProtocol)?
             deinit {
                 kvo?.invalidate()
                 if let distributedThemeObserver {

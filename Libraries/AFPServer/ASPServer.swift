@@ -5,12 +5,12 @@
 // Inverts the ASPClient logic to accept incoming connections.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import AFPProtocol
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 import Utilities
 
@@ -157,7 +157,7 @@ public actor ASPServer: AFPServerTransport {
     private let logger = Logger(label: "com.codebutler.aftertalk.aspserver")
 
     public let serverName: String
-    private let io: AppleTalkDatagramIO
+    private let io: any AppleTalkDatagramIO
     private let localAddress: AppleTalkAddress
     /// The socket the server listens on (and answers from): the I/O's own
     /// socket when it is a bound node socket, otherwise 250.
@@ -232,7 +232,7 @@ public actor ASPServer: AFPServerTransport {
         localNode: UInt8,
         network: UInt16 = 0xFF00,
         timing: ASPServerTiming = .standard,
-        ioFactory: (() throws -> AppleTalkDatagramIO)? = nil
+        ioFactory: (() throws -> any AppleTalkDatagramIO)? = nil
     ) async throws {
         self.serverName = name
         self.timing = timing
@@ -242,7 +242,7 @@ public actor ASPServer: AFPServerTransport {
         self.sessionStream = stream
         self.sessionContinuation = continuation
 
-        let io: AppleTalkDatagramIO
+        let io: any AppleTalkDatagramIO
         if let factory = ioFactory {
             io = try factory()
         } else {
@@ -309,7 +309,7 @@ public actor ASPServer: AFPServerTransport {
         registeredNames.append((object: object, type: type, zone: zone))
         // On a node socket the node's NBP process answers lookups (and sees
         // them: they are addressed to socket 2, not to us).
-        if let registrar = io as? AppleTalkNameRegistering {
+        if let registrar = io as? any AppleTalkNameRegistering {
             do {
                 try registrar.registerNBPName(
                     object: NBPNameMatcher.fitted(object), type: NBPNameMatcher.fitted(type), zone: NBPNameMatcher.fitted(zone)
@@ -457,7 +457,7 @@ public actor ASPServer: AFPServerTransport {
         guard let session = sessions.removeValue(forKey: sessionID) else { return nil }
         let workstation0 = session.workstationSocket
         xoResponses = xoResponses.filter { $0.key.node != workstation0.node || $0.key.network != workstation0.network }
-        if session.link != nil, let verifier = io as? AppleTalkLinkVerifying {
+        if session.link != nil, let verifier = io as? any AppleTalkLinkVerifying {
             let workstation = session.workstationSocket
             await verifier.unpinBinding(AppleTalkAddress(network: workstation.network, node: workstation.node, socket: 0))
         }
@@ -576,7 +576,7 @@ public actor ASPServer: AFPServerTransport {
     }
 
     private func reply(to destination: AppleTalkAddress, linkSource: [UInt8]?, packets: [Data]) async throws {
-        if let direct = io as? AppleTalkDirectReplying {
+        if let direct = io as? any AppleTalkDirectReplying {
             try await direct.sendDDPReplies(
                 destination: destination, protocolType: ATPConstants.protocolType, payloads: packets,
                 replyingTo: linkSource
@@ -664,7 +664,7 @@ public actor ASPServer: AFPServerTransport {
         // Who is asking? The requester's protocol address must answer AARP
         // from the hardware address this OpenSess came from; the session is
         // then bound to that hardware address. Verified off the read loop.
-        if let link = datagram.linkSource, let verifier = io as? AppleTalkLinkVerifying {
+        if let link = datagram.linkSource, let verifier = io as? any AppleTalkLinkVerifying {
             // A retransmission (ATP retry, same TID) attaches to the pending
             // verification; a second OpenSess from a hardware address that
             // already has one pending gets no new slot.
@@ -757,7 +757,7 @@ public actor ASPServer: AFPServerTransport {
         reservedSessionIDs.insert(sessionID)
         // The session's binding is pinned while it lives (never evicted).
         let workstation = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: 0)
-        let verifier = datagram.linkSource == nil ? nil : io as? AppleTalkLinkVerifying
+        let verifier = datagram.linkSource == nil ? nil : io as? any AppleTalkLinkVerifying
         if let link = datagram.linkSource, let verifier {
             guard await verifier.pinBinding(workstation, mac: link) else {
                 reservedSessionIDs.remove(sessionID)
@@ -1060,7 +1060,7 @@ public actor ASPServer: AFPServerTransport {
         // Refresh network number if a self-addressing LocalTalk transport learned its seeded
         // network number from router RTMP broadcasts after ASPServer initialization.
         let replyAddress: AppleTalkAddress
-        if let selfAddrIO = io as? AppleTalkSelfAddressingIO,
+        if let selfAddrIO = io as? any AppleTalkSelfAddressingIO,
            let live = await selfAddrIO.acquiredLocalAddress(),
            live.network != 0 {
             replyAddress = AppleTalkAddress(network: live.network, node: live.node, socket: slsSocket)

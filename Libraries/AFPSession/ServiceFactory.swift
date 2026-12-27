@@ -10,9 +10,9 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
-import AppleTalkCore
-import AFPProtocol
-import Shared
+public import AppleTalkCore
+public import AFPProtocol
+public import Shared
 
 /// Protocol for mode-dependent service creation
 public protocol ServiceFactory: Sendable {
@@ -35,7 +35,7 @@ public protocol ServiceFactory: Sendable {
     /// - Parameter transport: Network transport (must be EtherTalk or UDP - throws for TCP)
     /// - Returns: AsyncThrowingStream of server lists
     /// - Throws: ServiceFactoryError.watchNotSupported if not available in this mode
-    func watchServers(transport: NetworkTransport) -> AsyncThrowingStream<[AppleTalkServer], Error>
+    func watchServers(transport: NetworkTransport) -> AsyncThrowingStream<[AppleTalkServer], any Error>
 
     /// Create AFP transport for the specified network transport
     /// - Parameters:
@@ -47,7 +47,7 @@ public protocol ServiceFactory: Sendable {
         transport: NetworkTransport,
         serverAddress: AppleTalkAddress?,
         localNode: UInt8?
-    ) -> AFPTransport
+    ) -> any AFPTransport
 }
 
 /// Runtime mode for determining which ServiceFactory implementation to use

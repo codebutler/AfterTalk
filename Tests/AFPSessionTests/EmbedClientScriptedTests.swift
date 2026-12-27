@@ -10,6 +10,7 @@ import Foundation
 import Testing
 @testable import AFPProtocol
 import AFPSession
+import Shared
 @testable import AfterTalkEmbedKit
 
 /// An AFP transport whose every reply comes from `reply`; it records each

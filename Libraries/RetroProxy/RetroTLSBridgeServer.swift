@@ -10,7 +10,7 @@
 //   handshake deadlines: SMTP (RFC 3207), IMAP (RFC 2595 §3 / RFC 3501 §6.2.1),
 //   and POP3 (RFC 2595 §4 / RFC 1939).
 
-import Foundation
+public import Foundation
 import Logging
 #if !os(WASI)
 import NIOCore
@@ -49,7 +49,7 @@ public actor RetroTLSBridgeServer {
     public nonisolated let startTLSTimeoutSeconds: Int
 
     private var group: MultiThreadedEventLoopGroup?
-    private var listeners: [UUID: (rule: TLSBridgeForwardRule, channel: Channel, boundPort: UInt16)] = [:]
+    private var listeners: [UUID: (rule: TLSBridgeForwardRule, channel: any Channel, boundPort: UInt16)] = [:]
     private var activeSessions: Int = 0
     private var totalSessions: UInt64 = 0
     private var totalBytesTransferred: UInt64 = 0
@@ -198,9 +198,9 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
 
     private let rule: TLSBridgeForwardRule
     private let bridge: RetroTLSBridgeServer
-    private let eventLoopGroup: EventLoopGroup
+    private let eventLoopGroup: any EventLoopGroup
 
-    init(rule: TLSBridgeForwardRule, bridge: RetroTLSBridgeServer, eventLoopGroup: EventLoopGroup) {
+    init(rule: TLSBridgeForwardRule, bridge: RetroTLSBridgeServer, eventLoopGroup: any EventLoopGroup) {
         self.rule = rule
         self.bridge = bridge
         self.eventLoopGroup = eventLoopGroup
@@ -328,7 +328,7 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         context.close(promise: nil)
     }
 
@@ -336,9 +336,9 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
     /// optionally writes the saved STARTTLS greeting to the Classic client, and re-enables
     /// `ChannelOptions.autoRead` on the client channel.
     private static func wireBidirectionalPipe(
-        clientChannel: Channel,
+        clientChannel: any Channel,
         acceptHandler: TLSBridgeClientAcceptHandler,
-        upstreamChannel: Channel,
+        upstreamChannel: any Channel,
         initialGreetingForClient: Data?,
         tracker: BridgeSessionTracker
     ) {
@@ -398,8 +398,8 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
     private let sslContext: NIOSSLContext
     private let sniHost: String?
     private let timeoutSeconds: Int
-    private let onUpgraded: @Sendable (Channel, Data) -> Void
-    private let onFailed: @Sendable (Error) -> Void
+    private let onUpgraded: @Sendable (any Channel, Data) -> Void
+    private let onFailed: @Sendable (any Error) -> Void
     private var stateMachine: STARTTLSStateMachine
     private var deadlineTask: Scheduled<Void>?
     private var finished = false
@@ -409,8 +409,8 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
         sslContext: NIOSSLContext,
         sniHost: String?,
         timeoutSeconds: Int = 15,
-        onUpgraded: @escaping @Sendable (Channel, Data) -> Void,
-        onFailed: @escaping @Sendable (Error) -> Void
+        onUpgraded: @escaping @Sendable (any Channel, Data) -> Void,
+        onFailed: @escaping @Sendable (any Error) -> Void
     ) {
         self.rule = rule
         self.sslContext = sslContext
@@ -496,7 +496,7 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         failOnce(error, context: context)
     }
 
@@ -505,7 +505,7 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
         deadlineTask = nil
     }
 
-    private func failOnce(_ error: Error, context: ChannelHandlerContext) {
+    private func failOnce(_ error: any Error, context: ChannelHandlerContext) {
         cancelDeadline()
         guard !finished else { return }
         finished = true

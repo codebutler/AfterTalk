@@ -6,9 +6,9 @@
 // Zero external dependencies; compatible with macOS, Linux, and WASI.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Pure-Swift RFC 1321 MD5 hash implementation.

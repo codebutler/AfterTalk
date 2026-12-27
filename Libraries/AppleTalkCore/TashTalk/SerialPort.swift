@@ -13,9 +13,9 @@
 //   - WASI:  Protocol & value types compile cleanly; `SerialPortDiscovery` returns `[]`.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 import Dispatch
 #endif
 
@@ -205,7 +205,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     private let lock = NSLock()
     private let ioQueue: DispatchQueue
     private var fd: Int32 = -1
-    private var readSource: DispatchSourceRead?
+    private var readSource: (any DispatchSourceRead)?
     private var streamContinuation: AsyncStream<Data>.Continuation?
     private var incomingStream: AsyncStream<Data>?
 
@@ -243,9 +243,9 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         if alreadyOpen { return }
 
         #if canImport(Darwin)
-        let rawFD = Darwin.open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
+        let rawFD = unsafe Darwin.open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
         #else
-        let rawFD = Glibc.open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
+        let rawFD = unsafe Glibc.open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
         #endif
         guard rawFD >= 0 else {
             let err = errno
@@ -303,7 +303,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         let currentFD: Int32 = lock.withLock { fd }
         guard currentFD >= 0 else { throw SerialPortError.notOpen }
 
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
             ioQueue.async { [weak self] in
                 guard let self else {
                     cont.resume(throwing: SerialPortError.notOpen)
@@ -324,7 +324,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     }
 
     private func closeSync() {
-        let (source, cont, rawFD): (DispatchSourceRead?, AsyncStream<Data>.Continuation?, Int32) = lock.withLock {
+        let (source, cont, rawFD): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?, Int32) = lock.withLock {
             let s = readSource
             let c = streamContinuation
             let f = fd
@@ -362,17 +362,17 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         _ = ioctl(fd, Self.tiocexclRequest)
         #elseif os(Linux)
         var unused: Int32 = 0
-        _ = ioctl(fd, Self.tiocexclRequest, &unused)
+        _ = unsafe ioctl(fd, Self.tiocexclRequest, &unused)
         #endif
 
         var tio = termios()
-        guard tcgetattr(fd, &tio) == 0 else {
+        guard unsafe tcgetattr(fd, &tio) == 0 else {
             let err = errno
             throw SerialPortError.configurationFailed(operation: "tcgetattr", errno: err, message: errnoString(err))
         }
 
         // Raw 8N1 mode
-        cfmakeraw(&tio)
+        unsafe cfmakeraw(&tio)
         tio.c_cflag |= tcflag_t(CLOCAL | CREAD)
         tio.c_cflag &= ~tcflag_t(CSIZE | PARENB | CSTOPB)
         tio.c_cflag |= tcflag_t(CS8)
@@ -392,27 +392,27 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         // O_NONBLOCK, causing drainReadableBytes() to close the port after the very first chunk.
         // With VMIN=1, VTIME=0 and O_NONBLOCK, empty reads return -1/EAGAIN while genuine peer
         // hangup (PTY master closed / USB adapter unplugged) still returns 0 (EOF).
-        withUnsafeMutablePointer(to: &tio.c_cc) { ptr in
-            ptr.withMemoryRebound(to: cc_t.self, capacity: Int(NCCS)) { cc in
-                cc[Int(VMIN)] = 1
-                cc[Int(VTIME)] = 0
+        unsafe withMutablePointerCompat(to: &tio.c_cc) { ptr in
+            unsafe ptr.withMemoryRebound(to: cc_t.self, capacity: Int(NCCS)) { cc in
+                unsafe cc[Int(VMIN)] = 1
+                unsafe cc[Int(VTIME)] = 0
             }
         }
 
         #if os(Linux)
         let speedConstant = try Self.linuxBaudConstant(for: configuration.baudRate)
-        if cfsetispeed(&tio, speedConstant) != 0 || cfsetospeed(&tio, speedConstant) != 0 {
+        if unsafe cfsetispeed(&tio, speedConstant) != 0 || cfsetospeed(&tio, speedConstant) != 0 {
             let err = errno
             throw SerialPortError.configurationFailed(operation: "cfsetspeed", errno: err, message: errnoString(err))
         }
         #elseif os(macOS)
         // Set a valid standard speed before tcsetattr; then override with IOSSIOSPEED for 1 Mbps.
         let initialSpeed: speed_t = configuration.baudRate <= 230_400 ? speed_t(configuration.baudRate) : speed_t(B230400)
-        _ = cfsetispeed(&tio, initialSpeed)
-        _ = cfsetospeed(&tio, initialSpeed)
+        _ = unsafe cfsetispeed(&tio, initialSpeed)
+        _ = unsafe cfsetospeed(&tio, initialSpeed)
         #endif
 
-        guard tcsetattr(fd, TCSANOW, &tio) == 0 else {
+        guard unsafe tcsetattr(fd, TCSANOW, &tio) == 0 else {
             let err = errno
             throw SerialPortError.configurationFailed(operation: "tcsetattr", errno: err, message: errnoString(err))
         }
@@ -420,7 +420,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         #if os(macOS)
         // macOS requires IOSSIOSPEED after tcsetattr to set non-standard high rates like 1,000,000 baud.
         var desiredSpeed = speed_t(configuration.baudRate)
-        if ioctl(fd, Self.iossiospeedRequest, &desiredSpeed) != 0 {
+        if unsafe ioctl(fd, Self.iossiospeedRequest, &desiredSpeed) != 0 {
             let err = errno
             // Allow pseudo-terminals (ENOTTY/ENODEV) to still work in local diagnostics/tests
             // when baud rate isn't applicable, while failing hard on real serial devices.
@@ -471,9 +471,9 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         var buf = [UInt8](repeating: 0, count: 4096)
         while true {
             #if canImport(Darwin)
-            let n = Darwin.read(currentFD, &buf, buf.count)
+            let n = unsafe Darwin.read(currentFD, &buf, buf.count)
             #else
-            let n = Glibc.read(currentFD, &buf, buf.count)
+            let n = unsafe Glibc.read(currentFD, &buf, buf.count)
             #endif
             if n > 0 {
                 cont.yield(Data(buf[0..<n]))
@@ -502,15 +502,15 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         let currentFD: Int32 = lock.withLock { fd }
         guard currentFD >= 0 else { throw SerialPortError.notOpen }
 
-        try data.withUnsafeBytes { rawBuf in
+        try unsafe data.withUnsafeBytes { rawBuf in
             guard let base = rawBuf.baseAddress else { return }
             var offset = 0
             let total = rawBuf.count
             while offset < total {
                 #if canImport(Darwin)
-                let written = Darwin.write(currentFD, base.advanced(by: offset), total - offset)
+                let written = unsafe Darwin.write(currentFD, base.advanced(by: offset), total - offset)
                 #else
-                let written = Glibc.write(currentFD, base.advanced(by: offset), total - offset)
+                let written = unsafe Glibc.write(currentFD, base.advanced(by: offset), total - offset)
                 #endif
 
                 if written > 0 {
@@ -523,9 +523,9 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
                     // Wait for UART TX buffer / CTS to assert without spinning.
                     var pfd = pollfd(fd: currentFD, events: Int16(POLLOUT), revents: 0)
                     #if canImport(Darwin)
-                    let pr = Darwin.poll(&pfd, 1, 200)
+                    let pr = unsafe Darwin.poll(&pfd, 1, 200)
                     #else
-                    let pr = Glibc.poll(&pfd, 1, 200)
+                    let pr = unsafe Glibc.poll(&pfd, 1, 200)
                     #endif
                     if pr < 0 {
                         let pollErr = errno
@@ -546,7 +546,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     }
 
     private func errnoString(_ code: Int32) -> String {
-        String(cString: strerror(code))
+        unsafe String(cString: strerror(code))
     }
 }
 

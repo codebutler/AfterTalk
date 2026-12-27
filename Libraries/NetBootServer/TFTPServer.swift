@@ -12,9 +12,9 @@
 // - RFC 2347 / RFC 2348 / RFC 2349: Option Extension (`OACK`, `blksize`, `tsize`, `timeout`)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Logging
 
@@ -204,7 +204,7 @@ private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecke
     }
 
     /// Transmit the initial `OACK` or `DATA(1)` packet once the ephemeral TID channel becomes active.
-    func startTransfer(on channel: Channel, initialPacket: TFTPPacket) {
+    func startTransfer(on channel: any Channel, initialPacket: TFTPPacket) {
         sendPacket(initialPacket, on: channel)
         scheduleTimeout(on: channel)
     }
@@ -268,7 +268,7 @@ private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecke
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         finish(succeeded: false, detail: error.localizedDescription, channel: context.channel)
     }
 
@@ -279,7 +279,7 @@ private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecke
     }
 
     /// Arm the RFC 1350 §6 / RFC 2349 §2 retransmission timer on this channel's NIO EventLoop.
-    private func scheduleTimeout(on channel: Channel) {
+    private func scheduleTimeout(on channel: any Channel) {
         retryTimer?.cancel()
         let timeoutSec = Int64(max(1, transfer.negotiated.timeoutSeconds))
         retryTimer = channel.eventLoop.scheduleTask(in: .seconds(timeoutSec)) { [weak self, weak channel] in
@@ -296,7 +296,7 @@ private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecke
         }
     }
 
-    private func sendPacket(_ packet: TFTPPacket, on channel: Channel) {
+    private func sendPacket(_ packet: TFTPPacket, on channel: any Channel) {
         let encoded = packet.encode()
         var buf = channel.allocator.buffer(capacity: encoded.count)
         buf.writeBytes(encoded)
@@ -304,7 +304,7 @@ private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecke
         channel.writeAndFlush(env, promise: nil)
     }
 
-    private func finish(succeeded: Bool, detail: String, channel: Channel) {
+    private func finish(succeeded: Bool, detail: String, channel: any Channel) {
         guard !finished else { return }
         finished = true
         retryTimer?.cancel()
@@ -346,7 +346,7 @@ private final class TFTPListenerHandler: ChannelInboundHandler, @unchecked Senda
         onDatagram(env.remoteAddress, Data(bytes))
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         tftpLogger.debug("TFTP listener channel error: \(error)")
     }
 }
@@ -366,7 +366,7 @@ public actor TFTPServer {
     private let onEvent: (@Sendable (TFTPServerEvent) async -> Void)?
 
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
-    private var listenerChannel: Channel?
+    private var listenerChannel: (any Channel)?
     private var boundPortValue: UInt16?
     private var isRunning = false
 
@@ -398,7 +398,7 @@ public actor TFTPServer {
 
         // Verify root directory exists and is a directory before binding UDP port 69.
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: configuration.rootDirectory.path, isDirectory: &isDir),
+        guard unsafe FileManager.default.fileExists(atPath: configuration.rootDirectory.path, isDirectory: &isDir),
               isDir.boolValue else {
             throw TFTPServerError.invalidRootDirectory(configuration.rootDirectory.path)
         }
@@ -523,7 +523,7 @@ public actor TFTPServer {
             }
 
             var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: safeURL.path, isDirectory: &isDir),
+            guard unsafe FileManager.default.fileExists(atPath: safeURL.path, isDirectory: &isDir),
                   !isDir.boolValue else {
                 await rejectRequest(
                     on: listenerChannel,
@@ -633,7 +633,7 @@ public actor TFTPServer {
     }
 
     private func rejectRequest(
-        on channel: Channel,
+        on channel: any Channel,
         to remote: SocketAddress,
         clientDesc: String,
         filename: String,
@@ -706,7 +706,7 @@ public actor TFTPServer {
         return address.description
     }
 
-    private static func classifyBindError(_ error: Error, port: UInt16) -> TFTPServerError {
+    private static func classifyBindError(_ error: any Error, port: UInt16) -> TFTPServerError {
         if let ioErr = error as? IOError {
             if ioErr.errnoCode == EACCES || ioErr.errnoCode == EPERM {
                 return .permissionDenied(port: port)
@@ -748,13 +748,13 @@ public struct TFTPDownloadResult: Sendable, Equatable {
 
 private final class TFTPClientBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<TFTPDownloadResult, Error>?
+    private var continuation: CheckedContinuation<TFTPDownloadResult, any Error>?
 
-    init(_ continuation: CheckedContinuation<TFTPDownloadResult, Error>) {
+    init(_ continuation: CheckedContinuation<TFTPDownloadResult, any Error>) {
         self.continuation = continuation
     }
 
-    func finish(_ result: Result<TFTPDownloadResult, Error>) {
+    func finish(_ result: Result<TFTPDownloadResult, any Error>) {
         lock.lock()
         let cont = continuation
         continuation = nil
@@ -833,12 +833,12 @@ private final class TFTPClientHandler: ChannelInboundHandler, @unchecked Sendabl
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         box.finish(.failure(error))
         context.channel.close(promise: nil)
     }
 
-    private func sendAck(block: UInt16, to remote: SocketAddress, on channel: Channel) {
+    private func sendAck(block: UInt16, to remote: SocketAddress, on channel: any Channel) {
         let encoded = TFTPPacket.ack(blockNumber: block).encode()
         var out = channel.allocator.buffer(capacity: encoded.count)
         out.writeBytes(encoded)

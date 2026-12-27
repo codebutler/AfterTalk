@@ -7,7 +7,7 @@
 
 #if !os(WASI)
 import Foundation
-import MCP
+public import MCP
 import AppleTalkCore
 import PAPProtocol
 
@@ -202,3 +202,4 @@ extension StandaloneMCPBackend {
     }
 }
 #endif
+import AFPSession

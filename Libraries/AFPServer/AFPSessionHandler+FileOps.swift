@@ -291,9 +291,15 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let offset = Int64(Int32(bigEndian: payload.subdata(in: 4..<8).withUnsafeBytes { $0.load(as: Int32.self) }))
-        let reqCount = Int32(bigEndian: payload.subdata(in: 8..<12).withUnsafeBytes { $0.load(as: Int32.self) })
+        // FPRead wire layout (Inside AppleTalk, 2nd Ed., Ch. 13, pp. 13-114–13-115):
+        //   offset 0: command (27), offset 1: pad (0),
+        //   offset 2..3: OForkRefNum (UInt16 BE),
+        //   offset 4..7: Offset (Int32 BE), offset 8..11: ReqCount (Int32 BE).
+        // Decode directly via slice-safe, alignment-independent big-endian reads
+        // (avoids `UnsafeRawPointer.load(as:)` misalignment traps on 4-byte inline Data).
+        let forkRef = payload.readUInt16(at: 2)
+        let offset = Int64(payload.readInt32(at: 4))
+        let reqCount = payload.readInt32(at: 8)
 
         // ATP can send kATPMaxPacketsPerTransaction packets x kATPMaxPayloadSize bytes max
         let maxReadSize: Int32 = Int32(kATPMaxTransactionPayload)
@@ -338,9 +344,12 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let flag = payload[1]
-        let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let offset = Int64(Int32(bigEndian: payload.subdata(in: 4..<8).withUnsafeBytes { $0.load(as: Int32.self) }))
+        // FPWrite wire layout (Inside AppleTalk, 2nd Ed., Ch. 13, pp. 13-138–13-139):
+        //   offset 0: command (33), offset 1: StartEndFlag (bit 7 = end-relative),
+        //   offset 2..3: OForkRefNum (UInt16 BE), offset 4..7: Offset (Int32 BE).
+        let flag = payload.byte(at: 1) ?? 0
+        let forkRef = payload.readUInt16(at: 2)
+        let offset = Int64(payload.readInt32(at: 4))
 
         logger.debug("Write: ref=\(forkRef) offset=\(offset) dataLen=\(writeData?.count ?? 0)")
 
@@ -635,13 +644,13 @@ extension AFPSessionHandler {
     }
 
     private func copyFork(
-        from source: AFPServerVolume, file: ServerFileInfo, resource: Bool, to destination: AFPServerVolume,
+        from source: any AFPServerVolume, file: ServerFileInfo, resource: Bool, to destination: any AFPServerVolume,
         parent: UInt32, name: String
     ) async throws {
         let length = resource ? file.resourceForkLength : file.dataForkLength
         guard length > 0 else { return }
         let input = try await source.openFork(directoryID: file.parentDirectoryID, path: file.name, resourceFork: resource, accessMode: 0x0001)
-        let output: ForkHandle
+        let output: any ForkHandle
         do {
             output = try await destination.openFork(directoryID: parent, path: name, resourceFork: resource, accessMode: 0x0003)
         } catch {

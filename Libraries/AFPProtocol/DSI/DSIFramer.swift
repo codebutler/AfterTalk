@@ -5,9 +5,9 @@
 // This is a pure state machine with no network dependencies
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Accumulates incoming data and extracts complete DSI packets

@@ -13,6 +13,7 @@ import Foundation
 import MCP
 import AfterTalkMCP
 import AppleTalkP2P
+import AfterTalkClient
 
 /// Live `AfterTalkMCPBackend` hosted inside `AfterTalkGUI`.
 final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {

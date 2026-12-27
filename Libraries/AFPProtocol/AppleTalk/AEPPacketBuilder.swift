@@ -9,7 +9,7 @@
 //   (pp. 6-1 to 6-4, Figure 6-1 p. 6-3)
 // - Inside AppleTalk, Second Edition (1990), Appendix C: AEP parameters (p. C-9)
 
-import AppleTalkCore
+public import AppleTalkCore
 
 /// Re-export of ``AppleTalkCore/AEPConstants`` (DDP type `4`, Echoer SAS `4`,
 /// Echo Request `1`, Echo Reply `2`, max data `585` bytes; *Inside AppleTalk, 2nd Ed.*, Ch. 6 & App. C p. C-9).

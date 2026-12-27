@@ -8,7 +8,7 @@
 // a failure is reported rather than dropped: a file that arrives without its
 // resource fork is not the file that was asked for, and the user needs to know.
 
-import Foundation
+public import Foundation
 import Utilities
 
 #if canImport(Darwin)

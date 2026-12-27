@@ -12,7 +12,7 @@
 #if !os(WASI)
 import Foundation
 import Logging
-import MCP
+public import MCP
 @preconcurrency import NIOCore
 @preconcurrency import NIOHTTP1
 @preconcurrency import NIOPosix
@@ -38,7 +38,7 @@ public actor LocalMCPHTTPServer {
     private let logger = Logger(label: "com.codebutler.aftertalk.mcp.http")
 
     private var group: MultiThreadedEventLoopGroup?
-    private var channel: Channel?
+    private var channel: (any Channel)?
     private var statelessServer: Server?
     private var statelessTransport: StatelessHTTPServerTransport?
     private var sessions: [String: SessionEntry] = [:]
@@ -218,7 +218,7 @@ public actor LocalMCPHTTPServer {
             Task { await onEnd() }
             return response
         }
-        let wrapped = AsyncThrowingStream<Data, Swift.Error> { continuation in
+        let wrapped = AsyncThrowingStream<Data, any Swift.Error> { continuation in
             let task = Task {
                 do {
                     for try await chunk in events {
@@ -303,7 +303,7 @@ private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
         }
     }
 
-    private static func writeResponse(_ response: HTTPResponse, to channel: Channel, version: HTTPVersion) async {
+    private static func writeResponse(_ response: HTTPResponse, to channel: any Channel, version: HTTPVersion) async {
         var nioHeaders = HTTPHeaders()
         for (k, v) in response.headers {
             nioHeaders.add(name: k, value: v)

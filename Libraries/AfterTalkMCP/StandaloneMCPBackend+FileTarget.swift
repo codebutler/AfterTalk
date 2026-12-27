@@ -8,7 +8,7 @@
 
 #if !os(WASI)
 import Foundation
-import MCP
+public import MCP
 import AFPProtocol
 import AFPSession
 import ClassicMacArchives

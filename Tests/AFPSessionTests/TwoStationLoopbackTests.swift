@@ -136,7 +136,7 @@ actor MemoryVolume: AFPServerVolume {
         nodes[node.id]?.name = newName
     }
 
-    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
+    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
         MemoryFork(volume: self, nodeID: try resolve(directoryID, path).id, resource: resourceFork)
     }
 

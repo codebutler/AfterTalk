@@ -11,12 +11,12 @@
 
 #if !os(WASI)
 
-import Foundation
+public import Foundation
 import Crypto
 import Logging
-import AppleTalkCore
-import AppleTalkRouter
-import AFPServer
+public import AppleTalkCore
+public import AppleTalkRouter
+public import AFPServer
 
 #if canImport(Network)
 import Network

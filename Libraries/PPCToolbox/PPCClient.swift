@@ -24,7 +24,7 @@ import Foundation
 import NIOCore
 import NIOPosix
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 
 private let ppcClientLogger = Logger(label: "com.codebutler.aftertalk.ppc.client")
@@ -799,8 +799,8 @@ public enum PPCClient {
 internal actor EPPCInboundQueue {
     private var chunks: [Data] = []
     private var isFinished = false
-    private var terminalError: Error?
-    private var waiter: CheckedContinuation<Data?, Error>?
+    private var terminalError: (any Error)?
+    private var waiter: CheckedContinuation<Data?, any Error>?
 
     func push(_ data: Data) {
         guard !isFinished else { return }
@@ -812,7 +812,7 @@ internal actor EPPCInboundQueue {
         }
     }
 
-    func finish(throwing error: Error? = nil) {
+    func finish(throwing error: (any Error)? = nil) {
         guard !isFinished else { return }
         isFinished = true
         terminalError = error
@@ -874,7 +874,7 @@ internal final class EPPCByteCollectorHandler: ChannelInboundHandler, @unchecked
         Task { await queue.finish() }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         let queue = self.queue
         Task { await queue.finish(throwing: error) }
         context.close(promise: nil)

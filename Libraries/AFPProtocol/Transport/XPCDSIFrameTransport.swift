@@ -6,7 +6,7 @@
 // Used by FSKit extension and CLI in XPC mode.
 
 #if os(macOS)
-import Foundation
+public import Foundation
 import Shared
 import Logging
 
@@ -16,7 +16,7 @@ private let logger = Logger(label: "com.codebutler.aftertalk.xpcdsi")
 public actor XPCDSIFrameTransport: DSIFrameTransport {
     private let host: String
     private let port: UInt16
-    private var xpcConnection: XPCConnection<AfterTalkDSIProtocol>?
+    private var xpcConnection: XPCConnection<any AfterTalkDSIProtocol>?
 
     public init(host: String, port: UInt16) {
         self.host = host
@@ -32,7 +32,7 @@ public actor XPCDSIFrameTransport: DSIFrameTransport {
             existing.invalidate()
         }
 
-        let conn = XPCConnection<AfterTalkDSIProtocol>(
+        let conn = XPCConnection<any AfterTalkDSIProtocol>(
             serviceName: AfterTalkHelperServiceName,
             interface: AfterTalkDSIXPC.interface()
         )

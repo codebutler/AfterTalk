@@ -362,19 +362,19 @@ import Foundation
 
     @Test func discoveryNotSupportedAsError() {
         let error: any Error = ServiceFactoryError.discoveryNotSupported
-        let localizedError = error as? LocalizedError
+        let localizedError = error as? any LocalizedError
         #expect(localizedError?.errorDescription != nil)
     }
 
     @Test func watchNotSupportedAsError() {
         let error: any Error = ServiceFactoryError.watchNotSupported
-        let localizedError = error as? LocalizedError
+        let localizedError = error as? any LocalizedError
         #expect(localizedError?.errorDescription != nil)
     }
 
     @Test func transportCreationFailedAsError() {
         let error: any Error = ServiceFactoryError.transportCreationFailed("interface en0 not found")
-        let localizedError = error as? LocalizedError
+        let localizedError = error as? any LocalizedError
         #expect(localizedError?.errorDescription?.contains("en0") ?? false)
     }
 }

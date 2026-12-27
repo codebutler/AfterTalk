@@ -8,7 +8,7 @@
 #if !os(WASI)
 import Foundation
 import Logging
-import MCP
+public import MCP
 
 /// Factory for creating configured `MCP.Server` instances backed by either
 /// ``StandaloneMCPBackend`` or `AfterTalkGUI`'s `GUIMCPBackend`.

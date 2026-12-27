@@ -5,9 +5,9 @@
 // These functions are network-independent and fully testable
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Pure functions for building ASP packets and user bytes

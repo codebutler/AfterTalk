@@ -21,9 +21,9 @@
 // or dead reader costs at most its queue and never stalls the others.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Logging
 
@@ -907,7 +907,7 @@ final class DatagramQueue: @unchecked Sendable {
     private let capacity: Int
     private var items: [AppleTalkDatagram] = []
     private var head = 0
-    private var waiter: (id: UInt64, continuation: UnsafeContinuation<AppleTalkDatagram, any Error>)?
+    private var waiter: (id: UInt64, continuation: CheckedContinuation<AppleTalkDatagram, any Error>)?
     private var nextWaiter: UInt64 = 0
     private var cancelledBeforePark: UInt64?
     private var closed = false
@@ -922,7 +922,7 @@ final class DatagramQueue: @unchecked Sendable {
     var count: Int { lock.withLock { items.count - head } }
 
     func push(_ datagram: AppleTalkDatagram) {
-        let reader: UnsafeContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
+        let reader: CheckedContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
             guard !closed else { return nil }
             if let waiter {
                 self.waiter = nil
@@ -960,7 +960,7 @@ final class DatagramQueue: @unchecked Sendable {
             return nextWaiter
         }
         return try await withTaskCancellationHandler {
-            try await withUnsafeThrowingContinuation { (continuation: UnsafeContinuation<AppleTalkDatagram, any Error>) in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<AppleTalkDatagram, any Error>) in
                 let outcome: DatagramWaitOutcome = lock.withLock {
                     if closed { return .closed }
                     if let datagram = takeLocked() { return .ready(datagram) }
@@ -976,7 +976,7 @@ final class DatagramQueue: @unchecked Sendable {
                 }
             }
         } onCancel: {
-            let parked: UnsafeContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
+            let parked: CheckedContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
                 if let waiter, waiter.id == id {
                     self.waiter = nil
                     return waiter.continuation
@@ -989,7 +989,7 @@ final class DatagramQueue: @unchecked Sendable {
     }
 
     func close() {
-        let parked: UnsafeContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
+        let parked: CheckedContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
             closed = true
             items.removeAll()
             head = 0

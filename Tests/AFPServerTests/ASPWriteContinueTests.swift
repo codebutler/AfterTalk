@@ -4,6 +4,7 @@
 
 import Testing
 import Foundation
+import AFPProtocol
 @testable import AFPServer
 
 @Suite("ASP WriteContinue Tests")

@@ -26,11 +26,11 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     private let onDisconnected: (@Sendable () -> Void)?
 
     /// All mutable connection state, protected exclusively by `lock`
-    private var channel: Channel?
+    private var channel: (any Channel)?
     private var receivedFrames: [Data] = []
-    private var pendingRecv: (@Sendable (Data?, Error?) -> Void)?
+    private var pendingRecv: (@Sendable (Data?, (any Error)?) -> Void)?
     private var isConnected = false
-    private var disconnectError: Error?
+    private var disconnectError: (any Error)?
     private var readPaused = false
 
     private let lock = NSLock()
@@ -46,7 +46,7 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
 
     // MARK: - AfterTalkDSIProtocol
 
-    func connect(host: String, port: UInt16, reply: @escaping @Sendable (Error?) -> Void) {
+    func connect(host: String, port: UInt16, reply: @escaping @Sendable ((any Error)?) -> Void) {
         logger.info("DSI connect: \(host):\(port)")
 
         Task { [self] in
@@ -64,7 +64,7 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
                     }
 
                 let channel = try await bootstrap.connect(host: host, port: Int(port)).get()
-                let oldChannel = self.lock.withLock { () -> Channel? in
+                let oldChannel = self.lock.withLock { () -> (any Channel)? in
                     let prev = self.channel
                     self.channel = channel
                     self.isConnected = true
@@ -86,8 +86,8 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
         }
     }
 
-    func sendFrame(_ frame: Data, reply: @escaping @Sendable (Error?) -> Void) {
-        let activeChannel = lock.withLock { () -> Channel? in
+    func sendFrame(_ frame: Data, reply: @escaping @Sendable ((any Error)?) -> Void) {
+        let activeChannel = lock.withLock { () -> (any Channel)? in
             isConnected ? channel : nil
         }
         guard let activeChannel else {
@@ -108,10 +108,10 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
         }
     }
 
-    func recvFrame(reply: @escaping @Sendable (Data?, Error?) -> Void) {
+    func recvFrame(reply: @escaping @Sendable (Data?, (any Error)?) -> Void) {
         var frameToDeliver: Data?
-        var errorToDeliver: Error?
-        var channelToResume: Channel?
+        var errorToDeliver: (any Error)?
+        var channelToResume: (any Channel)?
 
         lock.lock()
         if !receivedFrames.isEmpty {
@@ -141,11 +141,11 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
         }
     }
 
-    func disconnect(reply: @escaping @Sendable (Error?) -> Void) {
+    func disconnect(reply: @escaping @Sendable ((any Error)?) -> Void) {
         logger.info("DSI disconnect")
 
         Task {
-            let (channelToClose, pending) = self.lock.withLock { () -> (Channel?, (@Sendable (Data?, Error?) -> Void)?) in
+            let (channelToClose, pending) = self.lock.withLock { () -> ((any Channel)?, (@Sendable (Data?, (any Error)?) -> Void)?) in
                 let ch = self.channel
                 self.channel = nil
                 self.isConnected = false
@@ -171,8 +171,8 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
 
     /// Called by the NIO channel handler when a complete DSI frame is received
     private func handleIncomingFrame(_ frameData: Data) {
-        var pendingToDeliver: (@Sendable (Data?, Error?) -> Void)?
-        var channelToPause: Channel?
+        var pendingToDeliver: (@Sendable (Data?, (any Error)?) -> Void)?
+        var channelToPause: (any Channel)?
 
         lock.lock()
         if let pending = pendingRecv {
@@ -194,8 +194,8 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     }
 
     /// Called when the channel encounters an error or closes
-    private func handleChannelError(_ error: Error?) {
-        let pending = lock.withLock { () -> (@Sendable (Data?, Error?) -> Void)? in
+    private func handleChannelError(_ error: (any Error)?) {
+        let pending = lock.withLock { () -> (@Sendable (Data?, (any Error)?) -> Void)? in
             isConnected = false
             readPaused = false
             disconnectError = error ?? DSIHandlerError.connectionLost
@@ -217,9 +217,9 @@ private final class DSIFrameHandler: ChannelInboundHandler, @unchecked Sendable 
 
     private var framer = DSIFramer()
     private let onFrame: @Sendable (Data) -> Void
-    private let onError: @Sendable (Error?) -> Void
+    private let onError: @Sendable ((any Error)?) -> Void
 
-    init(onFrame: @escaping @Sendable (Data) -> Void, onError: @escaping @Sendable (Error?) -> Void) {
+    init(onFrame: @escaping @Sendable (Data) -> Void, onError: @escaping @Sendable ((any Error)?) -> Void) {
         self.onFrame = onFrame
         self.onError = onError
     }
@@ -255,7 +255,7 @@ private final class DSIFrameHandler: ChannelInboundHandler, @unchecked Sendable 
         context.fireChannelInactive()
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         onError(error)
         context.close(promise: nil)
     }

@@ -6,11 +6,11 @@
 
 import BinaryParsing
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import Utilities
+public import Utilities
 
 /// Pure decoding functions for AFP binary data
 public enum AFPBinaryDecoder {

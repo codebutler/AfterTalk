@@ -5,14 +5,14 @@
 // Provides a clean API for connecting to AFP servers and managing files.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AFPProtocol
+public import AFPProtocol
 import AppleTalkCore
-import Shared
-import Utilities
+public import Shared
+public import Utilities
 import Logging
 
 /// High-level AFP session for client applications
@@ -31,7 +31,7 @@ public actor AFPSession {
     private var currentPath: [String] = []
     private var currentDirectoryID: UInt32 = 2  // Root
 
-    public init(config: AFPSessionConfig, transport: AFPTransport) {
+    public init(config: AFPSessionConfig, transport: any AFPTransport) {
         self.config = config
         self.client = AFPClient(transport: transport)
     }
@@ -448,7 +448,7 @@ public actor AFPSession {
     /// Download a file
     public func download(
         _ remotePath: String,
-        progress: ProgressHandler? = nil
+        progress: (any ProgressHandler)? = nil
     ) async throws -> DownloadedFile {
         guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
             throw AFPSessionError.noVolumeOpen
@@ -511,7 +511,7 @@ public actor AFPSession {
         resourceFork: Data = Data(),
         finderInfo: FinderInfo? = nil,
         to remotePath: String,
-        progress: ProgressHandler? = nil
+        progress: (any ProgressHandler)? = nil
     ) async throws {
         guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
             throw AFPSessionError.noVolumeOpen
@@ -699,7 +699,7 @@ public actor AFPSession {
         size: Int64,
         totalSize: Int64,
         baseProgress: Int64,
-        progress: ProgressHandler?
+        progress: (any ProgressHandler)?
     ) async throws -> Data {
         guard size > 0 else { return Data() }
 
@@ -751,7 +751,7 @@ public actor AFPSession {
         data: Data,
         totalSize: Int64,
         baseProgress: Int64,
-        progress: ProgressHandler?
+        progress: (any ProgressHandler)?
     ) async throws {
         let forkRef = try await client.openFork(
             volumeID: volumeID,
@@ -850,7 +850,7 @@ public struct DownloadedFile: Sendable {
 public protocol ProgressHandler: Sendable {
     func update(bytesTransferred: Int64, totalBytes: Int64?)
     func complete()
-    func failed(_ error: Error)
+    func failed(_ error: any Error)
 }
 
 /// AFP session errors

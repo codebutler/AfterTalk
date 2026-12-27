@@ -21,7 +21,7 @@ private actor ScriptedDSIFrameTransport: DSIFrameTransport {
     private var connected = false
     private(set) var sentFrames: [Data] = []
     private var inboundQueue: [Data] = []
-    private var recvWaiter: CheckedContinuation<Data, Error>?
+    private var recvWaiter: CheckedContinuation<Data, any Error>?
     private var sentWaiters: [(count: Int, cont: CheckedContinuation<Void, Never>)] = []
 
     func connect() async throws {

@@ -4,9 +4,9 @@
 // Constants used across the AFP protocol implementation
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// AFP Protocol Constants

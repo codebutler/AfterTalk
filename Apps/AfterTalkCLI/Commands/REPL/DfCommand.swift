@@ -4,6 +4,8 @@
 // Show volume/disk statistics command (like Unix df)
 
 import ArgumentParser
+import AFPProtocol
+import Foundation
 
 struct Df: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "df", abstract: "Show volume statistics")

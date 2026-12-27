@@ -18,9 +18,9 @@
 // - ADSP Control & Data headers (Ch. 12, pp. 12-1 to 12-39)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Utilities
 

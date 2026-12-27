@@ -9,7 +9,7 @@
 #if !os(WASI)
 
 import Foundation
-import AppleTalkCore
+public import AppleTalkCore
 
 /// Bidirectional network-number mapping for a single remote range.
 public struct NetworkRangeAlias: Equatable, Sendable {

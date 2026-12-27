@@ -1,5 +1,5 @@
 #if !os(WASI)
-import Foundation
+public import Foundation
 #endif
 
 /// Errors from AppleTalk link I/O (devices, AARP, address acquisition).

@@ -17,7 +17,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 
 // MARK: - High-Level Authentic NetCommander Client
 
@@ -380,7 +380,7 @@ public enum ANAClient {
                 tiersToTry = [.classicANA4, .ard12DHEX]
             }
 
-            var lastError: Error = ANAClientError.authenticationFailed("No supported authentication tier negotiated.")
+            var lastError: any Error = ANAClientError.authenticationFailed("No supported authentication tier negotiated.")
 
             for tier in tiersToTry {
                 let challengeReq: ANAAuthChallengeRequest

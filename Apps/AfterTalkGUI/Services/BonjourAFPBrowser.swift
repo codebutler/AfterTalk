@@ -97,22 +97,22 @@ private enum BonjourProbeError: Error, Sendable {
 /// Thread-safe one-shot wrapper around a `CheckedContinuation` so callbacks from
 /// `NWConnection` and timeout tasks can never double-resume.
 private final class OnceContinuation<T: Sendable>: Sendable {
-    private let lock: OSAllocatedUnfairLock<CheckedContinuation<T, Error>?>
+    private let lock: OSAllocatedUnfairLock<CheckedContinuation<T, any Error>?>
 
-    init(_ continuation: CheckedContinuation<T, Error>) {
+    init(_ continuation: CheckedContinuation<T, any Error>) {
         self.lock = OSAllocatedUnfairLock(initialState: continuation)
     }
 
     func resume(returning value: T) {
-        let cont = lock.withLock { state -> CheckedContinuation<T, Error>? in
+        let cont = lock.withLock { state -> CheckedContinuation<T, any Error>? in
             defer { state = nil }
             return state
         }
         cont?.resume(returning: value)
     }
 
-    func resume(throwing error: Error) {
-        let cont = lock.withLock { state -> CheckedContinuation<T, Error>? in
+    func resume(throwing error: any Error) {
+        let cont = lock.withLock { state -> CheckedContinuation<T, any Error>? in
             defer { state = nil }
             return state
         }

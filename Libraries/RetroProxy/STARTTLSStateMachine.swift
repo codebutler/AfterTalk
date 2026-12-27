@@ -11,7 +11,7 @@
 // greeting to the plaintext Classic Mac mail client (Eudora, Claris Emailer, Outlook
 // Express) — matching `stunnel` client-mode STARTTLS behavior.
 
-import Foundation
+public import Foundation
 
 /// Protocol negotiation errors thrown by ``STARTTLSStateMachine`` during plaintext
 /// pre-TLS handshakes.

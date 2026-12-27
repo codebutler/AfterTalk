@@ -11,9 +11,9 @@
 //   - Packet Type 0x0003: 8-byte AURP-Tr/AURP header (connID[2], seq[2], cmd[2], flags[2]) + body
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - Constants & Spec Parsing

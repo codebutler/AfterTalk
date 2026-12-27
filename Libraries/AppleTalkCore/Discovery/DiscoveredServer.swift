@@ -4,9 +4,9 @@
 // Types for representing discovered AppleTalk servers.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Represents a discovered AppleTalk server
@@ -70,7 +70,7 @@ public enum DiscoveryError: Error, LocalizedError {
     case notAvailable(String)
     case timeout
     case interfaceNotFound(String)
-    case networkError(Error)
+    case networkError(any Error)
 
     public var errorDescription: String? {
         switch self {

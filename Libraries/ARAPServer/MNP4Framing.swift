@@ -23,9 +23,9 @@
 //   procedure", MNP Classes 2–4), §§A.4–A.6 & Tables A.1–A.6.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - Apple AR2 / MNP4 Framing & Protocol Constants

@@ -16,9 +16,9 @@
 // - DSIError.swift - Error types
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Logging
 #if os(macOS)
@@ -43,7 +43,7 @@ public actor DSISession: AFPTransport {
     private var requestID: UInt16 = 0
 
     // Pending request tracking
-    private var pendingRequests: [UInt16: CheckedContinuation<DSIResponse, Error>] = [:]
+    private var pendingRequests: [UInt16: CheckedContinuation<DSIResponse, any Error>] = [:]
     private var requestTimeoutTasks: [UInt16: Task<Void, Never>] = [:]
     private let requestTimeoutSeconds: TimeInterval = 30.0
 
@@ -123,7 +123,7 @@ public actor DSISession: AFPTransport {
         }
 
         #if os(macOS)
-        os_log(.error, log: dsiLog, "DSI: Starting connection via frame transport")
+        unsafe os_log(.error, log: dsiLog, "DSI: Starting connection via frame transport")
         #endif
         logger.info("Connecting via frame transport")
 
@@ -367,14 +367,14 @@ public actor DSISession: AFPTransport {
         return requestID
     }
 
-    private func failPendingRequest(_ id: UInt16, error: Error) {
+    private func failPendingRequest(_ id: UInt16, error: any Error) {
         requestTimeoutTasks.removeValue(forKey: id)?.cancel()
         if let continuation = pendingRequests.removeValue(forKey: id) {
             continuation.resume(throwing: error)
         }
     }
 
-    private func failAllPendingRequests(with error: Error) {
+    private func failAllPendingRequests(with error: any Error) {
         for (_, task) in requestTimeoutTasks {
             task.cancel()
         }
@@ -531,7 +531,7 @@ public actor DSISession: AFPTransport {
         }
     }
 
-    private func handleConnectionError(_ error: Error) async {
+    private func handleConnectionError(_ error: any Error) async {
         logger.error("DSI handleConnectionError: \(error) (pending requests: \(pendingRequests.count))")
         isConnected = false
 

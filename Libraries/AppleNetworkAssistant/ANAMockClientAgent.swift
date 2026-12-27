@@ -20,7 +20,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Utilities
 
 // MARK: - Recorded Agent Events (for Automated Test Assertions)
@@ -431,7 +431,7 @@ public actor ANAMockClientAgent {
                 networkAssistantVersion: osVersionBCD >= 0x1000 ? "ARD Agent 1.2" : "Network Assistant Client 4.0.3",
                 appleTalkAddress: "",
                 ipAddress: ANANetAddress.formatIPv4(ipv4Address),
-                macAddress: macAddress.map { String(format: "%02X", $0) }.joined(separator: ":"),
+                macAddress: macAddress.map { $0.hex(2) }.joined(separator: ":"),
                 screenWidth: UInt16(screenWidth),
                 screenHeight: UInt16(screenHeight),
                 colorDepthBits: 16,

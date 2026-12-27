@@ -7,7 +7,7 @@
 
 #if !os(WASI)
 import Foundation
-import MCP
+public import MCP
 import AFPSession
 import AppleTalkCore
 import AfterTalkClient

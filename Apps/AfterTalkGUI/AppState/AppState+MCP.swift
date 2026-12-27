@@ -9,6 +9,9 @@ import MCP
 import AfterTalkClient
 import AfterTalkMCP
 import SwiftImGui
+import AFPProtocol
+import AppleTalkP2P
+import ClassicMacArchives
 
 private typealias Value = MCP.Value
 

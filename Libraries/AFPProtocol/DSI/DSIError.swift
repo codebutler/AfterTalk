@@ -4,9 +4,9 @@
 // Error types for DSI protocol
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// DSI protocol errors

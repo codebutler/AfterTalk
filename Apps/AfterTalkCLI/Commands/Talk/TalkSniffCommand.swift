@@ -10,6 +10,7 @@ import AppleTalkCore
 import AFPProtocol
 import AFPSession
 import Shared
+import Utilities
 
 extension TalkCommand {
     // MARK: - Sniff Subcommand
@@ -147,7 +148,7 @@ extension TalkCommand {
             io: LocalAppleTalkService,
             interface: String,
             allowedProtocols: Set<AppleTalkPacketProtocol>,
-            timeFormatter: DateFormatter
+            timeFormatter: Foundation.DateFormatter
         ) async throws {
             var nextID: UInt64 = 1
             var matched = 0
@@ -179,10 +180,10 @@ extension TalkCommand {
         }
 
         private func runDatagramLoop(
-            io: AppleTalkDatagramIO,
+            io: any AppleTalkDatagramIO,
             interface: String,
             allowedProtocols: Set<AppleTalkPacketProtocol>,
-            timeFormatter: DateFormatter
+            timeFormatter: Foundation.DateFormatter
         ) async throws {
             var nextID: UInt64 = 1
             var matched = 0
@@ -210,7 +211,7 @@ extension TalkCommand {
             }
         }
 
-        private func printPacket(_ packet: DecodedAppleTalkPacket, timeFormatter: DateFormatter) {
+        private func printPacket(_ packet: DecodedAppleTalkPacket, timeFormatter: Foundation.DateFormatter) {
             let ts = timeFormatter.string(from: packet.timestamp)
             let proto = padRight(packet.protocolKind.displayLabel, to: 5)
             let endpoints = padRight("\(packet.sourceAddress) -> \(packet.destinationAddress)", to: 32)

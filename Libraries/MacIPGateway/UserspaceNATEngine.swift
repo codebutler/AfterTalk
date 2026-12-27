@@ -5,7 +5,7 @@
 // (ICMP Echo, UDP/DNS, and TCP) from Classic Macs directly to normal host
 // userspace sockets via SwiftNIO (NIOPosix) — no utun, pfctl, or iptables.
 
-import Foundation
+public import Foundation
 import Logging
 #if !os(WASI)
 import Dispatch
@@ -37,30 +37,30 @@ public enum HostnameResolver {
         // DNS lookups never occupy a Swift cooperative executor thread.
         return await withCheckedContinuation { (continuation: CheckedContinuation<IPv4Address?, Never>) in
             DispatchQueue.global(qos: .utility).async {
-                var hints = addrinfo()
-                hints.ai_family = AF_INET
+                var hints = unsafe addrinfo()
+                unsafe hints.ai_family = AF_INET
                 #if canImport(Glibc)
-                hints.ai_socktype = Int32(SOCK_STREAM.rawValue)
+                unsafe hints.ai_socktype = Int32(SOCK_STREAM.rawValue)
                 #else
-                hints.ai_socktype = SOCK_STREAM
+                unsafe hints.ai_socktype = SOCK_STREAM
                 #endif
                 var result: UnsafeMutablePointer<addrinfo>?
-                let rc = getaddrinfo(trimmed, nil, &hints, &result)
-                guard rc == 0, let first = result else {
+                let rc = unsafe getaddrinfo(trimmed, nil, &hints, &result)
+                guard rc == 0, let first = unsafe result else {
                     continuation.resume(returning: nil)
                     return
                 }
-                defer { freeaddrinfo(first) }
+                defer { unsafe freeaddrinfo(first) }
 
-                var cursor: UnsafeMutablePointer<addrinfo>? = first
-                while let current = cursor {
-                    if current.pointee.ai_family == AF_INET, let sa = current.pointee.ai_addr {
-                        let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                var cursor: UnsafeMutablePointer<addrinfo>? = unsafe first
+                while let current = unsafe cursor {
+                    if unsafe current.pointee.ai_family == AF_INET, let sa = unsafe current.pointee.ai_addr {
+                        let sin = unsafe sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { unsafe $0.pointee }
                         let hostOrder = UInt32(bigEndian: sin.sin_addr.s_addr)
                         continuation.resume(returning: IPv4Address(rawValue: hostOrder))
                         return
                     }
-                    cursor = current.pointee.ai_next
+                    unsafe cursor = current.pointee.ai_next
                 }
                 continuation.resume(returning: nil)
             }
@@ -129,7 +129,7 @@ private final class NATUDPInboundHandler: ChannelInboundHandler, @unchecked Send
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         natLogger.debug("NAT UDP channel error for \(key.remoteIP):\(key.remotePort): \(error)")
         context.close(promise: nil)
     }
@@ -141,13 +141,13 @@ private final class NATTCPInboundHandler: ChannelInboundHandler, @unchecked Send
     private let key: NATFlowKey
     private let onData: @Sendable (NATFlowKey, Data) -> Void
     private let onEOF: @Sendable (NATFlowKey) -> Void
-    private let onError: @Sendable (NATFlowKey, Error) -> Void
+    private let onError: @Sendable (NATFlowKey, any Error) -> Void
 
     init(
         key: NATFlowKey,
         onData: @escaping @Sendable (NATFlowKey, Data) -> Void,
         onEOF: @escaping @Sendable (NATFlowKey) -> Void,
-        onError: @escaping @Sendable (NATFlowKey, Error) -> Void
+        onError: @escaping @Sendable (NATFlowKey, any Error) -> Void
     ) {
         self.key = key
         self.onData = onData
@@ -174,7 +174,7 @@ private final class NATTCPInboundHandler: ChannelInboundHandler, @unchecked Send
         onEOF(key)
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         onError(key, error)
         context.close(promise: nil)
     }
@@ -188,7 +188,7 @@ public actor UserspaceNATEngine {
         let key: NATFlowKey
         let targetIP: IPv4Address
         let targetPort: UInt16
-        let channel: Channel
+        let channel: any Channel
         var lastActivity: Date
     }
 
@@ -225,7 +225,7 @@ public actor UserspaceNATEngine {
     private struct TCPFlow {
         let key: NATFlowKey
         var state: TCPState
-        var channel: Channel?
+        var channel: (any Channel)?
         var effectiveMSS: UInt16
         var clientNextSeq: UInt32
         var serverNextSeq: UInt32
@@ -524,12 +524,20 @@ public actor UserspaceNATEngine {
         addr.sin_port = 0
         addr.sin_addr = in_addr(s_addr: target.rawValue.bigEndian)
 
-        let sent = reqPacket.withUnsafeBytes { ptr -> Int in
+        let sent = unsafe reqPacket.withUnsafeBytes { ptr -> Int in
+            #if compiler(>=6.3)
             withUnsafePointer(to: &addr) { saPtr in
-                saPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    sendto(fd, ptr.baseAddress, ptr.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                unsafe saPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    unsafe sendto(fd, ptr.baseAddress, ptr.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
+            #else
+            unsafe withUnsafePointer(to: &addr) { saPtr in
+                unsafe saPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    unsafe sendto(fd, ptr.baseAddress, ptr.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            #endif
         }
         guard sent == reqPacket.count else {
             _ = close(fd)
@@ -539,10 +547,10 @@ public actor UserspaceNATEngine {
         return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
             final class PingCompletionState: @unchecked Sendable {
                 var finished = false
-                let readSource: DispatchSourceRead
-                let timer: DispatchSourceTimer
+                let readSource: any DispatchSourceRead
+                let timer: any DispatchSourceTimer
 
-                init(readSource: DispatchSourceRead, timer: DispatchSourceTimer) {
+                init(readSource: any DispatchSourceRead, timer: any DispatchSourceTimer) {
                     self.readSource = readSource
                     self.timer = timer
                 }
@@ -566,7 +574,7 @@ public actor UserspaceNATEngine {
             readSource.setEventHandler {
                 guard !state.finished else { return }
                 var recvBuf = [UInt8](repeating: 0, count: 1024)
-                let n = recv(fd, &recvBuf, recvBuf.count, 0)
+                let n = unsafe recv(fd, &recvBuf, recvBuf.count, 0)
                 if n < 0 {
                     let err = errno
                     if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
@@ -948,7 +956,7 @@ public actor UserspaceNATEngine {
         }
     }
 
-    private func handleTCPHostConnected(key: NATFlowKey, channel: Channel) async {
+    private func handleTCPHostConnected(key: NATFlowKey, channel: any Channel) async {
         guard !isStopped, var flow = tcpFlows[key], flow.state == .connecting else {
             channel.close(promise: nil)
             return
@@ -1097,7 +1105,7 @@ public actor UserspaceNATEngine {
         }
     }
 
-    private func writeToHostChannel(_ channel: Channel?, data: Data) {
+    private func writeToHostChannel(_ channel: (any Channel)?, data: Data) {
         guard let channel else { return }
         var buf = channel.allocator.buffer(capacity: data.count)
         buf.writeBytes(data)

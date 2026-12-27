@@ -102,7 +102,7 @@ struct TimeCommand: AsyncParsableCommand {
             }
 
             var activeTimeLord: TimeLordServer?
-            var activeTimeLordIO: AppleTalkDatagramIO?
+            var activeTimeLordIO: (any AppleTalkDatagramIO)?
             var activeSNTP: SNTPServer?
 
             do {
@@ -194,7 +194,7 @@ struct TimeCommand: AsyncParsableCommand {
             }
         }
 
-        private func makeAppleTalkIO(socket: UInt8) throws -> (AppleTalkDatagramIO, String, String) {
+        private func makeAppleTalkIO(socket: UInt8) throws -> (any AppleTalkDatagramIO, String, String) {
             let rawInterface = interface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let resolved: NetworkTransport
             do {
@@ -357,16 +357,16 @@ private func waitForShutdownSignal() async {
 private final class TimeShutdownResumeOnce: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Never>?
-    private var sources: [DispatchSourceSignal]
+    private var sources: [any DispatchSourceSignal]
 
-    init(continuation: CheckedContinuation<Void, Never>, sources: [DispatchSourceSignal]) {
+    init(continuation: CheckedContinuation<Void, Never>, sources: [any DispatchSourceSignal]) {
         self.continuation = continuation
         self.sources = sources
     }
 
     func resume() {
         let cont: CheckedContinuation<Void, Never>?
-        let srcs: [DispatchSourceSignal]
+        let srcs: [any DispatchSourceSignal]
         lock.lock()
         cont = continuation
         continuation = nil

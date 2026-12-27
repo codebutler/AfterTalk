@@ -10,7 +10,7 @@
 // dependencies, ensuring Classic Mac browsers (which do not support HTTP compression)
 // always receive uncompressed response bodies.
 
-import Foundation
+public import Foundation
 
 /// Errors thrown by ``HTTPDecompressor`` when inflating gzip, zlib, or raw DEFLATE
 /// HTTP response bodies (RFC 9110 §8.4).

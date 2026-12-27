@@ -9,7 +9,7 @@
 // (no regular expressions) and is compiled cross-platform so unit tests
 // and macOS visual QA previews run identically everywhere.
 
-import Foundation
+public import Foundation
 
 /// An opaque 24-bit sRGB color value parsed from a Linux desktop theme file.
 ///

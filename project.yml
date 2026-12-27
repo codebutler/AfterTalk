@@ -83,6 +83,12 @@ settings:
       - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
       - "-Xcc"
       - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+      - "-enable-upcoming-feature"
+      - "InternalImportsByDefault"
+      - "-enable-upcoming-feature"
+      - "MemberImportVisibility"
+      - "-enable-upcoming-feature"
+      - "ExistentialAny"
 
 targets:
   # Shipping application: the Platinum GUI, also hosting the AfterTalkFS FSKit
@@ -375,6 +381,9 @@ targets:
       base:
         PRODUCT_NAME: AFPServer
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
@@ -402,6 +411,9 @@ targets:
       base:
         PRODUCT_NAME: AFPProtocol
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
         # Pass C module maps from swift-nio packages (needed for static library compilation)
     dependencies:
       - target: AppleTalkCore
@@ -429,6 +441,9 @@ targets:
       base:
         PRODUCT_NAME: AppleTalkCore
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
         # Pass C module maps from swift-nio packages (needed for static library compilation)
     dependencies:
       - target: Utilities
@@ -452,6 +467,9 @@ targets:
       base:
         PRODUCT_NAME: AppleNetworkAssistant
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
     dependencies:
       - target: AppleTalkCore
       - target: Utilities
@@ -474,6 +492,8 @@ targets:
       - target: Utilities
       - package: swift-log
         product: Logging
+      - package: swift-nio
+        product: NIOCore
 
   AppleTalkP2P:
     type: library.static
@@ -517,6 +537,9 @@ targets:
       base:
         PRODUCT_NAME: PAPProtocol
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
     dependencies:
       - target: AppleTalkCore
       - target: Utilities
@@ -538,6 +561,9 @@ targets:
       base:
         PRODUCT_NAME: MacIPGateway
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
     dependencies:
       - target: AppleTalkCore
       - target: Utilities
@@ -559,6 +585,9 @@ targets:
       base:
         PRODUCT_NAME: PPCToolbox
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
@@ -581,6 +610,10 @@ targets:
       base:
         PRODUCT_NAME: TimeServer
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-enable-upcoming-feature"
+          - "NonisolatedNonsendingByDefault"
     dependencies:
       - target: AppleTalkCore
       - target: Utilities
@@ -602,6 +635,9 @@ targets:
       base:
         PRODUCT_NAME: ARAPServer
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
     dependencies:
       - target: AppleTalkCore
       - target: AppleTalkRouter
@@ -625,6 +661,9 @@ targets:
       base:
         PRODUCT_NAME: NetBootServer
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
     dependencies:
       - target: AFPServer
       - target: Utilities
@@ -645,6 +684,10 @@ targets:
       base:
         PRODUCT_NAME: RetroProxy
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-enable-upcoming-feature"
+          - "NonisolatedNonsendingByDefault"
     dependencies:
       - package: swift-log
         product: Logging
@@ -667,6 +710,11 @@ targets:
       base:
         PRODUCT_NAME: Utilities
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
+          - "-enable-upcoming-feature"
+          - "NonisolatedNonsendingByDefault"
     dependencies:
       - package: swift-binary-parsing
         product: BinaryParsing
@@ -684,6 +732,11 @@ targets:
       base:
         PRODUCT_NAME: ClassicMacArchives
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
+          - "-enable-upcoming-feature"
+          - "NonisolatedNonsendingByDefault"
     dependencies:
       - target: Utilities
 
@@ -698,6 +751,11 @@ targets:
       base:
         PRODUCT_NAME: Shared
         DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
+          - "-enable-upcoming-feature"
+          - "NonisolatedNonsendingByDefault"
     dependencies:
       - package: swift-log
         product: Logging

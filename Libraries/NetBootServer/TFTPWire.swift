@@ -15,9 +15,9 @@
 // - RFC 2349: TFTP Timeout Interval and Transfer Size Options, May 1998 (§2, §3)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - Protocol Constants

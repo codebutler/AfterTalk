@@ -178,7 +178,7 @@ final class TimeServerService {
         isStarting = true
         statusMessage = "Starting Network Time Server..."
 
-        let timeLordIO: AppleTalkDatagramIO?
+        let timeLordIO: (any AppleTalkDatagramIO)?
         if startTimeLord {
             do {
                 let transport = try AppleTalkDatagramOpener.resolveTransport(interface: effectiveInterface)

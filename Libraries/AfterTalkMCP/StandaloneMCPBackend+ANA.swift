@@ -10,7 +10,7 @@
 
 #if !os(WASI)
 import Foundation
-import MCP
+public import MCP
 import AppleTalkCore
 import AppleNetworkAssistant
 import Shared
@@ -546,3 +546,4 @@ extension StandaloneMCPBackend {
     }
 }
 #endif
+import AFPSession

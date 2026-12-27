@@ -8,6 +8,7 @@ import CImGui
 import AFPProtocol
 import ClassicMacArchives
 import Foundation
+import Utilities
 
 @MainActor
 struct FileBrowserScreen: Screen {

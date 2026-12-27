@@ -8,9 +8,9 @@
 // - High-level router & zone list discovery over any AppleTalkDatagramIO
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Utilities
 
@@ -881,7 +881,7 @@ public enum AppleTalkZoneDiscovery {
     /// then fetch `GetMyZone` (if needed) and paginated `GetZoneList` from `A-ROUTER`.
     /// Fast on zoneless networks (~450ms total timeout with 1 retry).
     public static func discoverRouterAndZones(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         replySocket: UInt8,
         probeTimeout: Duration = .milliseconds(450),
         queryTimeout: Duration = .milliseconds(1200)
@@ -900,7 +900,7 @@ public enum AppleTalkZoneDiscovery {
     /// 4. Configure `router` on `LocalAppleTalkService` (when applicable) and optionally fetch zones.
     public static func acquireRoutedAddress(
         interface: String,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         replySocket: UInt8,
         preferredZone: String = "",
         fetchZoneList: Bool = true,
@@ -923,7 +923,7 @@ public enum AppleTalkZoneDiscovery {
 
     internal static func acquireRoutedAddress(
         interface: String,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         inbox: AppleTalkDatagramInbox?,
         replySocket: UInt8,
         preferredZone: String = "",
@@ -956,7 +956,7 @@ public enum AppleTalkZoneDiscovery {
 
         // Re-acquire inside THIS-NET-RANGE if our provisional address is outside the cable's range.
         if !isSelfAddressing,
-           io is AppleTalkFrameIO,
+           io is any AppleTalkFrameIO,
            !router.networkRange.contains(localAddress.network) {
             let cableRange = router.networkRange.start...router.networkRange.end
             localAddress = try await AppleTalkAddressAcquirer.acquire(
@@ -1003,7 +1003,7 @@ public enum AppleTalkZoneDiscovery {
     /// Perform an NBP lookup using `BrRq` unicast to `A-ROUTER` when a router is known,
     /// or broadcast `LkUp` on a zoneless link (*Inside AppleTalk* Ch. 7 pp. 7-9–7-11).
     public static func nbpLookup(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         localAddress: AppleTalkAddress,
         replySocket: UInt8,
         router: AppleTalkRouterInfo?,
@@ -1098,7 +1098,7 @@ public enum AppleTalkZoneDiscovery {
 
     /// Probe for `A-ROUTER` using ZIP `GetNetInfo` (DDP type 6, socket 6) and RTMP Request (DDP type 5, socket 1).
     public static func probeRouter(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         replySocket: UInt8,
         preferredZone: String = "",
         timeout: Duration = .milliseconds(450)
@@ -1113,7 +1113,7 @@ public enum AppleTalkZoneDiscovery {
     }
 
     internal static func probeRouter(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         inbox: AppleTalkDatagramInbox?,
         replySocket: UInt8,
         preferredZone: String = "",
@@ -1192,7 +1192,7 @@ public enum AppleTalkZoneDiscovery {
     /// and paginate `GetZoneList` (starting at `startIndex = 1`) from that exact router.
     public static func fetchZones(
         from router: AppleTalkRouterInfo,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         replySocket: UInt8,
         timeout: Duration = .milliseconds(1200)
     ) async -> AppleTalkZoneDiscoveryResult {
@@ -1201,7 +1201,7 @@ public enum AppleTalkZoneDiscovery {
 
     internal static func fetchZones(
         from router: AppleTalkRouterInfo,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         inbox: AppleTalkDatagramInbox?,
         replySocket: UInt8,
         timeout: Duration = .milliseconds(1200)
@@ -1220,7 +1220,7 @@ public enum AppleTalkZoneDiscovery {
     /// Honors the `OnlyOneZone` optimization from `GetNetInfo` (Inside AppleTalk Ch. 8 p. 8-17).
     public static func fetchLocalZones(
         from router: AppleTalkRouterInfo,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         replySocket: UInt8,
         timeout: Duration = .milliseconds(1200)
     ) async -> AppleTalkZoneDiscoveryResult {
@@ -1229,7 +1229,7 @@ public enum AppleTalkZoneDiscovery {
 
     internal static func fetchLocalZones(
         from router: AppleTalkRouterInfo,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         inbox: AppleTalkDatagramInbox?,
         replySocket: UInt8,
         timeout: Duration = .milliseconds(1200)
@@ -1250,7 +1250,7 @@ public enum AppleTalkZoneDiscovery {
     private static func fetchZoneList(
         function: UInt8,
         from router: AppleTalkRouterInfo,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         inbox: AppleTalkDatagramInbox?,
         replySocket: UInt8,
         timeout: Duration
@@ -1330,7 +1330,7 @@ public enum AppleTalkZoneDiscovery {
         function: UInt8,
         startIndex: UInt16,
         router: AppleTalkAddress,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         inbox: AppleTalkDatagramInbox?,
         replySocket: UInt8,
         timeout: Duration
@@ -1378,7 +1378,7 @@ public enum AppleTalkZoneDiscovery {
 
     /// Read one datagram from `io`, respecting `deadline` even on parking devices (`QueuedFrameDevice` / `AppleTalkSocket` / `XPCDDPDatagramIO`).
     private static func readDDP(
-        from io: AppleTalkDatagramIO,
+        from io: any AppleTalkDatagramIO,
         inbox: AppleTalkDatagramInbox? = nil,
         until deadline: ContinuousClock.Instant
     ) async throws -> AppleTalkDatagram? {

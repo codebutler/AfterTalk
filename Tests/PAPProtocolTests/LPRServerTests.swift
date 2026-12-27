@@ -62,12 +62,12 @@ private final class RawTCPAccumulator: ChannelInboundHandler, @unchecked Sendabl
     private let lock = NSLock()
     private var received = Data()
     private var eof = false
-    private var waiters: [(minBytes: Int, waitForEOF: Bool, cont: CheckedContinuation<Data, Error>)] = []
+    private var waiters: [(minBytes: Int, waitForEOF: Bool, cont: CheckedContinuation<Data, any Error>)] = []
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var buf = unwrapInboundIn(data)
         guard let bytes = buf.readBytes(length: buf.readableBytes), !bytes.isEmpty else { return }
-        let satisfied = lock.withLock { () -> [(Data, CheckedContinuation<Data, Error>)] in
+        let satisfied = lock.withLock { () -> [(Data, CheckedContinuation<Data, any Error>)] in
             received.append(contentsOf: bytes)
             return popSatisfiedLocked()
         }
@@ -89,7 +89,7 @@ private final class RawTCPAccumulator: ChannelInboundHandler, @unchecked Sendabl
     }
 
     private func markEOF() {
-        let satisfied = lock.withLock { () -> [(Data, CheckedContinuation<Data, Error>)] in
+        let satisfied = lock.withLock { () -> [(Data, CheckedContinuation<Data, any Error>)] in
             guard !eof else { return [] }
             eof = true
             var ready = popSatisfiedLocked()
@@ -147,9 +147,9 @@ private final class RawTCPAccumulator: ChannelInboundHandler, @unchecked Sendabl
         }
     }
 
-    private func popSatisfiedLocked() -> [(Data, CheckedContinuation<Data, Error>)] {
-        var ready: [(Data, CheckedContinuation<Data, Error>)] = []
-        var stillWaiting: [(minBytes: Int, waitForEOF: Bool, cont: CheckedContinuation<Data, Error>)] = []
+    private func popSatisfiedLocked() -> [(Data, CheckedContinuation<Data, any Error>)] {
+        var ready: [(Data, CheckedContinuation<Data, any Error>)] = []
+        var stillWaiting: [(minBytes: Int, waitForEOF: Bool, cont: CheckedContinuation<Data, any Error>)] = []
         for w in waiters {
             if w.waitForEOF {
                 if eof {

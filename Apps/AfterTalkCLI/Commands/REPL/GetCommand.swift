@@ -8,6 +8,7 @@ import Foundation
 import AFPProtocol
 import Shared
 import Utilities
+import AFPSession
 
 struct Get: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "get", abstract: "Download file or directory")

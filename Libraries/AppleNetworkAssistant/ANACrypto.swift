@@ -25,9 +25,9 @@
 //   - FIPS PUB 197 (Advanced Encryption Standard — AES-128)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Utilities
 
@@ -761,8 +761,8 @@ public enum ANACrypto {
         guard salt.count >= 2 else { return nil }
         return password.withCString { pwPtr in
             salt.withCString { saltPtr in
-                guard let out = Darwin.crypt(pwPtr, saltPtr) else { return nil }
-                return String(cString: out)
+                guard let out = unsafe Darwin.crypt(pwPtr, saltPtr) else { return nil }
+                return unsafe String(cString: out)
             }
         }
         #else

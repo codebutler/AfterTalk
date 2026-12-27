@@ -4,7 +4,7 @@
 // Configuration, capability profiles, and runtime options for AfterTalkMCP.
 
 #if !os(WASI)
-import Foundation
+public import Foundation
 
 /// Logical MCP tool groups that can be selectively enabled via `--profile`.
 public enum MCPProfile: String, CaseIterable, Codable, Hashable, Sendable {

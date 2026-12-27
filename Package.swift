@@ -75,6 +75,7 @@ var packageTargets: [Target] = [
             "AppleTalkCore",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ],
         path: "Libraries/AppleTalkRouter"
     ),
@@ -626,11 +627,52 @@ if enableGUI {
     )
 }
 
-// Enforce warnings-as-errors (SE-0443) on every AfterTalk Swift target.
+/// Pure-Swift protocol, codec, and archive libraries hardened with SE-0458
+/// strict memory safety (`.strictMemorySafety()`).
+let strictMemorySafetyTargets: Set<String> = [
+    "Shared",
+    "Utilities",
+    "ClassicMacArchives",
+    "AFPProtocol",
+    "AFPServer",
+    "AppleTalkCore",
+    "PAPProtocol",
+    "AppleNetworkAssistant",
+    "PPCToolbox",
+    "NetBootServer",
+    "MacIPGateway",
+    "ARAPServer",
+]
+
+/// Targets audited and enabled for SE-0461 (`NonisolatedNonsendingByDefault`).
+/// These targets are either purely synchronous (`ClassicMacArchives`) or contain
+/// only actor-isolated / lightweight continuation-bridged `async` methods, so
+/// inheriting caller isolation cannot block `@MainActor` or cooperative threads.
+let nonisolatedNonsendingTargets: Set<String> = [
+    "Shared",
+    "Utilities",
+    "ClassicMacArchives",
+    "RetroProxy",
+    "TimeServer",
+]
+
+// Enforce warnings-as-errors (SE-0443) and Swift 6.2 compile-time hardening
+// (SE-0409, SE-0444, SE-0335, plus SE-0458 on protocol/parser targets and
+// SE-0461 on audited targets) on every AfterTalk Swift target.
 for target in packageTargets {
-    target.swiftSettings = (target.swiftSettings ?? []) + [
+    var settings: [SwiftSetting] = [
         .treatAllWarnings(as: .error),
+        .enableUpcomingFeature("InternalImportsByDefault"),
+        .enableUpcomingFeature("MemberImportVisibility"),
+        .enableUpcomingFeature("ExistentialAny"),
     ]
+    if strictMemorySafetyTargets.contains(target.name) {
+        settings.append(.strictMemorySafety())
+    }
+    if nonisolatedNonsendingTargets.contains(target.name) {
+        settings.append(.enableUpcomingFeature("NonisolatedNonsendingByDefault"))
+    }
+    target.swiftSettings = (target.swiftSettings ?? []) + settings
 }
 
 let package = Package(

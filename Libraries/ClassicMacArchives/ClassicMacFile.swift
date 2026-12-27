@@ -5,11 +5,11 @@
 // format detection for Classic Mac OS archives and disk images (WASI/Linux/macOS safe).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import Utilities
+public import Utilities
 
 /// Errors thrown when decoding, decompressing, or inspecting Classic Mac archives and disk images.
 ///

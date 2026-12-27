@@ -4,9 +4,9 @@
 // Bounded in-memory cache mapping FUSE node IDs (root = 1) <-> AFP node IDs (root = 2)
 // and parent-directory + name lookups for mounted Classic Mac AFP volumes.
 
-import Foundation
-import AFPProtocol
-import Utilities
+public import Foundation
+public import AFPProtocol
+public import Utilities
 
 /// Cached metadata for an AFP file or directory exposed via FUSE.
 public struct AFPFuseItem: Sendable {

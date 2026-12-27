@@ -39,17 +39,17 @@ public enum AppleTalkAddressAcquirer {
     /// - Throws: ``AppleTalkIOError/addressAcquisitionFailed`` if every candidate collides.
     public static func acquire(
         interface: String,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         probeCount: Int = defaultProbeCount,
         probeIntervalSeconds: Double = defaultProbeIntervalSeconds,
         maxCandidateAttempts: Int = 10,
         networkRange: ClosedRange<UInt16> = startupNetworkRange
     ) async throws -> AppleTalkAddress {
-        guard let frameIO = io as? AppleTalkFrameIO else {
+        guard let frameIO = io as? any AppleTalkFrameIO else {
             return AppleTalkAddress(network: 0, node: 1, socket: 0)
         }
         let sourceMac: MacAddress
-        if let provider = io as? AppleTalkHardwareAddressProviding {
+        if let provider = io as? any AppleTalkHardwareAddressProviding {
             sourceMac = try MacAddress(bytes: await provider.hardwareAddress())
         } else {
             #if os(WASI)
@@ -98,7 +98,7 @@ public enum AppleTalkAddressAcquirer {
     }
 
     private static func waitForAARPConflict(
-        frameIO: AppleTalkFrameIO,
+        frameIO: any AppleTalkFrameIO,
         localMac: MacAddress,
         protocolAddress: [UInt8],
         timeoutSeconds: Double

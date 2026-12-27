@@ -24,12 +24,12 @@
 //   - Teardown via AR2 `LD`: `FUN_10004b14`
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Logging
-import AppleTalkCore
+public import AppleTalkCore
 
 private let sessionLogger = Logger(label: "com.codebutler.aftertalk.arap.session")
 

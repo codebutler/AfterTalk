@@ -6,7 +6,7 @@
 // - `aft proxy http`  — run the Retro HTTP Proxy standalone
 // - `aft proxy tls`   — run the Retro TLS Bridge standalone
 
-import ArgumentParser
+public import ArgumentParser
 import Foundation
 import RetroProxy
 #if canImport(Darwin)
@@ -316,16 +316,16 @@ struct ProxyCommand: AsyncParsableCommand {
 private final class ProxyShutdownOnce: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Never>?
-    private var sources: [DispatchSourceSignal]
+    private var sources: [any DispatchSourceSignal]
 
-    init(continuation: CheckedContinuation<Void, Never>, sources: [DispatchSourceSignal]) {
+    init(continuation: CheckedContinuation<Void, Never>, sources: [any DispatchSourceSignal]) {
         self.continuation = continuation
         self.sources = sources
     }
 
     func resume() {
         let cont: CheckedContinuation<Void, Never>?
-        let srcs: [DispatchSourceSignal]
+        let srcs: [any DispatchSourceSignal]
         lock.lock()
         cont = continuation
         continuation = nil

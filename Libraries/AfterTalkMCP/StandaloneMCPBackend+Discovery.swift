@@ -8,7 +8,7 @@
 
 #if !os(WASI)
 import Foundation
-import MCP
+public import MCP
 import AppleTalkCore
 import AFPProtocol
 import AFPSession
@@ -550,3 +550,6 @@ extension StandaloneMCPBackend {
     }
 }
 #endif
+import AppleTalkP2P
+import AppleTalkRouter
+import MacIPGateway

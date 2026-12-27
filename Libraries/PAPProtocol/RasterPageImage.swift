@@ -21,9 +21,9 @@
 //   File Trailer (§7.5.5).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - RGBA Color & Subtractive Blending
@@ -462,12 +462,10 @@ public enum RasterPageEncoder {
         let rowBytes = page.width * 4
         var scanlines = [UInt8]()
         scanlines.reserveCapacity(page.height * (1 + rowBytes))
-        page.rgba.withUnsafeBufferPointer { src in
-            for y in 0..<page.height {
-                scanlines.append(0) // Filter type 0 (None)
-                let start = y * rowBytes
-                scanlines.append(contentsOf: src[start..<(start + rowBytes)])
-            }
+        for y in 0..<page.height {
+            scanlines.append(0) // Filter type 0 (None)
+            let start = y * rowBytes
+            scanlines.append(contentsOf: page.rgba[start..<(start + rowBytes)])
         }
 
         // Compress scanlines into a standard RFC 1950 zlib stream (Fixed Huffman RLE/LZ77).
@@ -546,14 +544,12 @@ public enum RasterPageEncoder {
             let pixelCount = page.width * page.height
             var rgb = [UInt8]()
             rgb.reserveCapacity(pixelCount * 3)
-            page.rgba.withUnsafeBufferPointer { src in
-                var p = 0
-                while p < pixelCount * 4 {
-                    rgb.append(src[p])
-                    rgb.append(src[p + 1])
-                    rgb.append(src[p + 2])
-                    p += 4
-                }
+            var p = 0
+            while p < pixelCount * 4 {
+                rgb.append(page.rgba[p])
+                rgb.append(page.rgba[p + 1])
+                rgb.append(page.rgba[p + 2])
+                p += 4
             }
             let compressedRGB = zlibCompress(rgb, pixelStride: 3)
 

@@ -4,7 +4,7 @@
 // Cross-platform (macOS & Linux) privacy-preserving TelemetryDeck Ingest API v3
 // client for anonymous launch telemetry.
 
-import Foundation
+public import Foundation
 import Logging
 #if !os(WASI)
 import Crypto

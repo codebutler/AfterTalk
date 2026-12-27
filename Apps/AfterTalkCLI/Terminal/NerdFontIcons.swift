@@ -4,7 +4,7 @@
 // Nerd Font icon mappings for file type display
 
 import Foundation
-import Utilities
+public import Utilities
 
 /// Nerd Font icon mappings for common file types
 /// https://www.nerdfonts.com/cheat-sheet

@@ -10,6 +10,7 @@ import Foundation
 import CImGui
 import SwiftImGui
 import AppleTalkP2P
+import AppleTalkCore
 
 @MainActor
 struct P2PActivityScreen: Screen {

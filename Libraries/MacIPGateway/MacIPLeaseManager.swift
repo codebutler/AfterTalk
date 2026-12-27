@@ -4,8 +4,8 @@
 // Dynamic & static IPv4 <-> AppleTalk lease table with lease reuse, expiry,
 // gleaned DDP source updates, and NBP ARP cache integration.
 
-import Foundation
-import AppleTalkCore
+public import Foundation
+public import AppleTalkCore
 
 public enum MacIPLeaseKind: String, Sendable, Equatable, Codable {
     case dynamic

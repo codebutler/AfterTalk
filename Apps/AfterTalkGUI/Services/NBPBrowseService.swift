@@ -214,7 +214,7 @@ final class NBPBrowseService {
             mode = .standalone
         }
 
-        let io: AppleTalkDatagramIO
+        let io: any AppleTalkDatagramIO
         do {
             io = try AppleTalkDatagramOpener.make(
                 transport: transport,

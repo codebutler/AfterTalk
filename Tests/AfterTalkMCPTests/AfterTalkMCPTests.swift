@@ -630,7 +630,7 @@ struct AfterTalkMCPTests {
             let (s, _) = await MCPServerFactory.makeServer(backend: backend)
             return s
         }
-        await #expect(throws: Error.self) {
+        await #expect(throws: (any Error).self) {
             try await badHTTP.start()
         }
 

@@ -7,7 +7,7 @@
 
 #if !os(WASI)
 
-import Foundation
+public import Foundation
 import Dispatch
 import Logging
 import Utilities
@@ -32,7 +32,7 @@ public enum AURPError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .socketFailed(let op, let code):
-            let msg = String(cString: strerror(code))
+            let msg = unsafe String(cString: strerror(code))
             return "AURP \(op) failed (errno \(code): \(msg))"
         case .resolutionFailed(let host):
             return "Could not resolve AURP peer '\(host)'"
@@ -139,7 +139,7 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     private let lock = NSLock()
     private var fd: Int32 = -1
     private var peerAddr = sockaddr_in()
-    private var readSource: DispatchSourceRead?
+    private var readSource: (any DispatchSourceRead)?
     private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.aurp.rx", qos: .userInitiated)
 
     public init(peerHost: String, peerPort: UInt16 = AURPConstants.defaultPort, localPort: UInt16 = AURPConstants.defaultPort) {
@@ -175,9 +175,9 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
 
         do {
             var reuse: Int32 = 1
-            _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
             var reusePort: Int32 = 1
-            _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &reusePort, socklen_t(MemoryLayout<Int32>.size))
+            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &reusePort, socklen_t(MemoryLayout<Int32>.size))
 
             // Bind requested local port (default 387); if unprivileged bind on 387 fails with
             // EACCES/EPERM/EADDRINUSE, fall back to an ephemeral port so userspace peering works.
@@ -216,16 +216,14 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
                 while true {
                     var sender = sockaddr_in()
                     var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-                    let received = buf.withUnsafeMutableBytes { raw -> Int in
+                    let received = unsafe withMutableByteBuffer(&buf) { raw -> Int in
                         guard let base = raw.baseAddress else { return -1 }
-                        return withUnsafeMutablePointer(to: &sender) { ptr in
-                            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                                #if canImport(Darwin)
-                                return Darwin.recvfrom(sockFD, base, raw.count, 0, sa, &senderLen)
-                                #elseif canImport(Glibc)
-                                return Glibc.recvfrom(sockFD, base, raw.count, 0, sa, &senderLen)
-                                #endif
-                            }
+                        return unsafe withMutableSockAddr(&sender) { sa in
+                            #if canImport(Darwin)
+                            return unsafe Darwin.recvfrom(sockFD, base, raw.count, 0, sa, &senderLen)
+                            #elseif canImport(Glibc)
+                            return unsafe Glibc.recvfrom(sockFD, base, raw.count, 0, sa, &senderLen)
+                            #endif
                         }
                     }
                     if received > 0 {
@@ -272,16 +270,14 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         let (sockFD, dest) = lock.withLock { (fd, peerAddr) }
         guard sockFD >= 0 else { throw AURPError.notOpen }
         var target = dest
-        let sent = data.withUnsafeBytes { raw -> Int in
+        let sent = unsafe data.withUnsafeBytes { raw -> Int in
             guard let base = raw.baseAddress else { return 0 }
-            return withUnsafePointer(to: &target) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    #if canImport(Darwin)
-                    return Darwin.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    #elseif canImport(Glibc)
-                    return Glibc.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    #endif
-                }
+            return unsafe withSockAddr(&target) { sa in
+                #if canImport(Darwin)
+                return unsafe Darwin.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #elseif canImport(Glibc)
+                return unsafe Glibc.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                #endif
             }
         }
         if sent < 0 {
@@ -290,7 +286,7 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     }
 
     public func close() async {
-        let src = lock.withLock { () -> DispatchSourceRead? in
+        let src = lock.withLock { () -> (any DispatchSourceRead)? in
             let s = readSource
             readSource = nil
             fd = -1
@@ -307,14 +303,12 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
         addr.sin_addr = in_addr(s_addr: in_addr_t(INADDR_ANY).bigEndian)
-        return withUnsafePointer(to: &addr) { ptr -> Bool in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                #if canImport(Darwin)
-                return Darwin.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-                #elseif canImport(Glibc)
-                return Glibc.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-                #endif
-            }
+        return unsafe withSockAddr(&addr) { sa -> Bool in
+            #if canImport(Darwin)
+            return unsafe Darwin.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            #elseif canImport(Glibc)
+            return unsafe Glibc.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            #endif
         }
     }
 
@@ -323,7 +317,7 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     /// blocking `getaddrinfo(3)` onto a non-cooperative GCD queue.
     private static func resolveIPv4Async(host: String) async throws -> in_addr {
         var direct = in_addr()
-        if inet_pton(AF_INET, host, &direct) == 1 {
+        if unsafe inet_pton(AF_INET, host, &direct) == 1 {
             return direct
         }
         return try await withCheckedThrowingContinuation { continuation in
@@ -339,26 +333,26 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
 
     private static func resolveIPv4(host: String) throws -> in_addr {
         var direct = in_addr()
-        if inet_pton(AF_INET, host, &direct) == 1 {
+        if unsafe inet_pton(AF_INET, host, &direct) == 1 {
             return direct
         }
-        var hints = addrinfo()
-        hints.ai_family = AF_INET
+        var hints = unsafe addrinfo()
+        unsafe hints.ai_family = AF_INET
         #if canImport(Darwin)
-        hints.ai_socktype = SOCK_DGRAM
+        unsafe hints.ai_socktype = SOCK_DGRAM
         #elseif canImport(Glibc)
-        hints.ai_socktype = Int32(SOCK_DGRAM.rawValue)
+        unsafe hints.ai_socktype = Int32(SOCK_DGRAM.rawValue)
         #endif
         var result: UnsafeMutablePointer<addrinfo>?
-        let status = getaddrinfo(host, nil, &hints, &result)
-        guard status == 0, let first = result else {
+        let status = unsafe getaddrinfo(host, nil, &hints, &result)
+        guard status == 0, let first = unsafe result else {
             throw AURPError.resolutionFailed(host)
         }
-        defer { freeaddrinfo(result) }
-        guard let sa = first.pointee.ai_addr else {
+        defer { unsafe freeaddrinfo(result) }
+        guard let sa = unsafe first.pointee.ai_addr else {
             throw AURPError.resolutionFailed(host)
         }
-        let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+        let sin = unsafe sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { unsafe $0.pointee }
         return sin.sin_addr
     }
 
@@ -377,22 +371,18 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
             #endif
         }
         var target = peer
-        let connected = withUnsafePointer(to: &target) { ptr -> Int32 in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                #if canImport(Darwin)
-                return Darwin.connect(probe, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                #elseif canImport(Glibc)
-                return Glibc.connect(probe, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                #endif
-            }
+        let connected = unsafe withSockAddr(&target) { sa -> Int32 in
+            #if canImport(Darwin)
+            return unsafe Darwin.connect(probe, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            #elseif canImport(Glibc)
+            return unsafe Glibc.connect(probe, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            #endif
         }
         guard connected == 0 else { return nil }
         var local = sockaddr_in()
         var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let ok = withUnsafeMutablePointer(to: &local) { ptr -> Int32 in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                getsockname(probe, sa, &len)
-            }
+        let ok = unsafe withMutableSockAddr(&local) { sa -> Int32 in
+            unsafe getsockname(probe, sa, &len)
         }
         return ok == 0 ? local.sin_addr : nil
     }
@@ -474,7 +464,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     private var tickleTask: Task<Void, Never>?
     private var rxContinuation: AsyncStream<Data>.Continuation?
 
-    private var openWaiter: CheckedContinuation<Void, Error>?
+    private var openWaiter: CheckedContinuation<Void, any Error>?
     private var routesWaiter: CheckedContinuation<Void, Never>?
     private var zonesWaiter: CheckedContinuation<Void, Never>?
 

@@ -3,6 +3,8 @@
 
 import SwiftImGui
 import CImGui
+import AFPProtocol
+import Foundation
 
 @MainActor
 struct RenameDialog: Screen {

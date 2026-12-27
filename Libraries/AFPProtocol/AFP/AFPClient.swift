@@ -6,19 +6,19 @@
 
 import BinaryParsing
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import Utilities
+public import Utilities
 import Logging
-import AppleTalkCore
+public import AppleTalkCore
 
 /// AFP client for connecting to vintage Mac file servers
 public actor AFPClient {
     private let logger = Logger(label: "com.codebutler.aftertalk.afp")
 
-    private let transport: AFPTransport
+    private let transport: any AFPTransport
     private let transportKind: TransportKind
     private var isLoggedIn = false
     /// True when the server returned `-5041` (`pwdTooShortErr`), `-5042` (`pwdExpiredErr`), or
@@ -57,7 +57,7 @@ public actor AFPClient {
     private var openForks: [UInt16: OpenForkInfo] = [:]
 
     // Reentrancy guard for reconnect
-    private var reconnectTask: Task<Void, Error>?
+    private var reconnectTask: Task<Void, any Error>?
 
     struct OpenForkInfo {
         let volumeID: UInt16
@@ -88,12 +88,12 @@ public actor AFPClient {
     }
     #endif
 
-    public init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8 = 1, ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO) {
+    public init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8 = 1, ioFactory: @escaping @Sendable () throws -> any AppleTalkDatagramIO) {
         self.transport = AppleTalkTransport(interface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: ioFactory)
         self.transportKind = .appleTalk
     }
 
-    public init(transport: AFPTransport) {
+    public init(transport: any AFPTransport) {
         self.transport = transport
         if transport is AppleTalkTransport {
             self.transportKind = .appleTalk
@@ -205,7 +205,7 @@ public actor AFPClient {
             return try await existingTask.value
         }
 
-        let task = Task<Void, Error> {
+        let task = Task<Void, any Error> {
             logger.info("AFPClient.reconnect: starting")
             await self.disconnectInternal(keepEventStreams: true)
             try await self.connect()

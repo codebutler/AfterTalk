@@ -5,7 +5,7 @@
 // DSIFrameTransport implementation using SwiftNIO for direct TCP connections.
 // Handles TCP connection, DSI frame extraction, and frame queuing.
 
-import Foundation
+public import Foundation
 import Logging
 import NIOCore
 import NIOPosix
@@ -24,19 +24,19 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
     private let host: String
     private let port: UInt16
     private let unixSocketPath: String?
-    private let eventLoopGroup: EventLoopGroup
+    private let eventLoopGroup: any EventLoopGroup
 
-    private var channel: Channel?
+    private var channel: (any Channel)?
     private var isConnected = false
 
     /// Frames received from NIO handler, waiting for recv() callers
     private var frameQueue: [Data] = []
 
     /// Continuations waiting for frames from NIO handler
-    private var waiters: [CheckedContinuation<Data, Error>] = []
+    private var waiters: [CheckedContinuation<Data, any Error>] = []
 
     /// Error from channel closure
-    private var channelError: Error?
+    private var channelError: (any Error)?
 
     /// Monotonic generation incremented on connect/disconnect so stale callbacks
     /// from a closed channel never tear down a freshly reconnected channel.
@@ -70,7 +70,7 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
         frameQueue.removeAll()
 
         #if os(macOS)
-        os_log(.error, log: nioLog, "NIO DSI: Connecting to %{public}@:%{public}d", self.host, self.port)
+        unsafe os_log(.error, log: nioLog, "NIO DSI: Connecting to %{public}@:%{public}d", self.host, self.port)
         #endif
         logger.info("Connecting to \(self.host):\(self.port)")
 
@@ -90,7 +90,7 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
         do {
             if let socketPath = unixSocketPath {
                 #if os(macOS)
-                os_log(.error, log: nioLog, "NIO DSI: Unix socket: %{public}@", socketPath)
+                unsafe os_log(.error, log: nioLog, "NIO DSI: Unix socket: %{public}@", socketPath)
                 #endif
                 channel = try await bootstrap.connect(unixDomainSocketPath: socketPath).get()
             } else {
@@ -167,7 +167,7 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
         }
     }
 
-    private func handleError(_ error: Error?, generation: UInt64) {
+    private func handleError(_ error: (any Error)?, generation: UInt64) {
         guard generation == connectionGeneration else { return }
         isConnected = false
         channelError = error ?? DSIError.connectionClosed
@@ -188,9 +188,9 @@ private final class NIODSIFrameHandler: ChannelInboundHandler, @unchecked Sendab
 
     private var framer = DSIFramer()
     private let onFrame: @Sendable (Data) -> Void
-    private let onError: @Sendable (Error?) -> Void
+    private let onError: @Sendable ((any Error)?) -> Void
 
-    init(onFrame: @escaping @Sendable (Data) -> Void, onError: @escaping @Sendable (Error?) -> Void) {
+    init(onFrame: @escaping @Sendable (Data) -> Void, onError: @escaping @Sendable ((any Error)?) -> Void) {
         self.onFrame = onFrame
         self.onError = onError
     }
@@ -226,7 +226,7 @@ private final class NIODSIFrameHandler: ChannelInboundHandler, @unchecked Sendab
         context.fireChannelInactive()
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         onError(error)
         context.close(promise: nil)
     }

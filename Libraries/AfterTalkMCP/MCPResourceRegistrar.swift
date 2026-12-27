@@ -7,7 +7,7 @@
 
 #if !os(WASI)
 import Foundation
-import MCP
+public import MCP
 
 /// Registers all `aftertalk://` resources and URI templates on `MCP.Server`.
 public enum MCPResourceRegistrar {

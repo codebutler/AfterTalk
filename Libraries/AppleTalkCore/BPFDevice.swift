@@ -1,5 +1,5 @@
 #if os(macOS)
-import Foundation
+public import Foundation
 import Darwin
 import NIOConcurrencyHelpers
 
@@ -97,7 +97,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         let bufferCount = buffer.count
         let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            return Darwin.read(currentFD, baseAddress, bufferCount)
+            return unsafe Darwin.read(currentFD, baseAddress, bufferCount)
         }
 
         if bytesRead < 0 {
@@ -127,7 +127,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         let bufferCount = buffer.count
         let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            return Darwin.read(currentFD, baseAddress, bufferCount)
+            return unsafe Darwin.read(currentFD, baseAddress, bufferCount)
         }
 
         if bytesRead < 0 {
@@ -148,9 +148,9 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         guard !frame.isEmpty else { return }
         let currentFD = lock.withLock { fd }
         guard currentFD >= 0 else { throw BPFError.notOpen }
-        let written = frame.withUnsafeBytes { rawBuffer -> Int in
+        let written = unsafe frame.withUnsafeBytes { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            return Darwin.write(currentFD, baseAddress, frame.count)
+            return unsafe Darwin.write(currentFD, baseAddress, frame.count)
         }
         if written < 0 {
             throw BPFError.writeFailed(errno)
@@ -160,30 +160,30 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
     // MARK: - Configuration
 
     private func configureInterface(_ name: String) throws {
-        var ifr = ifreq()
+        var ifr = unsafe ifreq()
         let nameBytes = Array(name.utf8)
-        withUnsafeMutableBytes(of: &ifr.ifr_name) { rawBuffer in
-            rawBuffer.initializeMemory(as: UInt8.self, repeating: 0)
+        unsafe withUnsafeMutableBytes(of: &ifr.ifr_name) { rawBuffer in
+            _ = unsafe rawBuffer.initializeMemory(as: UInt8.self, repeating: 0)
             nameBytes.withUnsafeBytes { srcBuffer in
                 let count = min(nameBytes.count, rawBuffer.count - 1)
-                rawBuffer.copyBytes(from: srcBuffer.prefix(count))
+                unsafe rawBuffer.copyBytes(from: srcBuffer.prefix(count))
             }
         }
-        if ioctl(fd, BIOCSETIF, &ifr) < 0 {
+        if unsafe ioctl(fd, BIOCSETIF, &ifr) < 0 {
             throw BPFError.ioctlFailed("BIOCSETIF", errno)
         }
     }
 
     private func configureImmediateMode() throws {
         var immediate: UInt32 = 1
-        if ioctl(fd, BIOCIMMEDIATE, &immediate) < 0 {
+        if unsafe ioctl(fd, BIOCIMMEDIATE, &immediate) < 0 {
             throw BPFError.ioctlFailed("BIOCIMMEDIATE", errno)
         }
     }
 
     private func configureHeaderComplete() throws {
         var complete: UInt32 = 1
-        if ioctl(fd, BIOCSHDRCMPLT, &complete) < 0 {
+        if unsafe ioctl(fd, BIOCSHDRCMPLT, &complete) < 0 {
             throw BPFError.ioctlFailed("BIOCSHDRCMPLT", errno)
         }
     }
@@ -253,8 +253,8 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         ]
         let instructionCount = instructions.count
         try instructions.withUnsafeMutableBufferPointer { buffer in
-            var program = bpf_program(bf_len: UInt32(instructionCount), bf_insns: buffer.baseAddress)
-            if ioctl(fd, BIOCSETF, &program) < 0 {
+            var program = unsafe bpf_program(bf_len: UInt32(instructionCount), bf_insns: buffer.baseAddress)
+            if unsafe ioctl(fd, BIOCSETF, &program) < 0 {
                 if errno != EINVAL {
                     throw BPFError.ioctlFailed("BIOCSETF", errno)
                 }
@@ -264,7 +264,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 
     private func readBufferLength() throws -> Int {
         var length: UInt32 = 0
-        if ioctl(fd, BIOCGBLEN, &length) < 0 {
+        if unsafe ioctl(fd, BIOCGBLEN, &length) < 0 {
             throw BPFError.ioctlFailed("BIOCGBLEN", errno)
         }
         return Int(length)
@@ -282,7 +282,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         var offset = 0
         while offset + bpfStructSize <= safeLimit {
             let bpfHeader = buffer.withUnsafeBytes { rawBuffer in
-                rawBuffer.loadUnaligned(fromByteOffset: offset, as: bpf_hdr.self)
+                unsafe rawBuffer.loadUnaligned(fromByteOffset: offset, as: bpf_hdr.self)
             }
             let headerLength = Int(bpfHeader.bh_hdrlen)
             let capturedLength = Int(bpfHeader.bh_caplen)
@@ -309,7 +309,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         var offset = 0
         while offset + bpfStructSize <= safeLimit {
             let bpfHeader = buffer.withUnsafeBytes { rawBuffer in
-                rawBuffer.loadUnaligned(fromByteOffset: offset, as: bpf_hdr.self)
+                unsafe rawBuffer.loadUnaligned(fromByteOffset: offset, as: bpf_hdr.self)
             }
             let headerLength = Int(bpfHeader.bh_hdrlen)
             let capturedLength = Int(bpfHeader.bh_caplen)
@@ -332,7 +332,7 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
     private static func openBPFDevice() throws -> Int32 {
         for index in 0...255 {
             let path = "/dev/bpf\(index)"
-            let fd = Darwin.open(path, O_RDWR)
+            let fd = unsafe Darwin.open(path, O_RDWR)
             if fd >= 0 {
                 return fd
             }
@@ -393,10 +393,10 @@ private func IO(_ group: UInt8, _ num: UInt8) -> UInt {
     IOC(IOC_VOID, group, num, 0)
 }
 
-private let BIOCSETIF: UInt = IOW(0x42, 108, UInt(MemoryLayout<ifreq>.size))
+private let BIOCSETIF: UInt = IOW(0x42, 108, UInt(unsafe MemoryLayout<ifreq>.size))
 private let BIOCIMMEDIATE: UInt = IOW(0x42, 112, UInt(MemoryLayout<UInt32>.size))
 private let BIOCSHDRCMPLT: UInt = IOW(0x42, 117, UInt(MemoryLayout<UInt32>.size))
 private let BIOCPROMISC: UInt = IO(0x42, 105)
-private let BIOCSETF: UInt = IOW(0x42, 103, UInt(MemoryLayout<bpf_program>.size))
+private let BIOCSETF: UInt = IOW(0x42, 103, UInt(unsafe MemoryLayout<bpf_program>.size))
 private let BIOCGBLEN: UInt = IOR(0x42, 102, UInt(MemoryLayout<UInt32>.size))
 #endif

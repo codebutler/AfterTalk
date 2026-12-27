@@ -5,6 +5,7 @@
 
 import Foundation
 import AFPProtocol
+import Utilities
 
 @MainActor
 enum Formatters {
@@ -14,14 +15,14 @@ enum Formatters {
         return f
     }()
 
-    private static let fullDateFormatter: DateFormatter = {
-        let f = DateFormatter()
+    private static let fullDateFormatter: Foundation.DateFormatter = {
+        let f = Foundation.DateFormatter()
         f.dateFormat = "EEE, MMM d, yyyy, h:mm a"
         return f
     }()
 
-    private static let shortDateFormatter: DateFormatter = {
-        let f = DateFormatter()
+    private static let shortDateFormatter: Foundation.DateFormatter = {
+        let f = Foundation.DateFormatter()
         f.dateFormat = "M/d/yy h:mm a"
         return f
     }()

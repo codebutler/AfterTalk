@@ -18,9 +18,9 @@
 // - Mac OS 9.2.2 `System` -> `PACK 8` (`AevtMgr`) & `CarbonLib` PEF (`AEFlattenDesc`).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Utilities
 

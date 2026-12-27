@@ -6,9 +6,9 @@
 
 import BinaryParsing
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// AFP date conversion utilities

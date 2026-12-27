@@ -5,11 +5,11 @@
 // Provides caching, resource fork reading, and AppleDouble synthesis/parsing
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import Logging
+public import Logging
 import Shared
 import Utilities
 

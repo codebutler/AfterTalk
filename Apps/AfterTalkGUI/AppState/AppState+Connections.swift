@@ -141,7 +141,7 @@ extension AppState {
     }
 
     /// Construct the appropriate `AFPTransport` for `selection` honoring XPC helper settings.
-    private func makeAFPTransport(for selection: ServerSelection) -> AFPTransport {
+    private func makeAFPTransport(for selection: ServerSelection) -> any AFPTransport {
         let localNode = parsedGlobalLocalNode
         let useXPC: Bool = {
             switch selection.transport {
@@ -156,7 +156,7 @@ extension AppState {
                 interface: interface,
                 serverSLS: address,
                 localNode: localNode,
-                ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
                     #if os(macOS)
                     if useXPC { return XPCDDPDatagramIO() }
                     #endif
@@ -168,7 +168,7 @@ extension AppState {
                 interface: LToUDPConstants.interfaceString(group: group, port: port),
                 serverSLS: address,
                 localNode: localNode,
-                ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
                     LToUDPService(group: group, port: port)
                 }
             )
@@ -177,7 +177,7 @@ extension AppState {
                 interface: TashTalkConstants.interfaceString(device: device),
                 serverSLS: address,
                 localNode: localNode,
-                ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
                     TashTalkService(devicePath: device)
                 }
             )
@@ -190,7 +190,7 @@ extension AppState {
                 ),
                 serverSLS: address,
                 localNode: localNode,
-                ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
                     AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
                 }
             )
@@ -361,7 +361,7 @@ extension AppState {
         }
     }
 
-    private static func friendlyChangePasswordError(_ error: Error) -> String {
+    private static func friendlyChangePasswordError(_ error: any Error) -> String {
         if let afp = error as? AFPError, let code = afp.resultCode {
             switch AFPResultCode(rawValue: code) {
             case .userNotAuth:

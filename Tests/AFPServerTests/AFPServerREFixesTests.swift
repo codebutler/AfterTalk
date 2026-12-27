@@ -620,6 +620,72 @@ struct AFPServerREFixesTests {
         await server.stop()
         serverTask.cancel()
     }
+
+    @Test("FPRead and FPWrite safely decode odd-aligned Data slices without UnsafeRawPointer misalignment")
+    func fpReadWriteUnalignedDataSlices() async throws {
+        struct StubSession: AFPServerSession {
+            let sessionID: UInt8 = 1
+            let clientDescription = "stub"
+            func receiveCommand() async throws -> AFPIncomingCommand { throw CancellationError() }
+            func sendResponse(_ response: AFPServerResponse) async throws {}
+            func requestWriteData(bufferSize: Int) async throws -> Data { Data() }
+            func sendAttention(_ flags: UInt16) async throws {}
+            func close() async {}
+        }
+
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "AlignVol", volumeID: 1, rootPath: rootDir)
+        let handler = AFPSessionHandler(session: StubSession(), serverName: "AlignServer", volumes: [volume])
+
+        // Guest login
+        let loginResp = await handler.handleLogin(
+            Data(AFPWire.login(version: "AFP2.2", uam: "No User Authent", user: nil, password: nil))
+        )
+        #expect(loginResp.errorCode == 0)
+
+        // Open volume
+        let openVolResp = await handler.handleOpenVol(
+            Data(AFPWire.openVolume(name: Array("AlignVol".utf8), password: nil))
+        )
+        #expect(openVolResp.errorCode == 0)
+        let openedVol = try AFPWire.parseOpenVolume(Array(openVolResp.payload))
+        let volID = openedVol.volumeID
+
+        // Create file & open data fork
+        let fileName = Array("slice.bin".utf8)
+        let createResp = await handler.handleCreateFile(
+            Data(AFPWire.createFile(volume: volID, directory: 2, name: fileName))
+        )
+        #expect(createResp.errorCode == 0)
+        let openForkResp = await handler.handleOpenFork(
+            Data(AFPWire.openFork(volume: volID, directory: 2, name: fileName, resource: false, accessMode: 0x0003))
+        )
+        #expect(openForkResp.errorCode == 0)
+        let openedFork = try AFPWire.parseOpenFork(Array(openForkResp.payload), resource: false)
+        let forkRef = openedFork.fork
+
+        // Build FPWrite and FPRead payloads inside odd-offset Data slices (startIndex == 1 and 3)
+        let writeBody = Data("HelloUnalignedAFP!".utf8)
+        let rawWriteCmd = Data(AFPWire.write(fork: forkRef, offset: 0, count: Int32(writeBody.count)))
+        let oddWriteSlice = Data([0xEE]) + rawWriteCmd
+        let writePayload = oddWriteSlice.dropFirst(1)
+        #expect(writePayload.startIndex == 1)
+
+        let writeResp = await handler.handleWrite(writePayload, writeData: writeBody)
+        #expect(writeResp.errorCode == 0)
+        #expect(writeResp.payload.readInt32(at: 0) == Int32(writeBody.count))
+
+        let rawReadCmd = Data(AFPWire.read(fork: forkRef, offset: 5, count: 9))
+        let oddReadSlice = Data([0xAA, 0xBB, 0xCC]) + rawReadCmd
+        let readPayload = oddReadSlice.dropFirst(3)
+        #expect(readPayload.startIndex == 3)
+
+        let readResp = await handler.handleRead(readPayload)
+        #expect(readResp.errorCode == 0)
+        #expect(readResp.payload == Data("Unaligned".utf8))
+    }
 }
 
 #endif // !os(WASI)

@@ -27,9 +27,9 @@
 //   0x00 0xFC         Frame CRC Check Failed (v2.1+ with CRC checking; discard)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - Constants & URI Spec Parsing

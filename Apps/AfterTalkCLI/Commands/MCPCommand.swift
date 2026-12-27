@@ -208,7 +208,7 @@ struct MCPCommand: AsyncParsableCommand {
         await backend.shutdown()
     }
 
-    private func installShutdownHandler(onSignal: @escaping @Sendable () -> Void) -> DispatchSourceSignal? {
+    private func installShutdownHandler(onSignal: @escaping @Sendable () -> Void) -> (any DispatchSourceSignal)? {
         signal(SIGINT, SIG_IGN)
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global(qos: .utility))

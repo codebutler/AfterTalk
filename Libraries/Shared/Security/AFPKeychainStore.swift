@@ -9,7 +9,7 @@
 
 #if os(macOS)
 import Foundation
-import Security
+public import Security
 
 public enum AFPKeychainStore {
     public static let serviceName = "com.codebutler.aftertalk.afp"
@@ -27,17 +27,17 @@ public enum AFPKeychainStore {
     /// current process's code signature (already expanded with Team/App prefix).
     public static func sharedAccessGroup() -> String? {
         var code: SecCode?
-        guard SecCodeCopySelf([], &code) == errSecSuccess, let selfCode = code else {
+        guard unsafe SecCodeCopySelf([], &code) == errSecSuccess, let selfCode = code else {
             return nil
         }
         var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(selfCode, [], &staticCode) == errSecSuccess,
+        guard unsafe SecCodeCopyStaticCode(selfCode, [], &staticCode) == errSecSuccess,
               let selfStaticCode = staticCode else {
             return nil
         }
         var infoCF: CFDictionary?
         let flags = SecCSFlags(rawValue: kSecCSSigningInformation)
-        guard SecCodeCopySigningInformation(selfStaticCode, flags, &infoCF) == errSecSuccess,
+        guard unsafe SecCodeCopySigningInformation(selfStaticCode, flags, &infoCF) == errSecSuccess,
               let info = infoCF as? [String: Any],
               let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
               let groups = entitlements["keychain-access-groups"] as? [String],
@@ -102,7 +102,7 @@ public enum AFPKeychainStore {
                 kSecMatchLimit as String: kSecMatchLimitOne
             ]
             var result: CFTypeRef?
-            let status = SecItemCopyMatching(dpQuery as CFDictionary, &result)
+            let status = unsafe SecItemCopyMatching(dpQuery as CFDictionary, &result)
             if status == errSecSuccess, let data = result as? Data {
                 return String(data: data, encoding: .utf8)
             }
@@ -117,7 +117,7 @@ public enum AFPKeychainStore {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(legacyQuery as CFDictionary, &result)
+        let status = unsafe SecItemCopyMatching(legacyQuery as CFDictionary, &result)
         guard status == errSecSuccess, let data = result as? Data else {
             return nil
         }
@@ -198,7 +198,7 @@ public enum AFPKeychainStore {
                 kSecMatchLimit as String: kSecMatchLimitOne
             ]
             var result: CFTypeRef?
-            let status = SecItemCopyMatching(dpQuery as CFDictionary, &result)
+            let status = unsafe SecItemCopyMatching(dpQuery as CFDictionary, &result)
             if status == errSecSuccess, let data = result as? Data {
                 return String(data: data, encoding: .utf8)
             }
@@ -212,7 +212,7 @@ public enum AFPKeychainStore {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(legacyQuery as CFDictionary, &result)
+        let status = unsafe SecItemCopyMatching(legacyQuery as CFDictionary, &result)
         guard status == errSecSuccess, let data = result as? Data else {
             return nil
         }

@@ -396,13 +396,13 @@ private actor LoopbackRequestRecorder {
 private final class LoopbackTelemetryServer: @unchecked Sendable {
     let port: Int
     private let group: MultiThreadedEventLoopGroup
-    private let channel: Channel
+    private let channel: any Channel
     private let recorder: LoopbackRequestRecorder
 
     private init(
         port: Int,
         group: MultiThreadedEventLoopGroup,
-        channel: Channel,
+        channel: any Channel,
         recorder: LoopbackRequestRecorder
     ) {
         self.port = port

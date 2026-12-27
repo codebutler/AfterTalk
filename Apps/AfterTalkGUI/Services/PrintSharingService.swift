@@ -337,7 +337,7 @@ final class PrintSharingService {
         // Prepare shared IO or XPC per-socket factory
         enum PAPTransportSetup {
             case none
-            case sharedIO(AppleTalkDatagramIO)
+            case sharedIO(any AppleTalkDatagramIO)
             case xpcFactory
         }
 

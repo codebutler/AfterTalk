@@ -549,7 +549,7 @@ final class AppleTalkInspectorService {
         forInterface iface: String,
         replySocket: UInt8,
         useXPC: Bool
-    ) -> AppleTalkDatagramIO? {
+    ) -> (any AppleTalkDatagramIO)? {
         guard let transport = try? AppleTalkDatagramOpener.resolveTransport(interface: iface) else {
             return nil
         }

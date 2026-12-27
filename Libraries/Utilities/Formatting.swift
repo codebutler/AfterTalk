@@ -4,9 +4,9 @@
 // Common formatting utilities for sizes, dates, and strings
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - Size Formatting

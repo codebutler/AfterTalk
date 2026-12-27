@@ -18,14 +18,14 @@
 //   `.InitCOWShadowMap @ 0x10001ab4` (128 KiB COW bands).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Logging
 #if !os(WASI)
 import AFPServer
-import Utilities
+public import Utilities
 #endif
 
 // MARK: - Discovered Image Set & Shadow Allocation Models
@@ -136,15 +136,15 @@ public enum NetBootImageError: Error, LocalizedError, Sendable {
 /// Thread-safe box capturing an early bind/startup error thrown by `AFPServerCore.start()`.
 private final class AFPStartupErrorBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var storedError: Error?
+    private var storedError: (any Error)?
 
-    func record(_ error: Error) {
+    func record(_ error: any Error) {
         lock.lock()
         storedError = error
         lock.unlock()
     }
 
-    var error: Error? {
+    var error: (any Error)? {
         lock.lock()
         defer { lock.unlock() }
         return storedError
@@ -347,7 +347,7 @@ public actor NetBootImageManager {
         var plistDict: [String: Any]? = nil
         if fm.fileExists(atPath: plistURL.path),
            let data = try? Data(contentsOf: plistURL),
-           let parsed = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
+           let parsed = try? unsafe PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
             plistDict = parsed
         }
 
@@ -374,7 +374,7 @@ public actor NetBootImageManager {
         for rel in candidateBooters {
             let full = directory.appendingPathComponent(rel)
             var isDir: ObjCBool = false
-            if fm.fileExists(atPath: full.path, isDirectory: &isDir), !isDir.boolValue {
+            if unsafe fm.fileExists(atPath: full.path, isDirectory: &isDir), !isDir.boolValue {
                 foundBooterRel = rel
                 booterSize = fileSize(at: full)
                 break

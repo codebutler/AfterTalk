@@ -9,9 +9,9 @@
 //   - Server -> Client (S2CIV): "CJalbert" (43 4A 61 6C 62 65 72 74)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 #if canImport(Security)
@@ -51,7 +51,7 @@ public enum DHXConstants {
         var bytes = [UInt8](repeating: 0, count: count)
         var filled = false
         #if canImport(Security)
-        if SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess {
+        if unsafe SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess {
             filled = true
         }
         #endif

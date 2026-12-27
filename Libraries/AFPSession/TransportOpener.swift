@@ -7,9 +7,9 @@
 
 #if !os(WASI)
 import Foundation
-import AppleTalkCore
-import AFPProtocol
-import Shared
+public import AppleTalkCore
+public import AFPProtocol
+public import Shared
 import Logging
 
 private let transportOpenerLogger = Logger(label: "com.codebutler.aftertalk.transport")
@@ -305,7 +305,7 @@ public struct StandaloneServiceFactory: ServiceFactory, Sendable {
         }
     }
 
-    public func watchServers(transport: NetworkTransport) -> AsyncThrowingStream<[AppleTalkServer], Error> {
+    public func watchServers(transport: NetworkTransport) -> AsyncThrowingStream<[AppleTalkServer], any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -438,7 +438,7 @@ public struct StandaloneServiceFactory: ServiceFactory, Sendable {
         transport: NetworkTransport,
         serverAddress: AppleTalkAddress?,
         localNode: UInt8?
-    ) -> AFPTransport {
+    ) -> any AFPTransport {
         switch transport {
         case .tcp(let host, let port):
             let frameTransport = NIODSIFrameTransport(host: host, port: port)
@@ -560,7 +560,7 @@ public struct XPCServiceFactory: ServiceFactory, Sendable {
         }
     }
 
-    public func watchServers(transport: NetworkTransport) -> AsyncThrowingStream<[AppleTalkServer], Error> {
+    public func watchServers(transport: NetworkTransport) -> AsyncThrowingStream<[AppleTalkServer], any Error> {
         AsyncThrowingStream { continuation in
             continuation.finish(throwing: ServiceFactoryError.watchNotSupported)
         }
@@ -570,7 +570,7 @@ public struct XPCServiceFactory: ServiceFactory, Sendable {
         transport: NetworkTransport,
         serverAddress: AppleTalkAddress?,
         localNode: UInt8?
-    ) -> AFPTransport {
+    ) -> any AFPTransport {
         switch transport {
         case .tcp(let host, let port):
             let frameTransport = XPCDSIFrameTransport(host: host, port: port)

@@ -12,6 +12,7 @@ import SwiftImGui
 import AppleTalkCore
 import AppleNetworkAssistant
 import PPCToolbox
+import AfterTalkClient
 
 extension ScreenshotCapture {
     static func runANACaptureSequence(appState: AppState, outputDir: URL) async {

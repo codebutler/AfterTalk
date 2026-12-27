@@ -12,7 +12,7 @@
 // that could not be selected, and a delete sent to the directory being browsed
 // rather than the one the item was in.
 
-import AFPProtocol
+public import AFPProtocol
 import Foundation
 
 /// Identifies an item independently of its position in the list.

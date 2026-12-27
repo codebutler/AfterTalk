@@ -23,7 +23,7 @@ public actor AFPSessionHandler {
     let id: UInt32
     let config: AFPServerConfig
     private var serverName: String { config.serverName }
-    let volumes: [AFPServerVolume]
+    let volumes: [any AFPServerVolume]
     let shared: AFPServerSharedState
     let connectedSince = Date()
 
@@ -49,13 +49,13 @@ public actor AFPSessionHandler {
     var isGuest = false
     var username: String?
     var negotiatedVersion: String = "AFPVersion 2.1"
-    var openVolumes: [UInt16: AFPServerVolume] = [:]
+    var openVolumes: [UInt16: any AFPServerVolume] = [:]
     var openForks: [UInt16: OpenFork] = [:]
     var nextForkRef: UInt16 = 1
 
     struct OpenFork {
-        let volume: AFPServerVolume
-        let handle: ForkHandle
+        let volume: any AFPServerVolume
+        let handle: any ForkHandle
         let isResourceFork: Bool
         /// Opened with write access (AFP access mode bit 1).
         let canWrite: Bool
@@ -104,7 +104,7 @@ public actor AFPSessionHandler {
     /// AFP access mode bit 1: the fork is opened for writing.
     static let writeAccess: UInt16 = 0x0002
 
-    init(session: any AFPServerSession, id: UInt32, config: AFPServerConfig, volumes: [AFPServerVolume], shared: AFPServerSharedState) {
+    init(session: any AFPServerSession, id: UInt32, config: AFPServerConfig, volumes: [any AFPServerVolume], shared: AFPServerSharedState) {
         self.session = session
         self.id = id
         self.config = config
@@ -113,7 +113,7 @@ public actor AFPSessionHandler {
     }
 
     /// A session handler outside a running server (tests, a single session).
-    public init(session: any AFPServerSession, serverName: String, volumes: [AFPServerVolume]) {
+    public init(session: any AFPServerSession, serverName: String, volumes: [any AFPServerVolume]) {
         self.init(
             session: session, id: 0, config: AFPServerConfig(serverName: serverName, interface: "", localNode: 0),
             volumes: volumes, shared: AFPServerSharedState()
@@ -489,7 +489,7 @@ public actor AFPSessionHandler {
     /// walking each element and each ascent by directory ID. Ascending past
     /// the volume root is refused. Volumes only ever see one validated
     /// name, never a composed path.
-    func resolve(_ volume: AFPServerVolume, _ directoryID: UInt32, _ pathname: AFPPathname) async throws -> (directoryID: UInt32, name: String) {
+    func resolve(_ volume: any AFPServerVolume, _ directoryID: UInt32, _ pathname: AFPPathname) async throws -> (directoryID: UInt32, name: String) {
         var directory = directoryID
         var steps = pathname.steps[...]
         // Directory ID 1 is the root's parent: its one child is the volume
@@ -522,14 +522,14 @@ public actor AFPSessionHandler {
     }
 
     /// The object (directory ID, pathname) names, as its own parameters.
-    func lookUp(_ volume: AFPServerVolume, _ directoryID: UInt32, _ pathname: AFPPathname) async throws -> ServerFileInfo {
+    func lookUp(_ volume: any AFPServerVolume, _ directoryID: UInt32, _ pathname: AFPPathname) async throws -> ServerFileInfo {
         let (directory, name) = try await resolve(volume, directoryID, pathname)
         return try await volume.getFileDirParams(directoryID: directory, path: name)
     }
 
     /// Volume ID, directory ID and pathname at offset 2, resolved on an
     /// open volume: the volume, the holding directory and the single name.
-    func target(_ payload: Data) async throws -> (AFPServerVolume, UInt32, String, AFPRequestReader) {
+    func target(_ payload: Data) async throws -> (any AFPServerVolume, UInt32, String, AFPRequestReader) {
         var reader = AFPRequestReader(payload, at: 2)
         let volumeID = try reader.u16()
         let directoryID = try reader.u32()

@@ -5,9 +5,9 @@
 // Handles the complete Linux FUSE 7.31 filesystem ABI including file/dir CRUD,
 // rename/move, truncate, statfs, and Classic Mac resource-fork & FinderInfo xattrs.
 
-import Foundation
+public import Foundation
 import Logging
-import AFPProtocol
+public import AFPProtocol
 import Utilities
 
 /// Classic Mac extended attribute names exposed under the Linux `user.` xattr namespace.
@@ -1440,7 +1440,7 @@ public actor AFPFuseFileSystem {
         name.replacingOccurrences(of: ":", with: "/")
     }
 
-    private func encodeAFPError(_ error: Error, unique: UInt64) -> Data {
+    private func encodeAFPError(_ error: any Error, unique: UInt64) -> Data {
         if let errnoErr = error as? FuseErrnoError {
             return FuseOutHeader.encodeError(unique: unique, errno: errnoErr.errno)
         }

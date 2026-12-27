@@ -4,11 +4,11 @@
 // Main AFP server orchestrator that coordinates transport, sessions, and volumes.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 import AFPProtocol
 import Utilities
@@ -406,7 +406,7 @@ public actor AFPServerCore {
     #if os(macOS)
     private var bonjourAdvertiser: DSIBonjourAdvertiser?
     #endif
-    private var volumes: [AFPServerVolume] = []
+    private var volumes: [any AFPServerVolume] = []
     private let serverSignature: Data
 
     private struct Running {
@@ -436,8 +436,8 @@ public actor AFPServerCore {
     ///   `config.interface` with the platform's raw Ethernet device (NIO).
     public init(
         config: AFPServerConfig,
-        volumes: [AFPServerVolume],
-        ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil
+        volumes: [any AFPServerVolume],
+        ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = nil
     ) async throws {
         self.config = config
         self.volumes = volumes
@@ -516,7 +516,7 @@ public actor AFPServerCore {
     }
 
     /// Add a volume to the server
-    public func addVolume(_ volume: AFPServerVolume) {
+    public func addVolume(_ volume: any AFPServerVolume) {
         volumes.append(volume)
     }
 

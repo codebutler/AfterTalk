@@ -59,9 +59,9 @@ private actor FaultInjectingAFPTransport: AFPTransport {
     private var handler: AFPSessionHandler?
 
     private var dropped = false
-    private var dropError: Error = DSIError.connectionClosed
+    private var dropError: any Error = DSIError.connectionClosed
     private var remainingConnectFailures: Int = 0
-    private var connectFailureError: Error = DSIError.connectionClosed
+    private var connectFailureError: any Error = DSIError.connectionClosed
     private var reconnectDelay: Duration = .zero
     private var commandInFlight = false
     private var commandQueue: [CheckedContinuation<Void, Never>] = []
@@ -74,12 +74,12 @@ private actor FaultInjectingAFPTransport: AFPTransport {
         self.serverName = serverName
     }
 
-    func simulateDisconnect(error: Error = DSIError.connectionClosed) {
+    func simulateDisconnect(error: any Error = DSIError.connectionClosed) {
         dropped = true
         dropError = error
     }
 
-    func setConnectFailures(_ count: Int, error: Error = DSIError.connectionClosed) {
+    func setConnectFailures(_ count: Int, error: any Error = DSIError.connectionClosed) {
         remainingConnectFailures = count
         connectFailureError = error
     }

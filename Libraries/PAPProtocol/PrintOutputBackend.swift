@@ -13,9 +13,9 @@
 //   backslash escaping (`\\`, `\(`, `\)`), plus standard Ctrl-D (`0x04`) job-end prefix.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 import Dispatch
 #if canImport(ImageIO) && canImport(CoreGraphics)
 import ImageIO
@@ -939,7 +939,7 @@ public enum PrintOutputBackend {
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         let ok = page.rgba.withUnsafeMutableBytes { buf -> Bool in
             guard let base = buf.baseAddress,
-                  let ctx = CGContext(
+                  let ctx = unsafe CGContext(
                     data: base,
                     width: targetW,
                     height: targetH,

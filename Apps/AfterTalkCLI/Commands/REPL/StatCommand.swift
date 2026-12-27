@@ -6,6 +6,7 @@
 import ArgumentParser
 import AFPProtocol
 import Shared
+import Utilities
 
 struct Stat: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "stat", abstract: "Show file/directory information")

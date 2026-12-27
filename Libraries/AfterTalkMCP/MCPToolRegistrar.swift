@@ -13,7 +13,7 @@
 
 #if !os(WASI)
 import Foundation
-import MCP
+public import MCP
 
 /// Registers all enabled MCP tools on an official `MCP.Server` instance.
 public enum MCPToolRegistrar {

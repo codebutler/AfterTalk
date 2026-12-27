@@ -64,7 +64,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
         self.lastConnected = lastConnected
     }
 
-    init(from decoder: Decoder) throws {
+    init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         transportType = try c.decode(String.self, forKey: .transportType)

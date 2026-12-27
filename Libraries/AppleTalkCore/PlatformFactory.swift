@@ -1,5 +1,10 @@
 #if !os(WASI)
 import Foundation
+#if canImport(Darwin)
+public import struct Darwin.termios
+#elseif canImport(Glibc)
+public import struct Glibc.termios
+#endif
 
 // Platform-specific implementation selection (the ONLY #if in this file)
 #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)

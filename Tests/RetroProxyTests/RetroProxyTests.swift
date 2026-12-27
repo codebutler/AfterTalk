@@ -593,6 +593,21 @@ struct RewriterTests {
         #expect(unwrapped.contains("src=\"http://www.apple.com/logo.gif\""))
     }
 
+    @Test("Bare HTML fragments without document shell rewrite cleanly under ASan stack limits")
+    func bareHTMLFragmentRewritingNoStackOverflow() {
+        let fragment = """
+        <p><a href="https://example.com/mac">Classic Mac</a></p>
+        <table><tr><td><img src="https://cdn.example.com/icon.gif" alt="Mac"></td></tr></table>
+        """
+        let downgraded = HTMLRewriter.rewriteHTMLForTLSDowngrade(fragment)
+        #expect(downgraded.contains("href=\"http://example.com/mac\""))
+        #expect(downgraded.contains("src=\"http://cdn.example.com/icon.gif\""))
+
+        let retro = HTMLRewriter.simplifyHTMLForRetroBrowser(fragment)
+        #expect(retro.contains("href=\"http://example.com/mac\""))
+        #expect(retro.contains("src=\"http://cdn.example.com/icon.gif\""))
+    }
+
     @Test("Real HTML5 DOM parser handles > inside attributes, <picture> fallback, and tricky <script> blocks")
     func domParserEdgeCases() {
         let trickyHTML = """
@@ -868,7 +883,7 @@ private func sendRawTCPRequest(
     host: String = "127.0.0.1",
     port: UInt16,
     payload: Data,
-    group: EventLoopGroup
+    group: any EventLoopGroup
 ) async throws -> Data {
     let promise = group.next().makePromise(of: Data.self)
     final class Collector: ChannelInboundHandler, @unchecked Sendable {
@@ -904,7 +919,7 @@ private func sendRawTCPRequest(
             }
         }
 
-        func errorCaught(context: ChannelHandlerContext, error: Error) {
+        func errorCaught(context: ChannelHandlerContext, error: any Error) {
             if !done {
                 done = true
                 promise.fail(error)
@@ -1484,7 +1499,7 @@ struct LoopbackIntegrationTests {
                 }
             }
 
-            func errorCaught(context: ChannelHandlerContext, error: Error) {
+            func errorCaught(context: ChannelHandlerContext, error: any Error) {
                 if !finished {
                     finished = true
                     promise.fail(error)

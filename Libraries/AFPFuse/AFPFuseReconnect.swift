@@ -4,7 +4,7 @@
 // Transport/session loss detection and single-flight auto-reconnect controller
 // with bounded exponential backoff for resilient Linux FUSE AFP mounts.
 
-import Foundation
+public import Foundation
 import AFPProtocol
 
 /// Credentials used by `AFPFuseFileSystem` to automatically re-authenticate and
@@ -136,7 +136,7 @@ public enum AFPFuseReconnectError: Error, LocalizedError, Sendable, Equatable {
 public enum AFPFuseReconnect {
     /// Returns `true` when `error` represents a transport, socket, DSI, or ASP session loss
     /// that should trigger automatic reconnection rather than a normal AFP filesystem error.
-    public static func isConnectionLossError(_ error: Error) -> Bool {
+    public static func isConnectionLossError(_ error: any Error) -> Bool {
         // 1. DSI-over-TCP framing/session errors (Apple Filing Protocol Reference, DSI Ch. 1).
         if let dsiError = error as? DSIError {
             switch dsiError {
@@ -265,7 +265,7 @@ public actor AFPFuseReconnectController<Value: Sendable> {
     private var totalReconnects: Int = 0
     private var totalAttempts: Int = 0
     private var inFlightID: UInt64 = 0
-    private var inFlightTask: Task<AFPFuseReconnectOutcome<Value>, Error>?
+    private var inFlightTask: Task<AFPFuseReconnectOutcome<Value>, any Error>?
 
     /// Creates a single-flight reconnect controller with the specified `policy` and `sleep` clock.
     public init(
@@ -314,8 +314,8 @@ public actor AFPFuseReconnectController<Value: Sendable> {
         let policy = self.policy
         let sleep = self.sleep
 
-        let task = Task<AFPFuseReconnectOutcome<Value>, Error> {
-            var lastError: Error?
+        let task = Task<AFPFuseReconnectOutcome<Value>, any Error> {
+            var lastError: (any Error)?
             for attempt in 1...policy.maxAttempts {
                 try Task.checkCancellation()
                 let delay = policy.backoffDuration(forAttempt: attempt)

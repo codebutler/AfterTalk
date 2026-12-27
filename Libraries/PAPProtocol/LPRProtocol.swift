@@ -22,9 +22,9 @@
 //   (`0x03 0 <name>\n`) and signal completion via TCP write half-close (EOF).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Utilities
 

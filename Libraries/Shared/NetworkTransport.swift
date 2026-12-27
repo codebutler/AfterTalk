@@ -5,9 +5,9 @@
 // Used by CLI, helper daemon, and XPC protocol
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Network transport types for AFP connections

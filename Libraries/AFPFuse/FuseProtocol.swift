@@ -5,7 +5,7 @@
 // wire-format definitions, canonical Linux errno values, and bounds-checked
 // little-endian binary codecs. Zero C/libfuse3 dependencies; runs on Linux & macOS.
 
-import Foundation
+public import Foundation
 
 // MARK: - Protocol Constants
 

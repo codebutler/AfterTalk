@@ -7,6 +7,7 @@
 import SwiftImGui
 import CImGui
 import AFPProtocol
+import Foundation
 
 /// Classic Mac OS 9 Platinum modal dialog for changing an AFP user's password (`FPChangePassword`, `0x24`).
 ///

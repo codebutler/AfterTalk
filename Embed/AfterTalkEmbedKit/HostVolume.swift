@@ -10,7 +10,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
-import AFPServer
+public import AFPServer
 
 /// Sends a volume call and suspends until the host answers it.
 public protocol VolumeCalling: Sendable {
@@ -186,7 +186,7 @@ public struct HostVolume: AFPServerVolume {
         }
     }
 
-    public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
+    public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
         // AFP access mode bit 1 is write access.
         if isReadOnly && accessMode & 0x0002 != 0 { throw AFPVolumeError.volLocked }
         var reply = try await call(.forkOpen) {

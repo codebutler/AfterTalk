@@ -19,9 +19,9 @@
 //     (`SOH ESC STX`, `OTLib_AR2.pef` `FUN_100004f4`) with zero AT commands.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - AT Modem Mode & Events
@@ -407,7 +407,8 @@ public struct ATModemResponder: Sendable {
                 } else if idx < chars.count && chars[idx] == "?" {
                     idx += 1
                     let value = (regNum == 0) ? Int(s0AutoAnswerRings) : 0
-                    let formatted = String(format: "%03d", value)
+                    let digits = String(value)
+                    let formatted = digits.count < 3 ? String(repeating: "0", count: 3 - digits.count) + digits : digits
                     result.bytesToSend.append(contentsOf: "\r\n\(formatted)\r\n".utf8)
                 }
 

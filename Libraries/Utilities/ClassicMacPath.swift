@@ -4,9 +4,9 @@
 // Path utilities for Classic Mac file handling, including AppleDouble detection
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Utilities for handling Classic Mac file paths and AppleDouble sidecar files

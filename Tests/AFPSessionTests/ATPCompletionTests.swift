@@ -6,6 +6,7 @@
 import Foundation
 import Testing
 import AFPSession
+import Shared
 @testable import AFPServer
 @testable import AFPProtocol
 @testable import AppleTalkCore

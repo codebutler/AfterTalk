@@ -9,8 +9,8 @@
 //   & Chapter 10 "Printer Access Protocol" (pp. 10-4 to 10-12).
 
 #if !os(WASI)
-import Foundation
-import AppleTalkCore
+public import Foundation
+public import AppleTalkCore
 
 /// Resolved AppleTalk printer identity and PAP Server Listening Socket (SLS).
 public struct ResolvedPAPPrinter: Equatable, Sendable {

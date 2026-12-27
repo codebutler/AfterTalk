@@ -387,7 +387,7 @@ struct ADSPTransportTests {
             let localNode: UInt8
             var peer: SharedRawDatagramIO?
             private var queue: [AppleTalkDatagram] = []
-            private var waiters: [CheckedContinuation<AppleTalkDatagram?, Error>] = []
+            private var waiters: [CheckedContinuation<AppleTalkDatagram?, any Error>] = []
             private var closed = false
 
             init(network: UInt16, node: UInt8) {

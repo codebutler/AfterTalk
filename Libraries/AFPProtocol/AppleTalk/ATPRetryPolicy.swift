@@ -5,9 +5,9 @@
 // These are network-independent and fully testable
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Configuration for ATP transaction retry behavior

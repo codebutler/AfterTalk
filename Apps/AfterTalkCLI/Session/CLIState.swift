@@ -20,7 +20,7 @@ final class CLIState: @unchecked Sendable {
     private var cacheDirectoryID: UInt32 = 0
 
     /// Initialize with a pre-configured transport
-    init(transport: AFPTransport, readOnly: Bool = false) {
+    init(transport: any AFPTransport, readOnly: Bool = false) {
         let config = AFPSessionConfig(
             transport: .tcp(host: "", port: 0),  // unused, transport passed directly
             readOnly: readOnly
@@ -466,5 +466,5 @@ private final class CLIProgressHandler: ProgressHandler, @unchecked Sendable {
     }
 
     func complete() {}
-    func failed(_ error: Error) {}
+    func failed(_ error: any Error) {}
 }

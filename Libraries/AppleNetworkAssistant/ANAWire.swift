@@ -27,11 +27,11 @@
 //     Fig. 2-10 ADB virtual keycodes, Table 2-2 `EventModifiers`)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Utilities
 
 // MARK: - Authentic NetCommander Protocol Constants
@@ -989,7 +989,7 @@ public struct ANAWorkstationStatus: Sendable, Equatable {
     /// Format a 6-byte Ethernet MAC address as colon-separated uppercase hex.
     public var formattedMACAddress: String {
         guard macAddress.count == 6, macAddress.contains(where: { $0 != 0 }) else { return "" }
-        return macAddress.map { String(format: "%02X", $0) }.joined(separator: ":")
+        return macAddress.map { $0.hex(2) }.joined(separator: ":")
     }
 
     /// Decode a `Gestalt('sysv')` BCD version into a human-readable Mac OS version string.

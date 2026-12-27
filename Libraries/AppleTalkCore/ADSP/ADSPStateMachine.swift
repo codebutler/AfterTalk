@@ -14,9 +14,9 @@
 // - Connection probe timer & sequenced Close Connection Advice (pp. 12-5, 12-18–12-19, 12-38–12-39)
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Lifecycle state of an ADSP connection end (*Inside AppleTalk, Second Edition*,

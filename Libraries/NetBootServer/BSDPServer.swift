@@ -12,9 +12,9 @@
 //   or a user-configured non-overlapping IPv4 pool.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import Logging
 
@@ -205,7 +205,7 @@ private final class BSDPDatagramHandler: ChannelInboundHandler, @unchecked Senda
         onDatagram(env.remoteAddress, Data(bytes))
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
         bsdpLogger.debug("BSDP UDP channel error: \(error)")
     }
 }
@@ -223,7 +223,7 @@ public actor BSDPServer {
     private let onEvent: (@Sendable (BSDPServerEvent) async -> Void)?
 
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
-    private var channel: Channel?
+    private var channel: (any Channel)?
     private var boundPortValue: UInt16?
     private var isRunning = false
 
@@ -505,7 +505,7 @@ public actor BSDPServer {
         return nil
     }
 
-    private static func classifyBindError(_ error: Error, port: UInt16) -> BSDPServerError {
+    private static func classifyBindError(_ error: any Error, port: UInt16) -> BSDPServerError {
         if let ioErr = error as? IOError {
             if ioErr.errnoCode == EACCES || ioErr.errnoCode == EPERM {
                 return .permissionDenied(port: port)

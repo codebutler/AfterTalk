@@ -11,9 +11,9 @@
 // - RFC 6763: DNS-SD (`_afpovertcp._tcp`)
 
 #if !os(WASI)
-import Foundation
-import AFPProtocol
-import AppleTalkCore
+public import Foundation
+public import AFPProtocol
+public import AppleTalkCore
 import Shared
 #if os(macOS)
 import Network
@@ -133,7 +133,7 @@ public enum AFPServerProber {
         let frameTransport = NIODSIFrameTransport(host: host, port: port)
         let session = DSISession(frameTransport: frameTransport)
 
-        let probeTask = Task<Data, Error> {
+        let probeTask = Task<Data, any Error> {
             try await session.connect()
             do {
                 let statusData = try await session.getServerStatus()

@@ -21,7 +21,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 
 private let multiPAPLogger = Logger(label: "com.codebutler.aftertalk.pap.multi")
@@ -67,8 +67,8 @@ public struct PAPBoundPrinter: Sendable, Equatable {
 public actor PAPMultiPrinterServer {
     private enum Mode {
         case node(AppleTalkNode)
-        case sharedIO(io: AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
-        case perSocketFactory(interface: String, makeIO: @Sendable (UInt8) -> AppleTalkDatagramIO)
+        case sharedIO(io: any AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
+        case perSocketFactory(interface: String, makeIO: @Sendable (UInt8) -> any AppleTalkDatagramIO)
     }
 
     /// Virtual printer configurations hosted by this server.
@@ -106,7 +106,7 @@ public actor PAPMultiPrinterServer {
     /// configured printers, and demultiplexes DDP packets by destination socket to each printer's
     /// SLS and per-connection `Rs` sockets.
     public init(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         interface: String,
         localAddress: AppleTalkAddress? = nil,
         ownsIO: Bool = true,
@@ -123,7 +123,7 @@ public actor PAPMultiPrinterServer {
     public init(
         interface: String,
         configurations: [PAPServerConfiguration],
-        makeIO: @escaping @Sendable (UInt8) -> AppleTalkDatagramIO,
+        makeIO: @escaping @Sendable (UInt8) -> any AppleTalkDatagramIO,
         onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)? = nil
     ) {
         self.mode = .perSocketFactory(interface: interface, makeIO: makeIO)
@@ -358,7 +358,7 @@ public actor PAPMultiPrinterServer {
     // MARK: - Shared-IO Reader & Multi-Printer NBP Responder
 
     private func runSharedReaderLoop(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         nodeAddr: AppleTalkAddress,
         mux: PAPSocketMux
     ) async {
@@ -384,7 +384,7 @@ public actor PAPMultiPrinterServer {
 
     private func handleSharedDatagram(
         _ datagram: AppleTalkDatagram,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         nodeAddr: AppleTalkAddress,
         mux: PAPSocketMux
     ) async {
@@ -414,7 +414,7 @@ public actor PAPMultiPrinterServer {
     /// `NBPTuple` records per Inside AppleTalk Ch. 7 pp. 7-13–7-18).
     private func handleSharedNBP(
         _ datagram: AppleTalkDatagram,
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         nodeAddr: AppleTalkAddress
     ) async {
         var payload = datagram.payload

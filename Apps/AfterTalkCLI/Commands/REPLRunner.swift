@@ -302,7 +302,7 @@ enum ErrorHelpers {
     /// Recoverable errors are normal operational errors like "file not found" or "access denied".
     /// Unrecoverable errors are protocol errors, connection errors, etc. that indicate the AFP
     /// session is likely in a bad state and we should exit.
-    static func isRecoverableError(_ error: Error) -> Bool {
+    static func isRecoverableError(_ error: any Error) -> Bool {
         // CLIError and AFPSessionError are recoverable (user errors)
         if error is CLIError || error is AFPSessionError {
             return true

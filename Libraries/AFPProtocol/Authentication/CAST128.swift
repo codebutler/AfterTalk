@@ -7,9 +7,9 @@
 // Zero external dependencies; compatible with macOS, Linux, and WASI.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Pure-Swift RFC 2144 CAST-128 (CAST5) encryption/decryption.

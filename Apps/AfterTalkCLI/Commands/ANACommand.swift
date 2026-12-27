@@ -29,6 +29,7 @@ import AppleTalkCore
 import AFPProtocol
 import AppleNetworkAssistant
 import Shared
+import AFPSession
 
 struct ANACommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(

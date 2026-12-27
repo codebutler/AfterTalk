@@ -5,11 +5,11 @@
 // per Inside AppleTalk, 2nd Ed., Chapter 10 (pp. 10-1 to 10-21).
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 
 private let papLogger = Logger(label: "com.codebutler.aftertalk.pap.client")
@@ -97,7 +97,7 @@ public actor PAPConnection {
     public let peerFlowQuantum: UInt8
     public let timing: PAPTiming
 
-    private let io: AppleTalkDatagramIO
+    private let io: any AppleTalkDatagramIO
     private let ownsSocket: Bool
 
     private var isClosed = false
@@ -149,7 +149,7 @@ public actor PAPConnection {
     private var maintenanceTask: Task<Void, Never>?
 
     public init(
-        io: AppleTalkDatagramIO,
+        io: any AppleTalkDatagramIO,
         ownsSocket: Bool,
         connID: UInt8,
         localSocket: UInt8,
@@ -772,7 +772,7 @@ public actor PAPConnection {
 public actor PAPClient {
     private enum TransportSource {
         case node(AppleTalkNode)
-        case datagramIO(AppleTalkDatagramIO, localSocket: UInt8)
+        case datagramIO(any AppleTalkDatagramIO, localSocket: UInt8)
     }
 
     private let source: TransportSource
@@ -790,7 +790,7 @@ public actor PAPClient {
 
     /// Create a PAP client over an already-opened `AppleTalkDatagramIO` (e.g.
     /// `LocalAppleTalkService`, `XPCDDPDatagramIO`, `LToUDPService`, or `AURPTunnelService`).
-    public init(io: AppleTalkDatagramIO, localSocket: UInt8 = 0x22, timing: PAPTiming = .standard) {
+    public init(io: any AppleTalkDatagramIO, localSocket: UInt8 = 0x22, timing: PAPTiming = .standard) {
         self.source = .datagramIO(io, localSocket: localSocket)
         self.timing = timing
     }
@@ -1089,7 +1089,7 @@ public actor PAPClient {
 
     // MARK: - Helpers
 
-    private func acquireSocket() async throws -> (io: AppleTalkDatagramIO, localSocket: UInt8, ownsSocket: Bool) {
+    private func acquireSocket() async throws -> (io: any AppleTalkDatagramIO, localSocket: UInt8, ownsSocket: Bool) {
         switch source {
         case .node(let node):
             let socket = try await node.openSocket()
@@ -1113,7 +1113,7 @@ public actor PAPClient {
 // MARK: - Bounded Datagram Read Helper
 
 internal func readDDP(
-    from io: AppleTalkDatagramIO,
+    from io: any AppleTalkDatagramIO,
     until deadline: ContinuousClock.Instant
 ) async throws -> AppleTalkDatagram? {
     if let local = io as? LocalAppleTalkService {

@@ -67,7 +67,7 @@ struct AFPConnectionInfo: Sendable {
 
 /// Atomic actor to serialize reconnection attempts without TOCTOU races
 private actor ReconnectCoordinator {
-    private var inFlightTask: Task<Void, Error>?
+    private var inFlightTask: Task<Void, any Error>?
 
     func reconnect(_ perform: @escaping @Sendable () async throws -> Void) async throws {
         if let existing = inFlightTask {
@@ -175,7 +175,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
 
     // MARK: - Error Mapping
 
-    private func mapErrorToPOSIX(_ error: Error) -> Error {
+    private func mapErrorToPOSIX(_ error: any Error) -> any Error {
         if error is POSIXError {
             return error
         }
@@ -202,7 +202,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
 
     // MARK: - Auto-Reconnection
 
-    private func isConnectionError(_ error: Error) -> Bool {
+    private func isConnectionError(_ error: any Error) -> Bool {
         if let dsiError = error as? DSIError {
             switch dsiError {
             case .connectionClosed, .sessionClosed, .notConnected, .connectionCancelled:
@@ -440,7 +440,7 @@ extension AFPVolume: FSVolume.Operations {
         return stats
     }
 
-    func activate(options: FSTaskOptions, replyHandler reply: @escaping (FSItem?, Error?) -> Void) {
+    func activate(options: FSTaskOptions, replyHandler reply: @escaping (FSItem?, (any Error)?) -> Void) {
         let volID = currentVolumeID
         let root = AFPItem.rootItem(volumeID: volID, volumeName: afpVolumeName)
         itemCache.cache(root)
@@ -448,10 +448,10 @@ extension AFPVolume: FSVolume.Operations {
         reply(root, nil)
     }
 
-    func deactivate(options: FSDeactivateOptions, replyHandler reply: @escaping (Error?) -> Void) {
+    func deactivate(options: FSDeactivateOptions, replyHandler reply: @escaping ((any Error)?) -> Void) {
         logger.info("Deactivating volume '\(self.afpVolumeName)'")
 
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable ((any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(nil)
@@ -479,7 +479,7 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
-    func mount(options: FSTaskOptions, replyHandler reply: @escaping (Error?) -> Void) {
+    func mount(options: FSTaskOptions, replyHandler reply: @escaping ((any Error)?) -> Void) {
         logger.info("Mounting volume '\(self.afpVolumeName)'")
         reply(nil)
     }
@@ -489,11 +489,11 @@ extension AFPVolume: FSVolume.Operations {
         reply()
     }
 
-    func synchronize(flags: FSSyncFlags, replyHandler reply: @escaping (Error?) -> Void) {
+    func synchronize(flags: FSSyncFlags, replyHandler reply: @escaping ((any Error)?) -> Void) {
         reply(nil)
     }
 
-    func getAttributes(_ request: FSItem.GetAttributesRequest, of item: FSItem, replyHandler reply: @escaping (FSItem.Attributes?, Error?) -> Void) {
+    func getAttributes(_ request: FSItem.GetAttributesRequest, of item: FSItem, replyHandler reply: @escaping (FSItem.Attributes?, (any Error)?) -> Void) {
         guard let afpItem = item as? AFPItem else {
             reply(nil, POSIXError(.EINVAL))
             return
@@ -501,7 +501,7 @@ extension AFPVolume: FSVolume.Operations {
         reply(afpItem.buildAttributes(), nil)
     }
 
-    func setAttributes(_ request: FSItem.SetAttributesRequest, on item: FSItem, replyHandler reply: @escaping (FSItem.Attributes?, Error?) -> Void) {
+    func setAttributes(_ request: FSItem.SetAttributesRequest, on item: FSItem, replyHandler reply: @escaping (FSItem.Attributes?, (any Error)?) -> Void) {
         guard let afpItem = item as? AFPItem else {
             reply(nil, POSIXError(.EINVAL))
             return
@@ -516,7 +516,7 @@ extension AFPVolume: FSVolume.Operations {
         let requestedSize = request.size
 
         if afpItem.isSyntheticDSStore {
-            let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem.Attributes?, Error?) -> Void).self)
+            let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem.Attributes?, (any Error)?) -> Void).self)
             Task.detached { [weak self] in
                 guard let self = self else {
                     sendableReply(nil, POSIXError(.EIO))
@@ -544,7 +544,7 @@ extension AFPVolume: FSVolume.Operations {
         }
         let targetLength = Int64(requestedSize)
 
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem.Attributes?, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem.Attributes?, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(nil, POSIXError(.EIO))
@@ -585,7 +585,7 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
-    func lookupItem(named name: FSFileName, inDirectory directory: FSItem, replyHandler reply: @escaping (FSItem?, FSFileName?, Error?) -> Void) {
+    func lookupItem(named name: FSFileName, inDirectory directory: FSItem, replyHandler reply: @escaping (FSItem?, FSFileName?, (any Error)?) -> Void) {
         let nameString = name.string ?? ""
 
         guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
@@ -610,7 +610,7 @@ extension AFPVolume: FSVolume.Operations {
         }
 
         let dirNodeID = afpDir.nodeID
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(nil, nil, POSIXError(.EIO))
@@ -634,7 +634,7 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
-    private func lookupAppleDoubleItem(named name: String, inDirectory afpDir: AFPItem, replyHandler reply: @escaping (FSItem?, FSFileName?, Error?) -> Void) {
+    private func lookupAppleDoubleItem(named name: String, inDirectory afpDir: AFPItem, replyHandler reply: @escaping (FSItem?, FSFileName?, (any Error)?) -> Void) {
         let baseFilename = String(name.dropFirst(2))
 
         if let cached = itemCache.get(parentID: afpDir.nodeID, name: name),
@@ -644,7 +644,7 @@ extension AFPVolume: FSVolume.Operations {
         }
 
         let dirNodeID = afpDir.nodeID
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(nil, nil, POSIXError(.EIO))
@@ -696,7 +696,7 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
-    private func lookupDSStoreItem(inDirectory afpDir: AFPItem, replyHandler reply: @escaping (FSItem?, FSFileName?, Error?) -> Void) {
+    private func lookupDSStoreItem(inDirectory afpDir: AFPItem, replyHandler reply: @escaping (FSItem?, FSFileName?, (any Error)?) -> Void) {
         let dirNodeID = afpDir.nodeID
 
         if let cached = itemCache.get(parentID: dirNodeID, name: ".DS_Store") {
@@ -705,7 +705,7 @@ extension AFPVolume: FSVolume.Operations {
         }
 
         let dirVolumeID = afpDir.volumeID
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(nil, nil, POSIXError(.EIO))
@@ -724,7 +724,7 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
-    func reclaimItem(_ item: FSItem, replyHandler reply: @escaping (Error?) -> Void) {
+    func reclaimItem(_ item: FSItem, replyHandler reply: @escaping ((any Error)?) -> Void) {
         guard let afpItem = item as? AFPItem else {
             reply(nil)
             return
@@ -734,7 +734,7 @@ extension AFPVolume: FSVolume.Operations {
         itemCache.remove(nodeID: afpItem.nodeID)
 
         if let forkRef = forkToClose {
-            let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
+            let sendableReply = unsafeBitCast(reply, to: (@Sendable ((any Error)?) -> Void).self)
             Task.detached { [weak self] in
                 try? await self?.client.closeFork(forkRef)
                 sendableReply(nil)
@@ -744,11 +744,11 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
-    func readSymbolicLink(_ item: FSItem, replyHandler reply: @escaping (FSFileName?, Error?) -> Void) {
+    func readSymbolicLink(_ item: FSItem, replyHandler reply: @escaping (FSFileName?, (any Error)?) -> Void) {
         reply(nil, POSIXError(.ENOTSUP))
     }
 
-    func createItem(named name: FSFileName, type: FSItem.ItemType, inDirectory directory: FSItem, attributes: FSItem.SetAttributesRequest, replyHandler reply: @escaping (FSItem?, FSFileName?, Error?) -> Void) {
+    func createItem(named name: FSFileName, type: FSItem.ItemType, inDirectory directory: FSItem, attributes: FSItem.SetAttributesRequest, replyHandler reply: @escaping (FSItem?, FSFileName?, (any Error)?) -> Void) {
         guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
             reply(nil, nil, POSIXError(.ENOTDIR))
             return
@@ -759,7 +759,7 @@ extension AFPVolume: FSVolume.Operations {
         if nameString == ".DS_Store" {
             let dirNodeID = afpDir.nodeID
             let dirVolumeID = afpDir.volumeID
-            let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, Error?) -> Void).self)
+            let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, (any Error)?) -> Void).self)
             Task.detached { [weak self] in
                 guard let self = self else {
                     sendableReply(nil, nil, POSIXError(.EIO))
@@ -780,7 +780,7 @@ extension AFPVolume: FSVolume.Operations {
 
         let isDir = (type == .directory)
         let dirNodeID = afpDir.nodeID
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(nil, nil, POSIXError(.EIO))
@@ -806,15 +806,15 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
-    func createSymbolicLink(named name: FSFileName, inDirectory directory: FSItem, attributes: FSItem.SetAttributesRequest, linkContents: FSFileName, replyHandler reply: @escaping (FSItem?, FSFileName?, Error?) -> Void) {
+    func createSymbolicLink(named name: FSFileName, inDirectory directory: FSItem, attributes: FSItem.SetAttributesRequest, linkContents: FSFileName, replyHandler reply: @escaping (FSItem?, FSFileName?, (any Error)?) -> Void) {
         reply(nil, nil, POSIXError(.ENOTSUP))
     }
 
-    func createLink(to item: FSItem, named name: FSFileName, inDirectory directory: FSItem, replyHandler reply: @escaping (FSFileName?, Error?) -> Void) {
+    func createLink(to item: FSItem, named name: FSFileName, inDirectory directory: FSItem, replyHandler reply: @escaping (FSFileName?, (any Error)?) -> Void) {
         reply(nil, POSIXError(.ENOTSUP))
     }
 
-    func removeItem(_ item: FSItem, named name: FSFileName, fromDirectory directory: FSItem, replyHandler reply: @escaping (Error?) -> Void) {
+    func removeItem(_ item: FSItem, named name: FSFileName, fromDirectory directory: FSItem, replyHandler reply: @escaping ((any Error)?) -> Void) {
         guard let afpItem = item as? AFPItem,
               let afpDir = directory as? AFPItem else {
             reply(POSIXError(.EINVAL))
@@ -824,7 +824,7 @@ extension AFPVolume: FSVolume.Operations {
         if afpItem.isSyntheticDSStore {
             let dirNodeID = afpDir.nodeID
             let itemNodeID = afpItem.nodeID
-            let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
+            let sendableReply = unsafeBitCast(reply, to: (@Sendable ((any Error)?) -> Void).self)
             Task.detached { [weak self] in
                 guard let self = self else {
                     sendableReply(POSIXError(.EIO))
@@ -840,7 +840,7 @@ extension AFPVolume: FSVolume.Operations {
         let dirNodeID = afpDir.nodeID
         let itemName = afpItem.name
         let itemNodeID = afpItem.nodeID
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable ((any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(POSIXError(.EIO))
@@ -859,7 +859,7 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
-    func renameItem(_ item: FSItem, inDirectory sourceDirectory: FSItem, named sourceName: FSFileName, to destinationName: FSFileName, inDirectory destinationDirectory: FSItem, overItem: FSItem?, replyHandler reply: @escaping (FSFileName?, Error?) -> Void) {
+    func renameItem(_ item: FSItem, inDirectory sourceDirectory: FSItem, named sourceName: FSFileName, to destinationName: FSFileName, inDirectory destinationDirectory: FSItem, overItem: FSItem?, replyHandler reply: @escaping (FSFileName?, (any Error)?) -> Void) {
         guard let afpItem = item as? AFPItem,
               let srcDir = sourceDirectory as? AFPItem,
               let dstDir = destinationDirectory as? AFPItem else {
@@ -885,7 +885,7 @@ extension AFPVolume: FSVolume.Operations {
             return (over.name, over.nodeID)
         }
 
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSFileName?, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSFileName?, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(nil, POSIXError(.EIO))
@@ -933,7 +933,7 @@ extension AFPVolume: FSVolume.Operations {
         }
     }
 
-    func enumerateDirectory(_ directory: FSItem, startingAt cookie: FSDirectoryCookie, verifier: FSDirectoryVerifier, attributes: FSItem.GetAttributesRequest?, packer: FSDirectoryEntryPacker, replyHandler reply: @escaping (FSDirectoryVerifier, Error?) -> Void) {
+    func enumerateDirectory(_ directory: FSItem, startingAt cookie: FSDirectoryCookie, verifier: FSDirectoryVerifier, attributes: FSItem.GetAttributesRequest?, packer: FSDirectoryEntryPacker, replyHandler reply: @escaping (FSDirectoryVerifier, (any Error)?) -> Void) {
         guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
             reply(verifier, POSIXError(.ENOTDIR))
             return
@@ -958,7 +958,7 @@ extension AFPVolume: FSVolume.Operations {
         let startIndex = UInt16(startAFPIndex64)
 
         nonisolated(unsafe) let unsafePacker = packer
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSDirectoryVerifier, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSDirectoryVerifier, (any Error)?) -> Void).self)
 
         Task.detached { [weak self] in
             guard let self = self else {
@@ -1041,7 +1041,7 @@ extension AFPVolume: FSVolume.Operations {
 
 extension AFPVolume: FSVolume.OpenCloseOperations {
 
-    func openItem(_ item: FSItem, modes: FSVolume.OpenModes, replyHandler reply: @escaping (Error?) -> Void) {
+    func openItem(_ item: FSItem, modes: FSVolume.OpenModes, replyHandler reply: @escaping ((any Error)?) -> Void) {
         guard let afpItem = item as? AFPItem else {
             reply(POSIXError(.EINVAL))
             return
@@ -1074,7 +1074,7 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
         }
 
         let accessMode: ForkAccessMode = wantsWrite ? .readWrite : .readOnly
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable ((any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(POSIXError(.EIO))
@@ -1118,7 +1118,7 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
         }
     }
 
-    func closeItem(_ item: FSItem, modes keepingModes: FSVolume.OpenModes, replyHandler reply: @escaping (Error?) -> Void) {
+    func closeItem(_ item: FSItem, modes keepingModes: FSVolume.OpenModes, replyHandler reply: @escaping ((any Error)?) -> Void) {
         guard let afpItem = item as? AFPItem else {
             reply(POSIXError(.EINVAL))
             return
@@ -1143,7 +1143,7 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
             }
 
             if let forkRef = forkToClose {
-                let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
+                let sendableReply = unsafeBitCast(reply, to: (@Sendable ((any Error)?) -> Void).self)
                 Task.detached { [weak self] in
                     do {
                         try await self?.client.closeFork(forkRef)
@@ -1169,7 +1169,7 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
 
 extension AFPVolume: FSVolume.ReadWriteOperations {
 
-    func read(from item: FSItem, at offset: Int64, length: Int, into buffer: FSMutableFileDataBuffer, replyHandler reply: @escaping (Int, Error?) -> Void) {
+    func read(from item: FSItem, at offset: Int64, length: Int, into buffer: FSMutableFileDataBuffer, replyHandler reply: @escaping (Int, (any Error)?) -> Void) {
         guard let afpItem = item as? AFPItem else {
             reply(0, POSIXError(.EINVAL))
             return
@@ -1195,7 +1195,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
         }
 
         nonisolated(unsafe) let unsafeBuffer = buffer
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(0, POSIXError(.EIO))
@@ -1240,7 +1240,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
         offset: Int64,
         length: Int,
         buffer: UnsafeMutableRawBufferPointer,
-        reply: @escaping (Int, Error?) -> Void
+        reply: @escaping (Int, (any Error)?) -> Void
     ) {
         guard offset >= 0, length >= 0 else {
             reply(0, POSIXError(.EINVAL))
@@ -1267,7 +1267,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
         reply(bytesToRead, nil)
     }
 
-    private func readAppleDoubleData(from afpItem: AFPItem, at offset: Int64, length: Int, into buffer: FSMutableFileDataBuffer, replyHandler reply: @escaping (Int, Error?) -> Void) {
+    private func readAppleDoubleData(from afpItem: AFPItem, at offset: Int64, length: Int, into buffer: FSMutableFileDataBuffer, replyHandler reply: @escaping (Int, (any Error)?) -> Void) {
         let syntheticName = afpItem.name
         guard syntheticName.hasPrefix("._") else {
             reply(0, POSIXError(.EINVAL))
@@ -1277,7 +1277,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
         let parentDirID = afpItem.parentDirectoryID
 
         nonisolated(unsafe) let unsafeBuffer = buffer
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(0, POSIXError(.EIO))
@@ -1309,11 +1309,11 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
         }
     }
 
-    private func readDSStoreData(from afpItem: AFPItem, at offset: Int64, length: Int, into buffer: FSMutableFileDataBuffer, replyHandler reply: @escaping (Int, Error?) -> Void) {
+    private func readDSStoreData(from afpItem: AFPItem, at offset: Int64, length: Int, into buffer: FSMutableFileDataBuffer, replyHandler reply: @escaping (Int, (any Error)?) -> Void) {
         let parentDirID = afpItem.parentDirectoryID
 
         nonisolated(unsafe) let unsafeBuffer = buffer
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(0, POSIXError(.EIO))
@@ -1337,7 +1337,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
         }
     }
 
-    func write(contents data: Data, to item: FSItem, at offset: Int64, replyHandler reply: @escaping (Int, Error?) -> Void) {
+    func write(contents data: Data, to item: FSItem, at offset: Int64, replyHandler reply: @escaping (Int, (any Error)?) -> Void) {
         guard let afpItem = item as? AFPItem else {
             reply(0, POSIXError(.EINVAL))
             return
@@ -1368,7 +1368,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
             return
         }
 
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(0, POSIXError(.EIO))
@@ -1404,14 +1404,14 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
         }
     }
 
-    private func writeDSStoreData(to afpItem: AFPItem, data: Data, at offset: Int64, replyHandler reply: @escaping (Int, Error?) -> Void) {
+    private func writeDSStoreData(to afpItem: AFPItem, data: Data, at offset: Int64, replyHandler reply: @escaping (Int, (any Error)?) -> Void) {
         guard offset >= 0, offset <= Int64(DSStoreCache.maxEntryBytes) else {
             reply(0, POSIXError(.EFBIG))
             return
         }
 
         let parentDirID = afpItem.parentDirectoryID
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, Error?) -> Void).self)
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
                 sendableReply(0, POSIXError(.EIO))

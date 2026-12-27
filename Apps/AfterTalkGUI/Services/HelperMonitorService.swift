@@ -91,7 +91,7 @@ final class HelperMonitorService {
                 self?.isConnected = false
                 self?.errorMessage = PlatinumForm.friendlyError(error)
             }
-        } as? AfterTalkNewMonitorProtocol
+        } as? any AfterTalkNewMonitorProtocol
 
         guard let proxy else {
             isConnected = false
@@ -146,7 +146,7 @@ final class HelperMonitorService {
         pollTask?.cancel()
         pollTask = nil
         if let conn = connection {
-            if let proxy = conn.remoteObjectProxy as? AfterTalkNewMonitorProtocol {
+            if let proxy = conn.remoteObjectProxy as? any AfterTalkNewMonitorProtocol {
                 proxy.unsubscribeFromLogs { }
             }
             conn.invalidate()

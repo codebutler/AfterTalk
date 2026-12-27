@@ -47,9 +47,9 @@ public actor ANASession {
     internal var isClosed: Bool = false
 
     /// Pending RPC reply continuations keyed by echoed opcode (`handlerID == 0x0000`).
-    private var pendingRPCs: [UInt16: [CheckedContinuation<Data, Error>]] = [:]
+    private var pendingRPCs: [UInt16: [CheckedContinuation<Data, any Error>]] = [:]
     /// Pending direct-opcode continuations (e.g., `0x01` status reply, `0x2E` ping reply).
-    private var pendingDirect: [UInt16: [CheckedContinuation<Data, Error>]] = [:]
+    private var pendingDirect: [UInt16: [CheckedContinuation<Data, any Error>]] = [:]
 
     /// Active screen-sharing state (`0x23` / `0x03` / `0x05`).
     internal var activeScreenSessionID: UInt16 = 0
@@ -369,7 +369,7 @@ public actor ANASession {
         }
     }
 
-    private func failOldestPending(isRPCReply: Bool, key: UInt16, error: Error) {
+    private func failOldestPending(isRPCReply: Bool, key: UInt16, error: any Error) {
         if isRPCReply {
             if var list = pendingRPCs[key], !list.isEmpty {
                 let first = list.removeFirst()
@@ -434,7 +434,7 @@ public actor ANASession {
         }
     }
 
-    private func handleTransportClosed(error: Error) {
+    private func handleTransportClosed(error: any Error) {
         guard !isClosed else { return }
         isClosed = true
         readerTask?.cancel()

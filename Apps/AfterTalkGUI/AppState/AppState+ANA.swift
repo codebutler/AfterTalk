@@ -8,6 +8,7 @@ import Foundation
 import AfterTalkClient
 import AppleNetworkAssistant
 import SwiftImGui
+import AppleTalkCore
 
 extension AppState {
     /// Unified, deduplicated list of Remote Control hosts combining discovered/IP-added

@@ -6,7 +6,7 @@
 // and continuation management. No third-party dependencies.
 
 #if os(macOS)
-import Foundation
+public import Foundation
 
 /// Errors from the XPC connection wrapper
 public enum XPCError: Error, LocalizedError {
@@ -82,8 +82,8 @@ public final class XPCConnection<Protocol>: @unchecked Sendable {
         connection.invalidate()
     }
 
-    /// Call an XPC method that returns a result via (T?, Error?) -> Void callback
-    public func call<T: Sendable>(_ block: @escaping @Sendable (Protocol, @escaping @Sendable (T?, Error?) -> Void) -> Void) async throws -> T {
+    /// Call an XPC method that returns a result via (T?, (any Error)?) -> Void callback
+    public func call<T: Sendable>(_ block: @escaping @Sendable (Protocol, @escaping @Sendable (T?, (any Error)?) -> Void) -> Void) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             let proxy = self.connection.remoteObjectProxyWithErrorHandler { error in
                 continuation.resume(throwing: error)
@@ -106,9 +106,9 @@ public final class XPCConnection<Protocol>: @unchecked Sendable {
         }
     }
 
-    /// Call an XPC method that returns only an error via (Error?) -> Void callback
-    public func callVoid(_ block: @escaping @Sendable (Protocol, @escaping @Sendable (Error?) -> Void) -> Void) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    /// Call an XPC method that returns only an error via ((any Error)?) -> Void callback
+    public func callVoid(_ block: @escaping @Sendable (Protocol, @escaping @Sendable ((any Error)?) -> Void) -> Void) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             let proxy = self.connection.remoteObjectProxyWithErrorHandler { error in
                 continuation.resume(throwing: error)
             }

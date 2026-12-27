@@ -4,9 +4,9 @@
 // Data types for AppleTalk server discovery
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 /// Represents a discovered AppleTalk AFP server
