@@ -39,14 +39,36 @@ done
 
 WORK_DIR="$(mktemp -d /tmp/aftertalk-macos-hero.XXXXXX)"
 ATTACHED_DEV=""
+caffeinate -u -t 300 >/dev/null 2>&1 &
+CAFF_PID=$!
 ORIG_DARK="$(osascript -e 'tell application "System Events" to tell appearance preferences to get dark mode')"
 ORIG_APP="$(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>/dev/null || true)"
+ORIG_PLACES="$(defaults read com.apple.finder SidebarPlacesSectionDisclosedState 2>/dev/null || echo "__UNSET__")"
+ORIG_TAGS="$(defaults read com.apple.finder SidebarTagsSctionDisclosedState 2>/dev/null || echo "__UNSET__")"
+ORIG_FOLDERS_FIRST="$(defaults read com.apple.finder _FXSortFoldersFirst 2>/dev/null || echo "__UNSET__")"
 
 cleanup() {
+  kill "$CAFF_PID" >/dev/null 2>&1 || true
   osascript -e 'tell application "Finder" to close (every Finder window whose name is "PowerMac G4 HD")' >/dev/null 2>&1 || true
   if [[ -n "$ATTACHED_DEV" ]]; then
     hdiutil detach -force "$ATTACHED_DEV" >/dev/null 2>&1 || true
   fi
+  if [[ "$ORIG_PLACES" == "__UNSET__" ]]; then
+    defaults delete com.apple.finder SidebarPlacesSectionDisclosedState >/dev/null 2>&1 || true
+  else
+    defaults write com.apple.finder SidebarPlacesSectionDisclosedState -int "$ORIG_PLACES" >/dev/null 2>&1 || true
+  fi
+  if [[ "$ORIG_TAGS" == "__UNSET__" ]]; then
+    defaults delete com.apple.finder SidebarTagsSctionDisclosedState >/dev/null 2>&1 || true
+  else
+    defaults write com.apple.finder SidebarTagsSctionDisclosedState -int "$ORIG_TAGS" >/dev/null 2>&1 || true
+  fi
+  if [[ "$ORIG_FOLDERS_FIRST" == "__UNSET__" ]]; then
+    defaults delete com.apple.finder _FXSortFoldersFirst >/dev/null 2>&1 || true
+  else
+    defaults write com.apple.finder _FXSortFoldersFirst -int "$ORIG_FOLDERS_FIRST" >/dev/null 2>&1 || true
+  fi
+  killall Finder >/dev/null 2>&1 || true
   osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to ${ORIG_DARK}" >/dev/null 2>&1 || true
   if [[ -n "$ORIG_APP" && "$ORIG_APP" != "Finder" ]]; then
     osascript -e "tell application \"${ORIG_APP}\" to activate" >/dev/null 2>&1 || true
@@ -171,6 +193,67 @@ try writeFile("QuickTime READ ME", data: readmeData, typeCode: "TEXT", creatorCo
 try writeFile("Sample Movie", data: movData, typeCode: "MooV", creatorCode: "TVOD", icon: movIcon)
 try writeFile("SimpleText", data: appStub, typeCode: "APPL", creatorCode: "ttxt", icon: appIcon)
 SWIFT
+
+  # Write a clean spec-compliant .DS_Store with icvp (gridSpacing=58, iconSize=48, textSize=11,
+  # arrangeBy=name) so Finder natively lays out a symmetric 4x2 grid with equal left/right margins
+  # and wraps "Applications (Mac OS 9)" / "QuickTime READ ME" cleanly onto 2 lines.
+  python3 - "$STAGE_DIR/.DS_Store" <<'PY'
+import plistlib, struct, sys
+
+icvp_blob = plistlib.dumps({
+    "arrangeBy": "name",
+    "backgroundColorBlue": 1.0,
+    "backgroundColorGreen": 1.0,
+    "backgroundColorRed": 1.0,
+    "backgroundType": 0,
+    "gridOffsetX": 0.0,
+    "gridOffsetY": 0.0,
+    "gridSpacing": 58.0,
+    "iconSize": 48.0,
+    "labelOnBottom": True,
+    "showIconPreview": True,
+    "showItemInfo": False,
+    "textSize": 11.0,
+    "viewOptionsVersion": 1,
+}, fmt=plistlib.FMT_BINARY)
+record = struct.pack(">I", 1) + ".".encode("utf-16-be") + b"icvp" + b"blob" + struct.pack(">I", len(icvp_blob)) + icvp_blob
+node_block = bytearray(4096)
+node_hdr = struct.pack(">II", 0, 1) + record
+node_block[:len(node_hdr)] = node_hdr
+dsdb_block = struct.pack(">IIIII", 2, 0, 1, 1, 4096).ljust(32, b"\x00")
+addrs = [0x0800 | 11, 0x0020 | 5, 0x1000 | 12]
+root = bytearray(2048)
+struct.pack_into(">II", root, 0, len(addrs), 0)
+for idx, a in enumerate(addrs):
+    struct.pack_into(">I", root, 8 + idx * 4, a)
+pos = 8 + 256 * 4
+struct.pack_into(">I", root, pos, 1); pos += 4
+root[pos] = 4; pos += 1
+root[pos:pos+4] = b"DSDB"; pos += 4
+struct.pack_into(">I", root, pos, 1); pos += 4
+free_by_exp = {6: [0x0040], 7: [0x0080], 8: [0x0100], 9: [0x0200], 10: [0x0400]}
+for exp in range(32):
+    fl = free_by_exp.get(exp, [])
+    struct.pack_into(">I", root, pos, len(fl)); pos += 4
+    for off in fl:
+        struct.pack_into(">I", root, pos, off); pos += 4
+buf = bytearray(4 + 0x2000)
+struct.pack_into(">I", buf, 0, 1)
+struct.pack_into(">4sIII", buf, 4, b"Bud1", 0x0800, 2048, 0x0800)
+buf[4 + 0x0020 : 4 + 0x0020 + 32] = dsdb_block
+buf[4 + 0x0800 : 4 + 0x0800 + 2048] = root
+buf[4 + 0x1000 : 4 + 0x1000 + 4096] = node_block
+with open(sys.argv[1], "wb") as f:
+    f.write(buf)
+PY
+
+  defaults write com.apple.finder _FXSortFoldersFirst -bool true
+  defaults write com.apple.finder SidebarPlacesSectionDisclosedState -bool false
+  defaults write com.apple.finder SidebarDevicesSectionDisclosedState -bool true
+  defaults write com.apple.finder SidebarTagsSctionDisclosedState -bool false
+  defaults write com.apple.finder SidebarWidth2 -int 204
+  killall Finder >/dev/null 2>&1 || true
+  sleep 1.5
 fi
 
 find_finder_wid() {
@@ -212,36 +295,10 @@ on run argv
         set pathbar visible of w to false
         -- Keep Finder's sidebar visible (204px) so "PowerMac G4 HD" appears unclipped under
         -- Locations with an eject icon, contrasting cleanly with local "Macintosh HD" above.
+        -- Icon view spacing & native 2-line wrapping come from .DS_Store icvp (gridSpacing=58,
+        -- iconSize=48, textSize=11, arrangeBy=name) paired with _FXSortFoldersFirst=true.
         set sidebar width of w to 204
         set bounds of w to {200, 120, 873, 440}
-        set ivo to icon view options of w
-        set arrangement of ivo to not arranged
-        set icon size of ivo to 44
-        set text size of ivo to 11
-        set shows item info of ivo to false
-        set shows icon preview of ivo to true
-        set label position of ivo to bottom
-        delay 0.3
-        -- Address each item by POSIX file alias and place row 2 first in 2 passes so
-        -- Finder collision avoidance never bounces an icon inside the 469px content pane.
-        set coords to {¬
-            {"Disk Copy", {74, 140}}, ¬
-            {"QuickTime READ ME", {198, 140}}, ¬
-            {"Sample Movie", {312, 140}}, ¬
-            {"SimpleText", {416, 140}}, ¬
-            {"Applications (Mac OS 9)", {74, 50}}, ¬
-            {"Documents", {198, 50}}, ¬
-            {"System Folder", {312, 50}}, ¬
-            {"Utilities", {416, 50}}}
-        repeat 2 times
-            repeat with entry in coords
-                set nm to item 1 of entry
-                set xy to item 2 of entry
-                set fAlias to (POSIX file (stagePath & "/" & nm)) as alias
-                set position of (item fAlias) to xy
-            end repeat
-            delay 0.2
-        end repeat
         set selection to {}
         set index of w to 1
         activate
@@ -251,9 +308,12 @@ APPLESCRIPT
 
   sleep 0.7
   local wid
-  wid="$(find_finder_wid)"
+  wid="$(osascript -e 'tell application "Finder" to get id of front Finder window' 2>/dev/null | tr -d '\r\n')"
   if [[ -z "$wid" ]]; then
-    echo "Error: could not locate active Finder window for Macintosh HD" >&2
+    wid="$(find_finder_wid)"
+  fi
+  if [[ -z "$wid" ]]; then
+    echo "Error: could not locate active Finder window for PowerMac G4 HD" >&2
     exit 1
   fi
   screencapture -l "$wid" -o -x "$out_png"
