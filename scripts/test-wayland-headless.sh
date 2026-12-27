@@ -103,7 +103,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
 
   HERO_APT_PKGS=""
   if [[ "$HERO_MODE" == "1" ]]; then
-    HERO_APT_PKGS="nautilus adwaita-icon-theme gsettings-desktop-schemas dconf-cli dconf-gsettings-backend dbus fonts-cantarell shared-mime-info librsvg2-common xdg-user-dirs"
+    HERO_APT_PKGS="swaybg waybar nautilus yaru-theme-gtk yaru-theme-icon ubuntu-wallpapers fonts-ubuntu adwaita-icon-theme gsettings-desktop-schemas dconf-cli dconf-gsettings-backend dbus shared-mime-info librsvg2-common xdg-user-dirs"
   fi
 
   echo "==> Running headless Wayland (Sway) verification in Docker (swift:6.2-noble)..."
@@ -195,45 +195,134 @@ SWAY_CFG="$WORK_DIR/sway.conf"
 
 if [[ "$HERO_MODE" == "1" ]]; then
   if [[ "$APPEARANCE" == "dark" ]]; then
-    BG_COLOR="#1b2435"
-    BAR_BG="#151b28"
-    BAR_FG="#e4e8f0"
-    BAR_WS_BG="#33415a"
-    BAR_WS_FG="#ffffff"
+    WALLPAPER_PATH="/usr/share/backgrounds/ubuntu-wallpaper-d.png"
+    BG_SPEC="#2c001e solid_color"
   else
-    BG_COLOR="#7d98b8"
-    BAR_BG="#e8ebf0"
-    BAR_FG="#1e222a"
-    BAR_WS_BG="#637a99"
-    BAR_WS_FG="#ffffff"
+    WALLPAPER_PATH="/usr/share/backgrounds/warty-final-ubuntu.png"
+    BG_SPEC="#77216f solid_color"
   fi
-  STATUS_SH="$WORK_DIR/status.sh"
-  cat > "$STATUS_SH" <<'STATUSEOF'
-#!/bin/sh
-while true; do
-  printf 'AfterTalk · Native Wayland (Sway)   Sat Dec 26  9:15 PM\n'
-  sleep 60
-done
-STATUSEOF
-  chmod +x "$STATUS_SH"
+  if [[ -f "$WALLPAPER_PATH" ]] && command -v swaybg >/dev/null 2>&1; then
+    BG_SPEC="${WALLPAPER_PATH} fill"
+  fi
+
+  # Authentic Ubuntu 24.04 GNOME dark top panel via native Wayland Waybar (26px height,
+  # matching macOS's 26pt menu bar so hero window geometry is pixel-identical).
+  WAYBAR_CFG="$WORK_DIR/waybar.jsonc"
+  WAYBAR_CSS="$WORK_DIR/waybar.css"
+  WAYBAR_ICONS="$WORK_DIR/panel-icons"
+  mkdir -p "$WAYBAR_ICONS"
+  python3 - "$WAYBAR_ICONS" <<'PY'
+import os, re, sys
+out = sys.argv[1]
+sources = {
+    "net.svg": "/usr/share/icons/Yaru/scalable/devices/network-wired-symbolic.svg",
+    "vol.svg": "/usr/share/icons/Yaru/scalable/status/audio-volume-high-symbolic.svg",
+    "pwr.svg": "/usr/share/icons/Yaru/scalable/actions/system-shutdown-symbolic.svg",
+}
+for dest_name, src in sources.items():
+    if os.path.exists(src):
+        svg = open(src, "r", encoding="utf-8").read()
+        # Recolor symbolic gray strokes/fills to crisp Ubuntu top-bar white (#f2f2f2)
+        svg = re.sub(r'fill="(?!none)[^"]+"', 'fill="#f2f2f2"', svg)
+        svg = re.sub(r'fill:(?!none)[^;"]+', 'fill:#f2f2f2', svg)
+        svg = re.sub(r'color:[^;"]+', 'color:#f2f2f2', svg)
+        open(os.path.join(out, dest_name), "w", encoding="utf-8").write(svg)
+PY
+
+  cat > "$WAYBAR_CFG" <<EOF
+{
+  "layer": "top",
+  "position": "top",
+  "height": 26,
+  "spacing": 0,
+  "modules-left": ["custom/ws-active", "custom/ws-inactive"],
+  "modules-center": ["custom/clock"],
+  "modules-right": ["image#net", "image#vol", "image#pwr"],
+  "custom/ws-active": {
+    "exec": "printf ' \\n'",
+    "interval": "once",
+    "tooltip": false
+  },
+  "custom/ws-inactive": {
+    "exec": "printf ' \\n'",
+    "interval": "once",
+    "tooltip": false
+  },
+  "custom/clock": {
+    "exec": "printf 'Dec 26  9:15 PM\\n'",
+    "interval": "once",
+    "tooltip": false
+  },
+  "image#net": {
+    "path": "${WAYBAR_ICONS}/net.svg",
+    "size": 14,
+    "tooltip": false
+  },
+  "image#vol": {
+    "path": "${WAYBAR_ICONS}/vol.svg",
+    "size": 14,
+    "tooltip": false
+  },
+  "image#pwr": {
+    "path": "${WAYBAR_ICONS}/pwr.svg",
+    "size": 14,
+    "tooltip": false
+  }
+}
+EOF
+
+  cat > "$WAYBAR_CSS" <<'EOF'
+* {
+  border: none;
+  border-radius: 0;
+  font-family: "Ubuntu Sans", "Ubuntu", "DejaVu Sans", sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  min-height: 0;
+}
+window#waybar {
+  background: #1d1d1d;
+  color: #f2f2f2;
+}
+#custom-ws-active {
+  background: #f2f2f2;
+  border-radius: 99px;
+  font-size: 1px;
+  min-width: 22px;
+  min-height: 6px;
+  margin: 10px 4px 10px 14px;
+  padding: 0;
+}
+#custom-ws-inactive {
+  background: rgba(242, 242, 242, 0.45);
+  border-radius: 99px;
+  font-size: 1px;
+  min-width: 6px;
+  min-height: 6px;
+  margin: 10px 0 10px 2px;
+  padding: 0;
+}
+#custom-clock {
+  color: #f2f2f2;
+  font-weight: 600;
+}
+#image.net,
+#image.vol,
+#image.pwr {
+  padding: 0 5px;
+}
+#image.pwr {
+  margin-right: 10px;
+}
+EOF
+
   cat > "$SWAY_CFG" <<EOF
-output HEADLESS-1 resolution 2720x1530 scale 2 bg ${BG_COLOR} solid_color
+output HEADLESS-1 resolution 2720x1530 scale 2 bg ${BG_SPEC}
 default_border none
 default_floating_border none
 focus_follows_mouse no
 for_window [app_id="aftertalk"] floating enable, border none
 for_window [app_id="org.gnome.Nautilus"] floating enable, border none
-bar {
-    position top
-    height 26
-    font pango:DejaVu Sans 10
-    status_command ${STATUS_SH}
-    colors {
-        background ${BAR_BG}
-        statusline ${BAR_FG}
-        focused_workspace ${BAR_WS_BG} ${BAR_WS_BG} ${BAR_WS_FG}
-    }
-}
 EOF
 else
   cat > "$SWAY_CFG" <<'EOF'
@@ -246,6 +335,7 @@ EOF
 fi
 
 SWAY_PID=""
+WAYBAR_PID=""
 APP_PID=""
 NAUTILUS_PID=""
 DBUS_PID=""
@@ -258,6 +348,10 @@ cleanup() {
   if [[ -n "$APP_PID" ]] && kill -0 "$APP_PID" 2>/dev/null; then
     kill "$APP_PID" 2>/dev/null || true
     wait "$APP_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$WAYBAR_PID" ]] && kill -0 "$WAYBAR_PID" 2>/dev/null; then
+    kill "$WAYBAR_PID" 2>/dev/null || true
+    wait "$WAYBAR_PID" 2>/dev/null || true
   fi
   if [[ -n "$DBUS_PID" ]] && kill -0 "$DBUS_PID" 2>/dev/null; then
     kill "$DBUS_PID" 2>/dev/null || true
@@ -348,21 +442,23 @@ for app_name in ("SimpleText", "Disk Copy"):
     os.chmod(p, 0o755)
 PY
 
-  # Configure genuine GTK4 / Libadwaita Light or Dark appearance for Nautilus
+  # Configure genuine Ubuntu 24.04 Yaru Light or Dark appearance for Nautilus
   if [[ "$APPEARANCE" == "dark" ]]; then
     NAUTILUS_COLOR_SCHEME="prefer-dark"
     NAUTILUS_GTK_DARK="1"
-    NAUTILUS_GTK_THEME="Adwaita:dark"
+    NAUTILUS_GTK_THEME="Yaru-dark"
   else
     NAUTILUS_COLOR_SCHEME="prefer-light"
     NAUTILUS_GTK_DARK="0"
-    NAUTILUS_GTK_THEME="Adwaita"
+    NAUTILUS_GTK_THEME="Yaru"
   fi
   cat > "$CLEAN_HOME/.config/gtk-4.0/settings.ini" <<EOF
 [Settings]
 gtk-application-prefer-dark-theme=${NAUTILUS_GTK_DARK}
-gtk-icon-theme-name=Adwaita
-gtk-font-name=Cantarell 9.5
+gtk-theme-name=${NAUTILUS_GTK_THEME}
+gtk-icon-theme-name=Yaru
+gtk-font-name=Ubuntu Sans 9.5
+gtk-decoration-layout=:minimize,maximize,close
 EOF
   cp "$CLEAN_HOME/.config/gtk-4.0/settings.ini" "$CLEAN_HOME/.config/gtk-3.0/settings.ini"
   # Slightly tighten Nautilus grid padding so all 8 Classic Mac items + labels fit cleanly
@@ -384,21 +480,33 @@ EOF
 }
 EOF
 
-  # Start a private session D-Bus so GSettings/dconf and Nautilus single-instance IPC work cleanly
+  # Start a private session D-Bus BEFORE launching Waybar or Nautilus so both connect cleanly
   DBUS_ADDR_FILE="$WORK_DIR/dbus.addr"
   DBUS_PID_FILE="$WORK_DIR/dbus.pid"
   dbus-daemon --session --fork --print-address=3 --print-pid=4 3>"$DBUS_ADDR_FILE" 4>"$DBUS_PID_FILE"
   export DBUS_SESSION_BUS_ADDRESS="$(cat "$DBUS_ADDR_FILE")"
   DBUS_PID="$(cat "$DBUS_PID_FILE")"
 
+  # Launch Ubuntu-style GNOME dark top panel natively on Wayland via Waybar
+  if command -v waybar >/dev/null 2>&1; then
+    WAYBAR_LOG="$WORK_DIR/waybar.log"
+    HOME="$CLEAN_HOME" GDK_BACKEND=wayland waybar -c "$WAYBAR_CFG" -s "$WAYBAR_CSS" >"$WAYBAR_LOG" 2>&1 &
+    WAYBAR_PID=$!
+    sleep 0.6
+  fi
+
   # Use GLib keyfile backend so gsettings persists cleanly to $XDG_CONFIG_HOME without dconf-service
   mkdir -p "$CLEAN_HOME/.config/glib-2.0/settings"
   HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
     gsettings set org.gnome.desktop.interface color-scheme "$NAUTILUS_COLOR_SCHEME" || true
   HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
-    gsettings set org.gnome.desktop.interface icon-theme 'Adwaita' || true
+    gsettings set org.gnome.desktop.interface gtk-theme "$NAUTILUS_GTK_THEME" || true
   HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
-    gsettings set org.gnome.desktop.interface font-name 'Cantarell 9.5' || true
+    gsettings set org.gnome.desktop.interface icon-theme 'Yaru' || true
+  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
+    gsettings set org.gnome.desktop.interface font-name 'Ubuntu Sans 9.5' || true
+  HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
+    gsettings set org.gnome.desktop.wm.preferences button-layout ':minimize,maximize,close' || true
   HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
     gsettings set org.gnome.nautilus.preferences default-folder-viewer 'icon-view' || true
   HOME="$CLEAN_HOME" XDG_CONFIG_HOME="$CLEAN_HOME/.config" GSETTINGS_BACKEND=keyfile \
