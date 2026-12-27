@@ -38,11 +38,11 @@ struct MainWindowScreen: Screen {
             pinned: state.pinnedToolbarServices,
             states: serviceStates
         )
-        let minExpandedW = MainToolbarStrip.minimumExpandedWidth(visibleServiceCount: visibleServices.count)
+        let minExpandedW: Float = 580
         let restoreSizeNow = !isCompact && state.pendingMainWindowSizeRestore
         let targetExpandedSize = ImVec2(
             max(minExpandedW, state.mainWindowExpandedSize.x),
-            max(420, state.mainWindowExpandedSize.y)
+            max(404, state.mainWindowExpandedSize.y)
         )
 
         Window(
@@ -50,7 +50,7 @@ struct MainWindowScreen: Screen {
             open: state.$showMainWindow,
             size: isCompact ? nil : targetExpandedSize,
             sizeCondition: restoreSizeNow ? .always : .firstUseEver,
-            minSize: isCompact ? nil : ImVec2(minExpandedW, 420),
+            minSize: isCompact ? nil : ImVec2(minExpandedW, 404),
             maxSize: isCompact ? nil : ImVec2(1400, 960),
             isPalette: false,
             flags: isCompact ? compactWindowFlags : expandedWindowFlags,

@@ -48,7 +48,7 @@ final class AppState {
     /// Whether the unified main "AfterTalk" window is Zoom-collapsed to toolbar-only mode (persisted).
     @State var isMainWindowCompact: Bool = false
     /// Saved expanded window dimensions restored whenever un-zooming from compact toolbar mode.
-    var mainWindowExpandedSize: ImVec2 = ImVec2(660, 476)
+    var mainWindowExpandedSize: ImVec2 = ImVec2(660, 464)
     /// One-shot flag telling `MainWindowScreen` to apply `mainWindowExpandedSize` with `.always` on un-zoom.
     var pendingMainWindowSizeRestore: Bool = false
     @State var showCustomizeToolbar: Bool = false

@@ -1982,4 +1982,57 @@ struct KeyboardNavigationTests {
         #expect(restoredSize?.x == 640)
         #expect(restoredSize?.y == 440)
     }
+
+    @Test("PlatinumBevelButton compact labeled mode measures width and renders cleanly in Light & Dark Platinum")
+    func compactLabeledBevelButtonWidthAndRendering() {
+        let originalDark = PlatinumIsDarkMode()
+        defer { PlatinumSetDarkMode(originalDark) }
+
+        withHeadlessImGuiContext {
+            for dark in [false, true] {
+                PlatinumSetDarkMode(dark)
+                runHeadlessFrame {
+                    let plainW = PlatinumBevelButton.compactWidth(label: "File Sharing", badgeCount: 0, hasPopupArrow: true)
+                    let badgedW = PlatinumBevelButton.compactWidth(label: "Peers", badgeCount: 2, hasPopupArrow: true)
+                    let unbadgedPeersW = PlatinumBevelButton.compactWidth(label: "Peers", badgeCount: 0, hasPopupArrow: true)
+                    #expect(plainW > unbadgedPeersW)
+                    #expect(badgedW > unbadgedPeersW)
+
+                    Window("CompactToolbarTest", size: ImVec2(560, 120)) {
+                        PlatinumBevelButton(
+                            "tb_mounts",
+                            label: "Mounts",
+                            icon: ImTextureID_Invalid,
+                            iconSize: 16,
+                            size: ImVec2(PlatinumBevelButton.compactWidth(label: "Mounts"), PlatinumBevelButton.compactHeight)
+                        ) {
+                            MenuItem("Mounted Volumes...") {}
+                        }
+                        SameLine(spacing: 2)
+                        PlatinumBevelButton(
+                            "tb_print",
+                            label: "Print Server",
+                            dimmedLabel: true,
+                            icon: ImTextureID_Invalid,
+                            iconSize: 16,
+                            size: ImVec2(PlatinumBevelButton.compactWidth(label: "Print Server"), PlatinumBevelButton.compactHeight)
+                        ) {
+                            MenuItem("Virtual Printers") {}
+                        }
+                        SameLine(spacing: 2)
+                        PlatinumBevelButton(
+                            "tb_peers",
+                            label: "Peers",
+                            icon: ImTextureID_Invalid,
+                            iconSize: 16,
+                            size: ImVec2(badgedW, PlatinumBevelButton.compactHeight),
+                            badgeCount: 2
+                        ) {
+                            MenuItem("Peer Sharing") {}
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

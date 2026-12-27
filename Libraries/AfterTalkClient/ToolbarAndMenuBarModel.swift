@@ -32,11 +32,28 @@ public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hasha
         .peers,
     ]
 
-    /// Concise display name used in Customize Toolbar checkboxes and tooltips.
+    /// Concise display name used in tooltips and Customize Toolbar.
     public var displayName: String {
         switch self {
         case .appleShare: return "AppleShare"
         case .printing: return "Printing"
+        case .peers: return "Peers"
+        case .proxy: return "Proxy"
+        case .router: return "Router"
+        case .macIP: return "MacIP"
+        case .time: return "Time"
+        case .netBoot: return "NetBoot"
+        case .dialIn: return "Dial-In"
+        case .mcp: return "MCP"
+        }
+    }
+
+    /// Host-oriented short label shown on the compact top Control-Strip toolbar buttons
+    /// (distinct from the Chooser's client-side AppleShare / Printers tiles directly below).
+    public var toolbarLabel: String {
+        switch self {
+        case .appleShare: return "File Sharing"
+        case .printing: return "Print Server"
         case .peers: return "Peers"
         case .proxy: return "Proxy"
         case .router: return "Router"

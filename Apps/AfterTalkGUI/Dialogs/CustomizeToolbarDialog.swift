@@ -106,7 +106,7 @@ struct CustomizeToolbarDialog: Screen {
             Image(textureID: iconTex, size: ImVec2(16, 16))
             SameLine(spacing: 5)
             SetCursorPosY(rowStartY)
-            Text(service.displayName).alignTextToFramePadding()
+            Text(service.toolbarLabel).alignTextToFramePadding()
         }
     }
 }
