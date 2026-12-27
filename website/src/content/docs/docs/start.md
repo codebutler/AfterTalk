@@ -31,6 +31,6 @@ Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for
 
 ## 4. Pick your first task
 
-- **Browse a vintage Mac’s files:** Turn on file sharing on the Mac, then [open its disk in AfterTalk](/AfterTalk/docs/files/).
-- **Share a folder to the vintage Mac:** [Share a folder from AfterTalk](/AfterTalk/docs/file-sharing/) so it appears in the Mac’s Chooser.
+- **Browse a vintage Mac’s files:** Turn on file sharing on the Mac, then [connect to it as a client in AfterTalk](/AfterTalk/docs/file-sharing/#as-a-client).
+- **Share a folder to the vintage Mac:** [Run AfterTalk as an AppleShare server](/AfterTalk/docs/file-sharing/#as-a-server) so your folder appears in the Mac’s Chooser.
 - **Browse modern websites or print:** Try [Retro Proxy](/AfterTalk/docs/retro-proxy/) or [Printing](/AfterTalk/docs/printing/).

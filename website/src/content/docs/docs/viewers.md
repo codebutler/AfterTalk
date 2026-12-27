@@ -7,7 +7,7 @@ AfterTalk includes built-in classic Mac file and resource viewers so you can ins
 
 ## Open a viewer
 
-- **Double-click** any file in an AfterTalk [Finder window](/AfterTalk/docs/files/) (or press **⌘O** / choose **File → Open**) to open it in the Content Viewer. AfterTalk detects QuickDraw `PICT` files, standard images, SimpleText `'styl'` documents, and plain text automatically.
+- **Double-click** any file in an AfterTalk [Finder window](/AfterTalk/docs/file-sharing/#as-a-client) (or press **⌘O** / choose **File → Open**) to open it in the Content Viewer. AfterTalk detects QuickDraw `PICT` files, standard images, SimpleText `'styl'` documents, and plain text automatically.
 - Right-click a file with a resource fork and choose **View Resources** (or **File → View Resources**) to open the 3-pane ResEdit-style Resource Viewer.
 - Press **⌘I** (or right-click and choose **Get Info**) to inspect or edit classic Mac metadata.
 - Double-click a classic disk image (or choose **File → Open Disk Image…** for a local image) to browse its HFS volume directly.

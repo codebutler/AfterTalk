@@ -5,7 +5,6 @@ export const sidebar = [
       'docs/start',
       'docs/install',
       'docs/transports',
-      'docs/files',
       'docs/viewers',
       'docs/mounts',
       'docs/archives',

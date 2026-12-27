@@ -7,7 +7,7 @@ AfterTalk can open a copy of a Mac disk and extract just the files you need. You
 
 ## Look inside a disk image
 
-1. On macOS, choose **File → Open Disk Image…** for a local image. For an image on a [shared disk](/AfterTalk/docs/files/), right-click it in AfterTalk and choose **Browse Disk Image…**.
+1. On macOS, choose **File → Open Disk Image…** for a local image. For an image on a [shared disk](/AfterTalk/docs/file-sharing/#as-a-client), right-click it in AfterTalk and choose **Browse Disk Image…**.
 2. Open the folders on the image until you find the item you want.
 3. Right-click the item, choose **Extract to Disk…** and pick a destination.
 

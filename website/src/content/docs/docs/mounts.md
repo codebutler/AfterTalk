@@ -5,7 +5,7 @@ description: Mount a vintage Mac’s shared disk in the macOS Finder or as a fol
 
 Mount a vintage Mac’s shared disk on your computer to use its files in any application. On macOS, the disk appears in the Finder next to your other disks. On Linux, it appears as a folder. Classic Mac file information, including resource forks, stays with each file.
 
-Before you start, make sure you can [open the disk in AfterTalk](/AfterTalk/docs/files/), and note the server address, your account name and the exact name of the disk.
+Before you start, make sure you can [connect to the disk in AfterTalk](/AfterTalk/docs/file-sharing/#as-a-client), and note the server address, your account name and the exact name of the disk.
 
 ## Mount in the Finder
 
