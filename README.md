@@ -72,7 +72,7 @@ plaintext Classic Mac IRC, IMAP, POP3, SMTP, and NNTP clients to TLS 1.3 servers
 [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](Documentation/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) ·
 [MacIP Gateway (`aft macip`)](Documentation/REFERENCE.md#macip-gateway-aft-macip)
 
-## Trusted peers
+## Easy peering
 
 Connect AfterTalk hosts and bridged Classic Macs with friends over the Internet without port
 forwarding or a central server. Each host uses a persistent Ed25519/X25519 identity (`aft1…`
