@@ -24,7 +24,7 @@ To require the desktop app’s approval and access policies (failing instead of 
 
 *Agent Setup Instructions in AfterTalk*
 
-> **macOS path note:** If `aft` is not on your `PATH` (or for GUI apps like Claude Desktop, Cursor, and VS Code that don’t inherit your shell `PATH`), replace `aft` with `/Applications/AfterTalk.app/Contents/MacOS/aft` — or click **Agent Instructions…** in **Settings → MCP** to copy snippets pre-filled with your exact path.
+> **macOS path note:** To put `aft` on your `PATH` (`/usr/local/bin/aft`) with one click, open **File → Setup Assistant…** and click **Install Command…** under **System Integration**. If `aft` is still not found (for example in GUI apps like Claude Desktop, Cursor, or VS Code that don’t inherit your shell `PATH`), replace `aft` with `/Applications/AfterTalk.app/Contents/MacOS/aft` — or click **Agent Instructions…** in **Settings → MCP** to copy snippets pre-filled with your exact executable path.
 
 ## Setup by AI assistant
 

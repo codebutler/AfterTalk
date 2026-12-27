@@ -7,8 +7,8 @@ description: Complete reference for the aft CLI — AppleTalk diagnostics, AFP c
 
 ## Install and verify
 
-- **macOS:** Open **File → Setup Assistant…** in AfterTalk and click **Install Command…** under **System Integration**, or run `/Applications/AfterTalk.app/Contents/MacOS/aft` directly.
-- **Linux & Raspberry Pi:** Both `aftertalk` (desktop + CLI) and `aftertalk-cli` (headless CLI only) include `aft`. See [Installation & platforms](/AfterTalk/docs/install/).
+- **macOS:** Open **File → Setup Assistant…** in AfterTalk and click **Install Command…** under **System Integration** to create a `/usr/local/bin/aft` symlink on your `PATH`, or run `/Applications/AfterTalk.app/Contents/MacOS/aft` directly.
+- **Linux & Raspberry Pi:** Both `aftertalk` (desktop + CLI) and `aftertalk-cli` (headless CLI only) include `aft`. See [Installation](/AfterTalk/docs/install/).
 
 Verify your installation and view subcommand help anytime:
 

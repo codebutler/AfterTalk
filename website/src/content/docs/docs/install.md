@@ -13,7 +13,7 @@ The prebuilt macOS app (`AfterTalk-<version>-macOS.dmg`) requires **macOS 26 or 
 2. Open the disk image, drag **AfterTalk** to your **Applications** folder, and open it from there.
 3. Follow **Setup Assistant** to install the background **AfterTalk Helper** (needed for physical Ethernet AppleTalk access and Finder mounts) and choose which services to start. You can reopen Setup Assistant later from **File → Setup Assistant…**.
 
-The `aft` command-line tool is bundled inside the app at `/Applications/AfterTalk.app/Contents/MacOS/aft`. You can add it to your shell path by clicking **Install Command…** under **System Integration** in Setup Assistant.
+The `aft` command-line tool is bundled inside the app at `/Applications/AfterTalk.app/Contents/MacOS/aft`. You can install a `/usr/local/bin/aft` symlink onto your `PATH` with one click by opening **File → Setup Assistant…** and clicking **Install Command…** under **System Integration**.
 
 If you are on **macOS 15**, you can build the `aft` CLI and SwiftPM desktop app from source (see [Build from source](#build-from-source) below; native Finder FSKit mounting requires macOS 26+).
 
