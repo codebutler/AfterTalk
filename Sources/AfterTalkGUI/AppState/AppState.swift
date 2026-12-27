@@ -11,6 +11,7 @@ import AfterTalkClient
 import AFPProtocol
 import AppleTalkCore
 import ClassicMacArchives
+import CrashReporting
 import PAPProtocol
 import Shared
 
@@ -174,6 +175,8 @@ final class AppState {
     @State var autoDecodeArchivesOnUpload: Bool = true
     /// Opt-out anonymous launch telemetry preference (bind Settings checkbox here via ``setTelemetryEnabled(_:)``).
     @State var telemetryEnabled: Bool = true
+    /// Opt-out anonymous crash reporting preference (bind Settings checkbox here via ``setCrashReportingEnabled(_:)``).
+    @State var crashReportingEnabled: Bool = true
 
     // MARK: - Chooser State
 
@@ -360,6 +363,7 @@ final class AppState {
         pinnedToolbarServices = ToolbarServiceButton.loadPinned(from: defaults)
         loginItemState = PlatformBridge.loginItemState()
         telemetryEnabled = UserDefaultsTelemetryPreferencesStore(defaults: defaults).isTelemetryEnabled
+        crashReportingEnabled = UserDefaultsCrashReportingPreferencesStore(defaults: defaults).isCrashReportingEnabled
         hasCompletedSetupWizard = defaults.bool(forKey: Self.hasCompletedSetupWizardDefaultsKey)
 
         nbpBrowser.onUpdate = { [weak self] in
@@ -441,6 +445,16 @@ final class AppState {
         Task.detached(priority: .utility) {
             await client.setEnabled(enabled)
         }
+    }
+
+    /// Updates the persisted anonymous crash reporting opt-out preference.
+    ///
+    /// Disabling immediately stops the active crash reporter (`SentrySDK.close()` on macOS
+    /// or uninstalling POSIX fatal signal handlers on Linux).
+    func setCrashReportingEnabled(_ enabled: Bool) {
+        crashReportingEnabled = enabled
+        let store = UserDefaultsCrashReportingPreferencesStore()
+        CrashReportingService.shared.setEnabled(enabled, store: store)
     }
 
     /// Fires a single non-blocking anonymous launch ping to TelemetryDeck when permitted

@@ -180,10 +180,13 @@ and [`AGENTS.md`](AGENTS.md).
 
 ## Privacy & telemetry
 
-The AfterTalk desktop app sends anonymous launch pings (app version, OS/version, CPU architecture,
-locally hashed install UUID — zero IPs, usernames, zones, or files) to TelemetryDeck in
-release builds. Disabled automatically in debug, CI, and screenshot runs, and opt-out anytime
-in **Settings → Application → General** or via `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1`.
+Release builds of the AfterTalk desktop app send anonymous launch pings (app version,
+OS/version, CPU architecture, locally hashed install UUID — zero IPs, usernames, zones,
+or files) to TelemetryDeck, and (when a Sentry/GlitchTip DSN is configured) anonymized
+crash reports on macOS and Linux with paths, IP addresses, AppleTalk names/zones, peer IDs,
+and CLI arguments scrubbed before sending. Both are disabled automatically in debug, CI,
+and screenshot runs, and can be toggled independently in **Settings → Application → General**
+or disabled via `DO_NOT_TRACK=1`, `AFTERTALK_NO_TELEMETRY=1`, or `AFTERTALK_NO_CRASH_REPORTS=1`.
 See [Telemetry & Privacy](docs/REFERENCE.md#telemetry--privacy).
 
 ## License
