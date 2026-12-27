@@ -36,10 +36,40 @@ import Close from '../assets/icons/close.svg';
     if (dialog.open) dialog.close();
   };
 
+  const resolveCaption = (image: HTMLImageElement, label?: string) => {
+    const explicit = label?.trim();
+    if (explicit) return explicit;
+
+    const figcaption = image.closest('figure')?.querySelector('figcaption')?.textContent?.trim();
+    if (figcaption) return figcaption;
+
+    // Docs pages render screenshot captions as an adjacent italic-only paragraph
+    // (styled by `.sl-markdown-content p:has(> img) + p:has(> em:only-child)`).
+    const parent = image.parentElement;
+    if (parent?.tagName === 'P') {
+      const next = parent.nextElementSibling;
+      if (
+        next?.tagName === 'P' &&
+        next.children.length === 1 &&
+        next.firstElementChild?.tagName === 'EM' &&
+        Array.from(next.childNodes).every(
+          (node) =>
+            node === next.firstElementChild ||
+            (node.nodeType === Node.TEXT_NODE && !node.textContent?.trim()),
+        )
+      ) {
+        const text = next.textContent?.trim();
+        if (text) return text;
+      }
+    }
+
+    return image.alt;
+  };
+
   const openImage = async (image: HTMLImageElement, label?: string) => {
     if (dialog.open) resetDialog();
 
-    const text = label || image.alt;
+    const text = resolveCaption(image, label);
     const fromRect = image.getBoundingClientRect();
     activeSource = image;
     closing = false;
