@@ -2,14 +2,14 @@
 import {
   vintageColumns,
   vintageRows,
+  hostColumns,
   hostRows,
   type VintageColumnKey,
+  type CellSupport,
 } from '../data/compatibility';
-import Check from '../assets/icons/check.svg';
-import Next from '../assets/icons/chevron-right.svg';
 
 interface Props {
-  section: 'vintage' | 'hosts' | 'callout';
+  section: 'vintage' | 'hosts';
 }
 
 const { section } = Astro.props;
@@ -19,40 +19,20 @@ const vintageIcons: Record<VintageColumnKey, string> = {
   files: 'fileSharing_32.png',
   print: 'laserWriter_32.png',
   remote: 'remoteControl_32.png',
-  scripting: 'extension_32.png',
+  scripting: 'appleScript_32.png',
   webProxy: 'proxy_32.png',
   macip: 'macip_32.png',
   dialIn: 'modem_32.png',
   time: 'time_32.png',
   netboot: 'devices_32.png',
 };
----
 
-{
-  section === 'callout' && (
-    <div class="not-content matrix-callout">
-      <div class="callout-copy">
-        <img
-          class="callout-icon pixel-icon"
-          src={base + 'icons/aftertalk_32.png'}
-          width="32"
-          height="32"
-          alt=""
-          aria-hidden="true"
-        />
-        <div>
-          <p class="callout-title">Live Compatibility Test Matrix</p>
-          <p class="callout-sub">
-            Automated QEMU pass rates, per-OS results, and screenshots across 17 subsystems and 10 targets.
-          </p>
-        </div>
-      </div>
-      <a class="button default callout-btn" href={base + 'test-matrix/'}>
-        Open Test Matrix <Next aria-hidden="true" />
-      </a>
-    </div>
-  )
+function renderHostCellAria(platform: string, colLabel: string, cell: CellSupport): string {
+  const prefix =
+    cell.status === 'full' ? 'Supported' : cell.status === 'partial' ? 'Partial support' : 'Not supported';
+  return cell.detail ? `${platform} — ${colLabel}: ${prefix}. ${cell.detail}` : `${platform} — ${colLabel}: ${prefix}`;
 }
+---
 
 {
   section === 'vintage' && (
@@ -64,18 +44,24 @@ const vintageIcons: Record<VintageColumnKey, string> = {
               <tr>
                 <th scope="col" class="col-system">System</th>
                 {vintageColumns.map((col) => (
-                  <th scope="col" class="col-cap" title={col.title}>
-                    <span class="th-stack">
-                      <img
-                        class="pixel-icon"
-                        src={`${base}icons/${vintageIcons[col.key]}`}
-                        width="32"
-                        height="32"
-                        alt=""
-                        aria-hidden="true"
-                      />
-                      <span>{col.label}</span>
-                    </span>
+                  <th scope="col" class="col-cap">
+                    <a
+                      class="th-link"
+                      href={base + col.href}
+                      data-tooltip={`${col.label}: ${col.description}`}
+                    >
+                      <span class="th-stack">
+                        <img
+                          class="pixel-icon"
+                          src={`${base}icons/${vintageIcons[col.key]}`}
+                          width="32"
+                          height="32"
+                          alt=""
+                          aria-hidden="true"
+                        />
+                        <span class="th-label">{col.label}</span>
+                      </span>
+                    </a>
                   </th>
                 ))}
               </tr>
@@ -93,11 +79,20 @@ const vintageIcons: Record<VintageColumnKey, string> = {
                       <td class="col-cap">
                         {detail ? (
                           <span
-                            class="plat-check"
-                            title={`${row.name} — ${col.label}: ${detail}`}
-                            aria-label={`Supported: ${detail}`}
+                            class="compat-check"
+                            tabindex="0"
+                            data-tooltip={`${row.name} — ${col.label}: ${detail}`}
+                            aria-label={`${row.name} — ${col.label}: Supported. ${detail}`}
                           >
-                            <Check aria-hidden="true" />
+                            <svg viewBox="0 0 16 16" width="17" height="17" fill="none" aria-hidden="true">
+                              <path
+                                d="M13.5 4.25L6.25 11.5L2.75 8"
+                                stroke="currentColor"
+                                stroke-width="2.3"
+                                stroke-linecap="square"
+                                stroke-linejoin="miter"
+                              />
+                            </svg>
                           </span>
                         ) : (
                           <span class="compat-none" aria-label="Not supported">
@@ -114,8 +109,7 @@ const vintageIcons: Record<VintageColumnKey, string> = {
         </div>
       </div>
       <p class="compat-footnote">
-        <strong>Hover any check for version details.</strong> Files: AFP 1.1 (System 6), 1.1/2.0 + ProDOS Info (IIgs),
-        2.1–2.2 (7.5–9.2.2), 3.0–3.2 (OS X). NetBoot: 1.0 on Mac OS 8.6, 2.0 (BSDP) on Mac OS 9.
+        <strong>Hover or focus any checkmark for version details, or click a column header to open its guide.</strong>
       </p>
     </div>
   )
@@ -130,59 +124,27 @@ const vintageIcons: Record<VintageColumnKey, string> = {
             <thead>
               <tr>
                 <th scope="col" class="col-system">Platform</th>
-                <th scope="col" class="col-host">
-                  <span class="th-stack">
-                    <img
-                      class="pixel-icon"
-                      src={base + 'icons/aftertalk_32.png'}
-                      width="32"
-                      height="32"
-                      alt=""
-                      aria-hidden="true"
-                    />
-                    <span>Desktop</span>
-                  </span>
-                </th>
-                <th scope="col" class="col-host">
-                  <span class="th-stack">
-                    <img
-                      class="pixel-icon"
-                      src={base + 'icons/tools_32.png'}
-                      width="32"
-                      height="32"
-                      alt=""
-                      aria-hidden="true"
-                    />
-                    <span>CLI (aft)</span>
-                  </span>
-                </th>
-                <th scope="col" class="col-mounts">
-                  <span class="th-stack">
-                    <img
-                      class="pixel-icon"
-                      src={base + 'icons/volume_32.png'}
-                      width="32"
-                      height="32"
-                      alt=""
-                      aria-hidden="true"
-                    />
-                    <span>Mounts</span>
-                  </span>
-                </th>
-                <th scope="col" class="col-update">
-                  <span class="th-stack">
-                    <img
-                      class="pixel-icon"
-                      src={base + 'icons/application_32.png'}
-                      width="32"
-                      height="32"
-                      alt=""
-                      aria-hidden="true"
-                    />
-                    <span>Updates</span>
-                  </span>
-                </th>
-                <th scope="col" class="col-notes">Notes</th>
+                {hostColumns.map((col) => (
+                  <th scope="col" class="col-host">
+                    <a
+                      class="th-link"
+                      href={base + col.href}
+                      data-tooltip={`${col.label}: ${col.description}`}
+                    >
+                      <span class="th-stack">
+                        <img
+                          class="pixel-icon"
+                          src={`${base}icons/${col.icon}`}
+                          width="32"
+                          height="32"
+                          alt=""
+                          aria-hidden="true"
+                        />
+                        <span class="th-label">{col.label}</span>
+                      </span>
+                    </a>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -192,79 +154,142 @@ const vintageIcons: Record<VintageColumnKey, string> = {
                     <span class="os-name">{row.name}</span>
                     <span class="os-sub">{row.subtitle}</span>
                   </th>
-                  <td class="col-host">
-                    <div class="cell-stack">
-                      {row.desktop.supported ? (
-                        <span
-                          class="plat-check"
-                          title={row.desktop.detail ?? 'Supported'}
-                          aria-label={row.desktop.detail ?? 'Supported'}
-                        >
-                          <Check aria-hidden="true" />
-                        </span>
-                      ) : (
-                        <span class="compat-none" aria-label="Not supported">
-                          —
-                        </span>
-                      )}
-                      {row.desktop.label && <span class="cell-sub">{row.desktop.label}</span>}
-                    </div>
-                  </td>
-                  <td class="col-host">
-                    <div class="cell-stack">
-                      {row.cli.supported ? (
-                        <span
-                          class="plat-check"
-                          title={row.cli.detail ?? 'Supported'}
-                          aria-label={row.cli.detail ?? 'Supported'}
-                        >
-                          <Check aria-hidden="true" />
-                        </span>
-                      ) : (
-                        <span class="compat-none" aria-label="Not supported">
-                          —
-                        </span>
-                      )}
-                      {row.cli.label && <span class="cell-sub">{row.cli.label}</span>}
-                    </div>
-                  </td>
-                  <td class="col-mounts">
-                    {row.mounts ? (
-                      <span class="plat-tag">{row.mounts}</span>
-                    ) : (
-                      <span class="compat-none" aria-label="Not supported">
-                        —
-                      </span>
-                    )}
-                  </td>
-                  <td class="col-update">
-                    <div class="cell-stack">
-                      {row.autoUpdate.supported ? (
-                        <span
-                          class="plat-check"
-                          title={row.autoUpdate.detail ?? 'Supported'}
-                          aria-label={row.autoUpdate.detail ?? 'Supported'}
-                        >
-                          <Check aria-hidden="true" />
-                        </span>
-                      ) : (
-                        <span class="compat-none" aria-label="Not supported">
-                          —
-                        </span>
-                      )}
-                      {row.autoUpdate.label && <span class="cell-sub">{row.autoUpdate.label}</span>}
-                    </div>
-                  </td>
-                  <td class="col-notes">{row.note}</td>
+                  {hostColumns.map((col) => {
+                    const cell = row[col.key];
+                    const tip = cell.detail ? `${row.name} — ${col.label}: ${cell.detail}` : undefined;
+                    return (
+                      <td class="col-host">
+                        {cell.status === 'full' ? (
+                          <span
+                            class="compat-check"
+                            tabindex="0"
+                            data-tooltip={tip}
+                            aria-label={renderHostCellAria(row.name, col.label, cell)}
+                          >
+                            <svg viewBox="0 0 16 16" width="17" height="17" fill="none" aria-hidden="true">
+                              <path
+                                d="M13.5 4.25L6.25 11.5L2.75 8"
+                                stroke="currentColor"
+                                stroke-width="2.3"
+                                stroke-linecap="square"
+                                stroke-linejoin="miter"
+                              />
+                            </svg>
+                          </span>
+                        ) : cell.status === 'partial' ? (
+                          <span
+                            class="compat-partial"
+                            tabindex="0"
+                            data-tooltip={tip}
+                            aria-label={renderHostCellAria(row.name, col.label, cell)}
+                          >
+                            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+                              <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.8" />
+                              <path d="M8 2a6 6 0 0 0 0 12V2Z" fill="currentColor" />
+                            </svg>
+                          </span>
+                        ) : (
+                          <span
+                            class="compat-none"
+                            tabindex={tip ? 0 : undefined}
+                            data-tooltip={tip}
+                            aria-label={renderHostCellAria(row.name, col.label, cell)}
+                          >
+                            —
+                          </span>
+                        )}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       </div>
+      <p class="compat-footnote">
+        <strong>Hover or focus any checkmark or partial indicator for implementation details</strong> (such as Finder
+        FSKit, FUSE 3, Sparkle 2, APT / Pacman, or WebAssembly).
+      </p>
     </div>
   )
 }
+
+<script>
+  // Instant Platinum-styled tooltip mounted on document.body so it never clips inside scrollable tables.
+  if (!window.__aftertalkCompatTooltipInit) {
+    window.__aftertalkCompatTooltipInit = true;
+
+    const tip = document.createElement('div');
+    tip.id = 'compat-tooltip';
+    tip.className = 'plat-tooltip';
+    tip.setAttribute('role', 'tooltip');
+    tip.hidden = true;
+    document.body.appendChild(tip);
+
+    let activeTarget: HTMLElement | null = null;
+
+    const position = (el: HTMLElement) => {
+      const rect = el.getBoundingClientRect();
+      const pad = 10;
+      const gap = 8;
+      tip.style.left = '0px';
+      tip.style.top = '0px';
+      const tipRect = tip.getBoundingClientRect();
+
+      let left = rect.left + rect.width / 2 - tipRect.width / 2;
+      left = Math.max(pad, Math.min(left, window.innerWidth - tipRect.width - pad));
+
+      let top = rect.top - tipRect.height - gap;
+      if (top < pad) {
+        top = rect.bottom + gap;
+      }
+      if (top + tipRect.height > window.innerHeight - pad) {
+        top = Math.max(pad, window.innerHeight - tipRect.height - pad);
+      }
+
+      tip.style.left = `${Math.round(left)}px`;
+      tip.style.top = `${Math.round(top)}px`;
+    };
+
+    const show = (el: HTMLElement) => {
+      const text = el.getAttribute('data-tooltip');
+      if (!text) return;
+      activeTarget = el;
+      tip.textContent = text;
+      tip.hidden = false;
+      position(el);
+    };
+
+    const hide = (el?: HTMLElement | null) => {
+      if (el && activeTarget && el !== activeTarget) return;
+      activeTarget = null;
+      tip.hidden = true;
+    };
+
+    const targets = document.querySelectorAll<HTMLElement>('.compat-table [data-tooltip]');
+    for (const el of targets) {
+      el.addEventListener('pointerenter', () => show(el));
+      el.addEventListener('pointerleave', () => hide(el));
+      el.addEventListener('focus', () => show(el));
+      el.addEventListener('blur', () => hide(el));
+    }
+
+    window.addEventListener('scroll', () => hide(), { passive: true, capture: true });
+    window.addEventListener('resize', () => {
+      if (activeTarget && !tip.hidden) position(activeTarget);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') hide();
+    });
+  }
+
+  declare global {
+    interface Window {
+      __aftertalkCompatTooltipInit?: boolean;
+    }
+  }
+</script>
 
 <style>
   .compat-block {
@@ -299,11 +324,11 @@ const vintageIcons: Record<VintageColumnKey, string> = {
   }
 
   .vintage-table {
-    min-width: 680px;
+    min-width: 630px;
   }
 
   .host-table {
-    min-width: 640px;
+    min-width: 480px;
   }
 
   .compat-table thead th {
@@ -312,7 +337,7 @@ const vintageIcons: Record<VintageColumnKey, string> = {
     font-size: 11px;
     font-weight: 600;
     letter-spacing: -0.01em;
-    padding: 8px 5px 7px;
+    padding: 0;
     text-align: center;
     vertical-align: bottom;
     border-bottom: 1px solid var(--frame);
@@ -327,12 +352,40 @@ const vintageIcons: Record<VintageColumnKey, string> = {
     border-right: 0;
   }
 
-  .compat-table thead th.col-system,
-  .compat-table thead th.col-notes {
+  .compat-table thead th.col-system {
     text-align: left;
-    padding-inline: 11px;
+    padding: 8px 11px 7px;
     vertical-align: middle;
     font-size: 12px;
+  }
+
+  .th-link {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    padding: 8px 4px 7px;
+    color: var(--plat-ink);
+    text-decoration: none;
+  }
+
+  .th-link:hover,
+  .th-link:focus-visible {
+    color: var(--blue);
+    text-decoration: none;
+    background: var(--plat-hi2);
+  }
+
+  .th-link:hover .th-label,
+  .th-link:focus-visible .th-label {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .th-link:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: -2px;
   }
 
   .th-stack {
@@ -382,8 +435,8 @@ const vintageIcons: Record<VintageColumnKey, string> = {
     left: 0;
     z-index: 2;
     text-align: left;
-    min-width: 146px;
-    padding: 9px 11px !important;
+    min-width: 134px;
+    padding: 9px 10px !important;
     border-right: 1px solid var(--frame) !important;
   }
 
@@ -410,92 +463,75 @@ const vintageIcons: Record<VintageColumnKey, string> = {
 
   .col-cap {
     text-align: center;
-    width: 58px;
+    width: 54px;
   }
 
   .col-host {
     text-align: center;
-    width: 78px;
-  }
-
-  .col-mounts {
-    text-align: center;
     width: 112px;
   }
 
-  .col-update {
-    text-align: center;
-    width: 96px;
-    padding-inline: 8px !important;
-  }
-
-  .col-notes {
-    text-align: left;
-    padding-inline: 11px !important;
-    font-size: 12.5px;
-    color: var(--text);
-    min-width: 165px;
-  }
-
-  .cell-stack {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 3px;
-  }
-
-  .cell-sub {
-    font-size: 10.5px;
-    line-height: 1.2;
-    color: var(--quiet);
-    white-space: nowrap;
-  }
-
-  /* Mac OS 8/9 Appearance Manager Platinum checkbox */
-  .plat-check {
+  /* Bare crisp green checkmark — no box, no border, no button frame */
+  .compat-check {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 18px;
-    height: 18px;
-    background: var(--plat);
-    border: 1px solid var(--frame);
-    box-shadow:
-      inset 1px 1px var(--plat-hi),
-      inset -1px -1px var(--plat-lo);
-    color: var(--plat-ink);
+    width: 22px;
+    height: 22px;
+    color: var(--compat-ok, #1b7f37);
     vertical-align: middle;
-    cursor: default;
+    cursor: help;
+    border-radius: 2px;
   }
 
-  .plat-check svg {
-    width: 13px;
-    height: 13px;
+  .compat-check svg {
+    width: 17px;
+    height: 17px;
     display: block;
   }
 
-  /* Square beveled Platinum tag for mount method */
-  .plat-tag {
-    display: inline-block;
-    padding: 2px 6px;
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1.3;
-    white-space: nowrap;
-    color: var(--plat-ink);
-    background: var(--plat);
-    border: 1px solid var(--frame);
-    box-shadow:
-      inset 1px 1px var(--plat-hi),
-      inset -1px -1px var(--plat-lo);
+  /* Bare amber half-circle indicator for partial support — no box */
+  .compat-partial {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    color: var(--compat-partial, #b45309);
+    vertical-align: middle;
+    cursor: help;
+    border-radius: 2px;
+  }
+
+  .compat-partial svg {
+    width: 15px;
+    height: 15px;
+    display: block;
+  }
+
+  .compat-check:focus-visible,
+  .compat-partial:focus-visible,
+  .compat-none[tabindex]:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
   }
 
   .compat-none {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 22px;
     color: var(--quiet);
     opacity: 0.45;
     font-size: 14px;
     line-height: 1;
     user-select: none;
+  }
+
+  .compat-none[data-tooltip] {
+    cursor: help;
+    opacity: 0.65;
   }
 
   .compat-footnote {
@@ -510,78 +546,6 @@ const vintageIcons: Record<VintageColumnKey, string> = {
     font-weight: 600;
   }
 
-  /* Platinum callout panel linking to live interactive Test Matrix */
-  .matrix-callout {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-    padding: 15px 18px;
-    margin: 1.15rem 0 1.65rem;
-    background: var(--plat);
-    color: var(--plat-ink);
-    border: 1px solid var(--frame);
-    box-shadow:
-      inset 1px 1px var(--plat-hi),
-      inset -1px -1px var(--plat-lo),
-      1px 1px 0 var(--frame);
-  }
-
-  .callout-copy {
-    display: flex;
-    align-items: center;
-    gap: 13px;
-    flex: 1 1 260px;
-    min-width: 0;
-  }
-
-  .callout-icon {
-    width: 32px;
-    height: 32px;
-  }
-
-  .callout-title {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 650;
-    line-height: 1.25;
-    color: var(--plat-ink);
-  }
-
-  .callout-sub {
-    margin: 2px 0 0;
-    font-size: 12.5px;
-    line-height: 1.4;
-    color: var(--plat-ink);
-    opacity: 0.82;
-  }
-
-  .callout-btn {
-    flex: none;
-    font-size: 13.5px;
-    padding: 6px 14px;
-    margin: 4px;
-    box-shadow:
-      inset 1px 1px var(--plat-hi),
-      inset -1px -1px var(--plat-lo),
-      0 0 0 1px var(--plat),
-      0 0 0 4px var(--frame);
-  }
-
-  .callout-btn:active {
-    box-shadow:
-      inset 1px 1px var(--plat-lo),
-      inset -1px -1px var(--plat-hi),
-      0 0 0 1px var(--plat),
-      0 0 0 4px var(--frame);
-  }
-
-  .callout-btn svg {
-    width: 16px;
-    height: 16px;
-  }
-
   @media (max-width: 640px) {
     .col-system {
       min-width: 128px;
@@ -589,9 +553,6 @@ const vintageIcons: Record<VintageColumnKey, string> = {
     }
     .os-name {
       font-size: 12.5px;
-    }
-    .matrix-callout {
-      padding: 13px 14px;
     }
   }
 </style>

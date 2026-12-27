@@ -1,38 +1,45 @@
 ---
-title: Troubleshoot a connection
-description: Find out whether discovery, login or disk access is keeping you from your files.
+title: Troubleshooting
+description: Solutions for common AfterTalk issues including AppleTalk over Wi-Fi, Chooser discovery, authentication, OS mounting, and the macOS Helper daemon.
 ---
 
-If a Mac is missing from the Chooser, try connecting to it directly. The point where the connection stops tells you what to check next.
+Common connection, discovery, and mounting fixes for vintage Macs running with AfterTalk.
 
-## The Mac is missing
+## AppleTalk over Wi-Fi
 
-1. Check that the vintage Mac is awake and file sharing is on. For AppleTalk, check that both computers are using the same network or that a [router](/AfterTalk/docs/routing/) connects them.
-2. In AfterTalk, open **Settings → Network**. Check the status of the interface connected to the Mac. If you're unsure which one to select, try **Automatically use all active interfaces**.
-3. In the **Chooser**, select **AppleShare → Server Address…**. If the Mac offers file sharing over **TCP/IP**, choose that option and enter its address under **Server**. For **AppleTalk**, select the interface and enter the server's AppleTalk address instead.
-4. Click **Connect**. If you get a login screen, the server is reachable even if its name didn't appear.
+Most Wi-Fi routers and access points drop raw EtherTalk frames, so AppleTalk discovery does not cross Wi-Fi natively — even when your vintage Mac and modern computer are on the same home network.
 
-To look up a server’s AppleTalk address in Terminal, run `aft talk discover --interface en0` with your Ethernet interface in place of `en0`. Use the full address from the result, including the socket number. For deeper cable, zone, packet, and Helper diagnostics, see [Network Inspector & Packet Monitor](/AfterTalk/docs/network-tools/) and [Connecting vintage Macs](/AfterTalk/docs/transports/).
+To run AppleTalk over Wi-Fi, tunnel it over IP with **AURP** (UDP port `387`):
 
-## My vintage Mac (or laptop) is on Wi-Fi and doesn't show up in the Chooser
+1. Install [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) with the **AppleTalk/IP Wide Area Extension** on the vintage Mac, and configure it to peer with your modern computer’s IP address.
+2. In AfterTalk, open **Settings → Router → AURP Tunnels**, add the vintage Mac’s IP address, and start the router (see [AURP tunnels](/AfterTalk/docs/routing/#aurp-tunnels)).
 
-Most Wi-Fi routers and access points drop raw EtherTalk and AppleTalk multicast frames, so AppleTalk discovery stops at the wireless link. Pick whichever setup fits your gear:
+If you would rather skip router setup, bypass Wi-Fi by connecting the two computers directly with an Ethernet cable (or an unmanaged Ethernet switch).
 
-1. **Use TCP/IP instead (Mac OS 7.5–9 and Mac OS X):** In the Chooser, open **AppleShare → Server IP Address…** (port `548`). **LPR** printing (port `515`), IP/UDP remote control (ANA/ARD `3283`, Timbuktu `407`), Program Linking (`eppc://` `3031`), [Retro Proxy](/AfterTalk/docs/retro-proxy/) (`1984`), and [TLS Bridge](/AfterTalk/docs/tls-bridge/) all work over Wi-Fi.
-2. **Bridge with a wired Raspberry Pi or Mac/PC:** Put a wired computer running AfterTalk on Ethernet next to the vintage Mac and link it to your Wi-Fi laptop with [Internet Peering](/AfterTalk/docs/peers/) (or [AURP](/AfterTalk/docs/routing/)). Your Wi-Fi laptop gets full AppleTalk Chooser access without raw EtherTalk crossing Wi-Fi.
-3. **BlueSCSI Wi-Fi:** Connect over **AURP** (UDP `387`, using AfterTalk’s passive LAN AURP mode) or over TCP/IP.
-4. **Plug in directly over Ethernet:** Connect the vintage Mac directly to your modern computer with an Ethernet cable (and a USB-C Ethernet adapter if needed), or plug both into a cheap unmanaged switch — no router required.
+## The Mac is missing from the Chooser
 
-See [Using Wi-Fi](/AfterTalk/docs/transports/#using-wi-fi) for the full transport guide.
+1. Verify the vintage Mac is awake with File Sharing enabled, and that both machines share a network segment or are linked by an [AppleTalk Router](/AfterTalk/docs/routing/).
+2. In **Settings → Network → Interfaces**, confirm the wired Ethernet interface is active (or enable **Automatically use all active interfaces**).
+3. Use [AppleTalk Tools](/AfterTalk/docs/network-tools/) (or `aft talk discover --interface en0 --all`) to verify whether NBP packets are reaching your computer.
+4. Try connecting directly via **Chooser → AppleShare → Server Address…** using either the Mac’s IP address (**TCP/IP**) or full AppleTalk `net.node.socket` address. If you reach the login prompt, the network path works and only discovery is blocked.
 
-## The server rejects my login
+## AfterTalk Helper not connected (macOS)
 
-Choose **Registered User** and use an account on the server. A password prompt after you select a disk can be asking for a separate **Volume Password**. Check the sharing permissions on the vintage Mac if you can sign in but the folder you want is missing.
+macOS restricts raw Ethernet packet capture (`/dev/bpf`) and native Finder mounting to the background **AfterTalk Helper** daemon.
 
-## I can browse but can't mount the disk
+1. Open **Network → Helper Monitor…** (or **Settings → Finder**) and click **Install Helper** / **Enable Helper**.
+2. Approve AfterTalk under **System Settings → General → Login Items & Extensions**.
+3. If you replaced `AfterTalk.app` with a new build, toggle the AfterTalk file system extension off and back on in System Settings.
 
-Open the volume with **AfterTalk** first. If the files appear, check the [Finder or FUSE setup](/AfterTalk/docs/mounts/) on your modern computer.
+## Login rejected or missing volumes
 
-## A server message disappeared
+- Use **Registered User** with an account configured on the vintage Mac’s **Users & Groups** control panel (note that Classic Mac OS limits passwords to 8 characters).
+- A second password prompt after choosing a disk is requesting a per-volume password.
 
-Right-click empty space in the open volume and choose **Connection & Volume Info…**. Look for a shutdown notice or a message from the server administrator.
+## Can browse in AfterTalk, but OS mount fails
+
+If the volume opens in AfterTalk’s built-in file browser, the AFP connection is healthy — check [Mounting shared disks](/AfterTalk/docs/file-sharing/#mounting-shared-disks) to verify the macOS FSKit extension approval or Linux `fuse3` setup.
+
+## Missed a server message or shutdown notice
+
+Right-click empty space in an open volume window and choose **Connection & Volume Info…** to view the last server greeting, broadcast message, or shutdown notice.

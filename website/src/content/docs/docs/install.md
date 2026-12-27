@@ -1,5 +1,5 @@
 ---
-title: Installation & platforms
+title: Installation
 description: Install AfterTalk on macOS, Debian, Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, or build it from source.
 ---
 
@@ -13,11 +13,11 @@ The prebuilt macOS app (`AfterTalk-<version>-macOS.dmg`) requires **macOS 26 or 
 2. Open the disk image, drag **AfterTalk** to your **Applications** folder, and open it from there.
 3. Follow **Setup Assistant** to install the background **AfterTalk Helper** (needed for physical Ethernet AppleTalk access and Finder mounts) and choose which services to start. You can reopen Setup Assistant later from **File → Setup Assistant…**.
 
-The `aft` command-line tool is bundled inside the app at `/Applications/AfterTalk.app/Contents/MacOS/aft`. You can add it to your shell path by clicking **Install Command…** under **System Integration** in Setup Assistant.
+The `aft` command-line tool is bundled inside the app at `/Applications/AfterTalk.app/Contents/MacOS/aft`. You can install a `/usr/local/bin/aft` symlink onto your `PATH` with one click by opening **File → Setup Assistant…** and clicking **Install Command…** under **System Integration**.
 
 If you are on **macOS 15**, you can build the `aft` CLI and SwiftPM desktop app from source (see [Build from source](#build-from-source) below; native Finder FSKit mounting requires macOS 26+).
 
-## Debian, Ubuntu and Raspberry Pi OS (APT & `.deb`)
+## Debian, Ubuntu & Raspberry Pi OS
 
 Prebuilt Linux packages statically link the Swift runtime and target a Debian 12 Bookworm (`glibc 2.36`) baseline, so no Swift installation is required. They run on Debian 12+, Ubuntu 22.04/24.04+, and 64-bit Raspberry Pi OS Bookworm and Trixie (Pi 3, 4, 5, and Zero 2 W).
 
@@ -77,7 +77,7 @@ chmod +x AfterTalk-<version>-linux-x86_64.AppImage
 ./AfterTalk-<version>-linux-x86_64.AppImage
 ```
 
-LocalTalk over UDP, AURP, TCP/IP, and Easy Peering work with zero privileges inside the AppImage. For native raw Ethernet (`AF_PACKET`), use the `.deb` or Arch package, or grant capabilities to an unpacked binary.
+LocalTalk over UDP, AURP, TCP/IP, and Internet Peering work with zero privileges inside the AppImage. For native raw Ethernet (`AF_PACKET`), use the `.deb` or Arch package, or grant capabilities to an unpacked binary.
 
 ## Arch Linux and Omarchy (Pacman)
 
@@ -119,7 +119,7 @@ cd AfterTalk/packaging/arch
 makepkg -si
 ```
 
-The install script automatically runs `setcap cap_net_raw,cap_net_admin=eip` for rootless Ethernet AppleTalk, installs the desktop entry and icons, and picks up Omarchy’s active theme accent color when **System** is selected under **Settings → Appearance**.
+The install script automatically runs `setcap cap_net_raw,cap_net_admin=eip` for rootless Ethernet AppleTalk, installs the desktop entry and icons, and picks up Omarchy’s active theme accent color when **System** is selected under **Settings → Application → Appearance**.
 
 ## Verify downloads
 
@@ -132,6 +132,34 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 # macOS
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 ```
+
+## Updates
+
+- **macOS:** Signed `.dmg` builds check for and install updates automatically via **Sparkle 2**. Open **Settings → Application → General → Software Update** to toggle **Check for updates automatically** or click **Check Now…** (also available from the toolbar menu under **Check for Updates…**).
+- **Linux (APT & Pacman):** Upgrade through your system package manager (`sudo apt update && sudo apt upgrade` or `sudo pacman -Syu`). AppImage and tarball installs check GitHub Releases and print channel-specific upgrade instructions.
+- **Terminal:** Run [`aft update`](/AfterTalk/docs/cli/#aft-update--check-for-updates) (add `--json` for scripts). Set `AFTERTALK_NO_UPDATE_CHECK=1` to disable all update checks.
+
+## Appearance & Customize Toolbar
+
+Open **Settings → Application → Appearance** to customize the desktop app:
+
+- **Theme:** Choose **System**, **Light**, or **Dark** Platinum chrome.
+- **Platinum Variation:** Select **System** (follows your macOS accent color, or Linux Omarchy/GNOME desktop accent with a **Refresh** button) or any of the 21 classic Mac OS 9 highlight schemes (`Silver`, `Lavender`, `Bondi`, `French Blue`, `Crimson`, `Emerald`, `Gold`, `Poppy`, `Teal`, and more).
+- **Customize Toolbar…:** Pin which of the 10 service buttons always appear in the toolbar (`File Sharing`, `Print Server`, and `Peers` are pinned by default; unchecked services still appear automatically while running). Click **Reset to Defaults** to restore the default set.
+
+Startup options (**Launch AfterTalk automatically at login**, **Open AfterTalk window on launch**, and **Start in compact toolbar mode**) live under **Settings → Application → General**.
+
+## Privacy & crash reports
+
+AfterTalk collects minimal, privacy-preserving diagnostics that can be turned off at any time under **Settings → Application → General → Privacy**:
+
+- **Send anonymous telemetry:** Sends anonymous launch and 24-hour heartbeat signals (app version, OS version, and CPU architecture) to TelemetryDeck with no personal data or IP addresses stored.
+- **Send anonymous crash reports:** Sends anonymized crash stack traces (with file paths, IP addresses, server names, and personal data scrubbed) to Sentry when AfterTalk crashes.
+
+To opt out via environment variables (for CLI scripts, headless daemons, or managed deployments):
+
+- `AFTERTALK_NO_TELEMETRY=1` or `DO_NOT_TRACK=1` — disables both telemetry and crash reports.
+- `AFTERTALK_NO_CRASH_REPORTS=1` — disables crash reports only.
 
 ## Build from source
 
@@ -148,5 +176,10 @@ The compiled CLI is placed at `.build/release/aft`.
 - **macOS app with Finder support (macOS 26+):** Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), run `xcodegen generate`, and build the `AfterTalk` scheme in `AfterTalk.xcodeproj`.
 - **macOS 15+ SwiftPM build (CLI + desktop app without Finder FSKit):** Run `swift build -c release` directly.
 - **Linux desktop app:** Install the development packages for SDL3, OpenGL, `libpng`, and `fuse3`, then run `swift build -c release` to build both `aft` and the desktop app.
+- **Linux raw Ethernet permissions (source builds only):** Prebuilt `.deb` and Arch packages grant network capabilities automatically on install. If you built from source on Linux and want rootless native Ethernet AppleTalk, grant capabilities to your compiled binary:
 
-For WebAssembly builds, see [WebAssembly](/AfterTalk/docs/embed/). Once installed, continue with [Connect vintage Macs](/AfterTalk/docs/transports/) or [Get started](/AfterTalk/docs/start/).
+```bash
+sudo setcap cap_net_raw,cap_net_admin=eip .build/release/aft
+```
+
+For WebAssembly builds, see [WebAssembly](/AfterTalk/docs/embed/). For all command-line subcommands, see the [CLI reference](/AfterTalk/docs/cli/). Once installed, continue with [Connecting vintage Macs](/AfterTalk/docs/transports/) or [Quick start](/AfterTalk/docs/start/).

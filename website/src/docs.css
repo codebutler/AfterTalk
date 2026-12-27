@@ -18,6 +18,42 @@
   --sl-content-width: 46rem;
   --sl-nav-height: 4.4rem;
   --sl-line-height: 1.65;
+  --compat-ok: #1b7f37;
+  --compat-partial: #b45309;
+}
+:root[data-theme='dark'] {
+  --compat-ok: #4ade80;
+  --compat-partial: #fbbf24;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --compat-ok: #4ade80;
+    --compat-partial: #fbbf24;
+  }
+}
+
+/* Instant Platinum-styled tooltip mounted on document.body (never clipped by scroll containers). */
+.plat-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  max-width: min(320px, calc(100vw - 20px));
+  padding: 6px 10px;
+  background: var(--plat);
+  color: var(--plat-ink);
+  border: 1px solid var(--frame);
+  border-radius: 0;
+  box-shadow:
+    inset 1px 1px 0 var(--plat-hi),
+    inset -1px -1px 0 var(--plat-lo),
+    2px 2px 0 rgba(0, 0, 0, 0.28);
+  font:
+    500 12px/1.4 Inter,
+    sans-serif;
+  letter-spacing: -0.005em;
+}
+.plat-tooltip[hidden] {
+  display: none;
 }
 header.header {
   border-bottom: 1px solid var(--line);
@@ -51,13 +87,31 @@ h1 {
   border: none;
   padding-top: 1.25rem;
 }
+.sl-markdown-content .sl-heading-wrapper {
+  --sl-anchor-icon-size: 0.72em;
+  --sl-anchor-icon-gap: 0.42em;
+  --sl-anchor-icon-space: calc(var(--sl-anchor-icon-size) + var(--sl-anchor-icon-gap));
+}
+.sl-markdown-content .sl-heading-wrapper.level-h2,
 .sl-markdown-content h2 {
   font-size: 1.55rem;
   letter-spacing: -0.04em;
 }
+.sl-markdown-content .sl-heading-wrapper.level-h3,
 .sl-markdown-content h3 {
   font-size: 1.15rem;
   letter-spacing: -0.025em;
+}
+.sl-markdown-content .sl-anchor-link {
+  color: var(--quiet);
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+.sl-markdown-content .sl-anchor-link:hover,
+.sl-markdown-content .sl-anchor-link:focus-visible {
+  color: var(--blue);
+}
+.sl-markdown-content .sl-anchor-icon > svg {
+  height: var(--sl-anchor-icon-size);
 }
 .sl-markdown-content > p:first-child {
   font-size: 1.15rem;

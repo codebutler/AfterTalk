@@ -14,14 +14,10 @@ export function getStaticPaths() {
 }
 
 // Expand MDX compatibility components to plain GFM tables for offline/LLM text readers.
-function expandMdx(body: string, id: string, basePath: string): string {
+function expandMdx(body: string, id: string): string {
   if (id !== 'docs/compatibility') return body;
   return body
     .replace(/^import\s+.*$/gm, '')
-    .replace(
-      '<CompatibilityMatrix section="callout" />',
-      `View live pass rates, per-OS results, and screenshots in the interactive [Compatibility Test Matrix](${basePath}test-matrix/).`,
-    )
     .replace('<CompatibilityMatrix section="vintage" />', renderVintageMarkdownTable())
     .replace('<CompatibilityMatrix section="hosts" />', renderHostMarkdownTable())
     .trim();
@@ -30,7 +26,7 @@ function expandMdx(body: string, id: string, basePath: string): string {
 // Resolve guide links for offline readers without rewriting URLs inside code examples.
 const markdown = unified().use(parse).use(gfm).use(stringify, { bullet: '-' });
 function guideText(body: string, url: URL, id: string, basePath: string) {
-  const tree = markdown.parse(expandMdx(body, id, basePath));
+  const tree = markdown.parse(expandMdx(body, id));
   visit(tree, (node) => {
     if (node.type === 'link' || node.type === 'image' || node.type === 'definition') {
       node.url = new URL(rewriteSiteBaseUrl(node.url, basePath), url).href;

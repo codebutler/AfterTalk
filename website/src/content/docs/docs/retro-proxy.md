@@ -1,58 +1,99 @@
 ---
-title: Retro Proxy
-description: Browse current websites in Netscape, Internet Explorer or Classilla on a vintage Mac.
+title: Retro Proxy & TLS Bridge
+description: Browse modern HTTPS websites in Netscape, Internet Explorer, or Classilla and connect classic email, IRC, and Usenet apps to TLS 1.3 and STARTTLS servers.
 ---
 
-Retro Proxy loads web pages on the computer running AfterTalk and sends a simpler version to the browser on your vintage Mac. It makes the secure connection that current websites require, simplifies each page’s layout and converts images to formats the older browser can display.
+AfterTalk bridges the gap between classic Mac internet software and the modern web: **Retro Proxy** fetches HTTPS pages and converts them for vintage browsers, while **Retro TLS Bridge** upgrades plaintext email, IRC, and Usenet clients to TLS 1.2/1.3 and STARTTLS.
 
-The vintage Mac needs a TCP/IP connection to the computer running AfterTalk. That can be its own Ethernet connection, [MacIP](/AfterTalk/docs/macip/) over AppleTalk or a [Dial-In](/AfterTalk/docs/dial-in/) connection.
+Both services require a TCP/IP connection from the vintage Mac to the computer running AfterTalk — over Ethernet, [MacIP](/AfterTalk/docs/dial-in/#macip), or [Dial-In](/AfterTalk/docs/dial-in/). Because the leg between the vintage Mac and AfterTalk is plaintext, run them only on a private network you trust.
 
-## Start the proxy
+## Retro HTTP Proxy
 
-1. In AfterTalk, open **Settings → Proxy**.
+### Start the proxy
+
+1. Open **Settings → Proxy** in AfterTalk.
 2. Select **Enable Retro HTTP Proxy**. Leave **Listen** set to `0.0.0.0` and **Port** set to `1984`.
-3. Set **Mode** to **Retro / Readability**. Leave **Upgrade HTTP to HTTPS upstream** and **Transcode WebP/AVIF/PNG** selected.
-4. Click **Start**. The top of the tab shows the port and how many pages the proxy has loaded.
+3. Choose a **Mode**:
+   - **Retro / Readability:** Simplifies HTML to HTML 4.01, converts modern images (WebP, AVIF, PNG, SVG) to browser-friendly JPEG/GIF, and upgrades `http://` to `https://` upstream. Use this for most modern sites.
+   - **Pass-through TLS Downgrade:** Rewrites HTTPS links and redirects without altering page markup.
+   - **Wayback Machine:** Serves historical snapshots from the Internet Archive pinned to **Date Pin** (for example `19991231`).
+4. Click **Start**. Click **Activity…** to watch requests in real time.
 
 ![Retro Proxy settings in AfterTalk with the proxy listening on port 1984](/AfterTalk/gui/light/proxy.png)
 ![Retro Proxy settings in AfterTalk with the proxy listening on port 1984](/AfterTalk/gui/dark/proxy.png)
 
 *Retro Proxy settings in AfterTalk*
 
-## Set up the browser
+### Set up the vintage Mac browser
 
-Enter the address of the computer running AfterTalk and port `1984` as the browser’s web proxy.
+Point the Mac’s web proxy at the computer running AfterTalk on port `1984`:
 
-- On a home network, use that computer’s local IP address, such as `192.168.1.42`.
-- For a Mac connected through MacIP, use the gateway address shown in **Settings → MacIP**. The default is `192.168.199.1`.
-- For a Mac connected through Dial-In, use `192.168.200.1`.
+- **LAN Ethernet:** Host’s local IP address (for example `192.168.1.42`).
+- **MacIP:** Gateway address (`192.168.199.1` by default).
+- **Dial-In PPP:** Gateway address (`192.168.200.1` by default).
 
-In **Internet Explorer 4 or 5**, choose **Edit → Preferences**, then **Network → Proxies**. Select **Web Proxy** and enter the address and port.
+In **Mac OS 8.5 through 9**, set it system-wide in the **Internet** control panel under **Advanced → Firewalls** (**Web Proxy** + port `1984`):
 
-In **Netscape Communicator**, choose **Edit → Preferences**, then **Advanced → Proxies**. Choose **Manual proxy configuration**, click **View…** and enter the address and port for **HTTP**.
+![The Mac OS 9.2.2 Internet control panel under Advanced Firewalls with Web Proxy enabled for 192.168.1.42 on port 1984](/AfterTalk/classic/internet-proxy.png)
 
-Now enter a web address, such as `http://news.ycombinator.com/`. To see each page as AfterTalk loads it, click **Activity…** in Proxy settings.
+*Setting the Web Proxy in the Mac OS 9.2.2 Internet control panel*
+
+Or configure per browser:
+
+- **[Internet Explorer](https://macintoshgarden.org/apps/internet-explorer-517) 4 or 5:** **Edit → Preferences → Network → Proxies → Web Proxy**.
+- **[Netscape Communicator](https://macintoshgarden.org/apps/netscape-communicator-46)** / **[Classilla](https://macintoshgarden.org/apps/classilla):** **Edit → Preferences → Advanced → Proxies → Manual proxy configuration → View… → HTTP**.
 
 ![Internet Explorer 5 on Mac OS 9.2.2 showing the Hacker News front page](/AfterTalk/classic/internet-explorer.png)
 
-*Internet Explorer 5 on Mac OS 9.2.2, loading Hacker News through Retro Proxy*
+*Internet Explorer 5 on Mac OS 9.2.2 loading Hacker News through Retro Proxy*
 
-## Choose a mode
+Pages that depend on modern client-side JavaScript may still render blank.
 
-- **Retro / Readability** simplifies each page’s layout and converts its images. Use it for most websites.
-- **Pass-through TLS Downgrade** passes pages along unchanged. Try it for simple pages that already display correctly.
-- **Wayback Machine** shows pages saved by the Internet Archive. Enter a date in **Date Pin**, such as `19991231`.
+## Retro TLS Bridge
 
-Pages that need modern JavaScript can still appear blank.
+Classic Mac mail, chat, and news clients — such as **[Eudora](https://macintoshgarden.org/apps/eudora-4)**, **[Outlook Express](https://macintoshgarden.org/apps/outlook-express)**, **[Ircle](https://macintoshgarden.org/apps/ircle)**, and **[MT-NewsWatcher](https://macintoshgarden.org/apps/mt-newswatcher-3x)** — speak plaintext TCP or obsolete SSL versions that modern servers reject. **Retro TLS Bridge** listens on local plaintext ports and upgrades each connection upstream to TLS 1.2/1.3 or `STARTTLS`.
 
-## Connect mail, news and chat applications
+### Enable the bridge
 
-To connect classic email, IRC, and Usenet clients such as Eudora, Ircle, and MT-NewsWatcher to modern TLS 1.3 and STARTTLS servers, see [Retro TLS Bridge](/AfterTalk/docs/tls-bridge/).
+1. Open **Settings → Proxy** (click **Stop** first if running).
+2. Select **Enable Retro TLS Bridge**.
+3. Pick a ready-made service from **Presets**, or add a custom **Local** port, upstream `host:port`, and TLS mode (`TLS`, `SMTP+TLS`, `IMAP+TLS`, or `POP3+TLS`).
+4. Ensure **On** is checked for each rule and click **Start**.
 
-The connection between the vintage Mac and AfterTalk isn’t encrypted. Use Retro Proxy only on a private network you trust.
+![Retro TLS Bridge settings in AfterTalk forwarding five IRC, IMAP, POP3, SMTP STARTTLS, and Usenet ports](/AfterTalk/gui/light/tls-bridge.png)
+![Retro TLS Bridge settings in AfterTalk forwarding five IRC, IMAP, POP3, SMTP STARTTLS, and Usenet ports](/AfterTalk/gui/dark/tls-bridge.png)
 
-## Run the proxy from Terminal
+*Retro TLS Bridge rules in Settings → Proxy*
+
+| Preset | Local port | Upstream server | Mode |
+| --- | --- | --- | --- |
+| `irc` | `:6667` | `irc.libera.chat:6697` | Implicit TLS |
+| `imaps` | `:1143` | `imap.gmail.com:993` | Implicit TLS |
+| `pop3s` | `:1110` | `pop.gmail.com:995` | Implicit TLS |
+| `smtps` | `:1465` | `smtp.gmail.com:465` | Implicit TLS |
+| `smtp-starttls` | `:1587` | `smtp.gmail.com:587` | SMTP STARTTLS |
+| `nntps` | `:1119` | `news.eternal-september.org:563` | Implicit TLS |
+
+In your classic Mac client, set the server to the computer running AfterTalk (or `192.168.199.1` over MacIP / `192.168.200.1` over Dial-In), use the local port above, and disable SSL/TLS inside the classic app itself.
+
+![Proxy Activity window in AfterTalk filtered to TLS Bridge showing active IRC, IMAPS, SMTP STARTTLS, and NNTPS sessions](/AfterTalk/gui/light/tls-bridge-activity.png)
+![Proxy Activity window in AfterTalk filtered to TLS Bridge showing active IRC, IMAPS, SMTP STARTTLS, and NNTPS sessions](/AfterTalk/gui/dark/tls-bridge-activity.png)
+
+*Proxy Activity filtered to Retro TLS Bridge sessions*
+
+## Run from Terminal
 
 ```bash
+# Retro HTTP Proxy standalone
 aft proxy http --port 1984 --transform retro
+
+# Retro TLS Bridge standalone
+aft proxy tls --list-presets
+aft proxy tls --preset irc --preset imaps \
+  --forward 1587:smtp.example.com:587:smtp
+
+# Both HTTP Proxy and TLS Bridge together
+aft proxy serve --port 1984 --transform retro --preset irc
 ```
+
+See [`aft proxy`](/AfterTalk/docs/cli/#aft-proxy--retro-http-proxy--tls-bridge) in the [CLI reference](/AfterTalk/docs/cli/) for all transform, Wayback, preset, and TLS forwarding options.
