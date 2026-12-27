@@ -78,12 +78,12 @@ const guides = [
   </head>
   <body>
     <a class="skip" href="#content">Skip to main content</a>
-    <header><div class="wrap"><Nav home /></div></header>
+    <header id="site-header"><div class="wrap"><Nav home /></div></header>
     <main id="content">
       <section class="cover">
         <div class="hero wrap">
           <div class="copy">
-            <h1>
+            <h1 id="hero-brand">
               <img src={base + 'mac.svg'} alt="" width="64" height="72" />
               <span>AfterTalk</span>
             </h1>
@@ -229,6 +229,34 @@ const guides = [
             button.setAttribute('aria-pressed', String(selected));
             document.getElementById(button.getAttribute('aria-controls')!)!.hidden = !selected;
           }
+        });
+      }
+
+      const siteHeader = document.getElementById('site-header');
+      const heroBrand = document.getElementById('hero-brand');
+      const headerBrand = siteHeader?.querySelector<HTMLAnchorElement>('.brand');
+      if (siteHeader && heroBrand) {
+        const setScrolled = (scrolled: boolean) => {
+          siteHeader.classList.toggle('scrolled', scrolled);
+          if (headerBrand) {
+            headerBrand.tabIndex = scrolled ? 0 : -1;
+            headerBrand.setAttribute('aria-hidden', scrolled ? 'false' : 'true');
+          }
+        };
+        const observer = new IntersectionObserver(
+          (entries) => {
+            const entry = entries[0];
+            if (entry) {
+              setScrolled(!entry.isIntersecting && entry.boundingClientRect.top < 72);
+            }
+          },
+          { rootMargin: '-64px 0px 0px 0px', threshold: 0 },
+        );
+        observer.observe(heroBrand);
+        headerBrand?.addEventListener('click', (e) => {
+          e.preventDefault();
+          const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
         });
       }
     </script>

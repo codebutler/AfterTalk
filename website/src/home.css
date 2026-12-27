@@ -44,7 +44,26 @@ svg {
   margin-inline: auto;
 }
 header {
-  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: transparent;
+  border-bottom: 1px solid transparent;
+  transition:
+    background-color 0.22s ease,
+    border-color 0.22s ease;
+}
+header.scrolled {
+  background: var(--paper);
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom-color: var(--line);
+}
+@media (prefers-reduced-motion: reduce) {
+  header {
+    transition: none;
+  }
 }
 header .wrap {
   height: 72px;

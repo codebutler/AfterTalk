@@ -6,7 +6,18 @@ const { docs = false, home = false } = Astro.props;
 
 <div class:list={['mast', { docs, home }]}>
   {
-    !home && (
+    home ? (
+      <a
+        class="brand"
+        href="#"
+        aria-label="AfterTalk — back to top"
+        aria-hidden="true"
+        tabindex="-1"
+      >
+        <img width="32" height="36" src={base + 'mac.svg'} alt="" />
+        <span>AfterTalk</span>
+      </a>
+    ) : (
       <a class="brand" href={base}>
         <img width="32" height="36" src={base + 'mac.svg'} alt="" />
         <span>AfterTalk</span>
@@ -49,6 +60,9 @@ const { docs = false, home = false } = Astro.props;
   .brand {
     gap: 10px;
   }
+  .brand img {
+    image-rendering: pixelated;
+  }
   .brand span {
     font:
       400 34px/1 Garamond,
@@ -56,6 +70,25 @@ const { docs = false, home = false } = Astro.props;
     letter-spacing: -0.045em;
     transform: scaleX(0.82);
     transform-origin: left;
+  }
+  .mast.home .brand {
+    opacity: 0;
+    transform: translateY(-4px);
+    pointer-events: none;
+    transition:
+      opacity 0.22s ease,
+      transform 0.22s ease;
+  }
+  :global(header.scrolled) .mast.home .brand {
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mast.home .brand {
+      transform: none;
+      transition: none;
+    }
   }
   .docs .guide {
     display: none;
@@ -76,8 +109,15 @@ const { docs = false, home = false } = Astro.props;
       gap: 14px;
       font-size: 13px;
     }
+    .brand {
+      gap: 8px;
+    }
+    .brand img {
+      width: 26px;
+      height: 29px;
+    }
     .brand span {
-      font-size: 29px;
+      font-size: 28px;
     }
     .links {
       gap: 18px;
