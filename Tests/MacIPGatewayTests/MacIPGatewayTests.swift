@@ -975,8 +975,12 @@ struct MacIPEndToEndTests {
 
         let clientIP = IPv4Address(192, 168, 199, 10)
         // Use RFC 5737 TEST-NET-1 (192.0.2.1) so any proxied ICMP ping times out cleanly without reply.
+        // Fan out >= 3x core count (at least 12, capped at 36) pings: if ICMP ever regressed to
+        // blocking Swift's cooperative pool (1.5s timeout each), this would serialize >= 3 waves
+        // (>= 4.5s total; >= 6.0s on 3-core CI runners) before any cooperative probe could run.
         let unroutableTarget = IPv4Address(192, 0, 2, 1)
-        for seq in UInt16(1)...UInt16(6) {
+        let pingCount = UInt16(min(36, max(12, ProcessInfo.processInfo.activeProcessorCount * 3)))
+        for seq in UInt16(1)...pingCount {
             let icmp = ICMPPacket(
                 type: ICMPPacket.typeEchoRequest,
                 code: 0,
@@ -995,11 +999,23 @@ struct MacIPEndToEndTests {
             await nat.handleInboundPacket(ip)
         }
 
-        // Cooperative pool must remain immediately responsive (well under the 1.5s ICMP timeout).
+        // Cooperative pool must remain responsive well below the >= 4.5s multi-wave blocking floor
+        // while still tolerating CPU contention on busy 3-core shared CI runners.
         let start = ContinuousClock.now
-        try await Task.sleep(for: .milliseconds(25))
+        let completedProbes = await withTaskGroup(of: Int.self) { group in
+            for i in 0..<4 {
+                group.addTask {
+                    try? await Task.sleep(for: .milliseconds(25))
+                    return i
+                }
+            }
+            var count = 0
+            for await _ in group { count += 1 }
+            return count
+        }
         let elapsed = ContinuousClock.now - start
-        #expect(elapsed < .milliseconds(750))
+        #expect(completedProbes == 4)
+        #expect(elapsed < .milliseconds(3500), "Cooperative pool stalled for \(elapsed) with \(pingCount) unroutable ICMP pings in flight")
     }
 
     @Test("UserspaceNATEngine gatewayIP target resolution: TCP -> 127.0.0.1, UDP:53 -> dnsServer, UDP non-53 -> 127.0.0.1")
