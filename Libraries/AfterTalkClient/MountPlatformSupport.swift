@@ -71,14 +71,6 @@ public struct MountPlatformLabels: Sendable, Equatable {
         }
     }
 
-    /// Toolbar menu item for mounting the currently focused AFP browser volume.
-    public var toolbarMountCurrentItem: String {
-        switch platform {
-        case .macOS: return "Mount Current Volume in Finder"
-        case .linux: return "Mount Current Volume via FUSE"
-        }
-    }
-
     /// Toolbar menu item opening mount integration settings.
     public var toolbarSettingsItem: String {
         switch platform {

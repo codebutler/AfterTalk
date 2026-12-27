@@ -325,13 +325,9 @@ struct MainToolbarStrip: Screen {
     @UIBuilder private func renderMountsMenuItems() -> Void {
         let labels = appState.mountLabels
         let mounted = appState.fskitService.mountedVolumes
-        let canMountActive = appState.fskitService.extensionStatus.isWorking && appState.activeBrowserSession != nil
 
         MenuItem("Mounted Volumes...") {
             appState.openMountedVolumesWindow()
-        }
-        MenuItem(labels.toolbarMountCurrentItem, enabled: canMountActive) {
-            appState.mountFocusedSessionInFinder()
         }
         if !mounted.isEmpty {
             Separator()

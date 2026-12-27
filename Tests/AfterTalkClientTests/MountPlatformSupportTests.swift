@@ -16,7 +16,6 @@ struct MountPlatformSupportTests {
         #expect(labels.supportsHelperDaemon == true)
         #expect(labels.settingsTabTitle == "Finder")
         #expect(labels.mountDestinationName == "macOS Finder")
-        #expect(labels.toolbarMountCurrentItem == "Mount Current Volume in Finder")
         #expect(labels.toolbarSettingsItem == "Finder Settings...")
         #expect(labels.mountedVolumesHeader == "Volumes mounted in macOS Finder:")
         #expect(labels.mountedVolumesOpenMenuItem == "Open in Finder")
@@ -35,7 +34,6 @@ struct MountPlatformSupportTests {
         #expect(labels.toolbarTooltipEmpty == "FUSE Mounts & Mounted Volumes")
         #expect(labels.toolbarTooltipMounted(count: 1) == "FUSE Mounts (1 Mounted Volume)")
         #expect(labels.toolbarTooltipMounted(count: 2) == "FUSE Mounts (2 Mounted Volumes)")
-        #expect(labels.toolbarMountCurrentItem == "Mount Current Volume via FUSE")
         #expect(labels.toolbarSettingsItem == "FUSE Mount Settings...")
         #expect(labels.mountMenuItemLabel == "Mount via FUSE")
         #expect(labels.mountedVolumesHeader == "Volumes mounted via FUSE:")
@@ -48,7 +46,6 @@ struct MountPlatformSupportTests {
             labels.mountDestinationName,
             labels.toolbarTooltipEmpty,
             labels.toolbarTooltipMounted(count: 2),
-            labels.toolbarMountCurrentItem,
             labels.toolbarSettingsItem,
             labels.mountMenuItemLabel,
             labels.mountedVolumesHeader,
