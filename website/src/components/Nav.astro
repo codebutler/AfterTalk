@@ -1,28 +1,27 @@
 ---
-import { Moon, Sun, ArrowUpRight } from '@lucide/astro';
+import Bulb from '../assets/icons/bulb.svg';
 const base = import.meta.env.BASE_URL;
-const { docs = false } = Astro.props;
+// The home page shows the large wordmark in its hero, so it leaves the small one out of the bar.
+const { docs = false, home = false } = Astro.props;
 ---
 
-<div class:list={['mast', { docs }]}>
-  <a class="home" href={base}>
-    <img width="32" height="36" src={base + 'mac.svg'} alt="" />
-    <span>AfterTalk</span>
-  </a>
+<div class:list={['mast', { docs, home }]}>
+  {
+    !home && (
+      <a class="brand" href={base}>
+        <img width="32" height="36" src={base + 'mac.svg'} alt="" />
+        <span>AfterTalk</span>
+      </a>
+    )
+  }
   <slot />
   <div class="links">
-    <a class="guide" href={base + 'docs/start/'}>
-      <span>Guides</span>
-      <b>Guides</b>
-    </a>
+    <a class="guide" href={base + 'docs/start/'}>Guides</a>
     <a href={base + 'test-matrix/'}>Compatibility</a>
-    <a href="https://github.com/codebutler/AfterTalk">
-      GitHub <ArrowUpRight size={16} />
-    </a>
+    <a href="https://github.com/codebutler/AfterTalk">GitHub</a>
   </div>
-  <button aria-label="Toggle dark mode" title="Toggle dark mode" id="theme">
-    <Moon class="moon" size={19} />
-    <Sun class="sun" size={20} />
+  <button class="bevel theme" aria-label="Dark appearance" title="Dark appearance" id="theme">
+    <Bulb aria-hidden="true" />
   </button>
 </div>
 <script>
@@ -39,7 +38,6 @@ const { docs = false } = Astro.props;
 <style>
   .mast,
   a,
-  button,
   .links {
     display: flex;
     align-items: center;
@@ -55,7 +53,6 @@ const { docs = false } = Astro.props;
   a {
     text-decoration: none;
     color: inherit;
-    gap: 3px;
   }
   a:hover {
     color: var(--blue);
@@ -64,41 +61,28 @@ const { docs = false } = Astro.props;
     gap: 30px;
     margin-left: auto;
   }
-  .home {
+  .brand {
     gap: 10px;
   }
-  .home span {
+  .brand span {
     font:
-      34px/1 Garamond,
+      400 34px/1 Garamond,
       serif;
     letter-spacing: -0.045em;
     transform: scaleX(0.82);
     transform-origin: left;
   }
-  button {
-    cursor: pointer;
-    color: inherit;
-    background: none;
-    border: 1px solid var(--line);
-    border-radius: 50%;
-    width: 36px;
-    height: 36px;
-    justify-content: center;
+  .theme {
+    width: 34px;
+    height: 34px;
     padding: 0;
   }
-  button:hover {
-    background: var(--panel);
+  .theme svg {
+    width: 24px;
+    height: 24px;
   }
-  :global([data-theme='light'] .sun),
-  :global([data-theme='dark'] .moon) {
+  .docs .guide {
     display: none;
-  }
-  .docs .guide,
-  .guide b {
-    display: none;
-  }
-  .guide {
-    gap: 0;
   }
   @media (max-width: 960px) {
     .docs .links {
@@ -107,7 +91,7 @@ const { docs = false } = Astro.props;
     .mast.docs {
       gap: 14px;
     }
-    .docs .home {
+    .docs .brand {
       margin-right: auto;
     }
   }
@@ -116,19 +100,11 @@ const { docs = false } = Astro.props;
       gap: 14px;
       font-size: 13px;
     }
-    .guide span {
-      display: none;
-    }
-    .guide b {
-      display: inline;
-      font-weight: inherit;
-    }
-    .home span {
+    .brand span {
       font-size: 29px;
     }
-    .home img {
-      width: 27px;
-      height: auto;
+    .links {
+      gap: 18px;
     }
     .links a:not(.guide) {
       display: none;

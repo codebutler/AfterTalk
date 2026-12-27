@@ -1,46 +1,51 @@
 ---
-title: "Command line"
-description: "Find a Mac, see its shared disks and copy a file from Terminal."
+title: Copy files with aft
+description: Find a file server, open a disk and download a document from Terminal.
 ---
 
-You can copy files to and from a vintage Mac without opening the desktop app. This is especially handy if AfterTalk runs on a Raspberry Pi without a monitor.
+Use `aft` to copy files from a Mac when you're working in Terminal or running AfterTalk on a Raspberry Pi without a display. You can browse interactively or run a single command from a script.
 
-The commands below assume that `aft` is on your PATH. In a source checkout, build it with `swift build --product aft` and substitute `.build/debug/aft`.
+## Get the command
 
-## Find a server
+On macOS, click **Install Command…** under **System Integration** in Setup Assistant. You can also run `/Applications/AfterTalk.app/Contents/MacOS/aft` directly. The Linux desktop and command-line [packages](/AfterTalk/docs/start/) both include `aft`.
 
-```sh
-aft talk zones --interface en0
+Run `aft --help` to check your installation.
+
+## Connect to a file server
+
+For a server with file sharing over TCP/IP, replace the address and account name below. Enter your password when prompted and select a disk by number if you see a list.
+
+```bash
+aft afp connect --host 192.168.1.25 --user pat
+```
+
+For a Mac using AppleTalk over Ethernet, discover its address first. Replace `en0` with your interface name and `100.42.250` with the three-part address from discovery.
+
+```bash
 aft talk discover --interface en0
-aft talk discover --ltoudp --all
+aft afp connect --transport ethertalk --interface en0 --host 100.42.250 --user pat
 ```
 
-Use the first two commands on Ethernet. The third lists services on LocalTalk over UDP. Look for an `AFPServer` entry and note its network, node and socket. Rediscover the address after a restart.
+## Copy a document
 
-## Inspect the network
+At the `afp:` prompt, enter one line at a time. Use the names from your own directory listings. This example saves a copy of **Letter** as **Letter-copy** in the local folder where you started `aft`.
 
-Use Network Inspector to browse zones and NBP names, run an AEP echo test, or examine the RTMP routing table and ZIP zones. Packet Monitor shows the protocols crossing the selected interface. To capture a short sample on an isolated LocalTalk over UDP network, run `aft talk sniff --ltoudp --count 50`.
-
-## Open a volume
-
-For AFP over TCP, replace the address and user below. Supply the password on standard input. Use `--guest` instead of the username and password flags for a guest-enabled test server.
-
-```sh
-aft afp connect --host 192.168.1.50 --user alex \
-  --password-stdin --list-volumes
-aft afp connect --host 192.168.1.50 --user alex \
-  --password-stdin --volume "Macintosh HD" --command "ls"
+```text
+ls
+cd Documents
+ls
+get Letter Letter-copy
+quit
 ```
 
-For EtherTalk, substitute the address from discovery. Omit `--command` to keep the session open.
+To copy in the other direction, use `put LocalFile RemoteName` in a writable folder.
 
-```sh
-aft afp connect --transport ethertalk --interface en0 \
-  --host 100.42.254 --guest --volume Exchange
+## Run once and exit
+
+For a server that allows guests, list the contents of a specific volume without entering the interactive prompt.
+
+```bash
+aft afp connect --host 192.168.1.25 --guest --volume Public --command "ls"
 ```
 
-## Transfer a test file
-
-At the AFP prompt, run `ls`. If the server has a file called `Notes`, download it with `get Notes /tmp/Notes`. On a writable volume, send a copy back with `put /tmp/Notes NotesCopy`. Verify the result in Finder before disconnecting.
-
-For more options, run `aft afp connect --help` or see the [full CLI and protocol reference](https://github.com/codebutler/AfterTalk/blob/main/docs/REFERENCE.md).
+Use `--list-volumes` in place of `--volume Public --command "ls"` to find the exact disk name. See the [command reference](https://github.com/codebutler/AfterTalk/blob/main/docs/REFERENCE.md) for more examples.

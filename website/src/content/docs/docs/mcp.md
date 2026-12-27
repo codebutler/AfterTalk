@@ -1,57 +1,31 @@
 ---
-title: "MCP server"
-description: "Let an AI assistant find Macs and shared files, starting with read-only access."
+title: Connect an assistant with MCP
+description: Let an assistant discover Macs, review its activity and control access from AfterTalk.
 ---
 
-Try asking an AI assistant which Macs are online. With read-only access, it can look around without changing your files.
+An assistant that supports the Model Context Protocol (MCP) can use AfterTalk to find computers and explore shared files. Try asking which Macs offer file sharing before giving it permission to make changes.
 
-AfterTalk’s Model Context Protocol (MCP) server connects the assistant to the desktop app or runs on its own.
+## Connect through the desktop app
 
-![AfterTalk’s MCP settings and client approvals](/AfterTalk/gui/light/07-mcp.png)
-![AfterTalk’s MCP settings and client approvals](/AfterTalk/gui/dark/07-mcp.png)
+1. Open **Settings → MCP**. Select **Read-Only Mode** and click **Start** if the server is off.
+2. Click **Copy MCP Config JSON**. Add the `aftertalk` entry to your client's `mcpServers` configuration. Keep any other entries you use.
+3. To require the desktop app's approval and access settings, add `"--require-gui"` after `"mcp"` in the `args` array. Without that flag, the command can run independently if the app is unavailable.
+4. Reload the client. In AfterTalk's **Clients** list, select the pending request from your client and click **Approve**.
+5. Ask “Which file servers can you find on my network?” Click **Activity…** to see what the assistant called. To withdraw access, select the client and click **Revoke**.
 
-*AfterTalk’s MCP settings and client approvals*
+## Run without the desktop app
 
-## Start a read-only client
+On a headless computer, have the client launch `aft` with its own access limits. This example for Cursor enables the core tools in read-only mode. If Cursor can't find `aft`, replace it with the full path to the executable.
 
-1. Run `command -v aft` and copy the full path. GUI applications may have a different PATH from your terminal.
-2. In a client that accepts `mcpServers` configuration, use the entry below. Replace `/usr/bin/aft` with the path you found and `en0` with your network interface.
-3. Restart the client. Check that it lists AfterTalk tools and ask it to list AppleShare servers on that interface. Compare with `aft talk discover --interface en0`.
-
-```json
+```json title=".cursor/mcp.json"
 {
   "mcpServers": {
     "aftertalk": {
-      "command": "/usr/bin/aft",
-      "args": ["mcp", "--standalone", "--read-only", "--default-interface", "en0"]
+      "command": "aft",
+      "args": ["mcp", "--standalone", "--profile", "core", "--read-only"]
     }
   }
 }
 ```
 
-## Attach to the desktop
-
-Enable the bridge under **Settings → MCP** and copy the client configuration. Use `aft mcp --require-gui` to fail if the GUI is unavailable. Plain `aft mcp` can fall back to standalone mode.
-
-Check the requesting application before approving it. Inspect calls in **MCP Activity** and revoke access when finished. Write-enabled profiles can change files, control services and send events to other Macs.
-
-For a client that needs Streamable HTTP, run `aft mcp --standalone --read-only --transport http --port 8748` and connect to `http://127.0.0.1:8748/mcp`.
-
-## Read the guides programmatically
-
-Use the [guide index](/AfterTalk/llms.txt) for links or [complete guide text](/AfterTalk/llms-full.txt) for a local copy.
-
-## Choose tools for the job
-
-Use only the profiles needed by your client. A useful first task is to list volumes and compare the result to Chooser before enabling any writes.
-
-| Task | Example tools |
-| --- | --- |
-| Browse and transfer AFP files | `afp_connect`, `afp_volumes`, `afp_transfer` |
-| Observe or assist with ANA | `ana_screenshot`, `ana_chat`, `ana_copy_items`, `ana_share_screen`, `ana_announce_audio`, `ana_quit_apps` |
-| Connect to Timbuktu Pro | `timbuktu_discover`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote` |
-| Inspect a dictionary or run AppleScript | `ppc_get_dictionary`, `applescript_run` |
-| Inspect printers and send jobs | `print_printers`, `print_send` |
-| Review peers and services | `p2p_status`, `p2p_peer`, `service_list`, `service_status` |
-
-Use the desktop bridge to inspect or operate local AfterTalk windows. Standalone mode can run without a desktop session.
+The standalone server communicates over standard input and output. It runs outside the desktop app's **Clients** list.

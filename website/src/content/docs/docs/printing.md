@@ -1,61 +1,40 @@
 ---
-title: "Vintage printing"
-description: "Save a page as a PDF, print it on a modern printer or send it to a vintage printer."
+title: Printing
+description: Print from a vintage Mac to a PDF file or a modern printer, and send files to vintage printers.
 ---
 
-Print a page from SimpleText on your vintage Mac and open the result on your modern computer. If you have a working LaserWriter, ImageWriter or DeskWriter, you can also send it a document from AfterTalk.
+AfterTalk appears as a printer in the Chooser on your vintage Mac. Print from any application to save a PDF on your computer or to print on a printer connected to it. AfterTalk can also send files to vintage printers on your network.
 
-## Print from the Mac
+## Save a printout as a PDF
 
-1. Open **Settings → Printing**. Enable a virtual LaserWriter, choose a folder for the resulting jobs and start the service.
-2. On the Mac, check that the **LaserWriter 8** extension is enabled. Open **Chooser**, click **LaserWriter 8**, choose the correct zone and select the advertised printer.
-3. Click **Create** or **Setup** if prompted. Choose a generic PostScript description if you don’t have a model-specific one. Close Chooser.
-4. In SimpleText, type one line and choose **File → Print**. Check **Printing Activity**, then open the saved job. For the original printer data choose raw output.
+1. In AfterTalk, open **Settings → Printing**. If the printers are running, click **Stop** before you change their settings.
+2. Enter a **Base Name** you’ll recognize, such as `AfterTalk`. Under **Share on**, choose the network connection the vintage Mac uses.
+3. Select the printers to offer. Choose **LaserWriter (PostScript)** for Macs with the LaserWriter 8 driver, and the ImageWriter, DeskWriter or StyleWriter models that match the Mac’s other printer drivers.
+4. Set **Destination** to **Save as PDF**. Click **Choose…** next to **Output Folder**, pick a folder and click **Start**.
+5. On the vintage Mac, open **Apple menu → Chooser**. Select the printer driver, then the AfterTalk printer, and close the Chooser.
+6. Open a document and choose **File → Print**. To follow the job, click **Activity…** in Printing settings.
 
-![LaserWriter 8 in the Mac OS 9.2.2 Chooser](/AfterTalk/test-matrix/artifacts/20261226-ppc-macos922-netboot/07-macos922-chooser-laserwriter8.png)
+![The Mac OS 9.2.2 Chooser with AfterTalk ImageWriter II available as a printer](/AfterTalk/classic/chooser-printer.png)
 
-*LaserWriter 8 in the Mac OS 9.2.2 Chooser*
+*An AfterTalk printer in the Chooser on Mac OS 9.2.2*
 
-![Printing a document from Mac OS 9.2.2](/AfterTalk/test-matrix/artifacts/20261226-ppc-macos922-netboot/09-macos922-lw8-pap-print-dialog.png)
+If a LaserWriter job arrives as a `.ps` file instead of a PDF, install Ghostscript on the computer running AfterTalk and print again.
 
-*Printing a document from Mac OS 9.2.2*
+To draw ImageWriter printouts on green-bar tractor-feed paper, select **Use classic green-bar tractor-feed paper for ImageWriter output**.
 
-## Capture an ImageWriter page
+## Print on a modern printer
 
-Enable ImageWriter II and select green-bar paper in Printing settings. On the Mac, select the AppleTalk ImageWriter driver in Chooser and print a test page. The command-line equivalent below saves a PNG. Substitute your interface for `en0`.
+Stop the printers, set **Destination** to **Forward to CUPS Printer** and choose a printer under **CUPS Printer**. Click **Start**. Jobs from the vintage Mac now go to that printer. On a Mac, every printer set up in System Settings is available.
 
-```sh
-aft print serve --interface en0 --type imagewriter \
-  --output-format png --green-bar --output-dir "$HOME/Prints"
+## Print on a vintage printer
+
+To print a file from your computer on a LaserWriter, ImageWriter or other printer on your AppleTalk network, open **Chooser → Printers** in AfterTalk. Select the printer, click **Refresh Status**, then click **Print File…** and choose a document.
+
+## Run a printer from Terminal
+
+Replace `en0` with the network interface connected to the Mac. This example saves LaserWriter printouts as PDF files in `~/Downloads/Prints`.
+
+```bash
+aft print serve --interface en0 --type laserwriter \
+  --output-format pdf --output-dir ~/Downloads/Prints
 ```
-
-![ImageWriter output rendered on green-bar paper](/AfterTalk/test-matrix/artifacts/20261226-wave5b/prt002-imagewriter-greenbar-clean.png)
-
-*ImageWriter output rendered on green-bar paper*
-
-For a DeskWriter, LQ or Color StyleWriter, match the virtual model to the installed driver. GrayShare captures the original spool file as `.swraw`. Full QuickDraw rendering is limited.
-
-## Print to a physical printer
-
-For an AppleTalk printer, check that it is online. Use **Chooser → Printers** to inspect its status and select a file, or use its exact advertised name below. The last command sends a real job.
-
-```sh
-aft print discover --interface en0
-aft print status --interface en0 "LaserWriter IIg"
-aft print send document.pdf --interface en0 --printer "LaserWriter IIg"
-```
-
-For a modern printer, first print a test page from the host. Run `lpstat -p` to find the CUPS queue. Replace `Office` below, start the virtual printer and select it on the Mac using LaserWriter 8.
-
-```sh
-aft print serve --interface en0 --type laserwriter --cups-printer Office
-```
-
-![AfterTalk printing services and output settings](/AfterTalk/gui/light/10-printing.png)
-![AfterTalk printing services and output settings](/AfterTalk/gui/dark/10-printing.png)
-
-*AfterTalk printing services and output settings*
-
-## Print over IP
-
-For an IP-only client, enable **LPR** in **Settings → Printing**. Enter the host address, port and queue in the client’s LPR setup. Print a one-page PostScript file and look for the job in **Printing Activity**. Like a virtual LaserWriter using AppleTalk PAP, the LPR server can save PDF output or forward a job to a host printer.

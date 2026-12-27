@@ -1,25 +1,24 @@
 ---
-title: "The Platinum desktop"
-description: "Find shared disks, switch to the compact toolbar and choose your colors."
+title: Browse a Mac’s files
+description: Sign in to a shared disk from the Chooser and copy files in either direction.
 ---
 
-The Chooser and Control Strip share one window. Click **AppleShare** to find a disk, **Printers** to send a document or **Remote Control** to see another Mac’s screen.
+Open a vintage Mac’s shared disk in AfterTalk to browse its folders and copy files in either direction.
 
-![AfterTalk with the expanded Chooser, a Finder window, Peers Activity and a remote desktop](/AfterTalk/gui/light/aftertalk-action.png)
-![AfterTalk with the expanded Chooser, a Finder window, Peers Activity and a remote desktop](/AfterTalk/gui/dark/aftertalk-action.png)
+## Connect from the Chooser
 
-*The expanded main window alongside a live Mac OS 9.2.2 desktop*
+1. On the vintage Mac, enable file sharing and give your account access to the disk or folder you want.
+2. In AfterTalk's **Chooser**, select **AppleShare**. If your network has zones, pick the one containing the Mac.
+3. Select the server and click **OK**. If it doesn't appear, try [connecting by address](/AfterTalk/docs/troubleshooting/).
+4. Choose **Registered User** and enter the account name and password for that Mac. Use **Guest** only if the server allows it. Click **Connect**.
+5. Select a volume. Under **Open with**, choose **AfterTalk** and click **Open**.
 
-## Make room for Finder
+## Make a copy
 
-Click the Zoom Box in the title bar. This Mac OS 8/9 Platinum control (WDEF 64) collapses the expanded Chooser and Control Strip into a compact large-icon toolbar. Click it again to restore the previous window size. On macOS, Command–0 also toggles the view.
+Double-click a folder to look inside. Right-click a file and choose **Get Info** to check its size and type before copying.
 
-## Choose an appearance
+- To bring a file here, right-click it, choose **Download…** and select a destination. For a folder, choose **Download Folder…**.
+- To send files to the Mac, open a writable folder, right-click the background and choose **Upload Files…**.
+- To carry a classic application on a drive that may discard its Mac-specific data, choose **Export as MacBinary (.bin)…**. [Decode the file](/AfterTalk/docs/archives/) before using it again.
 
-In **Settings → Application**, select System, Light Platinum or Dark Platinum. Use the system accent or choose one of 21 classic Appearance Manager color schemes. The website’s theme switch lets you compare the two Platinum appearances in the screenshots.
-
-## Watch an active service
-
-Use Settings to configure a service, then open its Activity window to follow connections or jobs. For example, open **AppleShare Activity** before mounting a [shared folder](/AfterTalk/docs/file-sharing/) from a Mac. In a Finder window, open **File → Connection Info** to review greetings and shutdown notices.
-
-Release builds send anonymous launch telemetry. Turn it off in **Settings → Application → General** or set `DO_NOT_TRACK=1` before launching.
+If you want other programs on your computer to work directly with the shared files, [mount the disk with Finder or FUSE](/AfterTalk/docs/mounts/).

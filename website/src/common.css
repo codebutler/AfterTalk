@@ -1,6 +1,7 @@
 @font-face {
   font-family: Garamond;
-  src: url('@fontsource/eb-garamond/files/eb-garamond-latin-500-normal.woff2') format('woff2');
+  src: url('@fontsource/eb-garamond/files/eb-garamond-latin-400-normal.woff2') format('woff2');
+  font-weight: 400;
   font-display: swap;
 }
 @font-face {
@@ -19,6 +20,16 @@
   --panel: #efeee7;
   --blue: #234fca;
   --blue-ink: white;
+  /* Light Platinum, matching the push buttons and windows drawn by platinum_cdef.cpp. */
+  --plat: #dddddd;
+  --plat-down: #aaaaaa;
+  --plat-hi: #ffffff;
+  --plat-lo: #888888;
+  --plat-ink: #000000;
+  --frame: #000000;
+  --well: #ffffff;
+  --stripe-hi: #ffffff;
+  --stripe-lo: #999999;
   --rainbow: linear-gradient(
     #6bab4e 0 16.667%,
     #ffc341 16.667% 33.333%,
@@ -38,8 +49,110 @@
   --panel: #23252e;
   --blue: #98b9ff;
   --blue-ink: #11182b;
+  /* Dark Platinum, from the dark CDEF 23 palette. */
+  --plat: #36363c;
+  --plat-down: #1f1f25;
+  --plat-hi: #58585f;
+  --plat-lo: #1d1d22;
+  --plat-ink: #f4f4fa;
+  --frame: #08080a;
+  --well: #1d1d22;
+  --stripe-hi: #4e4e58;
+  --stripe-lo: #1d1d22;
 }
 [data-theme='dark'] img[src*='/gui/light/'],
 [data-theme='light'] img[src*='/gui/dark/'] {
   display: none !important;
+}
+
+/*
+ * Mac OS 8/9 Platinum push button: flat fill, 1px black frame with small rounded corners,
+ * a 1px white highlight on the top and left and a 1px gray shadow on the bottom and right.
+ */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 112px;
+  padding: 7px 18px;
+  color: var(--plat-ink);
+  background: var(--plat);
+  border: 1px solid var(--frame);
+  border-radius: 4px;
+  box-shadow:
+    inset 1px 1px var(--plat-hi),
+    inset -1px -1px var(--plat-lo);
+  font:
+    600 15px/1.2 Inter,
+    sans-serif;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  cursor: pointer;
+}
+.button:hover {
+  text-decoration: none;
+}
+.button:active {
+  background: var(--plat-down);
+  box-shadow:
+    inset 1px 1px var(--plat-lo),
+    inset -1px -1px var(--plat-hi);
+}
+.button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 6px;
+}
+/* The default button carries the 3px black ring, set 1px away from the button. */
+.button.default {
+  box-shadow:
+    inset 1px 1px var(--plat-hi),
+    inset -1px -1px var(--plat-lo),
+    0 0 0 1px var(--paper),
+    0 0 0 4px var(--frame);
+}
+.button.default:active {
+  box-shadow:
+    inset 1px 1px var(--plat-lo),
+    inset -1px -1px var(--plat-hi),
+    0 0 0 1px var(--paper),
+    0 0 0 4px var(--frame);
+}
+.button svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Square Platinum bevel button. A pressed or selected bevel button is darker with the bevel reversed. */
+.bevel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 5px 14px;
+  color: var(--plat-ink);
+  background: var(--plat);
+  border: 1px solid var(--frame);
+  border-radius: 0;
+  box-shadow:
+    inset 1px 1px var(--plat-hi),
+    inset -1px -1px var(--plat-lo);
+  font:
+    600 13px/1.2 Inter,
+    sans-serif;
+  cursor: pointer;
+}
+.bevel:active,
+.bevel[aria-pressed='true'] {
+  background: var(--plat-down);
+  box-shadow:
+    inset 1px 1px var(--plat-lo),
+    inset -1px -1px var(--plat-hi);
+}
+[data-theme='light'] .bevel[aria-pressed='true'] {
+  background: #bbbbbb;
+}
+.bevel:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }

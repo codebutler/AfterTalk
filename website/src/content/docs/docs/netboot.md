@@ -1,39 +1,27 @@
 ---
-title: "NetBoot 2.0"
-description: "Start a PowerPC Mac over the network and keep each Mac’s changes separate."
+title: Startup disks with NetBoot
+description: Start a compatible PowerPC Mac from a system image on your network.
 ---
 
-A compatible PowerPC Mac can start up over Ethernet, even if its hard drive has failed. Several Macs can use the same copy of Mac OS 9 without overwriting each other’s work.
+AfterTalk can start compatible PowerPC Macs from a system image on your network instead of their internal disks. It keeps each Mac’s changes in a separate file, so the image itself stays unchanged.
 
-For NetBoot, supply your own Mac OS ROM and system image. AfterTalk saves each Mac’s changes in a separate writable shadow file.
+## Prepare a startup image
 
-![Boot images and server settings in AfterTalk](/AfterTalk/gui/light/08-netboot.png)
-![Boot images and server settings in AfterTalk](/AfterTalk/gui/dark/08-netboot.png)
+1. Connect the Mac and the computer running AfterTalk to the same Ethernet network. For a standard NetBoot setup, leave your network’s DHCP server running to assign addresses.
+2. On the host, put a compatible `.nbi` bundle or a matching `Mac OS ROM` file and `.img` system disk image in your NetBoot images folder.
+3. Open **Settings → NetBoot**. Click **Choose…** beside **Images Folder** and select the folder. Click **Rescan** and check the **NetBoot Images** list for the expected system.
+4. Set **Server IP** to the host’s address on that Ethernet network. Check that AfterTalk can use UDP ports `67` and `69` and TCP port `548`. The host may require special permission to open these ports.
 
-*Boot images and server settings in AfterTalk*
+## Start the Mac
 
-## Prepare the server
+Click **Start** in NetBoot settings, then **Activity…**. Hold **N** as you power on the Mac. Watch NetBoot Activity for the Mac’s request, the transfer of its startup files and the connection to its system disk.
 
-1. Use an isolated wired network with a DHCP server. The default NetBoot 2.0 service supplies boot information alongside DHCP. Keep the older NetBoot 1.0 option off unless the client needs it.
-2. Put a compatible `.nbi` bundle or a boot set containing `Mac OS ROM` and a system `.img` in a folder such as `~/NetBoot`. Leave space for client shadows.
-3. Choose that folder in **Settings → NetBoot** and check that the image appears. If another AFP service is listening on TCP 548, stop it before starting the integrated server.
-4. Start NetBoot and open **NetBoot Activity**. Alternatively, list the images and run the service from a terminal. Binding UDP 67 and 69 may require elevated privileges.
+Some early iMac G3 and blue-and-white Power Mac G3 models need NetBoot 1.0. For those machines, stop the server, select **Enable filtered NetBoot 1.0 BOOTP responder** and enter a reservation in **MAC=IP List**. Use an unused address outside your DHCP pool, check the subnet mask and restart the server.
 
-```sh
-aft netboot list --images-dir "$HOME/NetBoot"
-aft netboot serve --images-dir "$HOME/NetBoot"
+## Inspect images from Terminal
+
+To check which systems AfterTalk recognizes before starting the server, run this with your images folder.
+
+```bash
+aft netboot list --images-dir ~/NetBoot
 ```
-
-## Boot the client
-
-Connect a supported New World Mac by Ethernet. Hold **N** during startup. Watch for a boot request, a ROM download and an AFP connection, in that order.
-
-![Mac OS 9 starting over the network](/AfterTalk/test-matrix/artifacts/20261226-socket-vmnet-netboot/04-netboot-macos9-starting-up.png)
-
-*Mac OS 9 starting over the network*
-
-![The Mac OS 9 NetBoot desktop with the network startup disk open](/AfterTalk/test-matrix/artifacts/20261226-socket-vmnet-netboot/05-netboot-macos9-desktop.png)
-
-*The Mac OS 9 NetBoot desktop with the network startup disk open*
-
-If no request appears, check the network segment and firmware support. If the ROM loads but startup stalls, check the image’s compatibility with the Mac and access to TCP 548. Shut down the clients before stopping the server.

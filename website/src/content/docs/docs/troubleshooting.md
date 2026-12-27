@@ -1,27 +1,27 @@
 ---
-title: "Troubleshooting"
-description: "Find a missing disk, fix a failed connection or recover an app’s icon."
+title: Troubleshoot a connection
+description: Find out whether discovery, login or disk access is keeping you from your files.
 ---
 
-If your Mac doesn’t appear in Chooser, start with just two computers on the same wired network. If you can see the Mac but can’t open a disk, skip ahead to the sharing settings.
+If a Mac is missing from the Chooser, try connecting to it directly. The point where the connection stops tells you what to check next.
 
-Check the [compatibility tests](/AfterTalk/test-matrix/) for your operating system and connection type.
+## The Mac is missing
 
-## Nothing appears in Chooser
+1. Check that the vintage Mac is awake and file sharing is on. For AppleTalk, check that both computers are using the same network or that a [router](/AfterTalk/docs/routing/) connects them.
+2. In AfterTalk, open **Settings → Network**. Check the status of the interface connected to the Mac. If you're unsure which one to select, try **Automatically use all active interfaces**.
+3. In the **Chooser**, select **AppleShare → Server Address…**. If the Mac offers file sharing over **TCP/IP**, choose that option and enter its address under **Server**. For **AppleTalk**, select the interface and enter the server's AppleTalk address instead.
+4. Click **Connect**. If you get a login screen, the server is reachable even if its name didn't appear.
 
-1. On the Mac, set AppleTalk to Active in Chooser. Match the connection in the AppleTalk or Network control panel to the cable.
-2. In AfterTalk, check the selected interface and zone. Open **Network Inspector** and check the zone list and Packet Monitor for discovery traffic.
-3. Try Ethernet if Wi-Fi filters multicast. For an emulator, verify it can exchange Ethernet frames or configure LocalTalk over UDP on both ends.
-4. For a TCP-capable AppleShare client, try **Server IP Address** with a server listening on TCP 548. If this works, investigate AppleTalk discovery separately.
+To look up a server's AppleTalk address in Terminal, run `aft talk discover --interface en0` with your Ethernet interface in place of `en0`. Use the full address from the result, including the socket number.
 
-## The server appears but a disk is missing
+## The server rejects my login
 
-Sign in again and check the shared folder list. For a [peer](/AfterTalk/docs/peers/), check both AppleShare access and the per-folder permissions. Check the global read-only option if you can mount but cannot write.
+Choose **Registered User** and use an account on the server. A password prompt after you select a disk can be asking for a separate **Volume Password**. Check the sharing permissions on the vintage Mac if you can sign in but the folder you want is missing.
 
-## AfterTalk connects but the file manager cannot mount
+## I can browse but can't mount the disk
 
-On macOS 26 or later, check the helper and toggle the FSKit extension after replacing the app. On Linux, check access to `/dev/fuse` and the availability of `fusermount3`. Follow the [mount guide](/AfterTalk/docs/mounts/) with a fresh directory.
+Open the volume with **AfterTalk** first. If the files appear, check the [Finder or FUSE setup](/AfterTalk/docs/mounts/) on your modern computer.
 
-## An application lost its icon
+## A server message disappeared
 
-Check its resource fork and FinderInfo. If either is missing, return to the [original archive](/AfterTalk/docs/archives/) and transfer it intact.
+Right-click empty space in the open volume and choose **Connection & Volume Info…**. Look for a shutdown notice or a message from the server administrator.

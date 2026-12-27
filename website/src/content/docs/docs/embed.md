@@ -1,38 +1,92 @@
 ---
-title: "WebAssembly"
-description: "Give a Mac emulator a shared disk and a way to find other Macs."
+title: WebAssembly
+description: Run AfterTalk’s AppleTalk and file sharing engine in a web browser, for web apps and in-browser Classic Mac emulators.
 ---
 
-You can build file sharing into a browser-based Mac emulator. A Mac in the browser can offer its own folder and open disks shared by other computers at the same time.
+`AfterTalkEmbed.wasm` is AfterTalk’s AppleTalk networking and file sharing engine, compiled to WebAssembly so it runs inside a web browser. A web page that loads it can find AppleTalk file servers, open their disks and share a disk of its own, using the same code as the AfterTalk desktop app.
 
-AfterTalkEmbed runs an AppleTalk station inside a WebAssembly host. The host supplies Ethernet frames, storage and a clock.
+## What you can build with it
 
-## Run two stations
+- **Classic Mac emulators in the browser.** An emulator such as [Infinite Mac](https://infinitemac.org) can connect its virtual Ethernet port to the module. The emulated Mac then sees an AppleShare server in its Chooser, backed by storage that the web page provides.
+- **Web apps that browse Mac disks.** A page can list the AppleTalk file servers it can reach and copy files to and from their shared disks.
+- **Browser-to-browser networks.** With the [sample web client](https://github.com/codebutler/AfterTalk/tree/main/scripts/wasm/web), two browsers, or a browser and AfterTalk, connect over WebRTC as [Trusted Peers](/AfterTalk/docs/peers/). JavaScript handles discovery and the connection, and the module handles AppleTalk and file sharing.
 
-1. Install the swift.org Swift 6.4.2 toolchain and matching `swift-6.4.2-RELEASE_wasm` Swift SDK. Check `swift sdk list`. Install Node 22 or newer and Binaryen’s `wasm-opt`.
-2. From the repository root, run the build script. It optimizes the module and runs the station tests. To repeat just the first test, pass the resulting file to the Node harness.
+The web page supplies the network connection and the storage. The module doesn’t open network connections of its own.
 
-```sh
-scripts/build-wasm.sh
-node scripts/wasm/test/two-stations.mjs .build-wasm/dist/AfterTalkEmbed.wasm
+## Get the module
+
+Download `AfterTalkEmbed-<version>.wasm` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases). Serve it as `AfterTalkEmbed.wasm` alongside your page with the content type `application/wasm`.
+
+To build from source, install the Swift.org 6.4.2 toolchain, its [WebAssembly SDK](https://github.com/codebutler/AfterTalk/blob/main/docs/WASM_EMBED.md#building), Node.js 22 or later and Binaryen’s `wasm-opt`. Then run this from the repository root:
+
+```bash
+./scripts/build-wasm.sh
 ```
 
-3. Inspect [the harness](https://github.com/codebutler/AfterTalk/blob/main/scripts/wasm/test/harness.mjs) for the virtual switch, volume and station setup. The test uses a simulated Ethernet segment.
+The script builds and tests the module. Copy `.build-wasm/dist/AfterTalkEmbed.wasm` into your web app.
 
-## Connect an emulator
+## Exchange frames over WebRTC
 
-Follow the [host API and record layouts](https://github.com/codebutler/AfterTalk/blob/main/docs/WASM_EMBED.md). Instantiate the WASI reactor, connect one virtual Ethernet port and supply a persistent volume. Drive the station’s executor when frames and timers arrive.
+This example uses a dedicated WebRTC DataChannel. Both ends send one complete Ethernet frame per binary message, including the headers that carry AppleTalk. For a local emulator, pass the same bytes through its virtual switch.
 
-Start an AFP server on that volume. Attach a Classic Mac emulator to the same virtual Ethernet segment, select EtherTalk and open **Chooser → AppleShare**. Check that you can mount the disk, copy a file and reopen it after restarting the host.
+Supply an open channel, a unique six-byte Ethernet address as a `Uint8Array` and a WASI Preview 1 browser adapter with `wasiImport` and `initialize(instance)`. The adapter initializes the reactor by calling `_initialize` once.
 
-![The AppleShare server list on System 7.5.5, shown here in the native AFP lab](/AfterTalk/test-matrix/artifacts/20261226-m68k-rootless-l2/afps-chooser-sys755.png)
+```js title="station.js"
+export async function openStation(channel, mac, wasi) {
+  let api, timer
+  const events = []
+  const calls = []
+  const copy = (p, n) => new Uint8Array(api.memory.buffer, p, n).slice()
 
-*The AppleShare server list on System 7.5.5, shown here in the native AFP lab*
+  const { instance } = await WebAssembly.instantiateStreaming(
+    fetch('./AfterTalkEmbed.wasm'),
+    {
+      wasi_snapshot_preview1: wasi.wasiImport,
+      aftertalk: {
+        host_send_frame: (p, n) => channel.send(copy(p, n)),
+        host_event: (p, n) => events.push(copy(p, n)),
+        host_volume_call: (p, n) => calls.push(copy(p, n)),
+        host_log: (_, p, n) => console.debug(new TextDecoder().decode(copy(p, n)))
+      }
+    }
+  )
+  api = instance.exports
+  wasi.initialize(instance)
 
-The Node tests check station behavior. For results against actual Classic Mac OS guests, see the [test matrix](/AfterTalk/test-matrix/).
+  function pass(bytes, receive) {
+    const p = api.at_alloc(bytes.length)
+    try {
+      new Uint8Array(api.memory.buffer, p, bytes.length).set(bytes)
+      return receive(p, bytes.length)
+    } finally {
+      api.at_free(p)
+    }
+  }
 
-## Browser integration
+  function poll() {
+    clearTimeout(timer)
+    const delay = api.at_poll()
+    if (delay >= 0) timer = setTimeout(poll, delay)
+  }
 
-For a browser emulator such as Infinite Mac, Basilisk II or SheepShaver, the integration point is its Ethernet adapter. The host must forward frames in both directions and persist the station’s storage. Loading `AfterTalkEmbed.wasm` alone does not connect an emulator.
+  pass(mac, p => api.at_open(p, 3))
+  channel.binaryType = 'arraybuffer'
+  channel.onmessage = ({ data }) => {
+    pass(new Uint8Array(data), api.at_receive_frame)
+    poll()
+  }
+  poll()
+  return { api, pass, poll, events, calls }
+}
+```
 
-The [static P2P example](https://github.com/codebutler/AfterTalk/tree/main/scripts/wasm/web) demonstrates browser discovery, trust requests and WebRTC data channels. Serve the example locally and open two tabs to try pairing.
+The sample web client's `ddp` channel carries only AppleTalk datagrams. Its `window.afterTalkWasmStation.deliverDDP` hook needs a router that converts between datagrams and Ethernet frames before calling `at_receive_frame`. Keep control messages on the separate `ctrl` channel.
+
+## Browse or share a disk
+
+1. Build a [request record](https://github.com/codebutler/AfterTalk/blob/main/docs/WASM_EMBED.md#records). Use `discover` with type `AFPServer` to find servers or `serverStart` to advertise your own volume.
+2. Send the bytes with `pass(record, api.at_request)` and call `poll()`. Drain the queues after each poll, outside the WebAssembly callbacks.
+3. For a `responseReady` event, use `api.at_take_response(id)` to get the response. Copy the record before freeing its pointer with `api.at_free`.
+4. If you're hosting a disk, handle each storage call in `calls`. Return its matching reply with `pass(reply, api.at_volume_reply)` and poll again.
+
+See the [JavaScript test host](https://github.com/codebutler/AfterTalk/blob/main/scripts/wasm/test/harness.mjs) for a working in-memory disk and the [peer networking test](https://github.com/codebutler/AfterTalk/blob/main/scripts/wasm/test/p2p-ops.mjs) for routing between two virtual networks.

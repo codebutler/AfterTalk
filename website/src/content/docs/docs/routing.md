@@ -1,46 +1,33 @@
 ---
-title: "Router, zones and AURP"
-description: "Help Macs on different networks find the same shared disks and printers."
+title: AppleTalk Router
+description: Let Macs on different AppleTalk networks find one another in the Chooser.
 ---
 
-A Mac on LocalTalk can use a printer on Ethernet. AfterTalk connects the two networks so you can pick the printer in Chooser. The names you see there for groups of devices are called zones.
-
-The Phase 2 AppleTalk Router connects EtherTalk, LocalTalk over UDP, TashTalk USB adapters and AURP tunnels. Give each network a distinct number range.
-
-![Port configuration in AfterTalk’s Router settings](/AfterTalk/gui/light/12a-router-ports.png)
-![Port configuration in AfterTalk’s Router settings](/AfterTalk/gui/dark/12a-router-ports.png)
-
-*Port configuration in AfterTalk’s Router settings*
+AfterTalk can route AppleTalk between two networks, such as a LocalTalk network and an Ethernet network. Macs on each network can then use the servers and printers on the other, and each network appears as a zone in the Chooser.
 
 ## Connect two networks
 
-1. On an existing network, check **Network Inspector** for routes and zones. Match the existing seed router’s settings. Use the example below only on an isolated lab network.
-2. In **Settings → Router → Ports**, add the Ethernet interface. Assign range 100–105 and zones Engineering and QA.
-3. Add LocalTalk over UDP for the emulator. Assign network 200 and zone LocalTalk. For physical LocalTalk hardware, choose the TashTalk serial adapter instead.
-4. Start the router and open **Router Activity**. Check both ports, then inspect Routes and Zones.
+1. Open **Settings → Router → Ports**. If the router is running, click **Stop** before editing.
+2. Select an existing port or click **Add Port**. For the Ethernet side, choose **EtherTalk** under **Type** and select the wired **Interface**.
+3. For a network you’re setting up from scratch, set **Mode** to **Seed**. Give this port a **Network** range, such as `100` to `105`, and a zone name such as `Studio`.
+4. Add a second port. For a USB LocalTalk adapter, choose **TashTalk (LocalTalk)** and select the **USB Device**. For an emulator using **LocalTalk over UDP**, match its multicast address and port. Assign a different network number, such as `200`, and a zone such as `Workshop`.
+5. Click **Start**, then **Activity…** to check the ports and zones. On the vintage Mac, open the Chooser, select AppleShare and look for a server in the other zone.
 
-```sh
-aft router start --port en0:100-105:Engineering,QA \
-  --port ltoudp:200-200:LocalTalk
+![Router settings in AfterTalk with an EtherTalk port and a LocalTalk over UDP port](/AfterTalk/gui/light/12a-router-ports.png)
+![Router settings in AfterTalk with an EtherTalk port and a LocalTalk over UDP port](/AfterTalk/gui/dark/12a-router-ports.png)
+
+*Router ports in AfterTalk*
+
+## Join a network that already has a router
+
+Select **Non-Seed** to learn network numbers and zones from the existing router. **Soft-Seed** looks for a router first and uses the numbers and zones you entered if it finds none. Keep the number ranges on different networks separate.
+
+For a connection to a remote Apple Internet Router, open **AURP Tunnels**. To connect to another AfterTalk user over the internet, see [Easy peering](/AfterTalk/docs/peers/).
+
+## Start a router from Terminal
+
+This example joins Ethernet to LocalTalk over UDP. Replace `en0` with your Ethernet interface and use network numbers available in your setup.
+
+```bash
+aft router start --port en0:100-105:Studio --port ltoudp:200:Workshop
 ```
-
-## Verify a cross-zone mount
-
-Open **Chooser → AppleShare** on a Mac. Select the other zone, then connect to a server there. If the zone list is missing, check that the router advertises more than one zone and that the Mac uses the correct interface.
-
-![Selecting a zone in the System 7.6.1 Chooser](/AfterTalk/test-matrix/artifacts/20261226-m68k-rootless-l2/rtr-chooser-multizone-sys761.png)
-
-*Selecting a zone in the System 7.6.1 Chooser*
-
-## Add an AURP peer
-
-Agree on non-overlapping ranges with the peer’s administrator. In **Router → AURP**, add their hostname and UDP port (normally 387). Configure the reciprocal peer at the far end. Use a trusted network path.
-
-```sh
-aft router start --port en0:softseed:100-105:Engineering \
-  --aurp-peer router.example.com:387
-```
-
-Replace the example hostname. Verify remote routes in Router Activity and check `aft talk zones --interface en0`. If the route exists but hosts are missing, look up the exact zone with `aft talk discover --interface en0 --zone Engineering`.
-
-**Exterior isolation** applies to every route. The router never forwards traffic between two AURP tunnels, between AURP and a [trusted peer](/AfterTalk/docs/peers/), or between two peers. Configure a direct connection for each required pairing.

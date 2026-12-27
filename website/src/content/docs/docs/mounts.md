@@ -1,53 +1,54 @@
 ---
-title: "Finder and FUSE"
-description: "Browse a vintage Mac’s disks in Finder or your Linux file manager."
+title: Finder and FUSE
+description: Mount a vintage Mac’s shared disk in the macOS Finder or as a folder on Linux.
 ---
 
-Open a shared disk alongside the other disks on your computer. First check that you can open it in [AfterTalk’s Chooser](/AfterTalk/docs/file-sharing/) and note the server address, account name and exact disk name.
+Mount a vintage Mac’s shared disk on your computer to use its files in any application. On macOS, the disk appears in the Finder next to your other disks. On Linux, it appears as a folder. Classic Mac file information, including resource forks, stays with each file.
 
-On macOS, FSKit makes the disk available in Finder. On Linux, FUSE makes it available in a directory. Both expose resource forks and FinderInfo on the mounted volume.
+Before you start, make sure you can [open the disk in AfterTalk](/AfterTalk/docs/desktop/), and note the server address, your account name and the exact name of the disk.
 
-![Finder integration settings on macOS](/AfterTalk/gui/light/02-finder.png)
-![Finder integration settings on macOS](/AfterTalk/gui/dark/02-finder.png)
+## Mount in the Finder
 
-*Finder integration settings on macOS*
+Finder mounting requires macOS 26 or later.
 
-## Mount in Finder
+1. Move AfterTalk to your **Applications** folder and open it.
+2. Open **Settings → Finder**. Click **Install Helper**, then **Enable Driver…**.
+3. In **System Settings → General → Login Items & Extensions → File System Extensions**, turn on AfterTalk. If you replace the app later, turn it off and on again.
+4. Connect to the server from the Chooser in AfterTalk. When you select the disk, choose **macOS Finder** under **Open with** and click **Mount**.
+5. Click **Mounted Volumes…** in Finder settings to see the disk, then click **Open** to show it in the Finder.
 
-1. Install the signed AfterTalk app on macOS 26 or later. Open the app and approve the helper. It handles network connections for the FSKit extension.
-2. In **System Settings → General → Login Items & Extensions → File System Extensions**, enable AfterTalk. After replacing the app, toggle the extension off and on again.
-3. Connect to the server and save the credentials in Keychain. Select the volume and use the Finder mount option. Check **Mounted Volumes** and open the disk in Finder.
+![Finder settings in AfterTalk with the Install Helper and Enable Driver buttons](/AfterTalk/gui/light/02-finder.png)
+![Finder settings in AfterTalk with the Install Helper and Enable Driver buttons](/AfterTalk/gui/dark/02-finder.png)
 
-For a TCP server with credentials in Keychain, you can also use a fresh directory. Replace `alex` and the address.
+*Finder settings in AfterTalk*
 
-```sh
+![Mounted Volumes in AfterTalk with two vintage Mac disks mounted in the macOS Finder](/AfterTalk/gui/light/mounted-volumes.png)
+![Mounted Volumes in AfterTalk with two vintage Mac disks mounted in the macOS Finder](/AfterTalk/gui/dark/mounted-volumes.png)
+
+*Two vintage Mac disks mounted in the macOS Finder*
+
+You can also mount a disk from Terminal. This works for a server you reach over TCP/IP, with its password saved in the keychain. Replace `alex` and the address with your own.
+
+```bash
 mkdir -p "$HOME/MacShare"
 mount -F -t aft "aft://alex@192.168.1.50:548/" "$HOME/MacShare"
 open "$HOME/MacShare"
 ```
 
-Eject in Finder before shutting down the Classic Mac. If the system can’t find the `aft` filesystem, check the extension toggle again. For a stale mount point, try a new directory.
+Eject the disk in the Finder before you shut down the vintage Mac.
 
 ## Mount on Linux
 
-1. Install `fuse3`. Check **Settings → FUSE Mounts** for `/dev/fuse` and `fusermount3`.
-2. Choose the mount option when opening the volume, or run the command below and supply the password on standard input. Leave the process running while you work.
-3. In another terminal, list the files and inspect a file that has a resource fork. The `attr` package supplies `getfattr`.
+1. Install `fuse3`, for example with `sudo apt install fuse3`. **Settings → FUSE Mounts** in AfterTalk shows whether it’s ready.
+2. Connect to the server from the Chooser in AfterTalk. When you select the disk, choose **File Manager (FUSE)** under **Open with** and click **Mount**.
+3. Open the disk in your file manager. Click **Mounted Volumes…** in FUSE Mounts settings to see or eject it.
 
-```sh
+On a computer without a desktop, mount the disk with `aft` instead. Enter the password when asked and leave the command running while you use the files. To disconnect, run `fusermount3 -u` with the folder name.
+
+```bash
 mkdir -p "$HOME/MacShare"
 aft afp mount "$HOME/MacShare" --host 192.168.1.50 \
   --user alex --password-stdin --volume "Macintosh HD"
 ```
 
-```sh
-ls "$HOME/MacShare"
-getfattr -d "$HOME/MacShare/SimpleText"
-fusermount3 -u "$HOME/MacShare"
-```
-
-Look for `user.com.apple.ResourceFork` and `user.com.apple.FinderInfo`. A normal copy to another filesystem can drop extended attributes. Keep a MacBinary copy of applications before moving them elsewhere.
-
-![For the reverse direction, Mac OS 9.2.2 mounts AfterTalk’s share in Finder.](/AfterTalk/test-matrix/artifacts/20261226-ppc-macos922-netboot/05-macos922-afp-mounted-finder.png)
-
-*For the reverse direction, Mac OS 9.2.2 mounts AfterTalk’s share in Finder.*
+Each file’s resource fork and Finder information are stored as the extended attributes `user.com.apple.ResourceFork` and `user.com.apple.FinderInfo`. To see them, run `getfattr -d` on a file. Copying a file to another disk can drop these attributes, so [make a MacBinary copy](/AfterTalk/docs/archives/) of applications before you move them.

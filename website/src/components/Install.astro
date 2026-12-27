@@ -1,26 +1,27 @@
 ---
+import Next from '../assets/icons/chevron-right.svg';
 const platforms = [
   [
     'Mac',
-    'On macOS 14 or later, open the download and drag AfterTalk to Applications. On macOS 26 or later, you can also open your vintage Mac’s shared disks right in Finder.',
+    'AfterTalk runs on macOS 14 or later. Open the disk image and drag AfterTalk to your Applications folder. On macOS 26 or later, AfterTalk can also mount a vintage Mac’s shared disks in the Finder.',
     'start',
-    'Installation guide',
+    'Install on a Mac',
   ],
   [
     'Linux',
-    'Choose the desktop app to browse your vintage Mac’s files in classic Mac windows. For a Raspberry Pi without a monitor, pick the smaller command-line download.',
+    'Install the desktop package on Debian or Raspberry Pi OS to browse vintage Mac disks in classic Mac OS windows. For a computer without a display, such as a Raspberry Pi, install the smaller command-line package.',
     'start',
-    'Choose a download',
+    'Choose a Linux download',
   ],
   [
-    'Terminal',
-    'Prefer typing commands? The Mac app includes a tool for finding Macs and copying files from Terminal. On Linux, you can install just that tool.',
+    'Command line',
+    'The aft command finds Macs on your network and copies files to and from them. It comes with the Mac app and with both Linux packages.',
     'cli',
-    'Try your first transfer',
+    'Copy files with aft',
   ],
   [
-    'AI help',
-    'Ask an AI assistant which Macs are online or where you saved a file. Start with read-only access so you can try it without changing anything.',
+    'AI assistants',
+    'Let an AI assistant find the Macs on your network and look through their shared disks. You can start with read-only access.',
     'mcp',
     'Connect an assistant',
   ],
@@ -52,7 +53,9 @@ const platforms = [
         hidden={i !== 0}
       >
         <p>{copy}</p>
-        <a href={`${import.meta.env.BASE_URL}docs/${slug}/`}>{label} →</a>
+        <a href={`${import.meta.env.BASE_URL}docs/${slug}/`}>
+          {label} <Next aria-hidden="true" />
+        </a>
       </div>
     ))}
   </div>
@@ -86,44 +89,64 @@ const platforms = [
   .install {
     display: grid;
     grid-template-columns: 40% 1fr;
-    padding-block: 58px;
+    padding-block: 60px;
     align-items: center;
     border-top: 1px solid var(--line);
   }
+  /* Platinum tab control: square tabs on a beveled panel; the selected tab joins the panel. */
   [role='tablist'] {
     display: flex;
     gap: 2px;
-  }
-  button,
-  [role='tabpanel'] {
-    color: var(--ink);
-    background: var(--panel);
-    border: 1px solid var(--quiet);
-    box-shadow:
-      inset 1px 1px var(--paper),
-      inset -1px -1px var(--line);
+    padding-left: 10px;
   }
   button {
-    padding: 10px 16px;
+    position: relative;
+    top: 1px;
+    padding: 8px 16px 7px;
+    color: var(--plat-ink);
+    background: var(--plat-down);
+    border: 1px solid var(--frame);
+    border-bottom: 0;
+    border-radius: 4px 4px 0 0;
+    box-shadow: inset 1px 1px var(--plat-hi);
     font:
       600 14px Inter,
       sans-serif;
-    border-radius: 5px 5px 0 0;
     cursor: pointer;
-    border-bottom: 0;
+  }
+  :global([data-theme='light']) button {
+    background: #c4c4c4;
   }
   button[aria-selected='true'] {
-    background: var(--paper);
-    box-shadow: inset 0 3px var(--blue);
-    position: relative;
-    top: 1px;
+    z-index: 1;
+    padding-bottom: 8px;
+    background: var(--plat) !important;
+  }
+  button:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
   }
   [role='tabpanel'] {
-    background: var(--paper);
-    padding: 22px;
+    padding: 22px 24px;
+    color: var(--plat-ink);
+    background: var(--plat);
+    border: 1px solid var(--frame);
+    box-shadow:
+      inset 1px 1px var(--plat-hi),
+      inset -1px -1px var(--plat-lo);
+  }
+  [role='tabpanel'] a {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  [role='tabpanel'] svg {
+    width: 20px;
+    height: 20px;
   }
   p {
     max-width: none;
+    color: inherit;
     font-size: 16px;
     margin-top: 0;
   }
@@ -131,11 +154,14 @@ const platforms = [
     .install {
       grid-template-columns: 1fr;
       gap: 24px;
-      padding-block: 38px;
+      padding-block: 40px;
+    }
+    [role='tablist'] {
+      padding-left: 6px;
     }
     button {
       font-size: 13px;
-      padding: 11px 9px;
+      padding: 8px 9px 7px;
       flex: auto;
     }
   }

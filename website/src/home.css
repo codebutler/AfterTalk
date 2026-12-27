@@ -28,13 +28,16 @@ a {
   text-decoration: none;
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 6px;
   font-weight: 600;
 }
-main a:hover,
+main a:not(.button):hover,
 footer a:hover {
   text-decoration: underline;
   text-underline-offset: 4px;
+}
+svg {
+  flex: none;
 }
 .wrap {
   width: min(1180px, 87%);
@@ -44,87 +47,89 @@ header {
   border-bottom: 1px solid var(--line);
 }
 header .wrap {
-  height: 78px;
+  height: 72px;
 }
+
+/* Hero */
 .hero {
   display: grid;
-  grid-template-columns: 42% 58%;
+  grid-template-columns: 41% 1fr;
+  gap: 5%;
   align-items: center;
-  padding: 86px 0 88px;
-}
-h1,
-h2 {
-  font:
-    clamp(88px, 10.8vw, 155px)/1 Garamond,
-    serif;
-  letter-spacing: -0.044em;
-  margin: 0;
-  transform: scaleX(0.81);
-  transform-origin: left;
+  padding: 76px 0 84px;
 }
 h1 {
-  margin: -0.09em 0 0.12em -0.03em;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  margin: 0 0 26px;
+}
+h1 img {
+  flex: none;
+  width: 64px;
+  height: 72px;
+}
+h1 span,
+h2 {
+  font-family: Garamond, serif;
+  font-weight: 400;
+  letter-spacing: -0.04em;
+  transform-origin: left;
+}
+h1 span {
+  font-size: clamp(64px, 7.6vw, 112px);
+  line-height: 0.9;
+  transform: scaleX(0.84);
+  /* Keep the condensed wordmark optically aligned with the bottom of the computer. */
+  margin-top: 0.06em;
 }
 h2 {
-  font-size: clamp(44px, 5vw, 72px);
-  letter-spacing: -0.045em;
-  transform: scaleX(0.87);
+  font-size: clamp(42px, 4.6vw, 64px);
+  line-height: 1;
+  margin: 0;
+  transform: scaleX(0.88);
 }
 p {
   color: var(--text);
   margin: 16px 0;
   font-size: 18px;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
   max-width: 44ch;
 }
 .copy p {
-  max-width: 22em;
-  font-size: clamp(18px, 1.52vw, 22px);
-  line-height: 1.48;
+  max-width: 25em;
+  font-size: clamp(18px, 1.45vw, 21px);
+  line-height: 1.5;
   margin: 0;
-  padding-right: 12px;
 }
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
-  margin: 31px 0 16px;
+  gap: 22px;
+  margin: 36px 0 0 4px;
 }
-.actions a {
-  padding: 11px 20px;
-  border: 1px solid var(--ink);
-  border-radius: 5px;
-  background: linear-gradient(var(--paper), var(--line));
-  box-shadow:
-    inset 1px 1px var(--paper),
-    inset -1px -1px var(--quiet);
-  color: var(--ink);
-  font-size: 15px;
-}
-.actions .primary {
-  outline: 3px solid var(--ink);
-  outline-offset: 2px;
-  margin-inline: 5px;
-}
-.actions a:hover,
-.actions a:focus-visible {
-  color: var(--blue);
-  outline-color: var(--blue);
-  text-decoration: none;
-  background: var(--paper);
-}
-.actions a:active {
-  box-shadow: inset 1px 1px var(--quiet);
-}
-small,
 figcaption {
   font-size: 14px;
   color: var(--quiet);
 }
+.preview {
+  display: grid;
+  justify-items: center;
+  gap: 26px;
+}
+/* Both screenshots share one box so switching platforms doesn't move the page. */
 .stack {
   position: relative;
-  aspect-ratio: 16/9;
+  width: 100%;
+  aspect-ratio: 1440 / 920;
+  display: grid;
+  place-items: center;
 }
+.copy {
+  position: relative;
+  z-index: 1;
+}
+/* The rainbow band rises from below the hero, passes behind the screenshot and leaves at the top right. */
 .colors {
   position: absolute;
   width: 250%;
@@ -134,61 +139,105 @@ figcaption {
   background: var(--rainbow);
   transform: skewY(-32deg);
 }
-.stack img {
+.shot {
   position: relative;
+  width: 100%;
+}
+.shot[hidden] {
+  display: none;
+}
+.shot img {
   box-shadow:
     0 15px 32px #0e101c33,
     0 3px 6px #0e101c42;
 }
-main img {
+[data-zoom] {
   width: 100%;
+  height: auto;
   display: block;
   cursor: zoom-in;
 }
+/* Segmented Platinum bevel buttons share their inner borders. */
+.platform {
+  display: flex;
+  position: relative;
+}
+.platform .bevel {
+  min-width: 92px;
+  padding-block: 6px;
+}
+.platform .bevel + .bevel {
+  margin-left: -1px;
+}
+
+/* File sharing */
 .sharing {
   background: var(--panel);
   border-block: 1px solid var(--line);
 }
 .split {
   display: grid;
-  grid-template-columns: 43% 50%;
+  grid-template-columns: 40% 1fr;
   gap: 7%;
   align-items: center;
-  padding: 58px 0;
+  padding: 64px 0;
 }
-.folder {
-  width: 50px;
-  margin-bottom: 6px;
+.mark {
+  width: 48px;
+  height: 48px;
+  margin-bottom: 10px;
 }
 .split a {
-  margin-top: 10px;
+  margin-top: 6px;
+}
+.split a svg,
+.topics a svg:last-child {
+  width: 20px;
+  height: 20px;
 }
 figure {
   margin: 0;
   text-align: center;
 }
-figure img,
-.gallery img {
-  box-shadow: 0 6px 20px #11122118;
-  outline: 1px solid #65657044;
+figure img {
+  box-shadow: 0 8px 24px #1112211f;
+  outline: 1px solid #00000038;
 }
 figcaption {
   margin-top: 14px;
 }
+
+/* Feature gallery */
 .gallery {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 68px 7%;
+  gap: 72px 7%;
   padding: 84px 0;
 }
+.gallery .frame {
+  aspect-ratio: 1800 / 1216;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+/* Fit each screenshot inside the same box; the drop shadow follows the visible image. */
+.gallery .frame img {
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 14px #1112211f);
+}
 .gallery h2 {
-  margin-top: 26px;
-  font-size: 52px;
+  margin-top: 28px;
+  font-size: clamp(40px, 3.8vw, 52px);
 }
 .gallery h2 a {
   color: inherit;
   font-weight: 400;
-  gap: 21px;
+  gap: 18px;
+}
+.gallery h2 svg {
+  width: 36px;
+  height: 36px;
 }
 .gallery h2 a:hover {
   color: var(--blue);
@@ -197,25 +246,30 @@ figcaption {
 .gallery p {
   margin-bottom: 0;
 }
-.gallery img {
-  aspect-ratio: 4/3;
-  object-fit: contain;
-  background: var(--panel);
-}
+
+/* Guide list */
 .topics {
-  padding: 56px 0 74px;
+  padding: 60px 0 76px;
   border-top: 1px solid var(--line);
 }
 .topics div {
   display: grid;
   grid-template-columns: 1fr 1fr;
   column-gap: 7%;
-  margin-top: 32px;
+  margin-top: 30px;
 }
 .topics a {
+  gap: 14px;
   padding: 14px 0;
   border-top: 1px solid var(--line);
-  justify-content: space-between;
+}
+.topics a svg:first-child {
+  width: 24px;
+  height: 24px;
+  color: var(--ink);
+}
+.topics a span {
+  flex: auto;
 }
 footer {
   padding: 30px 0;
@@ -234,31 +288,20 @@ footer a {
     width: 91%;
   }
   .hero {
-    grid-template-columns: 45% 55%;
+    grid-template-columns: 44% 1fr;
+    gap: 4%;
   }
   .copy p {
     font-size: 17px;
-  }
-  .actions a {
-    padding: 12px 15px;
   }
   .split p,
   .gallery p {
     font-size: 16px;
   }
 }
-@media (min-width: 791px) and (max-width: 920px) {
-  .colors {
-    top: 44%;
-  }
-  .actions a {
-    padding: 12px 13px;
-    font-size: 14px;
-  }
-}
 @media (max-width: 790px) {
   header .wrap {
-    height: 62px;
+    height: 60px;
   }
   .wrap {
     width: 89%;
@@ -271,63 +314,61 @@ footer a {
   }
   .hero,
   .split {
-    padding: 34px 0;
-    gap: 28px;
+    padding: 36px 0 44px;
+    gap: 34px;
   }
   h1 {
-    font-size: min(27vw, 132px);
-    margin-bottom: 0.13em;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  h1 span {
+    font-size: min(19vw, 96px);
   }
   .copy p {
     font-size: 18px;
     max-width: 28em;
-    padding: 0;
   }
   .actions {
-    margin: 23px 0 12px;
-    gap: 10px;
-  }
-  .actions a {
-    font-size: 14px;
-    padding: 12px 17px;
-  }
-  small,
-  figcaption {
-    font-size: 13px;
+    margin-top: 28px;
+    gap: 18px;
   }
   .stack {
-    width: 100%;
-    max-width: 540px;
-    justify-self: center;
+    max-width: 560px;
   }
   .colors {
     left: -50%;
     width: 200%;
-    top: 36%;
     transform: skewY(-23deg);
   }
-  .folder {
-    width: 42px;
-    margin-bottom: 6px;
+  .copy {
+    z-index: auto;
   }
   h2,
   .gallery h2 {
-    font-size: 45px;
+    font-size: 44px;
   }
   .gallery {
-    gap: 43px;
+    gap: 48px;
     padding: 52px 0;
   }
   .topics {
-    padding: 38px 0;
+    padding: 40px 0;
+  }
+  figcaption {
+    font-size: 13px;
   }
   footer {
     font-size: 12px;
     gap: 16px;
   }
 }
-@media (max-width: 360px) {
-  .actions a {
-    padding: 10px 8px;
+@media (max-width: 380px) {
+  h1 img {
+    width: 48px;
+    height: 54px;
+  }
+  .button {
+    min-width: 0;
+    padding-inline: 14px;
   }
 }

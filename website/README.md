@@ -10,7 +10,7 @@ npm run dev
 ```
 
 Run `npm run build` and then `npm run preview` to check the production site,
-including Pagefind search. The build checks internal links, fragments, image
+including Pagefind search. The build runs the same checks as `npm run check`: internal links, fragments, image
 files, theme pairs and the generated text files.
 
 ## Editing
@@ -25,10 +25,19 @@ files, theme pairs and the generated text files.
   and predev copy the [test matrix](../docs/test-matrix/) unchanged and sync
   the hero and native Wayland screenshots from [docs/screenshots](../docs/screenshots/).
   Restart the dev server to refresh these files.
-- The remaining pairs in `public/gui/{light,dark}/` are real AfterTalk demo
-  captures from [PR #191](https://github.com/codebutler/AfterTalk/pull/191).
-  Use matching captures from a clean profile for both appearances, with the
-  same filename and alt text. Keep original Classic Mac captures unchanged.
+- The pairs in `public/gui/{light,dark}/` are real AfterTalk captures, cropped to
+  the window. Use matching captures from a clean profile for both appearances,
+  with the same filename and alt text.
+- `public/classic/` holds real Mac OS 9.2.2 captures. `file-sharing.png` and
+  `program-linking.png` are full-screen captures from a disposable VM.
+  `internet-explorer.png`, `macip-tcpip.png` and `chooser-printer.png` are
+  single windows cropped, without other changes, from captures in the
+  [test matrix](../docs/test-matrix/artifacts/).
+- Icons in `src/assets/icons/` come from the Pixel Icons Prime set. Copy only
+  the icons you use, with `fill="currentColor"` and
+  `shape-rendering="crispEdges"` so they follow the light and dark themes.
+- Code examples render as Platinum windows. `astro.config.mjs` gives every
+  block a title bar, and `src/docs.css` draws it.
 
 ## Deployment
 

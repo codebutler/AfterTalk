@@ -1,31 +1,32 @@
 ---
-title: "Archives and resource forks"
-description: "Open old archives and disk images without losing the parts that make Mac apps work."
+title: Archives and disk images
+description: Recover files from a floppy image, unpack a StuffIt archive or inspect a Mac application’s resources.
 ---
 
-If a favorite app turns into a blank icon after a copy, part of the file may be missing. Start with the original download and keep it until the app opens on your Mac.
+AfterTalk can open a copy of a Mac disk and extract just the files you need. You can also unpack software you find on a shared drive.
 
-Classic Mac apps can store their code in a second part of the file called the **resource fork**. MacBinary, BinHex and StuffIt can carry both parts together.
+## Look inside a disk image
 
-## Inspect a download
+1. On macOS, choose **File → Open Disk Image…** for a local image. For an image on a [shared disk](/AfterTalk/docs/desktop/), right-click it in AfterTalk and choose **Browse Disk Image…**.
+2. Open the folders on the image until you find the item you want.
+3. Right-click the item, choose **Extract to Disk…** and pick a destination.
 
-Use these commands with your own filenames. The first lists information about a StuffIt archive. The next two list an HFS disk and the resources of a MacBinary file.
+## Unpack a file on a shared disk
 
-```sh
-aft mac inspect ClassicApp.sit
-aft mac diskimage list System75.dsk
-aft mac resources SimpleText.bin
+Right-click one archive at a time. For a StuffIt file (`.sit`), choose **Extract StuffIt Archive…**. For MacBinary (`.bin`) or BinHex (`.hqx`), choose **Decode MacBinary/BinHex…**.
+
+On a writable volume, AfterTalk unpacks the file on the server. On a read-only volume, it asks for a local folder instead.
+
+A classic Mac file can have a second part called a *resource fork*. It can contain icons, sounds or even application code. Right-click a file with a resource fork and choose **View Resources** to explore it.
+
+## Work with local files in Terminal
+
+Run these commands from the folder containing your files. Substitute your own archive and disk image names.
+
+```bash
+aft mac inspect Fonts.sit
+aft mac decode Fonts.sit --output-dir ./Unpacked
+aft mac diskimage list Utilities.dsk
 ```
 
-Browse HFS images in `.dsk`, `.img` or `.smi` format. The Resource Browser can preview icons, QuickDraw PICT images, styled SimpleText documents and sound resources.
-
-## Move the application
-
-Upload MacBinary or BinHex files through AfterTalk to decode them on a [shared disk](/AfterTalk/docs/file-sharing/). For a return trip through a filesystem that drops FinderInfo and resource forks, export as MacBinary III.
-
-```sh
-aft mac encode SimpleText --output SimpleText.bin --format macbinary --macbinary-version 3
-aft mac icon SimpleText.bin --size 32 --output icon.png
-```
-
-Check the type, creator and fork sizes with `aft mac inspect SimpleText.bin` before deleting your working copy.
+To check an application's resources before unpacking a MacBinary file, run `aft mac resources SimpleText.bin`.

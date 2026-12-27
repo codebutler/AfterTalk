@@ -2,204 +2,222 @@
 import ThemeProvider from '@astrojs/starlight/components/ThemeProvider.astro';
 import Install from '../components/Install.astro';
 import PlatinumImage from '../components/PlatinumImage.astro';
-import { ArrowRight, Download } from '@lucide/astro';
 import Nav from '../components/Nav.astro';
 import Zoom from '../components/Zoom.astro';
+import Folder from '../assets/icons/folder.svg';
+import Print from '../assets/icons/print.svg';
+import Desktop from '../assets/icons/desktop.svg';
+import Globe from '../assets/icons/globe.svg';
+import Users from '../assets/icons/users-group.svg';
+import Phone from '../assets/icons/phone.svg';
+import Network from '../assets/icons/network.svg';
+import Drive from '../assets/icons/hard-drive.svg';
+import Clock from '../assets/icons/clock.svg';
+import Archive from '../assets/icons/file-archive.svg';
+import Download from '../assets/icons/download.svg';
+import Next from '../assets/icons/chevron-right.svg';
 import '../common.css';
 import '../home.css';
 
-const repo = 'https://github.com/codebutler/AfterTalk';
 const base = import.meta.env.BASE_URL;
-const artifacts = base + 'test-matrix/artifacts/20261226-';
+const description =
+  'AfterTalk connects vintage Macs to modern Macs and Linux computers. Share files and printers between them, control a vintage Mac remotely and browse current websites in a classic Mac browser.';
 const features = [
-  [
-    'peers',
-    'Invite a friend',
-    'Send a one-time invite link to connect your Macs over the Internet. Pick a folder or printer to share. You don’t need to change your router settings or run a central server.',
-    '09-peers',
-    'AfterTalk showing which friends are connected',
-  ],
-  [
-    'linking',
-    'AppleScript',
-    'Ask Finder to list the disks on your vintage Mac. Write and run AppleScripts in a classic Script Editor and see which commands each app understands.',
-    'm68k-zero-sudo/06-macos81-file-sharing',
-    'Program Linking enabled in the Mac OS 8.1 File Sharing control panel',
-  ],
-  [
-    'printing',
-    'Printing',
-    'Choose LaserWriter on your old Mac to save a PDF or print on your modern printer. Try the ImageWriter II’s green-bar paper or print straight to a vintage printer.',
-    'ppc-macos922-netboot/09-macos922-lw8-pap-print-dialog',
-    'The LaserWriter 8 print dialog in Mac OS 9.2.2',
-  ],
-  [
-    'remote',
-    'Screen sharing',
-    'See and control your vintage Mac from your desk. Send files, chat by text or voice, broadcast an announcement or share your screen with the person at the Mac.',
-    'wave5b/ana003-after-udp-ana4-fullscreen',
-    'A vintage Mac’s desktop as seen from AfterTalk',
-  ],
-  [
-    'web',
-    'Web browsing',
-    'AfterTalk simplifies modern websites for Netscape and Internet Explorer. You can also revisit an old favorite in the Wayback Machine.',
-    'ppc-macos922-netboot/13-macos922-ie5-hn-https',
-    'Internet Explorer 5 on Mac OS 9.2.2',
-  ],
-  [
-    'netboot',
-    'Startup disks',
-    'Start a PowerPC Mac over the network, even without a hard drive. Several Macs can share one copy of Mac OS 9 and still save their own changes.',
-    'socket-vmnet-netboot/05-netboot-macos9-desktop',
-    'A Mac running Mac OS 9 from a shared startup disk',
-  ],
+  {
+    slug: 'printing',
+    title: 'Printing',
+    Icon: Print,
+    image: { src: 'classic/chooser-printer.png', width: 474, height: 321 },
+    alt: 'The Mac OS 9.2.2 Chooser with AfterTalk ImageWriter II available as a printer',
+    text: 'Print from any classic Mac application to a PDF file or to a printer connected to your computer. AfterTalk can also send files to vintage printers on your network.',
+  },
+  {
+    slug: 'remote',
+    title: 'Remote control',
+    Icon: Desktop,
+    image: { gui: 'remote' },
+    alt: 'The Remote Control list in AfterTalk with five vintage Macs and the Observe and Control buttons',
+    text: 'See a vintage Mac’s screen in a window and control it with your own keyboard and mouse. You can also show a window from your computer on the vintage Mac’s screen.',
+  },
+  {
+    slug: 'retro-proxy',
+    title: 'Web browsing',
+    Icon: Globe,
+    image: { src: 'classic/internet-explorer.png', width: 845, height: 653 },
+    alt: 'Internet Explorer 5 on Mac OS 9.2.2 showing the Hacker News front page through AfterTalk',
+    text: 'Browse current websites in Netscape or Internet Explorer. AfterTalk loads each page, simplifies its layout and converts its images so the older browser can display them.',
+  },
+  {
+    slug: 'peers',
+    title: 'Easy peering',
+    Icon: Users,
+    image: { gui: '09-peers' },
+    alt: 'Trusted peers in AfterTalk with their connection status and shared services',
+    text: 'Connect with another AfterTalk user over the internet. Each of you chooses which shared folders, printers and Macs the other can use.',
+  },
 ];
-const topics = [
-  ['routing', 'Connect LocalTalk and Ethernet'],
-  ['mounts', 'Browse shared disks'],
-  ['dial-in', 'Dial in by serial cable or modem'],
-  ['desktop', 'Explore the classic desktop'],
-  ['time', 'Keep Mac clocks in sync'],
-  ['cli', 'Copy files from Terminal'],
-  ['mcp', 'Connect an AI assistant'],
-  ['embed', 'Share files with a Mac emulator'],
-  ['archives', 'Open archives and disk images'],
-  ['troubleshooting', 'Fix common problems'],
-  ['architecture', 'Find your way around the code'],
-  ['start', 'Install AfterTalk'],
-];
+const guides = [
+  ['dial-in', Phone, 'Connect a Mac by modem or serial cable'],
+  ['macip', Globe, 'Get a LocalTalk Mac online'],
+  ['routing', Network, 'Join two classic Mac networks'],
+  ['mounts', Drive, 'Open a vintage Mac’s disks in Finder or on Linux'],
+  ['time', Clock, 'Set a vintage Mac’s clock from your computer'],
+  ['archives', Archive, 'Open disk images and StuffIt archives'],
+] as const;
 ---
 
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>AfterTalk — Share files with your vintage Mac</title>
-    <meta
-      name="description"
-      content="Connect your vintage Mac to a modern Mac or Linux PC to share files, print from classic apps and browse the web."
-    />
-    <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />
+    <meta name="viewport" content="width=device-width" />
+    <title>AfterTalk — Connect vintage Macs to modern Macs and Linux</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={new URL(base, Astro.site)} />
     <link rel="icon" href={base + 'mac.svg'} />
-    <meta
-      property="og:image"
-      content={new URL(base + 'gui/light/aftertalk-action.png', Astro.site)}
-    />
-    <meta name="twitter:card" content="summary_large_image" />
+    <meta property="og:title" content="AfterTalk" />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content={new URL(base + 'gui/light/aftertalk-action.png', Astro.site)} />
     <ThemeProvider />
   </head>
   <body>
-    <a class="skip" href="#content">
-      Skip to content
-    </a>
-    <header>
-      <div class="wrap">
-        <Nav />
-      </div>
-    </header>
+    <a class="skip" href="#content">Skip to main content</a>
+    <header><div class="wrap"><Nav home /></div></header>
     <main id="content">
-      <div class="cover">
-        <section class="hero wrap">
+      <section class="cover">
+        <div class="hero wrap">
           <div class="copy">
-            <h1>AfterTalk</h1>
-            <p>
-              Share files with your vintage Mac. Print from SimpleText, browse the web in Netscape
-              and control your Mac from across the room.
-            </p>
+            <h1>
+              <img src={base + 'mac.svg'} alt="" width="64" height="72" />
+              <span>AfterTalk</span>
+            </h1>
+            <p>{description}</p>
             <div class="actions">
-              <a class="primary" href={base + 'docs/start/'}>
-                Get started <ArrowRight size={17} />
-              </a>
-              <a href={repo + '/releases'}>
-                <Download size={16} /> Download
+              <a class="button default" href={base + 'docs/start/'}>Get started</a>
+              <a class="button" href="https://github.com/codebutler/AfterTalk/releases/latest">
+                <Download aria-hidden="true" /> Download
               </a>
             </div>
-            <small>macOS · Linux · Raspberry Pi</small>
           </div>
-          <div class="stack">
-            <div class="colors"></div>
-            <PlatinumImage
-              name="aftertalk-action"
-              eager
-              alt="AfterTalk showing shared disks, connected friends and a live view of a Mac OS 9 desktop"
-            />
+          <div class="preview">
+            <div class="stack">
+              <div class="colors"></div>
+              <div class="shot" id="shot-macos">
+                <PlatinumImage
+                  name="aftertalk-action"
+                  alt="AfterTalk on macOS with the Chooser, a vintage Mac’s hard disk, Peers Activity and a remote Mac OS 9 desktop"
+                  width={2000}
+                  height={1125}
+                  eager
+                />
+              </div>
+              <div class="shot" id="shot-linux" hidden>
+                <PlatinumImage
+                  name="aftertalk-linux"
+                  alt="AfterTalk on Linux with the Chooser, a vintage Mac’s hard disk and Get Info for SimpleText"
+                  width={1440}
+                  height={920}
+                />
+              </div>
+            </div>
+            <div class="platform" role="group" aria-label="Show AfterTalk on">
+              <button class="bevel" type="button" aria-controls="shot-macos" aria-pressed="true">macOS</button>
+              <button class="bevel" type="button" aria-controls="shot-linux" aria-pressed="false">Linux</button>
+            </div>
           </div>
-        </section>
-      </div>
+        </div>
+      </section>
       <section class="sharing">
-        <div class="wrap split">
+        <div class="split wrap">
           <div>
-            <svg class="folder" viewBox="0 0 38 29" shape-rendering="crispEdges" aria-hidden="true">
-              <path fill="#191c2e" d="M0 1h1V0h14v1h1v1h2v1h19v1h1v24h-1v1H1v-1H0z" />
-              <path fill="#788ed5" d="M1 1h13v2h2v1h21v24H1z" />
-              <path fill="#374563" d="M1 6h36v1H1z" />
-              <path fill="#e5f6ff" d="M1 7h35v20H1z" />
-              <path fill="#a7c9fa" d="M2 8h34v19H2z" />
-            </svg>
+            <Folder class="mark" aria-hidden="true" />
             <h2>File sharing</h2>
             <p>
-              Share a folder on your modern Mac or Linux PC and open it in Finder on your vintage Mac.
-              Copy apps, documents and disk images back and forth. Classic apps keep their icons and
-              still open when they arrive.
+              Share a folder from your Mac or Linux computer and it appears as a disk in the Finder on a vintage Mac.
+              You can also open a vintage Mac’s shared disks in AfterTalk. Files copied either way keep their classic
+              Mac icons and file types.
             </p>
-            <p>
-              Browse your vintage Mac’s disks in AfterTalk’s classic Platinum windows or your usual
-              file manager. File sharing works with Macs from System 6 through early Mac OS X,
-              and even the Apple IIgs.
-            </p>
-            <a href={base + 'docs/file-sharing/'}>
-              Set up file sharing <ArrowRight size={17} />
-            </a>
+            <a href={base + 'docs/file-sharing/'}>Share a folder <Next aria-hidden="true" /></a>
           </div>
           <figure>
             <img
-              data-zoom
+              src={base + 'classic/file-sharing.png'}
+              width="1024"
+              height="768"
               loading="lazy"
-              src={artifacts + 'm68k-rootless-l2/afps-mounted-sys761.png'}
-              alt="A shared folder open in Finder on System 7.6.1"
+              decoding="async"
+              data-zoom
+              alt="Mac OS 9.2.2 with AfterTalk selected in the Chooser and the Shared Files disk open in the Finder"
             />
-            <figcaption>A folder shared from AfterTalk, open in System 7.6.1</figcaption>
+            <figcaption>A folder shared by AfterTalk, open on Mac OS 9.2.2</figcaption>
           </figure>
         </div>
       </section>
-      <div class="wrap gallery">
-        {features.map(([slug, title, text, file, alt]) => (
-          <section>
-            {file.includes('/') ? (
-              <img loading="lazy" data-zoom src={artifacts + file + '.png'} alt={alt} />
-            ) : (
-              <PlatinumImage name={file} alt={alt} />
-            )}
-            <h2>
-              <a href={`${base}docs/${slug}/`}>
-                {title} <ArrowRight size={24} />
-              </a>
-            </h2>
-            <p>{text}</p>
-          </section>
-        ))}
-      </div>
-      <Install />
-      <section class="wrap topics">
+      <section class="gallery wrap" aria-label="More features">
+        {
+          features.map(({ slug, title, Icon, image, alt, text }) => (
+            <article>
+              <div class="frame">
+                {'gui' in image ? (
+                  <PlatinumImage name={image.gui} alt={alt} />
+                ) : (
+                  <img
+                    src={base + image.src}
+                    width={image.width}
+                    height={image.height}
+                    alt={alt}
+                    loading="lazy"
+                    decoding="async"
+                    data-zoom
+                  />
+                )}
+              </div>
+              <h2>
+                <a href={base + 'docs/' + slug + '/'}>
+                  <Icon aria-hidden="true" />
+                  {title}
+                </a>
+              </h2>
+              <p>{text}</p>
+            </article>
+          ))
+        }
+      </section>
+      <section class="topics wrap">
         <h2>More guides</h2>
         <div>
-          {topics.map(([slug, name]) => (
-            <a href={`${base}docs/${slug}/`}>
-              {name} <ArrowRight size={16} />
-            </a>
-          ))}
+          {
+            guides.map(([slug, Icon, label]) => (
+              <a href={base + 'docs/' + slug + '/'}>
+                <Icon aria-hidden="true" />
+                <span>{label}</span>
+                <Next aria-hidden="true" />
+              </a>
+            ))
+          }
         </div>
       </section>
+      <Install />
     </main>
     <footer class="wrap">
-      <a href={repo}>AfterTalk on GitHub</a>
-      <a href={base + 'test-matrix/'}>Compatibility</a>
-      <a href={repo + '/blob/main/docs/REFERENCE.md'}>Technical reference</a>
-      <a href={base + 'llms.txt'}>Guide index</a>
+      <a href={base + 'docs/start/'}>Guides</a>
+      <a href={base + 'test-matrix/'}>Compatibility tests</a>
+      <a href="https://github.com/codebutler/AfterTalk/issues">Report an issue</a>
+      <a href={base + 'llms.txt'}>Guide index as text</a>
       <a href={base + 'llms-full.txt'}>All guides as text</a>
     </footer>
     <Zoom />
+    <script>
+      const choices = document.querySelectorAll<HTMLButtonElement>('.platform button');
+      for (const choice of choices) {
+        choice.addEventListener('click', () => {
+          for (const button of choices) {
+            const selected = button === choice;
+            button.setAttribute('aria-pressed', String(selected));
+            document.getElementById(button.getAttribute('aria-controls')!)!.hidden = !selected;
+          }
+        });
+      }
+    </script>
   </body>
 </html>
