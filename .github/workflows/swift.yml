@@ -40,49 +40,63 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@v3
         with:
+          # `dorny/paths-filter@v3` evaluates list items with `some` by default, where a
+          # negated pattern (`!**/*.md`) matches every non-Markdown file in the repo and fails
+          # to exclude `.md` files matched by earlier positive globs. Using `every` with a
+          # grouped positive glob array (`added|copied|deleted|modified|renamed|unmerged`) plus
+          # `'!**/*.md'` requires each changed file to match a code path AND not be Markdown.
+          predicate-quantifier: 'every'
           filters: |
             swift_core:
-              - 'Package.swift'
-              - 'Package.resolved'
-              - 'Sources/**'
-              - 'Tests/**'
-              - 'Packages/SwiftImGui/**'
-              - '.github/workflows/swift.yml'
-              - '.github/scripts/**'
-              - '.github/problem-matchers/**'
+              - added|copied|deleted|modified|renamed|unmerged:
+                  - 'Package.swift'
+                  - 'Package.resolved'
+                  - 'Sources/**'
+                  - 'Tests/**'
+                  - 'Packages/SwiftImGui/**'
+                  - '.github/workflows/swift.yml'
+                  - '.github/scripts/**'
+                  - '.github/problem-matchers/**'
+              - '!**/*.md'
             macos_xcode:
-              - 'project.yml'
-              - 'Package.swift'
-              - 'Package.resolved'
-              - 'Sources/**'
-              - 'Packages/SwiftImGui/**'
-              - '.github/workflows/swift.yml'
-              - '.github/problem-matchers/**'
+              - added|copied|deleted|modified|renamed|unmerged:
+                  - 'project.yml'
+                  - 'Package.swift'
+                  - 'Package.resolved'
+                  - 'Sources/**'
+                  - 'Packages/SwiftImGui/**'
+                  - '.github/workflows/swift.yml'
+                  - '.github/problem-matchers/**'
+              - '!**/*.md'
             wayland_gui:
-              - 'Package.swift'
-              - 'Package.resolved'
-              - 'Sources/**'
-              - 'Packages/SwiftImGui/**'
-              - 'Tests/SwiftImGuiTests/**'
-              - 'scripts/test-wayland-headless.sh'
-              - '.github/workflows/swift.yml'
-              - '.github/scripts/**'
-              - '.github/problem-matchers/**'
+              - added|copied|deleted|modified|renamed|unmerged:
+                  - 'Package.swift'
+                  - 'Package.resolved'
+                  - 'Sources/**'
+                  - 'Packages/SwiftImGui/**'
+                  - 'Tests/SwiftImGuiTests/**'
+                  - 'scripts/test-wayland-headless.sh'
+                  - '.github/workflows/swift.yml'
+                  - '.github/scripts/**'
+                  - '.github/problem-matchers/**'
+              - '!**/*.md'
             wasm:
-              - 'Package.swift'
-              - 'Package.resolved'
-              - 'Sources/AfterTalkEmbed/**'
-              - 'Sources/AfterTalkEmbedKit/**'
-              - 'Sources/Shared/**'
-              - 'Sources/Utilities/**'
-              - 'Sources/AppleTalkCore/**'
-              - 'Sources/AFPProtocol/**'
-              - 'Sources/AFPServer/**'
-              - 'Sources/AFPSession/**'
-              - 'scripts/build-wasm.sh'
-              - 'scripts/wasm/**'
-              - '.github/workflows/swift.yml'
-              - '.github/scripts/**'
+              - added|copied|deleted|modified|renamed|unmerged:
+                  - 'Package.swift'
+                  - 'Package.resolved'
+                  - 'Sources/AfterTalkEmbed/**'
+                  - 'Sources/AfterTalkEmbedKit/**'
+                  - 'Sources/Shared/**'
+                  - 'Sources/Utilities/**'
+                  - 'Sources/AppleTalkCore/**'
+                  - 'Sources/AFPProtocol/**'
+                  - 'Sources/AFPServer/**'
+                  - 'Sources/AFPSession/**'
+                  - 'scripts/build-wasm.sh'
+                  - 'scripts/wasm/**'
+                  - '.github/workflows/swift.yml'
+                  - '.github/scripts/**'
+              - '!**/*.md'
 
   build-macos:
     name: Build & Test (macOS)

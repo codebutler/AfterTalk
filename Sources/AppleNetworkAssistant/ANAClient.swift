@@ -6,7 +6,7 @@
 //    and NBP entity lookup for `"MLS 2.0"` (`PROC_600.bin` `FUN_100027a0`, `FUN_100032dc`).
 // 2. IPv4 **UDP port `3283`** (`0x0CD3`, max 1450 B payload; `ARD Agent` `FUN_00006374`).
 //
-// Authoritative reverse-engineered specifications (`docs/AppleTalk/Apple_Network_Assistant_Protocol.md`):
+// Authoritative reverse-engineered specifications (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`):
 // - Transport & Framing: `PROC_600.bin` `FUN_10001888`, `FUN_100027a0`, `FUN_100032dc`, `FUN_10004a6c`;
 //   `ARD Agent` `FUN_0000584c`, `FUN_00006374`.
 // - 4-Tier Auth (`0x7D01` -> `0x7D00` / `0x7D02`): `Remote Desktop` `FUN_0000b08c`.
@@ -127,7 +127,9 @@ public enum ANAClient {
         var resultsByKey: [String: (ANAClientEndpoint, ANADiscoveryReply)] = [:]
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while ContinuousClock.now < deadline && !Task.isCancelled {
-            let received = try await sock.receiveOnceAsync(maxBytes: 2048)
+            let remaining = deadline - ContinuousClock.now
+            let pollTimeout = remaining < .milliseconds(100) ? remaining : .milliseconds(100)
+            let received = try await sock.receiveOnceAsync(maxBytes: 2048, timeout: pollTimeout)
             guard let (raw, srcIP, srcPort) = received else {
                 // Re-send the UDP discovery probe every 400 ms while waiting for an initial reply
                 // so transient packet loss or listener startup jitter never stalls discovery.

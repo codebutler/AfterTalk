@@ -4,7 +4,7 @@
 // Authentic Apple Network Assistant (ANA 3.6–4.0) & Apple Remote Desktop (ARD 1.0–1.2)
 // Quit Applications command (opcode `0x41`).
 //
-// Authoritative reverse-engineered binary findings (`docs/ReverseEngineering/01-ana-ard.md`):
+// Authoritative reverse-engineered binary findings (`docs/reverse-engineering/01-ana-ard.md`):
 // - Classic ANA 4.0 Admin (`Network_Assistant.pef` `FUN_1003a7d8 @ 0x1003a7d8`, `DLOG 4900`,
 //   `STR# 1130 [5]`): sends opcode `0x41` with **0-byte payload** (`FUN_1003254c(0x41, 0, 0, ...)`).
 // - Classic ANA 4.0 Client (`Network Assistant Startup`, `PROC_1003.bin @ 0x2800..0x2970`):

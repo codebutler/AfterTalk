@@ -205,7 +205,7 @@ public enum SLPAgentError: Error, LocalizedError, Sendable {
 /// An active IPv4 address and subnet mask pair belonging to a local network interface,
 /// used by `SLPServiceAgent` to select peer-reachable URLs on multi-homed hosts
 /// (RFC 2608 §6.1 & Mac OS 9.2.2 `SLPPlugin 1.1.5` / `NSL UI Library 1.1.3` `MakeURLListNameFromURL`,
-/// `docs/ReverseEngineering/07-netboot-slp.md` §3).
+/// `docs/reverse-engineering/07-netboot-slp.md` §3).
 public struct SLPIPv4Subnet: Sendable, Equatable, Hashable {
     /// Dotted-quad IPv4 address of the local interface (e.g. `"192.168.105.1"`).
     public let address: String
@@ -893,7 +893,7 @@ public actor SLPServiceAgent {
     /// multi-homed host.
     ///
     /// Verified live against Mac OS 9.2.2 `Network Browser 2.0` (`SLPPlugin 1.1.5` + `NSL UI Library 1.1.3`,
-    /// `docs/ReverseEngineering/07-netboot-slp.md` §3): when a multi-homed AfterTalk host
+    /// `docs/reverse-engineering/07-netboot-slp.md` §3): when a multi-homed AfterTalk host
     /// registers the same AFP server across every local IPv4 interface (Wi-Fi, VPN/utun, VM bridge),
     /// returning URLs from unreachable subnets in arbitrary dictionary order causes Mac OS 9 Network Browser
     /// to deduplicate by `NAME=` and retain an unreachable interface IP, failing with

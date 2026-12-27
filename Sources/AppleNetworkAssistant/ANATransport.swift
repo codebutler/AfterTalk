@@ -8,7 +8,7 @@
 // 2. IPv4 **UDP port `3283`** (`0x0CD3`, max 1450 B payload; `ARD Agent` `FUN_00006374`,
 //    `PROC_600.bin` `FUN_10004a6c`).
 //
-// Authoritative reverse-engineered specifications (`docs/AppleTalk/Apple_Network_Assistant_Protocol.md`):
+// Authoritative reverse-engineered specifications (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`):
 // - Transport & Framing: `PROC_600.bin` `FUN_10001888`, `FUN_100027a0`, `FUN_100032dc`, `FUN_10004a6c`;
 //   `ARD Agent` `FUN_0000584c`, `FUN_00006374`.
 
@@ -136,18 +136,50 @@ internal final class ANADDPTransport: ANADatagramTransport, @unchecked Sendable 
 /// IPv4 UDP datagram socket wrapper for NetCommander port `3283` (`0x0CD3`, max `1450` B payload;
 /// `ARD Agent` `FUN_00006374 @ 0x00006374`, `PROC_600.bin` `FUN_10004a6c @ 0x10004a6c`).
 ///
-/// Uses standard BSD POSIX `SOCK_DGRAM` sockets (`Darwin`/`Glibc`) with `SO_BROADCAST` and
-/// short `SO_RCVTIMEO` polling so cancellation is immediate across both macOS and Linux.
+/// Uses non-blocking (`O_NONBLOCK`) BSD POSIX `SOCK_DGRAM` sockets driven by
+/// `DispatchSource.makeReadSource` on a dedicated serial `DispatchQueue`, closing the file
+/// descriptor strictly inside `setCancelHandler`. This guarantees zero blocking POSIX calls on
+/// Swift's cooperative thread pool or `DispatchQueue.global()`, instant task cancellation, and
+/// zero FD-close races under parallel test load on macOS and Linux.
 public final class ANAUDPSocket: @unchecked Sendable {
+    /// A single received UDP datagram buffered by the non-blocking read source.
+    private struct BufferedDatagram: Sendable {
+        let data: Data
+        let sourceIPv4: UInt32
+        let sourcePort: UInt16
+    }
+
+    /// An async waiter suspended inside `receiveOnceAsync(maxBytes:timeout:)`.
+    private struct AsyncWaiter {
+        let id: UInt64
+        let maxBytes: Int
+        let continuation: CheckedContinuation<(data: Data, sourceIPv4: UInt32, sourcePort: UInt16)?, any Error>
+        let timer: (any DispatchSourceTimer)?
+    }
+
+    /// Shared serial queue driving all non-blocking `ANAUDPSocket` read sources and timers.
+    private static let ioQueue = DispatchQueue(
+        label: "com.codebutler.aftertalk.ana.udp.io",
+        qos: .userInitiated
+    )
+
+    /// Upper bound on queued inbound datagrams per socket if no consumer is currently awaiting.
+    private static let maxBufferedDatagrams = 256
+
     private let fd: Int32
     private let lock = NSLock()
+    private var readSource: (any DispatchSourceRead)?
     private var closed = false
+    private var buffered: [BufferedDatagram] = []
+    private var waiters: [AsyncWaiter] = []
+    private var cancelledBeforePark: Set<UInt64> = []
+    private var nextWaiterID: UInt64 = 0
     /// Bound local IPv4 port (useful when binding ephemeral port `0`).
     public let boundPort: UInt16
     /// Bound local IPv4 address in host byte order.
     public let boundIPv4: UInt32
 
-    /// Open and bind an IPv4 UDP socket on `bindHost:bindPort` (pass `0` for an ephemeral port).
+    /// Open and bind a non-blocking IPv4 UDP socket on `bindHost:bindPort` (pass `0` for an ephemeral port).
     public init(bindHost: String = "0.0.0.0", bindPort: UInt16 = 0, allowBroadcast: Bool = true) throws {
         #if canImport(Darwin)
         let sockFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -167,9 +199,11 @@ public final class ANAUDPSocket: @unchecked Sendable {
             _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
         }
 
-        // Set 50ms receive timeout so background reader loops exit promptly on cancel/close.
-        var tv = timeval(tv_sec: 0, tv_usec: 50_000)
-        _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        // Configure O_NONBLOCK so recvfrom/sendto never block any GCD or Swift cooperative worker thread.
+        let flags = fcntl(sockFD, F_GETFL, 0)
+        if flags >= 0 {
+            _ = fcntl(sockFD, F_SETFL, flags | O_NONBLOCK)
+        }
 
         var addr = sockaddr_in()
         #if canImport(Darwin)
@@ -201,6 +235,26 @@ public final class ANAUDPSocket: @unchecked Sendable {
         self.fd = sockFD
         self.boundPort = UInt16(bigEndian: actual.sin_port)
         self.boundIPv4 = UInt32(bigEndian: actual.sin_addr.s_addr)
+
+        // Attach an event-driven kqueue/epoll DispatchSourceRead on `Self.ioQueue`, closing
+        // `sockFD` strictly inside `setCancelHandler` once GCD deregisters the descriptor.
+        // Capture only `closeLock` and `sockFD` (never `self`) so releasing `self` can never
+        // invoke `deinit -> closeSync()` while `closeLock` is already held on `Self.ioQueue`.
+        let source = DispatchSource.makeReadSource(fileDescriptor: sockFD, queue: Self.ioQueue)
+        source.setEventHandler { [weak self] in
+            self?.drainReadableSocket()
+        }
+        let closeLock = self.lock
+        let capturedFD = sockFD
+        source.setCancelHandler {
+            // Serialize close(fd) against any concurrent non-blocking sendto() under `lock`.
+            // `closeSync()` always sets `closed = true` under `lock` before calling `cancel()`.
+            closeLock.withLock {
+                _ = DarwinOrGlibcClose(capturedFD)
+            }
+        }
+        self.readSource = source
+        source.resume()
     }
 
     deinit {
@@ -209,7 +263,7 @@ public final class ANAUDPSocket: @unchecked Sendable {
 
     /// Open an IPv4 UDP client socket suitable for Classic Mac ANA 3.6–4.0 / ARD 1.0–1.2
     /// NetCommander exchanges (`Remote Desktop Startup` `PROC 600` `FUN_10004a6c @ 0x10004a6c`,
-    /// `docs/ReverseEngineering/01-ana-ard.md` §2.3).
+    /// `docs/reverse-engineering/01-ana-ard.md` §2.3).
     ///
     /// Classic Mac `PROC 600` (`FUN_10004a6c`) always transmits UDP replies back to static port
     /// `3283` (`'UDP ' 128` = `0x0CD3`), ignoring the administrator's ephemeral UDP source port.
@@ -327,9 +381,8 @@ public final class ANAUDPSocket: @unchecked Sendable {
         return UInt32(bigEndian: sin.sin_addr.s_addr)
     }
 
-    /// Send raw bytes to `(ipv4HostOrder, port)`.
+    /// Send raw bytes to `(ipv4HostOrder, port)` using the non-blocking UDP socket.
     public func send(_ data: Data, toIPv4 ipv4: UInt32, port: UInt16) throws {
-        guard !isClosed else { throw ANAClientError.sessionClosed }
         var dest = sockaddr_in()
         #if canImport(Darwin)
         dest.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -338,71 +391,227 @@ public final class ANAUDPSocket: @unchecked Sendable {
         dest.sin_port = port.bigEndian
         dest.sin_addr.s_addr = ipv4.bigEndian
 
-        let sent: Int = unsafe data.withUnsafeBytes { rawBuf in
-            unsafe anaWithSockAddr(&dest) { sa in
-                unsafe sendto(fd, rawBuf.baseAddress, rawBuf.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        if sent < 0 {
-            throw ANAClientError.transportError("UDP sendto failed (errno=\(errno))")
-        }
-    }
-
-    /// Receive a single UDP datagram (blocking up to `SO_RCVTIMEO = 50ms`), returning `nil` on timeout.
-    public func receiveOnce(maxBytes: Int = 2048) throws -> (data: Data, sourceIPv4: UInt32, sourcePort: UInt16)? {
-        guard !isClosed else { return nil }
-        var buffer = [UInt8](repeating: 0, count: maxBytes)
-        var sender = sockaddr_in()
-        var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-
-        let n: Int = unsafe anaWithMutableByteBuffer(&buffer) { bufPtr in
-            unsafe anaWithMutableSockAddr(&sender) { sa in
-                unsafe recvfrom(fd, bufPtr.baseAddress, bufPtr.count, 0, sa, &senderLen)
-            }
-        }
-        if n < 0 {
-            let err = errno
-            if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
-                return nil
-            }
-            if isClosed { return nil }
-            throw ANAClientError.transportError("UDP recvfrom failed (errno=\(err))")
-        }
-        let ip = UInt32(bigEndian: sender.sin_addr.s_addr)
-        let port = UInt16(bigEndian: sender.sin_port)
-        return (Data(buffer.prefix(n)), ip, port)
-    }
-
-    /// Async wrapper over ``receiveOnce(maxBytes:)`` that runs the blocking `SO_RCVTIMEO`
-    /// `recvfrom` call on a global `DispatchQueue` rather than Swift's bounded cooperative
-    /// thread pool, preventing starvation on 3-core macOS runners under heavy parallel load.
-    public func receiveOnceAsync(
-        maxBytes: Int = 2048
-    ) async throws -> (data: Data, sourceIPv4: UInt32, sourcePort: UInt16)? {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    continuation.resume(returning: try self.receiveOnce(maxBytes: maxBytes))
-                } catch {
-                    continuation.resume(throwing: error)
+        // Serialize non-blocking sendto() against setCancelHandler's close(fd) under `lock`
+        // so the file descriptor can never be closed or reused mid-syscall.
+        let (sent, err): (Int, Int32) = try lock.withLock {
+            guard !closed else { throw ANAClientError.sessionClosed }
+            let n: Int = unsafe data.withUnsafeBytes { rawBuf in
+                unsafe anaWithSockAddr(&dest) { sa in
+                    unsafe sendto(fd, rawBuf.baseAddress, rawBuf.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
+            return (n, n < 0 ? errno : 0)
+        }
+        if sent < 0 {
+            throw ANAClientError.transportError("UDP sendto failed (errno=\(err))")
         }
     }
 
-    /// Close the UDP socket immediately.
+    /// Pop the next buffered UDP datagram if one has already arrived, returning `nil` immediately
+    /// when none is queued (non-blocking). Prefer ``receiveOnceAsync(maxBytes:timeout:)`` for
+    /// event-driven async reception.
+    public func receiveOnce(maxBytes: Int = 2048) throws -> (data: Data, sourceIPv4: UInt32, sourcePort: UInt16)? {
+        let item: BufferedDatagram? = lock.withLock {
+            guard !buffered.isEmpty else { return nil }
+            return buffered.removeFirst()
+        }
+        guard let item else { return nil }
+        let slice = item.data.count <= maxBytes ? item.data : Data(item.data.prefix(maxBytes))
+        return (slice, item.sourceIPv4, item.sourcePort)
+    }
+
+    /// Event-driven async UDP receive powered by `O_NONBLOCK` + `DispatchSource.makeReadSource`.
+    ///
+    /// Suspends without occupying any GCD or Swift cooperative worker thread until a datagram
+    /// arrives, the optional `timeout` expires, the socket closes, or the calling task is
+    /// cancelled (returning `nil` without discarding queued packets).
+    public func receiveOnceAsync(
+        maxBytes: Int = 2048,
+        timeout: Duration? = nil
+    ) async throws -> (data: Data, sourceIPv4: UInt32, sourcePort: UInt16)? {
+        if Task.isCancelled { return nil }
+
+        // Fast path: return an already-buffered datagram without allocating a continuation.
+        let fastResult: (hit: Bool, item: BufferedDatagram?) = lock.withLock {
+            if !buffered.isEmpty {
+                return (true, buffered.removeFirst())
+            }
+            if closed {
+                return (true, nil)
+            }
+            return (false, nil)
+        }
+        if fastResult.hit {
+            guard let item = fastResult.item else { return nil }
+            let slice = item.data.count <= maxBytes ? item.data : Data(item.data.prefix(maxBytes))
+            return (slice, item.sourceIPv4, item.sourcePort)
+        }
+
+        let waiterID: UInt64 = lock.withLock {
+            nextWaiterID &+= 1
+            return nextWaiterID
+        }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                enum ParkDecision {
+                    case immediate(BufferedDatagram?)
+                    case parked
+                }
+                let decision: ParkDecision = lock.withLock {
+                    if !buffered.isEmpty {
+                        return .immediate(buffered.removeFirst())
+                    }
+                    if closed || cancelledBeforePark.remove(waiterID) != nil {
+                        return .immediate(nil)
+                    }
+                    let timer: (any DispatchSourceTimer)?
+                    if let timeout {
+                        let ns = max(1_000_000, Int64(timeout.components.seconds) * 1_000_000_000
+                            + Int64(timeout.components.attoseconds / 1_000_000_000))
+                        let t = DispatchSource.makeTimerSource(queue: Self.ioQueue)
+                        t.schedule(deadline: .now() + .nanoseconds(Int(min(ns, Int64(Int.max)))))
+                        t.setEventHandler { [weak self] in
+                            self?.wakeWaiter(id: waiterID, result: .success(nil))
+                        }
+                        t.resume()
+                        timer = t
+                    } else {
+                        timer = nil
+                    }
+                    waiters.append(AsyncWaiter(
+                        id: waiterID,
+                        maxBytes: maxBytes,
+                        continuation: continuation,
+                        timer: timer
+                    ))
+                    return .parked
+                }
+
+                switch decision {
+                case .parked:
+                    break
+                case .immediate(let item):
+                    if let item {
+                        let slice = item.data.count <= maxBytes ? item.data : Data(item.data.prefix(maxBytes))
+                        continuation.resume(returning: (slice, item.sourceIPv4, item.sourcePort))
+                    } else {
+                        continuation.resume(returning: nil)
+                    }
+                }
+            }
+        } onCancel: {
+            self.wakeWaiter(id: waiterID, result: .success(nil), rememberIfUnparked: true)
+        }
+    }
+
+    /// Close the UDP socket immediately, cancelling its `DispatchSourceRead` (which closes `fd`
+    /// strictly inside `setCancelHandler`) and waking all suspended async receivers with `nil`.
     public func closeSync() {
-        let shouldClose: Bool = lock.withLock {
-            guard !closed else { return false }
+        let (sourceToCancel, pendingWaiters): ((any DispatchSourceRead)?, [AsyncWaiter]) = lock.withLock {
+            guard !closed else { return (nil, []) }
             closed = true
-            return true
+            let src = readSource
+            readSource = nil
+            let w = waiters
+            waiters.removeAll()
+            buffered.removeAll()
+            cancelledBeforePark.removeAll()
+            return (src, w)
         }
-        if shouldClose {
-            _ = DarwinOrGlibcClose(fd)
+
+        for waiter in pendingWaiters {
+            waiter.timer?.cancel()
+            waiter.continuation.resume(returning: nil)
         }
+        sourceToCancel?.cancel()
     }
 
     public var isClosed: Bool { lock.withLock { closed } }
+
+    /// Drain all immediately readable UDP datagrams from the non-blocking descriptor on `Self.ioQueue`.
+    private func drainReadableSocket() {
+        var buffer = [UInt8](repeating: 0, count: 2048)
+        while true {
+            var sender = sockaddr_in()
+            var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+
+            let (n, err): (Int, Int32) = lock.withLock {
+                guard !closed else { return (-2, 0) }
+                let count: Int = unsafe anaWithMutableByteBuffer(&buffer) { bufPtr in
+                    unsafe anaWithMutableSockAddr(&sender) { sa in
+                        unsafe recvfrom(fd, bufPtr.baseAddress, bufPtr.count, 0, sa, &senderLen)
+                    }
+                }
+                return (count, count < 0 ? errno : 0)
+            }
+
+            if n == -2 {
+                return
+            }
+            if n < 0 {
+                if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
+                    return
+                }
+                if isClosed { return }
+                let failure = ANAClientError.transportError("UDP recvfrom failed (errno=\(err))")
+                let waiter: AsyncWaiter? = lock.withLock {
+                    waiters.isEmpty ? nil : waiters.removeFirst()
+                }
+                if let waiter {
+                    waiter.timer?.cancel()
+                    waiter.continuation.resume(throwing: failure)
+                }
+                return
+            }
+
+            let ip = UInt32(bigEndian: sender.sin_addr.s_addr)
+            let port = UInt16(bigEndian: sender.sin_port)
+            let datagram = BufferedDatagram(
+                data: Data(buffer.prefix(n)),
+                sourceIPv4: ip,
+                sourcePort: port
+            )
+
+            let matchedWaiter: AsyncWaiter? = lock.withLock {
+                guard !closed else { return nil }
+                if !waiters.isEmpty {
+                    return waiters.removeFirst()
+                }
+                if buffered.count >= Self.maxBufferedDatagrams {
+                    buffered.removeFirst()
+                }
+                buffered.append(datagram)
+                return nil
+            }
+            if let matchedWaiter {
+                matchedWaiter.timer?.cancel()
+                let slice = datagram.data.count <= matchedWaiter.maxBytes
+                    ? datagram.data
+                    : Data(datagram.data.prefix(matchedWaiter.maxBytes))
+                matchedWaiter.continuation.resume(returning: (slice, datagram.sourceIPv4, datagram.sourcePort))
+            }
+        }
+    }
+
+    private func wakeWaiter(
+        id: UInt64,
+        result: Result<(data: Data, sourceIPv4: UInt32, sourcePort: UInt16)?, any Error>,
+        rememberIfUnparked: Bool = false
+    ) {
+        let waiter: AsyncWaiter? = lock.withLock {
+            if let idx = waiters.firstIndex(where: { $0.id == id }) {
+                return waiters.remove(at: idx)
+            }
+            if rememberIfUnparked && !closed {
+                cancelledBeforePark.insert(id)
+            }
+            return nil
+        }
+        guard let waiter else { return }
+        waiter.timer?.cancel()
+        waiter.continuation.resume(with: result)
+    }
 }
 
 private func DarwinOrGlibcClose(_ fd: Int32) -> Int32 {

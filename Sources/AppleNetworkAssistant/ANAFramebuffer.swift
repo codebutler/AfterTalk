@@ -6,7 +6,7 @@
 // 4,001-slot tile cache, Classic 1/2/4/8-bit + dynamic CLUT rect decoder, and
 // 32-packet selective-repeat ARQ receiver (`0x03` / `0x05`).
 //
-// Authoritative reverse-engineered specifications (`docs/AppleTalk/Apple_Network_Assistant_Protocol.md`):
+// Authoritative reverse-engineered specifications (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`):
 // - 32×32 Adaptive-Palette Tile Stream & 4,001-Slot Cache:
 //   - `Remote Desktop.app` (ARD 1.2 GM) `FUN_00003244 @ 0x00003244` (tile stream decoder),
 //     `FUN_00003bb0 @ 0x00003bb0` (tile index -> rect geometry),

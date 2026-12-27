@@ -6,7 +6,7 @@
 // `0x14`/`0x01`, `0x16`, `0x1E`, `0x1F`, `0x26`, `0x29`, `0x2C`, `0x2D`/`0x2E`, `0x3D`,
 // `0x41`, `0x42`, `0x7D02`).
 //
-// Authoritative reverse-engineered specifications (`docs/AppleTalk/Apple_Network_Assistant_Protocol.md`):
+// Authoritative reverse-engineered specifications (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`):
 // - Transport & Dispatch: `PROC_600.bin` `FUN_10001888`, `FUN_10005608`; `ARD Agent` `FUN_0000584c`.
 // - Status & Admin RPCs: `ARD Agent` `FUN_000072fc`, `Handler_0x12`, `Handler_0x2d @ 0x0001e190`, `FUN_0000e904`.
 // - Screen Sharing & Input extensions live in `ANASession+ScreenControl.swift`.
