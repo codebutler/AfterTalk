@@ -14,6 +14,7 @@
 
 import Testing
 import Foundation
+import Dispatch
 @testable import AppleTalkCore
 #if canImport(Darwin)
 import Darwin
@@ -559,15 +560,44 @@ struct TashTalkTests {
         let stream = await port.incomingBytes()
         var iterator = stream.makeAsyncIterator()
 
+        let ptyQueue = DispatchQueue(label: "com.codebutler.aftertalk.tests.tashtalk.pty")
+        @Sendable func writeMaster(_ data: Data) async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                ptyQueue.async {
+                    _ = data.withUnsafeBytes { raw in
+                        #if canImport(Darwin)
+                        Darwin.write(masterFD, raw.baseAddress!, raw.count)
+                        #else
+                        Glibc.write(masterFD, raw.baseAddress!, raw.count)
+                        #endif
+                    }
+                    continuation.resume()
+                }
+            }
+        }
+        @Sendable func readMaster(expectedCount: Int) async -> Data {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Data, Never>) in
+                ptyQueue.async {
+                    var readBuf = [UInt8](repeating: 0, count: 64)
+                    var collected = Data()
+                    for _ in 0..<20 where collected.count < expectedCount {
+                        #if canImport(Darwin)
+                        let n = Darwin.read(masterFD, &readBuf, readBuf.count)
+                        #else
+                        let n = Glibc.read(masterFD, &readBuf, readBuf.count)
+                        #endif
+                        if n > 0 {
+                            collected.append(contentsOf: readBuf[0..<n])
+                        }
+                    }
+                    continuation.resume(returning: collected)
+                }
+            }
+        }
+
         // 1. Write chunk 1 from master -> slave; wait so slave drains to empty buffer.
         let chunk1 = Data("AT\r".utf8)
-        _ = chunk1.withUnsafeBytes { raw in
-            #if canImport(Darwin)
-            Darwin.write(masterFD, raw.baseAddress!, raw.count)
-            #else
-            Glibc.write(masterFD, raw.baseAddress!, raw.count)
-            #endif
-        }
+        await writeMaster(chunk1)
         let rx1 = try #require(await iterator.next())
         #expect(rx1 == chunk1)
 
@@ -576,31 +606,14 @@ struct TashTalkTests {
 
         // 2. Write chunk 2; port MUST still be open and deliver chunk 2 intact.
         let chunk2 = Data("ATDT5551212\r".utf8)
-        _ = chunk2.withUnsafeBytes { raw in
-            #if canImport(Darwin)
-            Darwin.write(masterFD, raw.baseAddress!, raw.count)
-            #else
-            Glibc.write(masterFD, raw.baseAddress!, raw.count)
-            #endif
-        }
+        await writeMaster(chunk2)
         let rx2 = try #require(await iterator.next())
         #expect(rx2 == chunk2)
 
         // 3. Verify outbound write from POSIXSerialPort -> masterFD succeeds.
         let reply = Data("\r\nCONNECT 57600\r\n".utf8)
         try await port.write(reply)
-        var readBuf = [UInt8](repeating: 0, count: 64)
-        var collected = Data()
-        for _ in 0..<20 where collected.count < reply.count {
-            #if canImport(Darwin)
-            let n = Darwin.read(masterFD, &readBuf, readBuf.count)
-            #else
-            let n = Glibc.read(masterFD, &readBuf, readBuf.count)
-            #endif
-            if n > 0 {
-                collected.append(contentsOf: readBuf[0..<n])
-            }
-        }
+        let collected = await readMaster(expectedCount: reply.count)
         #expect(collected == reply)
 
         // 4. Closing masterFD MUST produce genuine EOF and end the AsyncStream cleanly.

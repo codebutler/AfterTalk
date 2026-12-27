@@ -321,9 +321,11 @@ public final class FuseMountSession: @unchecked Sendable {
         let errPipe = Pipe()
         proc.standardError = errPipe
         try proc.run()
+        // Drain stderr before waiting so a chatty subprocess cannot deadlock on a full pipe buffer.
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
-            let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+            let errText = String(data: errData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? "exit status \(proc.terminationStatus)"
             throw FuseMountError.unmountFailed(errText)
         }
@@ -392,7 +394,26 @@ public final class FuseMountSession: @unchecked Sendable {
         #endif
     }
 
-    /// Requests a graceful shutdown and triggers unmount so any active FUSE session wakes up.
+    /// Requests a graceful shutdown and triggers unmount asynchronously off Swift's cooperative
+    /// thread pool so any active FUSE session wakes up without blocking a cooperative worker.
+    public func stopAsync() async {
+        #if os(Linux)
+        let (sourceToCancel, contToFinish): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?) = stateLock.withLock {
+            stopRequested = true
+            let src = readSource
+            let cont = frameContinuation
+            readSource = nil
+            frameContinuation = nil
+            return (src, cont)
+        }
+        contToFinish?.finish()
+        sourceToCancel?.cancel()
+        try? await Self.unmountAsync(mountPoint: mountPoint)
+        #endif
+    }
+
+    /// Requests a graceful shutdown and triggers unmount synchronously.
+    /// Must only be called off Swift's cooperative thread pool; prefer ``stopAsync()`` from async code.
     public func stop() {
         #if os(Linux)
         let (sourceToCancel, contToFinish): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?) = stateLock.withLock {

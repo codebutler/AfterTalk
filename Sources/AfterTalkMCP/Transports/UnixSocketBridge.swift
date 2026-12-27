@@ -366,7 +366,7 @@ public actor UnixSocketListener {
     /// Starts listening on `socketPath` and invokes `onClient(transport, description)` for each accepted peer.
     public func start(
         onClient: @escaping @Sendable (UnixSocketTransport, String) async -> Void
-    ) throws {
+    ) async throws {
         guard !isListening else { return }
 
         let url = URL(fileURLWithPath: socketPath)
@@ -377,9 +377,10 @@ public actor UnixSocketListener {
             attributes: [.posixPermissions: 0o700]
         )
 
-        // If an old socket file exists, probe whether another live instance owns it.
+        // If an old socket file exists, probe whether another live instance owns it
+        // off Swift's cooperative thread pool so blocking `connect(2)` never pins a worker.
         if FileManager.default.fileExists(atPath: socketPath) {
-            if UnixSocketStdioProxy.canConnect(socketPath: socketPath) {
+            if await UnixSocketStdioProxy.canConnectAsync(socketPath: socketPath) {
                 throw AfterTalkMCPError.operationFailed("Another AfterTalk MCP server is already listening at \(socketPath).")
             }
             try? FileManager.default.removeItem(atPath: socketPath)
@@ -554,7 +555,24 @@ public actor UnixSocketListener {
 /// Transparent `stdin`/`stdout` ↔ `AF_UNIX` socket byte proxy used by `aft mcp`
 /// when attaching to an already-running `AfterTalkGUI` instance.
 public enum UnixSocketStdioProxy {
+    /// Connects a client-side `UnixSocketTransport` to a listening `AF_UNIX` socket at `socketPath`
+    /// off Swift's cooperative thread pool.
+    public static func connectAsync(socketPath: String) async throws -> UnixSocketTransport {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let fd = Self.connectSocket(socketPath: socketPath) else {
+                    continuation.resume(
+                        throwing: AfterTalkMCPError.operationFailed("Failed to connect to Unix socket at '\(socketPath)'.")
+                    )
+                    return
+                }
+                continuation.resume(returning: UnixSocketTransport(fd: fd))
+            }
+        }
+    }
+
     /// Connects a client-side `UnixSocketTransport` to a listening `AF_UNIX` socket at `socketPath`.
+    /// Must only be called off Swift's cooperative thread pool; prefer ``connectAsync(socketPath:)`` from async code.
     public static func connect(socketPath: String) throws -> UnixSocketTransport {
         guard let fd = UnixSocketStdioProxy.connectSocket(socketPath: socketPath) else {
             throw AfterTalkMCPError.operationFailed("Failed to connect to Unix socket at '\(socketPath)'.")
@@ -562,7 +580,18 @@ public enum UnixSocketStdioProxy {
         return UnixSocketTransport(fd: fd)
     }
 
+    /// Returns `true` if a live listener accepts connections at `socketPath`, running
+    /// blocking `connect(2)` off Swift's cooperative thread pool.
+    public static func canConnectAsync(socketPath: String) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: Self.canConnect(socketPath: socketPath))
+            }
+        }
+    }
+
     /// Returns `true` if a live listener accepts connections at `socketPath`.
+    /// Must only be called off Swift's cooperative thread pool; prefer ``canConnectAsync(socketPath:)`` from async code.
     public static func canConnect(socketPath: String) -> Bool {
         guard let fd = connectSocket(socketPath: socketPath) else { return false }
         #if canImport(Darwin)
@@ -576,29 +605,42 @@ public enum UnixSocketStdioProxy {
     /// Connects to `socketPath`, sends the 1-line bridge preamble, and splices
     /// `stdin` ↔ `socket` ↔ `stdout` until either side closes.
     ///
-    /// Both blocking POSIX splice loops run on dedicated non-cooperative `DispatchQueue`s
-    /// so Swift's cooperative thread pool is never occupied by blocking `read()`/`write()` calls.
+    /// Blocking `connect(2)`, preamble `writeAll`, and both POSIX splice loops run on
+    /// dedicated non-cooperative `DispatchQueue`s so Swift's cooperative thread pool is
+    /// never occupied by blocking socket or stdio I/O.
     ///
     /// - Returns: `true` if the proxy connected and ran to completion, or `false` if no listener was running.
     public static func runIfAvailable(socketPath: String) async throws -> Bool {
-        guard let fd = connectSocket(socketPath: socketPath) else {
-            return false
-        }
-
-        #if canImport(Darwin)
-        var one: Int32 = 1
-        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-        #endif
-
-        // Send 1-line metadata preamble so AfterTalkGUI can identify this bridge process.
         let preamble = MCPBridgePreamble(
             pid: ProcessInfo.processInfo.processIdentifier,
             parentProcess: "aft mcp"
         )
-        if let preambleData = try? JSONEncoder().encode(preamble) {
-            var line = preambleData
+        let preambleLine: Data? = (try? JSONEncoder().encode(preamble)).map { data in
+            var line = data
             line.append(0x0A)
-            try? UnixSocketTransport.writeAll(fd: fd, data: line)
+            return line
+        }
+
+        // Perform blocking `connect(2)` and initial preamble `send(2)`/`poll(2)` off the cooperative pool.
+        let connectedFD: Int32? = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let fd = Self.connectSocket(socketPath: socketPath) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                #if canImport(Darwin)
+                var one: Int32 = 1
+                _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+                #endif
+                if let line = preambleLine {
+                    try? UnixSocketTransport.writeAll(fd: fd, data: line)
+                }
+                continuation.resume(returning: fd)
+            }
+        }
+
+        guard let fd = connectedFD else {
+            return false
         }
 
         let handle = OwnedSocketFD(fd)

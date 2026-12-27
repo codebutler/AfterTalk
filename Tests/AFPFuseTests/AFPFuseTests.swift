@@ -6,6 +6,7 @@
 // Runs headlessly on both macOS and Linux with zero libfuse3 or root requirements.
 
 import Foundation
+import Dispatch
 #if os(Linux)
 import Glibc
 
@@ -639,8 +640,13 @@ struct AFPFuseEndToEndTests {
             try await session.mountAndRun()
         }
 
+        var cleanedUp = false
         defer {
-            session.stop()
+            if !cleanedUp {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    session.stop()
+                }
+            }
             mountTask.cancel()
             try? FileManager.default.removeItem(at: mountDir)
         }
@@ -691,11 +697,12 @@ struct AFPFuseEndToEndTests {
         #expect(gotLen == rsrcBytes.count)
         #expect(Array(outBuf.prefix(rsrcBytes.count)) == rsrcBytes)
 
-        // Cleanup & unmount cleanly
+        // Cleanup & unmount cleanly off Swift's cooperative pool
         try FileManager.default.removeItem(at: movedURL)
         try FileManager.default.removeItem(at: subDir)
 
-        session.stop()
+        cleanedUp = true
+        await session.stopAsync()
         _ = try? await mountTask.value
         await rig.tearDown()
     }

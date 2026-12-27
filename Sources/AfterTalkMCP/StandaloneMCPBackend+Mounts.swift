@@ -131,7 +131,7 @@ extension StandaloneMCPBackend {
         let resolvedMP = URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(mountPoint)).standardizedFileURL.path
         #if os(Linux)
         if let entry = fuseMounts.removeValue(forKey: resolvedMP) {
-            entry.session.stop()
+            await entry.session.stopAsync()
             entry.task.cancel()
             try? await entry.client.closeVolume(entry.volumeID)
             await entry.client.disconnect()

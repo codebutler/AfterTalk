@@ -621,7 +621,7 @@ struct PrintCommand: AsyncParsableCommand {
 
         func run() async throws {
             parent.root.globalOptions.configureLogging()
-            let printers = PrintOutputBackend.listCUPSPrinters()
+            let printers = await PrintOutputBackend.listCUPSPrintersAsync()
             if printers.isEmpty {
                 print("No local CUPS printers found.")
                 return
