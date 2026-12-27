@@ -24,7 +24,7 @@ Select **Non-Seed** to learn network numbers and zones from the existing router.
 
 ## AURP tunnels
 
-**AURP** (AppleTalk Update-Based Routing Protocol, UDP port `387`) tunnels AppleTalk networks over IP. Use it to peer with [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) (with the AppleTalk/IP Wide Area Extension), `jrouter`, or **GlobalTalk** routers — or to tunnel AppleTalk over Wi-Fi from a vintage Mac.
+**AURP** (AppleTalk Update-Based Routing Protocol, UDP port `387`) tunnels AppleTalk networks over IP. Use it to peer with [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) (with the AppleTalk/IP Wide Area Extension), [jrouter](https://drjosh.dev/jrouter/), or [GlobalTalk](https://marchintosh.com/globaltalk.html) routers — or to tunnel AppleTalk over Wi-Fi from a vintage Mac.
 
 1. Open **Settings → Router → AURP Tunnels** (click **Stop** first if the router is running).
 2. Enter your remote peer’s hostname or IP address (defaults to UDP port `387`), verify the **Local** UDP port, and click **Add**.
