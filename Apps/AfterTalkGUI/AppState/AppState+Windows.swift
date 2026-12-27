@@ -420,6 +420,7 @@ extension AppState {
                 ? tashTalkDevicePath
                 : (availableSerialDevices.first?.path ?? "")
         }
+        addressDraftUseCustomTashTalkPath = false
         showServerAddressModal = true
         SetWindowFocus.now(AfterTalkWindowID.serverAddress)
     }

@@ -18,10 +18,10 @@ extension AppState {
     func refreshSerialDevices() {
         let found = SerialPortDiscovery.availableDevices()
         availableSerialDevices = found
-        if tashTalkDevicePath.isEmpty, let first = found.first {
+        if !useCustomTashTalkPath && tashTalkDevicePath.isEmpty, let first = found.first {
             tashTalkDevicePath = first.path
         }
-        if addressDraftTashTalkDevice.isEmpty, let first = found.first {
+        if !addressDraftUseCustomTashTalkPath && addressDraftTashTalkDevice.isEmpty, let first = found.first {
             addressDraftTashTalkDevice = first.path
         }
     }

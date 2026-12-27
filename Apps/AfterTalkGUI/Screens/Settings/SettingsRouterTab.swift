@@ -88,7 +88,15 @@ extension SettingsScreen {
             let hasNetRow = !draft.kind.isExterior && draft.seedMode != .nonSeed
             switch draft.kind {
             case .tashTalk:
-                return hasNetRow ? 148 : 122
+                let customOpen = SerialDevicePicker.isCustomPathActive(
+                    path: draft.interface,
+                    devices: appState.availableSerialDevices,
+                    useCustomPath: router.customSerialPathPortIDs.contains(draft.id)
+                )
+                if customOpen {
+                    return hasNetRow ? 148 : 122
+                }
+                return hasNetRow ? 120 : 94
             case .etherTalk, .ltoUDP:
                 return hasNetRow ? 120 : 94
             case .aurp, .p2p, .arap:
@@ -389,6 +397,7 @@ extension SettingsScreen {
                                 p.zones = firstZone ?? RouterPortConfig.defaultZoneName
                             case .tashTalk:
                                 appState.refreshSerialDevices()
+                                router.customSerialPathPortIDs.remove(p.id)
                                 if !p.interface.hasPrefix("/") {
                                     p.interface = appState.availableSerialDevices.first?.path
                                         ?? appState.tashTalkDevicePath
@@ -474,56 +483,38 @@ extension SettingsScreen {
                     InputTextWithHint("##srport_ltoudp", hint: "239.192.76.84:1954", text: ifaceBinding)
 
                 case .tashTalk:
-                    let devices = appState.availableSerialDevices
-                    let refreshW: Float = 72
-                    let pickerW = max(160, min(320, endpointWidth - refreshW - 8))
-                    let preview: String = {
-                        if let match = devices.first(where: { $0.path == draft.interface }) {
-                            return match.displayLabel
-                        }
-                        if devices.isEmpty {
-                            return "No USB serial devices detected"
-                        }
-                        return draft.interface.isEmpty ? "Select USB serial device..." : draft.interface
-                    }()
-                    Text("USB Device:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(pickerW)
-                    Combo("##srport_tashtalk_dev", previewValue: preview) { [self] in
-                        if devices.isEmpty {
-                            Selectable(
-                                "No USB serial devices detected",
-                                selected: .constant(false),
-                                flags: ImGuiSelectableFlags(ImGuiSelectableFlags_Disabled.rawValue)
-                            ) {}
-                        } else {
-                            ForEachIndex(devices.indices) { dIdx in
-                                let dev = devices[dIdx]
-                                let isSel = (dev.path == draft.interface)
-                                Selectable(dev.displayLabel, selected: .constant(isSel)) {
-                                    router.updatePort(at: index) { $0.interface = dev.path }
-                                }
+                    let portID = draft.id
+                    let useCustomPathBinding = Binding<Bool>(
+                        get: { router.customSerialPathPortIDs.contains(portID) },
+                        set: { enabled in
+                            if enabled {
+                                router.customSerialPathPortIDs.insert(portID)
+                            } else {
+                                router.customSerialPathPortIDs.remove(portID)
                             }
                         }
-                    }
-                    SameLine(spacing: 8)
-                    Button("Refresh", size: ImVec2(refreshW, 0)) { [self] in
-                        appState.refreshSerialDevices()
-                    }
-
-                    let pathHint: String = {
-                        #if os(Linux)
-                        return "/dev/ttyUSB0"
-                        #else
-                        return "/dev/cu.usbserial-..."
-                        #endif
-                    }()
-                    Text("Device Path:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(min(280, endpointWidth - 180))
-                    InputTextWithHint("##srport_tashtalk_path", hint: pathHint, text: ifaceBinding)
-                    SameLine(spacing: 10)
-                    Caption("1 Mbps · 8N1 · RTS/CTS").alignTextToFramePadding()
+                    )
+                    let refreshW: Float = 72
+                    let pickerW = max(160, min(280, endpointWidth - refreshW - 8 - 150))
+                    SerialDevicePicker(
+                        id: "srport_tashtalk",
+                        fieldLabel: "USB Device:",
+                        emptyPlaceholder: "No USB serial devices detected",
+                        unselectedPlaceholder: "Select USB serial device...",
+                        devices: appState.availableSerialDevices,
+                        devicePath: ifaceBinding,
+                        useCustomPath: useCustomPathBinding,
+                        labelColX: labelColX,
+                        fieldWidth: endpointWidth,
+                        pickerWidth: pickerW,
+                        pathFieldWidth: min(pickerW + 8 + refreshW, endpointWidth),
+                        refreshWidth: refreshW,
+                        trailingCaption: "1 Mbps · 8N1 · RTS/CTS",
+                        onRefresh: { [self] in
+                            appState.refreshSerialDevices()
+                            return appState.availableSerialDevices
+                        }
+                    )
 
                 case .aurp:
                     Text("Peer:").alignTextToFramePadding()

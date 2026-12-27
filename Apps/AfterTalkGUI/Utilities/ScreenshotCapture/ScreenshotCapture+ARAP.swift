@@ -36,13 +36,19 @@ extension ScreenshotCapture {
         await snap("arap-activity.png", in: outputDir, focusedOnly: true)
         appState.showARAPActivity = false
 
-        // 3. Settings -> Dial-In (Idle / Off configuration state)
+        // 3. Settings -> Dial-In (Idle / Off configuration state, detected port -> Device Path hidden)
         appState.arapService.seedDemo(active: false)
         appState.selectedSettingsTab = 8
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
         await snap("arap-settings-off.png", in: outputDir, focusedOnly: true)
+
+        // 4. Settings -> Dial-In (Custom Path... selected -> Device Path revealed)
+        appState.arapService.serialDevicePath = "/dev/pts/4"
+        appState.arapService.useCustomSerialPath = true
+        await waitFrames(250)
+        await snap("arap-settings-custom-path.png", in: outputDir, focusedOnly: true)
 
         appState.arapService.clearDemo()
         appState.availableSerialDevices = savedSerialDevices
