@@ -346,7 +346,7 @@ Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshga
 ## Connecting over the internet
 
 - **[Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/peers/):** Link your AppleTalk network directly to a friend’s over the internet with a single invite code — no port forwarding, static IP, or VPN required.
-- **[AppleTalk Router (AURP & GlobalTalk)](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/#aurp-tunnels):** Tunnel AppleTalk over UDP port `387` to connect with [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), `jrouter`, or **GlobalTalk** peers.
+- **[AppleTalk Router (AURP & GlobalTalk)](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/routing/#aurp-tunnels):** Tunnel AppleTalk over UDP port `387` to connect with [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), [jrouter](https://drjosh.dev/jrouter/), or [GlobalTalk](https://marchintosh.com/globaltalk.html) peers.
 
 For Macs connected over a serial cable or modem, see [Dial-In](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/dial-in/). To give a LocalTalk-only Mac an IP address over AppleTalk, see [MacIP](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/dial-in/#macip). For every transport flag in Terminal (`--interface`, `--ltoudp`, `--serial-device`, `--aurp`), see [Common AppleTalk transport options](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/#common-appletalk-transport-options) in the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-263/docs/cli/).
 
@@ -380,7 +380,7 @@ AfterTalk is tested against real vintage Mac operating systems in automated QEMU
 ## Supported protocols
 
 - **AppleTalk core & routing:** EtherTalk Phase 2 (ELAP, IEEE 802.3 + 802.2 LLC/SNAP), LocalTalk (LLAP), AARP, DDP (short & long), RTMP (stub & multi-port Phase 2 router), ZIP (`GetNetInfo`, `GetZoneList`, `GetMyZone`, `GetLocalZones`), NBP, AEP (echo/ping), ATP (ALO & XO), ASP, ADSP, and live packet dissection.
-- **Transports & discovery:** Physical Ethernet (`/dev/bpf` + macOS XPC Helper, Linux `AF_PACKET`), TashTalk USB LocalTalk (1 Mbps SDLC), LocalTalk over UDP (`239.192.76.84:1954`), AURP (RFC 1504, UDP `387`, GlobalTalk / Apple Internet Router 3.0), UDP raw Ethernet, TCP/IP DSI (port `548`), SLPv1/v2 (RFC 2165 / 2608, UDP `427` for Mac OS 8.5–9 Network Browser), and Bonjour / mDNS (`_afpovertcp._tcp`).
+- **Transports & discovery:** Physical Ethernet (`/dev/bpf` + macOS XPC Helper, Linux `AF_PACKET`), TashTalk USB LocalTalk (1 Mbps SDLC), LocalTalk over UDP (`239.192.76.84:1954`), AURP (RFC 1504, UDP `387`, [GlobalTalk](https://marchintosh.com/globaltalk.html) / [jrouter](https://drjosh.dev/jrouter/) / [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) 3.0), UDP raw Ethernet, TCP/IP DSI (port `548`), SLPv1/v2 (RFC 2165 / 2608, UDP `427` for Mac OS 8.5–9 Network Browser), and Bonjour / mDNS (`_afpovertcp._tcp`).
 - **File sharing (AFP 1.1–3.2):** AFP 1.1, 2.0 (with ProDOS Info for Apple IIgs), 2.1, 2.2, 2.3 (ASP & DSI), and AFP 3.0–3.2 over TCP/IP (UTF-8 names, >2 GB 64-bit I/O). Full dual-fork, FinderInfo, Desktop Database, server message, and `FPChangePassword` support.
 - **Authentication (UAMs):** Guest (`No User Authent`), Cleartext, Randnum Exchange (DES), 2-Way Randnum Exchange, DHCAST128, and DHX2 (both client and server). Kerberos (`Client Krb v2`) is not supported.
 - **Printing:** PAP over ATP (client & server), GrayShare (`Printer Share`) over ADSP, and RFC 1179 LPR/LPD (TCP `515`). Virtual printers for LaserWriter (PostScript DSC 2.0), ImageWriter II (8-pin + green-bar paper), ImageWriter LQ (24-pin), HP DeskWriter (PCL3), and Color StyleWriter, saving to PDF/PNG/raw or forwarding to CUPS, plus printing to physical vintage printers.
@@ -1017,7 +1017,7 @@ Select **Non-Seed** to learn network numbers and zones from the existing router.
 
 ## AURP tunnels
 
-**AURP** (AppleTalk Update-Based Routing Protocol, UDP port `387`) tunnels AppleTalk networks over IP. Use it to peer with [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) (with the AppleTalk/IP Wide Area Extension), `jrouter`, or **GlobalTalk** routers — or to tunnel AppleTalk over Wi-Fi from a vintage Mac.
+**AURP** (AppleTalk Update-Based Routing Protocol, UDP port `387`) tunnels AppleTalk networks over IP. Use it to peer with [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) (with the AppleTalk/IP Wide Area Extension), [jrouter](https://drjosh.dev/jrouter/), or [GlobalTalk](https://marchintosh.com/globaltalk.html) routers — or to tunnel AppleTalk over Wi-Fi from a vintage Mac.
 
 1. Open **Settings → Router → AURP Tunnels** (click **Stop** first if the router is running).
 2. Enter your remote peer’s hostname or IP address (defaults to UDP port `387`), verify the **Local** UDP port, and click **Add**.
