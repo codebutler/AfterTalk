@@ -403,8 +403,7 @@ final class P2PService {
         let perms = PeerPermissions(
             allowAppleShare: inviteAllowAppleShare,
             allowPrinting: inviteAllowPrinting,
-            allowRouterBridge: inviteAllowBridge,
-            allowPeerToPeerTransit: false
+            allowRouterBridge: inviteAllowBridge
         )
         if demoMode {
             let shortCode = String(snapshot.peerCode.prefix(36))
@@ -796,7 +795,7 @@ final class P2PService {
             displayName: "Alice's Mac",
             zoneName: "Alice's Lab",
             note: "Quadra 800 + LaserWriter 16/600",
-            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: true, allowRouterBridge: true, allowPeerToPeerTransit: false),
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: true, allowRouterBridge: true),
             shareOverrides: ["Software Archive": .readOnly, "Drop Box": .readWrite, "Private Backups": .hidden]
         )
         let bob = TrustedPeerRecord(
@@ -805,16 +804,16 @@ final class P2PService {
             displayName: "Bob's PowerMac",
             zoneName: "Bob's Den",
             note: "PowerMac 7500/100",
-            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false, allowPeerToPeerTransit: false),
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false),
             shareOverrides: ["Software Archive": .readOnly]
         )
         let retro = TrustedPeerRecord(
             peerID: retroID,
             encryptionPublicKeyHex: retroID,
-            displayName: "RetroClub Hub",
+            displayName: "RetroClub Archive",
             zoneName: "PDX Retro",
             note: "Community Classic Mac software mirror",
-            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true, allowPeerToPeerTransit: false)
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true)
         )
 
         let req1 = PendingTrustRequest(
@@ -824,7 +823,7 @@ final class P2PService {
             displayName: "Dave's SE/30",
             zoneName: "Dave's Study",
             note: "Hey! Met on 68kMLA — want to swap System 7 fonts?",
-            draftPermissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false, allowPeerToPeerTransit: false)
+            draftPermissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false)
         )
         let req2 = PendingTrustRequest(
             direction: .incoming,
@@ -833,14 +832,14 @@ final class P2PService {
             displayName: "Maya's Color Classic",
             zoneName: "Maya's Desk",
             note: "Testing my BlueSCSI Wi-Fi bridge with AfterTalk!",
-            draftPermissions: PeerPermissions(allowAppleShare: true, allowPrinting: true, allowRouterBridge: false, allowPeerToPeerTransit: false)
+            draftPermissions: PeerPermissions(allowAppleShare: true, allowPrinting: true, allowRouterBridge: false)
         )
 
         let dirCards: [DirectoryPeerCard] = [
             DirectoryPeerCard(peerID: dir1ID, encryptionPublicKeyHex: dir1ID, displayName: "Classic Software Mirror", zoneName: "Public Archive", note: "Read-only System 7 & Mac OS 9 freeware", accessMode: "public", services: ["AppleShare"]),
             DirectoryPeerCard(peerID: dir2ID, encryptionPublicKeyHex: dir2ID, displayName: "Kira's IIci", zoneName: "Tokyo 68k", note: "Macintosh IIci + ImageWriter II", accessMode: "approval", services: ["AppleShare", "LaserWriter"]),
             DirectoryPeerCard(peerID: daveID, encryptionPublicKeyHex: daveID, displayName: "Dave's SE/30", zoneName: "Dave's Study", note: "68kMLA font & HyperCard stacks", accessMode: "approval", services: ["AppleShare"]),
-            DirectoryPeerCard(peerID: retroID, encryptionPublicKeyHex: retroID, displayName: "RetroClub Hub", zoneName: "PDX Retro", note: "Open community AppleTalk zone", accessMode: "public", services: ["AppleShare", "LaserWriter"]),
+            DirectoryPeerCard(peerID: retroID, encryptionPublicKeyHex: retroID, displayName: "RetroClub Archive", zoneName: "PDX Retro", note: "Open community AppleTalk zone", accessMode: "public", services: ["AppleShare", "LaserWriter"]),
         ]
 
         let states: [String: PeerConnectionState] = [

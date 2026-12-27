@@ -481,4 +481,38 @@ struct AppleTalkRouterUnitTests {
         #expect(rtmpReqs.first?.payload == Data([RTMPConstants.routeDataRequestSplitHorizon]),
                 "AIR 3.0.1 CODE 2 actChkNet (0x10da) sends RDR 0x02 rather than bare RTMP Request 0x01")
     }
+
+    @Test("PortForwardingPolicy ignores legacy allowPeerToPeerTransit JSON key for Codable backwards compatibility")
+    func portForwardingPolicyLegacyJSONDecodesCleanly() throws {
+        let legacyTrueJSON = Data("""
+        {
+            "allowPeerToPeerTransit": true,
+            "allowLocalLANBridge": true,
+            "allowAppleShare": true,
+            "allowPrinting": false,
+            "isPublicGuest": false,
+            "allowedZones": ["Engineering"]
+        }
+        """.utf8)
+        let decodedTrue = try JSONDecoder().decode(PortForwardingPolicy.self, from: legacyTrueJSON)
+        #expect(decodedTrue.allowLocalLANBridge == true)
+        #expect(decodedTrue.allowAppleShare == true)
+        #expect(decodedTrue.allowPrinting == false)
+        #expect(decodedTrue.isPublicGuest == false)
+        #expect(decodedTrue.allowedZones == ["Engineering"])
+
+        let legacyFalseJSON = Data("""
+        {
+            "allowPeerToPeerTransit": false,
+            "allowLocalLANBridge": false,
+            "allowAppleShare": true,
+            "allowPrinting": true,
+            "isPublicGuest": true
+        }
+        """.utf8)
+        let decodedFalse = try JSONDecoder().decode(PortForwardingPolicy.self, from: legacyFalseJSON)
+        #expect(decodedFalse.allowLocalLANBridge == false)
+        #expect(decodedFalse.allowPrinting == true)
+        #expect(decodedFalse.isPublicGuest == true)
+    }
 }
