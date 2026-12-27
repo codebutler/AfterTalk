@@ -13,7 +13,7 @@ websites from vintage browsers — all in pure Swift.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-action-dark.png">
-  <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk Platinum Finder, Chooser with AppleTalk Zones, Floating Toolbar, and Get Info running on macOS alongside Mac OS 8.1 (Quadra 800) in UTM">
+  <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk on macOS showing its Platinum Remote Control window viewing a Mac OS 9.2.2 desktop alongside the Macintosh HD Platinum Finder, Chooser with AppleTalk Zones, Floating Toolbar, and Get Info">
 </picture>
 
 ## File sharing

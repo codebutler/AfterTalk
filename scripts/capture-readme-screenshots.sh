@@ -4,8 +4,10 @@
 #
 # Modes:
 #   qa      Capture the full deterministic ~25-window Platinum UI QA suite (no VM required).
-#   macos   Capture live AfterTalkGUI windows connected to a Classic Mac VM running in UTM
-#           (Shared Network / vmenet0) and composite them alongside the UTM VM window into
+#   macos   Capture live AfterTalkGUI windows connected to a running Classic Mac VM
+#           (Shared Network / vmenet0) for compositing real AfterTalkGUI Platinum windows
+#           (Remote Control viewing a genuine Classic Mac desktop, Finder, Chooser, Floating
+#           Toolbar, and Get Info — never synthesized third-party app chrome) into
 #           docs/screenshots/aftertalk-action.png (and aftertalk-action-dark.png for --dark).
 #   linux   Capture AfterTalkGUI on a modern native Wayland desktop (Sway + grim,
 #           SDL_VIDEODRIVER=wayland — never X11/XWayland/XFCE) into
@@ -16,11 +18,11 @@
 #   AFTERTALK_LIVE_USER       AFP username (default: "eric")
 #   AFTERTALK_LIVE_PASSWORD   AFP password (required for live modes unless guest)
 #   AFTERTALK_LIVE_VOLUME     AFP volume name (default: "Macintosh HD")
-#   UTM_VM                    macOS: UTM VM name or UUID (e.g. "Mac OS 8.1") — starts
-#                             automatically via utmctl if stopped, and captures its display window.
+#   UTM_VM                    macOS: Optional UTM VM name or UUID (e.g. "Mac OS 8.1") to boot
+#                             via utmctl if stopped so AfterTalkGUI can connect live.
 #   UTMCTL                    macOS: Path to utmctl (default: PATH or UTM.app/Contents/MacOS/utmctl)
 #   UTM_STOP_ON_EXIT          macOS: Set to 1 to stop UTM_VM on exit if this script started it (default: 0)
-#   VM_BOOT_WAIT              Seconds to wait after starting a VM (default: 30 for UTM)
+#   VM_BOOT_WAIT              Seconds to wait after starting a VM (default: 30)
 #   OUT_DIR                   Scratch directory for individual window PNGs (default: /tmp/aftertalk-shots)
 #   OUTPUT_IMAGE              Final output image path (defaults to docs/screenshots/aftertalk-*.png)
 
