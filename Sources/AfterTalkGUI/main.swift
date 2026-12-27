@@ -36,6 +36,11 @@ struct AfterTalkScene: Scene {
             SetupWizardScreen(appState: state).render()
         }
 
+        // Render Classic Mac OS 9 Platinum About AfterTalk dialog if open
+        if state.showAbout {
+            AboutDialog(appState: state).render()
+        }
+
         // Render Unified Main "AfterTalk" Window (Toolbar Strip + Zoom-collapsible Chooser)
         if state.showMainWindow {
             MainWindowScreen(state: state).render()
@@ -381,6 +386,9 @@ MainActor.assumeIsolated {
                 }
             }
             ScreenshotCapture.startIfRequested(appState: appState)
+        },
+        onAbout: {
+            appState.openAboutDialog()
         },
         onSettings: {
             appState.openSettingsWindow()

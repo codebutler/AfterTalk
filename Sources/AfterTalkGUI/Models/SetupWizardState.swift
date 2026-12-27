@@ -85,7 +85,7 @@ enum SetupWizardStep: Int, CaseIterable {
     func iconTexture() -> ImTextureID {
         let icons = SystemIconTextures.shared
         switch self {
-        case .welcome: return icons.appleTalk32
+        case .welcome: return icons.aftertalk32
         case .systemNetwork: return icons.finder32
         case .router: return icons.router32
         case .fileSharing: return icons.appleShare32

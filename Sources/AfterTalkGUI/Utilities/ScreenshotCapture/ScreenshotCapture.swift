@@ -62,6 +62,8 @@ enum ScreenshotCapture {
                 await runSettingsNavCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_SETUP_WIZARD_CAPTURE"] == "1" {
                 await runSetupWizardCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_ABOUT_CAPTURE"] == "1" {
+                await runAboutCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_KEYBOARD_NAV_CAPTURE"] == "1" {
                 await runKeyboardNavCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MCP_CAPTURE"] == "1" {

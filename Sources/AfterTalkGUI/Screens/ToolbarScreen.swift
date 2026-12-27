@@ -370,6 +370,10 @@ struct MainToolbarStrip: Screen {
         MenuItem("Settings...") {
             appState.openSettingsWindow()
         }
+        Separator()
+        MenuItem("About AfterTalk...") {
+            appState.openAboutDialog()
+        }
     }
 
     @UIBuilder private func renderServiceMenuItems(

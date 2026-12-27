@@ -204,6 +204,9 @@ extension AppState {
         case .setupWizard:
             setupWizard.skip(appState: self)
             _focusedWindow = nil
+        case .about:
+            showAbout = false
+            _focusedWindow = nil
         case nil:
             if let entry = _focusedGetInfo {
                 entry.isOpen = false
@@ -220,7 +223,7 @@ extension AppState {
     }
 
     var hasAnyUtilityWindowOpen: Bool {
-        showWidgetGallery || showSetupWizard || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters
+        showWidgetGallery || showSetupWizard || showAbout || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
             || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity
@@ -291,6 +294,12 @@ extension AppState {
         } else if tab == 12 {
             routerService.ensureDefaultPorts(defaultInterface: selectedInterfaceName)
         }
+    }
+
+    /// Show (or bring to front) the Classic Mac OS 9 Platinum "About AfterTalk" window.
+    func openAboutDialog() {
+        showAbout = true
+        SetWindowFocus.now(AfterTalkWindowID.about)
     }
 
     func openSettingsWindow(tab: Int32? = nil) {

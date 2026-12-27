@@ -214,7 +214,12 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
     private var dynamicSections: [DynamicSection] = []
     public let mainMenu: NSMenu
 
-    public init(appName: String? = nil, menus: [NativeMenuElement], onSettings: (() -> Void)? = nil) {
+    public init(
+        appName: String? = nil,
+        menus: [NativeMenuElement],
+        onAbout: (() -> Void)? = nil,
+        onSettings: (() -> Void)? = nil
+    ) {
         let bar = NSMenu()
         let resolvedAppName = appName
             ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
@@ -223,9 +228,20 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
 
         // Auto-add the application menu (About, Settings, Hide, Quit)
         let appMenu = NSMenu(title: resolvedAppName)
-        appMenu.addItem(NSMenuItem(title: "About \(resolvedAppName)",
-                                   action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
-                                   keyEquivalent: ""))
+        var aboutTrampoline: MenuActionTarget?
+        if let onAbout {
+            let trampoline = MenuActionTarget(onAbout)
+            aboutTrampoline = trampoline
+            let aboutItem = NSMenuItem(title: "About \(resolvedAppName)",
+                                       action: #selector(MenuActionTarget.invoke),
+                                       keyEquivalent: "")
+            aboutItem.target = trampoline
+            appMenu.addItem(aboutItem)
+        } else {
+            appMenu.addItem(NSMenuItem(title: "About \(resolvedAppName)",
+                                       action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+                                       keyEquivalent: ""))
+        }
         appMenu.addItem(.separator())
         var settingsTrampoline: MenuActionTarget?
         if let onSettings {
@@ -261,6 +277,9 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
 
         super.init()
 
+        if let aboutTrampoline {
+            retainTrampoline(aboutTrampoline)
+        }
         if let settingsTrampoline {
             retainTrampoline(settingsTrampoline)
         }
