@@ -44,7 +44,6 @@ export interface HostRow {
   cli: CellSupport;
   mounts: CellSupport;
   autoUpdate: CellSupport;
-  note: string;
 }
 
 export const vintageColumns: VintageColumn[] = [
@@ -145,47 +144,45 @@ export const hostRows: HostRow[] = [
   {
     name: 'macOS 26+',
     subtitle: 'Apple Silicon & Intel',
-    desktop: { status: 'full', detail: 'Universal signed & notarized .dmg app' },
+    desktop: { status: 'full', detail: 'Universal signed & notarized .dmg app with AfterTalk Helper for EtherTalk' },
     cli: { status: 'full', detail: 'Bundled aft CLI inside AfterTalk.app' },
     mounts: { status: 'full', detail: 'Finder (FSKit) native filesystem extension' },
     autoUpdate: { status: 'full', detail: 'Sparkle 2 in-app updates' },
-    note: 'Universal signed .dmg & EtherTalk Helper',
   },
   {
     name: 'macOS 15+ (source)',
     subtitle: 'Swift 6.2+',
-    desktop: { status: 'full', detail: 'SwiftPM desktop app built from source' },
+    desktop: { status: 'full', detail: 'SwiftPM desktop app built from source (no Finder FSKit)' },
     cli: { status: 'full', detail: 'Built from source with swift build' },
     mounts: { status: 'none', detail: 'Finder FSKit mounting requires macOS 26+' },
     autoUpdate: { status: 'none', detail: 'Update from git and rebuild with Swift' },
-    note: 'Build from source, no Finder FSKit',
   },
   {
     name: 'Linux (x86_64 & arm64)',
     subtitle: 'glibc 2.36+',
-    desktop: { status: 'full', detail: 'Native Wayland & X11 desktop app (OpenGL 3.3 Core)' },
+    desktop: { status: 'full', detail: 'Native Wayland & X11 desktop app (OpenGL 3.3 Core; .deb, Arch Pacman, AppImage)' },
     cli: { status: 'full', detail: 'aft CLI included in .deb, Pacman, and tarball releases' },
     mounts: { status: 'full', detail: 'FUSE 3 native filesystem mounts' },
     autoUpdate: { status: 'full', detail: 'APT / Pacman repositories or AppImage zsync' },
-    note: 'Wayland & X11, .deb / Arch / AppImage',
   },
   {
     name: 'Raspberry Pi (64-bit)',
     subtitle: 'Pi 3, 4, 5, Zero 2 W',
-    desktop: { status: 'partial', detail: 'Pi 4 & Pi 5 (OpenGL ES 3.0 fallback); Pi 3 & Zero 2 W use headless CLI' },
+    desktop: {
+      status: 'full',
+      detail: 'Full Platinum desktop GUI on Raspberry Pi 4 & 5 (OpenGL ES 3.0 / Wayland & X11); headless aftertalk-cli package for Pi 3 & Zero 2 W',
+    },
     cli: { status: 'full', detail: 'Zero-GUI aftertalk-cli .deb package' },
     mounts: { status: 'full', detail: 'FUSE 3 native filesystem mounts' },
     autoUpdate: { status: 'full', detail: 'Self-hosted APT repository (.deb)' },
-    note: 'Headless CLI .deb, GLES 3.0 on Pi 4/5',
   },
   {
     name: 'WebAssembly',
     subtitle: 'WASI reactor',
-    desktop: { status: 'partial', detail: 'Embeddable browser module (AfterTalkEmbed.wasm) — no standalone desktop app' },
+    desktop: { status: 'partial', detail: 'Pure-Swift AfterTalkEmbed.wasm browser module (no standalone desktop app)' },
     cli: { status: 'partial', detail: 'Node.js 22+ host harness (no native aft CLI binary)' },
     mounts: { status: 'full', detail: 'Host API — virtual volume callbacks supplied by host page' },
     autoUpdate: { status: 'none', detail: 'Distributed as AfterTalkEmbed.wasm on GitHub Releases' },
-    note: 'Pure-Swift AfterTalkEmbed.wasm',
   },
 ];
 
@@ -214,7 +211,7 @@ function formatHostCell(cell: CellSupport): string {
 }
 
 export function renderHostMarkdownTable(): string {
-  const header = ['Host platform', 'Desktop App', 'CLI (`aft`)', 'Mounts', 'Auto-Update', 'Notes'];
+  const header = ['Host platform', 'Desktop App', 'CLI (`aft`)', 'Mounts', 'Auto-Update'];
   const sep = header.map(() => '---');
   const rows = hostRows.map((row) => [
     `**${row.name}** (${row.subtitle})`,
@@ -222,7 +219,6 @@ export function renderHostMarkdownTable(): string {
     formatHostCell(row.cli),
     formatHostCell(row.mounts),
     formatHostCell(row.autoUpdate),
-    row.note,
   ]);
   return [
     `| ${header.join(' | ')} |`,

@@ -145,7 +145,6 @@ function renderHostCellAria(platform: string, colLabel: string, cell: CellSuppor
                     </a>
                   </th>
                 ))}
-                <th scope="col" class="col-notes">Notes</th>
               </tr>
             </thead>
             <tbody>
@@ -202,7 +201,6 @@ function renderHostCellAria(platform: string, colLabel: string, cell: CellSuppor
                       </td>
                     );
                   })}
-                  <td class="col-notes">{row.note}</td>
                 </tr>
               ))}
             </tbody>
@@ -211,7 +209,7 @@ function renderHostCellAria(platform: string, colLabel: string, cell: CellSuppor
       </div>
       <p class="compat-footnote">
         <strong>Hover or focus any checkmark or partial indicator for implementation details</strong> (such as Finder
-        FSKit, FUSE 3, Sparkle 2, APT / Pacman, or Raspberry Pi OpenGL ES 3.0).
+        FSKit, FUSE 3, Sparkle 2, APT / Pacman, or WebAssembly).
       </p>
     </div>
   )
@@ -330,7 +328,7 @@ function renderHostCellAria(platform: string, colLabel: string, cell: CellSuppor
   }
 
   .host-table {
-    min-width: 620px;
+    min-width: 480px;
   }
 
   .compat-table thead th {
@@ -354,8 +352,7 @@ function renderHostCellAria(platform: string, colLabel: string, cell: CellSuppor
     border-right: 0;
   }
 
-  .compat-table thead th.col-system,
-  .compat-table thead th.col-notes {
+  .compat-table thead th.col-system {
     text-align: left;
     padding: 8px 11px 7px;
     vertical-align: middle;
@@ -471,15 +468,7 @@ function renderHostCellAria(platform: string, colLabel: string, cell: CellSuppor
 
   .col-host {
     text-align: center;
-    width: 86px;
-  }
-
-  .col-notes {
-    text-align: left;
-    padding-inline: 11px !important;
-    font-size: 12.5px;
-    color: var(--text);
-    min-width: 175px;
+    width: 112px;
   }
 
   /* Bare crisp green checkmark — no box, no border, no button frame */
