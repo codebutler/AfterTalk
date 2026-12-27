@@ -256,16 +256,15 @@ targets:
       properties:
         # Sparkle 2 appcast (EdDSA-signed by .github/workflows/release.yml) hosted on AfterTalk's
         # self-hosted Cloudflare R2 package repository.
-        SUFeedURL: https://pub-7fe45f89f67849e283331acad709f557.r2.dev/appcast.xml
-        # Base64 Ed25519 public key from Sparkle's `generate_keys`, injected at build time
-        # (`SPARKLE_PUBLIC_ED_KEY=... xcodebuild` / `package-macos.sh --sparkle-public-key`).
-        # When empty, AfterTalk keeps Sparkle idle and falls back to its latest.json checker.
-        SUPublicEDKey: $(SPARKLE_PUBLIC_ED_KEY)
+        SUFeedURL: https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/appcast.xml
+        # Base64 Ed25519 public key from Sparkle's `generate_keys` (overridable via
+        # `package-macos.sh --sparkle-public-key`).
+        SUPublicEDKey: "y4gIh7+nTFQrF/at8npdzeC1FToi43G9GpV6Ka0iEPg="
         SUEnableAutomaticChecks: true
         SUScheduledCheckInterval: 86400
     settings:
       base:
-        SPARKLE_PUBLIC_ED_KEY: ""
+        SPARKLE_PUBLIC_ED_KEY: "y4gIh7+nTFQrF/at8npdzeC1FToi43G9GpV6Ka0iEPg="
     dependencies:
       - package: Sparkle
         product: Sparkle

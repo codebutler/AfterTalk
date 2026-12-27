@@ -652,7 +652,7 @@ jobs:
             echo "appcast.xml was not generated (SPARKLE_PRIVATE_ED_KEY unset); skipping R2 appcast.xml upload."
           fi
 
-          echo "Synced update feeds to Cloudflare R2 bucket '${R2_BUCKET}' (${R2_PUBLIC_URL:-https://pub-7fe45f89f67849e283331acad709f557.r2.dev})."
+          echo "Synced update feeds to Cloudflare R2 bucket '${R2_BUCKET}' (${R2_PUBLIC_URL:-https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev})."
 
   # Optional gated static Debian/Ubuntu APT repository builder & Cloudflare R2 publisher.
   # Runs only on stable tagged releases when APT_GPG_PRIVATE_KEY (or PACKAGE_GPG_PRIVATE_KEY)
@@ -804,7 +804,7 @@ jobs:
             --delete \
             --cache-control "public, max-age=300"
 
-          echo "Published signed APT repository to ${R2_PUBLIC_URL:-https://pub-7fe45f89f67849e283331acad709f557.r2.dev}/apt/"
+          echo "Published signed APT repository to ${R2_PUBLIC_URL:-https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev}/apt/"
 
   # Optional gated self-hosted Arch Linux Pacman repository builder & Cloudflare R2 publisher.
   # Builds GPG-signed .pkg.tar.zst packages and aftertalk.db.tar.gz for x86_64 and aarch64
@@ -938,4 +938,4 @@ jobs:
             fi
           done
 
-          echo "Published signed Pacman repository to ${R2_PUBLIC_URL:-https://pub-7fe45f89f67849e283331acad709f557.r2.dev}/arch/"
+          echo "Published signed Pacman repository to ${R2_PUBLIC_URL:-https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev}/arch/"

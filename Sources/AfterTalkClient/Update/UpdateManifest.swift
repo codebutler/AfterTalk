@@ -6,7 +6,7 @@
 // `scripts/generate-update-manifest.py`).
 //
 // Primary self-hosted Cloudflare R2 URL (short 5-minute cache TTL):
-//   https://pub-7fe45f89f67849e283331acad709f557.r2.dev/latest.json
+//   https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/latest.json
 // Fallback GitHub Releases URL:
 //   https://github.com/codebutler/AfterTalk/releases/latest/download/latest.json
 //
@@ -106,7 +106,7 @@ public struct UpdateManifest: Codable, Sendable, Equatable {
     /// Public base URL for AfterTalk's self-hosted Cloudflare R2 package repository
     /// (APT, Pacman, Sparkle `appcast.xml`, and `latest.json`).
     /// Swapping to a custom domain later is a single-line change here.
-    public static let packageRepositoryBaseURL = "https://pub-7fe45f89f67849e283331acad709f557.r2.dev"
+    public static let packageRepositoryBaseURL = "https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev"
 
     /// Default `latest.json` update manifest URL (self-hosted Cloudflare R2).
     public static let defaultURL = URL(string: "\(packageRepositoryBaseURL)/latest.json")!

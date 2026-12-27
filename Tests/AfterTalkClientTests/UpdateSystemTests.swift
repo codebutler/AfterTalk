@@ -576,7 +576,7 @@ struct UpdateSystemTests {
         }
 
         // Default manifest URL points to Cloudflare R2 and falls back to GitHub Releases on primary failure
-        #expect(UpdateManifest.defaultURL.absoluteString == "https://pub-7fe45f89f67849e283331acad709f557.r2.dev/latest.json")
+        #expect(UpdateManifest.defaultURL.absoluteString == "https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/latest.json")
         #expect(UpdateCheckConfiguration.defaultManifestURL == UpdateManifest.defaultURL)
 
         let fallbackService = UpdateCheckService(

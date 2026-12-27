@@ -142,7 +142,7 @@ Install prebuilt, GPG-signed packages directly from AfterTalk's self-hosted Clou
 
 ```bash
 # 1. Import and trust the AfterTalk package signing key
-curl -fsSL https://pub-7fe45f89f67849e283331acad709f557.r2.dev/aftertalk-archive-keyring.gpg \
+curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/aftertalk-archive-keyring.gpg \
   -o /tmp/aftertalk-archive-keyring.gpg
 KEY_FPR="$(gpg --show-keys --with-colons /tmp/aftertalk-archive-keyring.gpg | awk -F: '/^fpr/ { print $10; exit }')"
 sudo pacman-key --add /tmp/aftertalk-archive-keyring.gpg
@@ -154,7 +154,7 @@ sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
 
 [aftertalk]
 SigLevel = Required DatabaseOptional
-Server = https://pub-7fe45f89f67849e283331acad709f557.r2.dev/arch/$arch
+Server = https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/arch/$arch
 EOF
 
 # 3. Install (and later upgrade with `sudo pacman -Syu`)
@@ -800,14 +800,14 @@ AfterTalk adapts its update behavior to the distribution channel from which it w
 
 | Channel (`AFTERTALK_INSTALL_CHANNEL`) | Detection | Update Mechanism |
 |---|---|---|
-| `macos-dmg` | Packaged `AfterTalk.app` without `_MASReceipt` (notarized DMG or Homebrew Cask) | **Sparkle 2** (`SPUStandardUpdaterController`) reading EdDSA-signed `appcast.xml` from AfterTalk's Cloudflare R2 host (`https://pub-7fe45f89f67849e283331acad709f557.r2.dev/appcast.xml`), with automatic fallback to `latest.json` when EdDSA keys are not configured |
+| `macos-dmg` | Packaged `AfterTalk.app` without `_MASReceipt` (notarized DMG or Homebrew Cask) | **Sparkle 2** (`SPUStandardUpdaterController`) reading EdDSA-signed `appcast.xml` from AfterTalk's Cloudflare R2 host (`https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/appcast.xml`), with automatic fallback to `latest.json` when EdDSA keys are not configured |
 | `mac-app-store` | Compile-time `-D AFTERTALK_MAC_APP_STORE` (Xcode `AfterTalkMAS` scheme or `AFTERTALK_MAC_APP_STORE=1 swift build`) or `Contents/_MASReceipt/receipt` | Managed exclusively by the Mac App Store — **zero Sparkle linkage**, **Check for Updates…** menu item omitted, and Settings update controls omitted |
 | `debian-apt` | `/var/lib/dpkg/info/aftertalk*.list` or baked `share/aftertalk/build-info.json` | Platinum Software Update dialog & `aft update` guiding `sudo apt update && sudo apt upgrade` (plus `.deb` fallback) |
 | `arch-aur` | `/var/lib/pacman/local/aftertalk*` or baked `share/aftertalk/build-info.json` | Platinum Software Update dialog & `aft update` guiding `sudo pacman -Syu` against AfterTalk's self-hosted Pacman repository |
 | `linux-appimage` | `$APPIMAGE` environment variable or baked `build-info.json` | AppImageUpdate `.zsync` delta (`appimageupdatetool`) or direct `.AppImage` download |
 | `source-build` | Local `swift build`, extracted tarball, or unmanaged binary | GitHub Releases page & `git pull && swift build -c release` |
 
-By default, `aft update` and the Platinum Update dialog read `https://pub-7fe45f89f67849e283331acad709f557.r2.dev/latest.json` (with automatic fallback to `https://github.com/codebutler/AfterTalk/releases/latest/download/latest.json`). Swapping to a custom domain later is a one-line constant change in `UpdateManifest.packageRepositoryBaseURL`.
+By default, `aft update` and the Platinum Update dialog read `https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/latest.json` (with automatic fallback to `https://github.com/codebutler/AfterTalk/releases/latest/download/latest.json`). Swapping to a custom domain later is a one-line constant change in `UpdateManifest.packageRepositoryBaseURL`.
 
 ### Sparkle 2 EdDSA Setup (macOS DMG)
 
@@ -815,7 +815,7 @@ By default, `aft update` and the Platinum Update dialog read `https://pub-7fe45f
 2. Add two GitHub Actions repository secrets:
    - `SPARKLE_PUBLIC_ED_KEY` — base64 public key stamped into `Info.plist` (`SUPublicEDKey`) by `scripts/package-macos.sh --sparkle-public-key` / `project.yml`.
    - `SPARKLE_PRIVATE_ED_KEY` — base64 private key passed on stdin to `sign_update --ed-key-file -` in `.github/workflows/release.yml` to sign `AfterTalk-<version>-macOS.dmg` and emit `appcast.xml`.
-3. When `SPARKLE_PRIVATE_ED_KEY` is not yet configured, tagged releases still succeed and publish `latest.json` without breaking CI; once configured, `appcast.xml` is automatically published to both GitHub Releases and Cloudflare R2 (`https://pub-7fe45f89f67849e283331acad709f557.r2.dev/appcast.xml`, 5-minute cache TTL).
+3. When `SPARKLE_PRIVATE_ED_KEY` is not yet configured, tagged releases still succeed and publish `latest.json` without breaking CI; once configured, `appcast.xml` is automatically published to both GitHub Releases and Cloudflare R2 (`https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/appcast.xml`, 5-minute cache TTL).
 4. To build a Mac App Store–clean binary with zero Sparkle linkage:
    - Xcode: `xcodegen generate && xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalkMAS -configuration Release build`
    - SwiftPM: `AFTERTALK_MAC_APP_STORE=1 swift build -c release`
@@ -841,16 +841,16 @@ end
 
 ### Self-Hosted Cloudflare R2 Package Repositories (APT, Pacman, Sparkle, `latest.json`)
 
-Stable tagged releases automatically publish to AfterTalk's self-hosted Cloudflare R2 bucket (`aftertalk-packages`, public base URL `https://pub-7fe45f89f67849e283331acad709f557.r2.dev`):
+Stable tagged releases automatically publish to AfterTalk's self-hosted Cloudflare R2 bucket (`aftertalk`, public base URL `https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev`):
 
 - **APT repository (`/apt/`):** GPG-signed `dists/stable/InRelease`, `Release.gpg`, `Packages.gz`, `pool/main/a/aftertalk/*.deb` (merged with existing pool versions), and `apt/aftertalk-archive-keyring.gpg` (also mirrored at `/aftertalk-archive-keyring.gpg`).
   ```bash
   sudo install -d -m 0755 /etc/apt/keyrings
-  curl -fsSL https://pub-7fe45f89f67849e283331acad709f557.r2.dev/apt/aftertalk-archive-keyring.gpg \
+  curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt/aftertalk-archive-keyring.gpg \
     | sudo tee /etc/apt/keyrings/aftertalk-archive-keyring.gpg >/dev/null
   sudo tee /etc/apt/sources.list.d/aftertalk.sources >/dev/null <<'EOF'
   Types: deb
-  URIs: https://pub-7fe45f89f67849e283331acad709f557.r2.dev/apt
+  URIs: https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt
   Suites: stable
   Components: main
   Signed-By: /etc/apt/keyrings/aftertalk-archive-keyring.gpg
@@ -866,12 +866,11 @@ Stable tagged releases automatically publish to AfterTalk's self-hosted Cloudfla
 
 All R2, Sparkle, GPG, and Sentry upload steps are gracefully gated so dry-run or partially configured releases never fail:
 
-- **Pre-configured:** `R2_BUCKET`, `R2_ENDPOINT`, `R2_PUBLIC_URL`, `SENTRY_DSN`, `SENTRY_ORG`, `SENTRY_PROJECT`
-- **Required to activate full automated publishing & symbolication:**
-  - `R2_ACCESS_KEY_ID` & `R2_SECRET_ACCESS_KEY` — Cloudflare R2 S3 API token with read/write access to `aftertalk-packages` (enables APT, Pacman, `latest.json`, and `appcast.xml` syncing)
-  - `APT_GPG_PRIVATE_KEY` (or `PACKAGE_GPG_PRIVATE_KEY`) and optional `APT_GPG_PASSPHRASE` — GPG signing key used for both the APT (`InRelease`/`Release.gpg`) and Pacman (`.sig`/`aftertalk.db`) repositories
-  - `SPARKLE_PRIVATE_ED_KEY` & `SPARKLE_PUBLIC_ED_KEY` — Sparkle 2 EdDSA signing key pair for macOS DMG updates (`appcast.xml`)
+- **Pre-configured:** `R2_BUCKET` (`aftertalk`), `R2_ENDPOINT`, `R2_PUBLIC_URL`, `SENTRY_DSN`, `SENTRY_ORG`, `SENTRY_PROJECT`, `SPARKLE_PRIVATE_ED_KEY`, `SPARKLE_PUBLIC_ED_KEY`, `APT_GPG_PRIVATE_KEY`
+- **Remaining / optional secrets:**
+  - `R2_ACCESS_KEY_ID` & `R2_SECRET_ACCESS_KEY` — Cloudflare R2 S3 API token with read/write access to `aftertalk` (enables APT, Pacman, `latest.json`, and `appcast.xml` syncing)
   - `SENTRY_AUTH_TOKEN` — Sentry auth token for uploading macOS `.dSYM` bundles and Linux split DWARF debug symbols during tagged releases
+  - `APT_GPG_PASSPHRASE` (optional) — passphrase if `APT_GPG_PRIVATE_KEY` is passphrase-protected
 
 ## Supported Features
 

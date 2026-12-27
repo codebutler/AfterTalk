@@ -32,12 +32,12 @@ Add AfterTalk’s GPG-signed APT repository (`amd64` and `arm64`) to install and
 
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://pub-7fe45f89f67849e283331acad709f557.r2.dev/apt/aftertalk-archive-keyring.gpg \
+curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt/aftertalk-archive-keyring.gpg \
   | sudo tee /etc/apt/keyrings/aftertalk-archive-keyring.gpg >/dev/null
 
 sudo tee /etc/apt/sources.list.d/aftertalk.sources >/dev/null <<'EOF'
 Types: deb
-URIs: https://pub-7fe45f89f67849e283331acad709f557.r2.dev/apt
+URIs: https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt
 Suites: stable
 Components: main
 Signed-By: /etc/apt/keyrings/aftertalk-archive-keyring.gpg
@@ -87,7 +87,7 @@ Install GPG-signed prebuilt packages for both `x86_64` and `aarch64` directly wi
 
 ```bash
 # 1. Import and trust the AfterTalk signing key
-curl -fsSL https://pub-7fe45f89f67849e283331acad709f557.r2.dev/aftertalk-archive-keyring.gpg \
+curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/aftertalk-archive-keyring.gpg \
   -o /tmp/aftertalk-archive-keyring.gpg
 KEY_FPR="$(gpg --show-keys --with-colons /tmp/aftertalk-archive-keyring.gpg | awk -F: '/^fpr/ { print $10; exit }')"
 sudo pacman-key --add /tmp/aftertalk-archive-keyring.gpg
@@ -99,7 +99,7 @@ sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
 
 [aftertalk]
 SigLevel = Required DatabaseOptional
-Server = https://pub-7fe45f89f67849e283331acad709f557.r2.dev/arch/$arch
+Server = https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/arch/$arch
 EOF
 
 # 3. Install AfterTalk (and upgrade later with `sudo pacman -Syu`)

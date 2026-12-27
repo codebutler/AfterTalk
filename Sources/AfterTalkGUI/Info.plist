@@ -31,9 +31,9 @@
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>
-	<string>https://pub-7fe45f89f67849e283331acad709f557.r2.dev/appcast.xml</string>
+	<string>https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>$(SPARKLE_PUBLIC_ED_KEY)</string>
+	<string>y4gIh7+nTFQrF/at8npdzeC1FToi43G9GpV6Ka0iEPg=</string>
 	<key>SUScheduledCheckInterval</key>
 	<integer>86400</integer>
 </dict>
