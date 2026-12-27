@@ -522,7 +522,7 @@ extension ScreenshotCapture {
             colorDepthBits: 32,
             frontmostApplication: "Finder",
             runningApplications: ["Finder", "SimpleText"],
-            mountedVolumes: ["Macintosh HD"],
+            mountedVolumes: ["PowerMac G4 HD"],
             uptimeSeconds: 18_420,
             isScreenLocked: false,
             curtainMessage: ""

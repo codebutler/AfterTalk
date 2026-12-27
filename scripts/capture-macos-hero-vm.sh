@@ -15,7 +15,7 @@
 # Window layout (exact logical coordinates matching Ubuntu Wayland hero):
 #   - Top-left:     AfterTalk             (14,   40), 644x444  [ACTIVE]
 #   - Bottom-left:  Peers Activity        (14,  498), 644x360  [ACTIVE]
-#   - Top-right:    Finder (Macintosh HD) (673,  40), 673x320  [ACTIVE / FOCUSED, 170px sidebar]
+#   - Top-right:    Finder (PowerMac G4 HD) (673, 40), 673x320 [ACTIVE / FOCUSED, 204px sidebar]
 #   - Bottom-right: PowerMac G4 — Control (673, 374), 673x579  [ACTIVE]
 
 set -euo pipefail
@@ -43,7 +43,7 @@ ORIG_DARK="$(osascript -e 'tell application "System Events" to tell appearance p
 ORIG_APP="$(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>/dev/null || true)"
 
 cleanup() {
-  osascript -e 'tell application "Finder" to close (every Finder window whose name is "Macintosh HD")' >/dev/null 2>&1 || true
+  osascript -e 'tell application "Finder" to close (every Finder window whose name is "PowerMac G4 HD")' >/dev/null 2>&1 || true
   if [[ -n "$ATTACHED_DEV" ]]; then
     hdiutil detach -force "$ATTACHED_DEV" >/dev/null 2>&1 || true
   fi
@@ -91,16 +91,16 @@ AFTERTALK_ALIGNED_HERO=1 \
 AFTERTALK_APPEARANCE=dark \
   "$GUI_BIN" >"$WORK_DIR/gui-dark.log" 2>&1
 
-# Mount a real local HFS+ disk image volume named "Macintosh HD" (unless --mount-path
-# points to an already-mounted FSKit / AFP volume) so Finder's sidebar automatically
-# displays "Macintosh HD" with an eject icon under Locations — matching Ubuntu Nautilus.
+# Mount a real local HFS+ disk image volume named "PowerMac G4 HD" (unless --mount-path
+# points to an already-mounted FSKit / AFP volume) so Finder's sidebar clearly contrasts
+# local "Macintosh HD" above and remote "PowerMac G4 HD" with an eject icon below.
 if [[ -n "$CUSTOM_MOUNT_PATH" ]]; then
   STAGE_DIR="$CUSTOM_MOUNT_PATH"
   echo "==> Using existing mounted volume at $STAGE_DIR"
 else
-  echo "==> Creating and attaching temporary HFS+ volume 'Macintosh HD'..."
-  DMG_PATH="$WORK_DIR/MacintoshHD.dmg"
-  hdiutil create -size 32m -fs HFS+ -volname "Macintosh HD" "$DMG_PATH" >/dev/null
+  echo "==> Creating and attaching temporary HFS+ volume 'PowerMac G4 HD'..."
+  DMG_PATH="$WORK_DIR/PowerMacG4HD.dmg"
+  hdiutil create -size 32m -fs HFS+ -volname "PowerMac G4 HD" "$DMG_PATH" >/dev/null
   ATTACH_PLIST="$WORK_DIR/attach.plist"
   hdiutil attach -readwrite -plist "$DMG_PATH" >"$ATTACH_PLIST"
   IFS=$'\t' read -r ATTACHED_DEV STAGE_DIR < <(python3 - "$ATTACH_PLIST" <<'PY'
@@ -117,12 +117,12 @@ print(f"{dev}\t{mp}")
 PY
 )
   if [[ -z "$STAGE_DIR" || ! -d "$STAGE_DIR" ]]; then
-    echo "Error: failed to attach temporary Macintosh HD disk image" >&2
+    echo "Error: failed to attach temporary PowerMac G4 HD disk image" >&2
     exit 1
   fi
   echo "==> Attached $ATTACHED_DEV at $STAGE_DIR"
 
-  echo "==> Populating Macintosh HD volume with authentic Classic Mac items..."
+  echo "==> Populating PowerMac G4 HD volume with authentic Classic Mac items..."
   swift - "$STAGE_DIR" <<'SWIFT'
 import AppKit
 import Foundation
@@ -182,7 +182,7 @@ for w in list {
     let owner = w[kCGWindowOwnerName as String] as? String ?? ""
     let name = w[kCGWindowName as String] as? String ?? ""
     let wid = w[kCGWindowNumber as String] as? Int ?? 0
-    if layer == 0 && owner == "Finder" && name == "Macintosh HD" && wid > 0 {
+    if layer == 0 && owner == "Finder" && name == "PowerMac G4 HD" && wid > 0 {
         print(wid)
         break
     }
@@ -210,9 +210,9 @@ on run argv
         set toolbar visible of w to true
         set statusbar visible of w to true
         set pathbar visible of w to false
-        -- Keep Finder's sidebar visible (188px) so Macintosh HD appears unclipped under
-        -- Locations with an eject icon, mirroring Ubuntu Nautilus's mounted-volume sidebar.
-        set sidebar width of w to 188
+        -- Keep Finder's sidebar visible (204px) so "PowerMac G4 HD" appears unclipped under
+        -- Locations with an eject icon, contrasting cleanly with local "Macintosh HD" above.
+        set sidebar width of w to 204
         set bounds of w to {200, 120, 873, 440}
         set ivo to icon view options of w
         set arrangement of ivo to not arranged
@@ -222,17 +222,17 @@ on run argv
         set shows icon preview of ivo to true
         set label position of ivo to bottom
         delay 0.3
-        -- Address each item by POSIX file alias (avoids startup disk "Macintosh HD" ambiguity)
-        -- and place row 2 first in 2 passes so Finder collision avoidance never bounces an icon.
+        -- Address each item by POSIX file alias and place row 2 first in 2 passes so
+        -- Finder collision avoidance never bounces an icon inside the 469px content pane.
         set coords to {¬
-            {"Disk Copy", {76, 140}}, ¬
-            {"QuickTime READ ME", {202, 140}}, ¬
-            {"Sample Movie", {322, 140}}, ¬
-            {"SimpleText", {432, 140}}, ¬
-            {"Applications (Mac OS 9)", {76, 50}}, ¬
-            {"Documents", {202, 50}}, ¬
-            {"System Folder", {322, 50}}, ¬
-            {"Utilities", {432, 50}}}
+            {"Disk Copy", {74, 140}}, ¬
+            {"QuickTime READ ME", {198, 140}}, ¬
+            {"Sample Movie", {312, 140}}, ¬
+            {"SimpleText", {416, 140}}, ¬
+            {"Applications (Mac OS 9)", {74, 50}}, ¬
+            {"Documents", {198, 50}}, ¬
+            {"System Folder", {312, 50}}, ¬
+            {"Utilities", {416, 50}}}
         repeat 2 times
             repeat with entry in coords
                 set nm to item 1 of entry
@@ -257,7 +257,7 @@ APPLESCRIPT
     exit 1
   fi
   screencapture -l "$wid" -o -x "$out_png"
-  osascript -e 'tell application "Finder" to close (every Finder window whose name is "Macintosh HD")' >/dev/null 2>&1 || true
+  osascript -e 'tell application "Finder" to close (every Finder window whose name is "PowerMac G4 HD")' >/dev/null 2>&1 || true
 }
 
 capture_focused_finder light "$WORK_DIR/finder-light.png"

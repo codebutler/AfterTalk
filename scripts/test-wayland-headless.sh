@@ -11,7 +11,7 @@
 #                         (default: /tmp/wayland-sway-multiwindow.png)
 #   --hero                Capture the 4-window README/website hero layout matching
 #                         docs/screenshots/aftertalk-action.png (2720x1530 HiDPI)
-#                         with real GNOME Files (Nautilus) showing Macintosh HD
+#                         with real GNOME Files (Nautilus) showing PowerMac G4 HD
 #   --appearance <mode>   Platinum appearance for --hero: light (default) or dark
 #   --skip-build          Skip `swift build` and `swift test --filter SwiftImGuiTests`
 #   --docker              Run inside an Ubuntu 24.04 Swift 6.4.4 Docker container
@@ -374,7 +374,7 @@ cleanup() {
     kill "$SWAY_PID" 2>/dev/null || true
     wait "$SWAY_PID" 2>/dev/null || true
   fi
-  rm -rf "$WORK_DIR"
+  rm -rf "$WORK_DIR" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -419,7 +419,7 @@ echo "==> Sway ready (WAYLAND_DISPLAY=$WAYLAND_DISPLAY)"
 if [[ "$HERO_MODE" == "1" ]]; then
   command -v nautilus >/dev/null 2>&1 || { echo "Error: nautilus not found for --hero mode" >&2; exit 1; }
   CLEAN_HOME="$WORK_DIR/home"
-  STAGE_HD_DIR="$WORK_DIR/stage/Macintosh HD"
+  STAGE_HD_DIR="$WORK_DIR/stage/PowerMac G4 HD"
   mkdir -p \
     "$CLEAN_HOME/.config/gtk-4.0" \
     "$CLEAN_HOME/.config/gtk-3.0" \
@@ -455,10 +455,10 @@ for app_name in ("SimpleText", "Disk Copy"):
     os.chmod(p, 0o755)
 PY
 
-  # Mount Macintosh HD via real kernel FUSE 3 (fuse.aftertalk) under /media/<user>/Macintosh HD
-  # so GIO (GUnixVolumeMonitor) & Ubuntu Files (Nautilus) automatically display Macintosh HD
+  # Mount PowerMac G4 HD via real kernel FUSE 3 (fuse.aftertalk) under /media/<user>/PowerMac G4 HD
+  # so GIO (GUnixVolumeMonitor) & Ubuntu Files (Nautilus) automatically display PowerMac G4 HD
   # as a mounted volume in the sidebar (with drive icon & eject button) and root the path bar
-  # directly at [drive icon] Macintosh HD with zero clipped "Home /".
+  # directly at [drive icon] PowerMac G4 HD with zero clipped "Home /".
   MAC_HD_DIR="$STAGE_HD_DIR"
   if [[ -c /dev/fuse ]] && pkg-config --exists fuse3 && command -v clang >/dev/null 2>&1; then
     FUSE_HELPER="$WORK_DIR/fuse_stage"
@@ -526,15 +526,15 @@ int main(int argc, char *argv[]) {
 }
 FUSEC
     if clang "$WORK_DIR/fuse_stage.c" $(pkg-config --cflags --libs fuse3) -o "$FUSE_HELPER" 2>/dev/null; then
-      MEDIA_MOUNT="/media/$(id -un)/Macintosh HD"
+      MEDIA_MOUNT="/media/$(id -un)/PowerMac G4 HD"
       mkdir -p "$MEDIA_MOUNT"
       "$FUSE_HELPER" "$STAGE_HD_DIR" -f -o ro,subtype=aftertalk,fsname=PowerMacG4 "$MEDIA_MOUNT" >"$WORK_DIR/fuse.log" 2>&1 &
       FUSE_PID=$!
       for _ in $(seq 1 30); do
-        if grep -q "Macintosh\\\\040HD" /proc/self/mountinfo 2>/dev/null; then
+        if grep -q "PowerMac\\\\040G4\\\\040HD" /proc/self/mountinfo 2>/dev/null; then
           FUSE_MOUNT_DIR="$MEDIA_MOUNT"
           MAC_HD_DIR="$MEDIA_MOUNT"
-          echo "==> Mounted Macintosh HD via FUSE 3 (fuse.aftertalk) at $MEDIA_MOUNT"
+          echo "==> Mounted PowerMac G4 HD via FUSE 3 (fuse.aftertalk) at $MEDIA_MOUNT"
           break
         fi
         sleep 0.1
@@ -561,6 +561,14 @@ gtk-font-name=Ubuntu Sans 9.5
 gtk-decoration-layout=:minimize,maximize,close
 EOF
   cp "$CLEAN_HOME/.config/gtk-4.0/settings.ini" "$CLEAN_HOME/.config/gtk-3.0/settings.ini"
+  # Compact headerbar button spacing ONLY (never touch gridview icon cells!) so the full
+  # "[drive] PowerMac G4 HD" path bar and "PowerMac G4 HD [eject]" sidebar both fit unclipped at 673px.
+  cat > "$CLEAN_HOME/.config/gtk-4.0/gtk.css" <<'CSS'
+headerbar button { min-width: 22px; padding-left: 3px; padding-right: 3px; }
+headerbar .linked > button { min-width: 22px; padding-left: 3px; padding-right: 3px; }
+.nautilus-path-bar button { padding-left: 4px; padding-right: 4px; }
+windowcontrols button { min-width: 20px; margin-left: 1px; margin-right: 1px; }
+CSS
 
   # Allow real Nautilus 46 to size cleanly to the 673x320 top-right hero slot (matching
   # macOS Finder's exact 673x320 rect and 14px wallpaper gap above PowerMac G4 — Control)
@@ -576,7 +584,7 @@ if idx != -1:
     end = data.find(b"</interface>", idx) + 12
     xml = data[start:end].decode("utf-8")
     xml = xml.replace('<property name="height-request">380</property>', '<property name="height-request">300</property>', 1)
-    xml = xml.replace('<property name="max-sidebar-width">240</property>', '<property name="min-sidebar-width">177</property>\n            <property name="max-sidebar-width">240</property>', 1)
+    xml = xml.replace('<property name="max-sidebar-width">240</property>', '<property name="min-sidebar-width">196</property>\n            <property name="max-sidebar-width">240</property>', 1)
     xml = xml.replace('<condition>max-width: 682sp</condition>', '<condition>max-width: 500sp</condition>', 1)
     open(sys.argv[1], "w", encoding="utf-8").write(xml)
 PY
@@ -685,7 +693,7 @@ walk(tree)
 if hero:
     ok = (
         {"AfterTalk", "Peers Activity", "PowerMac G4 — Control"}.issubset(aftertalk_names)
-        and any("Macintosh HD" in nm for nm in nautilus_names)
+        and any("PowerMac G4 HD" in nm for nm in nautilus_names)
     )
 else:
     ok = {"Macintosh HD", "AfterTalk", "SimpleText Info"}.issubset(aftertalk_names)
@@ -716,7 +724,7 @@ if [[ "$HERO_MODE" == "1" ]]; then
   # Arrange the 4 native Wayland windows into the exact 2x2 hero layout matching aftertalk-action.png:
   # Logical canvas is 1360x765 (2720x1530 at scale 2); y positions are below the 26px top bar.
   #   Left column  (x=14,  w=644): AfterTalk (y_ws=14, h=444), Peers Activity (y_ws=472, h=360)
-  #   Right column (x=673, w=673): Nautilus Macintosh HD (y_ws=14, h=320), PowerMac G4 — Control (y_ws=348)
+  #   Right column (x=673, w=673): Nautilus PowerMac G4 HD (y_ws=14, h=320), PowerMac G4 — Control (y_ws=348)
   sleep 1.0
   swaymsg '[app_id="aftertalk" title="^Peers Activity$"] resize set width 644 px height 360 px, move position 14 px 472 px' >/dev/null
   swaymsg '[app_id="org.gnome.Nautilus"] resize set width 673 px height 320 px, move position 673 px 14 px' >/dev/null
@@ -754,9 +762,9 @@ for key in ("aftertalk:AfterTalk", "aftertalk:Peers Activity", "aftertalk:PowerM
     if found[key][0] != "xdg_shell":
         print(f"FAIL: Window {key!r} shell={found[key][0]!r}, expected xdg_shell", file=sys.stderr)
         sys.exit(1)
-naut = [k for k in found if k.startswith("org.gnome.Nautilus:") and "Macintosh HD" in k]
+naut = [k for k in found if k.startswith("org.gnome.Nautilus:") and "PowerMac G4 HD" in k]
 if not naut:
-    print(f"FAIL: Missing Nautilus Macintosh HD window in Sway tree: {found}", file=sys.stderr)
+    print(f"FAIL: Missing Nautilus PowerMac G4 HD window in Sway tree: {found}", file=sys.stderr)
     sys.exit(1)
 if found[naut[0]][0] != "xdg_shell":
     print(f"FAIL: Nautilus shell={found[naut[0]][0]!r}, expected xdg_shell", file=sys.stderr)
