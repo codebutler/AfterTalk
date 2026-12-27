@@ -568,12 +568,12 @@ aft ppc send --interface vmenet0 "Power Mac G4" SimpleText aevt oapp
 # Evaluate an AppleScript snippet against a remote Classic Mac (ADSP or eppc://)
 aft ppc eval --interface vmenet0 --host "Power Mac G4" --user eric --password-stdin --event-log \
   'tell application "Finder" to get name of every disk'
-aft ppc eval --host eppc://192.168.1.50:3031 --user eric --password-stdin \
+aft ppc eval --host eppc://192.168.1.50:3031 --user eric --password-stdin --pretty \
   'tell application "Finder" to return {version:version, startup:name of startup disk}'
 
-# Syntax-check or run an .applescript file (or '-' for stdin)
+# Syntax-check or run an .applescript file (or '-' for stdin; supports --pretty / --no-pretty)
 aft ppc eval --check-only 'tell application "Finder" to empty trash'
-aft ppc run --interface vmenet0 --host "Power Mac G4" --user eric --password-stdin script.applescript
+aft ppc run --interface vmenet0 --host "Power Mac G4" --user eric --password-stdin --pretty script.applescript
 ```
 
 In AfterTalk, open **Chooser → Remote Control** (or **Network → Program Linking...** / the Toolbar Utilities menu) to browse `PPCToolBox` hosts and linkable applications, authenticate with Guest or Users & Groups, trigger remote actions, and browse decoded `GetAETE` scripting dictionaries. Open **Utilities ▾ → Script Editor...** (or **Network → Script Editor...** / the **Script Editor...** button inside **Program Linking**) to write, syntax-check, and run syntax-highlighted AppleScripts with live **Result** and **Event Log** output. AI agents connected to `AfterTalkMCP` (profile `remote`) can also invoke the `applescript_run` tool.

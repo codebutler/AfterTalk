@@ -79,6 +79,7 @@ private final class ExecutionContext {
     private var lastResult: AppleScriptValue = .null
     private var logs: [String] = []
     private var eventLog: [AppleScriptEventLogEntry] = []
+    private var loadedDictionaries: [AETEDictionary] = []
     private var callDepth: Int = 0
     private var eventCounter: Int = 0
 
@@ -113,7 +114,12 @@ private final class ExecutionContext {
             throw err
         }
 
-        return AppleScriptExecutionResult(value: lastResult, logs: logs, eventLog: eventLog)
+        return AppleScriptExecutionResult(
+            value: lastResult,
+            logs: logs,
+            eventLog: eventLog,
+            dictionaries: loadedDictionaries
+        )
     }
 
     // MARK: - Statement Execution
@@ -211,9 +217,20 @@ private final class ExecutionContext {
 
         case .log(let expr, _):
             let val = try await evalExpression(expr)
+            let activeResolver = targetStack.last?.resolver ?? AppleScriptTermResolver()
             let formatted = val.stringValue
             logs.append(formatted)
-            recordEvent(kind: .log, target: currentTargetLabel, summary: "(* \(formatted) *)", detail: val.appleScriptDescription)
+            switch val {
+            case .string:
+                recordEvent(kind: .log, target: currentTargetLabel, summary: "(* \(formatted) *)", detail: "")
+            default:
+                let pretty = val.prettyAppleScriptDescription(resolver: activeResolver)
+                if pretty.contains("\n") {
+                    recordEvent(kind: .log, target: currentTargetLabel, summary: "log", detail: pretty)
+                } else {
+                    recordEvent(kind: .log, target: currentTargetLabel, summary: "(* \(pretty) *)", detail: "")
+                }
+            }
 
         case .errorStatement(let msgExpr, let numExpr, _):
             let msg: String
@@ -273,6 +290,9 @@ private final class ExecutionContext {
             if let transport {
                 dictionaries = try await transport.fetchDictionaries(for: spec)
                 if !dictionaries.isEmpty {
+                    for dict in dictionaries where !loadedDictionaries.contains(dict) {
+                        loadedDictionaries.append(dict)
+                    }
                     let suites = dictionaries.reduce(0) { $0 + $1.suites.count }
                     let events = dictionaries.reduce(0) { $0 + $1.totalEventCount }
                     recordEvent(
@@ -1384,7 +1404,12 @@ private final class ExecutionContext {
         }
 
         let paramsSummary = event.parameters
-            .map { "\($0.keyword.quotedDescription): \($0.value.displayString)" }
+            .map { field -> String in
+                let formattedParam = AppleScriptValue.fromAEDesc(field.value, termResolver: target.resolver)
+                    .prettyAppleScriptDescription(resolver: target.resolver)
+                let paramVal = formattedParam.isEmpty ? field.value.displayString : formattedParam
+                return "\(field.keyword.quotedDescription): \(paramVal)"
+            }
             .joined(separator: ", ")
         recordEvent(
             kind: .appleEventSent,
@@ -1421,12 +1446,29 @@ private final class ExecutionContext {
         } else {
             decoded = .null
         }
-        recordEvent(
-            kind: .appleEventReply,
-            target: target.spec.displayLabel,
-            summary: "reply -> \(decoded.appleScriptDescription.isEmpty ? "OK" : decoded.appleScriptDescription)",
-            detail: reply.directObject?.displayString ?? "(\(reply.eventClass.quotedDescription)/\(reply.eventID.quotedDescription))"
-        )
+        let prettyReply = decoded.prettyAppleScriptDescription(resolver: target.resolver)
+        if prettyReply.isEmpty {
+            recordEvent(
+                kind: .appleEventReply,
+                target: target.spec.displayLabel,
+                summary: "reply OK",
+                detail: ""
+            )
+        } else if prettyReply.contains("\n") {
+            recordEvent(
+                kind: .appleEventReply,
+                target: target.spec.displayLabel,
+                summary: "reply",
+                detail: prettyReply
+            )
+        } else {
+            recordEvent(
+                kind: .appleEventReply,
+                target: target.spec.displayLabel,
+                summary: "reply -> \(prettyReply)",
+                detail: ""
+            )
+        }
         return decoded
     }
 

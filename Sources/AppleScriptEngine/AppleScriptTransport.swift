@@ -104,22 +104,39 @@ public struct AppleScriptEventLogEntry: Equatable, Sendable, Codable {
 public struct AppleScriptExecutionResult: Equatable, Sendable {
     /// Final evaluated AppleScript value (from explicit `return` or last executed statement).
     public let value: AppleScriptValue
-    /// Formatted Classic Mac OS Script Editor result string.
+    /// Compact Classic Mac OS Script Editor result string (preserved for CLI/test backwards compatibility).
     public let formattedResult: String
     /// Messages emitted by `log <expr>` statements in execution order.
     public let logs: [String]
     /// Full chronological Apple Event and script execution log.
     public let eventLog: [AppleScriptEventLogEntry]
+    /// Live `'aete'` scripting dictionaries fetched during execution (for pretty-printing & syntax highlighting).
+    public let dictionaries: [AETEDictionary]
 
     public init(
         value: AppleScriptValue,
         logs: [String] = [],
-        eventLog: [AppleScriptEventLogEntry] = []
+        eventLog: [AppleScriptEventLogEntry] = [],
+        dictionaries: [AETEDictionary] = []
     ) {
         self.value = value
         self.formattedResult = value.appleScriptDescription
         self.logs = logs
         self.eventLog = eventLog
+        self.dictionaries = dictionaries
+    }
+
+    /// Format ``value`` using multi-line indented pretty-printing and resolved `'aete'` dictionary names.
+    public func prettyFormattedResult(
+        additionalDictionaries: [AETEDictionary] = [],
+        indentStep: Int = 2,
+        maxInlineWidth: Int = 64
+    ) -> String {
+        value.prettyAppleScriptDescription(
+            dictionaries: dictionaries + additionalDictionaries,
+            indentStep: indentStep,
+            maxInlineWidth: maxInlineWidth
+        )
     }
 }
 

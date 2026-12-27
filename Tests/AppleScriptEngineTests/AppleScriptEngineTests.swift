@@ -484,4 +484,254 @@ struct AppleScriptEngineTests {
             Issue.record("Unexpected error type: \(error)")
         }
     }
+
+    // MARK: - Pretty-Printing & Dictionary Resolution Tests
+
+    @Test("prettyAppleScriptDescription formats primitives, escaped strings, and empty collections")
+    func prettyFormatPrimitivesAndEmptyCollections() {
+        #expect(AppleScriptValue.null.prettyAppleScriptDescription() == "")
+        #expect(AppleScriptValue.missingValue.prettyAppleScriptDescription() == "missing value")
+        #expect(AppleScriptValue.boolean(true).prettyAppleScriptDescription() == "true")
+        #expect(AppleScriptValue.boolean(false).prettyAppleScriptDescription() == "false")
+        #expect(AppleScriptValue.integer(-42).prettyAppleScriptDescription() == "-42")
+        #expect(AppleScriptValue.real(7.0).prettyAppleScriptDescription() == "7.0")
+        #expect(AppleScriptValue.real(3.25).prettyAppleScriptDescription() == "3.25")
+        #expect(AppleScriptValue.list([]).prettyAppleScriptDescription() == "{}")
+        #expect(AppleScriptValue.record([]).prettyAppleScriptDescription() == "{}")
+
+        // Escaped strings preserve quotes, backslashes, and control whitespace cleanly
+        let escaped = AppleScriptValue.string("Say \"Hi\"\\path\nLine2\r\tTab")
+        #expect(escaped.prettyAppleScriptDescription() == "\"Say \\\"Hi\\\"\\\\path\\nLine2\\r\\tTab\"")
+
+        // Existing compact appleScriptDescription stays untouched for backwards compatibility
+        let compactRec = AppleScriptValue.record([("x", .integer(1)), ("y", .integer(2))])
+        #expect(compactRec.appleScriptDescription == "{x:1, y:2}")
+        #expect(compactRec.prettyAppleScriptDescription() == "{x: 1, y: 2}")
+    }
+
+    @Test("prettyAppleScriptDescription keeps short primitive lists/records inline and expands long or nested ones")
+    func prettyFormatInlineAndMultiLineExpansion() {
+        let shortList = AppleScriptValue.list([.string("a"), .string("b")])
+        #expect(shortList.prettyAppleScriptDescription() == "{\"a\", \"b\"}")
+
+        let shortRecord = AppleScriptValue.record([("x", .integer(1)), ("y", .integer(2))])
+        #expect(shortRecord.prettyAppleScriptDescription() == "{x: 1, y: 2}")
+
+        // Exceeds maxInlineWidth -> expands cleanly with 2-space indent
+        let longList = AppleScriptValue.list([
+            .string("Macintosh HD"),
+            .string("System Backup"),
+            .string("Studio Archive"),
+            .string("Classic Software"),
+        ])
+        let expectedLongList = """
+        {
+          "Macintosh HD",
+          "System Backup",
+          "Studio Archive",
+          "Classic Software"
+        }
+        """
+        #expect(longList.prettyAppleScriptDescription(maxInlineWidth: 48) == expectedLongList)
+
+        // Deeply nested records-in-lists-in-records align every closing brace with its parent
+        let nested = AppleScriptValue.record([
+            ("host", .string("Power Mac G4")),
+            ("volumes", .list([
+                .record([
+                    ("name", .string("Macintosh HD")),
+                    ("tags", .list([.string("boot"), .string("os9")])),
+                ]),
+                .record([
+                    ("name", .string("Data")),
+                    ("capacity", .integer(8192)),
+                ]),
+            ])),
+            ("online", .boolean(true)),
+        ])
+        let expectedNested = """
+        {
+          host: "Power Mac G4",
+          volumes: {
+            {
+              name: "Macintosh HD",
+              tags: {"boot", "os9"}
+            },
+            {name: "Data", capacity: 8192}
+          },
+          online: true
+        }
+        """
+        #expect(nested.prettyAppleScriptDescription() == expectedNested)
+
+        // Custom indentStep (4 spaces)
+        let fourSpace = AppleScriptValue.record([
+            ("items", .list([.integer(1), .integer(2)])),
+        ])
+        let expectedFourSpace = """
+        {
+            items: {1, 2}
+        }
+        """
+        #expect(fourSpace.prettyAppleScriptDescription(indentStep: 4) == expectedFourSpace)
+    }
+
+    @Test("prettyAppleScriptDescription resolves built-in & live 'aete' classes, properties, enums, and object specifiers")
+    func prettyFormatDictionaryAndObjectSpecifiers() throws {
+        // Built-in Core/Finder specifier chain: folder "Control Panels" of folder "System Folder" of startup disk
+        let startupDisk = AEObjectSpecifier.property("sdsk", of: .null)
+        let sysFolder = AEObjectSpecifier.element("cfol", named: "System Folder", of: .objectSpecifier(startupDisk))
+        let cpFolder = AEObjectSpecifier.element("cfol", named: "Control Panels", of: .objectSpecifier(sysFolder))
+
+        #expect(cpFolder.prettyDescription() == "folder \"Control Panels\" of folder \"System Folder\" of startup disk")
+        #expect(
+            AppleScriptValue.objectSpecifier(cpFolder).prettyAppleScriptDescription()
+                == "folder \"Control Panels\" of folder \"System Folder\" of startup disk"
+        )
+        // Type codes & enumerators resolve against built-ins
+        #expect(AppleScriptValue.typeCode("cfol").prettyAppleScriptDescription() == "folder")
+        #expect(AppleScriptValue.typeCode("pnam").prettyAppleScriptDescription() == "name")
+        #expect(AppleScriptValue.enumerated("yes ").prettyAppleScriptDescription() == "yes")
+
+        // Unknown codes fall back cleanly to classic chevron syntax
+        #expect(AppleScriptValue.typeCode("zzz9").prettyAppleScriptDescription() == "«class zzz9»")
+        #expect(AppleScriptValue.enumerated("zzz8").prettyAppleScriptDescription() == "«constant zzz8»")
+
+        // Custom live 'aete' dictionary resolves app-specific classes, properties, and enumerators
+        let customDict = AETEDictionary(suites: [
+            AETESuite(
+                name: "Spooler Suite",
+                suiteID: "spol",
+                classes: [
+                    AETEClass(
+                        name: "print job",
+                        classID: "pjob",
+                        properties: [
+                            AETEProperty(name: "job title", propertyID: "pjnm", propertyClass: "TEXT"),
+                        ]
+                    ),
+                ],
+                enumerations: [
+                    AETEEnumeration(
+                        enumerationID: "qual",
+                        enumerators: [
+                            AETEEnumerator(name: "photo quality", enumeratorID: "phot"),
+                        ]
+                    ),
+                ]
+            ),
+        ])
+
+        let customJob = AEObjectSpecifier.element("pjob", named: "Poster.ps", of: .null)
+        let customTitleProp = AEObjectSpecifier.property("pjnm", of: .objectSpecifier(customJob))
+
+        // Without custom dictionary -> chevrons
+        #expect(customTitleProp.prettyDescription() == "«property pjnm» of «class pjob» \"Poster.ps\"")
+        #expect(AppleScriptValue.enumerated("phot").prettyAppleScriptDescription() == "«constant phot»")
+
+        // With custom dictionary -> resolved English terms
+        #expect(customTitleProp.prettyDescription(dictionary: customDict) == "job title of print job \"Poster.ps\"")
+        #expect(AppleScriptValue.enumerated("phot").prettyAppleScriptDescription(dictionary: customDict) == "photo quality")
+
+        // Raw 4CC record keys resolve to English property names via dictionary
+        let rawKeyRec = AppleScriptValue.record([
+            ("pjnm", .string("Newsletter")),
+            ("pnam", .string("LaserWriter 8")),
+        ])
+        #expect(
+            rawKeyRec.prettyAppleScriptDescription(dictionary: customDict)
+                == "{job title: \"Newsletter\", name: \"LaserWriter 8\"}"
+        )
+
+        // Ordinal, range, and whose test specifiers format readably
+        let resolver = AppleScriptTermResolver(dictionaries: [customDict])
+        let everyDisk = try resolver.makeOrdinalSpecifier(className: "disk", ordinal: .every)
+        #expect(everyDisk.prettyDescription(resolver: resolver) == "every disk")
+
+        let exmn = PPCToolbox.AEDesc.raw(type: AEConstants.typeObjectBeingExamined, data: Data())
+        let cmp = try resolver.makeComparisonDescriptor(
+            object1: .objectSpecifier(.property("pnam", of: exmn)),
+            operator: .contains,
+            object2: .text("Read")
+        )
+        let testSpec = resolver.makeTestSpecifier(desiredClass: "file", container: .objectSpecifier(startupDisk), testDescriptor: cmp)
+        #expect(testSpec.prettyDescription(resolver: resolver) == "every file whose name contains \"Read\" of startup disk")
+
+        let rangeSpec = try resolver.makeRangeSpecifier(
+            className: "file",
+            startBoundary: .element("file", index: 1),
+            stopBoundary: .element("file", index: 3),
+            container: .objectSpecifier(startupDisk)
+        )
+        #expect(rangeSpec.prettyDescription(resolver: resolver) == "file 1 thru 3 of startup disk")
+    }
+
+    @Test("prettyAppleScriptDescription formats alias and raw descriptors readably")
+    func prettyFormatAliasAndRawDescriptors() {
+        #expect(AppleScriptValue.alias(Data()).prettyAppleScriptDescription() == "alias (0 bytes)")
+
+        let smallAlias = Data([0x00, 0x01, 0xDE, 0xAD])
+        #expect(AppleScriptValue.alias(smallAlias).prettyAppleScriptDescription() == "alias «data alis0001DEAD»")
+
+        let largeAlias = Data(repeating: 0xAB, count: 142)
+        #expect(AppleScriptValue.alias(largeAlias).prettyAppleScriptDescription() == "alias (142 bytes)")
+
+        #expect(AppleScriptValue.raw(type: "utxt", data: Data()).prettyAppleScriptDescription() == "«data utxt (0 bytes)»")
+
+        let smallRaw = Data([0x48, 0x65, 0x6C, 0x6C, 0x6F])
+        #expect(AppleScriptValue.raw(type: "rdat", data: smallRaw).prettyAppleScriptDescription() == "«data rdat48656C6C6F»")
+
+        let largeRaw = Data([
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF,
+            0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
+            0x90, 0xA0,
+        ])
+        #expect(
+            AppleScriptValue.raw(type: "utxt", data: largeRaw).prettyAppleScriptDescription()
+                == "«data utxt (18 bytes: 0123456789ABCDEF…)»"
+        )
+    }
+
+    @Test("Interpreter execution result carries loaded dictionaries and pretty-formats multi-line event log replies")
+    func interpreterPrettyResultAndEventLog() async throws {
+        let transport = MockAppleScriptTransport()
+        await transport.setDictionaries([PPCBuiltinDictionaries.finder], forApp: "Finder")
+        await transport.setReplyHandler { _, event in
+            let startupDisk = AEObjectSpecifier.property("sdsk", of: .null)
+            let sysFolder = AEObjectSpecifier.element("cfol", named: "System Folder", of: .objectSpecifier(startupDisk))
+            return PPCToolbox.AppleEvent.reply(
+                to: event,
+                directObject: .record([
+                    AERecordField(keyword: "pnam", value: .text("Macintosh HD")),
+                    AERecordField(keyword: "macs", value: .objectSpecifier(sysFolder)),
+                    AERecordField(keyword: "capa", value: .int32(4096)),
+                    AERecordField(keyword: "frsp", value: .int32(2048)),
+                ])
+            )
+        }
+
+        let res = try await AppleScriptInterpreter.run("""
+        tell application "Finder" of machine "Power Mac G4"
+            set info to properties of startup disk
+            log info
+            return info
+        end tell
+        """, transport: transport)
+
+        #expect(res.dictionaries == [PPCBuiltinDictionaries.finder])
+        let pretty = res.prettyFormattedResult()
+        #expect(pretty.contains("name: \"Macintosh HD\""))
+        #expect(pretty.contains("system folder: folder \"System Folder\" of startup disk"))
+        #expect(pretty.contains("\n"))
+
+        // Event log carries readable sent specifier and multi-line pretty reply + log
+        let sentEntry = try #require(res.eventLog.first(where: { $0.kind == .appleEventSent }))
+        #expect(sentEntry.detail.contains("properties of startup disk"))
+
+        let replyEntry = try #require(res.eventLog.first(where: { $0.kind == .appleEventReply }))
+        #expect(replyEntry.detail.contains("system folder: folder \"System Folder\" of startup disk"))
+
+        let logEntry = try #require(res.eventLog.first(where: { $0.kind == .log }))
+        #expect(logEntry.detail.contains("name: \"Macintosh HD\""))
+    }
 }

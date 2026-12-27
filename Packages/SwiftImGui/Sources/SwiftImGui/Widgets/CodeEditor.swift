@@ -325,3 +325,80 @@ public struct SyntaxHighlightedCodeEditor: UIComponent {
         }
     }
 }
+
+/// A reusable declarative read-only multiline text view with syntax highlighting,
+/// native text selection (`Cmd+A` / mouse drag / double-click), clipboard copy (`Cmd+C`),
+/// Platinum CDEF 24 scrolling, and an optional right-click context menu.
+///
+/// Backed by ``SyntaxHighlightedCodeEditor`` in `ImGuiInputTextFlags_ReadOnly` mode with a
+/// constant binding (never mutating state on idle frames) and automatic buffer sizing so
+/// large pretty-printed outputs render without truncation.
+public struct HighlightedTextView: UIComponent {
+    private let label: String
+    private let text: String
+    private var size: ImVec2
+    private var flags: ImGuiInputTextFlags
+    private var highlight: (String) -> [CodeEditorSpan]
+    private var contextMenuContent: (() -> Void)?
+
+    /// Creates a read-only syntax-highlighted multiline text view.
+    /// - Parameters:
+    ///   - label: ImGui widget label/ID (e.g. `"##script_result_view"`).
+    ///   - text: Read-only text content to display.
+    ///   - size: Widget dimensions (width, height).
+    ///   - flags: Additional `ImGuiInputTextFlags` (`ReadOnly` is always enforced).
+    ///   - highlight: Closure returning UTF-8 byte spans with packed `ImU32` colors for `text`.
+    public init(
+        _ label: String,
+        text: String,
+        size: ImVec2 = ImVec2(0, 0),
+        flags: ImGuiInputTextFlags = ImGuiInputTextFlags(ImGuiInputTextFlags_ReadOnly.rawValue),
+        highlight: @escaping (String) -> [CodeEditorSpan]
+    ) {
+        self.label = label
+        self.text = text
+        self.size = size
+        self.flags = flags | ImGuiInputTextFlags(ImGuiInputTextFlags_ReadOnly.rawValue)
+        self.highlight = highlight
+    }
+
+    /// Attach a right-click context menu (e.g. `Copy Result` / `Copy Event Log`) that works
+    /// in both single-window and native multi-window modes, including while text is selected.
+    public func contextMenu(@UIBuilder _ content: @escaping () -> Void) -> HighlightedTextView {
+        var copy = self
+        copy.contextMenuContent = content
+        return copy
+    }
+
+    public func render() {
+        let bufferCapacity = max(4096, text.utf8.count + 64)
+        SyntaxHighlightedCodeEditor(
+            label,
+            text: .constant(text),
+            size: size,
+            bufferSize: bufferCapacity,
+            flags: flags,
+            highlight: highlight
+        ).render()
+
+        if let menuContent = contextMenuContent {
+            let popupKey = "##ctx_htv_\(label)"
+            if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+                let hovered = ImGui.IsItemHovered(
+                    ImGuiHoveredFlags(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem.rawValue)
+                )
+                if hovered && ImGui.IsMouseReleased(1) {
+                    NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
+                }
+                if NativeWindowManager.shared.isPopupOpen(id: popupKey) {
+                    NativeWindowManager.shared.enqueueMenuPopup(id: popupKey, content: menuContent)
+                }
+            } else {
+                if ImGui.BeginPopupContextItem(popupKey, 1) {
+                    menuContent()
+                    ImGui.EndPopup()
+                }
+            }
+        }
+    }
+}

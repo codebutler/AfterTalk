@@ -429,6 +429,7 @@ extension StandaloneMCPBackend {
                 "ok": .bool(true),
                 "check_only": .bool(false),
                 "result": .string(execResult.formattedResult),
+                "pretty_result": .string(execResult.prettyFormattedResult()),
                 "result_value": Self.encodeAppleScriptValue(execResult.value),
                 "logs": .array(execResult.logs.map { .string($0) }),
                 "event_log": .array(execResult.eventLog.map(Self.encodeAppleScriptLogEntry)),

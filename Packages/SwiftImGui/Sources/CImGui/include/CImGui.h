@@ -26,6 +26,14 @@ inline ImFont* CImGui_LoadFontFromFile(const char* path, float sizePixels) {
     return ImGui::GetIO().Fonts->AddFontFromFileTTF(path, sizePixels);
 }
 
+// Merge supplementary Unicode glyphs (e.g. Menlo arrows/symbols into Classic Monaco)
+// into the most recently added font.
+inline ImFont* CImGui_MergeFontFromFile(const char* path, float sizePixels) {
+    ImFontConfig cfg;
+    cfg.MergeMode = true;
+    return ImGui::GetIO().Fonts->AddFontFromFileTTF(path, sizePixels, &cfg);
+}
+
 // Set the Platinum window chrome color scheme at runtime.
 // Pass the 5 scheme colors (c0 through c4) as RGB bytes.
 #ifdef __cplusplus

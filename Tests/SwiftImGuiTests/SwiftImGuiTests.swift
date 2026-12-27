@@ -2103,4 +2103,50 @@ struct KeyboardNavigationTests {
         }
         #expect(buffer == sample)
     }
+
+    @Test("HighlightedTextView renders read-only syntax-colored text with context menu in Light & Dark Platinum")
+    @MainActor
+    func highlightedTextViewHeadlessRender() {
+        let prettyResult = """
+        {
+          version: "9.2.2",
+          startup: {
+            name: "Macintosh HD",
+            control panels: folder "Control Panels" of folder "System Folder" of startup disk
+          },
+          disks: {"Macintosh HD", "Backup"}
+        }
+        """
+        // Also test >4096-byte content to verify automatic buffer sizing without truncation
+        let longLog = String(repeating: "[20:15:01] ← \"Macintosh HD\"\n", count: 200)
+
+        withHeadlessImGuiContext {
+            let originalDark = PlatinumIsDarkMode()
+            defer { PlatinumSetDarkMode(originalDark) }
+
+            for dark in [false, true] {
+                PlatinumSetDarkMode(dark)
+                runHeadlessFrame {
+                    Window("HighlightedTextViewTest", size: ImVec2(560, 420)) {
+                        HighlightedTextView("##test_result_view", text: prettyResult, size: ImVec2(520, 180)) { src in
+                            [CodeEditorSpan(
+                                utf8Range: 0..<src.utf8.count,
+                                color: CodeEditorSpan.packColor(r: 0x00, g: 0x5A, b: 0x8D)
+                            )]
+                        }
+                        .contextMenu {
+                            MenuItem("Copy Result") {}
+                        }
+
+                        HighlightedTextView("##test_long_log_view", text: longLog, size: ImVec2(520, 180)) { src in
+                            [CodeEditorSpan(
+                                utf8Range: 0..<src.utf8.count,
+                                color: CodeEditorSpan.packColor(r: 0x09, g: 0x69, b: 0x5B)
+                            )]
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -66,6 +66,13 @@ enum AppFonts {
         for path in monoCandidates where FileManager.default.fileExists(atPath: path) {
             if let loaded = CImGui_LoadFontFromFile(path, 12.0 * dpiScale) {
                 monospace = loaded
+                // Classic Monaco.ttf omits several Unicode arrows (e.g. U+2190 '←') and symbols;
+                // merge Menlo.ttc as a fallback so Monaco renders all Classic glyphs while missing
+                // Unicode arrows/operators fall back cleanly instead of showing '?'.
+                if path == "/System/Library/Fonts/Monaco.ttf"
+                    && FileManager.default.fileExists(atPath: "/System/Library/Fonts/Menlo.ttc") {
+                    _ = CImGui_MergeFontFromFile("/System/Library/Fonts/Menlo.ttc", 12.0 * dpiScale)
+                }
                 break
             }
         }

@@ -10,6 +10,11 @@
 
 import ArgumentParser
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import AFPSession
 import AppleTalkCore
 import AFPProtocol
@@ -466,6 +471,9 @@ struct PPCCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Print the full Apple Event & log execution trace")
         var eventLog: Bool = false
 
+        @Flag(name: .long, inversion: .prefixedNo, help: "Pretty-print structured AppleScript results with multi-line indentation and dictionary names (default: auto on TTY)")
+        var pretty: Bool?
+
         func run() async throws {
             parent.root.globalOptions.configureLogging()
             try await executeAppleScriptCLI(
@@ -473,6 +481,7 @@ struct PPCCommand: AsyncParsableCommand {
                 defaultHost: host,
                 checkOnly: checkOnly,
                 showEventLog: eventLog,
+                pretty: pretty,
                 tx: tx,
                 mode: parent.root.globalOptions.mode,
                 authOptions: authOptions
@@ -504,6 +513,9 @@ struct PPCCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Print the full Apple Event & log execution trace")
         var eventLog: Bool = false
 
+        @Flag(name: .long, inversion: .prefixedNo, help: "Pretty-print structured AppleScript results with multi-line indentation and dictionary names (default: auto on TTY)")
+        var pretty: Bool?
+
         func run() async throws {
             parent.root.globalOptions.configureLogging()
             let source: String
@@ -522,6 +534,7 @@ struct PPCCommand: AsyncParsableCommand {
                 defaultHost: host,
                 checkOnly: checkOnly,
                 showEventLog: eventLog,
+                pretty: pretty,
                 tx: tx,
                 mode: parent.root.globalOptions.mode,
                 authOptions: authOptions
@@ -535,6 +548,7 @@ private func executeAppleScriptCLI(
     defaultHost: String?,
     checkOnly: Bool,
     showEventLog: Bool,
+    pretty: Bool?,
     tx: PPCTransportOptions,
     mode: RuntimeMode,
     authOptions: PPCAuthOptions
@@ -579,16 +593,26 @@ private func executeAppleScriptCLI(
     if showEventLog {
         for entry in execResult.eventLog {
             let targetPart = entry.target.map { " [\($0)]" } ?? ""
-            let detailPart = entry.detail.isEmpty ? "" : " — \(entry.detail)"
-            print("[\(entry.timestamp)]\(targetPart) \(entry.summary)\(detailPart)")
+            if entry.detail.isEmpty {
+                print("[\(entry.timestamp)]\(targetPart) \(entry.summary)")
+            } else if entry.detail.contains("\n") {
+                print("[\(entry.timestamp)]\(targetPart) \(entry.summary)")
+                for line in entry.detail.split(separator: "\n", omittingEmptySubsequences: false) {
+                    print("    \(line)")
+                }
+            } else {
+                print("[\(entry.timestamp)]\(targetPart) \(entry.summary) — \(entry.detail)")
+            }
         }
     } else {
         for logLine in execResult.logs {
             print("(* \(logLine) *)")
         }
     }
-    if !execResult.formattedResult.isEmpty {
-        print(execResult.formattedResult)
+    let usePretty = pretty ?? (isatty(STDOUT_FILENO) != 0)
+    let renderedResult = usePretty ? execResult.prettyFormattedResult() : execResult.formattedResult
+    if !renderedResult.isEmpty {
+        print(renderedResult)
     }
 }
 

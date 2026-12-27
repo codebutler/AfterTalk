@@ -27,6 +27,7 @@ extension AppState {
         // Sync any live fetched 'aete' dictionaries from Program Linking into the highlighter.
         if !ppcService.dictionaries.isEmpty {
             scriptEditorService.activeDictionaries = ppcService.dictionaries
+            scriptEditorService.refreshFormattedResult()
         }
         showScriptEditor = true
         SetWindowFocus.now(AfterTalkWindowID.scriptEditor)
@@ -36,6 +37,7 @@ extension AppState {
     func openScriptEditorFromProgramLinking() {
         if !ppcService.dictionaries.isEmpty {
             scriptEditorService.activeDictionaries = ppcService.dictionaries
+            scriptEditorService.refreshFormattedResult()
         }
         let choices = scriptEditorService.targetChoices(from: ppcService)
         if ppcService.activeTransportMode == .eppcTCP {

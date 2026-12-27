@@ -56,23 +56,22 @@ public struct ResolvedVerb: Equatable, Sendable {
 public struct AppleScriptTermResolver: Sendable {
     private let verbs: [String: ResolvedVerb]
     private let classes: [String: AEFourCC]
+    private let classNamesByCode: [AEFourCC: String]
     private let properties: [String: AEFourCC]
     private let propertyNamesByCode: [AEFourCC: String]
     private let enumerators: [String: AEFourCC]
+    private let enumeratorNamesByCode: [AEFourCC: String]
 
     /// Create a resolver backed by built-in Classic Mac OS Standard/Core/Finder vocabulary
     /// overlaid with zero or more live `'aete'` dictionaries fetched from a remote application.
     public init(dictionaries: [AETEDictionary] = []) {
         var verbs = Self.builtinVerbs
         var classes = Self.builtinClasses
+        var classNamesByCode = Self.builtinClassNamesByCode
         var properties = Self.builtinProperties
-        var propertyNamesByCode: [AEFourCC: String] = [:]
-        for (k, v) in properties {
-            if propertyNamesByCode[v] == nil {
-                propertyNamesByCode[v] = k
-            }
-        }
+        var propertyNamesByCode = Self.builtinPropertyNamesByCode
         var enumerators = Self.builtinEnumerators
+        var enumeratorNamesByCode = Self.builtinEnumeratorNamesByCode
 
         // Overlay live 'aete' dictionaries (highest priority — overrides built-ins).
         for dict in dictionaries {
@@ -96,9 +95,12 @@ public struct AppleScriptTermResolver: Sendable {
                 }
 
                 for cls in suite.classes {
-                    let normClass = cls.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let trimmedClass = cls.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let normClass = trimmedClass.lowercased()
                     if !normClass.isEmpty {
                         classes[normClass] = cls.classID
+                        // Register canonical singular class name for reverse 4CC formatting.
+                        classNamesByCode[cls.classID] = trimmedClass
                         // Register simple English plural form if not explicitly overridden by a plural entry
                         if !normClass.hasSuffix("s") {
                             let autoPlural = normClass + "s"
@@ -110,7 +112,8 @@ public struct AppleScriptTermResolver: Sendable {
                     for prop in cls.properties {
                         // Skip inheritance pseudo-property 'c@#^'
                         if prop.propertyID == AETEProperty.inheritancePropertyID { continue }
-                        let normProp = prop.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let trimmedProp = prop.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let normProp = trimmedProp.lowercased()
                         guard !normProp.isEmpty else { continue }
                         if prop.isPlural {
                             // Classic Mac OS 'aete' encodes plural class synonyms as a property
@@ -118,16 +121,18 @@ public struct AppleScriptTermResolver: Sendable {
                             classes[normProp] = cls.classID
                         } else {
                             properties[normProp] = prop.propertyID
-                            propertyNamesByCode[prop.propertyID] = prop.name
+                            propertyNamesByCode[prop.propertyID] = trimmedProp
                         }
                     }
                 }
 
                 for en in suite.enumerations {
                     for val in en.enumerators {
-                        let normEnum = val.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let trimmedEnum = val.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let normEnum = trimmedEnum.lowercased()
                         if !normEnum.isEmpty {
                             enumerators[normEnum] = val.enumeratorID
+                            enumeratorNamesByCode[val.enumeratorID] = trimmedEnum
                         }
                     }
                 }
@@ -136,9 +141,11 @@ public struct AppleScriptTermResolver: Sendable {
 
         self.verbs = verbs
         self.classes = classes
+        self.classNamesByCode = classNamesByCode
         self.properties = properties
         self.propertyNamesByCode = propertyNamesByCode
         self.enumerators = enumerators
+        self.enumeratorNamesByCode = enumeratorNamesByCode
     }
 
     // MARK: - Term Lookups
@@ -157,6 +164,11 @@ public struct AppleScriptTermResolver: Sendable {
         return nil
     }
 
+    /// Reverse-lookup a canonical singular English class name from its 4CC code (e.g. `'cfol'` -> `"folder"`).
+    public func className(for code: AEFourCC) -> String? {
+        classNamesByCode[code]
+    }
+
     /// Look up a property 4CC code by English name (e.g. `"name"` -> `'pnam'`, `"startup disk"` -> `'sdsk'`).
     public func resolvePropertyCode(named name: String) -> AEFourCC? {
         properties[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
@@ -170,6 +182,11 @@ public struct AppleScriptTermResolver: Sendable {
     /// Look up an enumeration constant 4CC code (e.g. `"yes"` -> `'yes '`, `"no"` -> `'no  '`).
     public func resolveEnumeratorCode(named name: String) -> AEFourCC? {
         enumerators[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+    }
+
+    /// Reverse-lookup a human-readable English enumerator name from its 4CC code (e.g. `'yes '` -> `"yes"`).
+    public func enumeratorName(for code: AEFourCC) -> String? {
+        enumeratorNamesByCode[code]
     }
 
     /// Resolve a parameter label on `verb` into its 4CC `AEKeyword` (e.g. `"saving"` -> `'savo'`).
@@ -414,6 +431,8 @@ public struct AppleScriptTermResolver: Sendable {
         "folder": "cfol", "folders": "cfol",
         "file": "file", "files": "file",
         "document file": "docf", "document files": "docf",
+        "application file": "appf", "application files": "appf",
+        "alias file": "alia", "alias files": "alia",
         "container": "ctnr", "containers": "ctnr",
         "window": "cwin", "windows": "cwin",
         "document": "docu", "documents": "docu",
@@ -423,6 +442,27 @@ public struct AppleScriptTermResolver: Sendable {
         "word": "cwor", "words": "cwor",
         "paragraph": "cpar", "paragraphs": "cpar",
         "text": "ctxt",
+    ]
+
+    /// Deterministic singular class names keyed by 4CC code (`AERegistry.h`, `FinderRegistry.h`).
+    private static let builtinClassNamesByCode: [AEFourCC: String] = [
+        "capp": "application",
+        "cobj": "item",
+        "cdis": "disk",
+        "cfol": "folder",
+        "file": "file",
+        "docf": "document file",
+        "appf": "application file",
+        "alia": "alias file",
+        "ctnr": "container",
+        "cwin": "window",
+        "docu": "document",
+        "prcs": "process",
+        "alis": "alias",
+        "cha ": "character",
+        "cwor": "word",
+        "cpar": "paragraph",
+        "ctxt": "text",
     ]
 
     private static let builtinProperties: [String: AEFourCC] = [
@@ -457,10 +497,50 @@ public struct AppleScriptTermResolver: Sendable {
         "clipboard": "pcli",
     ]
 
+    /// Deterministic reverse lookup for built-in property 4CC codes (`AERegistry.h`, `FinderRegistry.h`).
+    private static let builtinPropertyNamesByCode: [AEFourCC: String] = [
+        "pnam": "name",
+        "vers": "version",
+        "pisf": "frontmost",
+        "sdsk": "startup disk",
+        "trsh": "trash",
+        "desk": "desktop",
+        "sele": "selection",
+        "pidx": "index",
+        "pbnd": "bounds",
+        "pvis": "visible",
+        "ptsz": "size",
+        "phys": "physical size",
+        "kind": "kind",
+        "fcrt": "creator type",
+        "asty": "file type",
+        "frsp": "free space",
+        "capa": "capacity",
+        "isrv": "local volume",
+        "isej": "ejectable",
+        "ID  ": "id",
+        "pcls": "class",
+        "pALL": "properties",
+        "ascd": "creation date",
+        "asmo": "modification date",
+        "comt": "comment",
+        "labi": "label index",
+        "ects": "entire contents",
+        "macs": "system folder",
+        "pcli": "clipboard",
+    ]
+
     private static let builtinEnumerators: [String: AEFourCC] = [
         "yes": "yes ",
         "no": "no  ",
         "ask": "ask ",
+    ]
+
+    /// Deterministic reverse lookup for built-in enumerator 4CC codes (`AERegistry.h`).
+    private static let builtinEnumeratorNamesByCode: [AEFourCC: String] = [
+        "yes ": "yes",
+        "no  ": "no",
+        "ask ": "ask",
     ]
 
     private static let builtinPrepositions: [String: AEFourCC] = [
