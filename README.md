@@ -1,9 +1,10 @@
 # AfterTalk
 
 AfterTalk connects modern macOS and Linux computers to vintage Macs running Classic Mac OS
-(System 7.5 through Mac OS 9.2.2). Share files with resource forks intact, host or print to
-vintage AppleTalk printers, view and control Classic Mac screens, and browse modern HTTPS
-websites from vintage browsers — all in pure Swift.
+(System 7.5 through Mac OS 9.2.2). Share files with resource forks intact, connect with
+friends over encrypted peer-to-peer AppleTalk, host or print to vintage printers, view and
+control Classic Mac screens, and browse modern HTTPS websites from vintage browsers — all in
+pure Swift.
 
 [CLI & Protocol Reference](Documentation/REFERENCE.md) ·
 [Test Matrix](docs/test-matrix/) ·
@@ -13,7 +14,7 @@ websites from vintage browsers — all in pure Swift.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-action-dark.png">
-  <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk on macOS showing its Platinum Remote Control window viewing a Mac OS 9.2.2 desktop alongside the Macintosh HD Platinum Finder, Chooser with AppleTalk Zones, Floating Toolbar, and Get Info">
+  <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk on macOS showing the unified AfterTalk main window, Peers Activity, Macintosh HD Finder, Disk Copy Info, and Platinum Remote Control viewing a live Mac OS 9.2.2 desktop">
 </picture>
 
 ## File sharing
@@ -70,6 +71,17 @@ plaintext Classic Mac IRC, IMAP, POP3, SMTP, and NNTP clients to TLS 1.3 servers
 
 [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](Documentation/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) ·
 [MacIP Gateway (`aft macip`)](Documentation/REFERENCE.md#macip-gateway-aft-macip)
+
+## Trusted peers
+
+Connect AfterTalk hosts and bridged Classic Macs with friends over the Internet without port
+forwarding or a central server. Each host uses a persistent Ed25519/X25519 identity (`aft1…`
+peer codes and single-use invite links) with mutual-consent approval, per-peer permissions
+(AppleShare, Printing, local LAN Bridge, and per-folder access controls), strict pairwise
+isolation (no peer-to-peer transit), and automatic AppleTalk network-number remapping when
+two LANs share the same range.
+
+[Serverless P2P Trusted Peers (`aft p2p`)](Documentation/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p)
 
 ## Installation
 
@@ -137,7 +149,6 @@ for tool profiles, read-only mode, and Streamable HTTP.
 | --- | --- |
 | AppleTalk discovery, zones, AEP ping & live packet dissector | [AppleTalk Operations (`aft talk`)](Documentation/REFERENCE.md#appletalk-operations-aft-talk) |
 | Phase 2 AppleTalk Router bridging EtherTalk, LocalTalk (LToUDP / TashTalk) & AURP | [AppleTalk Router (`aft router`)](Documentation/REFERENCE.md#built-in-appletalk-router-aft-router) |
-| Encrypted peer-to-peer AppleTalk over the Internet without port forwarding | [Serverless P2P Trusted Peers (`aft p2p`)](Documentation/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |
 | Apple Remote Access 1.0/2.0 dial-in over serial, modem, or WiModem232 TCP | [ARAP Dial-In (`aft talk arap`)](Documentation/REFERENCE.md#appletalk-operations-aft-talk) |
 | Diskless NetBoot for New World PowerPC Macs (ProxyDHCP BSDP + TFTP + AFP) | [Classic Mac NetBoot (`aft netboot`)](Documentation/REFERENCE.md#classic-mac-netboot-server-aft-netboot) |
 | Classic Mac clock sync via AppleTalk TimeLord and local SNTP/NTP | [Network Time Server (`aft time`)](Documentation/REFERENCE.md#network-time-server-aft-time) |
